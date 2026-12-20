@@ -939,6 +939,7 @@ var hubInternalGetCallers = map[string]int{
 	filepath.Join("pkg", "hub", "handlers_github_app.go"):               1, // hub-scoped GitHub App credential
 	filepath.Join("pkg", "hub", "handlers_jira.go"):                     1, // hub-scoped Jira webhook secret rotation
 	filepath.Join("pkg", "hub", "system_one_wiring.go"):                 1, // hub-scoped System One provider credential, never delivered to agents
+	filepath.Join("pkg", "hub", "deps_voice.go"):                        1, // hub-scoped Voice Mode provider credential, never delivered to agents
 	filepath.Join("pkg", "hub", "github_app_association_authz.go"):      1, // project creator's own user-scope GITHUB_TOKEN, used only as proof to GitHub for the association check; never delivered or logged
 	filepath.Join("pkg", "hub", "handlers_projects_core.go"):            2, // resolveCloneToken: hub-side git clone credential, never delivered
 	filepath.Join("pkg", "hub", "git_ssh_key.go"):                       1, // loadProjectSSHIdentity: hub-side project git SSH private key, never delivered or logged

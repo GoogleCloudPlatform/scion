@@ -356,6 +356,11 @@ func (s *Server) handleAdminServerConfigSectionReset(w http.ResponseWriter, r *h
 			"use PUT /api/v1/admin/decision-retention with explicit nulls to reset its fields", nil)
 		return
 	}
+	if sectionName == opsettings.VoiceSectionName {
+		writeError(w, http.StatusBadRequest, "validation_failed",
+			"use DELETE /api/v1/admin/voice to reset voice settings", nil)
+		return
+	}
 	// Likewise "scim": PUT /api/v1/admin/scim/config is its only write
 	// path (rejectSCIMSettingsWrite).
 	if sectionName == opsettings.SCIMSectionName {

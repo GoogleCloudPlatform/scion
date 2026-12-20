@@ -150,8 +150,12 @@ type Deps interface {
 // bounds for the Voice Mode WebSocket handler. Zero values fall back to
 // DefaultConfig().
 type Config struct {
-	ProviderMode                ProviderMode
-	Gemini                      GeminiProviderConfig
+	ProviderMode ProviderMode
+	Gemini       GeminiProviderConfig
+	// ProviderConfig, when non-nil, resolves the live effective ProviderMode
+	// and GeminiProviderConfig for each new session instead of freezing the
+	// startup snapshot.
+	ProviderConfig              func() (ProviderMode, GeminiProviderConfig)
 	MaxWSReadBytes              int64
 	HelloTimeout                time.Duration
 	PingInterval                time.Duration

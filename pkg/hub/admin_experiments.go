@@ -27,8 +27,44 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
+
+func effectiveExperimentValue(reg *experiments.Registry, overrides map[string]bool, name string) bool {
+	if v, ok := overrides[name]; ok {
+		return v
+	}
+	if def, ok := reg.Lookup(name); ok {
+		return def.Default
+	}
+	return false
+}
+
+func auditVoiceModeExperimentChange(ctx context.Context, st store.Store, mutation string, before, after bool) error {
+	if st == nil {
+		return errors.New("no store for voice mode experiment audit record")
+	}
+	rec := &store.MutationAuditRecord{
+		MutationType:  mutation,
+		TargetType:    gcpIAMAuditTarget,
+		TargetID:      experiments.VoiceMode,
+		BeforeSummary: fmt.Sprintf("%s=%t", experiments.VoiceMode, before),
+		AfterSummary:  fmt.Sprintf("%s=%t", experiments.VoiceMode, after),
+		ExecutorKind:  gcpIAMSurfaceKind,
+		ExecutorID:    "admin-experiments",
+	}
+	auditActorFromContext(ctx).ApplyActor(rec)
+	if rec.ActorPrincipalKind == "" || rec.ActorPrincipalID == "" {
+		return errors.New("recording voice mode experiment change: no actor")
+	}
+	rec.Timestamp = time.Now().UTC()
+	if err := st.CreateMutationAudit(ctx, rec); err != nil {
+		return fmt.Errorf("recording voice mode experiment change: %w", err)
+	}
+	return nil
+}
 
 // handleAdminExperiments handles GET/PUT/DELETE /api/v1/admin/experiments
 // (ptone/scion#2217). Route metadata (RouteHubAdmin, permission
@@ -277,8 +313,25 @@ func (s *Server) handlePutAdminExperiments(w http.ResponseWriter, r *http.Reques
 		updatedBy = caller.Email()
 	}
 
+	voiceBefore := effectiveExperimentValue(reg, res.Overrides, experiments.VoiceMode)
+	voiceAfter := effectiveExperimentValue(reg, merged, experiments.VoiceMode)
+	voiceChanged := voiceBefore != voiceAfter
+	if voiceChanged {
+		if err := auditVoiceModeExperimentChange(ctx, s.store, gcpIAMAuditMutation, voiceBefore, voiceAfter); err != nil {
+			slog.Error("PUT experiments: voice mode audit record failed; settings not changed", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to record voice mode experiment change; settings not changed", nil)
+			return
+		}
+	}
+
 	newRevision, err := ops.Update(ctx, "experiments", doc, updatedBy, res.Revision, "managed")
 	if err != nil {
+		if voiceChanged {
+			if aerr := auditVoiceModeExperimentChange(ctx, s.store, gcpIAMNotAppliedMutation, voiceBefore, voiceAfter); aerr != nil {
+				slog.Error("PUT experiments: not-applied voice mode audit record failed", "error", aerr)
+			}
+		}
 		if errors.Is(err, store.ErrRevisionConflict) {
 			writeError(w, http.StatusConflict, "revision_conflict",
 				"The experiment settings were modified concurrently. Please refresh and retry.", nil)
@@ -287,6 +340,10 @@ func (s *Server) handlePutAdminExperiments(w http.ResponseWriter, r *http.Reques
 		slog.Error("Failed to update experiment settings", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to update experiment settings", nil)
 		return
+	}
+
+	if voiceBefore && !voiceAfter {
+		s.closeVoiceSessions(hubvoice.WSCloseExperimentOff, string(voiceproto.ErrCodeExperimentDisabled), "voice mode experiment has been disabled")
 	}
 
 	logExperimentOverrideChanges(res.Overrides, merged, body.Overrides, updatedBy)
@@ -440,8 +497,26 @@ func (s *Server) handleDeleteAdminExperiments(w http.ResponseWriter, r *http.Req
 		updatedBy = caller.Email()
 	}
 
+	reg := s.experimentRegistry()
+	voiceBefore := effectiveExperimentValue(reg, res.Overrides, experiments.VoiceMode)
+	voiceAfter := effectiveExperimentValue(reg, map[string]bool{}, experiments.VoiceMode)
+	voiceChanged := voiceBefore != voiceAfter
+	if voiceChanged {
+		if err := auditVoiceModeExperimentChange(ctx, s.store, gcpIAMAuditMutation, voiceBefore, voiceAfter); err != nil {
+			slog.Error("DELETE experiments: voice mode audit record failed; settings not changed", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to record voice mode experiment reset; settings not changed", nil)
+			return
+		}
+	}
+
 	newRevision, err := ops.Update(ctx, "experiments", doc, updatedBy, res.Revision, "managed")
 	if err != nil {
+		if voiceChanged {
+			if aerr := auditVoiceModeExperimentChange(ctx, s.store, gcpIAMNotAppliedMutation, voiceBefore, voiceAfter); aerr != nil {
+				slog.Error("DELETE experiments: not-applied voice mode audit record failed", "error", aerr)
+			}
+		}
 		if errors.Is(err, store.ErrRevisionConflict) {
 			writeError(w, http.StatusConflict, "revision_conflict",
 				"The experiment settings were modified concurrently. Please refresh and retry.", nil)
@@ -450,6 +525,10 @@ func (s *Server) handleDeleteAdminExperiments(w http.ResponseWriter, r *http.Req
 		slog.Error("Failed to reset experiment settings", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to reset experiment settings", nil)
 		return
+	}
+
+	if voiceBefore && !voiceAfter {
+		s.closeVoiceSessions(hubvoice.WSCloseExperimentOff, string(voiceproto.ErrCodeExperimentDisabled), "voice mode experiment has been disabled")
 	}
 
 	slog.Warn("experiments: reset all overrides to defaults", "actor", updatedBy, "was_malformed", res.Malformed)

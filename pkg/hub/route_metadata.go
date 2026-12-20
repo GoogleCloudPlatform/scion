@@ -1187,6 +1187,25 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonIrreversibleCascade,
 	},
+	// Hub Voice Mode provider settings (DB-only "voice" section).
+	// Writes require an interactive Hub-admin session (session only).
+	"GET /api/v1/admin/voice": {
+		Pattern: "GET /api/v1/admin/voice", RouteID: "admin.voice.read",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"PUT /api/v1/admin/voice": {
+		Pattern: "PUT /api/v1/admin/voice", RouteID: "admin.voice.update",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"DELETE /api/v1/admin/voice": {
+		Pattern: "DELETE /api/v1/admin/voice", RouteID: "admin.voice.reset",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
 	// Conduit grant key rotation, behind hub.conduit. Returns kids and
 	// timestamps only.
 	"/api/v1/admin/conduit/grant-keys/rotate": {

@@ -238,6 +238,7 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	opsettings.AgentLimitsSectionName:   testAdminPolicyDeny,
 	opsettings.RuleProposalsSectionName: testAdminPolicyDeny,
 	opsettings.HomeStorageSectionName:   testAdminPolicyDeny,
+	opsettings.VoiceSectionName:         testAdminPolicyDeny,
 }
 
 // testAdminSettingsKeyPolicy classifies every operational settings key

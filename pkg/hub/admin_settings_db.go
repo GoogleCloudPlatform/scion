@@ -4341,6 +4341,7 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	opsettings.AgentLimitsSectionName:   settingsTokenRefused, // hub-operator run-limit ceilings
 	opsettings.RuleProposalsSectionName: settingsTokenRefused, // agent rule proposal cap and expiry
 	opsettings.HomeStorageSectionName:   settingsTokenRefused, // hub-operator live agent home storage override
+	opsettings.VoiceSectionName:         settingsTokenRefused, // written through /api/v1/admin/voice (session only)
 }
 
 // projectStorageHomesEligible reports whether the Hub's Layer-0 project storage

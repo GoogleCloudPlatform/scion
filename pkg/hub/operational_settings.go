@@ -1463,6 +1463,18 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 		snap := o.Snapshot()
 		ApplySnapshot(server, snap)
 		ApplyMaintenanceFromSnapshot(server, snap)
+		if server != nil {
+			for _, sec := range changed {
+				if sec == opsettings.VoiceSectionName {
+					server.closeVoiceSessions(1001, "provider_error", "voice session closed because hub voice configuration changed")
+					break
+				}
+				if sec == "experiments" && !server.experimentEnabled(experiments.VoiceMode) {
+					server.closeVoiceSessions(4404, "experiment_disabled", "voice mode experiment has been disabled")
+					break
+				}
+			}
+		}
 	} else if server != nil && server.notificationApply.pendingRetry() {
 		snap := o.Snapshot()
 		if snap.FromOperationalSettings {
@@ -3406,6 +3418,26 @@ func (o *OperationalSettings) FailedMessageRetentionDays() int {
 		return DefaultFailedMessageRetentionDays
 	}
 	return *ms.FailedMessageRetentionDays
+}
+
+// Voice returns the resolved Hub Voice provider settings (the "voice"
+// section). Returns opsettings.DefaultVoiceSettings (fail-closed unconfigured)
+// when the section is absent or malformed.
+//
+// Hot-reloadable: reads from the DB-backed cache.
+func (o *OperationalSettings) Voice() opsettings.VoiceSettings {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+
+	state, ok := o.cache[opsettings.VoiceSectionName]
+	if !ok || state.Malformed {
+		return opsettings.DefaultVoiceSettings()
+	}
+	cfg, err := opsettings.ParseVoiceDoc(state.Value)
+	if err != nil {
+		return opsettings.DefaultVoiceSettings()
+	}
+	return cfg
 }
 
 // ChatRetention returns the resolved chat retention settings (the

@@ -83,11 +83,17 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 	if p == nil {
 		return nil
 	}
+	var phrases []string
+	if len(p.VoiceHotwordPhrases) > 0 {
+		phrases = append([]string(nil), p.VoiceHotwordPhrases...)
+	}
 	return &entschema.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
 		Timezone:                    p.Timezone,
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
+		VoiceMode:                   p.VoiceMode,
+		VoiceHotwordPhrases:         phrases,
 	}
 }
 
@@ -96,11 +102,17 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 	if p == nil {
 		return nil
 	}
+	var phrases []string
+	if len(p.VoiceHotwordPhrases) > 0 {
+		phrases = append([]string(nil), p.VoiceHotwordPhrases...)
+	}
 	return &store.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
 		Timezone:                    p.Timezone,
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
+		VoiceMode:                   p.VoiceMode,
+		VoiceHotwordPhrases:         phrases,
 	}
 }
 

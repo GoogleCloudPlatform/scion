@@ -10025,6 +10025,12 @@ func (s *Server) registerRoutes() {
 	// Gated behind hub.voice_mode; returns 404 before upgrade when disabled.
 	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
 
+	// Voice Mode Hub-admin provider configuration (ptone/scion#12328).
+	// Reads require hub.config.read; writes require hub.config.update + interactive session.
+	s.mux.HandleFunc("GET /api/v1/admin/voice", s.guarded("GET /api/v1/admin/voice", s.handleAdminVoice))
+	s.mux.HandleFunc("PUT /api/v1/admin/voice", s.guarded("PUT /api/v1/admin/voice", s.handleAdminVoice))
+	s.mux.HandleFunc("DELETE /api/v1/admin/voice", s.guarded("DELETE /api/v1/admin/voice", s.handleAdminVoice))
+
 	// SCIM 2.0 provisioning admin control plane (GoogleCloudPlatform/scion#6159).
 	// Gated behind hub.scim_provisioning; super-admin only (hub.scim.read / hub.scim.update).
 	s.mux.HandleFunc("GET /api/v1/admin/scim/config", s.guarded("GET /api/v1/admin/scim/config", s.requireExperiment(experiments.SCIMProvisioning, s.handleGetSCIMConfig)))

@@ -77,6 +77,7 @@ func TestSectionHasKoanfPaths(t *testing.T) {
 
 		"agent_delegation_policy": true,
 		"chat_retention":          true,
+		"voice":                   true,
 		"decision_retention":      true,
 		AgentLimitsSectionName:    true,
 		RuleProposalsSectionName:  true,
