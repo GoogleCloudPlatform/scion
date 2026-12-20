@@ -47,6 +47,17 @@ func TestMaterializeBundledResources_SeedsAllResources(t *testing.T) {
 		t.Errorf("unexpected error checking system-prompt.md: %v", err)
 	}
 
+	// Verify the scion-tutor built-in template was seeded with its prompt and instructions.
+	tutorDir := filepath.Join(globalDir, "templates", "scion-tutor")
+	for _, name := range []string{"scion-agent.yaml", "agents.md", "system-prompt.md"} {
+		info, err := os.Stat(filepath.Join(tutorDir, name))
+		if err != nil {
+			t.Errorf("expected %s in scion-tutor template: %v", name, err)
+		} else if info.Size() == 0 {
+			t.Errorf("expected %s in scion-tutor template to be non-empty", name)
+		}
+	}
+
 	// Verify all bundled harness-configs were seeded.
 	for _, res := range resources.BuiltinHarnessConfigs() {
 		configPath := filepath.Join(globalDir, "harness-configs", res.Name, "config.yaml")
