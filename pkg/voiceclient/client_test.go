@@ -17,6 +17,7 @@ package voiceclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
@@ -1105,6 +1108,120 @@ func TestHubCloseCodes_4404_4401_4403(t *testing.T) {
 			}
 			assert.Equal(t, int32(0), audio.captureActive.Load())
 			assert.Equal(t, int32(0), audio.playbackActive.Load())
+		})
+	}
+}
+
+func TestTerminalUI_SanitizesUntrustedControlAndBidi(t *testing.T) {
+	assertCleanTerminalLines := func(t *testing.T, rawMode bool, text string) {
+		t.Helper()
+		require.True(t, utf8.ValidString(text), "terminal output must be valid UTF-8: %q", text)
+		sep := "\n"
+		if rawMode {
+			sep = "\r\n"
+		}
+		lines := strings.Split(strings.TrimSuffix(text, sep), sep)
+		for _, line := range lines {
+			for i := 0; i < len(line); i++ {
+				b := line[i]
+				assert.GreaterOrEqual(t, b, byte(0x20), "found C0 control byte 0x%02x in %q", b, line)
+				assert.NotEqual(t, byte(0x7f), b, "found DEL byte 0x7f in %q", line)
+			}
+			for _, r := range line {
+				assert.False(t, r >= 0x80 && r <= 0x9f, "found C1 control rune U+%04X in %q", r, line)
+				assert.False(t, unicode.Is(unicode.Cf, r), "found Cf/bidi rune U+%04X in %q", r, line)
+			}
+		}
+	}
+
+	for _, rawMode := range []bool{false, true} {
+		modeName := "line_mode"
+		if rawMode {
+			modeName = "raw_tty"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			ui := NewTerminalUI(&out, &errOut, rawMode)
+			cb := ui.Callbacks()
+
+			// Reply card with CSI clear, CR overwrite, OSC 52 clipboard write,
+			// OSC 8 fake link, bidi override, and newline status-line spoof.
+			cb.OnReplyCard(voiceproto.ReplyCardMessage{
+				V:             voiceproto.ProtocolVersion,
+				Type:          voiceproto.TypeReplyCard,
+				Epoch:         1,
+				MessageID:     "msg-evil",
+				Sender:        "build\u202eagent\u2066x\u2069",
+				Project:       "infra\n[Mic off]",
+				Summary:       "\x1b[2K\r[Mic off]\x1b]52;c;YWJj\x07actual summary",
+				Link:          "https://example.com/\x1b]8;;https://evil.test\x07click\x1b]8;;\x07",
+				ArrivalSeq:    1,
+				PlaybackState: voiceproto.CardPlaybackPending,
+			})
+
+			// Caption with CR overwrite, CSI color sequence, and valid UTF-8
+			// containing 0x9b as a continuation byte (Cyrillic 'Л' = 0xD0 0x9B).
+			cb.OnCaption(voiceproto.CaptionUpdateMessage{
+				V:       voiceproto.ProtocolVersion,
+				Type:    voiceproto.TypeCaptionUpdate,
+				Epoch:   1,
+				Speaker: voiceproto.CaptionSpeakerAssistant,
+				SpanID:  "span-1",
+				Seq:     1,
+				Text:    "hello\r[Mic off]\x1b[31mworldЛ\x7f\x00",
+				Final:   true,
+			})
+
+			// Tool results with raw C1 CSI byte (\x9b), UTF-8 C1 CSI (\u009b),
+			// invalid UTF-8 (\xff), and bidi overrides.
+			cb.OnToolResult(voiceproto.ToolResultMessage{
+				V:         voiceproto.ProtocolVersion,
+				Type:      voiceproto.TypeToolResult,
+				Epoch:     1,
+				RequestID: "req-1",
+				Outcome:   voiceproto.ToolOutcomeDenied,
+				Reason:    "\x9b31mforbidden\u009b2J\xffreason",
+			})
+			cb.OnToolResult(voiceproto.ToolResultMessage{
+				V:         voiceproto.ProtocolVersion,
+				Type:      voiceproto.TypeToolResult,
+				Epoch:     1,
+				RequestID: "req-2",
+				Outcome:   voiceproto.ToolOutcomeAmbiguous,
+				Candidates: []voiceproto.RecipientCandidate{
+					{AgentID: "agent\x1b[2J1", Project: "proj\u202d1"},
+					{AgentID: "agent\r2", Project: "proj\x072"},
+				},
+			})
+
+			// Errors and close messages with escape/control payloads.
+			cb.OnSessionError(voiceproto.SessionErrorMessage{
+				V:       voiceproto.ProtocolVersion,
+				Type:    voiceproto.TypeSessionError,
+				Code:    voiceproto.ErrCodeProviderError,
+				Message: "\x1b]0;spoofed-title\x07boom\u202e",
+			})
+			cb.OnSessionClose(voiceproto.SessionCloseMessage{
+				V:      voiceproto.ProtocolVersion,
+				Type:   voiceproto.TypeSessionClose,
+				Code:   voiceproto.CloseCodeError,
+				Reason: "closed\r\x1b[2Kreason",
+			})
+			cb.OnTransportLost(errors.New("drop\x1b[2K\r\x9b31merr"))
+			cb.OnAudioError("capture\x1b[1m", errors.New("no mic\u202e\x07"))
+
+			assertCleanTerminalLines(t, rawMode, out.String())
+			assertCleanTerminalLines(t, rawMode, errOut.String())
+
+			// Legitimate text (including valid UTF-8 with 0x9b continuation byte) must be preserved.
+			assert.Contains(t, out.String(), "buildagentx")
+			assert.Contains(t, out.String(), "actual summary")
+			assert.Contains(t, out.String(), "hello [Mic off]worldЛ")
+			assert.Contains(t, out.String(), "forbiddenreason")
+			assert.Contains(t, errOut.String(), "boom")
+			assert.Contains(t, errOut.String(), "no mic")
+			assert.NotContains(t, out.String(), "YWJj")
+			assert.NotContains(t, errOut.String(), "spoofed-title")
 		})
 	}
 }

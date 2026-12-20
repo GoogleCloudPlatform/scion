@@ -21,13 +21,109 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
+
+// terminalEscapeRe matches ANSI CSI, OSC, DCS/SOS/PM/APC, 2-byte ESC sequences,
+// and UTF-8 encoded C1 CSI (U+009B) / OSC (U+009D) sequences.
+var terminalEscapeRe = regexp.MustCompile(
+	"\x1b\\[[0-9;?]*[ -/]*[@-~]" +
+		"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?" +
+		"|\x1b[PX^_][^\x1b]*(?:\x1b\\\\)?" +
+		"|\x1b[@-Z\\\\-_]" +
+		"|\u009b[0-9;?]*[ -/]*[@-~]" +
+		"|\u009d[^\x07\u009c\x1b]*(?:\x07|\u009c|\x1b\\\\)?",
+)
+
+// stripRawC1Sequences removes raw 8-bit C1 CSI (0x9b) and OSC (0x9d) byte
+// sequences that are not part of a valid UTF-8 multi-byte rune.
+func stripRawC1Sequences(s string) string {
+	if strings.IndexByte(s, 0x9b) < 0 && strings.IndexByte(s, 0x9d) < 0 {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r != utf8.RuneError || size != 1 {
+			out = append(out, s[i:i+size]...)
+			i += size
+			continue
+		}
+		switch s[i] {
+		case 0x9b:
+			// CSI parameters [0x30-0x3f]* intermediates [0x20-0x2f]* final [0x40-0x7e]
+			j := i + 1
+			for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
+				j++
+			}
+			for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+				j++
+			}
+			if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+				j++
+			}
+			i = j
+		case 0x9d:
+			// OSC terminated by BEL (0x07), raw ST (0x9c), or ESC \
+			j := i + 1
+			for j < len(s) {
+				if s[j] == 0x07 || s[j] == 0x9c {
+					j++
+					break
+				}
+				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+					j += 2
+					break
+				}
+				j++
+			}
+			i = j
+		default:
+			out = append(out, s[i])
+			i++
+		}
+	}
+	return string(out)
+}
+
+// sanitizeTerminal strips ANSI/OSC/C1 escape sequences, C0/C1 control
+// characters, DEL, Unicode format/bidi characters, and invalid UTF-8 bytes
+// from untrusted text before rendering to a terminal. Line breaks and tabs
+// are folded to spaces so server- or agent-authored text cannot spoof status
+// lines or overwrite the visible mic state label.
+func sanitizeTerminal(s string) string {
+	s = stripRawC1Sequences(s)
+	s = terminalEscapeRe.ReplaceAllString(s, "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		i += size
+		switch {
+		case r == '\r' || r == '\n' || r == '\t' || r == '\u2028' || r == '\u2029':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			continue
+		case unicode.Is(unicode.Cf, r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 // TerminalConfig configures an interactive terminal session for scion live.
 type TerminalConfig struct {
@@ -86,34 +182,38 @@ func (u *TerminalUI) Callbacks() Callbacks {
 		},
 		OnReady: func(msg voiceproto.SessionReadyMessage) {
 			u.printf("Connected to Scion Voice (session %s, epoch %d, %dHz PCM16, %dms frames).",
-				msg.SessionID, msg.Epoch, msg.Audio.SampleRateHz, msg.Audio.FrameDurationMs)
+				sanitizeTerminal(msg.SessionID), msg.Epoch, msg.Audio.SampleRateHz, msg.Audio.FrameDurationMs)
 			u.printf("Controls: [Space] push-to-talk / release  [s] stop & send  [c/Esc] cancel  [x] stop playback  [q/Ctrl+C] quit")
 		},
 		OnToolResult: func(msg voiceproto.ToolResultMessage) {
 			switch msg.Outcome {
 			case voiceproto.ToolOutcomeAccepted:
-				u.printf("Sent to %s (%s) [message %s]", msg.Recipient, msg.Project, msg.MessageID)
+				u.printf("Sent to %s (%s) [message %s]",
+					sanitizeTerminal(msg.Recipient), sanitizeTerminal(msg.Project), sanitizeTerminal(msg.MessageID))
 			case voiceproto.ToolOutcomeAmbiguous:
 				names := make([]string, 0, len(msg.Candidates))
 				for _, c := range msg.Candidates {
-					label := c.AgentID
+					label := sanitizeTerminal(c.AgentID)
 					if c.Project != "" {
-						label += " (" + c.Project + ")"
+						label += " (" + sanitizeTerminal(c.Project) + ")"
 					}
 					names = append(names, label)
 				}
 				u.printf("Recipient ambiguous: %s", strings.Join(names, ", "))
 			case voiceproto.ToolOutcomeDenied:
-				u.printf("Request denied: %s", msg.Reason)
+				u.printf("Request denied: %s", sanitizeTerminal(msg.Reason))
 			case voiceproto.ToolOutcomeUnknown:
-				u.printf("Delivery status unknown: %s", msg.Reason)
+				u.printf("Delivery status unknown: %s", sanitizeTerminal(msg.Reason))
 			}
 		},
 		OnReplyCard: func(msg voiceproto.ReplyCardMessage) {
+			sender := sanitizeTerminal(msg.Sender)
+			project := sanitizeTerminal(msg.Project)
+			summary := sanitizeTerminal(msg.Summary)
 			if msg.Link != "" {
-				u.printf("Reply from %s (%s): %s [%s]", msg.Sender, msg.Project, msg.Summary, msg.Link)
+				u.printf("Reply from %s (%s): %s [%s]", sender, project, summary, sanitizeTerminal(msg.Link))
 			} else {
-				u.printf("Reply from %s (%s): %s", msg.Sender, msg.Project, msg.Summary)
+				u.printf("Reply from %s (%s): %s", sender, project, summary)
 			}
 		},
 		OnCaption: func(msg voiceproto.CaptionUpdateMessage) {
@@ -128,23 +228,25 @@ func (u *TerminalUI) Callbacks() Callbacks {
 			if msg.Interrupted {
 				suffix = " [interrupted]"
 			}
-			u.printf("%s: %s%s", prefix, msg.Text, suffix)
+			u.printf("%s: %s%s", prefix, sanitizeTerminal(msg.Text), suffix)
 		},
 		OnSessionError: func(msg voiceproto.SessionErrorMessage) {
-			u.errf("Session error (%s): %s", msg.Code, msg.Message)
+			u.errf("Session error (%s): %s", sanitizeTerminal(string(msg.Code)), sanitizeTerminal(msg.Message))
 		},
 		OnSessionClose: func(msg voiceproto.SessionCloseMessage) {
+			code := sanitizeTerminal(string(msg.Code))
 			if msg.Reason != "" {
-				u.printf("Session closed (%s): %s", msg.Code, msg.Reason)
+				u.printf("Session closed (%s): %s", code, sanitizeTerminal(msg.Reason))
 			} else {
-				u.printf("Session closed (%s)", msg.Code)
+				u.printf("Session closed (%s)", code)
 			}
 		},
 		OnTransportLost: func(err error) {
-			u.errf("Transport disconnected: %v (outbound audio discarded; reconnect and reactivate push-to-talk explicitly)", err)
+			u.errf("Transport disconnected: %s (outbound audio discarded; reconnect and reactivate push-to-talk explicitly)",
+				sanitizeTerminal(err.Error()))
 		},
 		OnAudioError: func(op string, err error) {
-			u.errf("Audio %s unavailable: %v", op, err)
+			u.errf("Audio %s unavailable: %s", sanitizeTerminal(op), sanitizeTerminal(err.Error()))
 		},
 	}
 }
@@ -242,28 +344,28 @@ func handleTerminalCommand(ctx context.Context, client *Client, ui *TerminalUI, 
 	case "toggle", "t", "talk":
 		if client.MicState() == voiceproto.MicStateSending {
 			if err := client.StopTalk(voiceproto.InputEndRelease); err != nil {
-				ui.errf("Stop talk failed: %v", err)
+				ui.errf("Stop talk failed: %s", sanitizeTerminal(err.Error()))
 			}
 		} else {
 			if err := client.StartTalk(ctx); err != nil && !errors.Is(err, ErrAlreadyTalking) {
-				ui.errf("Start talk failed: %v", err)
+				ui.errf("Start talk failed: %s", sanitizeTerminal(err.Error()))
 			}
 		}
 	case "start":
 		if err := client.StartTalk(ctx); err != nil && !errors.Is(err, ErrAlreadyTalking) {
-			ui.errf("Start talk failed: %v", err)
+			ui.errf("Start talk failed: %s", sanitizeTerminal(err.Error()))
 		}
 	case "stop", "s", "release":
 		if err := client.StopTalk(voiceproto.InputEndStop); err != nil {
-			ui.errf("Stop talk failed: %v", err)
+			ui.errf("Stop talk failed: %s", sanitizeTerminal(err.Error()))
 		}
 	case "cancel", "c":
 		if err := client.CancelTalk(); err != nil {
-			ui.errf("Cancel talk failed: %v", err)
+			ui.errf("Cancel talk failed: %s", sanitizeTerminal(err.Error()))
 		}
 	case "stop-playback", "x":
 		if err := client.CancelPlayback("user_stop"); err != nil {
-			ui.errf("Cancel playback failed: %v", err)
+			ui.errf("Cancel playback failed: %s", sanitizeTerminal(err.Error()))
 		}
 	case "q", "quit", "exit":
 		return true
