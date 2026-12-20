@@ -112,8 +112,10 @@ RUN /opt/scion-image-build/lib/install-core-toolchain.sh chromium
 # `gcsfuse`, so without this every GCS volume mount on a thick image fails at
 # runtime, far from the cause.
 RUN /opt/scion-image-build/lib/install-core-toolchain.sh gcsfuse
-# Present already (/usr/bin/gcloud, /usr/bin/kubectl) — both steps detect and
-# skip rather than laying down a second copy at a different path.
+# /usr/bin/gcloud and /usr/bin/kubectl are already present and skipped rather
+# than laying down a second copy at a different path, while step_gcloud still
+# installs google-cloud-cli-gke-gcloud-auth-plugin if gke-gcloud-auth-plugin is
+# absent (required by GKE 1.26+ kubeconfigs).
 RUN /opt/scion-image-build/lib/install-core-toolchain.sh gcloud
 RUN /opt/scion-image-build/lib/install-core-toolchain.sh kubectl
 
