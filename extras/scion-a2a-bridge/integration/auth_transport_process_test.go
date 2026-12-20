@@ -206,7 +206,7 @@ func serveHubProcess(t *testing.T, address string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	// Restarted hub helpers reopen a database already migrated by the same
 	// test binary. Skipping redundant AutoMigrate avoids ~12s+ of Atlas schema
 	// inspection/diffing over modernc.org/sqlite under -race while still
@@ -412,7 +412,7 @@ func serveScionA2ABridgeProcess(t *testing.T, address, replica string, authCfg b
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stateStore.Close()
+	defer func() { _ = stateStore.Close() }()
 	hubURL := os.Getenv("SCION_TEST_HUB_URL")
 	adminClient, err := hubclient.New(hubURL, hubclient.WithBearerToken("unused-admin-token"))
 	if err != nil {
@@ -459,12 +459,12 @@ func serveHABridgeProcess(t *testing.T, address, replica string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stateStore.Close()
+	defer func() { _ = stateStore.Close() }()
 	sdkStore, err := bridge.NewPostgresTaskStoreWithDB(stateStore.DB())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sdkStore.Close()
+	defer func() { _ = sdkStore.Close() }()
 
 	hubURL := os.Getenv("SCION_TEST_HUB_URL")
 	adminClient, err := hubclient.New(hubURL, hubclient.WithBearerToken("unused-admin-token"))
@@ -567,7 +567,7 @@ func serveControlGRPCProcess(t *testing.T, address string) {
 	}
 	listener := inheritedHelperListener(t, address)
 	broker := refbroker.New(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	defer broker.Close()
+	defer func() { _ = broker.Close() }()
 	server := grpc.NewServer(
 		grpc.UnaryInterceptor(grpcbroker.UnaryAuthInterceptor(validator)),
 		grpc.StreamInterceptor(grpcbroker.StreamAuthInterceptor(validator)),
@@ -598,7 +598,7 @@ func fetchMintedToken(t *testing.T, fakeGoogleURL string, values url.Values) str
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var payload map[string]string
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
@@ -615,7 +615,7 @@ func getJSON[T any](t *testing.T, endpoint string) T {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(response.Body)
 		t.Fatalf("GET %s: status %d: %s", endpoint, response.StatusCode, body)
@@ -639,7 +639,7 @@ func postBearer(t *testing.T, endpoint, bearer, body string) (int, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	data, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -768,7 +768,7 @@ func TestColdReplicaAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	_ = response.Body.Close()
 	hub2 := topology.start(t, processSpec{Name: "hub-restarted", Mode: "hub", ReplicaID: "hub-restarted", Env: map[string]string{
 		"SCION_TEST_FAKE_GOOGLE_URL":  fakeGoogle.URL(),
 		"SCION_TEST_HUB_DATABASE":     databasePath,
@@ -816,7 +816,7 @@ func TestGEEnvelopeCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close()
 		if response.StatusCode != http.StatusOK || !json.Valid(body) {
 			t.Fatalf("discovery %s status=%d body=%s", path, response.StatusCode, body)
 		}

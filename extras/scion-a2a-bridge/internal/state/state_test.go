@@ -35,7 +35,7 @@ func newTestSQLiteStore(t *testing.T) Store {
 	if err != nil {
 		t.Fatalf("NewSQLite: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 
@@ -61,7 +61,7 @@ func newTestPostgresStore(t *testing.T, suffix string) Store {
 		s.db.Exec("DELETE FROM a2a_task_events WHERE task_id LIKE $1", likePattern)
 		s.db.Exec("DELETE FROM a2a_tasks WHERE id LIKE $1", likePattern)
 		s.db.Exec("DELETE FROM a2a_contexts WHERE context_id LIKE $1", likePattern)
-		s.Close()
+		_ = s.Close()
 	})
 	return s
 }
@@ -530,7 +530,7 @@ func runStoreTests(t *testing.T, suffix string, newStore func(t *testing.T) Stor
 			if err != nil {
 				t.Fatalf("NewPostgres (isolated schema %s): %v", schemaName, err)
 			}
-			t.Cleanup(func() { isoStore.Close() })
+			t.Cleanup(func() { _ = isoStore.Close() })
 
 			s = isoStore // Use isolated store for the rest of this test.
 		}
@@ -594,13 +594,13 @@ func TestMigrateIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first NewSQLite: %v", err)
 	}
-	s1.Close()
+	_ = s1.Close()
 
 	s2, err := NewSQLite(dbPath)
 	if err != nil {
 		t.Fatalf("second NewSQLite (idempotent migration): %v", err)
 	}
-	s2.Close()
+	_ = s2.Close()
 }
 
 // TestNewInvalidPath verifies that NewSQLite returns an error for a bad path.

@@ -652,7 +652,7 @@ func newFedUserTestServer(t *testing.T, hub *fedUserHub, configure ...func(*Conf
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://bridge.example.com"},
@@ -738,7 +738,7 @@ func sendAsyncTo(t *testing.T, ts *httptest.Server, projectSlug, agentSlug, toke
 			done <- [2]interface{}{0, err.Error()}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(resp.Body)
 		done <- [2]interface{}{resp.StatusCode, string(body)}
 	}()
@@ -1144,7 +1144,7 @@ func TestFederatedUserAgentCards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
 	}

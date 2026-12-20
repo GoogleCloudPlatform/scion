@@ -45,7 +45,7 @@ func testPostgresTaskStore(t *testing.T) *PostgresTaskStore {
 		t.Fatalf("NewPostgresTaskStore: %v", err)
 	}
 	t.Cleanup(func() {
-		store.Close()
+		_ = store.Close()
 	})
 	return store
 }
@@ -230,14 +230,14 @@ func TestPostgresTaskStoreCrossReplicaCreateReadList(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
-		storeA.Close()
+		_ = storeA.Close()
 	})
 
 	storeB, err := NewPostgresTaskStore(url)
 	if err != nil {
 		t.Fatalf("NewPostgresTaskStore (B): %v", err)
 	}
-	t.Cleanup(func() { storeB.Close() })
+	t.Cleanup(func() { _ = storeB.Close() })
 
 	ctx := ctxForRoute("proj-x", "agent-x")
 
@@ -296,14 +296,14 @@ func TestPostgresTaskStoreCrossReplicaCancelContinue(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
-		storeA.Close()
+		_ = storeA.Close()
 	})
 
 	storeB, err := NewPostgresTaskStore(url)
 	if err != nil {
 		t.Fatalf("storeB: %v", err)
 	}
-	t.Cleanup(func() { storeB.Close() })
+	t.Cleanup(func() { _ = storeB.Close() })
 
 	ctx := ctxForRoute("proj-y", "agent-y")
 
@@ -566,7 +566,7 @@ func TestPostgresTaskStoreRestartRecovery(t *testing.T) {
 	if _, err := store1.Create(ctx, task); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	store1.Close()
+	_ = store1.Close()
 
 	// Phase 2: reopen (simulating restart) and verify.
 	store2, err := NewPostgresTaskStore(url)
@@ -576,7 +576,7 @@ func TestPostgresTaskStoreRestartRecovery(t *testing.T) {
 	t.Cleanup(func() {
 		// Scoped cleanup using the open store2 connection (store1 is closed).
 		store2.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
-		store2.Close()
+		_ = store2.Close()
 	})
 
 	stored, err := store2.Get(ctx, a2a.TaskID(taskID))

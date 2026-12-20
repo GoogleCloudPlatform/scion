@@ -149,7 +149,7 @@ func TestPostgresStateMigrationLockScopesByDatabaseAndSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connA.Close(ctx)
+	defer func() { _ = connA.Close(ctx) }()
 	tx, err := connA.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestPostgresStateMigrationFailureAndProcessCancellationReleaseLock(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 
 	if _, err := conn.Exec(ctx, `CREATE VIEW a2a_tasks AS SELECT 1 AS incompatible`); err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestPostgresStateMigrationExistingDataIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.Close()
+	defer func() { _ = second.Close() }()
 	var count int
 	if err := second.DB().QueryRow(`SELECT COUNT(*) FROM a2a_contexts WHERE context_id = 'migration-canary'`).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func assertNoMigrationAdvisoryLocks(t *testing.T, dsn, applicationName string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	var held int
 	if err := conn.QueryRow(ctx, `
 		SELECT COUNT(*)

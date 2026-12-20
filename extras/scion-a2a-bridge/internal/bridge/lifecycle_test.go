@@ -53,7 +53,7 @@ func newLifecycleTestBridge(t *testing.T, opts ...func(*lifecycleTestOpts)) (*Br
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &Config{

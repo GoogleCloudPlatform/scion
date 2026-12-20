@@ -54,7 +54,7 @@ func newTestBridge(t *testing.T) *Bridge {
 	b := New(store, nil, nil, cfg, nil, log)
 	t.Cleanup(func() {
 		b.Shutdown()
-		store.Close()
+		_ = store.Close()
 	})
 	return b
 }
@@ -76,7 +76,7 @@ func TestPushDispatcherSendsWebhook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	now := time.Now()
 	store.CreateTask(context.Background(), &state.Task{
@@ -137,7 +137,7 @@ func TestPushDispatcherAuthScheme(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -182,7 +182,7 @@ func TestPushDispatcherRetriesOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// PushRetryMax=1 means: 1 initial attempt + 1 retry = 2 total, with 2s backoff.
 	cfg := &Config{Timeouts: TimeoutConfig{PushRetryMax: 1}}
@@ -218,7 +218,7 @@ func TestPushDispatcherDeletesOnPermanentError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	now := time.Now()
 	store.CreateTask(context.Background(), &state.Task{
@@ -268,7 +268,7 @@ func TestPushDispatcherKeepsConfigOnServerError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	now := time.Now()
 	store.CreateTask(context.Background(), &state.Task{
@@ -314,7 +314,7 @@ func TestPushDispatcherWebhookPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{Timeouts: TimeoutConfig{PushRetryMax: 0}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

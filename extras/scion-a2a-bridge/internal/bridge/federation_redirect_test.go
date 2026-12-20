@@ -650,7 +650,7 @@ func TestFederatedUserGet_RequestFailureOmitsURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := "http://" + ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 
 	err = federationCallSites["federatedUserGet"](t, newFederationTestBridge(t, endpoint))
 	if err == nil {
@@ -749,7 +749,7 @@ func TestCallerHubClient_RequestFailureOmitsUserInformation(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := "http://" + ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 	if err := ValidateConfig(validBridgeConfig(endpoint)); err != nil {
 		t.Fatalf("ValidateConfig(%q): %v", endpoint, err)
 	}
