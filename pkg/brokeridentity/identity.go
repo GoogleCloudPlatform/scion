@@ -74,7 +74,25 @@ var (
 // InstanceKeyPattern is the frozen shape of an instance key.
 const InstanceKeyPattern = `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
 
-var instanceKeyRe = regexp.MustCompile(InstanceKeyPattern)
+var (
+	instanceKeyRe = regexp.MustCompile(InstanceKeyPattern)
+
+	// Distinct fixed UUIDv5 namespaces for deterministic co-located flat
+	// identities on ephemeral filesystems (frozen once generated; never equal
+	// to each other or cloudRunLogicalBrokerNamespace).
+	flatDeterministicBrokerNamespace = uuid.MustParse("7c6b9a1e-4b3e-4e92-8a41-6b2c5d8f0a11")
+	flatDeterministicTargetNamespace = uuid.MustParse("3f2a8d7c-9e14-4c65-b108-2d9e7a4c5b22")
+)
+
+// LoadOrCreateOptions configures optional behavior of LoadOrCreateWithOptions.
+type LoadOrCreateOptions struct {
+	// DeterministicSeed, when non-empty, derives the first-boot
+	// RuntimeBrokerID and RuntimeTarget.ID deterministically via UUIDv5 from
+	// (DeterministicSeed, key, ScopeIdentity(observed)) instead of minting
+	// random UUIDv4s. An existing on-disk identity.json always takes precedence
+	// and is never overwritten.
+	DeterministicSeed string
+}
 
 // ValidInstanceKey reports whether key matches InstanceKeyPattern.
 func ValidInstanceKey(key string) bool { return instanceKeyRe.MatchString(key) }
@@ -160,6 +178,12 @@ func ReadExisting(dir, key string) (*Identity, error) {
 // with VerifyScope. legacyBrokerIDs lists every legacy Runtime Broker ID the
 // caller can see; the instance ID must differ from all of them.
 func LoadOrCreate(dir, key, targetType string, observed ExecutionScope, legacyBrokerIDs []string) (*Identity, error) {
+	return LoadOrCreateWithOptions(dir, key, targetType, observed, legacyBrokerIDs, LoadOrCreateOptions{})
+}
+
+// LoadOrCreateWithOptions behaves like LoadOrCreate with optional behavior
+// controlled by opts.
+func LoadOrCreateWithOptions(dir, key, targetType string, observed ExecutionScope, legacyBrokerIDs []string, opts LoadOrCreateOptions) (*Identity, error) {
 	if !ValidInstanceKey(key) {
 		return nil, fmt.Errorf("invalid instance key %q", key)
 	}
@@ -190,7 +214,7 @@ func LoadOrCreate(dir, key, targetType string, observed ExecutionScope, legacyBr
 			return nil, fmt.Errorf("%w: identity state for instance %q is missing but other state exists; restore it or remove the directory to register a new Runtime Broker (%s)",
 				ErrIdentityMissing, key, dir)
 		}
-		id, err = mint(dir, path, key, targetType, observed)
+		id, err = mint(dir, path, key, targetType, observed, opts.DeterministicSeed)
 		if err != nil {
 			return nil, err
 		}
@@ -245,7 +269,7 @@ func isFirstBoot(dir string) (bool, error) {
 	return true, nil
 }
 
-func mint(dir, path, key, targetType string, observed ExecutionScope) (*Identity, error) {
+func mint(dir, path, key, targetType string, observed ExecutionScope, deterministicSeed string) (*Identity, error) {
 	if targetType != TargetTypeDocker && targetType != TargetTypeKubernetes && targetType != TargetTypeCloudRun {
 		return nil, fmt.Errorf("unsupported runtime target type %q", targetType)
 	}
@@ -253,14 +277,22 @@ func mint(dir, path, key, targetType string, observed ExecutionScope) (*Identity
 		return nil, fmt.Errorf("%w: observed scope type %q does not match target type %q",
 			ErrExecutionScopeUnidentified, observed.Type, targetType)
 	}
-	if _, err := ScopeIdentity(observed); err != nil {
+	scopeID, err := ScopeIdentity(observed)
+	if err != nil {
 		return nil, err
+	}
+	brokerID := uuid.NewString()
+	targetID := uuid.NewString()
+	if seed := strings.TrimSpace(deterministicSeed); seed != "" {
+		input := []byte(seed + "\x00" + key + "\x00" + scopeID)
+		brokerID = uuid.NewSHA1(flatDeterministicBrokerNamespace, input).String()
+		targetID = uuid.NewSHA1(flatDeterministicTargetNamespace, input).String()
 	}
 	id := &Identity{
 		SchemaVersion:   SchemaVersion,
 		InstanceKey:     key,
-		RuntimeBrokerID: uuid.NewString(),
-		RuntimeTarget:   api.RuntimeTargetDescriptor{ID: uuid.NewString(), Type: targetType},
+		RuntimeBrokerID: brokerID,
+		RuntimeTarget:   api.RuntimeTargetDescriptor{ID: targetID, Type: targetType},
 		ExecutionScope:  observed,
 		CreatedAt:       time.Now().UTC().Truncate(time.Second),
 	}

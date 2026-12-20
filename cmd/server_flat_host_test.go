@@ -1043,3 +1043,210 @@ func TestColocatedFlatActivation_LocalLockRefusesConcurrentAndAllowsCrashRestart
 	assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, hubTS.URL, id, firstSecret))
 	assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hubTS.URL, id, restartedSecret))
 }
+
+func hostedRolloutTestHost(
+	t *testing.T,
+	hubSrv *hub.Server,
+	globalDir string,
+	locks *colocatedFlatLocks,
+	seed string,
+	allowTakeover bool,
+	scope brokeridentity.ExecutionScope,
+	inst config.V1RuntimeBrokerInstanceConfig,
+) *brokerhost.Host {
+	t.Helper()
+	h, err := brokerhost.New(brokerhost.Config{
+		GlobalDir:                 globalDir,
+		Instances:                 []config.V1RuntimeBrokerInstanceConfig{inst},
+		Mode:                      brokerhost.ModeColocated,
+		DeterministicIdentitySeed: seed,
+		NewRuntime: func(_ context.Context, _ config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
+			return &runtime.DockerRuntime{}, nil
+		},
+		ProbeScope: func(_ context.Context, _ config.V1RuntimeBrokerInstanceConfig, _ runtime.Runtime) (brokeridentity.ExecutionScope, error) {
+			return scope, nil
+		},
+		Activator: &colocatedFlatActivator{
+			hubSrv:                     hubSrv,
+			globalDir:                  globalDir,
+			locks:                      locks,
+			endpoint:                   "http://127.0.0.1:9800/",
+			allowHostedRolloutTakeover: allowTakeover,
+		},
+		BuildServer: func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
+			cfg := runtimebroker.DefaultServerConfig()
+			cfg.BrokerID = ic.Identity.RuntimeBrokerID
+			cfg.StateDir = filepath.Join(globalDir, "state", ic.Identity.RuntimeBrokerID)
+			cfg.FlatInstance = &runtimebroker.FlatInstanceConfig{Identity: ic.Identity, Instance: ic.Instance, HubInProcess: true}
+			return runtimebroker.New(cfg, ic.Manager, ic.Runtime, config.RuntimeBuildRecord{}), nil
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, h.Prepare(context.Background()))
+	return h
+}
+
+// TestColocatedFlatActivation_HostedRolloutTakeover verifies deterministic flat
+// identity across wiped emptyDirs and controlled rollout takeover for hosted
+// Kubernetes embedded flat brokers:
+// (a) pod-2 rollout takeover within 90s succeeds for a hosted K8s embedded flat row;
+// (b) same-host file lock still refuses concurrent processes;
+// (c) non-hosted and Docker targets still refuse within 90s;
+// (d) legacy (non-flat) and non-embedded rows are never taken over.
+func TestColocatedFlatActivation_HostedRolloutTakeover(t *testing.T) {
+	ctx := context.Background()
+	k8sInst := config.V1RuntimeBrokerInstanceConfig{
+		Key:  "kubernetes",
+		Name: "Kubernetes",
+		RuntimeTarget: &config.V1RuntimeTargetConfig{
+			Type:      brokeridentity.TargetTypeKubernetes,
+			Namespace: "scion-agents",
+		},
+	}
+	k8sScope := brokeridentity.ExecutionScope{
+		Type: brokeridentity.TargetTypeKubernetes,
+		Kubernetes: &brokeridentity.KubernetesScope{
+			ClusterUID: "cluster-uid-rollout-1",
+			Namespace:  "scion-agents",
+		},
+	}
+
+	t.Run("pod2_rollout_takeover_within_90s_succeeds", func(t *testing.T) {
+		s := newTestStore(t)
+		pod1 := flatAuthTestHub(t, s)
+		pod2 := flatAuthTestHub(t, s)
+		require.NotEqual(t, pod1.InstanceID(), pod2.InstanceID())
+		hubTS := httptest.NewServer(pod1.Handler())
+		t.Cleanup(hubTS.Close)
+
+		// Pod 1 boots on a fresh emptyDir with deterministic seed.
+		dir1 := t.TempDir()
+		locks1 := &colocatedFlatLocks{}
+		t.Cleanup(func() { locks1.Stop(ctx) })
+		h1 := hostedRolloutTestHost(t, pod1, dir1, locks1, "hub-id-prod", true, k8sScope, k8sInst)
+		id1, secret1 := colocatedCredentials(t, h1)
+		require.Equal(t, http.StatusOK, hubSelfReadStatus(t, hubTS.URL, id1, secret1))
+
+		row1, err := s.GetRuntimeBroker(ctx, id1)
+		require.NoError(t, err)
+		require.NotNil(t, row1.ConnectedHubID)
+		assert.Equal(t, pod1.InstanceID(), *row1.ConnectedHubID)
+
+		// Pod 2 boots on a separate emptyDir during RollingUpdate (< 90s).
+		dir2 := t.TempDir()
+		locks2 := &colocatedFlatLocks{}
+		t.Cleanup(func() { locks2.Stop(ctx) })
+		h2 := hostedRolloutTestHost(t, pod2, dir2, locks2, "hub-id-prod", true, k8sScope, k8sInst)
+		id2, secret2 := colocatedCredentials(t, h2)
+		assert.Equal(t, id1, id2, "deterministic seed must yield identical broker ID across wiped emptyDirs")
+		assert.NotEqual(t, secret1, secret2, "rollout takeover must rotate the broker secret")
+		assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, hubTS.URL, id1, secret1))
+		assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hubTS.URL, id2, secret2))
+
+		row2, err := s.GetRuntimeBroker(ctx, id2)
+		require.NoError(t, err)
+		require.NotNil(t, row2.ConnectedHubID)
+		assert.Equal(t, pod2.InstanceID(), *row2.ConnectedHubID)
+	})
+
+	t.Run("same_host_file_lock_still_refuses", func(t *testing.T) {
+		s := newTestStore(t)
+		pod1 := flatAuthTestHub(t, s)
+		pod2 := flatAuthTestHub(t, s)
+		sharedDir := t.TempDir()
+
+		locks1 := &colocatedFlatLocks{}
+		t.Cleanup(func() { locks1.Stop(ctx) })
+		h1 := hostedRolloutTestHost(t, pod1, sharedDir, locks1, "hub-id-prod", true, k8sScope, k8sInst)
+		require.Len(t, h1.Active(), 1)
+
+		locks2 := &colocatedFlatLocks{}
+		t.Cleanup(func() { locks2.Stop(ctx) })
+		h2 := hostedRolloutTestHost(t, pod2, sharedDir, locks2, "hub-id-prod", true, k8sScope, k8sInst)
+		assert.Empty(t, h2.Active(), "local advisory file lock must fail closed even when hosted rollout takeover is enabled")
+		require.Len(t, h2.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, h2.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, h2.Status()[0].Reason)
+	})
+
+	t.Run("non_hosted_and_docker_still_refuse_within_90s", func(t *testing.T) {
+		// Non-hosted K8s (allowHostedRolloutTakeover == false) refuses.
+		s := newTestStore(t)
+		pod1 := flatAuthTestHub(t, s)
+		pod2 := flatAuthTestHub(t, s)
+		h1 := hostedRolloutTestHost(t, pod1, t.TempDir(), nil, "hub-id-prod", false, k8sScope, k8sInst)
+		require.Len(t, h1.Active(), 1)
+
+		h2 := hostedRolloutTestHost(t, pod2, t.TempDir(), nil, "hub-id-prod", false, k8sScope, k8sInst)
+		assert.Empty(t, h2.Active())
+		require.Len(t, h2.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, h2.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, h2.Status()[0].Reason)
+
+		// Docker target refuses even when allowHostedRolloutTakeover == true.
+		dockerScope := brokeridentity.ExecutionScope{
+			Type:   brokeridentity.TargetTypeDocker,
+			Docker: &brokeridentity.DockerScope{DaemonID: "daemon-1"},
+		}
+		d1 := hostedRolloutTestHost(t, pod1, t.TempDir(), nil, "hub-id-prod", true, dockerScope, colocatedTestInst)
+		require.Len(t, d1.Active(), 1)
+
+		d2 := hostedRolloutTestHost(t, pod2, t.TempDir(), nil, "hub-id-prod", true, dockerScope, colocatedTestInst)
+		assert.Empty(t, d2.Active(), "docker target must never use hosted rollout takeover")
+		require.Len(t, d2.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, d2.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, d2.Status()[0].Reason)
+	})
+
+	t.Run("legacy_and_non_embedded_rows_never_taken_over", func(t *testing.T) {
+		// Pre-compute the deterministic broker ID & target ID for k8sInst.
+		probe, err := brokeridentity.LoadOrCreateWithOptions(
+			brokeridentity.InstanceDir(t.TempDir(), k8sInst.Key),
+			k8sInst.Key,
+			brokeridentity.TargetTypeKubernetes,
+			k8sScope,
+			nil,
+			brokeridentity.LoadOrCreateOptions{DeterministicSeed: "hub-id-prod"},
+		)
+		require.NoError(t, err)
+
+		// Case 1: legacy (non-flat) row with the same ID.
+		sLegacy := newTestStore(t)
+		podLegacy := flatAuthTestHub(t, sLegacy)
+		otherHub := "other-hub-instance"
+		require.NoError(t, sLegacy.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+			ID:             probe.RuntimeBrokerID,
+			Name:           "Legacy Broker",
+			Slug:           "legacy-broker",
+			Status:         store.BrokerStatusOnline,
+			LastHeartbeat:  time.Now(),
+			ConnectedHubID: &otherHub,
+			RuntimeTarget:  nil, // legacy
+		}))
+		hLegacy := hostedRolloutTestHost(t, podLegacy, t.TempDir(), nil, "hub-id-prod", true, k8sScope, k8sInst)
+		assert.Empty(t, hLegacy.Active())
+		require.Len(t, hLegacy.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, hLegacy.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, hLegacy.Status()[0].Reason)
+
+		// Case 2: flat row without embedded broker role (e.g. remote flat broker).
+		sRemote := newTestStore(t)
+		podRemote := flatAuthTestHub(t, sRemote)
+		targetCopy := probe.RuntimeTarget
+		require.NoError(t, sRemote.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+			ID:             probe.RuntimeBrokerID,
+			Name:           "Remote Flat",
+			Slug:           "remote-flat",
+			Status:         store.BrokerStatusOnline,
+			LastHeartbeat:  time.Now(),
+			ConnectedHubID: &otherHub,
+			RuntimeTarget:  &targetCopy,
+			Labels:         map[string]string{"scion.broker_role": "remote"},
+		}))
+		hRemote := hostedRolloutTestHost(t, podRemote, t.TempDir(), nil, "hub-id-prod", true, k8sScope, k8sInst)
+		assert.Empty(t, hRemote.Active())
+		require.Len(t, hRemote.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, hRemote.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, hRemote.Status()[0].Reason)
+	})
+}

@@ -175,6 +175,10 @@ type Config struct {
 	Instances []config.V1RuntimeBrokerInstanceConfig
 	Mode      Mode
 	LegacyIDs []string
+	// DeterministicIdentitySeed, when non-empty, is passed to
+	// brokeridentity.LoadOrCreateWithOptions so ephemeral co-located hosted
+	// hubs derive a stable Runtime Broker ID and target ID across pod restarts.
+	DeterministicIdentitySeed string
 	// Precondition, when set, runs first for every instance in pass 1,
 	// before NewRuntime: a refused instance's runtime is never built, its
 	// scope never probed and its identity never read or minted.
@@ -363,7 +367,14 @@ func (h *Host) Prepare(ctx context.Context) error {
 			h.refuse(in, fmt.Errorf("flat Runtime Broker instance %q: %w", in.cfg.Key, err))
 			continue
 		}
-		id, err := brokeridentity.LoadOrCreate(brokeridentity.InstanceDir(h.cfg.GlobalDir, in.cfg.Key), in.cfg.Key, in.cfg.RuntimeTarget.Type, scope, h.cfg.LegacyIDs)
+		id, err := brokeridentity.LoadOrCreateWithOptions(
+			brokeridentity.InstanceDir(h.cfg.GlobalDir, in.cfg.Key),
+			in.cfg.Key,
+			in.cfg.RuntimeTarget.Type,
+			scope,
+			h.cfg.LegacyIDs,
+			brokeridentity.LoadOrCreateOptions{DeterministicSeed: h.cfg.DeterministicIdentitySeed},
+		)
 		if err != nil {
 			h.refuse(in, fmt.Errorf("flat Runtime Broker instance %q: %w", in.cfg.Key, err))
 			continue
