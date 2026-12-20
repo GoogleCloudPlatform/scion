@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -109,6 +110,32 @@ func TestUpdateAgentStatus_TerminalAgentReportGuard(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.from, got.Phase)
 			assert.Equal(t, "original", got.Message)
+		})
+	}
+}
+
+func TestUpdateAgentStatus_RequestedSignalStopLockedRow(t *testing.T) {
+	for _, code := range []int{129, 130, 143} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			ctx := context.Background()
+			s, projectID := newTestAgentStore(t)
+			a := makeAgent(projectID, "signal-stop")
+			a.Phase = "stopped"
+			require.NoError(t, s.CreateAgent(ctx, a))
+			_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+			require.NoError(t, err)
+			// A heartbeat classified from a stale running snapshot arrives
+			// after the requested stop is committed.
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				Phase: "error", Activity: "crashed", ExitCode: &code, ExitReason: "crashed",
+				Message: "Agent crashed", ReportSource: store.StatusReportSourceRuntime,
+			}))
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "stopped", got.Phase)
+			assert.Equal(t, "signaled", got.ExitReason)
+			assert.Equal(t, "Agent stopped", got.Message)
+			assert.NotEqual(t, "crashed", got.Activity)
 		})
 	}
 }

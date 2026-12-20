@@ -95,6 +95,15 @@ func RecoverStoppedSelfReport(agent *Agent, update *AgentStatusUpdate) {
 	}
 }
 
+// RequestedSignalStop recognizes a shell signal exit when the Hub requested
+// a stop or has already recorded the agent's own graceful shutdown report.
+// Platform-observed endings and limits stops keep their existing meaning.
+func RequestedSignalStop(agent *Agent, reason string, code *int) bool {
+	return (agent.RunIntent == RunIntentStopped || agent.ExitReason == string(state.ExitReasonSignaled)) &&
+		code != nil && state.IsGracefulStopExitCode(*code) &&
+		!IsHaltEvidence(reason) && !IsHaltEvidence(agent.ExitReason) && reason != string(state.ExitReasonLimitsExceeded)
+}
+
 // RuntimeHaltEligible reports whether an agent runtime name (the runtime's
 // Name()) is one whose end-of-run evidence the halt rule trusts: docker,
 // podman, container (Apple) and kubernetes. Empty, Cloud Run and other

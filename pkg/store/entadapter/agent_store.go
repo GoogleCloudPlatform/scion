@@ -2258,6 +2258,25 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 	}
 
+	// A requested stop may have landed after the heartbeat handler read
+	// the agent. Classify the signal on the locked row as well.
+	if statusOwned && isBrokerHeartbeat(su) && su.Phase == string(state.PhaseError) &&
+		store.RequestedSignalStop(sa, su.ExitReason, su.ExitCode) {
+		if current.Phase == string(state.PhaseError) {
+			store.DropReportedStatus(&su)
+			statusOwned = false
+		} else {
+			su.Phase = string(state.PhaseStopped)
+			su.Activity = ""
+			if current.ExitReason == "" {
+				su.ExitReason = string(state.ExitReasonSignaled)
+			} else {
+				su.ExitReason = ""
+			}
+			su.Message = "Agent stopped"
+		}
+	}
+
 	// The suspended and halted phases: sticky against reports, and the halt
 	// rule itself. See haltedStickyDrop and evaluateHalt. Only a broker
 	// heartbeat is evidence of how a run ended: the agent's own reports never

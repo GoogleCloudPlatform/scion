@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -867,4 +868,69 @@ func TestStatusEndpoint_ClearExitNotSettableViaJSON(t *testing.T) {
 	assert.Equal(t, "preempted", got.ExitReason, "clearExit must not be settable through the status endpoint's JSON body")
 	require.NotNil(t, got.ExitCode)
 	assert.Equal(t, 137, *got.ExitCode)
+}
+
+func TestHeartbeatUnconfirmedErrorAndRequestedStop(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hb     brokerAgentHeartbeat
+		intent store.RunIntent
+		want   string
+	}{
+		{name: "running container", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Up 2 hours", Activity: "crashed", Message: "stale error"}, want: "running"},
+		{name: "unknown container state", hb: brokerAgentHeartbeat{Phase: "error"}, want: "running"},
+		{name: "failed pod without exit code", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Failed (Error)"}, want: "error"},
+		{name: "confirmed failed pending start", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending", StartFailed: true}, want: "error"},
+		{name: "unconfirmed pending start", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending"}, want: "running"},
+		{name: "live pod with contradictory error reason", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Running", ExitReason: "crashed"}, want: "running"},
+		{name: "requested hangup", hb: brokerAgentHeartbeat{Phase: "error", ExitCode: heartbeatTestCode(129), ExitReason: "crashed"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "requested interrupt", hb: brokerAgentHeartbeat{Phase: "stopped", ExitCode: heartbeatTestCode(130), ExitReason: "crashed"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "requested terminate structured", hb: brokerAgentHeartbeat{Phase: "error", ExitCode: heartbeatTestCode(143), ExitReason: "crashed"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "requested hangup legacy", hb: brokerAgentHeartbeat{ContainerStatus: "Exited (129) 1 second ago"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "requested interrupt legacy", hb: brokerAgentHeartbeat{ContainerStatus: "Exited (130) 1 second ago"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "requested terminate legacy", hb: brokerAgentHeartbeat{ContainerStatus: "Exited (143) 1 second ago"}, intent: store.RunIntentStopped, want: "stopped"},
+		{name: "unrequested terminate", hb: brokerAgentHeartbeat{Phase: "error", ExitCode: heartbeatTestCode(143), ExitReason: "crashed"}, want: "error"},
+		{name: "requested actual failure", hb: brokerAgentHeartbeat{Phase: "error", ExitCode: heartbeatTestCode(42), ExitReason: "crashed"}, intent: store.RunIntentStopped, want: "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, brokerID, projectID, slug := setupHeartbeatExitCodeTest(t)
+			agent := getAgentState(t, s, slug, projectID)
+			if tc.intent != "" {
+				_, err := s.SetRunIntent(context.Background(), agent.ID, tc.intent)
+				require.NoError(t, err)
+			}
+			tc.hb.Slug = slug
+			require.Equal(t, http.StatusOK, sendHeartbeat(t, srv, brokerID, projectID, tc.hb))
+			got := getAgentState(t, s, slug, projectID)
+			assert.Equal(t, tc.want, got.Phase)
+			if tc.want == "running" {
+				assert.Equal(t, "working", got.Activity)
+				assert.Empty(t, got.Message)
+				assert.Nil(t, got.ExitCode)
+			}
+			if tc.want == "stopped" {
+				assert.NotEqual(t, "crashed", got.Activity)
+				assert.Equal(t, "signaled", got.ExitReason)
+				assert.Equal(t, "Agent stopped", got.Message)
+			}
+		})
+	}
+}
+
+func heartbeatTestCode(code int) *int { return &code }
+
+func TestHeartbeatLateSignaledStop(t *testing.T) {
+	for _, code := range []int{129, 130, 143} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			srv, s, brokerID, projectID, slug := setupHeartbeatExitCodeTest(t)
+			agent := getAgentState(t, s, slug, projectID)
+			require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{Phase: "stopped", ExitReason: "signaled", Message: "Agent stopped"}))
+			require.Equal(t, http.StatusOK, sendHeartbeat(t, srv, brokerID, projectID, brokerAgentHeartbeat{Slug: slug, Phase: "error", Activity: "crashed", ExitCode: &code, ExitReason: "crashed", Message: "Agent crashed"}))
+			got := getAgentState(t, s, slug, projectID)
+			assert.Equal(t, "stopped", got.Phase)
+			assert.Equal(t, "signaled", got.ExitReason)
+			assert.Equal(t, "Agent stopped", got.Message)
+			assert.NotEqual(t, "crashed", got.Activity)
+		})
+	}
 }

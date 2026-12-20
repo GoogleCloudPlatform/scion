@@ -178,6 +178,19 @@ func TestClassifyExitShellSignals(t *testing.T) {
 	}
 }
 
+func TestClassifyImmediateExitRequestedSignal(t *testing.T) {
+	for _, code := range []int{129, 130, 143} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			for _, harnessCode := range []*int{nil, intPtr(code), intPtr(0)} {
+				got, crashed := classifyImmediateExit(code, harnessCode, true, "", true)
+				if crashed || !got.signaled || initExitCode(got, code) != 0 {
+					t.Errorf("requested immediate stop: got %+v, crashed=%v, want clean signaled stop", got, crashed)
+				}
+			}
+		})
+	}
+}
+
 // TestInitExitCode covers the exit code RunInit returns on the non-crash
 // path: a requested stop exits 0 even when the signal-killed child reports
 // -1 (which os.Exit would turn into 255), and an unrequested exit keeps the

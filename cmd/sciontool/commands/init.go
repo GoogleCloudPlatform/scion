@@ -1676,16 +1676,18 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// from the wrapper's file, and treat a missing file from the
 		// wrapper as the harness never starting.
 		harnessCode := readHarnessExitCode()
-		if outcome, crashed := classifyImmediateExit(result.code, harnessCode,
-			childRecordsHarnessExitCode(childArgs, os.Getenv), readHarnessTail(), isShutdownRequested()); crashed {
+		outcome, crashed := classifyImmediateExit(result.code, harnessCode,
+			childRecordsHarnessExitCode(childArgs, os.Getenv), readHarnessTail(), isShutdownRequested())
+		if crashed {
 			log.Error("Harness exited immediately: %s", outcome.message)
 			reportInitFailureWithExitCode(agentHome, errors.New(outcome.message), &outcome.exitCode)
 			return outcome.exitCode
 		}
 		// An immediate exit 0 is as clean as one after the wait loop, so a
 		// token file this init staged is removed on both paths alike.
-		stagedTokenCleanExit = result.code == 0
-		return result.code
+		code := initExitCode(outcome, result.code)
+		stagedTokenCleanExit = code == 0
+		return code
 	case <-time.After(childStartupCheckWindow):
 		observeChildStartupPath(false)
 		// Process appears to be running, execute post-start hooks
@@ -2699,11 +2701,11 @@ func childRecordsHarnessExitCode(childArgs []string, getenv func(string) string)
 // the harness recorded a non-zero exit code, when the child exited non-zero
 // with no harness code, or when the child is the harness wrapper and no
 // harness code was recorded at all; the outcome then carries the harness's
-// code rather than tmux's. Otherwise ok is false and the caller keeps the
-// child's own code.
+// code rather than tmux's. Otherwise crashed is false and initExitCode
+// preserves the child's code or normalizes an intentional signal exit.
 func classifyImmediateExit(childCode int, harnessCode *int, wrapped bool, harnessTail string, requestedShutdown bool) (exitOutcome, bool) {
 	switch {
-	case harnessCode != nil && *harnessCode != 0:
+	case harnessCode != nil && (*harnessCode != 0 || requestedShutdown):
 		outcome := classifyExit(childCode, nil, harnessCode, false, requestedShutdown, harnessTail)
 		return outcome, outcome.isCrash
 	case harnessCode == nil && (childCode != 0 || wrapped):
@@ -2805,7 +2807,7 @@ func classifyExit(supervisedCode int, supervisorErr error, harnessCode *int, lim
 
 	// Go reports -1 for a signal-killed child; a shell wrapper can instead
 	// return 128 plus the signal number. Both are expected on shutdown.
-	if requestedShutdown && (finalCode == -1 || finalCode == 129 || finalCode == 130 || finalCode == 143) {
+	if requestedShutdown && (finalCode == -1 || state.IsGracefulStopExitCode(finalCode)) {
 		return exitOutcome{exitCode: 0, signaled: true}
 	}
 
