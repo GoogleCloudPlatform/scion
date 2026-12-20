@@ -654,6 +654,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// (opsettings.TelemetryAnalyticsExportSettings.Resolve), not a user or
 		// transport resolver.
 		"analyticsExportConfig ae",
+		// Structured git commit attribution (internal/gitidentity.Resolve),
+		// not a user or transport resolver.
+		"applyResolvedGitIdentity gitidentity",
 		"authenticateExternalBearer cfg.GoogleResolver",
 		// AgentAuthorityResolver.Resolve (internal/authz), not a user or transport resolver.
 		"authority r.res",

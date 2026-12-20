@@ -916,7 +916,7 @@ Agent containers default to a neutral git identity — `Scion Agent <agent@scion
 
 ### Precedence (Highest to Lowest)
 
-1. **Explicit environment variables:** `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` (set via agent env, template `env`, Hub stored env, or profile env). These are preserved in `~/.scion/scion-env` for filtered-environment harnesses and are never overwritten.
+1. **Explicit environment variables:** `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` present in Hub-dispatched `resolvedEnv` (set via agent env, template `env`, or Hub stored env). These are preserved in `~/.scion/scion-env` for filtered-environment harnesses and are never overwritten by structured `git_identity` resolution. (Profile or broker-local env vars apply when Hub `resolvedEnv` does not already set those keys.)
 2. **Template or inline `git_identity`:** `git_identity` in `scion-agent.yaml` (or inline agent create config).
 3. **Project `git_identity`:** Configured on the Hub via `GET`/`PUT`/`DELETE /api/v1/projects/{id}/git-identity`. Updates take effect automatically on an agent's next start or restart.
 4. **Existing git configuration:** Pre-existing `[user]` entries in `$HOME/.gitconfig` (for example from a template's `home/.gitconfig` or persistent home) when the effective structured mode is `default`.
