@@ -322,11 +322,7 @@ export class ScionNav extends LitElement {
   @state() private totals = stateManager.dashboardCounts;
   private readonly refreshTotals = (): void => {
     const next = stateManager.dashboardCounts;
-    if (
-      next.projects !== this.totals.projects ||
-      next.agents !== this.totals.agents ||
-      next.running !== this.totals.running
-    )
+    if (next.projects !== this.totals.projects || next.agents !== this.totals.agents)
       this.totals = next;
   };
   private readonly countEvents = [
@@ -1023,8 +1019,8 @@ export class ScionNav extends LitElement {
     const total =
       item.path === '/projects'
         ? this.totals.projects
-        : item.path === '/agents' && this.totals.agents !== undefined
-          ? `${this.totals.running} running (${this.totals.agents})`
+        : item.path === '/agents'
+          ? this.totals.agents
           : undefined;
     const badge = item.badge?.() ?? null;
     const overview =
