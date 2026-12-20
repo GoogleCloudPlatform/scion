@@ -298,6 +298,8 @@ type Tx struct {
 	UsageEvent *UsageEventClient
 	// UsageGroupBudgetSeed is the client for interacting with the UsageGroupBudgetSeed builders.
 	UsageGroupBudgetSeed *UsageGroupBudgetSeedClient
+	// UsageGroupMemberRollupDaily is the client for interacting with the UsageGroupMemberRollupDaily builders.
+	UsageGroupMemberRollupDaily *UsageGroupMemberRollupDailyClient
 	// UsageGroupRollupDaily is the client for interacting with the UsageGroupRollupDaily builders.
 	UsageGroupRollupDaily *UsageGroupRollupDailyClient
 	// UsageReservation is the client for interacting with the UsageReservation builders.
@@ -596,6 +598,7 @@ func (tx *Tx) init() {
 	tx.UsageBudgetState = NewUsageBudgetStateClient(tx.config)
 	tx.UsageEvent = NewUsageEventClient(tx.config)
 	tx.UsageGroupBudgetSeed = NewUsageGroupBudgetSeedClient(tx.config)
+	tx.UsageGroupMemberRollupDaily = NewUsageGroupMemberRollupDailyClient(tx.config)
 	tx.UsageGroupRollupDaily = NewUsageGroupRollupDailyClient(tx.config)
 	tx.UsageReservation = NewUsageReservationClient(tx.config)
 	tx.UsageRollupDaily = NewUsageRollupDailyClient(tx.config)

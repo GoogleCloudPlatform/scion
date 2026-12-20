@@ -158,6 +158,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagebudgetstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupbudgetseed"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupmemberrollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegrouprollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagerollupdaily"
@@ -327,6 +328,7 @@ const (
 	TypeUsageBudgetState              = "UsageBudgetState"
 	TypeUsageEvent                    = "UsageEvent"
 	TypeUsageGroupBudgetSeed          = "UsageGroupBudgetSeed"
+	TypeUsageGroupMemberRollupDaily   = "UsageGroupMemberRollupDaily"
 	TypeUsageGroupRollupDaily         = "UsageGroupRollupDaily"
 	TypeUsageReservation              = "UsageReservation"
 	TypeUsageRollupDaily              = "UsageRollupDaily"
@@ -126269,6 +126271,7 @@ type RunAttributionMutation struct {
 	labels_at_launch      *map[string]string
 	metering_writer_mode  *string
 	usage_live_source     *string
+	has_legacy_usage      *bool
 	capture_policy        *string
 	notice_version        *string
 	backfill_existing     *bool
@@ -127348,6 +127351,42 @@ func (m *RunAttributionMutation) ResetUsageLiveSource() {
 	delete(m.clearedFields, runattribution.FieldUsageLiveSource)
 }
 
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (m *RunAttributionMutation) SetHasLegacyUsage(b bool) {
+	m.has_legacy_usage = &b
+}
+
+// HasLegacyUsage returns the value of the "has_legacy_usage" field in the mutation.
+func (m *RunAttributionMutation) HasLegacyUsage() (r bool, exists bool) {
+	v := m.has_legacy_usage
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHasLegacyUsage returns the old "has_legacy_usage" field's value of the RunAttribution entity.
+// If the RunAttribution object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RunAttributionMutation) OldHasLegacyUsage(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHasLegacyUsage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHasLegacyUsage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHasLegacyUsage: %w", err)
+	}
+	return oldValue.HasLegacyUsage, nil
+}
+
+// ResetHasLegacyUsage resets all changes to the "has_legacy_usage" field.
+func (m *RunAttributionMutation) ResetHasLegacyUsage() {
+	m.has_legacy_usage = nil
+}
+
 // SetCapturePolicy sets the "capture_policy" field.
 func (m *RunAttributionMutation) SetCapturePolicy(s string) {
 	m.capture_policy = &s
@@ -127642,7 +127681,7 @@ func (m *RunAttributionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RunAttributionMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 26)
 	if m.launch_id != nil {
 		fields = append(fields, runattribution.FieldLaunchID)
 	}
@@ -127702,6 +127741,9 @@ func (m *RunAttributionMutation) Fields() []string {
 	}
 	if m.usage_live_source != nil {
 		fields = append(fields, runattribution.FieldUsageLiveSource)
+	}
+	if m.has_legacy_usage != nil {
+		fields = append(fields, runattribution.FieldHasLegacyUsage)
 	}
 	if m.capture_policy != nil {
 		fields = append(fields, runattribution.FieldCapturePolicy)
@@ -127766,6 +127808,8 @@ func (m *RunAttributionMutation) Field(name string) (ent.Value, bool) {
 		return m.MeteringWriterMode()
 	case runattribution.FieldUsageLiveSource:
 		return m.UsageLiveSource()
+	case runattribution.FieldHasLegacyUsage:
+		return m.HasLegacyUsage()
 	case runattribution.FieldCapturePolicy:
 		return m.CapturePolicy()
 	case runattribution.FieldNoticeVersion:
@@ -127825,6 +127869,8 @@ func (m *RunAttributionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldMeteringWriterMode(ctx)
 	case runattribution.FieldUsageLiveSource:
 		return m.OldUsageLiveSource(ctx)
+	case runattribution.FieldHasLegacyUsage:
+		return m.OldHasLegacyUsage(ctx)
 	case runattribution.FieldCapturePolicy:
 		return m.OldCapturePolicy(ctx)
 	case runattribution.FieldNoticeVersion:
@@ -127983,6 +128029,13 @@ func (m *RunAttributionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetUsageLiveSource(v)
+		return nil
+	case runattribution.FieldHasLegacyUsage:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHasLegacyUsage(v)
 		return nil
 	case runattribution.FieldCapturePolicy:
 		v, ok := value.(string)
@@ -128259,6 +128312,9 @@ func (m *RunAttributionMutation) ResetField(name string) error {
 		return nil
 	case runattribution.FieldUsageLiveSource:
 		m.ResetUsageLiveSource()
+		return nil
+	case runattribution.FieldHasLegacyUsage:
+		m.ResetHasLegacyUsage()
 		return nil
 	case runattribution.FieldCapturePolicy:
 		m.ResetCapturePolicy()
@@ -179319,6 +179375,1166 @@ func (m *UsageGroupBudgetSeedMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *UsageGroupBudgetSeedMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown UsageGroupBudgetSeed edge %s", name)
+}
+
+// UsageGroupMemberRollupDailyMutation represents an operation that mutates the UsageGroupMemberRollupDaily nodes in the graph.
+type UsageGroupMemberRollupDailyMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	day_utc                 *time.Time
+	group_id                *string
+	project_scope_id        *string
+	billing_user_id         *string
+	origin                  *string
+	tokens_summable         *int64
+	addtokens_summable      *int64
+	calls                   *int64
+	addcalls                *int64
+	events                  *int64
+	addevents               *int64
+	cost_usd_nanos          *int64
+	addcost_usd_nanos       *int64
+	cost_unpriced_events    *int64
+	addcost_unpriced_events *int64
+	cost_unpriced_tokens    *int64
+	addcost_unpriced_tokens *int64
+	cost_metered_events     *int64
+	addcost_metered_events  *int64
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*UsageGroupMemberRollupDaily, error)
+	predicates              []predicate.UsageGroupMemberRollupDaily
+}
+
+var _ ent.Mutation = (*UsageGroupMemberRollupDailyMutation)(nil)
+
+// usagegroupmemberrollupdailyOption allows management of the mutation configuration using functional options.
+type usagegroupmemberrollupdailyOption func(*UsageGroupMemberRollupDailyMutation)
+
+// newUsageGroupMemberRollupDailyMutation creates new mutation for the UsageGroupMemberRollupDaily entity.
+func newUsageGroupMemberRollupDailyMutation(c config, op Op, opts ...usagegroupmemberrollupdailyOption) *UsageGroupMemberRollupDailyMutation {
+	m := &UsageGroupMemberRollupDailyMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeUsageGroupMemberRollupDaily,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withUsageGroupMemberRollupDailyID sets the ID field of the mutation.
+func withUsageGroupMemberRollupDailyID(id uuid.UUID) usagegroupmemberrollupdailyOption {
+	return func(m *UsageGroupMemberRollupDailyMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *UsageGroupMemberRollupDaily
+		)
+		m.oldValue = func(ctx context.Context) (*UsageGroupMemberRollupDaily, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().UsageGroupMemberRollupDaily.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withUsageGroupMemberRollupDaily sets the old UsageGroupMemberRollupDaily of the mutation.
+func withUsageGroupMemberRollupDaily(node *UsageGroupMemberRollupDaily) usagegroupmemberrollupdailyOption {
+	return func(m *UsageGroupMemberRollupDailyMutation) {
+		m.oldValue = func(context.Context) (*UsageGroupMemberRollupDaily, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m UsageGroupMemberRollupDailyMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m UsageGroupMemberRollupDailyMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of UsageGroupMemberRollupDaily entities.
+func (m *UsageGroupMemberRollupDailyMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *UsageGroupMemberRollupDailyMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().UsageGroupMemberRollupDaily.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetDayUtc sets the "day_utc" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetDayUtc(t time.Time) {
+	m.day_utc = &t
+}
+
+// DayUtc returns the value of the "day_utc" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) DayUtc() (r time.Time, exists bool) {
+	v := m.day_utc
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDayUtc returns the old "day_utc" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldDayUtc(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDayUtc is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDayUtc requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDayUtc: %w", err)
+	}
+	return oldValue.DayUtc, nil
+}
+
+// ResetDayUtc resets all changes to the "day_utc" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetDayUtc() {
+	m.day_utc = nil
+}
+
+// SetGroupID sets the "group_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetGroupID(s string) {
+	m.group_id = &s
+}
+
+// GroupID returns the value of the "group_id" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) GroupID() (r string, exists bool) {
+	v := m.group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupID returns the old "group_id" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldGroupID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupID: %w", err)
+	}
+	return oldValue.GroupID, nil
+}
+
+// ResetGroupID resets all changes to the "group_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetGroupID() {
+	m.group_id = nil
+}
+
+// SetProjectScopeID sets the "project_scope_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetProjectScopeID(s string) {
+	m.project_scope_id = &s
+}
+
+// ProjectScopeID returns the value of the "project_scope_id" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) ProjectScopeID() (r string, exists bool) {
+	v := m.project_scope_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectScopeID returns the old "project_scope_id" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldProjectScopeID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectScopeID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectScopeID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectScopeID: %w", err)
+	}
+	return oldValue.ProjectScopeID, nil
+}
+
+// ResetProjectScopeID resets all changes to the "project_scope_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetProjectScopeID() {
+	m.project_scope_id = nil
+}
+
+// SetBillingUserID sets the "billing_user_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetBillingUserID(s string) {
+	m.billing_user_id = &s
+}
+
+// BillingUserID returns the value of the "billing_user_id" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) BillingUserID() (r string, exists bool) {
+	v := m.billing_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBillingUserID returns the old "billing_user_id" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldBillingUserID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBillingUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBillingUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBillingUserID: %w", err)
+	}
+	return oldValue.BillingUserID, nil
+}
+
+// ResetBillingUserID resets all changes to the "billing_user_id" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetBillingUserID() {
+	m.billing_user_id = nil
+}
+
+// SetOrigin sets the "origin" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetOrigin(s string) {
+	m.origin = &s
+}
+
+// Origin returns the value of the "origin" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) Origin() (r string, exists bool) {
+	v := m.origin
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOrigin returns the old "origin" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldOrigin(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOrigin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOrigin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOrigin: %w", err)
+	}
+	return oldValue.Origin, nil
+}
+
+// ResetOrigin resets all changes to the "origin" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetOrigin() {
+	m.origin = nil
+}
+
+// SetTokensSummable sets the "tokens_summable" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetTokensSummable(i int64) {
+	m.tokens_summable = &i
+	m.addtokens_summable = nil
+}
+
+// TokensSummable returns the value of the "tokens_summable" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) TokensSummable() (r int64, exists bool) {
+	v := m.tokens_summable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokensSummable returns the old "tokens_summable" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldTokensSummable(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokensSummable is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokensSummable requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokensSummable: %w", err)
+	}
+	return oldValue.TokensSummable, nil
+}
+
+// AddTokensSummable adds i to the "tokens_summable" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddTokensSummable(i int64) {
+	if m.addtokens_summable != nil {
+		*m.addtokens_summable += i
+	} else {
+		m.addtokens_summable = &i
+	}
+}
+
+// AddedTokensSummable returns the value that was added to the "tokens_summable" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedTokensSummable() (r int64, exists bool) {
+	v := m.addtokens_summable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTokensSummable resets all changes to the "tokens_summable" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetTokensSummable() {
+	m.tokens_summable = nil
+	m.addtokens_summable = nil
+}
+
+// SetCalls sets the "calls" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetCalls(i int64) {
+	m.calls = &i
+	m.addcalls = nil
+}
+
+// Calls returns the value of the "calls" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) Calls() (r int64, exists bool) {
+	v := m.calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCalls returns the old "calls" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldCalls(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCalls is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCalls requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCalls: %w", err)
+	}
+	return oldValue.Calls, nil
+}
+
+// AddCalls adds i to the "calls" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddCalls(i int64) {
+	if m.addcalls != nil {
+		*m.addcalls += i
+	} else {
+		m.addcalls = &i
+	}
+}
+
+// AddedCalls returns the value that was added to the "calls" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedCalls() (r int64, exists bool) {
+	v := m.addcalls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCalls resets all changes to the "calls" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetCalls() {
+	m.calls = nil
+	m.addcalls = nil
+}
+
+// SetEvents sets the "events" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetEvents(i int64) {
+	m.events = &i
+	m.addevents = nil
+}
+
+// Events returns the value of the "events" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) Events() (r int64, exists bool) {
+	v := m.events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEvents returns the old "events" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEvents: %w", err)
+	}
+	return oldValue.Events, nil
+}
+
+// AddEvents adds i to the "events" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddEvents(i int64) {
+	if m.addevents != nil {
+		*m.addevents += i
+	} else {
+		m.addevents = &i
+	}
+}
+
+// AddedEvents returns the value that was added to the "events" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedEvents() (r int64, exists bool) {
+	v := m.addevents
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEvents resets all changes to the "events" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetEvents() {
+	m.events = nil
+	m.addevents = nil
+}
+
+// SetCostUsdNanos sets the "cost_usd_nanos" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetCostUsdNanos(i int64) {
+	m.cost_usd_nanos = &i
+	m.addcost_usd_nanos = nil
+}
+
+// CostUsdNanos returns the value of the "cost_usd_nanos" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) CostUsdNanos() (r int64, exists bool) {
+	v := m.cost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUsdNanos returns the old "cost_usd_nanos" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldCostUsdNanos(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUsdNanos is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUsdNanos requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUsdNanos: %w", err)
+	}
+	return oldValue.CostUsdNanos, nil
+}
+
+// AddCostUsdNanos adds i to the "cost_usd_nanos" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddCostUsdNanos(i int64) {
+	if m.addcost_usd_nanos != nil {
+		*m.addcost_usd_nanos += i
+	} else {
+		m.addcost_usd_nanos = &i
+	}
+}
+
+// AddedCostUsdNanos returns the value that was added to the "cost_usd_nanos" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedCostUsdNanos() (r int64, exists bool) {
+	v := m.addcost_usd_nanos
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUsdNanos resets all changes to the "cost_usd_nanos" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetCostUsdNanos() {
+	m.cost_usd_nanos = nil
+	m.addcost_usd_nanos = nil
+}
+
+// SetCostUnpricedEvents sets the "cost_unpriced_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetCostUnpricedEvents(i int64) {
+	m.cost_unpriced_events = &i
+	m.addcost_unpriced_events = nil
+}
+
+// CostUnpricedEvents returns the value of the "cost_unpriced_events" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) CostUnpricedEvents() (r int64, exists bool) {
+	v := m.cost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedEvents returns the old "cost_unpriced_events" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldCostUnpricedEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedEvents: %w", err)
+	}
+	return oldValue.CostUnpricedEvents, nil
+}
+
+// AddCostUnpricedEvents adds i to the "cost_unpriced_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddCostUnpricedEvents(i int64) {
+	if m.addcost_unpriced_events != nil {
+		*m.addcost_unpriced_events += i
+	} else {
+		m.addcost_unpriced_events = &i
+	}
+}
+
+// AddedCostUnpricedEvents returns the value that was added to the "cost_unpriced_events" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedCostUnpricedEvents() (r int64, exists bool) {
+	v := m.addcost_unpriced_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedEvents resets all changes to the "cost_unpriced_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetCostUnpricedEvents() {
+	m.cost_unpriced_events = nil
+	m.addcost_unpriced_events = nil
+}
+
+// SetCostUnpricedTokens sets the "cost_unpriced_tokens" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetCostUnpricedTokens(i int64) {
+	m.cost_unpriced_tokens = &i
+	m.addcost_unpriced_tokens = nil
+}
+
+// CostUnpricedTokens returns the value of the "cost_unpriced_tokens" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) CostUnpricedTokens() (r int64, exists bool) {
+	v := m.cost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostUnpricedTokens returns the old "cost_unpriced_tokens" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldCostUnpricedTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostUnpricedTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostUnpricedTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostUnpricedTokens: %w", err)
+	}
+	return oldValue.CostUnpricedTokens, nil
+}
+
+// AddCostUnpricedTokens adds i to the "cost_unpriced_tokens" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddCostUnpricedTokens(i int64) {
+	if m.addcost_unpriced_tokens != nil {
+		*m.addcost_unpriced_tokens += i
+	} else {
+		m.addcost_unpriced_tokens = &i
+	}
+}
+
+// AddedCostUnpricedTokens returns the value that was added to the "cost_unpriced_tokens" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedCostUnpricedTokens() (r int64, exists bool) {
+	v := m.addcost_unpriced_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostUnpricedTokens resets all changes to the "cost_unpriced_tokens" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetCostUnpricedTokens() {
+	m.cost_unpriced_tokens = nil
+	m.addcost_unpriced_tokens = nil
+}
+
+// SetCostMeteredEvents sets the "cost_metered_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) SetCostMeteredEvents(i int64) {
+	m.cost_metered_events = &i
+	m.addcost_metered_events = nil
+}
+
+// CostMeteredEvents returns the value of the "cost_metered_events" field in the mutation.
+func (m *UsageGroupMemberRollupDailyMutation) CostMeteredEvents() (r int64, exists bool) {
+	v := m.cost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCostMeteredEvents returns the old "cost_metered_events" field's value of the UsageGroupMemberRollupDaily entity.
+// If the UsageGroupMemberRollupDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageGroupMemberRollupDailyMutation) OldCostMeteredEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCostMeteredEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCostMeteredEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCostMeteredEvents: %w", err)
+	}
+	return oldValue.CostMeteredEvents, nil
+}
+
+// AddCostMeteredEvents adds i to the "cost_metered_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) AddCostMeteredEvents(i int64) {
+	if m.addcost_metered_events != nil {
+		*m.addcost_metered_events += i
+	} else {
+		m.addcost_metered_events = &i
+	}
+}
+
+// AddedCostMeteredEvents returns the value that was added to the "cost_metered_events" field in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedCostMeteredEvents() (r int64, exists bool) {
+	v := m.addcost_metered_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCostMeteredEvents resets all changes to the "cost_metered_events" field.
+func (m *UsageGroupMemberRollupDailyMutation) ResetCostMeteredEvents() {
+	m.cost_metered_events = nil
+	m.addcost_metered_events = nil
+}
+
+// Where appends a list predicates to the UsageGroupMemberRollupDailyMutation builder.
+func (m *UsageGroupMemberRollupDailyMutation) Where(ps ...predicate.UsageGroupMemberRollupDaily) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the UsageGroupMemberRollupDailyMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *UsageGroupMemberRollupDailyMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.UsageGroupMemberRollupDaily, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *UsageGroupMemberRollupDailyMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *UsageGroupMemberRollupDailyMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (UsageGroupMemberRollupDaily).
+func (m *UsageGroupMemberRollupDailyMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *UsageGroupMemberRollupDailyMutation) Fields() []string {
+	fields := make([]string, 0, 12)
+	if m.day_utc != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldDayUtc)
+	}
+	if m.group_id != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldGroupID)
+	}
+	if m.project_scope_id != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldProjectScopeID)
+	}
+	if m.billing_user_id != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldBillingUserID)
+	}
+	if m.origin != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldOrigin)
+	}
+	if m.tokens_summable != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldTokensSummable)
+	}
+	if m.calls != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCalls)
+	}
+	if m.events != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldEvents)
+	}
+	if m.cost_usd_nanos != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUsdNanos)
+	}
+	if m.cost_unpriced_events != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUnpricedEvents)
+	}
+	if m.cost_unpriced_tokens != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUnpricedTokens)
+	}
+	if m.cost_metered_events != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostMeteredEvents)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *UsageGroupMemberRollupDailyMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldDayUtc:
+		return m.DayUtc()
+	case usagegroupmemberrollupdaily.FieldGroupID:
+		return m.GroupID()
+	case usagegroupmemberrollupdaily.FieldProjectScopeID:
+		return m.ProjectScopeID()
+	case usagegroupmemberrollupdaily.FieldBillingUserID:
+		return m.BillingUserID()
+	case usagegroupmemberrollupdaily.FieldOrigin:
+		return m.Origin()
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		return m.TokensSummable()
+	case usagegroupmemberrollupdaily.FieldCalls:
+		return m.Calls()
+	case usagegroupmemberrollupdaily.FieldEvents:
+		return m.Events()
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		return m.CostUsdNanos()
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		return m.CostUnpricedEvents()
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		return m.CostUnpricedTokens()
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		return m.CostMeteredEvents()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *UsageGroupMemberRollupDailyMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldDayUtc:
+		return m.OldDayUtc(ctx)
+	case usagegroupmemberrollupdaily.FieldGroupID:
+		return m.OldGroupID(ctx)
+	case usagegroupmemberrollupdaily.FieldProjectScopeID:
+		return m.OldProjectScopeID(ctx)
+	case usagegroupmemberrollupdaily.FieldBillingUserID:
+		return m.OldBillingUserID(ctx)
+	case usagegroupmemberrollupdaily.FieldOrigin:
+		return m.OldOrigin(ctx)
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		return m.OldTokensSummable(ctx)
+	case usagegroupmemberrollupdaily.FieldCalls:
+		return m.OldCalls(ctx)
+	case usagegroupmemberrollupdaily.FieldEvents:
+		return m.OldEvents(ctx)
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		return m.OldCostUsdNanos(ctx)
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		return m.OldCostUnpricedEvents(ctx)
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		return m.OldCostUnpricedTokens(ctx)
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		return m.OldCostMeteredEvents(ctx)
+	}
+	return nil, fmt.Errorf("unknown UsageGroupMemberRollupDaily field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UsageGroupMemberRollupDailyMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldDayUtc:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDayUtc(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldGroupID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupID(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldProjectScopeID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectScopeID(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldBillingUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBillingUserID(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldOrigin:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOrigin(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokensSummable(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCalls(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEvents(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUsdNanos(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedEvents(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostUnpricedTokens(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCostMeteredEvents(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedFields() []string {
+	var fields []string
+	if m.addtokens_summable != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldTokensSummable)
+	}
+	if m.addcalls != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCalls)
+	}
+	if m.addevents != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldEvents)
+	}
+	if m.addcost_usd_nanos != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUsdNanos)
+	}
+	if m.addcost_unpriced_events != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUnpricedEvents)
+	}
+	if m.addcost_unpriced_tokens != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostUnpricedTokens)
+	}
+	if m.addcost_metered_events != nil {
+		fields = append(fields, usagegroupmemberrollupdaily.FieldCostMeteredEvents)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *UsageGroupMemberRollupDailyMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		return m.AddedTokensSummable()
+	case usagegroupmemberrollupdaily.FieldCalls:
+		return m.AddedCalls()
+	case usagegroupmemberrollupdaily.FieldEvents:
+		return m.AddedEvents()
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		return m.AddedCostUsdNanos()
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		return m.AddedCostUnpricedEvents()
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		return m.AddedCostUnpricedTokens()
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		return m.AddedCostMeteredEvents()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UsageGroupMemberRollupDailyMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTokensSummable(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCalls(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEvents(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUsdNanos(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedEvents(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostUnpricedTokens(v)
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCostMeteredEvents(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *UsageGroupMemberRollupDailyMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *UsageGroupMemberRollupDailyMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *UsageGroupMemberRollupDailyMutation) ResetField(name string) error {
+	switch name {
+	case usagegroupmemberrollupdaily.FieldDayUtc:
+		m.ResetDayUtc()
+		return nil
+	case usagegroupmemberrollupdaily.FieldGroupID:
+		m.ResetGroupID()
+		return nil
+	case usagegroupmemberrollupdaily.FieldProjectScopeID:
+		m.ResetProjectScopeID()
+		return nil
+	case usagegroupmemberrollupdaily.FieldBillingUserID:
+		m.ResetBillingUserID()
+		return nil
+	case usagegroupmemberrollupdaily.FieldOrigin:
+		m.ResetOrigin()
+		return nil
+	case usagegroupmemberrollupdaily.FieldTokensSummable:
+		m.ResetTokensSummable()
+		return nil
+	case usagegroupmemberrollupdaily.FieldCalls:
+		m.ResetCalls()
+		return nil
+	case usagegroupmemberrollupdaily.FieldEvents:
+		m.ResetEvents()
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUsdNanos:
+		m.ResetCostUsdNanos()
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedEvents:
+		m.ResetCostUnpricedEvents()
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostUnpricedTokens:
+		m.ResetCostUnpricedTokens()
+		return nil
+	case usagegroupmemberrollupdaily.FieldCostMeteredEvents:
+		m.ResetCostMeteredEvents()
+		return nil
+	}
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *UsageGroupMemberRollupDailyMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *UsageGroupMemberRollupDailyMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *UsageGroupMemberRollupDailyMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown UsageGroupMemberRollupDaily edge %s", name)
 }
 
 // UsageGroupRollupDailyMutation represents an operation that mutates the UsageGroupRollupDaily nodes in the graph.

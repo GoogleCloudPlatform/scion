@@ -1486,6 +1486,170 @@ DO UPDATE SET
 			return mapError(err)
 		}
 	}
+
+	return upsertGroupMemberRollupsDailyTx(ctx, drv, dialectName, events)
+}
+
+type groupMemberRollupKey struct {
+	dayUTC         time.Time
+	groupID        string
+	projectScopeID string
+	billingUserID  string
+}
+
+type groupMemberRollupAgg struct {
+	key                groupMemberRollupKey
+	tokensSummable     int64
+	calls              int64
+	events             int64
+	costUSDNanos       int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
+}
+
+// upsertGroupMemberRollupsDailyTx updates usage_group_member_rollups_daily
+// (origin='ingest') for newly inserted events that carry non-empty
+// ChargedGroupIDs and a non-empty BillingUserID so monthly member breakdowns
+// do not depend on retaining raw usage_events for a full calendar month.
+func upsertGroupMemberRollupsDailyTx(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) error {
+	aggs := make(map[groupMemberRollupKey]*groupMemberRollupAgg)
+	addBucket := func(dayUTC time.Time, groupID, projectScopeID, uid string, tokens, calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents int64) {
+		k := groupMemberRollupKey{
+			dayUTC:         dayUTC,
+			groupID:        groupID,
+			projectScopeID: projectScopeID,
+			billingUserID:  uid,
+		}
+		agg, ok := aggs[k]
+		if !ok {
+			agg = &groupMemberRollupAgg{key: k}
+			aggs[k] = agg
+		}
+		agg.tokensSummable = saturatingAddInt64(agg.tokensSummable, tokens)
+		agg.calls = saturatingAddInt64(agg.calls, calls)
+		agg.events = saturatingAddInt64(agg.events, 1)
+		agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, costNanos)
+		agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, unpricedEvents)
+		agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, unpricedTokens)
+		agg.costMeteredEvents = saturatingAddInt64(agg.costMeteredEvents, meteredEvents)
+	}
+
+	for _, ev := range events {
+		if ev == nil || len(ev.ChargedGroupIDs) == 0 || ev.BillingUserID == nil || *ev.BillingUserID == "" {
+			continue
+		}
+		uid := *ev.BillingUserID
+		dayUTC := utcDayStart(ev.EventTS.UTC())
+		var tokens int64
+		if !ev.Anomalous {
+			tokens, _ = telemetrycontract.SumNonNegativeTokens(ev.Input, ev.Output, ev.CacheRead, ev.CacheWrite)
+		}
+
+		var costNanos, unpricedEvents, unpricedTokens, meteredEvents int64
+		if ev.BudgetChargeNanos != nil && ev.CostCountsUnpriced != nil {
+			meteredEvents = 1
+			if !ev.Anomalous && *ev.BudgetChargeNanos > 0 {
+				costNanos = *ev.BudgetChargeNanos
+			}
+			if *ev.CostCountsUnpriced {
+				unpricedEvents = 1
+				if !ev.Anomalous && tokens > 0 {
+					unpricedTokens = tokens
+				}
+			}
+		}
+
+		seenGroup := make(map[string]struct{}, len(ev.ChargedGroupIDs))
+		for _, gid := range ev.ChargedGroupIDs {
+			if gid == "" {
+				continue
+			}
+			if _, dup := seenGroup[gid]; dup {
+				continue
+			}
+			seenGroup[gid] = struct{}{}
+			addBucket(dayUTC, gid, "", uid, tokens, ev.Calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
+			if ev.ProjectID != "" {
+				addBucket(dayUTC, gid, ev.ProjectID, uid, tokens, ev.Calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
+			}
+		}
+	}
+
+	if len(aggs) == 0 {
+		return nil
+	}
+
+	ordered := make([]*groupMemberRollupAgg, 0, len(aggs))
+	for _, agg := range aggs {
+		ordered = append(ordered, agg)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i].key, ordered[j].key
+		if !a.dayUTC.Equal(b.dayUTC) {
+			return a.dayUTC.Before(b.dayUTC)
+		}
+		if a.groupID != b.groupID {
+			return a.groupID < b.groupID
+		}
+		if a.projectScopeID != b.projectScopeID {
+			return a.projectScopeID < b.projectScopeID
+		}
+		return a.billingUserID < b.billingUserID
+	})
+
+	satAdd := func(col string) string {
+		return fmt.Sprintf(
+			"%s = CASE WHEN EXCLUDED.%s > 9223372036854775807 - usage_group_member_rollups_daily.%s THEN 9223372036854775807 ELSE usage_group_member_rollups_daily.%s + EXCLUDED.%s END",
+			col, col, col, col, col,
+		)
+	}
+
+	upsertSQL := usageRebindSQL(dialectName, fmt.Sprintf(`
+INSERT INTO usage_group_member_rollups_daily (
+	id, day_utc, group_id, project_scope_id, billing_user_id, origin,
+	tokens_summable, calls, events,
+	cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (day_utc, group_id, project_scope_id, billing_user_id, origin)
+DO UPDATE SET
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s`,
+		satAdd("tokens_summable"),
+		satAdd("calls"),
+		satAdd("events"),
+		satAdd("cost_usd_nanos"),
+		satAdd("cost_unpriced_events"),
+		satAdd("cost_unpriced_tokens"),
+		satAdd("cost_metered_events"),
+	))
+
+	for _, agg := range ordered {
+		var res sql.Result
+		args := []any{
+			uuid.New(),
+			agg.key.dayUTC,
+			agg.key.groupID,
+			agg.key.projectScopeID,
+			agg.key.billingUserID,
+			store.UsageGroupRollupOriginIngest,
+			agg.tokensSummable,
+			agg.calls,
+			agg.events,
+			agg.costUSDNanos,
+			agg.costUnpricedEvents,
+			agg.costUnpricedTokens,
+			agg.costMeteredEvents,
+		}
+		if err := drv.Exec(ctx, upsertSQL, args, &res); err != nil {
+			return mapError(err)
+		}
+	}
 	return nil
 }
 

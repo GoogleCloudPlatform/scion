@@ -36,6 +36,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -712,6 +713,151 @@ func TestUsageRetention_AdminSettingsValidation(t *testing.T) {
 		require.Equal(t, http.StatusOK, rrZero.Code, rrZero.Body.String())
 		assert.Equal(t, 0, srv.usageRetentionConfig().UsageEventsDays)
 	})
+
+	t.Run("GCS analytics_export gate allows 7d and defaults to 7d; Cloud Logging forwarder alone does not", func(t *testing.T) {
+		srv, _ := testServerWithOps(t, nil)
+		ops := srv.GetOperationalSettings()
+		require.NotNil(t, ops)
+		ops.server = srv
+
+		// 1. Neither enabled: default is 45d, 7d is rejected by PUT and clamped to 35d.
+		assert.Equal(t, 45, srv.usageRetentionConfig().UsageEventsDays)
+		rrNoExport := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rrNoExport, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"telemetry":{"retention":{"usage_events_days":7}}}`), ops)
+		assert.Equal(t, http.StatusUnprocessableEntity, rrNoExport.Code, rrNoExport.Body.String())
+		assert.Contains(t, rrNoExport.Body.String(), "tokenomics.analytics_export")
+
+		// 2. Only Cloud Logging forwarder enabled: NOT sufficient for < 35d.
+		setExperimentDefaultForTest(t, srv, experiments.TokenomicsCloudLoggingUsageForwarder, true)
+		assert.Equal(t, 45, srv.usageRetentionConfig().UsageEventsDays)
+		rrCLOnly := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rrCLOnly, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"telemetry":{"retention":{"usage_events_days":7}}}`), ops)
+		assert.Equal(t, http.StatusUnprocessableEntity, rrCLOnly.Code, rrCLOnly.Body.String())
+		assert.Contains(t, rrCLOnly.Body.String(), "tokenomics.analytics_export")
+
+		// 3. GCS analytics_export enabled: default becomes 7d, PUT 7d succeeds,
+		//    and explicit operator overrides (e.g. 14d, 0) are preserved.
+		setExperimentDefaultForTest(t, srv, experiments.TokenomicsAnalyticsExport, true)
+		assert.Equal(t, 7, srv.usageRetentionConfig().UsageEventsDays)
+
+		rrGCS7 := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rrGCS7, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"telemetry":{"retention":{"usage_events_days":7}}}`), ops)
+		require.Equal(t, http.StatusOK, rrGCS7.Code, rrGCS7.Body.String())
+		assert.Equal(t, 7, srv.usageRetentionConfig().UsageEventsDays)
+
+		rrGCS14 := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rrGCS14, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"telemetry":{"retention":{"usage_events_days":14}}}`), ops)
+		require.Equal(t, http.StatusOK, rrGCS14.Code, rrGCS14.Body.String())
+		assert.Equal(t, 14, srv.usageRetentionConfig().UsageEventsDays)
+
+		// 4. Disabling GCS analytics_export later defensively clamps stored 14d up to 35d.
+		setExperimentDefaultForTest(t, srv, experiments.TokenomicsAnalyticsExport, false)
+		assert.Equal(t, 35, srv.usageRetentionConfig().UsageEventsDays)
+	})
+}
+
+func TestUsageRetention_7dWithGCSExportNeverPrunesUnexportedRows(t *testing.T) {
+	srv, st := testServer(t)
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setExperimentDefaultForTest(t, srv, experiments.TokenomicsAnalyticsExport, true)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "ret7d-proj", Slug: "ret7d-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	agID := uuid.NewString()
+	runID := "run-ret7d-" + uuid.NewString()[:8]
+	_, err := st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: runID, HubID: "hub-1", ProjectID: proj.ID, AgentID: agID,
+	})
+	require.NoError(t, err)
+
+	now, err := st.DBNow(ctx)
+	require.NoError(t, err)
+	evTS := now.Add(-10 * 24 * time.Hour) // 10 days old (> 7d)
+	rec1 := evTS.Add(1 * time.Minute)
+	rec2 := evTS.Add(2 * time.Minute)
+	in1, out1 := int64(100), int64(50)
+
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agID,
+		Events: []*store.UsageEvent{
+			{
+				HubID: "hub-1", EventID: "ev-ret7d-1", RunID: runID, ProjectID: proj.ID, AgentID: agID,
+				UsageSource: store.UsageSourceNative, Calls: 1, Input: &in1, Output: &out1,
+				EventTS: evTS, ReceivedAt: rec1, ProducerEpoch: "ep-ret7d", ProducerSeq: 1,
+			},
+			{
+				HubID: "hub-1", EventID: "ev-ret7d-2", RunID: runID, ProjectID: proj.ID, AgentID: agID,
+				UsageSource: store.UsageSourceNative, Calls: 1, Input: &in1, Output: &out1,
+				EventTS: evTS.Add(time.Second), ReceivedAt: rec2, ProducerEpoch: "ep-ret7d", ProducerSeq: 2,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	sw := srv.UsageRetentionSweeper()
+	sw.SetBatchYield(0)
+	cfg := srv.usageRetentionConfig()
+	assert.Equal(t, 7, cfg.UsageEventsDays)
+	cfg.SweepInterval = time.Minute
+
+	// 1. No GCS export cursor yet: fail closed, prune 0 rows.
+	rep1 := sw.Run(ctx, cfg)
+	require.Zero(t, rep1.ErrorCount)
+	var ueRep1 *UsageRetentionTableReport
+	for i := range rep1.Tables {
+		if rep1.Tables[i].Table == "usage_events" {
+			ueRep1 = &rep1.Tables[i]
+			break
+		}
+	}
+	require.NotNil(t, ueRep1)
+	assert.True(t, ueRep1.Skipped)
+	assert.Equal(t, "export_cursor_unavailable", ueRep1.SkippedReason)
+	assert.Equal(t, int64(0), ueRep1.Deleted)
+
+	// 2. Advance GCS export cursor to ev-ret7d-1 only: ev-ret7d-1 is pruned,
+	//    unexported ev-ret7d-2 is preserved.
+	require.NoError(t, st.SaveUsageRetentionState(ctx, &store.UsageRetentionState{}))
+	require.NoError(t, st.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
+		Cursor: &store.UsageExportCursor{
+			ReceivedAt: rec1,
+			EventID:    "ev-ret7d-1",
+			HubID:      "hub-1",
+		},
+	}))
+	rep2 := sw.Run(ctx, cfg)
+	require.Zero(t, rep2.ErrorCount)
+	var ueDeleted2 int64
+	for _, tr := range rep2.Tables {
+		if tr.Table == "usage_events" {
+			ueDeleted2 = tr.Deleted
+		}
+	}
+	assert.Equal(t, int64(1), ueDeleted2, "only exported ev-ret7d-1 should be pruned")
+
+	// 3. Advance GCS export cursor to ev-ret7d-2: ev-ret7d-2 is now pruned.
+	require.NoError(t, st.SaveUsageRetentionState(ctx, &store.UsageRetentionState{}))
+	require.NoError(t, st.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
+		Cursor: &store.UsageExportCursor{
+			ReceivedAt: rec2,
+			EventID:    "ev-ret7d-2",
+			HubID:      "hub-1",
+		},
+	}))
+	rep3 := sw.Run(ctx, cfg)
+	require.Zero(t, rep3.ErrorCount)
+	var ueDeleted3 int64
+	for _, tr := range rep3.Tables {
+		if tr.Table == "usage_events" {
+			ueDeleted3 = tr.Deleted
+		}
+	}
+	assert.Equal(t, int64(1), ueDeleted3, "ev-ret7d-2 should be pruned once exported")
 }
 
 func TestUsageRetention_HourlyHorizonSweptThroughWatermark(t *testing.T) {
@@ -1056,6 +1202,10 @@ func (f *fakeUsageRetentionStore) SweepUsageBudgetStateBatch(ctx context.Context
 }
 func (f *fakeUsageRetentionStore) SweepUsageGroupRollupsDailyBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	return f.onSweep("usage_group_rollups_daily", cutoff, nil, batchSize)
+}
+
+func (f *fakeUsageRetentionStore) SweepUsageGroupMemberRollupsDailyBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	return f.onSweep("usage_group_member_rollups_daily", cutoff, nil, batchSize)
 }
 
 type contendedAdvisoryLocker struct {

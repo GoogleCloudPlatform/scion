@@ -4433,6 +4433,7 @@ var (
 		{Name: "labels_at_launch", Type: field.TypeJSON, Nullable: true},
 		{Name: "metering_writer_mode", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "usage_live_source", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "has_legacy_usage", Type: field.TypeBool, Default: false},
 		{Name: "capture_policy", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "notice_version", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "backfill_existing", Type: field.TypeBool, Default: false},
@@ -4448,22 +4449,22 @@ var (
 			{
 				Name:    "runattribution_agent_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{RunAttributionColumns[6], RunAttributionColumns[25]},
+				Columns: []*schema.Column{RunAttributionColumns[6], RunAttributionColumns[26]},
 			},
 			{
 				Name:    "runattribution_project_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{RunAttributionColumns[5], RunAttributionColumns[25]},
+				Columns: []*schema.Column{RunAttributionColumns[5], RunAttributionColumns[26]},
 			},
 			{
 				Name:    "runattribution_billing_user_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{RunAttributionColumns[9], RunAttributionColumns[25]},
+				Columns: []*schema.Column{RunAttributionColumns[9], RunAttributionColumns[26]},
 			},
 			{
 				Name:    "runattribution_created_at_agent_id",
 				Unique:  false,
-				Columns: []*schema.Column{RunAttributionColumns[25], RunAttributionColumns[6]},
+				Columns: []*schema.Column{RunAttributionColumns[26], RunAttributionColumns[6]},
 			},
 		},
 	}
@@ -5990,6 +5991,50 @@ var (
 			},
 		},
 	}
+	// UsageGroupMemberRollupsDailyColumns holds the columns for the "usage_group_member_rollups_daily" table.
+	UsageGroupMemberRollupsDailyColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "day_utc", Type: field.TypeTime},
+		{Name: "group_id", Type: field.TypeString},
+		{Name: "project_scope_id", Type: field.TypeString, Default: ""},
+		{Name: "billing_user_id", Type: field.TypeString},
+		{Name: "origin", Type: field.TypeString},
+		{Name: "tokens_summable", Type: field.TypeInt64, Default: 0},
+		{Name: "calls", Type: field.TypeInt64, Default: 0},
+		{Name: "events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_usd_nanos", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_unpriced_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cost_metered_events", Type: field.TypeInt64, Default: 0},
+	}
+	// UsageGroupMemberRollupsDailyTable holds the schema information for the "usage_group_member_rollups_daily" table.
+	UsageGroupMemberRollupsDailyTable = &schema.Table{
+		Name:       "usage_group_member_rollups_daily",
+		Columns:    UsageGroupMemberRollupsDailyColumns,
+		PrimaryKey: []*schema.Column{UsageGroupMemberRollupsDailyColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "usage_group_member_rollups_daily_key",
+				Unique:  true,
+				Columns: []*schema.Column{UsageGroupMemberRollupsDailyColumns[1], UsageGroupMemberRollupsDailyColumns[2], UsageGroupMemberRollupsDailyColumns[3], UsageGroupMemberRollupsDailyColumns[4], UsageGroupMemberRollupsDailyColumns[5]},
+			},
+			{
+				Name:    "usagegroupmemberrollupdaily_group_id_project_scope_id_day_utc",
+				Unique:  false,
+				Columns: []*schema.Column{UsageGroupMemberRollupsDailyColumns[2], UsageGroupMemberRollupsDailyColumns[3], UsageGroupMemberRollupsDailyColumns[1]},
+			},
+			{
+				Name:    "usagegroupmemberrollupdaily_group_id_origin",
+				Unique:  false,
+				Columns: []*schema.Column{UsageGroupMemberRollupsDailyColumns[2], UsageGroupMemberRollupsDailyColumns[5]},
+			},
+			{
+				Name:    "usagegroupmemberrollupdaily_day_utc",
+				Unique:  false,
+				Columns: []*schema.Column{UsageGroupMemberRollupsDailyColumns[1]},
+			},
+		},
+	}
 	// UsageGroupRollupsDailyColumns holds the columns for the "usage_group_rollups_daily" table.
 	UsageGroupRollupsDailyColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6694,6 +6739,7 @@ var (
 		UsageBudgetStateTable,
 		UsageEventsTable,
 		UsageGroupBudgetSeedsTable,
+		UsageGroupMemberRollupsDailyTable,
 		UsageGroupRollupsDailyTable,
 		UsageReservationsTable,
 		UsageRollupsDailyTable,
@@ -7108,6 +7154,9 @@ func init() {
 	}
 	UsageGroupBudgetSeedsTable.Annotation = &entsql.Annotation{
 		Table: "usage_group_budget_seeds",
+	}
+	UsageGroupMemberRollupsDailyTable.Annotation = &entsql.Annotation{
+		Table: "usage_group_member_rollups_daily",
 	}
 	UsageGroupRollupsDailyTable.Annotation = &entsql.Annotation{
 		Table: "usage_group_rollups_daily",

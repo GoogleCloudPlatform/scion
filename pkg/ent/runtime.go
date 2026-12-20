@@ -149,6 +149,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagebudgetstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupbudgetseed"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupmemberrollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegrouprollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagerollupdaily"
@@ -4354,24 +4355,28 @@ func init() {
 	runattributionDescUsageLiveSource := runattributionFields[20].Descriptor()
 	// runattribution.DefaultUsageLiveSource holds the default value on creation for the usage_live_source field.
 	runattribution.DefaultUsageLiveSource = runattributionDescUsageLiveSource.Default.(string)
+	// runattributionDescHasLegacyUsage is the schema descriptor for has_legacy_usage field.
+	runattributionDescHasLegacyUsage := runattributionFields[21].Descriptor()
+	// runattribution.DefaultHasLegacyUsage holds the default value on creation for the has_legacy_usage field.
+	runattribution.DefaultHasLegacyUsage = runattributionDescHasLegacyUsage.Default.(bool)
 	// runattributionDescCapturePolicy is the schema descriptor for capture_policy field.
-	runattributionDescCapturePolicy := runattributionFields[21].Descriptor()
+	runattributionDescCapturePolicy := runattributionFields[22].Descriptor()
 	// runattribution.DefaultCapturePolicy holds the default value on creation for the capture_policy field.
 	runattribution.DefaultCapturePolicy = runattributionDescCapturePolicy.Default.(string)
 	// runattributionDescNoticeVersion is the schema descriptor for notice_version field.
-	runattributionDescNoticeVersion := runattributionFields[22].Descriptor()
+	runattributionDescNoticeVersion := runattributionFields[23].Descriptor()
 	// runattribution.DefaultNoticeVersion holds the default value on creation for the notice_version field.
 	runattribution.DefaultNoticeVersion = runattributionDescNoticeVersion.Default.(string)
 	// runattributionDescBackfillExisting is the schema descriptor for backfill_existing field.
-	runattributionDescBackfillExisting := runattributionFields[23].Descriptor()
+	runattributionDescBackfillExisting := runattributionFields[24].Descriptor()
 	// runattribution.DefaultBackfillExisting holds the default value on creation for the backfill_existing field.
 	runattribution.DefaultBackfillExisting = runattributionDescBackfillExisting.Default.(bool)
 	// runattributionDescLegalHold is the schema descriptor for legal_hold field.
-	runattributionDescLegalHold := runattributionFields[24].Descriptor()
+	runattributionDescLegalHold := runattributionFields[25].Descriptor()
 	// runattribution.DefaultLegalHold holds the default value on creation for the legal_hold field.
 	runattribution.DefaultLegalHold = runattributionDescLegalHold.Default.(bool)
 	// runattributionDescCreatedAt is the schema descriptor for created_at field.
-	runattributionDescCreatedAt := runattributionFields[25].Descriptor()
+	runattributionDescCreatedAt := runattributionFields[26].Descriptor()
 	// runattribution.DefaultCreatedAt holds the default value on creation for the created_at field.
 	runattribution.DefaultCreatedAt = runattributionDescCreatedAt.Default.(func() time.Time)
 	// runattributionDescID is the schema descriptor for id field.
@@ -5917,6 +5922,56 @@ func init() {
 	usagegroupbudgetseedDescID := usagegroupbudgetseedFields[0].Descriptor()
 	// usagegroupbudgetseed.DefaultID holds the default value on creation for the id field.
 	usagegroupbudgetseed.DefaultID = usagegroupbudgetseedDescID.Default.(func() uuid.UUID)
+	usagegroupmemberrollupdailyFields := schema.UsageGroupMemberRollupDaily{}.Fields()
+	_ = usagegroupmemberrollupdailyFields
+	// usagegroupmemberrollupdailyDescGroupID is the schema descriptor for group_id field.
+	usagegroupmemberrollupdailyDescGroupID := usagegroupmemberrollupdailyFields[2].Descriptor()
+	// usagegroupmemberrollupdaily.GroupIDValidator is a validator for the "group_id" field. It is called by the builders before save.
+	usagegroupmemberrollupdaily.GroupIDValidator = usagegroupmemberrollupdailyDescGroupID.Validators[0].(func(string) error)
+	// usagegroupmemberrollupdailyDescProjectScopeID is the schema descriptor for project_scope_id field.
+	usagegroupmemberrollupdailyDescProjectScopeID := usagegroupmemberrollupdailyFields[3].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultProjectScopeID holds the default value on creation for the project_scope_id field.
+	usagegroupmemberrollupdaily.DefaultProjectScopeID = usagegroupmemberrollupdailyDescProjectScopeID.Default.(string)
+	// usagegroupmemberrollupdailyDescBillingUserID is the schema descriptor for billing_user_id field.
+	usagegroupmemberrollupdailyDescBillingUserID := usagegroupmemberrollupdailyFields[4].Descriptor()
+	// usagegroupmemberrollupdaily.BillingUserIDValidator is a validator for the "billing_user_id" field. It is called by the builders before save.
+	usagegroupmemberrollupdaily.BillingUserIDValidator = usagegroupmemberrollupdailyDescBillingUserID.Validators[0].(func(string) error)
+	// usagegroupmemberrollupdailyDescOrigin is the schema descriptor for origin field.
+	usagegroupmemberrollupdailyDescOrigin := usagegroupmemberrollupdailyFields[5].Descriptor()
+	// usagegroupmemberrollupdaily.OriginValidator is a validator for the "origin" field. It is called by the builders before save.
+	usagegroupmemberrollupdaily.OriginValidator = usagegroupmemberrollupdailyDescOrigin.Validators[0].(func(string) error)
+	// usagegroupmemberrollupdailyDescTokensSummable is the schema descriptor for tokens_summable field.
+	usagegroupmemberrollupdailyDescTokensSummable := usagegroupmemberrollupdailyFields[6].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultTokensSummable holds the default value on creation for the tokens_summable field.
+	usagegroupmemberrollupdaily.DefaultTokensSummable = usagegroupmemberrollupdailyDescTokensSummable.Default.(int64)
+	// usagegroupmemberrollupdailyDescCalls is the schema descriptor for calls field.
+	usagegroupmemberrollupdailyDescCalls := usagegroupmemberrollupdailyFields[7].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultCalls holds the default value on creation for the calls field.
+	usagegroupmemberrollupdaily.DefaultCalls = usagegroupmemberrollupdailyDescCalls.Default.(int64)
+	// usagegroupmemberrollupdailyDescEvents is the schema descriptor for events field.
+	usagegroupmemberrollupdailyDescEvents := usagegroupmemberrollupdailyFields[8].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultEvents holds the default value on creation for the events field.
+	usagegroupmemberrollupdaily.DefaultEvents = usagegroupmemberrollupdailyDescEvents.Default.(int64)
+	// usagegroupmemberrollupdailyDescCostUsdNanos is the schema descriptor for cost_usd_nanos field.
+	usagegroupmemberrollupdailyDescCostUsdNanos := usagegroupmemberrollupdailyFields[9].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultCostUsdNanos holds the default value on creation for the cost_usd_nanos field.
+	usagegroupmemberrollupdaily.DefaultCostUsdNanos = usagegroupmemberrollupdailyDescCostUsdNanos.Default.(int64)
+	// usagegroupmemberrollupdailyDescCostUnpricedEvents is the schema descriptor for cost_unpriced_events field.
+	usagegroupmemberrollupdailyDescCostUnpricedEvents := usagegroupmemberrollupdailyFields[10].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultCostUnpricedEvents holds the default value on creation for the cost_unpriced_events field.
+	usagegroupmemberrollupdaily.DefaultCostUnpricedEvents = usagegroupmemberrollupdailyDescCostUnpricedEvents.Default.(int64)
+	// usagegroupmemberrollupdailyDescCostUnpricedTokens is the schema descriptor for cost_unpriced_tokens field.
+	usagegroupmemberrollupdailyDescCostUnpricedTokens := usagegroupmemberrollupdailyFields[11].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultCostUnpricedTokens holds the default value on creation for the cost_unpriced_tokens field.
+	usagegroupmemberrollupdaily.DefaultCostUnpricedTokens = usagegroupmemberrollupdailyDescCostUnpricedTokens.Default.(int64)
+	// usagegroupmemberrollupdailyDescCostMeteredEvents is the schema descriptor for cost_metered_events field.
+	usagegroupmemberrollupdailyDescCostMeteredEvents := usagegroupmemberrollupdailyFields[12].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultCostMeteredEvents holds the default value on creation for the cost_metered_events field.
+	usagegroupmemberrollupdaily.DefaultCostMeteredEvents = usagegroupmemberrollupdailyDescCostMeteredEvents.Default.(int64)
+	// usagegroupmemberrollupdailyDescID is the schema descriptor for id field.
+	usagegroupmemberrollupdailyDescID := usagegroupmemberrollupdailyFields[0].Descriptor()
+	// usagegroupmemberrollupdaily.DefaultID holds the default value on creation for the id field.
+	usagegroupmemberrollupdaily.DefaultID = usagegroupmemberrollupdailyDescID.Default.(func() uuid.UUID)
 	usagegrouprollupdailyFields := schema.UsageGroupRollupDaily{}.Fields()
 	_ = usagegrouprollupdailyFields
 	// usagegrouprollupdailyDescGroupID is the schema descriptor for group_id field.

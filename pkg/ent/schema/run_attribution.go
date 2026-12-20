@@ -119,6 +119,11 @@ func (RunAttribution) Fields() []ent.Field {
 		field.String("usage_live_source").
 			Optional().
 			Default(""),
+		// has_legacy_usage records whether any legacy_session_metrics usage
+		// event has been ingested for this run_id so measurement_status probes
+		// remain accurate after raw usage_events are swept.
+		field.Bool("has_legacy_usage").
+			Default(false),
 		field.String("capture_policy").
 			Optional().
 			Default("").

@@ -1725,6 +1725,18 @@ func (f UsageGroupBudgetSeedFunc) Mutate(ctx context.Context, m ent.Mutation) (e
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UsageGroupBudgetSeedMutation", m)
 }
 
+// The UsageGroupMemberRollupDailyFunc type is an adapter to allow the use of ordinary
+// function as UsageGroupMemberRollupDaily mutator.
+type UsageGroupMemberRollupDailyFunc func(context.Context, *ent.UsageGroupMemberRollupDailyMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UsageGroupMemberRollupDailyFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UsageGroupMemberRollupDailyMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UsageGroupMemberRollupDailyMutation", m)
+}
+
 // The UsageGroupRollupDailyFunc type is an adapter to allow the use of ordinary
 // function as UsageGroupRollupDaily mutator.
 type UsageGroupRollupDailyFunc func(context.Context, *ent.UsageGroupRollupDailyMutation) (ent.Value, error)

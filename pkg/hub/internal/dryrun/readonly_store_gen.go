@@ -5469,6 +5469,10 @@ func (r *ReadOnlyStore) SweepUsageEventsBatch(_ context.Context, _ time.Time, _ 
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SweepUsageGroupMemberRollupsDailyBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SweepUsageGroupRollupsDailyBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }

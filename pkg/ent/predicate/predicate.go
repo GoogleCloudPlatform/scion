@@ -435,6 +435,9 @@ type UsageEvent func(*sql.Selector)
 // UsageGroupBudgetSeed is the predicate function for usagegroupbudgetseed builders.
 type UsageGroupBudgetSeed func(*sql.Selector)
 
+// UsageGroupMemberRollupDaily is the predicate function for usagegroupmemberrollupdaily builders.
+type UsageGroupMemberRollupDaily func(*sql.Selector)
+
 // UsageGroupRollupDaily is the predicate function for usagegrouprollupdaily builders.
 type UsageGroupRollupDaily func(*sql.Selector)
 

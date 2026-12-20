@@ -160,6 +160,11 @@ func UsageLiveSource(v string) predicate.RunAttribution {
 	return predicate.RunAttribution(sql.FieldEQ(FieldUsageLiveSource, v))
 }
 
+// HasLegacyUsage applies equality check predicate on the "has_legacy_usage" field. It's identical to HasLegacyUsageEQ.
+func HasLegacyUsage(v bool) predicate.RunAttribution {
+	return predicate.RunAttribution(sql.FieldEQ(FieldHasLegacyUsage, v))
+}
+
 // CapturePolicy applies equality check predicate on the "capture_policy" field. It's identical to CapturePolicyEQ.
 func CapturePolicy(v string) predicate.RunAttribution {
 	return predicate.RunAttribution(sql.FieldEQ(FieldCapturePolicy, v))
@@ -1563,6 +1568,16 @@ func UsageLiveSourceEqualFold(v string) predicate.RunAttribution {
 // UsageLiveSourceContainsFold applies the ContainsFold predicate on the "usage_live_source" field.
 func UsageLiveSourceContainsFold(v string) predicate.RunAttribution {
 	return predicate.RunAttribution(sql.FieldContainsFold(FieldUsageLiveSource, v))
+}
+
+// HasLegacyUsageEQ applies the EQ predicate on the "has_legacy_usage" field.
+func HasLegacyUsageEQ(v bool) predicate.RunAttribution {
+	return predicate.RunAttribution(sql.FieldEQ(FieldHasLegacyUsage, v))
+}
+
+// HasLegacyUsageNEQ applies the NEQ predicate on the "has_legacy_usage" field.
+func HasLegacyUsageNEQ(v bool) predicate.RunAttribution {
+	return predicate.RunAttribution(sql.FieldNEQ(FieldHasLegacyUsage, v))
 }
 
 // CapturePolicyEQ applies the EQ predicate on the "capture_policy" field.

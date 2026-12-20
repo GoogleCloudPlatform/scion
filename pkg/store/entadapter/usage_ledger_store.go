@@ -692,12 +692,17 @@ func fillRunAttributionUsageLiveSourcesTx(ctx context.Context, client *ent.Clien
 		conflicts []string
 	}
 	byRun := make(map[string]*runLiveSourceCandidates)
+	legacyRuns := make(map[string]struct{})
 	for _, ev := range events {
 		if ev == nil || ev.RunID == "" {
 			continue
 		}
 		src := strings.TrimSpace(ev.UsageSource)
-		if src == "" || src == store.UsageSourceLegacySessionMetrics {
+		if src == "" {
+			continue
+		}
+		if src == store.UsageSourceLegacySessionMetrics {
+			legacyRuns[ev.RunID] = struct{}{}
 			continue
 		}
 		cand, ok := byRun[ev.RunID]
@@ -707,6 +712,22 @@ func fillRunAttributionUsageLiveSourcesTx(ctx context.Context, client *ent.Clien
 		}
 		if src != cand.first && !slices.Contains(cand.conflicts, src) {
 			cand.conflicts = append(cand.conflicts, src)
+		}
+	}
+	if len(legacyRuns) > 0 {
+		legacyRunIDs := make([]string, 0, len(legacyRuns))
+		for runID := range legacyRuns {
+			legacyRunIDs = append(legacyRunIDs, runID)
+		}
+		sort.Strings(legacyRunIDs)
+		if _, err := client.RunAttribution.Update().
+			Where(
+				runattribution.IDIn(legacyRunIDs...),
+				runattribution.HasLegacyUsageEQ(false),
+			).
+			SetHasLegacyUsage(true).
+			Save(ctx); err != nil {
+			return mapError(err)
 		}
 	}
 	if len(byRun) == 0 {

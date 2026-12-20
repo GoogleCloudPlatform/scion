@@ -159,6 +159,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagebudgetstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupbudgetseed"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupmemberrollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegrouprollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagerollupdaily"
@@ -464,6 +465,8 @@ type Client struct {
 	UsageEvent *UsageEventClient
 	// UsageGroupBudgetSeed is the client for interacting with the UsageGroupBudgetSeed builders.
 	UsageGroupBudgetSeed *UsageGroupBudgetSeedClient
+	// UsageGroupMemberRollupDaily is the client for interacting with the UsageGroupMemberRollupDaily builders.
+	UsageGroupMemberRollupDaily *UsageGroupMemberRollupDailyClient
 	// UsageGroupRollupDaily is the client for interacting with the UsageGroupRollupDaily builders.
 	UsageGroupRollupDaily *UsageGroupRollupDailyClient
 	// UsageReservation is the client for interacting with the UsageReservation builders.
@@ -642,6 +645,7 @@ func (c *Client) init() {
 	c.UsageBudgetState = NewUsageBudgetStateClient(c.config)
 	c.UsageEvent = NewUsageEventClient(c.config)
 	c.UsageGroupBudgetSeed = NewUsageGroupBudgetSeedClient(c.config)
+	c.UsageGroupMemberRollupDaily = NewUsageGroupMemberRollupDailyClient(c.config)
 	c.UsageGroupRollupDaily = NewUsageGroupRollupDailyClient(c.config)
 	c.UsageReservation = NewUsageReservationClient(c.config)
 	c.UsageRollupDaily = NewUsageRollupDailyClient(c.config)
@@ -889,6 +893,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UsageBudgetState:              NewUsageBudgetStateClient(cfg),
 		UsageEvent:                    NewUsageEventClient(cfg),
 		UsageGroupBudgetSeed:          NewUsageGroupBudgetSeedClient(cfg),
+		UsageGroupMemberRollupDaily:   NewUsageGroupMemberRollupDailyClient(cfg),
 		UsageGroupRollupDaily:         NewUsageGroupRollupDailyClient(cfg),
 		UsageReservation:              NewUsageReservationClient(cfg),
 		UsageRollupDaily:              NewUsageRollupDailyClient(cfg),
@@ -1063,6 +1068,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UsageBudgetState:              NewUsageBudgetStateClient(cfg),
 		UsageEvent:                    NewUsageEventClient(cfg),
 		UsageGroupBudgetSeed:          NewUsageGroupBudgetSeedClient(cfg),
+		UsageGroupMemberRollupDaily:   NewUsageGroupMemberRollupDailyClient(cfg),
 		UsageGroupRollupDaily:         NewUsageGroupRollupDailyClient(cfg),
 		UsageReservation:              NewUsageReservationClient(cfg),
 		UsageRollupDaily:              NewUsageRollupDailyClient(cfg),
@@ -1144,9 +1150,9 @@ func (c *Client) Use(hooks ...Hook) {
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
 		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
 		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1197,9 +1203,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
 		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
 		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1495,6 +1501,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UsageEvent.mutate(ctx, m)
 	case *UsageGroupBudgetSeedMutation:
 		return c.UsageGroupBudgetSeed.mutate(ctx, m)
+	case *UsageGroupMemberRollupDailyMutation:
+		return c.UsageGroupMemberRollupDaily.mutate(ctx, m)
 	case *UsageGroupRollupDailyMutation:
 		return c.UsageGroupRollupDaily.mutate(ctx, m)
 	case *UsageReservationMutation:
@@ -21343,6 +21351,139 @@ func (c *UsageGroupBudgetSeedClient) mutate(ctx context.Context, m *UsageGroupBu
 	}
 }
 
+// UsageGroupMemberRollupDailyClient is a client for the UsageGroupMemberRollupDaily schema.
+type UsageGroupMemberRollupDailyClient struct {
+	config
+}
+
+// NewUsageGroupMemberRollupDailyClient returns a client for the UsageGroupMemberRollupDaily from the given config.
+func NewUsageGroupMemberRollupDailyClient(c config) *UsageGroupMemberRollupDailyClient {
+	return &UsageGroupMemberRollupDailyClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `usagegroupmemberrollupdaily.Hooks(f(g(h())))`.
+func (c *UsageGroupMemberRollupDailyClient) Use(hooks ...Hook) {
+	c.hooks.UsageGroupMemberRollupDaily = append(c.hooks.UsageGroupMemberRollupDaily, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `usagegroupmemberrollupdaily.Intercept(f(g(h())))`.
+func (c *UsageGroupMemberRollupDailyClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UsageGroupMemberRollupDaily = append(c.inters.UsageGroupMemberRollupDaily, interceptors...)
+}
+
+// Create returns a builder for creating a UsageGroupMemberRollupDaily entity.
+func (c *UsageGroupMemberRollupDailyClient) Create() *UsageGroupMemberRollupDailyCreate {
+	mutation := newUsageGroupMemberRollupDailyMutation(c.config, OpCreate)
+	return &UsageGroupMemberRollupDailyCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UsageGroupMemberRollupDaily entities.
+func (c *UsageGroupMemberRollupDailyClient) CreateBulk(builders ...*UsageGroupMemberRollupDailyCreate) *UsageGroupMemberRollupDailyCreateBulk {
+	return &UsageGroupMemberRollupDailyCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UsageGroupMemberRollupDailyClient) MapCreateBulk(slice any, setFunc func(*UsageGroupMemberRollupDailyCreate, int)) *UsageGroupMemberRollupDailyCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UsageGroupMemberRollupDailyCreateBulk{err: fmt.Errorf("calling to UsageGroupMemberRollupDailyClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UsageGroupMemberRollupDailyCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UsageGroupMemberRollupDailyCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UsageGroupMemberRollupDaily.
+func (c *UsageGroupMemberRollupDailyClient) Update() *UsageGroupMemberRollupDailyUpdate {
+	mutation := newUsageGroupMemberRollupDailyMutation(c.config, OpUpdate)
+	return &UsageGroupMemberRollupDailyUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UsageGroupMemberRollupDailyClient) UpdateOne(_m *UsageGroupMemberRollupDaily) *UsageGroupMemberRollupDailyUpdateOne {
+	mutation := newUsageGroupMemberRollupDailyMutation(c.config, OpUpdateOne, withUsageGroupMemberRollupDaily(_m))
+	return &UsageGroupMemberRollupDailyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UsageGroupMemberRollupDailyClient) UpdateOneID(id uuid.UUID) *UsageGroupMemberRollupDailyUpdateOne {
+	mutation := newUsageGroupMemberRollupDailyMutation(c.config, OpUpdateOne, withUsageGroupMemberRollupDailyID(id))
+	return &UsageGroupMemberRollupDailyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UsageGroupMemberRollupDaily.
+func (c *UsageGroupMemberRollupDailyClient) Delete() *UsageGroupMemberRollupDailyDelete {
+	mutation := newUsageGroupMemberRollupDailyMutation(c.config, OpDelete)
+	return &UsageGroupMemberRollupDailyDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UsageGroupMemberRollupDailyClient) DeleteOne(_m *UsageGroupMemberRollupDaily) *UsageGroupMemberRollupDailyDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UsageGroupMemberRollupDailyClient) DeleteOneID(id uuid.UUID) *UsageGroupMemberRollupDailyDeleteOne {
+	builder := c.Delete().Where(usagegroupmemberrollupdaily.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UsageGroupMemberRollupDailyDeleteOne{builder}
+}
+
+// Query returns a query builder for UsageGroupMemberRollupDaily.
+func (c *UsageGroupMemberRollupDailyClient) Query() *UsageGroupMemberRollupDailyQuery {
+	return &UsageGroupMemberRollupDailyQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUsageGroupMemberRollupDaily},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UsageGroupMemberRollupDaily entity by its id.
+func (c *UsageGroupMemberRollupDailyClient) Get(ctx context.Context, id uuid.UUID) (*UsageGroupMemberRollupDaily, error) {
+	return c.Query().Where(usagegroupmemberrollupdaily.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UsageGroupMemberRollupDailyClient) GetX(ctx context.Context, id uuid.UUID) *UsageGroupMemberRollupDaily {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *UsageGroupMemberRollupDailyClient) Hooks() []Hook {
+	return c.hooks.UsageGroupMemberRollupDaily
+}
+
+// Interceptors returns the client interceptors.
+func (c *UsageGroupMemberRollupDailyClient) Interceptors() []Interceptor {
+	return c.inters.UsageGroupMemberRollupDaily
+}
+
+func (c *UsageGroupMemberRollupDailyClient) mutate(ctx context.Context, m *UsageGroupMemberRollupDailyMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UsageGroupMemberRollupDailyCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UsageGroupMemberRollupDailyUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UsageGroupMemberRollupDailyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UsageGroupMemberRollupDailyDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UsageGroupMemberRollupDaily mutation op: %q", m.Op())
+	}
+}
+
 // UsageGroupRollupDailyClient is a client for the UsageGroupRollupDaily schema.
 type UsageGroupRollupDailyClient struct {
 	config
@@ -23169,9 +23310,10 @@ type (
 		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
 		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
@@ -23209,8 +23351,9 @@ type (
 		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
 		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
-		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
-		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

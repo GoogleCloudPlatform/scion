@@ -341,6 +341,14 @@ func (sw *UsageRetentionSweeper) registerDefaultTargets(st store.UsageRetentionS
 		SweepBatch:    st.SweepUsageGroupRollupsDailyBatch,
 	})
 	sw.RegisterTarget(UsageRetentionTarget{
+		Name: "usage_group_member_rollups_daily",
+		RetentionDays: func(cfg config.ResolvedTelemetryRetention) int {
+			return cfg.GroupRollupsDays
+		},
+		ComputeCutoff: scopeCountersRetentionCutoff,
+		SweepBatch:    st.SweepUsageGroupMemberRollupsDailyBatch,
+	})
+	sw.RegisterTarget(UsageRetentionTarget{
 		Name: "usage_budget_state",
 		RetentionDays: func(cfg config.ResolvedTelemetryRetention) int {
 			return cfg.BudgetStateDays
@@ -671,15 +679,19 @@ func (sw *UsageRetentionSweeper) Run(ctx context.Context, cfg config.ResolvedTel
 }
 
 // usageRetentionConfig returns the resolved Hub DB retention settings from the
-// server's active telemetry config.
+// server's active telemetry config, gating short (< 35d) usage_events retention
+// and the 7d default exclusively on tokenomics.analytics_export (GCS export).
 func (s *Server) usageRetentionConfig() config.ResolvedTelemetryRetention {
 	s.mu.RLock()
 	telCfg := s.config.TelemetryConfig
 	s.mu.RUnlock()
-	if telCfg == nil {
-		return config.DefaultResolvedTelemetryRetention()
+	opts := config.TelemetryRetentionResolveOptions{
+		AnalyticsExportEnabled: s.experimentEnabled(experiments.TokenomicsAnalyticsExport),
 	}
-	return config.ResolveTelemetryRetention(telCfg.Retention)
+	if telCfg == nil {
+		return config.ResolveTelemetryRetentionWithOptions(nil, opts)
+	}
+	return config.ResolveTelemetryRetentionWithOptions(telCfg.Retention, opts)
 }
 
 // UsageRetentionSweeper returns (lazily constructing on first call) the Hub's

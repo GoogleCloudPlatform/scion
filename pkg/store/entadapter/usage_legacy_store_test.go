@@ -550,6 +550,100 @@ func TestGetRunUsageSourceSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, sumMix.HasTrack1Events)
 	assert.True(t, sumMix.HasLegacyEvents)
+
+	// Purge ALL usage_events older than 7 days and verify both
+	// GetRunUsageSourceSummary and GetUsageScopeCoverage preserve exact status
+	// without flipping runs to unmeasured.
+	purged, err := cs.SweepUsageEventsBatch(ctx, ts.Add(8*24*time.Hour), nil, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), purged)
+
+	sumLegAfter, err := cs.GetRunUsageSourceSummary(ctx, agentID, runLegacy)
+	require.NoError(t, err)
+	assert.False(t, sumLegAfter.HasTrack1Events)
+	assert.True(t, sumLegAfter.HasLegacyEvents, "legacy source must survive usage_events purge")
+
+	sumMixAfter, err := cs.GetRunUsageSourceSummary(ctx, agentID, runMixed)
+	require.NoError(t, err)
+	assert.True(t, sumMixAfter.HasTrack1Events, "track1 source must survive usage_events purge")
+	assert.True(t, sumMixAfter.HasLegacyEvents, "legacy source must survive usage_events purge")
+}
+
+func TestGetUsageScopeCoverage_SurvivesUsageEventsPurgeAt7d(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "cov-7d")
+	ts := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	now := ts.Add(20 * 24 * time.Hour)
+
+	agTrack1 := uuid.NewString()
+	agLegacy := uuid.NewString()
+	runTrack1 := "run-cov-t1-" + uuid.NewString()[:8]
+	runLegacy := "run-cov-leg-" + uuid.NewString()[:8]
+
+	for _, tc := range []struct {
+		id, name, runID string
+	}{
+		{agTrack1, "ag-t1", runTrack1},
+		{agLegacy, "ag-leg", runLegacy},
+	} {
+		require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+			ID:        tc.id,
+			Slug:      tc.name,
+			Name:      tc.name,
+			ProjectID: projectID,
+			Phase:     "stopped",
+			RunID:     tc.runID,
+		}))
+		_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     tc.runID,
+			HubID:     "hub-cov",
+			ProjectID: projectID,
+			AgentID:   tc.id,
+			CreatedAt: ts,
+		})
+		require.NoError(t, err)
+	}
+
+	t1Ev := makeStoreUsageEvent("hub-cov", "ev-cov-t1", runTrack1, projectID, agTrack1, nil, 1, ts, 100, 50, 0, 0)
+	legEv := makeStoreUsageEvent("hub-cov", "ev-cov-leg", runLegacy, projectID, agLegacy, nil, 0, ts, 100, 50, 0, 0)
+	legEv.UsageSource = store.UsageSourceLegacySessionMetrics
+
+	_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agTrack1, Events: []*store.UsageEvent{t1Ev}})
+	require.NoError(t, err)
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agLegacy, Events: []*store.UsageEvent{legEv}})
+	require.NoError(t, err)
+
+	// Sweep all usage_events older than 7 days.
+	purged, err := cs.SweepUsageEventsBatch(ctx, now.Add(-7*24*time.Hour), nil, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), purged)
+
+	cov, err := cs.GetUsageScopeCoverage(ctx, store.UsageCoverageFilter{
+		ProjectID: projectID,
+		Since:     ts.Add(-24 * time.Hour),
+		Until:     now,
+		DBNow:     now,
+	})
+	require.NoError(t, err)
+
+	var track1Count, legacyOnlyCount, unmeasuredCount int
+	for _, g := range cov.Buckets {
+		switch {
+		case !g.HasUsageData:
+			unmeasuredCount += g.AgentCount
+		case g.HasLegacyOnly:
+			legacyOnlyCount += g.AgentCount
+		default:
+			track1Count += g.AgentCount
+		}
+	}
+	assert.Equal(t, 0, unmeasuredCount, "agents with swept usage_events must not flip to unmeasured")
+	assert.Equal(t, 1, track1Count, "Track 1 agent must remain measured")
+	assert.Equal(t, 1, legacyOnlyCount, "legacy-only agent must remain legacy_only")
 }
 
 func TestLegacySessionMetrics_ConvertRow_RevokedSinkLaterSessionConverted(t *testing.T) {

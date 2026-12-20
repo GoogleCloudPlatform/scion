@@ -2225,7 +2225,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		errs := opsettings.Validate(secName, doc)
 		if secName == "telemetry" {
 			errs = append(errs, telemetryTLSSaveErrors(doc, tlsTouched, slog.Default())...)
-			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)
+			errs = append(errs, opsettings.ValidateTelemetryRetentionWithExport(doc, s.experimentEnabled(experiments.TokenomicsAnalyticsExport))...)
 			errs = append(errs, opsettings.ValidateTelemetryAnalyticsExport(doc)...)
 		}
 		if secName == opsettings.HomeStorageSectionName {

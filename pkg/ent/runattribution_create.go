@@ -281,6 +281,20 @@ func (_c *RunAttributionCreate) SetNillableUsageLiveSource(v *string) *RunAttrib
 	return _c
 }
 
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (_c *RunAttributionCreate) SetHasLegacyUsage(v bool) *RunAttributionCreate {
+	_c.mutation.SetHasLegacyUsage(v)
+	return _c
+}
+
+// SetNillableHasLegacyUsage sets the "has_legacy_usage" field if the given value is not nil.
+func (_c *RunAttributionCreate) SetNillableHasLegacyUsage(v *bool) *RunAttributionCreate {
+	if v != nil {
+		_c.SetHasLegacyUsage(*v)
+	}
+	return _c
+}
+
 // SetCapturePolicy sets the "capture_policy" field.
 func (_c *RunAttributionCreate) SetCapturePolicy(v string) *RunAttributionCreate {
 	_c.mutation.SetCapturePolicy(v)
@@ -451,6 +465,10 @@ func (_c *RunAttributionCreate) defaults() {
 		v := runattribution.DefaultUsageLiveSource
 		_c.mutation.SetUsageLiveSource(v)
 	}
+	if _, ok := _c.mutation.HasLegacyUsage(); !ok {
+		v := runattribution.DefaultHasLegacyUsage
+		_c.mutation.SetHasLegacyUsage(v)
+	}
 	if _, ok := _c.mutation.CapturePolicy(); !ok {
 		v := runattribution.DefaultCapturePolicy
 		_c.mutation.SetCapturePolicy(v)
@@ -493,6 +511,9 @@ func (_c *RunAttributionCreate) check() error {
 		if err := runattribution.AgentIDValidator(v); err != nil {
 			return &ValidationError{Name: "agent_id", err: fmt.Errorf(`ent: validator failed for field "RunAttribution.agent_id": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.HasLegacyUsage(); !ok {
+		return &ValidationError{Name: "has_legacy_usage", err: errors.New(`ent: missing required field "RunAttribution.has_legacy_usage"`)}
 	}
 	if _, ok := _c.mutation.BackfillExisting(); !ok {
 		return &ValidationError{Name: "backfill_existing", err: errors.New(`ent: missing required field "RunAttribution.backfill_existing"`)}
@@ -623,6 +644,10 @@ func (_c *RunAttributionCreate) createSpec() (*RunAttribution, *sqlgraph.CreateS
 	if value, ok := _c.mutation.UsageLiveSource(); ok {
 		_spec.SetField(runattribution.FieldUsageLiveSource, field.TypeString, value)
 		_node.UsageLiveSource = value
+	}
+	if value, ok := _c.mutation.HasLegacyUsage(); ok {
+		_spec.SetField(runattribution.FieldHasLegacyUsage, field.TypeBool, value)
+		_node.HasLegacyUsage = value
 	}
 	if value, ok := _c.mutation.CapturePolicy(); ok {
 		_spec.SetField(runattribution.FieldCapturePolicy, field.TypeString, value)
@@ -799,6 +824,18 @@ func (u *RunAttributionUpsert) UpdateUsageLiveSource() *RunAttributionUpsert {
 // ClearUsageLiveSource clears the value of the "usage_live_source" field.
 func (u *RunAttributionUpsert) ClearUsageLiveSource() *RunAttributionUpsert {
 	u.SetNull(runattribution.FieldUsageLiveSource)
+	return u
+}
+
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (u *RunAttributionUpsert) SetHasLegacyUsage(v bool) *RunAttributionUpsert {
+	u.Set(runattribution.FieldHasLegacyUsage, v)
+	return u
+}
+
+// UpdateHasLegacyUsage sets the "has_legacy_usage" field to the value that was provided on create.
+func (u *RunAttributionUpsert) UpdateHasLegacyUsage() *RunAttributionUpsert {
+	u.SetExcluded(runattribution.FieldHasLegacyUsage)
 	return u
 }
 
@@ -1021,6 +1058,20 @@ func (u *RunAttributionUpsertOne) UpdateUsageLiveSource() *RunAttributionUpsertO
 func (u *RunAttributionUpsertOne) ClearUsageLiveSource() *RunAttributionUpsertOne {
 	return u.Update(func(s *RunAttributionUpsert) {
 		s.ClearUsageLiveSource()
+	})
+}
+
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (u *RunAttributionUpsertOne) SetHasLegacyUsage(v bool) *RunAttributionUpsertOne {
+	return u.Update(func(s *RunAttributionUpsert) {
+		s.SetHasLegacyUsage(v)
+	})
+}
+
+// UpdateHasLegacyUsage sets the "has_legacy_usage" field to the value that was provided on create.
+func (u *RunAttributionUpsertOne) UpdateHasLegacyUsage() *RunAttributionUpsertOne {
+	return u.Update(func(s *RunAttributionUpsert) {
+		s.UpdateHasLegacyUsage()
 	})
 }
 
@@ -1412,6 +1463,20 @@ func (u *RunAttributionUpsertBulk) UpdateUsageLiveSource() *RunAttributionUpsert
 func (u *RunAttributionUpsertBulk) ClearUsageLiveSource() *RunAttributionUpsertBulk {
 	return u.Update(func(s *RunAttributionUpsert) {
 		s.ClearUsageLiveSource()
+	})
+}
+
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (u *RunAttributionUpsertBulk) SetHasLegacyUsage(v bool) *RunAttributionUpsertBulk {
+	return u.Update(func(s *RunAttributionUpsert) {
+		s.SetHasLegacyUsage(v)
+	})
+}
+
+// UpdateHasLegacyUsage sets the "has_legacy_usage" field to the value that was provided on create.
+func (u *RunAttributionUpsertBulk) UpdateHasLegacyUsage() *RunAttributionUpsertBulk {
+	return u.Update(func(s *RunAttributionUpsert) {
+		s.UpdateHasLegacyUsage()
 	})
 }
 

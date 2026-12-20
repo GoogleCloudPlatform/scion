@@ -129,6 +129,20 @@ func (_u *RunAttributionUpdate) ClearUsageLiveSource() *RunAttributionUpdate {
 	return _u
 }
 
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (_u *RunAttributionUpdate) SetHasLegacyUsage(v bool) *RunAttributionUpdate {
+	_u.mutation.SetHasLegacyUsage(v)
+	return _u
+}
+
+// SetNillableHasLegacyUsage sets the "has_legacy_usage" field if the given value is not nil.
+func (_u *RunAttributionUpdate) SetNillableHasLegacyUsage(v *bool) *RunAttributionUpdate {
+	if v != nil {
+		_u.SetHasLegacyUsage(*v)
+	}
+	return _u
+}
+
 // SetLegalHold sets the "legal_hold" field.
 func (_u *RunAttributionUpdate) SetLegalHold(v bool) *RunAttributionUpdate {
 	_u.mutation.SetLegalHold(v)
@@ -285,6 +299,9 @@ func (_u *RunAttributionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if _u.mutation.UsageLiveSourceCleared() {
 		_spec.ClearField(runattribution.FieldUsageLiveSource, field.TypeString)
+	}
+	if value, ok := _u.mutation.HasLegacyUsage(); ok {
+		_spec.SetField(runattribution.FieldHasLegacyUsage, field.TypeBool, value)
 	}
 	if _u.mutation.CapturePolicyCleared() {
 		_spec.ClearField(runattribution.FieldCapturePolicy, field.TypeString)
@@ -457,6 +474,20 @@ func (_u *RunAttributionUpdateOne) SetNillableUsageLiveSource(v *string) *RunAtt
 // ClearUsageLiveSource clears the value of the "usage_live_source" field.
 func (_u *RunAttributionUpdateOne) ClearUsageLiveSource() *RunAttributionUpdateOne {
 	_u.mutation.ClearUsageLiveSource()
+	return _u
+}
+
+// SetHasLegacyUsage sets the "has_legacy_usage" field.
+func (_u *RunAttributionUpdateOne) SetHasLegacyUsage(v bool) *RunAttributionUpdateOne {
+	_u.mutation.SetHasLegacyUsage(v)
+	return _u
+}
+
+// SetNillableHasLegacyUsage sets the "has_legacy_usage" field if the given value is not nil.
+func (_u *RunAttributionUpdateOne) SetNillableHasLegacyUsage(v *bool) *RunAttributionUpdateOne {
+	if v != nil {
+		_u.SetHasLegacyUsage(*v)
+	}
 	return _u
 }
 
@@ -646,6 +677,9 @@ func (_u *RunAttributionUpdateOne) sqlSave(ctx context.Context) (_node *RunAttri
 	}
 	if _u.mutation.UsageLiveSourceCleared() {
 		_spec.ClearField(runattribution.FieldUsageLiveSource, field.TypeString)
+	}
+	if value, ok := _u.mutation.HasLegacyUsage(); ok {
+		_spec.SetField(runattribution.FieldHasLegacyUsage, field.TypeBool, value)
 	}
 	if _u.mutation.CapturePolicyCleared() {
 		_spec.ClearField(runattribution.FieldCapturePolicy, field.TypeString)

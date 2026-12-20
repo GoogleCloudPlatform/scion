@@ -52,6 +52,19 @@ type usageGroupSeedRow struct {
 	costMeteredEvents  int64
 }
 
+type usageGroupMemberSeedRow struct {
+	dayUTC             time.Time
+	projectScopeID     string
+	billingUserID      string
+	tokensSummable     int64
+	calls              int64
+	events             int64
+	costUSDNanos       int64
+	costUnpricedEvents int64
+	costUnpricedTokens int64
+	costMeteredEvents  int64
+}
+
 func groupEpisodeSeedOrigin(episodeID string) string {
 	return store.UsageGroupRollupOriginSeed + ":" + episodeID
 }
@@ -129,21 +142,23 @@ func entUsageGroupSeedToStore(r *ent.UsageGroupBudgetSeed) *store.UsageGroupSeed
 
 // computeUnchargedGroupEpisodeRollupSeedWithDriver aggregates uncharged
 // usage_events in [fromTS, toTS) for memberUserIDs using SQL GROUP BY
-// (day_utc, project_id), returning both system (project_scope_id="") and
-// project-scoped (project_scope_id=<event project>) rollup rows plus the sorted
-// list of touched project scopes (D6a, R5).
+// (day_utc, project_id, billing_user_id), returning both pool-level
+// (usage_group_rollups_daily) and per-member (usage_group_member_rollups_daily)
+// rollup rows for system (project_scope_id="") and project-scoped
+// (project_scope_id=<event project>) pools, plus the sorted list of touched
+// project scopes (D6a, R5).
 func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 	ctx context.Context,
 	drv dialect.Driver,
 	groupID string,
 	memberUserIDs []string,
 	fromTS, toTS time.Time,
-) ([]usageGroupSeedRow, []string, error) {
+) ([]usageGroupSeedRow, []usageGroupMemberSeedRow, []string, error) {
 	if groupID == "" {
-		return nil, nil, fmt.Errorf("%w: group_id is required", store.ErrInvalidInput)
+		return nil, nil, nil, fmt.Errorf("%w: group_id is required", store.ErrInvalidInput)
 	}
 	if len(memberUserIDs) == 0 || !toTS.After(fromTS) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	dialectName := drv.Dialect()
@@ -157,7 +172,7 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 		dayExpr = "to_char(event_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
 		b, err := json.Marshal([]string{groupID})
 		if err != nil {
-			return nil, nil, fmt.Errorf("marshal group id json: %w", err)
+			return nil, nil, nil, fmt.Errorf("marshal group id json: %w", err)
 		}
 		groupParam = string(b)
 		notChargedClause = "(charged_group_ids IS NULL OR NOT (charged_group_ids @> CAST(? AS jsonb)))"
@@ -177,7 +192,7 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 
 	membersJSON, err := json.Marshal(memberUserIDs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("marshal member user ids: %w", err)
+		return nil, nil, nil, fmt.Errorf("marshal member user ids: %w", err)
 	}
 	memberClause := "billing_user_id IN (SELECT value FROM json_each(?))"
 	if dialectName == dialect.Postgres {
@@ -190,6 +205,7 @@ func computeUnchargedGroupEpisodeRollupSeedWithDriver(
 SELECT
 	%s AS day_str,
 	COALESCE(project_id, '') AS proj_id,
+	COALESCE(billing_user_id, '') AS uid,
 	%s AS tok_sum,
 	%s AS in_sum,
 	%s AS out_sum,
@@ -206,8 +222,8 @@ WHERE event_ts >= ? AND event_ts < ?
   AND received_at <= ?
   AND %s
   AND %s
-GROUP BY %s, COALESCE(project_id, '')
-ORDER BY day_str ASC, proj_id ASC`,
+GROUP BY %s, COALESCE(project_id, ''), COALESCE(billing_user_id, '')
+ORDER BY day_str ASC, proj_id ASC, uid ASC`,
 		dayExpr, sumTok, sumIn, sumOut, sumCR, sumCW, sumCalls, cntEvents,
 		sumCostNanos, sumCostUnpricedEv, sumCostUnpricedTok, sumCostMeteredEv,
 		memberClause, notChargedClause, dayExpr,
@@ -216,7 +232,7 @@ ORDER BY day_str ASC, proj_id ASC`,
 
 	rows := &entsql.Rows{}
 	if err := drv.Query(ctx, query, args, rows); err != nil {
-		return nil, nil, fmt.Errorf("query uncharged group episode seed: %w", err)
+		return nil, nil, nil, fmt.Errorf("query uncharged group episode seed: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -224,7 +240,13 @@ ORDER BY day_str ASC, proj_id ASC`,
 		dayUTC time.Time
 		projID string
 	}
+	type memberRowKey struct {
+		dayUTC time.Time
+		projID string
+		uid    string
+	}
 	byKey := make(map[rowKey]*usageGroupSeedRow)
+	byMemberKey := make(map[memberRowKey]*usageGroupMemberSeedRow)
 	projectSet := make(map[string]struct{})
 
 	addAgg := func(dayUTC time.Time, projID string, tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64) {
@@ -247,27 +269,48 @@ ORDER BY day_str ASC, proj_id ASC`,
 		r.costMeteredEvents = saturatingAddInt64(r.costMeteredEvents, costMeteredEv)
 	}
 
+	addMemberAgg := func(dayUTC time.Time, projID, uid string, tok, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64) {
+		if uid == "" {
+			return
+		}
+		k := memberRowKey{dayUTC: dayUTC, projID: projID, uid: uid}
+		r, ok := byMemberKey[k]
+		if !ok {
+			r = &usageGroupMemberSeedRow{dayUTC: dayUTC, projectScopeID: projID, billingUserID: uid}
+			byMemberKey[k] = r
+		}
+		r.tokensSummable = saturatingAddInt64(r.tokensSummable, tok)
+		r.calls = saturatingAddInt64(r.calls, calls)
+		r.events = saturatingAddInt64(r.events, evCnt)
+		r.costUSDNanos = saturatingAddInt64(r.costUSDNanos, costNanos)
+		r.costUnpricedEvents = saturatingAddInt64(r.costUnpricedEvents, costUnpricedEv)
+		r.costUnpricedTokens = saturatingAddInt64(r.costUnpricedTokens, costUnpricedTok)
+		r.costMeteredEvents = saturatingAddInt64(r.costMeteredEvents, costMeteredEv)
+	}
+
 	for rows.Next() {
-		var dayStr, projID string
+		var dayStr, projID, uid string
 		var tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv int64
-		if err := rows.Scan(&dayStr, &projID, &tok, &in, &out, &cr, &cw, &calls, &evCnt, &costNanos, &costUnpricedEv, &costUnpricedTok, &costMeteredEv); err != nil {
-			return nil, nil, fmt.Errorf("scan uncharged group episode seed: %w", err)
+		if err := rows.Scan(&dayStr, &projID, &uid, &tok, &in, &out, &cr, &cw, &calls, &evCnt, &costNanos, &costUnpricedEv, &costUnpricedTok, &costMeteredEv); err != nil {
+			return nil, nil, nil, fmt.Errorf("scan uncharged group episode seed: %w", err)
 		}
 		dayUTC, err := time.Parse("2006-01-02", dayStr)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parse seed day %q: %w", dayStr, err)
+			return nil, nil, nil, fmt.Errorf("parse seed day %q: %w", dayStr, err)
 		}
 		dayUTC = dayUTC.UTC()
 		// Mirror ingest: write BOTH system (project_scope_id="") and project
 		// (project_scope_id=<event project>) rows for every uncharged event.
 		addAgg(dayUTC, "", tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
+		addMemberAgg(dayUTC, "", uid, tok, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
 		if projID != "" {
 			addAgg(dayUTC, projID, tok, in, out, cr, cw, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
+			addMemberAgg(dayUTC, projID, uid, tok, calls, evCnt, costNanos, costUnpricedEv, costUnpricedTok, costMeteredEv)
 			projectSet[projID] = struct{}{}
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("iterate uncharged group episode seed: %w", err)
+		return nil, nil, nil, fmt.Errorf("iterate uncharged group episode seed: %w", err)
 	}
 
 	outRows := make([]usageGroupSeedRow, 0, len(byKey))
@@ -281,22 +324,426 @@ ORDER BY day_str ASC, proj_id ASC`,
 		return outRows[i].projectScopeID < outRows[j].projectScopeID
 	})
 
+	outMemberRows := make([]usageGroupMemberSeedRow, 0, len(byMemberKey))
+	for _, r := range byMemberKey {
+		outMemberRows = append(outMemberRows, *r)
+	}
+	sort.Slice(outMemberRows, func(i, j int) bool {
+		if !outMemberRows[i].dayUTC.Equal(outMemberRows[j].dayUTC) {
+			return outMemberRows[i].dayUTC.Before(outMemberRows[j].dayUTC)
+		}
+		if outMemberRows[i].projectScopeID != outMemberRows[j].projectScopeID {
+			return outMemberRows[i].projectScopeID < outMemberRows[j].projectScopeID
+		}
+		return outMemberRows[i].billingUserID < outMemberRows[j].billingUserID
+	})
+
 	touchedProjects := make([]string, 0, len(projectSet))
 	for p := range projectSet {
 		touchedProjects = append(touchedProjects, p)
 	}
 	sort.Strings(touchedProjects)
-	return outRows, touchedProjects, nil
+	return outRows, outMemberRows, touchedProjects, nil
+}
+
+func clampedSubInt64(a, b int64) int64 {
+	if a <= b {
+		return 0
+	}
+	return a - b
+}
+
+// computeUnchargedGroupEpisodeRollupSeedFromScopeCountersWithDriver computes
+// uncharged daily seed rows for days older than the usage_events retention
+// cutoff by reading durable usage_scope_counters_daily (scope_kind='user_project')
+// and subtracting any spend already recorded for groupID in
+// usage_group_member_rollups_daily under other origins (ingest or prior
+// episodes). This preserves accurate mid-month pooled group budget seeding even
+// when raw usage_events retention is shortened to 7 days.
+func computeUnchargedGroupEpisodeRollupSeedFromScopeCountersWithDriver(
+	ctx context.Context,
+	drv dialect.Driver,
+	groupID, episodeID string,
+	memberUserIDs []string,
+	fromDayUTC, toDayUTC time.Time,
+) ([]usageGroupSeedRow, []usageGroupMemberSeedRow, []string, error) {
+	fromDay := utcDayStart(fromDayUTC)
+	toDay := utcDayStart(toDayUTC)
+	if groupID == "" || len(memberUserIDs) == 0 || !toDay.After(fromDay) {
+		return nil, nil, nil, nil
+	}
+
+	// Sort candidate member IDs longest-first so prefix matching is exact even
+	// if a user ID contains ':'.
+	sortedMembers := make([]string, 0, len(memberUserIDs))
+	seenMember := make(map[string]struct{}, len(memberUserIDs))
+	for _, uid := range memberUserIDs {
+		if uid == "" {
+			continue
+		}
+		if _, dup := seenMember[uid]; dup {
+			continue
+		}
+		seenMember[uid] = struct{}{}
+		sortedMembers = append(sortedMembers, uid)
+	}
+	if len(sortedMembers) == 0 {
+		return nil, nil, nil, nil
+	}
+	sort.Slice(sortedMembers, func(i, j int) bool {
+		if len(sortedMembers[i]) != len(sortedMembers[j]) {
+			return len(sortedMembers[i]) > len(sortedMembers[j])
+		}
+		return sortedMembers[i] < sortedMembers[j]
+	})
+
+	matchUserProject := func(scopeID string) (string, string, bool) {
+		for _, uid := range sortedMembers {
+			if len(scopeID) > len(uid) && scopeID[len(uid)] == ':' && strings.HasPrefix(scopeID, uid) {
+				return uid, scopeID[len(uid)+1:], true
+			}
+		}
+		return "", "", false
+	}
+
+	dialectName := drv.Dialect()
+	// 1. Read already-charged member rollups for this group from other origins
+	//    (origin='ingest' or prior episode seeds) so reactivations never
+	//    double-count.
+	type memberDayProjKey struct {
+		dayUTC time.Time
+		projID string
+		uid    string
+	}
+	type counterVals struct {
+		tokensSummable     int64
+		calls              int64
+		events             int64
+		costUSDNanos       int64
+		costUnpricedEvents int64
+		costUnpricedTokens int64
+		costMeteredEvents  int64
+	}
+	charged := make(map[memberDayProjKey]counterVals)
+
+	origin := groupEpisodeSeedOrigin(episodeID)
+	chargedQuery := usageRebindSQL(dialectName, fmt.Sprintf(`
+SELECT
+	day_utc,
+	project_scope_id,
+	billing_user_id,
+	%s AS tok_sum,
+	%s AS calls_sum,
+	%s AS events_sum,
+	%s AS cost_nanos_sum,
+	%s AS cost_unpriced_ev_sum,
+	%s AS cost_unpriced_tok_sum,
+	%s AS cost_metered_ev_sum
+FROM usage_group_member_rollups_daily
+WHERE group_id = ?
+  AND origin <> ?
+  AND day_utc >= ? AND day_utc < ?
+GROUP BY day_utc, project_scope_id, billing_user_id`,
+		sqlBigIntSumExpr(dialectName, "tokens_summable"),
+		sqlBigIntSumExpr(dialectName, "calls"),
+		sqlBigIntSumExpr(dialectName, "events"),
+		sqlBigIntSumExpr(dialectName, "cost_usd_nanos"),
+		sqlBigIntSumExpr(dialectName, "cost_unpriced_events"),
+		sqlBigIntSumExpr(dialectName, "cost_unpriced_tokens"),
+		sqlBigIntSumExpr(dialectName, "cost_metered_events"),
+	))
+	cRows := &entsql.Rows{}
+	if err := drv.Query(ctx, chargedQuery, []any{groupID, origin, fromDay, toDay}, cRows); err != nil {
+		return nil, nil, nil, fmt.Errorf("query existing group member rollups for seed fallback: %w", err)
+	}
+	for cRows.Next() {
+		var rawDay any
+		var projID, uid string
+		var v counterVals
+		if err := cRows.Scan(&rawDay, &projID, &uid, &v.tokensSummable, &v.calls, &v.events, &v.costUSDNanos, &v.costUnpricedEvents, &v.costUnpricedTokens, &v.costMeteredEvents); err != nil {
+			_ = cRows.Close()
+			return nil, nil, nil, fmt.Errorf("scan existing group member rollup: %w", err)
+		}
+		ts, err := parseSQLTimestamp(rawDay)
+		if err != nil || ts == nil {
+			_ = cRows.Close()
+			return nil, nil, nil, fmt.Errorf("parse existing group member rollup day: %w", err)
+		}
+		charged[memberDayProjKey{dayUTC: utcDayStart(*ts), projID: projID, uid: uid}] = v
+	}
+	if err := cRows.Err(); err != nil {
+		_ = cRows.Close()
+		return nil, nil, nil, fmt.Errorf("iterate existing group member rollups: %w", err)
+	}
+	_ = cRows.Close()
+
+	// 2. Read durable user_project scope counters over [fromDay, toDay).
+	scopeQuery := usageRebindSQL(dialectName, `
+SELECT
+	day_utc,
+	scope_id,
+	tokens_summable,
+	calls,
+	events,
+	cost_usd_nanos,
+	cost_unpriced_events,
+	cost_unpriced_tokens,
+	cost_metered_events
+FROM usage_scope_counters_daily
+WHERE scope_kind = ?
+  AND day_utc >= ? AND day_utc < ?
+ORDER BY day_utc ASC, scope_id ASC`)
+	sRows := &entsql.Rows{}
+	if err := drv.Query(ctx, scopeQuery, []any{store.UsageScopeKindUserProject, fromDay, toDay}, sRows); err != nil {
+		return nil, nil, nil, fmt.Errorf("query scope counters for group seed fallback: %w", err)
+	}
+	defer func() { _ = sRows.Close() }()
+
+	type rowKey struct {
+		dayUTC time.Time
+		projID string
+	}
+	byKey := make(map[rowKey]*usageGroupSeedRow)
+	byMemberKey := make(map[memberDayProjKey]*usageGroupMemberSeedRow)
+	projectSet := make(map[string]struct{})
+
+	addAgg := func(dayUTC time.Time, projID string, v counterVals) {
+		k := rowKey{dayUTC: dayUTC, projID: projID}
+		r, ok := byKey[k]
+		if !ok {
+			r = &usageGroupSeedRow{dayUTC: dayUTC, projectScopeID: projID}
+			byKey[k] = r
+		}
+		r.tokensSummable = saturatingAddInt64(r.tokensSummable, v.tokensSummable)
+		r.calls = saturatingAddInt64(r.calls, v.calls)
+		r.events = saturatingAddInt64(r.events, v.events)
+		r.costUSDNanos = saturatingAddInt64(r.costUSDNanos, v.costUSDNanos)
+		r.costUnpricedEvents = saturatingAddInt64(r.costUnpricedEvents, v.costUnpricedEvents)
+		r.costUnpricedTokens = saturatingAddInt64(r.costUnpricedTokens, v.costUnpricedTokens)
+		r.costMeteredEvents = saturatingAddInt64(r.costMeteredEvents, v.costMeteredEvents)
+	}
+	addMemberAgg := func(dayUTC time.Time, projID, uid string, v counterVals) {
+		k := memberDayProjKey{dayUTC: dayUTC, projID: projID, uid: uid}
+		r, ok := byMemberKey[k]
+		if !ok {
+			r = &usageGroupMemberSeedRow{dayUTC: dayUTC, projectScopeID: projID, billingUserID: uid}
+			byMemberKey[k] = r
+		}
+		r.tokensSummable = saturatingAddInt64(r.tokensSummable, v.tokensSummable)
+		r.calls = saturatingAddInt64(r.calls, v.calls)
+		r.events = saturatingAddInt64(r.events, v.events)
+		r.costUSDNanos = saturatingAddInt64(r.costUSDNanos, v.costUSDNanos)
+		r.costUnpricedEvents = saturatingAddInt64(r.costUnpricedEvents, v.costUnpricedEvents)
+		r.costUnpricedTokens = saturatingAddInt64(r.costUnpricedTokens, v.costUnpricedTokens)
+		r.costMeteredEvents = saturatingAddInt64(r.costMeteredEvents, v.costMeteredEvents)
+	}
+
+	for sRows.Next() {
+		var rawDay any
+		var scopeID string
+		var tot counterVals
+		if err := sRows.Scan(&rawDay, &scopeID, &tot.tokensSummable, &tot.calls, &tot.events, &tot.costUSDNanos, &tot.costUnpricedEvents, &tot.costUnpricedTokens, &tot.costMeteredEvents); err != nil {
+			return nil, nil, nil, fmt.Errorf("scan scope counter for group seed fallback: %w", err)
+		}
+		uid, projID, ok := matchUserProject(scopeID)
+		if !ok {
+			continue
+		}
+		ts, err := parseSQLTimestamp(rawDay)
+		if err != nil || ts == nil {
+			return nil, nil, nil, fmt.Errorf("parse scope counter day: %w", err)
+		}
+		dayUTC := utcDayStart(*ts)
+		prev := charged[memberDayProjKey{dayUTC: dayUTC, projID: projID, uid: uid}]
+		rem := counterVals{
+			tokensSummable:     clampedSubInt64(tot.tokensSummable, prev.tokensSummable),
+			calls:              clampedSubInt64(tot.calls, prev.calls),
+			events:             clampedSubInt64(tot.events, prev.events),
+			costUSDNanos:       clampedSubInt64(tot.costUSDNanos, prev.costUSDNanos),
+			costUnpricedEvents: clampedSubInt64(tot.costUnpricedEvents, prev.costUnpricedEvents),
+			costUnpricedTokens: clampedSubInt64(tot.costUnpricedTokens, prev.costUnpricedTokens),
+			costMeteredEvents:  clampedSubInt64(tot.costMeteredEvents, prev.costMeteredEvents),
+		}
+		if rem.tokensSummable == 0 && rem.calls == 0 && rem.events == 0 && rem.costUSDNanos == 0 && rem.costUnpricedEvents == 0 && rem.costUnpricedTokens == 0 && rem.costMeteredEvents == 0 {
+			continue
+		}
+		addAgg(dayUTC, "", rem)
+		addMemberAgg(dayUTC, "", uid, rem)
+		if projID != "" {
+			addAgg(dayUTC, projID, rem)
+			addMemberAgg(dayUTC, projID, uid, rem)
+			projectSet[projID] = struct{}{}
+		}
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, nil, nil, fmt.Errorf("iterate scope counters for group seed fallback: %w", err)
+	}
+
+	outRows := make([]usageGroupSeedRow, 0, len(byKey))
+	for _, r := range byKey {
+		outRows = append(outRows, *r)
+	}
+	sort.Slice(outRows, func(i, j int) bool {
+		if !outRows[i].dayUTC.Equal(outRows[j].dayUTC) {
+			return outRows[i].dayUTC.Before(outRows[j].dayUTC)
+		}
+		return outRows[i].projectScopeID < outRows[j].projectScopeID
+	})
+
+	outMemberRows := make([]usageGroupMemberSeedRow, 0, len(byMemberKey))
+	for _, r := range byMemberKey {
+		outMemberRows = append(outMemberRows, *r)
+	}
+	sort.Slice(outMemberRows, func(i, j int) bool {
+		if !outMemberRows[i].dayUTC.Equal(outMemberRows[j].dayUTC) {
+			return outMemberRows[i].dayUTC.Before(outMemberRows[j].dayUTC)
+		}
+		if outMemberRows[i].projectScopeID != outMemberRows[j].projectScopeID {
+			return outMemberRows[i].projectScopeID < outMemberRows[j].projectScopeID
+		}
+		return outMemberRows[i].billingUserID < outMemberRows[j].billingUserID
+	})
+
+	touchedProjects := make([]string, 0, len(projectSet))
+	for p := range projectSet {
+		touchedProjects = append(touchedProjects, p)
+	}
+	sort.Strings(touchedProjects)
+	return outRows, outMemberRows, touchedProjects, nil
+}
+
+func mergeGroupSeedRows(a, b []usageGroupSeedRow) []usageGroupSeedRow {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	type k struct {
+		dayUTC time.Time
+		projID string
+	}
+	m := make(map[k]*usageGroupSeedRow, len(a)+len(b))
+	add := func(list []usageGroupSeedRow) {
+		for _, r := range list {
+			key := k{dayUTC: utcDayStart(r.dayUTC), projID: r.projectScopeID}
+			cur, ok := m[key]
+			if !ok {
+				cp := r
+				cp.dayUTC = key.dayUTC
+				m[key] = &cp
+				continue
+			}
+			cur.tokensSummable = saturatingAddInt64(cur.tokensSummable, r.tokensSummable)
+			cur.input = saturatingAddInt64(cur.input, r.input)
+			cur.output = saturatingAddInt64(cur.output, r.output)
+			cur.cacheRead = saturatingAddInt64(cur.cacheRead, r.cacheRead)
+			cur.cacheWrite = saturatingAddInt64(cur.cacheWrite, r.cacheWrite)
+			cur.calls = saturatingAddInt64(cur.calls, r.calls)
+			cur.events = saturatingAddInt64(cur.events, r.events)
+			cur.costUSDNanos = saturatingAddInt64(cur.costUSDNanos, r.costUSDNanos)
+			cur.costUnpricedEvents = saturatingAddInt64(cur.costUnpricedEvents, r.costUnpricedEvents)
+			cur.costUnpricedTokens = saturatingAddInt64(cur.costUnpricedTokens, r.costUnpricedTokens)
+			cur.costMeteredEvents = saturatingAddInt64(cur.costMeteredEvents, r.costMeteredEvents)
+		}
+	}
+	add(a)
+	add(b)
+	out := make([]usageGroupSeedRow, 0, len(m))
+	for _, r := range m {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].dayUTC.Equal(out[j].dayUTC) {
+			return out[i].dayUTC.Before(out[j].dayUTC)
+		}
+		return out[i].projectScopeID < out[j].projectScopeID
+	})
+	return out
+}
+
+func mergeGroupMemberSeedRows(a, b []usageGroupMemberSeedRow) []usageGroupMemberSeedRow {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	type k struct {
+		dayUTC time.Time
+		projID string
+		uid    string
+	}
+	m := make(map[k]*usageGroupMemberSeedRow, len(a)+len(b))
+	add := func(list []usageGroupMemberSeedRow) {
+		for _, r := range list {
+			key := k{dayUTC: utcDayStart(r.dayUTC), projID: r.projectScopeID, uid: r.billingUserID}
+			cur, ok := m[key]
+			if !ok {
+				cp := r
+				cp.dayUTC = key.dayUTC
+				m[key] = &cp
+				continue
+			}
+			cur.tokensSummable = saturatingAddInt64(cur.tokensSummable, r.tokensSummable)
+			cur.calls = saturatingAddInt64(cur.calls, r.calls)
+			cur.events = saturatingAddInt64(cur.events, r.events)
+			cur.costUSDNanos = saturatingAddInt64(cur.costUSDNanos, r.costUSDNanos)
+			cur.costUnpricedEvents = saturatingAddInt64(cur.costUnpricedEvents, r.costUnpricedEvents)
+			cur.costUnpricedTokens = saturatingAddInt64(cur.costUnpricedTokens, r.costUnpricedTokens)
+			cur.costMeteredEvents = saturatingAddInt64(cur.costMeteredEvents, r.costMeteredEvents)
+		}
+	}
+	add(a)
+	add(b)
+	out := make([]usageGroupMemberSeedRow, 0, len(m))
+	for _, r := range m {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].dayUTC.Equal(out[j].dayUTC) {
+			return out[i].dayUTC.Before(out[j].dayUTC)
+		}
+		if out[i].projectScopeID != out[j].projectScopeID {
+			return out[i].projectScopeID < out[j].projectScopeID
+		}
+		return out[i].billingUserID < out[j].billingUserID
+	})
+	return out
+}
+
+func mergeSortedStrings(a, b []string) []string {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	set := make(map[string]struct{}, len(a)+len(b))
+	for _, s := range a {
+		set[s] = struct{}{}
+	}
+	for _, s := range b {
+		set[s] = struct{}{}
+	}
+	out := make([]string, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // replaceUsageGroupEpisodeRollupSeedWithDriver replaces ONLY rows tagged with
-// origin="seed:<episodeID>" for groupID inside an existing transaction. It
-// never touches origin="ingest" or any other episode's seed rows (D6a).
+// origin="seed:<episodeID>" for groupID inside an existing transaction in both
+// usage_group_rollups_daily and usage_group_member_rollups_daily. It never
+// touches origin="ingest" or any other episode's seed rows (D6a).
 func replaceUsageGroupEpisodeRollupSeedWithDriver(
 	ctx context.Context,
 	drv dialect.Driver,
 	groupID, episodeID string,
 	rows []usageGroupSeedRow,
+	memberRows []usageGroupMemberSeedRow,
 ) error {
 	origin := groupEpisodeSeedOrigin(episodeID)
 	dialectName := drv.Dialect()
@@ -308,35 +755,71 @@ WHERE group_id = ?
 		return fmt.Errorf("delete existing episode seed rollups: %w", err)
 	}
 
-	if len(rows) == 0 {
-		return nil
+	delMemberSQL := usageRebindSQL(dialectName, `
+DELETE FROM usage_group_member_rollups_daily
+WHERE group_id = ?
+  AND origin = ?`)
+	if err := drv.Exec(ctx, delMemberSQL, []any{groupID, origin}, nil); err != nil {
+		return fmt.Errorf("delete existing episode seed member rollups: %w", err)
 	}
 
-	insSQL := usageRebindSQL(dialectName, `
+	if len(rows) > 0 {
+		insSQL := usageRebindSQL(dialectName, `
 INSERT INTO usage_group_rollups_daily
 	(id, day_utc, group_id, project_scope_id, origin, tokens_summable, input, output, cache_read, cache_write, calls, events, cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events)
 VALUES
 	(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	for _, r := range rows {
-		if err := drv.Exec(ctx, insSQL, []any{
-			uuid.New().String(),
-			utcDayStart(r.dayUTC),
-			groupID,
-			r.projectScopeID,
-			origin,
-			r.tokensSummable,
-			r.input,
-			r.output,
-			r.cacheRead,
-			r.cacheWrite,
-			r.calls,
-			r.events,
-			r.costUSDNanos,
-			r.costUnpricedEvents,
-			r.costUnpricedTokens,
-			r.costMeteredEvents,
-		}, nil); err != nil {
-			return fmt.Errorf("insert episode seed rollup %s (%s): %w", r.dayUTC.UTC().Format("2006-01-02"), r.projectScopeID, err)
+		for _, r := range rows {
+			if err := drv.Exec(ctx, insSQL, []any{
+				uuid.New().String(),
+				utcDayStart(r.dayUTC),
+				groupID,
+				r.projectScopeID,
+				origin,
+				r.tokensSummable,
+				r.input,
+				r.output,
+				r.cacheRead,
+				r.cacheWrite,
+				r.calls,
+				r.events,
+				r.costUSDNanos,
+				r.costUnpricedEvents,
+				r.costUnpricedTokens,
+				r.costMeteredEvents,
+			}, nil); err != nil {
+				return fmt.Errorf("insert episode seed rollup %s (%s): %w", r.dayUTC.UTC().Format("2006-01-02"), r.projectScopeID, err)
+			}
+		}
+	}
+
+	if len(memberRows) > 0 {
+		insMemberSQL := usageRebindSQL(dialectName, `
+INSERT INTO usage_group_member_rollups_daily
+	(id, day_utc, group_id, project_scope_id, billing_user_id, origin, tokens_summable, calls, events, cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events)
+VALUES
+	(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		for _, r := range memberRows {
+			if r.billingUserID == "" {
+				continue
+			}
+			if err := drv.Exec(ctx, insMemberSQL, []any{
+				uuid.New().String(),
+				utcDayStart(r.dayUTC),
+				groupID,
+				r.projectScopeID,
+				r.billingUserID,
+				origin,
+				r.tokensSummable,
+				r.calls,
+				r.events,
+				r.costUSDNanos,
+				r.costUnpricedEvents,
+				r.costUnpricedTokens,
+				r.costMeteredEvents,
+			}, nil); err != nil {
+				return fmt.Errorf("insert episode seed member rollup %s (%s/%s): %w", r.dayUTC.UTC().Format("2006-01-02"), r.projectScopeID, r.billingUserID, err)
+			}
 		}
 	}
 	return nil
@@ -616,23 +1099,54 @@ func (s *UsageLedgerStore) ExecuteUsageGroupEpisodeSeedPass(
 		}
 
 		effectiveFrom := ep.SeedFromUtc.UTC()
-		if !in.LedgerRetentionCutoff.IsZero() && effectiveFrom.Before(in.LedgerRetentionCutoff.UTC()) {
-			effectiveFrom = in.LedgerRetentionCutoff.UTC()
-		}
 		effectiveTo := ep.CutoffAt.UTC()
 
 		var seedRows []usageGroupSeedRow
+		var memberSeedRows []usageGroupMemberSeedRow
 		var touchedProjects []string
 		if len(frozenMembers) > 0 && effectiveTo.After(effectiveFrom) {
-			seedRows, touchedProjects, err = computeUnchargedGroupEpisodeRollupSeedWithDriver(
-				ctx, drv, in.GroupID, frozenMembers, effectiveFrom, effectiveTo,
-			)
-			if err != nil {
-				return fmt.Errorf("compute uncharged group episode seed: %w", err)
+			eventsFrom := effectiveFrom
+			if !in.LedgerRetentionCutoff.IsZero() && effectiveFrom.Before(in.LedgerRetentionCutoff.UTC()) {
+				// Raw usage_events prior to LedgerRetentionCutoff may already
+				// have been swept. Seed completed UTC days prior to the first
+				// guaranteed-complete day in usage_events from durable
+				// usage_scope_counters_daily, and seed the remaining tail from
+				// usage_events for exact cutoff/charged_group_ids semantics.
+				rollupFromDay := utcDayStart(effectiveFrom)
+				splitDay := utcDayStart(in.LedgerRetentionCutoff.UTC()).AddDate(0, 0, 1)
+				cutoffDay := utcDayStart(effectiveTo)
+				if splitDay.After(cutoffDay) {
+					splitDay = cutoffDay
+				}
+				if splitDay.After(rollupFromDay) {
+					rRows, rMembers, rProjects, err := computeUnchargedGroupEpisodeRollupSeedFromScopeCountersWithDriver(
+						ctx, drv, in.GroupID, ep.ID.String(), frozenMembers, rollupFromDay, splitDay,
+					)
+					if err != nil {
+						return fmt.Errorf("compute uncharged group episode seed from rollups: %w", err)
+					}
+					seedRows = rRows
+					memberSeedRows = rMembers
+					touchedProjects = rProjects
+				}
+				if splitDay.After(eventsFrom) {
+					eventsFrom = splitDay
+				}
+			}
+			if effectiveTo.After(eventsFrom) {
+				eRows, eMembers, eProjects, err := computeUnchargedGroupEpisodeRollupSeedWithDriver(
+					ctx, drv, in.GroupID, frozenMembers, eventsFrom, effectiveTo,
+				)
+				if err != nil {
+					return fmt.Errorf("compute uncharged group episode seed: %w", err)
+				}
+				seedRows = mergeGroupSeedRows(seedRows, eRows)
+				memberSeedRows = mergeGroupMemberSeedRows(memberSeedRows, eMembers)
+				touchedProjects = mergeSortedStrings(touchedProjects, eProjects)
 			}
 		}
 
-		if err := replaceUsageGroupEpisodeRollupSeedWithDriver(ctx, drv, in.GroupID, ep.ID.String(), seedRows); err != nil {
+		if err := replaceUsageGroupEpisodeRollupSeedWithDriver(ctx, drv, in.GroupID, ep.ID.String(), seedRows, memberSeedRows); err != nil {
 			return fmt.Errorf("replace group episode rollup seed: %w", err)
 		}
 
@@ -763,14 +1277,14 @@ func (s *UsageLedgerStore) ListUsageGroupSeedEpisodesOverlapping(
 }
 
 // QueryGroupMemberUsageBreakdown implements store.UsageBudgetStore.QueryGroupMemberUsageBreakdown.
-// Aggregates per-member consumption directly in SQL (GROUP BY billing_user_id),
-// combining ingest-charged events (groupID in charged_group_ids) and uncharged
-// pre-activation seeded events from all overlapping charging episodes (each
-// usage_events row matched at most once, D6a, R5).
+// Aggregates per-member consumption from durable usage_group_member_rollups_daily
+// (combining origin='ingest' and all episode origin='seed:<id>' rows), so
+// monthly member breakdowns remain exact and match pool totals even after raw
+// usage_events older than 7 days are swept.
 func (s *UsageLedgerStore) QueryGroupMemberUsageBreakdown(
 	ctx context.Context,
 	groupID, projectScopeID string,
-	episodes []*store.UsageGroupSeedEpisode,
+	_ []*store.UsageGroupSeedEpisode,
 	windowStartUTC, windowEndUTC time.Time,
 ) ([]store.UsageGroupMemberBreakdown, error) {
 	if groupID == "" || !windowEndUTC.After(windowStartUTC) {
@@ -779,110 +1293,39 @@ func (s *UsageLedgerStore) QueryGroupMemberUsageBreakdown(
 
 	drv := s.client.Driver()
 	dialectName := drv.Dialect()
-	winStart := windowStartUTC.UTC().Truncate(time.Microsecond)
-	winEnd := windowEndUTC.UTC().Truncate(time.Microsecond)
+	fromDay := utcDayStart(windowStartUTC)
+	toTS := windowEndUTC.UTC().Truncate(time.Microsecond)
 
-	var groupParam any = groupID
-	chargedClause := "(charged_group_ids IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(usage_events.charged_group_ids) WHERE json_each.value = ?))"
-	notChargedClause := "(charged_group_ids IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(usage_events.charged_group_ids) WHERE json_each.value = ?))"
-	if dialectName == dialect.Postgres {
-		b, err := json.Marshal([]string{groupID})
-		if err != nil {
-			return nil, fmt.Errorf("marshal group id json: %w", err)
-		}
-		groupParam = string(b)
-		chargedClause = "(charged_group_ids IS NOT NULL AND charged_group_ids @> CAST(? AS jsonb))"
-		notChargedClause = "(charged_group_ids IS NULL OR NOT (charged_group_ids @> CAST(? AS jsonb)))"
-	}
-
-	sumTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 ELSE COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) END")
-	sumCalls := sqlBigIntSumExpr(dialectName, "COALESCE(calls, 0)")
-	sumCostNanos := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL AND budget_charge_nanos > 0 THEN budget_charge_nanos ELSE 0 END")
-	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN 1 ELSE 0 END")
-	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "CASE WHEN anomalous THEN 0 WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced THEN CASE WHEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) > 0 THEN COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) ELSE 0 END ELSE 0 END")
-	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "CASE WHEN budget_charge_nanos IS NOT NULL AND cost_counts_unpriced IS NOT NULL THEN 1 ELSE 0 END")
-
-	var whereParts []string
-	args := make([]any, 0, 16)
-
-	whereParts = append(whereParts, "event_ts >= ? AND event_ts < ?")
-	args = append(args, winStart, winEnd)
-
-	if projectScopeID != "" {
-		whereParts = append(whereParts, "project_id = ?")
-		args = append(args, projectScopeID)
-	}
-
-	// Build OR clause across all overlapping episodes with non-empty member
-	// snapshots, using a single JSON array parameter per episode (O2) and
-	// clamping finalized episodes by received_at <= ep.CutoffAt so late
-	// uncharged uploads after finalization do not inflate the breakdown (O3).
-	memberClause := "billing_user_id IN (SELECT value FROM json_each(?))"
-	if dialectName == dialect.Postgres {
-		memberClause = "billing_user_id IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"
-	}
-	var epClauses []string
-	var epArgs []any
-	for _, ep := range episodes {
-		if ep == nil || !ep.MemberSnapshotSet || len(ep.FrozenMemberIDs) == 0 {
-			continue
-		}
-		effFrom := ep.SeedFromUTC.UTC().Truncate(time.Microsecond)
-		if effFrom.Before(winStart) {
-			effFrom = winStart
-		}
-		effTo := ep.CutoffAt.UTC().Truncate(time.Microsecond)
-		if effTo.After(winEnd) {
-			effTo = winEnd
-		}
-		if !effTo.After(effFrom) {
-			continue
-		}
-		membersJSON, err := json.Marshal(ep.FrozenMemberIDs)
-		if err != nil {
-			return nil, fmt.Errorf("marshal episode member user ids: %w", err)
-		}
-		if ep.Finalized {
-			epClauses = append(epClauses, fmt.Sprintf("(event_ts >= ? AND event_ts < ? AND received_at <= ? AND %s)", memberClause))
-			epArgs = append(epArgs, effFrom, effTo, ep.CutoffAt.UTC().Truncate(time.Microsecond), string(membersJSON))
-		} else {
-			epClauses = append(epClauses, fmt.Sprintf("(event_ts >= ? AND event_ts < ? AND %s)", memberClause))
-			epArgs = append(epArgs, effFrom, effTo, string(membersJSON))
-		}
-	}
-
-	if len(epClauses) > 0 {
-		whereParts = append(whereParts, fmt.Sprintf(
-			"(%s OR (%s AND (%s)))",
-			chargedClause, notChargedClause, strings.Join(epClauses, " OR "),
-		))
-		args = append(args, groupParam, groupParam)
-		args = append(args, epArgs...)
-	} else {
-		whereParts = append(whereParts, chargedClause)
-		args = append(args, groupParam)
-	}
+	sumTok := sqlBigIntSumExpr(dialectName, "tokens_summable")
+	sumCalls := sqlBigIntSumExpr(dialectName, "calls")
+	sumEvents := sqlBigIntSumExpr(dialectName, "events")
+	sumCostNanos := sqlBigIntSumExpr(dialectName, "cost_usd_nanos")
+	sumCostUnpricedEv := sqlBigIntSumExpr(dialectName, "cost_unpriced_events")
+	sumCostUnpricedTok := sqlBigIntSumExpr(dialectName, "cost_unpriced_tokens")
+	sumCostMeteredEv := sqlBigIntSumExpr(dialectName, "cost_metered_events")
 
 	query := fmt.Sprintf(`
 SELECT
-	COALESCE(billing_user_id, '') AS uid,
+	billing_user_id AS uid,
 	%s AS tok_sum,
 	%s AS calls_sum,
-	COUNT(*) AS events_cnt,
+	%s AS events_cnt,
 	%s AS cost_nanos_sum,
 	%s AS cost_unpriced_ev_sum,
 	%s AS cost_unpriced_tok_sum,
 	%s AS cost_metered_ev_sum
-FROM usage_events
-WHERE %s
-GROUP BY COALESCE(billing_user_id, '')
+FROM usage_group_member_rollups_daily
+WHERE group_id = ?
+  AND project_scope_id = ?
+  AND day_utc >= ? AND day_utc < ?
+GROUP BY billing_user_id
 ORDER BY tok_sum DESC, uid ASC`,
-		sumTok, sumCalls, sumCostNanos, sumCostUnpricedEv, sumCostUnpricedTok, sumCostMeteredEv, strings.Join(whereParts, " AND "),
+		sumTok, sumCalls, sumEvents, sumCostNanos, sumCostUnpricedEv, sumCostUnpricedTok, sumCostMeteredEv,
 	)
 	query = usageRebindSQL(dialectName, query)
 
 	rows := &entsql.Rows{}
-	if err := drv.Query(ctx, query, args, rows); err != nil {
+	if err := drv.Query(ctx, query, []any{groupID, projectScopeID, fromDay, toTS}, rows); err != nil {
 		return nil, fmt.Errorf("query group member usage breakdown: %w", err)
 	}
 	defer func() { _ = rows.Close() }()

@@ -601,3 +601,17 @@ WHERE id IN (
 )`
 	return s.execUsageRetentionDeleteBatch(ctx, query, []any{cutoff.UTC(), batchSize}, batchSize)
 }
+
+// SweepUsageGroupMemberRollupsDailyBatch implements store.UsageRetentionStore.SweepUsageGroupMemberRollupsDailyBatch.
+// Deletes up to batchSize usage_group_member_rollups_daily rows with day_utc < cutoff.
+func (s *UsageLedgerStore) SweepUsageGroupMemberRollupsDailyBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	const query = `
+DELETE FROM usage_group_member_rollups_daily
+WHERE id IN (
+	SELECT id FROM usage_group_member_rollups_daily
+	WHERE day_utc < ?
+	ORDER BY day_utc ASC
+	LIMIT ?
+)`
+	return s.execUsageRetentionDeleteBatch(ctx, query, []any{cutoff.UTC(), batchSize}, batchSize)
+}

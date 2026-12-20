@@ -1013,4 +1013,8 @@ type UsageRetentionStore interface {
 	// SweepUsageGroupRollupsDailyBatch deletes up to batchSize
 	// usage_group_rollups_daily rows with day_utc < cutoff.
 	SweepUsageGroupRollupsDailyBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+
+	// SweepUsageGroupMemberRollupsDailyBatch deletes up to batchSize
+	// usage_group_member_rollups_daily rows with day_utc < cutoff.
+	SweepUsageGroupMemberRollupsDailyBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }

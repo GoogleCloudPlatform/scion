@@ -703,3 +703,223 @@ func TestUsageGroupSeedRollup_RespectsReceivedAtCutoff(t *testing.T) {
 	assert.Equal(t, int64(400), breakdownSum, "member breakdown must include only on-time event")
 	assert.Equal(t, breakdownSum, poolSum.TokensSummable, "pool rollup sum and member breakdown sum must match")
 }
+
+func TestUsageGroupMemberRollups_AccurateAfterUsageEventsPurgedAt7d(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Fixed month window: 2026-11-01 .. 2026-12-01; "now" is 2026-11-22 12:00Z.
+	nov01 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	dec01 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	day02 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)  // 20 days old (> 7d)
+	day19 := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC) // 3 days old (< 7d)
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	cutoff7d := now.Add(-7 * 24 * time.Hour) // 2026-11-15 12:00Z
+
+	p1 := createTestProject(t, cs, "grp7d-p1")
+	p2 := createTestProject(t, cs, "grp7d-p2")
+
+	u1 := &store.User{ID: uuid.NewString(), Email: "u1-7d@example.com", Role: store.UserRoleMember, Status: "active"}
+	u2 := &store.User{ID: uuid.NewString(), Email: "u2-7d@example.com", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, cs.CreateUser(ctx, u1))
+	require.NoError(t, cs.CreateUser(ctx, u2))
+
+	// gActive has been charged on ingest since day 2; gMidMonth activates on day 22
+	// AFTER day 2 usage_events have been purged.
+	gActive := &store.Group{ID: uuid.NewString(), Name: "g-active", Slug: "g-active-" + uuid.NewString()[:8], GroupType: store.GroupTypeExplicit}
+	gMidMonth := &store.Group{ID: uuid.NewString(), Name: "g-midmonth", Slug: "g-midmonth-" + uuid.NewString()[:8], GroupType: store.GroupTypeExplicit}
+	require.NoError(t, cs.CreateGroup(ctx, gActive))
+	require.NoError(t, cs.CreateGroup(ctx, gMidMonth))
+	for _, g := range []*store.Group{gActive, gMidMonth} {
+		require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{GroupID: g.ID, MemberType: store.GroupMemberTypeUser, MemberID: u1.ID, Role: store.GroupMemberRoleMember}))
+		require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{GroupID: g.ID, MemberType: store.GroupMemberTypeUser, MemberID: u2.ID, Role: store.GroupMemberRoleMember}))
+	}
+
+	ag1 := uuid.NewString()
+	ag2 := uuid.NewString()
+	run1 := "run-7d-1-" + uuid.NewString()[:8]
+	run2 := "run-7d-2-" + uuid.NewString()[:8]
+	seedRunForIngestTest(t, cs, p1, ag1, run1, &u1.ID)
+	seedRunForIngestTest(t, cs, p2, ag2, run2, &u2.ID)
+
+	chargeNanos1 := int64(1_000_000)
+	chargeNanos2 := int64(2_500_000)
+	falseBool := false
+
+	// Ingest Day 2 (20d old) and Day 19 (3d old) events.
+	// Charged only to gActive on ingest (gMidMonth is NOT yet active).
+	_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: ag1,
+		Events: []*store.UsageEvent{
+			{
+				HubID:              "hub-7d",
+				EventID:            "ev-u1-day02",
+				RunID:              run1,
+				ProjectID:          p1,
+				AgentID:            ag1,
+				BillingUserID:      &u1.ID,
+				UsageSource:        store.UsageSourceNative,
+				Calls:              2,
+				Input:              i64Ptr(1000),
+				Output:             i64Ptr(500),
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos:  &chargeNanos1,
+				CostCountsUnpriced: &falseBool,
+				ChargedGroupIDs:    []string{gActive.ID},
+				EventTS:            day02,
+				ReceivedAt:         day02.Add(time.Second),
+				ProducerEpoch:      "ep-7d-1",
+				ProducerSeq:        1,
+			},
+			{
+				HubID:              "hub-7d",
+				EventID:            "ev-u1-day19",
+				RunID:              run1,
+				ProjectID:          p1,
+				AgentID:            ag1,
+				BillingUserID:      &u1.ID,
+				UsageSource:        store.UsageSourceNative,
+				Calls:              3,
+				Input:              i64Ptr(2000),
+				Output:             i64Ptr(500),
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos:  &chargeNanos2,
+				CostCountsUnpriced: &falseBool,
+				ChargedGroupIDs:    []string{gActive.ID},
+				EventTS:            day19,
+				ReceivedAt:         day19.Add(time.Second),
+				ProducerEpoch:      "ep-7d-1",
+				ProducerSeq:        2,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: ag2,
+		Events: []*store.UsageEvent{
+			{
+				HubID:              "hub-7d",
+				EventID:            "ev-u2-day02",
+				RunID:              run2,
+				ProjectID:          p2,
+				AgentID:            ag2,
+				BillingUserID:      &u2.ID,
+				UsageSource:        store.UsageSourceNative,
+				Calls:              1,
+				Input:              i64Ptr(3000),
+				Output:             i64Ptr(1000),
+				TokenStatus:        telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos:  &chargeNanos2,
+				CostCountsUnpriced: &falseBool,
+				ChargedGroupIDs:    []string{gActive.ID},
+				EventTS:            day02,
+				ReceivedAt:         day02.Add(time.Second),
+				ProducerEpoch:      "ep-7d-2",
+				ProducerSeq:        1,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Purge all usage_events older than 7 days (Day 2 events).
+	deleted, err := cs.SweepUsageEventsBatch(ctx, cutoff7d, nil, 1000)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted, "both Day 2 usage_events must be purged")
+
+	// 1. gActive: monthly member breakdown still returns full month (Day 2 + Day 19)
+	//    and matches pool total even after Day 2 usage_events are gone.
+	poolActive, err := cs.SumUsageGroupRollupWindow(ctx, gActive.ID, "", nov01, dec01)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8000), poolActive.TokensSummable)
+
+	bdActive, err := cs.QueryGroupMemberUsageBreakdown(ctx, gActive.ID, "", nil, nov01, dec01)
+	require.NoError(t, err)
+	require.Len(t, bdActive, 2)
+	byUser := make(map[string]store.UsageGroupMemberBreakdown, len(bdActive))
+	for _, m := range bdActive {
+		byUser[m.UserID] = m
+	}
+	assert.Equal(t, int64(4000), byUser[u1.ID].TokensSummable)
+	assert.Equal(t, int64(5), byUser[u1.ID].Calls)
+	assert.Equal(t, int64(3_500_000), byUser[u1.ID].CostUSDNanos)
+	assert.Equal(t, int64(4000), byUser[u2.ID].TokensSummable)
+	assert.Equal(t, int64(1), byUser[u2.ID].Calls)
+	assert.Equal(t, int64(2_500_000), byUser[u2.ID].CostUSDNanos)
+
+	// Project-scoped breakdown for p1 returns only u1's p1 spend.
+	bdActiveP1, err := cs.QueryGroupMemberUsageBreakdown(ctx, gActive.ID, p1, nil, nov01, dec01)
+	require.NoError(t, err)
+	require.Len(t, bdActiveP1, 1)
+	assert.Equal(t, u1.ID, bdActiveP1[0].UserID)
+	assert.Equal(t, int64(4000), bdActiveP1[0].TokensSummable)
+
+	// 2. gMidMonth: activate on Day 22 AFTER Day 2 usage_events were purged.
+	//    Seeding with LedgerRetentionCutoff = now - 7d must recover Day 2 from
+	//    usage_scope_counters_daily and Day 19 from usage_events.
+	ep, opened, err := cs.OpenUsageGroupChargingEpisode(ctx, gMidMonth.ID, now)
+	require.NoError(t, err)
+	require.True(t, opened)
+
+	seedRes, err := cs.ExecuteUsageGroupEpisodeSeedPass(ctx, store.UsageGroupEpisodeSeedPassInput{
+		EpisodeID:             ep.ID,
+		GroupID:               gMidMonth.ID,
+		LedgerRetentionCutoff: cutoff7d,
+		Now:                   ep.CutoffAt.Add(time.Minute),
+		IsFinalPass:           true,
+	})
+	require.NoError(t, err)
+	assert.True(t, seedRes.DidMutate)
+	assert.ElementsMatch(t, []string{p1, p2}, seedRes.TouchedProjectScope)
+
+	poolMid, err := cs.SumUsageGroupRollupWindow(ctx, gMidMonth.ID, "", nov01, dec01)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8000), poolMid.TokensSummable, "mid-month seed must include purged Day 2 spend + live Day 19 spend")
+	assert.Equal(t, int64(6_000_000), poolMid.CostUSDNanos)
+
+	bdMid, err := cs.QueryGroupMemberUsageBreakdown(ctx, gMidMonth.ID, "", nil, nov01, dec01)
+	require.NoError(t, err)
+	require.Len(t, bdMid, 2)
+	byUserMid := make(map[string]store.UsageGroupMemberBreakdown, len(bdMid))
+	for _, m := range bdMid {
+		byUserMid[m.UserID] = m
+	}
+	assert.Equal(t, int64(4000), byUserMid[u1.ID].TokensSummable)
+	assert.Equal(t, int64(4000), byUserMid[u2.ID].TokensSummable)
+
+	// 3. Re-activating gMidMonth on Day 24 after closing the first episode must
+	//    not double-count Day 2 or Day 19 spend.
+	_, closed, err := cs.CloseUsageGroupChargingEpisodeIfInactive(ctx, gMidMonth.ID, now.Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, closed)
+
+	day24 := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	ep2, opened2, err := cs.OpenUsageGroupChargingEpisode(ctx, gMidMonth.ID, day24)
+	require.NoError(t, err)
+	require.True(t, opened2)
+	_, err = cs.ExecuteUsageGroupEpisodeSeedPass(ctx, store.UsageGroupEpisodeSeedPassInput{
+		EpisodeID:             ep2.ID,
+		GroupID:               gMidMonth.ID,
+		LedgerRetentionCutoff: day24.Add(-7 * 24 * time.Hour),
+		Now:                   ep2.CutoffAt.Add(time.Minute),
+		IsFinalPass:           true,
+	})
+	require.NoError(t, err)
+
+	poolMidAfterReactivate, err := cs.SumUsageGroupRollupWindow(ctx, gMidMonth.ID, "", nov01, dec01)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8000), poolMidAfterReactivate.TokensSummable, "reactivation must not double-count already-seeded days")
+
+	// 4. Retention sweep of usage_group_member_rollups_daily deletes old rows
+	//    while preserving newer rows.
+	sweptMembers, err := cs.SweepUsageGroupMemberRollupsDailyBatch(ctx, utcDayStart(day19), 100)
+	require.NoError(t, err)
+	assert.Greater(t, sweptMembers, int64(0))
+	bdAfterMemberSweep, err := cs.QueryGroupMemberUsageBreakdown(ctx, gActive.ID, "", nil, nov01, dec01)
+	require.NoError(t, err)
+	require.Len(t, bdAfterMemberSweep, 1)
+	assert.Equal(t, u1.ID, bdAfterMemberSweep[0].UserID)
+	assert.Equal(t, int64(2500), bdAfterMemberSweep[0].TokensSummable)
+}

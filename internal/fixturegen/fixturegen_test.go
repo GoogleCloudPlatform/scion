@@ -365,6 +365,15 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "usage_group_rollups_daily fixture row must be readable via UsageBudgetStore")
 	assert.Equal(t, int64(185), groupRollupSum.TokensSummable)
 
+	groupMembers, err := composite.QueryGroupMemberUsageBreakdown(ctx, groupID, "", nil,
+		time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC),
+	)
+	require.NoError(t, err, "usage_group_member_rollups_daily fixture row must be readable via UsageBudgetStore")
+	require.Len(t, groupMembers, 1)
+	assert.Equal(t, userID, groupMembers[0].UserID)
+	assert.Equal(t, int64(185), groupMembers[0].TokensSummable)
+
 	// The chat_trigger_project_sources row must be readable through the real store
 	// adapter (field.UUID id and project_id columns).
 	chatSource, err := entadapter.NewTriggerStore(client).GetChatTriggerProjectSource(ctx, projectID)

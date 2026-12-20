@@ -2008,6 +2008,19 @@ func Spec() []TableFixture {
 				"events":           int64(1),
 			},
 		}},
+		{Table: "usage_group_member_rollups_daily", Rows: []row{
+			{
+				"id":               "c6100000-0000-0000-0000-000000000001",
+				"day_utc":          time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+				"group_id":         groupID,
+				"project_scope_id": "",
+				"billing_user_id":  userID,
+				"origin":           "ingest",
+				"tokens_summable":  int64(185),
+				"calls":            int64(1),
+				"events":           int64(1),
+			},
+		}},
 		{Table: "usage_group_budget_seeds", Rows: []row{
 			{
 				"id":                  "c7000000-0000-0000-0000-000000000001",
