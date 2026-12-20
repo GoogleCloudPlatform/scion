@@ -357,6 +357,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		for {
 			select {
 			case <-connCtx.Done():
+				_ = conn.Close()
 				return
 			case <-handle.supersedeCh:
 				_ = writeText(voiceproto.SessionCloseMessage{

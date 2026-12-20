@@ -1157,3 +1157,44 @@ func TestVoiceWS_LogHygiene(t *testing.T) {
 		t.Fatalf("expected non-sensitive metadata log 'voice session ready', got:\n%s", logs)
 	}
 }
+
+func TestVoiceWS_ParentContextCancellationClosesConn(t *testing.T) {
+	deps := newFakeDeps()
+	h := NewHandler(deps, DefaultConfig())
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+
+	handlerDone := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		h.ServeHTTP(w, r.WithContext(reqCtx))
+	}))
+	defer ts.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{
+		"Authorization": []string{"Bearer user:alice"},
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindCLI,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+	// Cancel parent request context (e.g. graceful shutdown) while client is idle;
+	// serveConn must unblock ReadMessage and exit promptly without waiting for PongWait.
+	cancelReq()
+
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeHTTP did not exit promptly after parent context cancellation")
+	}
+}
