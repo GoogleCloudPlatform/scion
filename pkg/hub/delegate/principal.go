@@ -73,7 +73,7 @@ type Deps interface {
 	AllowHumanSend(w http.ResponseWriter, ownerUserID string) bool
 	AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
 	AuthorizeOwnerStandingForAgent(ctx context.Context, owner *store.User, target *store.Agent) (bool, string)
-	DispatchToAgent(ctx context.Context, msgID string, target *store.Agent, msg *messages.StructuredMessage) error
+	DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
 	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
 	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)
 }

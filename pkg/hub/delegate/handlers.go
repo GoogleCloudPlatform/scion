@@ -327,7 +327,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Type:           messages.TypeInstruction,
 		Metadata:       cleanMeta,
 	}
-	if err := h.deps.DispatchToAgent(ctx, storeMsg.ID, targetAgent, structuredMsg); err != nil {
+	if err := h.deps.DispatchToAgent(ctx, storeMsg, targetAgent, structuredMsg); err != nil {
 		_ = st.MarkMessageFailed(ctx, storeMsg.ID, err.Error())
 		httpStatus := http.StatusBadGateway
 		if errors.Is(err, ErrDispatcherUnavailable) {

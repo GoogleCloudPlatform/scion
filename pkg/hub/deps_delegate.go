@@ -76,20 +76,23 @@ func (d delegateDeps) AuthorizeOwnerStandingForAgent(ctx context.Context, owner 
 	return svc.AuthorizeUserToAgent(ctx, ownerIdent, target)
 }
 
-func (d delegateDeps) DispatchToAgent(ctx context.Context, msgID string, target *store.Agent, msg *messages.StructuredMessage) error {
+func (d delegateDeps) DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error {
 	if d.s.dispatcher == nil {
 		return hubdelegate.ErrDispatcherUnavailable
 	}
-	return dispatchWithBrokerRetry(
-		withDispatchMessageID(ctx, msgID),
-		d.s.deliveryMarker(),
-		nil,
-		d.s.dispatcher,
-		target,
-		msg.Msg,
-		false,
-		msg,
-	)
+	_, err := d.s.holdOrDispatch(ctx, target, storeMsg.ID, storeMsg, func() error {
+		return dispatchWithBrokerRetry(
+			withDispatchMessageID(ctx, storeMsg.ID),
+			d.s.deliveryMarker(),
+			nil,
+			d.s.dispatcher,
+			target,
+			msg.Msg,
+			false,
+			msg,
+		)
+	})
+	return err
 }
 
 func (d delegateDeps) RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any) {
