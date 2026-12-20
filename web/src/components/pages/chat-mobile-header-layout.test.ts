@@ -311,7 +311,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(agentCrumb?.querySelector('.conv-text')?.textContent?.trim()).toBe('preston-agent');
   });
 
-  it('renders dedicated agent avatar immediately right of group conversation title at 24px in compact headers and omits avatar from conv-agent-crumb', () => {
+  it('renders dedicated agent avatar immediately right of group conversation title at 32px in compact headers and omits avatar from conv-agent-crumb', () => {
     const page = pageWithGroupConversation('preston-agent');
     page.isMobileLayout = true;
     page.mobilePanel = 'center';
@@ -329,7 +329,7 @@ describe('conversation header — consistent layout markup', () => {
     const avatar = title?.querySelector('scion-agent-avatar.conv-hero-avatar');
     expect(avatar).not.toBeNull();
     expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
-    expect(avatar?.getAttribute('size')).toBe('24');
+    expect(avatar?.getAttribute('size')).toBe('32');
     expect(avatar?.getAttribute('state')).toBe('idle');
     expect(avatar?.getAttribute('placement')).toBe('conversation');
     expect(avatar?.hasAttribute('animated')).toBe(true);
@@ -339,7 +339,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(agentCrumb?.querySelector('sl-icon')?.getAttribute('name')).toBe('robot');
   });
 
-  it('preserves agent DM avatar placement (56px in desktop title, 40px in compact breadcrumb)', () => {
+  it('keeps agent DM avatar to the left of the agent name at 56px on desktop and 44px in compact headers', () => {
     const avatarSpec = {
       family: 'pocket-bots',
       version: '1',
@@ -355,9 +355,12 @@ describe('conversation header — consistent layout markup', () => {
       '.v2-thread-header'
     );
     expect(desktopHeader?.classList.contains('compact')).toBe(false);
-    const desktopAvatar = desktopHeader?.querySelector(
-      '.conv-title .conv-name > scion-agent-avatar.conv-hero-avatar'
+    const desktopName = desktopHeader?.querySelector('.conv-title .conv-name');
+    const desktopAvatar = desktopName?.querySelector(
+      ':scope > scion-agent-avatar.conv-hero-avatar'
     );
+    const desktopText = desktopName?.querySelector(':scope > .conv-text');
+    expect(Array.from(desktopName?.children ?? [])).toEqual([desktopAvatar, desktopText]);
     expect(desktopAvatar?.getAttribute('size')).toBe('56');
     expect(desktopAvatar?.getAttribute('state')).toBe('idle');
     expect(desktopAvatar?.hasAttribute('animated')).toBe(true);
@@ -366,20 +369,80 @@ describe('conversation header — consistent layout markup', () => {
       'robot'
     );
 
-    // Compact DM: 40px hero inside .conv-agent-crumb; no avatar in .conv-title.
-    const compactPage = phonePageWithAgentDM('Coder One');
+    // Compact DM (narrow phone / landscape / tablet): 44px hero inside .conv-name
+    // immediately left of the agent slug; no redundant avatar in .conv-agent-crumb.
+    const compactPage = phonePageWithAgentDM('scion-tutor');
     compactPage.v2AgentMembers[0].avatar = avatarSpec;
     const compactHeader = renderToFragment(compactPage.renderV2Conversation()).querySelector(
       '.v2-thread-header'
     );
     expect(compactHeader?.classList.contains('compact')).toBe(true);
-    expect(compactHeader?.querySelector('.conv-title scion-agent-avatar')).toBeNull();
-    const compactAvatar = compactHeader?.querySelector(
-      '.conv-agent-crumb scion-agent-avatar.conv-hero-avatar'
+    const compactName = compactHeader?.querySelector('.conv-title .conv-name');
+    const compactAvatar = compactName?.querySelector(
+      ':scope > scion-agent-avatar.conv-hero-avatar'
     );
-    expect(compactAvatar?.getAttribute('size')).toBe('40');
+    const compactText = compactName?.querySelector(':scope > .conv-text');
+    expect(Array.from(compactName?.children ?? [])).toEqual([compactAvatar, compactText]);
+    expect(compactAvatar?.getAttribute('size')).toBe('44');
     expect(compactAvatar?.getAttribute('state')).toBe('idle');
     expect(compactAvatar?.hasAttribute('animated')).toBe(true);
+    expect(compactHeader?.querySelector('.conv-agent-crumb scion-agent-avatar')).toBeNull();
+    expect(compactHeader?.querySelector('.conv-agent-crumb sl-icon')?.getAttribute('name')).toBe(
+      'robot'
+    );
+  });
+
+  it('folds agent DM toolbar actions into More at landscape phone and tablet widths while keeping wide desktop single-row', () => {
+    const avatarSpec = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'rotor',
+      palette: 'plum',
+    };
+
+    // Landscape phone (~667px viewport -> ~635px content width, mobile layout).
+    const landscapePhone = phonePageWithAgentDM('scion-tutor');
+    landscapePhone.v2AgentMembers[0].avatar = avatarSpec;
+    landscapePhone.headerWidth = 635;
+    const landscapeHeader = renderToFragment(landscapePhone.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(landscapeHeader?.classList.contains('compact')).toBe(true);
+    const landscapeMoreIds = landscapePhone
+      .headerMoreActions(landscapePhone.v2Conversation)
+      .map((a: { id: string }) => a.id);
+    expect(landscapeMoreIds).toContain('terminal');
+    expect(landscapeMoreIds).toContain('graph');
+
+    // Tablet center column (~540px between rail and members sidebar, desktop layout).
+    const tablet = phonePageWithAgentDM('scion-tutor');
+    tablet.isMobileLayout = false;
+    tablet.v2AgentMembers[0].avatar = avatarSpec;
+    tablet.headerWidth = 540;
+    const tabletHeader = renderToFragment(tablet.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(tabletHeader?.classList.contains('compact')).toBe(true);
+    const tabletMoreIds = tablet
+      .headerMoreActions(tablet.v2Conversation)
+      .map((a: { id: string }) => a.id);
+    expect(tabletMoreIds).toContain('terminal');
+    expect(tabletMoreIds).toContain('graph');
+
+    // Wide desktop center column (~900px): stays single-row with full toolbar.
+    const desktop = phonePageWithAgentDM('scion-tutor');
+    desktop.isMobileLayout = false;
+    desktop.v2AgentMembers[0].avatar = avatarSpec;
+    desktop.headerWidth = 900;
+    const desktopHeader = renderToFragment(desktop.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(desktopHeader?.classList.contains('compact')).toBe(false);
+    const desktopMoreIds = desktop
+      .headerMoreActions(desktop.v2Conversation)
+      .map((a: { id: string }) => a.id);
+    expect(desktopMoreIds).not.toContain('terminal');
+    expect(desktopMoreIds).not.toContain('graph');
   });
 });
 
@@ -480,14 +543,14 @@ describe('phone conversation header — style contract', () => {
     expect(dmDesktopAv.state).toBe('waiting');
     expect(dmDesktopAv.animated).toBe(true);
 
-    // Compact DM peer hero in .conv-agent-context
+    // Compact DM peer hero in .conv-title
     const dmCompact = phonePageWithAgentDM('coord');
     dmCompact.v2AgentMembers[0].avatar = avatar;
     dmCompact.v2AgentMembers[0].phase = 'suspended';
     dmCompact.v2AgentMembers[0].activity = 'idle';
     const dmCompactHeader = renderToFragment(dmCompact.renderV2Conversation());
     const dmCompactAv = dmCompactHeader.querySelector(
-      '.conv-agent-context scion-agent-avatar.conv-hero-avatar'
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
     ) as HTMLElement & { state: string; animated: boolean; placement: string };
     expect(dmCompactAv).not.toBeNull();
     expect(dmCompactAv.placement).toBe('conversation');

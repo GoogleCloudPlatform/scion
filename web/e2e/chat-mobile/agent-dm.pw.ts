@@ -29,11 +29,22 @@ import { assertNoHorizontalOverflow } from './helpers.js';
 
 const LONG_AGENT_NAME = 'Coder One, the agent with an exceptionally long display name';
 
+const TEST_AVATAR = {
+  family: 'pocket-bots',
+  version: '1',
+  body: 'rotor',
+  palette: 'plum',
+};
+
 /**
  * Open a DM with the fixture agent from the project's members list, so the
  * DM carries the project and its header shows the project breadcrumb.
  */
-async function openAgentDM(page: Page, peerName = 'Coder One'): Promise<void> {
+async function openAgentDM(
+  page: Page,
+  peerName = 'Coder One',
+  avatar?: Record<string, unknown>
+): Promise<void> {
   await openChatRail(page, async (p) => {
     await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/members/, (route) =>
       route.fulfill({
@@ -47,6 +58,7 @@ async function openAgentDM(page: Page, peerName = 'Coder One'): Promise<void> {
               slug: 'coder-one',
               phase: 'running',
               activity: 'working',
+              ...(avatar ? { avatar } : {}),
             },
           ],
         },
@@ -391,6 +403,174 @@ test.describe('agent DM header', () => {
     await expect(openSheet(page).locator('.item', { hasText: 'Unmute conversation' })).toHaveCount(
       1
     );
+  });
+
+  test('renders agent avatar to the left of the agent slug at 44px without duplicating it in the breadcrumb', async ({
+    page,
+  }) => {
+    await openAgentDM(page, 'scion-tutor', TEST_AVATAR);
+    const geom = await page.locator('.v2-thread-header').evaluate((header) => {
+      const titleAvatar = header.querySelector<HTMLElement>(
+        '.conv-title .conv-name > scion-agent-avatar.conv-hero-avatar'
+      );
+      const nameText = header.querySelector<HTMLElement>('.conv-title .conv-name > .conv-text');
+      const crumbAvatar = header.querySelector('.conv-agent-crumb scion-agent-avatar');
+      const crumbRobot = header.querySelector('.conv-agent-crumb sl-icon')?.getAttribute('name');
+      const avatarBox = titleAvatar?.getBoundingClientRect();
+      const nameBox = nameText?.getBoundingClientRect();
+      return {
+        compact: header.classList.contains('compact'),
+        avatarSize: titleAvatar?.getAttribute('size') ?? null,
+        avatarRect: avatarBox
+          ? {
+              left: avatarBox.left,
+              right: avatarBox.right,
+              width: avatarBox.width,
+              height: avatarBox.height,
+            }
+          : null,
+        nameRect: nameBox
+          ? {
+              left: nameBox.left,
+              right: nameBox.right,
+              width: nameBox.width,
+              height: nameBox.height,
+            }
+          : null,
+        hasCrumbAvatar: Boolean(crumbAvatar),
+        crumbRobot: crumbRobot ?? null,
+      };
+    });
+    expect(geom.compact).toBe(true);
+    expect(geom.avatarSize).toBe('44');
+    expect(geom.avatarRect).not.toBeNull();
+    expect(geom.nameRect).not.toBeNull();
+    expect(geom.avatarRect!.right, 'avatar sits to the left of the agent slug').toBeLessThanOrEqual(
+      geom.nameRect!.left + 0.5
+    );
+    expect(geom.hasCrumbAvatar, 'breadcrumb does not duplicate the avatar').toBe(false);
+    expect(geom.crumbRobot, 'breadcrumb keeps the robot icon').toBe('robot');
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test('renders group default-agent avatar at 32px beside the thread title on mobile', async ({
+    page,
+  }) => {
+    await openChatRail(page, async (p) => {
+      await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/threads/, async (route) => {
+        await route.fulfill({
+          json: {
+            threads: [
+              {
+                id: 'thread-01',
+                name: 'general',
+                isGeneral: true,
+                pinned: false,
+                hasUnread: false,
+                hasUnreadMention: false,
+                defaultAgent: 'coder-one',
+              },
+            ],
+          },
+        });
+      });
+      await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/members/, (route) =>
+        route.fulfill({
+          json: {
+            humans: [],
+            agents: [
+              {
+                id: AGENT_MEMBER_ID,
+                kind: 'agent',
+                displayName: 'Coder One',
+                slug: 'coder-one',
+                phase: 'running',
+                activity: 'working',
+                avatar: TEST_AVATAR,
+              },
+            ],
+          },
+        })
+      );
+      await p.route(/\/api\/v1\/chat\/topics\//, (route) =>
+        route.fulfill({ json: { id: 'thread-01', name: 'general', defaultAgent: 'coder-one' } })
+      );
+    });
+    await openGeneralThread(page);
+    const avatar = page.locator(
+      '.v2-thread-header .conv-title scion-agent-avatar.conv-hero-avatar'
+    );
+    await expect(avatar).toBeVisible({ timeout: 15_000 });
+    await expect(avatar).toHaveAttribute('size', '32');
+    await assertNoHorizontalOverflow(page);
+  });
+});
+
+/*
+ * Phone landscape within the mobile single-column breakpoint (667x375):
+ * the header must stay compact so secondary toolbar icons fold into the
+ * More menu and the agent name renders untruncated.
+ */
+test.describe('agent DM header in mobile landscape (667x375)', () => {
+  test.use({ viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true });
+
+  test('folds secondary toolbar icons into More so the agent slug is not truncated', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'chromium-390', 'the viewport is fixed by this test');
+    await openAgentDM(page, 'scion-tutor', TEST_AVATAR);
+    const m = await measureHeader(page);
+    expectOneLine(m.name, 'the agent name');
+    expect(m.name!.truncated, 'agent slug is not truncated in mobile landscape').toBe(false);
+    expect(m.buttons.map((b) => b.label)).toEqual([
+      'Back',
+      'Search messages',
+      'More actions',
+      'Members',
+    ]);
+    await page.getByRole('button', { name: 'More actions' }).click();
+    const sheet = openSheet(page);
+    await expect(sheet).toHaveCount(1);
+    const labels = (await sheet.locator('.item .label').allTextContents()).map((l) => l.trim());
+    expect(labels).toContain('Open terminal');
+    expect(labels).toContain('Open in graph');
+    await sheet.locator('.cancel').click();
+    await assertNoHorizontalOverflow(page);
+  });
+});
+
+/*
+ * Tablet landscape (1024x768) 3-column layout: the centre column is narrower
+ * than desktop, so secondary actions fold into More and the agent name stays
+ * untruncated.
+ */
+test.describe('agent DM header on tablet landscape (1024x768)', () => {
+  test.use({ viewport: { width: 1024, height: 768 } });
+
+  test('folds secondary toolbar icons into More so the agent slug is not truncated', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-1440', 'the viewport is fixed by this test');
+    await openAgentDM(page, 'scion-tutor', TEST_AVATAR);
+    const m = await measureHeader(page);
+    expectOneLine(m.name, 'the agent name');
+    expect(m.name!.truncated, 'agent slug is not truncated on tablet landscape').toBe(false);
+    expect(m.buttons.map((b) => b.label)).toEqual([
+      'Search messages',
+      'More actions',
+      'Show/Hide members',
+    ]);
+    for (const b of m.buttons) {
+      expect(b.right, `${b.label} ends inside the centre column`).toBeLessThanOrEqual(
+        m.right + 0.5
+      );
+    }
+    await page.getByRole('button', { name: 'More actions' }).click();
+    const menu = page.locator('sl-dropdown.header-more sl-menu');
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: 'Open terminal' })).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: 'Open in graph' })).toBeVisible();
+    await page.keyboard.press('Escape');
   });
 });
 
