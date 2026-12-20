@@ -1291,7 +1291,7 @@ golangci-lint: $(if $(filter $(GOLANGCI_LINT_PATCHED),$(GOLANGCI_LINT)),golangci
 		echo "ERROR: golangci-lint not found at $(GOLANGCI_LINT)"; \
 		exit 1; \
 	fi
-	@echo "Running golangci-lint (new issues vs main; two passes, see hack/golangci-lint-split.sh)..."
+	@echo "Running golangci-lint (new issues vs main; see hack/golangci-lint-split.sh)..."
 	@GOLANGCI_LINT=$(GOLANGCI_LINT) ./hack/golangci-lint-split.sh --new-from-rev=main
 	@echo "golangci-lint passed."
 

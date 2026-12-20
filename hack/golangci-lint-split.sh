@@ -13,9 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# golangci-lint over the whole root module, in two passes:
-#   pass 1: every package except ./pkg/hub, with tests (golangci-lint's default);
-#   pass 2: ./pkg/hub with --tests=false.
+# golangci-lint over the root module and extras/scion-a2a-bridge, in three passes:
+#   pass 1: every root-module package except ./pkg/hub, with tests (default);
+#   pass 2: ./pkg/hub with --tests=false;
+#   pass 3: ./extras/scion-a2a-bridge (separate Go module), with tests.
 #
 # Why: with tests, golangci-lint's loader (go list -export -test) compiles
 # pkg/hub's test variant (~2,300 files in one package) for export data that
@@ -33,12 +34,12 @@
 # test package.
 #
 # Usage: hack/golangci-lint-split.sh [golangci-lint run flags...]
-#   Flags are passed to both passes. Use the --flag=value form; package
+#   Flags are passed to all passes. Use the --flag=value form; package
 #   arguments and --tests are rejected (the script chooses both).
 #   GOLANGCI_LINT selects the binary (default: golangci-lint on PATH).
 # Used by .github/workflows/ci.yml (lint job) and make golangci-lint.
 #
-# Exit: pass 1's exit code if non-zero, else pass 2's (both passes always
+# Exit: first non-zero exit code among passes 1, 2, 3 (all passes always
 # run, so one run reports every issue). golangci-lint's own codes pass through
 # unchanged, and those include 3 (failure) and 4 (timeout). Before any pass
 # runs, the script itself can exit, following hack/LINT-CONVENTIONS.md, with:
@@ -53,6 +54,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root=$(pwd -P)
 
 hub=./pkg/hub
+a2a_bridge=./extras/scion-a2a-bridge
 golangci_lint=${GOLANGCI_LINT:-golangci-lint}
 
 for a in "$@"; do
@@ -71,6 +73,11 @@ done
 
 command -v go >/dev/null || { echo "golangci-lint-split: go not found" >&2; exit 3; }
 command -v "$golangci_lint" >/dev/null || { echo "golangci-lint-split: $golangci_lint not found" >&2; exit 3; }
+case "$golangci_lint" in
+  /*) golangci_lint_abs=$golangci_lint ;;
+  */*) golangci_lint_abs="$root/$golangci_lint" ;;
+  *) golangci_lint_abs=$golangci_lint ;;
+esac
 
 # -e: a package that does not build still gets listed, so golangci-lint can
 # report it (as it would on a plain ./... run) instead of go list failing here.
@@ -109,6 +116,10 @@ if [ "${#rest[@]}" -eq 0 ]; then
   echo "golangci-lint-split: no packages besides $hub; nothing for pass 1" >&2
   exit 4
 fi
+if [ ! -f "$a2a_bridge/go.mod" ]; then
+  echo "golangci-lint-split: expected $a2a_bridge/go.mod; the split no longer matches the tree" >&2
+  exit 4
+fi
 
 echo "golangci-lint-split: pass 1: ${#rest[@]} packages (all but $hub), tests: true"
 rc1=0
@@ -116,8 +127,14 @@ rc1=0
 echo "golangci-lint-split: pass 2: $hub, tests: false"
 rc2=0
 "$golangci_lint" run "$@" --tests=false "$hub" || rc2=$?
-echo "golangci-lint-split: pass 1 rc=$rc1, pass 2 rc=$rc2"
+echo "golangci-lint-split: pass 3: $a2a_bridge (separate module), tests: true"
+rc3=0
+(cd "$a2a_bridge" && "$golangci_lint_abs" run "$@" ./...) || rc3=$?
+echo "golangci-lint-split: pass 1 rc=$rc1, pass 2 rc=$rc2, pass 3 rc=$rc3"
 if [ "$rc1" -ne 0 ]; then
   exit "$rc1"
 fi
-exit "$rc2"
+if [ "$rc2" -ne 0 ]; then
+  exit "$rc2"
+fi
+exit "$rc3"
