@@ -1057,6 +1057,32 @@ describe('chat page — a DM opened from its URL', () => {
     });
   });
 
+  it('falls back to email on DM routes when a space human has an empty displayName', () => {
+    const byKey = createPage();
+    byKey.v2HumanMembers = [
+      { id: 'user-2', kind: 'user', displayName: '', email: 'grace@example.com' },
+    ];
+    window.history.replaceState({}, '', '/chat/dm/dm:user:user-2:user:user-me');
+    byKey.parseV2Route();
+    expect(byKey.v2Conversation).toMatchObject({
+      peerId: 'user-2',
+      peerKind: 'user',
+      peerName: 'grace@example.com',
+    });
+
+    const byId = createPage();
+    byId.v2HumanMembers = [
+      { id: 'user-2', kind: 'user', displayName: '', email: 'grace@example.com' },
+    ];
+    window.history.replaceState({}, '', '/chat/dm/user-2');
+    byId.parseV2Route();
+    expect(byId.v2Conversation).toMatchObject({
+      peerId: 'user-2',
+      peerKind: 'user',
+      peerName: 'grace@example.com',
+    });
+  });
+
   it("names an unknown agent peer and loads its project's members from the thread's peer read", () => {
     const el = createPage();
     el.v2AgentMembers = [];

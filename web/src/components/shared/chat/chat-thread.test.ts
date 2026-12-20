@@ -11042,6 +11042,63 @@ describe('scion-chat-thread live reactions & reconnect', () => {
   });
 });
 
+describe('scion-chat-thread empty member displayName fallback', () => {
+  beforeEach(() => {
+    apiFetch.mockReset();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('falls back to member email or stripped user prefix when member.name is empty', async () => {
+    apiFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          items: [
+            {
+              id: 'm-email',
+              sender: 'user:alice@example.com',
+              senderId: 'user-alice',
+              msg: 'hello',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'm-prefix',
+              sender: 'user:anon',
+              senderId: 'user-anon',
+              msg: 'hi',
+              createdAt: '2026-01-01T00:01:00Z',
+            },
+          ],
+        }),
+    } as unknown as Response);
+
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.conversationKey = CONVERSATION_KEY;
+    el.currentUserId = 'user-me';
+    el.members = [
+      { id: 'user-me', kind: 'user', name: 'Me', email: 'me@example.com' },
+      { id: 'user-alice', kind: 'user', name: '', email: 'alice@example.com' },
+      { id: 'user-anon', kind: 'user', name: '', email: '' },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-message').length).toBe(2);
+    });
+
+    const rendered = Array.from(el.shadowRoot?.querySelectorAll('scion-chat-message') ?? []);
+    expect(rendered[0]?.getAttribute('senderName')).toBe('alice@example.com');
+    expect(rendered[0]?.getAttribute('agentSlug')).toBe('alice@example.com');
+    expect(rendered[1]?.getAttribute('senderName')).toBe('anon');
+    expect(rendered[1]?.getAttribute('agentSlug')).toBe('anon');
+  });
+});
+
 describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', () => {
   it('passes senderAvatarUrl from members to human message rows and omits it for agents', async () => {
     apiFetch.mockResolvedValue({

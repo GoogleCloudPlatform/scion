@@ -2601,7 +2601,9 @@ export class ScionChatThread extends LitElement {
     }
     const member = this.findSenderMember(msg);
     let name: string;
-    if (member) name = member.name;
+    // Skip an empty member.name so IAP users without a display name do not mask their email.
+    if (member?.name) name = member.name;
+    else if (member?.email) name = member.email;
     else if (msg.sender.startsWith('agent:')) name = msg.sender.slice(6);
     else if (msg.sender.startsWith('user:')) name = msg.sender.slice(5);
     else name = msg.sender;
