@@ -600,10 +600,11 @@ interface RowTime {
   dateLabel: string;
 }
 
-/** A message sender's display name and whether it is an agent. */
+/** A message sender's display name, kind, and profile avatar URL. */
 interface SenderInfo {
   name: string;
   isAgent: boolean;
+  avatarUrl: string;
   /** The message fields these were derived from. */
   sender: string;
   senderId: string | undefined;
@@ -2608,7 +2609,15 @@ export class ScionChatThread extends LitElement {
       : member
         ? member.kind === 'agent'
         : msg.type === 'assistant-reply' || msg.type === 'mention-reply';
-    const info = { name, isAgent, sender: msg.sender, senderId: msg.senderId, type: msg.type };
+    const avatarUrl = member && member.kind === 'user' ? member.avatarUrl || '' : '';
+    const info = {
+      name,
+      isAgent,
+      avatarUrl,
+      sender: msg.sender,
+      senderId: msg.senderId,
+      type: msg.type,
+    };
     this._senderCache.set(msg, info);
     return info;
   }
@@ -8640,6 +8649,7 @@ export class ScionChatThread extends LitElement {
             senderId=${msg.senderId || ''}
             senderName=${senderDisplayName}
             .senderAvatar=${isAgentSender ? this.resolveSenderAvatar(msg) : undefined}
+            senderAvatarUrl=${!isAgentSender ? this.senderInfo(msg).avatarUrl : ''}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
             ?senderDeleted=${senderDeleted}

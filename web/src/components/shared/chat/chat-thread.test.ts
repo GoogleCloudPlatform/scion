@@ -11041,3 +11041,90 @@ describe('scion-chat-thread live reactions & reconnect', () => {
     });
   });
 });
+
+describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', () => {
+  it('passes senderAvatarUrl from members to human message rows and omits it for agents', async () => {
+    apiFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          items: [
+            {
+              id: 'm-human-img',
+              msg: 'Hello from Alice',
+              sender: 'user:alice@example.com',
+              senderId: 'u-alice',
+              type: 'instruction',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'm-human-noimg',
+              msg: 'Hello from Bob',
+              sender: 'user:bob@example.com',
+              senderId: 'u-bob',
+              type: 'instruction',
+              createdAt: '2026-01-01T00:01:00Z',
+            },
+            {
+              id: 'm-agent',
+              msg: 'Hello from Scout',
+              sender: 'agent:scout',
+              senderId: 'a-scout',
+              type: 'assistant-reply',
+              createdAt: '2026-01-01T00:02:00Z',
+            },
+          ],
+        }),
+    } as unknown as Response);
+
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.conversationKey = 'group:test-avatars';
+    el.currentUserId = 'u-viewer';
+    el.members = [
+      {
+        id: 'u-alice',
+        name: 'Alice Anderson',
+        email: 'alice@example.com',
+        avatarUrl: 'https://cdn.example.com/alice.png',
+        kind: 'user',
+      },
+      {
+        id: 'u-bob',
+        name: 'Bob Baker',
+        email: 'bob@example.com',
+        kind: 'user',
+      },
+      {
+        id: 'a-scout',
+        name: 'Scout',
+        email: '',
+        slug: 'scout',
+        avatarUrl: 'https://cdn.example.com/agent-ignored.png',
+        kind: 'agent',
+      },
+    ];
+    document.body.appendChild(el);
+
+    type MsgEl = HTMLElement & { senderAvatarUrl: string; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-message').length).toBe(3);
+    });
+
+    const aliceMsg = el.shadowRoot!.querySelector<MsgEl>('#msg-m-human-img')!;
+    const bobMsg = el.shadowRoot!.querySelector<MsgEl>('#msg-m-human-noimg')!;
+    const scoutMsg = el.shadowRoot!.querySelector<MsgEl>('#msg-m-agent')!;
+
+    expect(aliceMsg.senderAvatarUrl).toBe('https://cdn.example.com/alice.png');
+    expect(bobMsg.senderAvatarUrl).toBe('');
+    expect(scoutMsg.senderAvatarUrl).toBe('');
+
+    // Updating members invalidates the sender cache and updates the row's avatarUrl.
+    el.members = el.members.map((m) =>
+      m.id === 'u-bob' ? { ...m, avatarUrl: 'https://cdn.example.com/bob.png' } : m
+    );
+    await vi.waitFor(() => {
+      expect(bobMsg.senderAvatarUrl).toBe('https://cdn.example.com/bob.png');
+    });
+  });
+});
