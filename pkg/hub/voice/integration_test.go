@@ -255,17 +255,9 @@ func (m *mockGeminiServer) registerPCMRoute(pcm []byte, route mockRoute) {
 
 // --- Integrated real-store + real-delegate + real-voice-WS harness ---
 
-type intUserIdent struct {
-	id string
+func newIntUser(id string) principal.Identity {
+	return principal.NewAuthenticatedUser(id, id+"@example.com", id, "member", "web")
 }
-
-func (u intUserIdent) ID() string          { return u.id }
-func (u intUserIdent) Type() string        { return "user" }
-func (u intUserIdent) Name() string        { return u.id }
-func (u intUserIdent) Email() string       { return u.id + "@example.com" }
-func (u intUserIdent) DisplayName() string { return u.id }
-func (u intUserIdent) Role() string        { return "member" }
-func (u intUserIdent) ClientType() string  { return "web" }
 
 type integratedHubDeps struct {
 	st            store.Store
@@ -406,7 +398,7 @@ func (d *integratedHubDeps) AdmitRequest(r *http.Request) AdmitResult {
 	}
 	snap := AuthSnapshot{
 		UserID:   tok,
-		Identity: intUserIdent{id: tok},
+		Identity: newIntUser(tok),
 	}
 	if genHeader := r.Header.Get("X-Test-Session-Gen"); genHeader != "" {
 		snap.HasSessionGeneration = true

@@ -34,18 +34,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
 
-type testUserIdent struct {
-	id   string
-	role string
+func newTestUser(id, role string) principal.Identity {
+	return principal.NewAuthenticatedUser(id, id+"@example.com", id, role, "web")
 }
-
-func (u testUserIdent) ID() string          { return u.id }
-func (u testUserIdent) Type() string        { return "user" }
-func (u testUserIdent) Name() string        { return u.id }
-func (u testUserIdent) Email() string       { return u.id + "@example.com" }
-func (u testUserIdent) DisplayName() string { return u.id }
-func (u testUserIdent) Role() string        { return u.role }
-func (u testUserIdent) ClientType() string  { return "web" }
 
 type testDelegateDeps struct {
 	st            store.Store
@@ -137,8 +128,8 @@ func TestSendMessage_PersistentIdempotencyConcurrencyAndRestartReconcile(t *test
 		allowSend:    true,
 	}
 	h := NewHandlers(deps)
-	alice := testUserIdent{id: aliceID, role: "member"}
-	bob := testUserIdent{id: bobID, role: "member"}
+	alice := newTestUser(aliceID, "member")
+	bob := newTestUser(bobID, "member")
 
 	// 1. Concurrent retries with the same (owner, requestID, target, body) ->
 	//    exactly 1 winning creation and 1 dispatch.
@@ -244,7 +235,7 @@ func TestResolveAuthorizedTarget_DeniedAmbiguousAndNoCrossProjectLeak(t *testing
 		},
 	}
 	h := NewHandlers(deps)
-	alice := testUserIdent{id: aliceID, role: "member"}
+	alice := newTestUser(aliceID, "member")
 
 	// Ambiguous without project hint.
 	res, err := h.ResolveAuthorizedTarget(ctx, alice, "builder", "")
@@ -309,7 +300,7 @@ func TestListAuthorizedAgents_PaginatesBeyondFirstPage(t *testing.T) {
 		},
 	}
 	h := NewHandlers(deps)
-	alice := testUserIdent{id: aliceID, role: "member"}
+	alice := newTestUser(aliceID, "member")
 
 	listed, err := h.ListAuthorizedAgents(ctx, alice)
 	require.NoError(t, err)
@@ -352,7 +343,7 @@ func TestListAuthorizedAgents_ScanCapExceededFailsClosed(t *testing.T) {
 	h := NewHandlers(deps)
 	h.agentPageSize = 2
 	h.maxAgentScanRows = 4
-	alice := testUserIdent{id: aliceID, role: "member"}
+	alice := newTestUser(aliceID, "member")
 
 	listed, err := h.ListAuthorizedAgents(ctx, alice)
 	assert.ErrorIs(t, err, ErrAuthorizedAgentScanTruncated)

@@ -560,7 +560,7 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 		if err := d.s.store.AckDelegateReply(ctx, rep.ID, now); err != nil {
 			return err
 		}
-		delegateDeps{d.s}.RecordAudit(ctx, snap.UserID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
+		delegateDeps(d).RecordAudit(ctx, snap.UserID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
 			"state":      store.DelegateReplyStateAcknowledged,
 			"message_id": rep.MessageID,
 			"detail":     detail,
