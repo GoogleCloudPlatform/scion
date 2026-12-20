@@ -19,7 +19,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './agent-avatar.js';
-import { resolveAvatarVariant, type ScionAgentAvatar } from './agent-avatar.js';
+import { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
 import { computePhaseOffset } from './phase-offset.js';
 import { POCKET_BOT_BODIES, POCKET_BOT_BODY_IDS } from './pocket-bots.js';
 import { POCKET_BOT_CATALOG, SAMPLE_AGENT_ASSIGNMENTS } from './pocket-bots-fixture.js';
@@ -190,7 +190,7 @@ describe('<scion-agent-avatar> variant, sizing, and SVG ID scoping', () => {
     expect(dense.shadowRoot?.querySelectorAll('.eye').length).toBe(2);
   });
 
-  it('uses 0 0 100 100 viewBox for static placements and constant padded viewBox for rail placement', async () => {
+  it('uses 0 0 100 100 viewBox for static placements and constant padded viewBox for rail and conversation placements', async () => {
     const hero = await mountAvatar({ body: 'pip', placement: 'hero', size: 88 });
     expect(hero.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 100 100');
 
@@ -200,7 +200,7 @@ describe('<scion-agent-avatar> variant, sizing, and SVG ID scoping', () => {
     const railStatic = await mountAvatar({
       body: 'fin',
       placement: 'rail',
-      size: 28,
+      size: 36,
       state: 'static',
       animated: false,
     });
@@ -214,6 +214,25 @@ describe('<scion-agent-avatar> variant, sizing, and SVG ID scoping', () => {
     expect(railStatic.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
       '-8 -8 116 116'
     );
+
+    const convStatic = await mountAvatar({
+      body: 'fin',
+      placement: 'conversation',
+      size: 56,
+      state: 'static',
+      animated: false,
+    });
+    expect(convStatic.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
+      '-8 -8 116 116'
+    );
+
+    convStatic.state = 'active';
+    convStatic.animated = true;
+    await convStatic.updateComplete;
+    const convSvg = convStatic.shadowRoot?.querySelector('svg');
+    expect(convSvg?.getAttribute('viewBox')).toBe('-8 -8 116 116');
+    expect(convSvg?.classList.contains('motion-enabled')).toBe(true);
+    expect(convSvg?.classList.contains('state-active')).toBe(true);
   });
 
   it('falls back safely on unknown body or finish values', async () => {
@@ -225,6 +244,35 @@ describe('<scion-agent-avatar> variant, sizing, and SVG ID scoping', () => {
 });
 
 describe('<scion-agent-avatar> motion contract and accessibility', () => {
+  it('defines ±8 SVG unit active slide over 2.5s, matched 2.5s eye glance, 2 Hz bounce, and all 20 body gestures', () => {
+    const styles = ScionAgentAvatar.styles.cssText;
+
+    // Active slide uses ±8 SVG units over 2.5s
+    expect(styles).toMatch(
+      /\.avatar\.motion-enabled\.state-active\s+\.slide\s*\{[^}]*animation:\s*avatar-shift\s+2\.5s\s+ease-in-out/
+    );
+    expect(styles).toMatch(
+      /@keyframes\s+avatar-shift\s*\{[\s\S]*?0%,\s*100%\s*\{[^}]*transform:\s*translateX\(-8px\)[\s\S]*?50%\s*\{[^}]*transform:\s*translateX\(8px\)/
+    );
+
+    // Eye glance period matches the 2.5s slide cadence
+    expect(styles).toMatch(
+      /\.avatar\.motion-enabled\.state-active\s+\.eye\s*\{[^}]*animation:\s*avatar-glance\s+2\.5s\s+ease-in-out/
+    );
+
+    // 2 Hz bounce (0.5s period) retained
+    expect(styles).toMatch(
+      /\.avatar\.motion-enabled\.state-active\s+\.character\s*\{[^}]*animation:\s*avatar-bounce\s+0\.5s\s+ease-in-out/
+    );
+
+    // All 20 character-specific active gestures retained
+    for (const bodyId of POCKET_BOT_BODY_IDS) {
+      const preset = POCKET_BOT_BODIES[bodyId].gesture.preset;
+      expect(styles).toContain(`.avatar.motion-enabled.state-active .gesture-${preset}`);
+      expect(styles).toContain(`@keyframes gesture-${preset}`);
+    }
+  });
+
   it('defaults to static (animated=false) even for non-static states', async () => {
     const el = await mountAvatar({ body: 'fin', finish: 'jade', state: 'active' });
     const svgEl = el.shadowRoot?.querySelector('svg');
