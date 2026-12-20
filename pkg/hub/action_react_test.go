@@ -1296,9 +1296,8 @@ func TestReactAction_SEC3_LiveStandingMixedListAndGates(t *testing.T) {
 	_, err = f.sqlDB.ExecContext(ctx, `UPDATE conversations SET project_id = ? WHERE id = ?`, f.projA.ID, f.conv.ID)
 	require.NoError(t, err)
 
-	// 3F: Conversation unbound between emit and fire -> refused unsupported_source.
-	_, err = f.sqlDB.ExecContext(ctx, `DELETE FROM chat_trigger_bindings WHERE conversation_id = ?`, f.conv.ID)
-	require.NoError(t, err)
+	// 3F: Group source disabled between emit and fire -> refused unsupported_source.
+	require.NoError(t, f.s.DeleteChatTriggerProjectSource(ctx, f.projA.ID))
 	outUnbound := fireReactDirectly(f.srv, tr, trigger.FireEventFromStored(evDup, &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name}), 1)
 	assert.Equal(t, hubfire.FireStatusRefused, outUnbound.Status)
 	assert.Equal(t, reactRefusalUnsupportedSource, outUnbound.Error)
