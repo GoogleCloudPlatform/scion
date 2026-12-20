@@ -407,7 +407,10 @@ func dispatchMarkedAgentMessage(
 	urgent bool,
 	structuredMsg *messages.StructuredMessage,
 ) error {
-	if err := prepareMarkedAgentDispatch(ctx, marker, agent); err != nil {
+	if isShellAgent(agent) {
+		return &errAgentNotMessageable{agent: agent}
+	}
+	if err := markAgentForDispatch(ctx, marker, agent); err != nil {
 		return err
 	}
 	if beforeSend != nil {
