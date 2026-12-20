@@ -264,7 +264,7 @@ SELECT message_id, rev
 		}
 
 		rows, err := s.db.QueryContext(ctx, `
-SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
+SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at, COALESCE(source, '')
   FROM webchat_message_reaction
  WHERE message_id IN (`+ph+`)
  ORDER BY reacted_at ASC, emoji ASC, actor_kind ASC, actor_id ASC`, args...)
@@ -274,7 +274,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 		for rows.Next() {
 			var r store.ReactionRow
 			var rawTime string
-			if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime); err != nil {
+			if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime, &r.Source); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("webchat store: scan message reaction: %w", err)
 			}
@@ -310,7 +310,7 @@ func (s *SqliteWebChatStore) GetMessageReactionDetail(ctx context.Context, messa
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
+SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at, COALESCE(source, '')
   FROM webchat_message_reaction
  WHERE message_id = ?
  ORDER BY reacted_at ASC, emoji ASC, actor_kind ASC, actor_id ASC`, messageID)
@@ -323,7 +323,7 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 	for rows.Next() {
 		var r store.ReactionRow
 		var rawTime string
-		if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime); err != nil {
+		if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &rawTime, &r.Source); err != nil {
 			return store.MessageReactions{}, fmt.Errorf("webchat store: scan message reaction detail: %w", err)
 		}
 		t, err := parseSQLiteReactionTime(rawTime)

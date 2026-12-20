@@ -15,6 +15,7 @@
 package store_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -136,4 +137,55 @@ func TestBuildReactionSummaries_TiesAndActorCap(t *testing.T) {
 		assert.False(t, it.Mine)
 	}
 	assert.True(t, m1.Items[3].Mine, "WithoutMine must not mutate original")
+}
+
+func TestReactionActorView_SourceSerializationAndPropagation(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Second)
+
+	rows := []store.ReactionRow{
+		{
+			MessageID: "m1",
+			Emoji:     "👍",
+			ActorKind: "user",
+			ActorID:   "u-self",
+			ActorRef:  "user:alice@example.com",
+			Source:    "",
+			ReactedAt: t0,
+		},
+		{
+			MessageID: "m1",
+			Emoji:     "👍",
+			ActorKind: "agent",
+			ActorID:   "a-trig",
+			ActorRef:  "agent:helper",
+			Source:    "trigger:11111111-2222-3333-4444-555555555555",
+			ReactedAt: t1,
+		},
+	}
+
+	got := store.BuildReactionSummaries(rows, map[string]int64{"m1": 2}, store.ReactionSummaryActorCap, "", "", nil)
+	require.Contains(t, got, "m1")
+	require.Len(t, got["m1"].Items, 1)
+	actors := got["m1"].Items[0].Actors
+	require.Len(t, actors, 2)
+
+	assert.Equal(t, "", actors[0].Source)
+	assert.Equal(t, "trigger:11111111-2222-3333-4444-555555555555", actors[1].Source)
+
+	// Self-placed actor omits "source" in JSON; trigger-placed actor includes it.
+	selfJSON, err := json.Marshal(actors[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(selfJSON), `"source"`)
+
+	trigJSON, err := json.Marshal(actors[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(trigJSON), `"source":"trigger:11111111-2222-3333-4444-555555555555"`)
+
+	// WithoutMine preserves Source on every actor.
+	stripped := got["m1"].WithoutMine()
+	require.Len(t, stripped.Items, 1)
+	require.Len(t, stripped.Items[0].Actors, 2)
+	assert.Equal(t, "", stripped.Items[0].Actors[0].Source)
+	assert.Equal(t, "trigger:11111111-2222-3333-4444-555555555555", stripped.Items[0].Actors[1].Source)
 }

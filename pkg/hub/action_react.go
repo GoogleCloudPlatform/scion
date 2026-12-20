@@ -990,9 +990,10 @@ func (a *reactAction) Fire(
 					Op:              string(store.ReactionOpAdd),
 					Emoji:           authz.glyph,
 					Actor: &ChatReactionEventActor{
-						Kind: actor.Kind,
-						ID:   actor.ID,
-						Name: displayActor,
+						Kind:   actor.Kind,
+						ID:     actor.ID,
+						Name:   displayActor,
+						Source: source,
 					},
 					Reactions: change.Summary.WithoutMine(),
 				})

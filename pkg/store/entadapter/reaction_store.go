@@ -468,7 +468,7 @@ func readReactionRevTx(ctx context.Context, drv dialect.Driver, rebind func(stri
 func readReactionSummaryTx(ctx context.Context, drv dialect.Driver, isPG bool, rebind func(string) string, messageID string, rev int64, viewerKind, viewerID string) (store.MessageReactions, error) {
 	var rows entsql.Rows
 	err := drv.Query(ctx, rebind(`
-SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
+SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at, COALESCE(source, '')
   FROM webchat_message_reaction
  WHERE message_id = ?
  ORDER BY reacted_at ASC, emoji ASC, actor_kind ASC, actor_id ASC`), []any{messageID}, &rows)
@@ -480,17 +480,17 @@ SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
 	var raw []store.ReactionRow
 	for rows.Next() {
 		var (
-			emoji, kind, actorID, actorRef string
-			reactedAt                      time.Time
+			emoji, kind, actorID, actorRef, source string
+			reactedAt                              time.Time
 		)
 		if isPG {
-			if err := rows.Scan(&emoji, &kind, &actorID, &actorRef, &reactedAt); err != nil {
+			if err := rows.Scan(&emoji, &kind, &actorID, &actorRef, &reactedAt, &source); err != nil {
 				return store.MessageReactions{}, fmt.Errorf("apply reaction: scan summary: %w", err)
 			}
 			reactedAt = reactedAt.UTC().Truncate(time.Microsecond)
 		} else {
 			var rawTime string
-			if err := rows.Scan(&emoji, &kind, &actorID, &actorRef, &rawTime); err != nil {
+			if err := rows.Scan(&emoji, &kind, &actorID, &actorRef, &rawTime, &source); err != nil {
 				return store.MessageReactions{}, fmt.Errorf("apply reaction: scan summary: %w", err)
 			}
 			t, parseErr := time.Parse(sqliteReactionTimeLayout, rawTime)
@@ -508,6 +508,7 @@ SELECT emoji, actor_kind, actor_id, actor_ref, reacted_at
 			ActorKind: kind,
 			ActorID:   actorID,
 			ActorRef:  actorRef,
+			Source:    source,
 			ReactedAt: reactedAt,
 		})
 	}

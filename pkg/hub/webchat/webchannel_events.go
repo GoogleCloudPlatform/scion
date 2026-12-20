@@ -89,9 +89,10 @@ type ChatDMLifecycleEvent struct {
 // ChatReactionEventActor identifies the principal who triggered a live
 // reaction change event (ptone/scion#1039, design §3.5).
 type ChatReactionEventActor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Source string `json:"source,omitempty"`
 }
 
 // ChatMessageReactionsEvent is published on project.<projectID>.chat.message.reactions
