@@ -209,10 +209,9 @@ describe('scion-chat-members "Show only participants" toggle', () => {
 
   it('persists sort order per user across remounts and preserves showOnlyParticipants in the same entry', async () => {
     saveChatMembersPref('me', { showOnlyParticipants: true });
-    localStorage.setItem(
-      legacyParticipantsFilterStorageKey('me'),
-      JSON.stringify(['project:p1:topic:general'])
-    );
+    const legacyKey = legacyParticipantsFilterStorageKey('me')!;
+    const prefKey = membersPrefStorageKey('me')!;
+    localStorage.setItem(legacyKey, JSON.stringify(['project:p1:topic:general']));
 
     const first = await mount();
     expect(renderedNames(first)).toEqual(['Ada', 'Grace', 'Coder', 'Reviewer', 'Tester']);
@@ -220,12 +219,12 @@ describe('scion-chat-members "Show only participants" toggle', () => {
     selectMenuItem(first, 'activity');
     await first.updateComplete;
     expect(renderedNames(first)).toEqual(['Ada', 'Grace', 'Reviewer', 'Tester', 'Coder']);
-    expect(JSON.parse(localStorage.getItem(membersPrefStorageKey('me')) ?? '{}')).toEqual({
+    expect(JSON.parse(localStorage.getItem(prefKey) ?? '{}')).toEqual({
       sort: 'activity',
       showOnlyParticipants: true,
     });
     // First write drops the old per-conversation key.
-    expect(localStorage.getItem(legacyParticipantsFilterStorageKey('me'))).toBeNull();
+    expect(localStorage.getItem(legacyKey)).toBeNull();
 
     // Remounting restores 'activity' sort order.
     document.body.innerHTML = '';
@@ -245,7 +244,7 @@ describe('scion-chat-members "Show only participants" toggle', () => {
   });
 
   it('falls back to alphabetical sort when stored preference is corrupt', async () => {
-    localStorage.setItem(membersPrefStorageKey('me'), '{not json');
+    localStorage.setItem(membersPrefStorageKey('me')!, '{not json');
     const el = await mount();
     expect(
       el.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')

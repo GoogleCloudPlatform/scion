@@ -32,6 +32,7 @@ import { FakeEventSource } from '../../client/__fixtures__/agent-store-harness.j
 import {
   legacyParticipantsFilterStorageKey,
   membersPrefStorageKey,
+  saveChatMembersPref,
 } from '../../client/chat-members-pref.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -512,7 +513,8 @@ describe('chat page participants filter & mention candidates', () => {
 
     // Seed legacy per-conversation key to verify it is ignored on read and
     // dropped on first write.
-    const legacyKey = legacyParticipantsFilterStorageKey('u1');
+    const legacyKey = legacyParticipantsFilterStorageKey('u1')!;
+    const prefKey = membersPrefStorageKey('u1')!;
     localStorage.setItem(legacyKey, JSON.stringify(['project:p1:topic:general']));
 
     const page = await mountPage({ userId: 'u1' });
@@ -537,7 +539,7 @@ describe('chat page participants filter & mention candidates', () => {
     await rail.updateComplete;
 
     expect(localStorage.getItem(legacyKey)).toBeNull();
-    expect(JSON.parse(localStorage.getItem(membersPrefStorageKey('u1')) ?? '{}')).toEqual({
+    expect(JSON.parse(localStorage.getItem(prefKey) ?? '{}')).toEqual({
       sort: 'activity',
       showOnlyParticipants: true,
     });
@@ -635,6 +637,41 @@ describe('chat page participants filter & mention candidates', () => {
     expect(user2Page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
   });
 
+  it('loads stored sort and filter once user ID hydrates after mounting without a user', async () => {
+    installApiRouter(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a2' }],
+          }),
+          { status: 200 }
+        )
+    );
+    saveChatMembersPref('u1', { sort: 'activity', showOnlyParticipants: true });
+
+    // Mount before pageData.user hydrates: defaults apply and nothing is written.
+    const page = await mountPage();
+    const rail = page.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(false);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')
+    ).toBe(true);
+
+    // Hydrate pageData.user: stored preferences load instead of defaults sticking.
+    page.pageData = { user: { id: 'u1' } };
+    await flushMicrotasks();
+    await page.updateComplete;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(true);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="activity"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+    expect(await autocompleteSlugs(page)).toEqual(['@reviewer', '@ada', '@grace']);
+  });
+
   it('falls back to default off without errors when storage is corrupt or unavailable', async () => {
     installApiRouter(
       () =>
@@ -650,7 +687,7 @@ describe('chat page participants filter & mention candidates', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     // Corrupt JSON in localStorage.
-    localStorage.setItem(membersPrefStorageKey('u1'), '{corrupt json');
+    localStorage.setItem(membersPrefStorageKey('u1')!, '{corrupt json');
     const corruptPage = await mountPage({ userId: 'u1' });
     await flushMicrotasks();
     await corruptPage.updateComplete;
@@ -661,7 +698,7 @@ describe('chat page participants filter & mention candidates', () => {
     document.body.innerHTML = '';
 
     // Storage throws on getItem and setItem for the preference key.
-    const prefKey = membersPrefStorageKey('u1');
+    const prefKey = membersPrefStorageKey('u1')!;
     const origGetItem = localStorage.getItem.bind(localStorage);
     vi.spyOn(localStorage, 'getItem').mockImplementation((key: string) => {
       if (key === prefKey) throw new Error('storage unavailable');

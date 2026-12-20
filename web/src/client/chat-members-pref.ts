@@ -45,23 +45,30 @@ export const MEMBERS_PREF_STORAGE_KEY = 'scion-chat-members-pref';
  */
 export const LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY = 'scion-chat-participants-filter';
 
-export function membersPrefStorageKey(userId: string): string {
-  return userId ? `${MEMBERS_PREF_STORAGE_KEY}:${userId}` : MEMBERS_PREF_STORAGE_KEY;
+function normalizedUserId(userId: string): string | null {
+  const trimmed = userId.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
-export function legacyParticipantsFilterStorageKey(userId: string): string {
-  return userId
-    ? `${LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY}:${userId}`
-    : LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY;
+export function membersPrefStorageKey(userId: string): string | null {
+  const id = normalizedUserId(userId);
+  return id ? `${MEMBERS_PREF_STORAGE_KEY}:${id}` : null;
+}
+
+export function legacyParticipantsFilterStorageKey(userId: string): string | null {
+  const id = normalizedUserId(userId);
+  return id ? `${LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY}:${id}` : null;
 }
 
 /**
  * Loads the chat members-rail preference for `userId`. Returns defaults on
- * missing, unavailable, or corrupt storage.
+ * empty/unknown user, or missing, unavailable, or corrupt storage.
  */
 export function loadChatMembersPref(userId: string): ChatMembersPref {
+  const key = membersPrefStorageKey(userId);
+  if (!key) return { ...DEFAULT_CHAT_MEMBERS_PREF };
   try {
-    const raw = localStorage.getItem(membersPrefStorageKey(userId));
+    const raw = localStorage.getItem(key);
     if (!raw) return { ...DEFAULT_CHAT_MEMBERS_PREF };
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -81,12 +88,27 @@ export function loadChatMembersPref(userId: string): ChatMembersPref {
 /**
  * Merges `patch` into the user's chat members-rail preference and persists it
  * to localStorage, dropping the legacy per-conversation key on write.
- * Failures (private browsing, quota exceeded) are swallowed silently.
+ * Empty/unknown user IDs are non-persistent (no storage reads, writes, or
+ * removals). Failures (private browsing, quota exceeded) are swallowed silently.
  */
 export function saveChatMembersPref(
   userId: string,
   patch: Partial<ChatMembersPref>
 ): ChatMembersPref {
+  const key = membersPrefStorageKey(userId);
+  const legacyKey = legacyParticipantsFilterStorageKey(userId);
+  if (!key) {
+    return {
+      sort:
+        patch.sort === 'alpha' || patch.sort === 'activity'
+          ? patch.sort
+          : DEFAULT_CHAT_MEMBERS_PREF.sort,
+      showOnlyParticipants:
+        typeof patch.showOnlyParticipants === 'boolean'
+          ? patch.showOnlyParticipants
+          : DEFAULT_CHAT_MEMBERS_PREF.showOnlyParticipants,
+    };
+  }
   const current = loadChatMembersPref(userId);
   const next: ChatMembersPref = {
     sort: patch.sort === 'alpha' || patch.sort === 'activity' ? patch.sort : current.sort,
@@ -96,8 +118,10 @@ export function saveChatMembersPref(
         : current.showOnlyParticipants,
   };
   try {
-    localStorage.setItem(membersPrefStorageKey(userId), JSON.stringify(next));
-    localStorage.removeItem(legacyParticipantsFilterStorageKey(userId));
+    localStorage.setItem(key, JSON.stringify(next));
+    if (legacyKey) {
+      localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Storage unavailable (private browsing) or full: the preference just
     // won't survive a reload this time.

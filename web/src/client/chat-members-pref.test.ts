@@ -41,8 +41,8 @@ describe('chat-members-pref', () => {
   });
 
   it('stores both sort and showOnlyParticipants under one per-user key and merges patches', () => {
-    expect(membersPrefStorageKey('u1')).toBe(`${MEMBERS_PREF_STORAGE_KEY}:u1`);
-    expect(membersPrefStorageKey('')).toBe(MEMBERS_PREF_STORAGE_KEY);
+    const key = membersPrefStorageKey('u1');
+    expect(key).toBe(`${MEMBERS_PREF_STORAGE_KEY}:u1`);
 
     saveChatMembersPref('u1', { sort: 'activity' });
     expect(loadChatMembersPref('u1')).toEqual({
@@ -55,7 +55,7 @@ describe('chat-members-pref', () => {
       sort: 'activity',
       showOnlyParticipants: true,
     });
-    expect(JSON.parse(localStorage.getItem(membersPrefStorageKey('u1')) ?? '{}')).toEqual({
+    expect(JSON.parse(localStorage.getItem(key!) ?? '{}')).toEqual({
       sort: 'activity',
       showOnlyParticipants: true,
     });
@@ -65,6 +65,34 @@ describe('chat-members-pref', () => {
       sort: 'alpha',
       showOnlyParticipants: true,
     });
+  });
+
+  it('is non-persistent and never touches localStorage for empty or whitespace userId', () => {
+    localStorage.setItem(
+      MEMBERS_PREF_STORAGE_KEY,
+      JSON.stringify({ sort: 'activity', showOnlyParticipants: true })
+    );
+    localStorage.setItem(
+      LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY,
+      JSON.stringify(['project:p1:topic:general'])
+    );
+
+    const getItem = vi.spyOn(localStorage, 'getItem');
+    const setItem = vi.spyOn(localStorage, 'setItem');
+    const removeItem = vi.spyOn(localStorage, 'removeItem');
+
+    for (const blank of ['', '   ', '\t\n']) {
+      expect(membersPrefStorageKey(blank)).toBeNull();
+      expect(legacyParticipantsFilterStorageKey(blank)).toBeNull();
+      expect(loadChatMembersPref(blank)).toEqual(DEFAULT_CHAT_MEMBERS_PREF);
+      saveChatMembersPref(blank, { sort: 'activity', showOnlyParticipants: true });
+    }
+
+    expect(getItem).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+    // Pre-existing bare keys are left untouched (not removed).
+    expect(localStorage.getItem(LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY)).not.toBeNull();
   });
 
   it('keeps preferences isolated per user', () => {
@@ -81,13 +109,11 @@ describe('chat-members-pref', () => {
   });
 
   it('ignores legacy per-conversation entries on read and drops the old key on first write', () => {
-    const legacyKey = legacyParticipantsFilterStorageKey('u1');
+    const legacyKey = legacyParticipantsFilterStorageKey('u1')!;
+    const otherLegacyKey = legacyParticipantsFilterStorageKey('u2')!;
     expect(legacyKey).toBe(`${LEGACY_PARTICIPANTS_FILTER_STORAGE_KEY}:u1`);
     localStorage.setItem(legacyKey, JSON.stringify(['project:p1:topic:general']));
-    localStorage.setItem(
-      legacyParticipantsFilterStorageKey('u2'),
-      JSON.stringify(['project:p1:topic:general'])
-    );
+    localStorage.setItem(otherLegacyKey, JSON.stringify(['project:p1:topic:general']));
 
     // Reading ignores the old key and leaves it untouched.
     expect(loadChatMembersPref('u1')).toEqual(DEFAULT_CHAT_MEMBERS_PREF);
@@ -96,11 +122,11 @@ describe('chat-members-pref', () => {
     // First write for u1 drops u1's legacy key only, leaving u2's intact.
     saveChatMembersPref('u1', { sort: 'activity' });
     expect(localStorage.getItem(legacyKey)).toBeNull();
-    expect(localStorage.getItem(legacyParticipantsFilterStorageKey('u2'))).not.toBeNull();
+    expect(localStorage.getItem(otherLegacyKey)).not.toBeNull();
   });
 
   it('handles corrupt JSON, wrong shapes, and invalid field values gracefully', () => {
-    const key = membersPrefStorageKey('u1');
+    const key = membersPrefStorageKey('u1')!;
 
     localStorage.setItem(key, '{not valid json');
     expect(loadChatMembersPref('u1')).toEqual(DEFAULT_CHAT_MEMBERS_PREF);
