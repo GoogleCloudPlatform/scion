@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -383,4 +384,251 @@ func TestScheduledWakeCapacityRetry_ReleaseAgentQuotasNudgesWaitingEvent(t *test
 	require.NoError(t, err)
 	assert.Equal(t, store.ScheduledEventFired, got.Status)
 	assert.Len(t, disp.getMessageCalls(), 1)
+}
+
+func TestScheduledWakeCapacityRetry_SupersedeEmitsHubUserNoticeWithCooldown(t *testing.T) {
+	ctx := context.Background()
+	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
+	disp := &wakeTrackingDispatcher{}
+	srv.SetDispatcher(disp)
+	setBrokerAgentCeiling(t, s, 1)
+
+	// Saturate broker capacity.
+	_, err := srv.quotaService.Reserve(ctx, store.LimitMaxAgentsPerBroker, target.RuntimeBrokerID, store.QuotaScopeBroker, target.RuntimeBrokerID, sender.ID)
+	require.NoError(t, err)
+
+	u := wakeLifecycleUser(t, s, "sw-cap-notify-sup", target.ProjectID, "agent.message", "agent.read", "agent.lifecycle")
+	payload, err := json.Marshal(MessageEventPayload{AgentID: target.ID, Message: "SECRET_SUPERSEDED_BODY", Wake: true})
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	nextRun := now.Add(-time.Minute)
+	sched := store.Schedule{
+		ID:        api.NewUUID(),
+		ProjectID: target.ProjectID,
+		Name:      "sup-notify-rec",
+		CronExpr:  "*/5 * * * *",
+		EventType: "message",
+		Payload:   string(payload),
+		Status:    store.ScheduleStatusActive,
+		NextRunAt: &nextRun,
+		CreatedBy: u.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    u.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+		},
+		AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}
+	require.NoError(t, s.CreateSchedule(ctx, &sched))
+
+	// Tick 1 enters waiting.
+	srv.executeSchedule(ctx, sched, now)
+	var firstEvt store.ScheduledEvent
+	require.Eventually(t, func() bool {
+		res, lerr := s.ListScheduledEvents(ctx, store.ScheduledEventFilter{
+			ProjectID:  target.ProjectID,
+			ScheduleID: sched.ID,
+		}, store.ListOptions{Limit: 10})
+		if lerr != nil || len(res.Items) != 1 {
+			return false
+		}
+		firstEvt = res.Items[0]
+		return firstEvt.Status == store.ScheduledEventWaiting
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Tick 2 supersedes tick 1 -> emits Hub user notification.
+	srv.executeSchedule(ctx, sched, now.Add(5*time.Minute))
+	require.Eventually(t, func() bool {
+		notifs, nerr := s.GetNotifications(ctx, store.SubscriberTypeUser, u.ID, false)
+		return nerr == nil && len(notifs) == 1
+	}, 5*time.Second, 25*time.Millisecond)
+
+	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, u.ID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1)
+	assert.Equal(t, store.NotificationKindScheduleWakeFailed, notifs[0].Kind)
+	assert.Equal(t, store.NotificationResourceScheduledEvent, notifs[0].ResourceType)
+	assert.Equal(t, firstEvt.ID, notifs[0].ResourceID)
+	assert.Equal(t, store.NotificationStatusScheduleWakeFailed, notifs[0].Status)
+	assert.Equal(t, target.ProjectID, notifs[0].ProjectID)
+	assert.Equal(t, target.ID, notifs[0].AgentID)
+	assert.Contains(t, notifs[0].Message, `Schedule "sup-notify-rec" could not wake agent "`+target.Slug+`" (superseded by the next run while waiting for broker capacity).`)
+	assert.NotContains(t, notifs[0].Message, "SECRET_SUPERSEDED_BODY")
+
+	// Wait for tick 2 to settle into waiting, then fire tick 3 within the 1h cooldown.
+	require.Eventually(t, func() bool {
+		res, lerr := s.ListScheduledEvents(ctx, store.ScheduledEventFilter{
+			ProjectID:  target.ProjectID,
+			ScheduleID: sched.ID,
+		}, store.ListOptions{Limit: 10})
+		if lerr != nil || len(res.Items) != 2 {
+			return false
+		}
+		for _, it := range res.Items {
+			if it.ID != firstEvt.ID && it.Status == store.ScheduledEventWaiting {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 25*time.Millisecond)
+
+	srv.executeSchedule(ctx, sched, now.Add(10*time.Minute))
+	require.Eventually(t, func() bool {
+		res, lerr := s.ListScheduledEvents(ctx, store.ScheduledEventFilter{
+			ProjectID:  target.ProjectID,
+			ScheduleID: sched.ID,
+		}, store.ListOptions{Limit: 10})
+		if lerr != nil || len(res.Items) != 3 {
+			return false
+		}
+		expired := 0
+		for _, it := range res.Items {
+			if it.Status == store.ScheduledEventExpired {
+				expired++
+			}
+		}
+		return expired == 2
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Cooldown must suppress the second notification within 1h.
+	notifsAfter, err := s.GetNotifications(ctx, store.SubscriberTypeUser, u.ID, false)
+	require.NoError(t, err)
+	assert.Len(t, notifsAfter, 1)
+}
+
+func TestScheduledWakeCapacityRetry_LiveAgentCreatorAndSelfCallback_EndToEnd(t *testing.T) {
+	ctx := context.Background()
+	srv, s, _, fixtureTarget := createWakeDMFixtures(t, string(state.PhaseSuspended))
+	disp := &wakeTrackingDispatcher{}
+	srv.SetDispatcher(disp)
+	nd := NewNotificationDispatcher(s, srv.events, srv.GetDispatcher, slog.Default())
+	srv.notificationDispatcher = nd
+
+	owner := wakeLifecycleUser(t, s, "sw-cap-agent-owner", fixtureTarget.ProjectID, "agent.message", "agent.read", "agent.lifecycle")
+	sender := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "creator-agent-notify",
+		Name:            "creator-agent-notify",
+		ProjectID:       fixtureTarget.ProjectID,
+		RuntimeBrokerID: fixtureTarget.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+		OwnerID:         owner.ID,
+		Ancestry:        []string{owner.ID},
+	}
+	require.NoError(t, s.CreateAgent(ctx, sender))
+	target := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "target-agent-notify",
+		Name:            "target-agent-notify",
+		ProjectID:       fixtureTarget.ProjectID,
+		RuntimeBrokerID: fixtureTarget.RuntimeBrokerID,
+		Phase:           string(state.PhaseSuspended),
+		OwnerID:         owner.ID,
+		Ancestry:        []string{owner.ID},
+	}
+	require.NoError(t, s.CreateAgent(ctx, target))
+
+	payload, err := json.Marshal(MessageEventPayload{AgentID: target.ID, Message: "SECRET_LIVE_AGENT_BODY", Wake: true})
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	pastRetry := now.Add(-2 * time.Minute)
+	pastDeadline := now.Add(-time.Minute)
+	seedExhaustedWaitingEvent := func(name, createdBy string, retries int) store.ScheduledEvent {
+		t.Helper()
+		ev := store.ScheduledEvent{
+			ID:        api.NewUUID(),
+			ProjectID: target.ProjectID,
+			Name:      name,
+			EventType: "message",
+			FireAt:    now.Add(-31 * time.Minute),
+			FiredAt:   &now,
+			Payload:   string(payload),
+			Status:    store.ScheduledEventFiring,
+			CreatedBy: createdBy,
+		}
+		require.NoError(t, s.CreateScheduledEvent(ctx, &ev))
+		ok, derr := s.DeferFiringScheduledEvent(
+			ctx, ev.ID, pastRetry, pastDeadline,
+			store.ScheduledEventFailureReasonBrokerCapacity, target.RuntimeBrokerID, "broker full",
+		)
+		require.NoError(t, derr)
+		require.True(t, ok)
+		if retries > 0 {
+			uok, uerr := s.UpdateWaitingScheduledEventRetry(ctx, ev.ID, retries, pastRetry, target.RuntimeBrokerID, "broker full")
+			require.NoError(t, uerr)
+			require.True(t, uok)
+		}
+		qp, merr := json.Marshal(struct {
+			V       int    `json:"v"`
+			EventID string `json:"event_id"`
+		}{V: 1, EventID: ev.ID})
+		require.NoError(t, merr)
+		_, qerr := srv.durableQueue.Enqueue(ctx, nil, durablequeue.Item{
+			Kind:      "schedule.wake_retry",
+			DedupKey:  "evt:" + ev.ID,
+			ProjectID: target.ProjectID,
+			Payload:   qp,
+			NotBefore: now.Add(-time.Second),
+			CreatedAt: now.Add(-31 * time.Minute),
+		})
+		require.NoError(t, qerr)
+		return ev
+	}
+
+	// 1. Live creating agent distinct from target: both owning user Hub notice AND creating agent notification are emitted.
+	evt := seedExhaustedWaitingEvent("agent-wake-test", sender.ID, 6)
+
+	drainer, err := srv.wakeRetry.NewDrainer()
+	require.NoError(t, err)
+	res, err := drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+
+	// User Hub notification stored for owning user.
+	userNotifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, owner.ID, false)
+	require.NoError(t, err)
+	require.Len(t, userNotifs, 1)
+	assert.Equal(t, store.NotificationKindScheduleWakeFailed, userNotifs[0].Kind)
+	assert.Equal(t, store.NotificationResourceScheduledEvent, userNotifs[0].ResourceType)
+	assert.Equal(t, evt.ID, userNotifs[0].ResourceID)
+	assert.Equal(t, store.NotificationStatusScheduleWakeFailed, userNotifs[0].Status)
+	assert.NotContains(t, userNotifs[0].Message, "SECRET_LIVE_AGENT_BODY")
+
+	// Creating-agent notification stored and dispatched live.
+	agentNotifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, sender.Slug, false)
+	require.NoError(t, err)
+	require.Len(t, agentNotifs, 1)
+	assert.Equal(t, store.NotificationStatusScheduleWakeFailed, agentNotifs[0].Status)
+	assert.True(t, agentNotifs[0].Dispatched)
+	assert.NotContains(t, agentNotifs[0].Message, "SECRET_LIVE_AGENT_BODY")
+
+	// 2. Self-callback (creator == target): user notice sent, NO agent notification to target.
+	_ = seedExhaustedWaitingEvent("self-wake-test", target.ID, 5)
+
+	res, err = drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+
+	userNotifs, err = s.GetNotifications(ctx, store.SubscriberTypeUser, owner.ID, false)
+	require.NoError(t, err)
+	assert.Len(t, userNotifs, 2)
+
+	targetNotifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, target.Slug, false)
+	require.NoError(t, err)
+	assert.Empty(t, targetNotifs, "self-callback must not dispatch recursive agent notification")
+
+	// 3. Orphan/deleted creator: falls back to target agent's owner for Hub user notice.
+	_ = seedExhaustedWaitingEvent("orphan-wake-test", api.NewUUID(), 4)
+
+	res, err = drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+
+	userNotifs, err = s.GetNotifications(ctx, store.SubscriberTypeUser, owner.ID, false)
+	require.NoError(t, err)
+	assert.Len(t, userNotifs, 3)
 }

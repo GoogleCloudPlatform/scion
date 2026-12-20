@@ -19,6 +19,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -655,4 +656,220 @@ func TestWakeRetry_PayloadRedactsSecrets(t *testing.T) {
 	b, err := json.Marshal(WakeRetryQueuePayload{Version: WakeRetryQueuePayloadVersion, EventID: "evt-123"})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"v":1,"event_id":"evt-123"}`, string(b))
+}
+
+type failCompleteWaitingStore struct {
+	store.Store
+	mu          sync.Mutex
+	failOnce    bool
+	failErr     error
+	failedCalls int
+}
+
+func (s *failCompleteWaitingStore) CompleteWaitingScheduledEvent(
+	ctx context.Context,
+	id string,
+	status string,
+	firedAt time.Time,
+	failureReason string,
+	errMsg string,
+	scheduleID string,
+	ranAt time.Time,
+) (bool, error) {
+	s.mu.Lock()
+	if s.failOnce {
+		s.failOnce = false
+		s.failedCalls++
+		err := s.failErr
+		s.mu.Unlock()
+		return false, err
+	}
+	s.mu.Unlock()
+	return s.Store.CompleteWaitingScheduledEvent(ctx, id, status, firedAt, failureReason, errMsg, scheduleID, ranAt)
+}
+
+func TestWakeRetry_CancelErrorRetriesInsteadOfStrandingWaiting(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		deleteParent bool
+	}{
+		{name: "missing parent schedule transient cancel error", deleteParent: true},
+		{name: "paused parent schedule transient cancel error", deleteParent: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newWakeRetryFixture(t)
+			projectID := uuid.NewString()
+			sched := f.createSchedule(t, projectID, "cancel-err-"+tc.name)
+			evt := f.createFiringEvent(t, projectID, sched.ID)
+
+			faultStore := &failCompleteWaitingStore{
+				Store:    f.cs,
+				failOnce: true,
+				failErr:  errors.New("transient db write error"),
+			}
+
+			fired := 0
+			mgr := NewWakeRetryManager(WakeRetryConfig{
+				Store:      faultStore,
+				Queue:      f.queue,
+				QueueStore: f.cs,
+				Now:        f.clock,
+				ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+					fired++
+					return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+				},
+			})
+
+			_, err := mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+			require.NoError(t, err)
+
+			if tc.deleteParent {
+				require.NoError(t, f.cs.DeleteSchedule(ctx, sched.ID))
+			} else {
+				require.NoError(t, f.cs.UpdateScheduleStatus(ctx, sched.ID, store.ScheduleStatusPaused, ""))
+			}
+
+			payloadBytes, err := json.Marshal(WakeRetryQueuePayload{
+				Version: WakeRetryQueuePayloadVersion,
+				EventID: evt.ID,
+			})
+			require.NoError(t, err)
+			item := durablequeue.Item{
+				Kind:      WakeRetryQueueKind,
+				DedupKey:  WakeRetryDedupPrefix + evt.ID,
+				ProjectID: projectID,
+				Payload:   payloadBytes,
+			}
+
+			// First HandleItem hits transient CompleteWaitingScheduledEvent error -> must return retryable Err (not Done).
+			res := mgr.HandleItem(ctx, item, nil)
+			assert.False(t, res.Done, "transient cancel error must not acknowledge item")
+			assert.False(t, res.Permanent, "transient cancel error must be retryable")
+			require.Error(t, res.Err)
+			assert.Equal(t, 1, faultStore.failedCalls)
+			assert.Equal(t, 0, fired)
+
+			// Row is still waiting after the transient failure.
+			stillWaiting, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.ScheduledEventWaiting, stillWaiting.Status)
+
+			// Second HandleItem succeeds and cancels the waiting row cleanly.
+			res = mgr.HandleItem(ctx, item, nil)
+			assert.True(t, res.Done)
+			assert.NoError(t, res.Err)
+			assert.Equal(t, 0, fired)
+
+			cancelled, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.ScheduledEventCancelled, cancelled.Status)
+			assert.Equal(t, ErrWakeRetrySchedulePausedOrDeleted, cancelled.Error)
+		})
+	}
+}
+
+func TestWakeRetry_ManualRunNowOnPausedScheduleFiresOnRetry(t *testing.T) {
+	ctx := context.Background()
+	f := newWakeRetryFixture(t)
+	projectID := uuid.NewString()
+	sched := f.createSchedule(t, projectID, "paused-manual-run")
+	require.NoError(t, f.cs.UpdateScheduleStatus(ctx, sched.ID, store.ScheduleStatusPaused, ""))
+
+	now := f.clock()
+	evt := store.ScheduledEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  projectID,
+		EventType:  "message",
+		FireAt:     now,
+		Payload:    `{"agentId":"target-1","message":"manual hello","wake":true}`,
+		Status:     store.ScheduledEventFiring,
+		FiredAt:    &now,
+		CreatedBy:  "user-1",
+		ScheduleID: sched.ID,
+		Manual:     true,
+	}
+	require.NoError(t, f.cs.CreateScheduledEvent(ctx, &evt))
+
+	fired := 0
+	mgr := NewWakeRetryManager(WakeRetryConfig{
+		Store:      f.cs,
+		Queue:      f.queue,
+		QueueStore: f.cs,
+		Now:        f.clock,
+		ExecuteRetry: func(_ context.Context, e store.ScheduledEvent, s *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+			fired++
+			assert.Equal(t, evt.ID, e.ID)
+			require.NotNil(t, s)
+			assert.Equal(t, sched.ID, s.ID)
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		},
+	})
+	drainer, err := mgr.NewDrainer()
+	require.NoError(t, err)
+
+	deferred, err := mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+	require.NoError(t, err)
+	require.True(t, deferred)
+
+	f.advance(30 * time.Second)
+	res, err := drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, 1, fired)
+
+	got, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, got.Status)
+}
+
+func TestWakeRetry_ManualRunNowOnDeletedScheduleStillCancels(t *testing.T) {
+	ctx := context.Background()
+	f := newWakeRetryFixture(t)
+	projectID := uuid.NewString()
+	sched := f.createSchedule(t, projectID, "deleted-manual-run")
+
+	now := f.clock()
+	evt := store.ScheduledEvent{
+		ID:         uuid.NewString(),
+		ProjectID:  projectID,
+		EventType:  "message",
+		FireAt:     now,
+		Payload:    `{"agentId":"target-1","message":"manual hello","wake":true}`,
+		Status:     store.ScheduledEventFiring,
+		FiredAt:    &now,
+		CreatedBy:  "user-1",
+		ScheduleID: sched.ID,
+		Manual:     true,
+	}
+	require.NoError(t, f.cs.CreateScheduledEvent(ctx, &evt))
+
+	fired := 0
+	mgr := NewWakeRetryManager(WakeRetryConfig{
+		Store:      f.cs,
+		Queue:      f.queue,
+		QueueStore: f.cs,
+		Now:        f.clock,
+		ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+			fired++
+			return hubfire.FireOutcome{Status: hubfire.FireStatusFired}
+		},
+	})
+	drainer, err := mgr.NewDrainer()
+	require.NoError(t, err)
+
+	_, err = mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+	require.NoError(t, err)
+
+	require.NoError(t, f.cs.DeleteSchedule(ctx, sched.ID))
+
+	f.advance(30 * time.Second)
+	res, err := drainer.DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, 0, fired)
+
+	got, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventCancelled, got.Status)
 }
