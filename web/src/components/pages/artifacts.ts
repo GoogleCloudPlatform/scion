@@ -74,6 +74,13 @@ import {
 import { formatRelative, formatInstant } from '../../utils/time.js';
 import { listPageStyles } from '../shared/resource-styles.js';
 import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-deleted.js';
+import {
+  DEFAULT_ARTIFACT_PAGE_SIZE,
+  artifactPaginationStyles,
+  parseArtifactPageSize,
+  renderArtifactPagination,
+  type ArtifactPageSize,
+} from '../shared/artifact-pagination.js';
 import { shortId } from '../../client/principal-names.js';
 import '../shared/artifact-move-dialog.js';
 import '../shared/artifact-publish-dialog.js';
@@ -111,10 +118,12 @@ export class ScionPageArtifacts extends LitElement {
   pageData: PageData | null = null;
 
   @state() private loading = true;
-  @state() private loadingMore = false;
   @state() private error: string | null = null;
   @state() private items: ArtifactListItem[] = [];
+  @state() private pageSize: ArtifactPageSize = DEFAULT_ARTIFACT_PAGE_SIZE;
+  @state() private currentCursor = '';
   @state() private nextCursor = '';
+  @state() private cursorStack: string[] = [];
   @state() private filterQueryText = '';
   @state() private filterNotice = '';
   /** The row whose Move dialog is open. */
@@ -138,6 +147,7 @@ export class ScionPageArtifacts extends LitElement {
   static override styles = [
     listPageStyles,
     ownerDeletedStyles,
+    artifactPaginationStyles,
     css`
       .subtitle {
         margin: -1rem 0 1.25rem;
@@ -173,11 +183,6 @@ export class ScionPageArtifacts extends LitElement {
         margin-left: auto;
         font-size: 0.8125rem;
         color: var(--scion-text-muted, #64748b);
-      }
-      .load-more {
-        display: flex;
-        justify-content: center;
-        margin-top: 1rem;
       }
       .nowhere {
         font-size: 0.875rem;
@@ -252,6 +257,12 @@ export class ScionPageArtifacts extends LitElement {
         migratedLegacy = true;
       }
     }
+    this.pageSize = parseArtifactPageSize(params.get('limit'));
+    const urlCursor = params.get('cursor') ?? '';
+    if (urlCursor) {
+      this.currentCursor = urlCursor;
+      this.cursorStack = [''];
+    }
     if (urlQ) {
       this.filterQueryText = urlQ;
       const parsed = parseFilterQuery(urlQ, knownKeysFor(ARTIFACTS_FILTER_SCHEMA));
@@ -262,7 +273,7 @@ export class ScionPageArtifacts extends LitElement {
         }
       }
       if (migratedLegacy) {
-        this.syncQueryToUrl(urlQ);
+        this.syncUrlState();
       }
     }
     void this.load();
@@ -341,21 +352,36 @@ export class ScionPageArtifacts extends LitElement {
     return this.committedServerQ.trim() !== '';
   }
 
+  private get pageNumber(): number {
+    return this.cursorStack.length + 1;
+  }
+
+  private get hasPreviousPage(): boolean {
+    return this.cursorStack.length > 0;
+  }
+
+  private get hasNextPage(): boolean {
+    return this.nextCursor !== '';
+  }
+
+  private resetPagination(): void {
+    this.currentCursor = '';
+    this.nextCursor = '';
+    this.cursorStack = [];
+  }
+
   /**
-   * Loads the first page for the current filters. The previous filters'
-   * cursor is dropped at once (a cursor only works for the filters it was
-   * issued for), and so is any load-more still in flight. The old rows stay
-   * on screen while the new page loads, but not after a failure: then the
-   * full error state, with Retry, replaces them.
+   * Loads the current page (`currentCursor`) for the current filters and page
+   * size. The old rows stay on screen while the new page loads, but not after
+   * a failure: then the full error state, with Retry, replaces them.
    */
   private async load(): Promise<void> {
     const gen = ++this.generation;
     this.loading = true;
-    this.loadingMore = false;
     this.nextCursor = '';
     this.error = null;
     try {
-      const page = await this.fetchPage();
+      const page = await this.fetchPage(this.currentCursor || undefined);
       if (gen !== this.generation || !this.isConnected) return;
       this.items = page.artifacts ?? [];
       this.nextCursor = page.nextCursor ?? '';
@@ -369,29 +395,34 @@ export class ScionPageArtifacts extends LitElement {
     }
   }
 
-  /** Appends the next page. */
-  private async loadMore(): Promise<void> {
-    if (!this.nextCursor || this.loadingMore || this.loading) return;
-    const gen = this.generation;
-    this.loadingMore = true;
-    this.error = null;
-    try {
-      const page = await this.fetchPage(this.nextCursor);
-      if (gen !== this.generation || !this.isConnected) return;
-      const more = page.artifacts ?? [];
-      this.items = [...this.items, ...more];
-      this.nextCursor = page.nextCursor ?? '';
-      this.resolveNames(more);
-    } catch (err) {
-      if (gen !== this.generation || !this.isConnected) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load more artifacts';
-    } finally {
-      if (gen === this.generation) this.loadingMore = false;
-    }
+  private goNextPage(): void {
+    if (!this.nextCursor || this.loading) return;
+    this.cursorStack = [...this.cursorStack, this.currentCursor];
+    this.currentCursor = this.nextCursor;
+    this.syncUrlState();
+    void this.load();
+  }
+
+  private goPreviousPage(): void {
+    if (this.cursorStack.length === 0 || this.loading) return;
+    const prev = this.cursorStack[this.cursorStack.length - 1] ?? '';
+    this.cursorStack = this.cursorStack.slice(0, -1);
+    this.currentCursor = prev;
+    this.syncUrlState();
+    void this.load();
+  }
+
+  private onPageSizeChange(size: ArtifactPageSize): void {
+    if (size === this.pageSize) return;
+    this.pageSize = size;
+    this.resetPagination();
+    this.syncUrlState();
+    void this.load();
   }
 
   private async fetchPage(cursor?: string): Promise<ArtifactListResponse> {
-    const url = artifactListUrl({ q: this.committedServerQ }, cursor);
+    const limit = this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE ? this.pageSize : undefined;
+    const url = artifactListUrl({ q: this.committedServerQ }, cursor, limit);
     const res = await apiFetch(url);
     if (!res.ok) {
       throw new Error(await extractApiError(res, `HTTP ${res.status}`));
@@ -447,13 +478,23 @@ export class ScionPageArtifacts extends LitElement {
     })();
   }
 
-  private syncQueryToUrl(raw: string): void {
+  private syncUrlState(): void {
     const params = new URLSearchParams(window.location.search);
-    const trimmed = raw.trim();
+    const trimmed = this.filterQueryText.trim();
     if (trimmed) {
       params.set('q', trimmed);
     } else {
       params.delete('q');
+    }
+    if (this.currentCursor) {
+      params.set('cursor', this.currentCursor);
+    } else {
+      params.delete('cursor');
+    }
+    if (this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE) {
+      params.set('limit', String(this.pageSize));
+    } else {
+      params.delete('limit');
     }
     params.delete('review_on_latest');
     params.delete('review_pending');
@@ -474,9 +515,13 @@ export class ScionPageArtifacts extends LitElement {
   private onFilterCommit = (e: CustomEvent<FilterCommitDetail>): void => {
     this.filterNotice = '';
     this.filterQueryText = e.detail.value;
-    this.syncQueryToUrl(e.detail.value);
-    if (e.detail.serverQ === this.committedServerQ) return;
+    if (e.detail.serverQ === this.committedServerQ) {
+      this.syncUrlState();
+      return;
+    }
     this.committedServerQ = e.detail.serverQ;
+    this.resetPagination();
+    this.syncUrlState();
     void this.load();
   };
 
@@ -492,7 +537,6 @@ export class ScionPageArtifacts extends LitElement {
     this.filterNotice = edit.notice ?? '';
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
-    this.syncQueryToUrl(next);
     const parsed = parseFilterQuery(next, knownKeysFor(ARTIFACTS_FILTER_SCHEMA));
     if (!parsed.error && parsed.query) {
       const v = validateFilterQuery(parsed.query, ARTIFACTS_FILTER_SCHEMA, next);
@@ -500,10 +544,14 @@ export class ScionPageArtifacts extends LitElement {
         const nextQ = serverSubset(parsed.query, ARTIFACTS_FILTER_SCHEMA);
         if (nextQ !== this.committedServerQ) {
           this.committedServerQ = nextQ;
+          this.resetPagination();
+          this.syncUrlState();
           void this.load();
+          return;
         }
       }
     }
+    this.syncUrlState();
   }
 
   private suggestValues = (key: string): string[] => {
@@ -700,7 +748,7 @@ export class ScionPageArtifacts extends LitElement {
         </div>
       `;
     }
-    if (this.items.length === 0 && !this.nextCursor) {
+    if (this.items.length === 0 && !this.nextCursor && !this.hasPreviousPage) {
       return this.filtered ? this.renderNoMatch() : this.renderEmpty();
     }
     if (this.items.length === 0) {
@@ -708,32 +756,33 @@ export class ScionPageArtifacts extends LitElement {
       // request) and still have more after it: keep the walk going.
       return html`
         <div class="empty-state">
-          <p>Nothing on this page. There may be more artifacts further on.</p>
+          <p>
+            ${this.nextCursor
+              ? 'Nothing on this page. There may be more artifacts further on.'
+              : 'Nothing on this page.'}
+          </p>
         </div>
-        ${this.renderLoadMore()}
+        ${this.renderPagination()}
       `;
     }
     return html`
       ${this.renderTable()}
       ${this.error ? html`<p class="muted" role="alert">${this.error}</p>` : nothing}
-      ${this.renderLoadMore()}
+      ${this.renderPagination()}
     `;
   }
 
-  private renderLoadMore(): TemplateResult | typeof nothing {
-    if (!this.nextCursor) return nothing;
-    return html`
-      <div class="load-more">
-        <sl-button
-          size="small"
-          ?loading=${this.loadingMore}
-          ?disabled=${this.loading}
-          @click=${(): void => void this.loadMore()}
-        >
-          Load more
-        </sl-button>
-      </div>
-    `;
+  private renderPagination(): TemplateResult {
+    return renderArtifactPagination({
+      pageNumber: this.pageNumber,
+      pageSize: this.pageSize,
+      hasPrevious: this.hasPreviousPage,
+      hasNext: this.hasNextPage,
+      loading: this.loading,
+      onPrevious: (): void => this.goPreviousPage(),
+      onNext: (): void => this.goNextPage(),
+      onPageSizeChange: (size: ArtifactPageSize): void => this.onPageSizeChange(size),
+    });
   }
 
   private renderEmpty(): TemplateResult {

@@ -56,6 +56,13 @@ import {
 import type { FilterCommitDetail, FilterInputDetail } from './filter-box/filter-box.js';
 import './filter-box/filter-box.js';
 import { ownerDeletedBadge, ownerDeletedStyles } from './artifact-owner-deleted.js';
+import {
+  DEFAULT_ARTIFACT_PAGE_SIZE,
+  artifactPaginationStyles,
+  parseArtifactPageSize,
+  renderArtifactPagination,
+  type ArtifactPageSize,
+} from './artifact-pagination.js';
 import './artifact-publish-dialog.js';
 
 /** Most pages one load follows past empty pages before showing what it has. */
@@ -76,9 +83,11 @@ export class ScionArtifactList extends LitElement {
   @property({ type: String }) urlParam = 'q';
 
   @state() private items: ArtifactListItem[] = [];
-  @state() private cursor = '';
+  @state() private pageSize: ArtifactPageSize = DEFAULT_ARTIFACT_PAGE_SIZE;
+  @state() private currentCursor = '';
+  @state() private nextCursor = '';
+  @state() private cursorStack: string[] = [];
   @state() private loading = true;
-  @state() private loadingMore = false;
   @state() private error: string | null = null;
   @state() private filterQueryText = '';
   @state() private filterNotice = '';
@@ -93,6 +102,7 @@ export class ScionArtifactList extends LitElement {
 
   static override styles = css`
     ${ownerDeletedStyles}
+    ${artifactPaginationStyles}
     :host {
       display: block;
     }
@@ -190,10 +200,6 @@ export class ScionArtifactList extends LitElement {
       font-size: 0.75rem;
       color: var(--sl-color-neutral-500);
     }
-    .more {
-      text-align: center;
-      margin-top: 0.75rem;
-    }
     .empty {
       text-align: center;
       padding: 2.5rem 1rem;
@@ -279,6 +285,12 @@ export class ScionArtifactList extends LitElement {
       urlQ = migrated.join(' ');
       migratedLegacy = true;
     }
+    this.pageSize = parseArtifactPageSize(params.get('limit'));
+    const urlCursor = params.get('cursor') ?? '';
+    if (urlCursor) {
+      this.currentCursor = urlCursor;
+      this.cursorStack = [''];
+    }
     if (urlQ) {
       this.filterQueryText = urlQ;
       const parsed = parseFilterQuery(urlQ, knownKeysFor(PROJECT_ARTIFACTS_SCHEMA));
@@ -289,7 +301,7 @@ export class ScionArtifactList extends LitElement {
         }
       }
       if (migratedLegacy) {
-        this.syncQueryToUrl(urlQ);
+        this.syncUrlState();
       }
     }
     void this.load();
@@ -300,22 +312,37 @@ export class ScionArtifactList extends LitElement {
     this.abort?.abort();
   }
 
-  private async load(more = false): Promise<void> {
+  private get pageNumber(): number {
+    return this.cursorStack.length + 1;
+  }
+
+  private get hasPreviousPage(): boolean {
+    return this.cursorStack.length > 0;
+  }
+
+  private get hasNextPage(): boolean {
+    return this.nextCursor !== '';
+  }
+
+  private resetPagination(): void {
+    this.currentCursor = '';
+    this.nextCursor = '';
+    this.cursorStack = [];
+  }
+
+  private async load(): Promise<void> {
     if (!this.projectId) return;
     this.abort?.abort();
     const abort = new AbortController();
     this.abort = abort;
-    if (more) {
-      this.loadingMore = true;
-    } else {
-      this.loading = true;
-      // Until this list answers, New artifact follows no earlier answer.
-      this.canCreate = false;
-    }
+    this.loading = true;
+    this.nextCursor = '';
+    // Until this list answers, New artifact follows no earlier answer.
+    this.canCreate = false;
     this.error = null;
     try {
-      let items = more ? this.items : [];
-      let cursor = more ? this.cursor : '';
+      let items: ArtifactListItem[] = [];
+      let cursor = this.currentCursor;
       // A page may be short, even empty, and still have a cursor (the hub
       // examines a bounded number of rows per request), so keep following
       // it until there is a row to show or the walk ends.
@@ -323,6 +350,7 @@ export class ScionArtifactList extends LitElement {
         const page = await listProjectArtifacts(this.projectId, {
           q: this.committedServerQ,
           cursor,
+          ...(this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE ? { limit: this.pageSize } : {}),
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;
@@ -332,17 +360,42 @@ export class ScionArtifactList extends LitElement {
         if (page.artifacts.length > 0 || !cursor) break;
       }
       this.items = items;
-      this.cursor = cursor;
+      this.nextCursor = cursor;
       this.resolveNames(items);
     } catch (err) {
       if (abort.signal.aborted) return;
+      this.items = [];
       this.error = err instanceof Error ? err.message : 'Could not load artifacts';
     } finally {
       if (this.abort === abort) {
         this.loading = false;
-        this.loadingMore = false;
       }
     }
+  }
+
+  private goNextPage(): void {
+    if (!this.nextCursor || this.loading) return;
+    this.cursorStack = [...this.cursorStack, this.currentCursor];
+    this.currentCursor = this.nextCursor;
+    this.syncUrlState();
+    void this.load();
+  }
+
+  private goPreviousPage(): void {
+    if (this.cursorStack.length === 0 || this.loading) return;
+    const prev = this.cursorStack[this.cursorStack.length - 1] ?? '';
+    this.cursorStack = this.cursorStack.slice(0, -1);
+    this.currentCursor = prev;
+    this.syncUrlState();
+    void this.load();
+  }
+
+  private onPageSizeChange(size: ArtifactPageSize): void {
+    if (size === this.pageSize) return;
+    this.pageSize = size;
+    this.resetPagination();
+    this.syncUrlState();
+    void this.load();
   }
 
   private open(item: ArtifactListItem): void {
@@ -355,13 +408,23 @@ export class ScionArtifactList extends LitElement {
     navigateTo(artifactPagePath({ id: a.id, scopeRef: a.scopeRef || this.projectId }));
   };
 
-  private syncQueryToUrl(raw: string): void {
+  private syncUrlState(): void {
     const params = new URLSearchParams(window.location.search);
-    const trimmed = raw.trim();
+    const trimmed = this.filterQueryText.trim();
     if (trimmed) {
       params.set(this.urlParam, trimmed);
     } else {
       params.delete(this.urlParam);
+    }
+    if (this.currentCursor) {
+      params.set('cursor', this.currentCursor);
+    } else {
+      params.delete('cursor');
+    }
+    if (this.pageSize !== DEFAULT_ARTIFACT_PAGE_SIZE) {
+      params.set('limit', String(this.pageSize));
+    } else {
+      params.delete('limit');
     }
     params.delete('review_on_latest');
     params.delete('review_pending');
@@ -382,12 +445,13 @@ export class ScionArtifactList extends LitElement {
   private onFilterCommit = (e: CustomEvent<FilterCommitDetail>): void => {
     this.filterNotice = '';
     this.filterQueryText = e.detail.value;
-    this.syncQueryToUrl(e.detail.value);
-    if (e.detail.serverQ === this.committedServerQ) return;
+    if (e.detail.serverQ === this.committedServerQ) {
+      this.syncUrlState();
+      return;
+    }
     this.committedServerQ = e.detail.serverQ;
-    this.cursor = '';
-    this.abort?.abort();
-    this.loadingMore = false;
+    this.resetPagination();
+    this.syncUrlState();
     void this.load();
   };
 
@@ -402,7 +466,6 @@ export class ScionArtifactList extends LitElement {
     this.filterNotice = edit.notice ?? '';
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
-    this.syncQueryToUrl(next);
     const parsed = parseFilterQuery(next, knownKeysFor(PROJECT_ARTIFACTS_SCHEMA));
     if (!parsed.error && parsed.query) {
       const v = validateFilterQuery(parsed.query, PROJECT_ARTIFACTS_SCHEMA, next);
@@ -410,13 +473,14 @@ export class ScionArtifactList extends LitElement {
         const nextQ = serverSubset(parsed.query, PROJECT_ARTIFACTS_SCHEMA);
         if (nextQ !== this.committedServerQ) {
           this.committedServerQ = nextQ;
-          this.cursor = '';
-          this.abort?.abort();
-          this.loadingMore = false;
+          this.resetPagination();
+          this.syncUrlState();
           void this.load();
+          return;
         }
       }
     }
+    this.syncUrlState();
   }
 
   private suggestValues = (key: string): string[] => {
@@ -577,17 +641,21 @@ export class ScionArtifactList extends LitElement {
           )}
         </tbody>
       </table>
-      ${this.cursor
-        ? html`<div class="more">
-            <sl-button
-              size="small"
-              ?loading=${this.loadingMore}
-              @click=${(): void => void this.load(true)}
-              >Load more</sl-button
-            >
-          </div>`
-        : nothing}
+      ${this.renderPagination()}
     `;
+  }
+
+  private renderPagination(): TemplateResult {
+    return renderArtifactPagination({
+      pageNumber: this.pageNumber,
+      pageSize: this.pageSize,
+      hasPrevious: this.hasPreviousPage,
+      hasNext: this.hasNextPage,
+      loading: this.loading,
+      onPrevious: (): void => this.goPreviousPage(),
+      onNext: (): void => this.goNextPage(),
+      onPageSizeChange: (size: ArtifactPageSize): void => this.onPageSizeChange(size),
+    });
   }
 
   override render(): TemplateResult {
@@ -599,8 +667,19 @@ export class ScionArtifactList extends LitElement {
         <p>${this.error}</p>
         <sl-button size="small" @click=${(): void => void this.load()}>Retry</sl-button>
       </div>`;
-    } else if (this.items.length === 0 && !this.cursor) {
+    } else if (this.items.length === 0 && !this.nextCursor && !this.hasPreviousPage) {
       body = this.renderEmpty();
+    } else if (this.items.length === 0) {
+      body = html`
+        <div class="empty">
+          <p>
+            ${this.nextCursor
+              ? 'Nothing on this page. There may be more artifacts further on.'
+              : 'Nothing on this page.'}
+          </p>
+        </div>
+        ${this.renderPagination()}
+      `;
     } else {
       body = this.renderTable();
     }

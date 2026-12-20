@@ -597,6 +597,9 @@ describe('artifactListUrl and artifactPagePath', () => {
     expect(artifactListUrl({ q: '  design ', ownedOnly: true }, 'c1')).toBe(
       '/api/v1/artifacts?mine=1&q=design&owner=me&cursor=c1'
     );
+    expect(artifactListUrl({ q: 'design' }, 'c1', 25)).toBe(
+      '/api/v1/artifacts?mine=1&q=design&cursor=c1&limit=25'
+    );
   });
 
   it('drops a whitespace-only search', () => {
