@@ -717,6 +717,10 @@ type Store interface {
 	// first.
 	ListEvents(ctx context.Context, artifactID string) ([]Event, error)
 
+	// PurgeArtifactEvents deletes up to limit artifact_event rows whose
+	// timestamp (at) is before the given cutoff, oldest first.
+	PurgeArtifactEvents(ctx context.Context, before time.Time, limit int) (int, error)
+
 	// TouchBlob records that a write is about to store blob digest at now,
 	// so the blob sweep leaves the blob alone for the grace period. It
 	// waits for a sweep that holds the blob's state to finish.

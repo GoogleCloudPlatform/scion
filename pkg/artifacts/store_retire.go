@@ -633,3 +633,26 @@ func (s *sqlStore) ListEvents(ctx context.Context, artifactID string) ([]Event, 
 	}
 	return out, nil
 }
+
+// PurgeArtifactEvents implements Store: deletes up to limit artifact_event rows
+// whose timestamp is before the given cutoff, oldest first.
+func (s *sqlStore) PurgeArtifactEvents(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, errors.New("artifacts: PurgeArtifactEvents needs a positive limit")
+	}
+	cutoff := before.UTC().Truncate(time.Microsecond)
+	res, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM artifact_event
+		WHERE id IN (
+			SELECT id FROM artifact_event
+			WHERE at < ?
+			ORDER BY at ASC, id ASC LIMIT `+strconv.Itoa(limit)+`)`),
+		s.timeArg(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("artifacts: purge artifact events: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("artifacts: purge artifact events: %w", err)
+	}
+	return int(n), nil
+}

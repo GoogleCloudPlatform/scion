@@ -983,3 +983,36 @@ func (s *BrokerDispatchStore) ReapExpiredPendingDispatch(ctx context.Context, st
 	}
 	return expired, nil
 }
+
+// PurgeTerminalBrokerDispatches implements store.BrokerDispatchStore.
+func (s *BrokerDispatchStore) PurgeTerminalBrokerDispatches(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	cutoff := before.UTC().Truncate(time.Microsecond)
+	ids, err := s.client.BrokerDispatch.Query().
+		Where(
+			brokerdispatch.StateIn(store.DispatchStateDone, store.DispatchStateFailed),
+			brokerdispatch.UpdatedAtLT(cutoff),
+		).
+		Order(ent.Asc(brokerdispatch.FieldUpdatedAt), ent.Asc(brokerdispatch.FieldID)).
+		Limit(limit).
+		IDs(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	n, err := s.client.BrokerDispatch.Delete().
+		Where(
+			brokerdispatch.IDIn(ids...),
+			brokerdispatch.StateIn(store.DispatchStateDone, store.DispatchStateFailed),
+			brokerdispatch.UpdatedAtLT(cutoff),
+		).
+		Exec(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}

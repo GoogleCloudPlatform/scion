@@ -97,6 +97,9 @@ func (f *fakeDispatchStore) ReapExpiredPendingDispatch(_ context.Context, _ time
 func (f *fakeDispatchStore) CountBrokerDispatchHealth(_ context.Context, _, _ time.Time) (int, int, error) {
 	return 0, 0, nil
 }
+func (f *fakeDispatchStore) PurgeTerminalBrokerDispatches(_ context.Context, _ time.Time, _ int) (int, error) {
+	return 0, nil
+}
 func (f *fakeDispatchStore) CountStuckPendingMessages(_ context.Context, _ time.Time) (int, error) {
 	return 0, nil
 }

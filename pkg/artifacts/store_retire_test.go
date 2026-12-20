@@ -594,3 +594,59 @@ func TestSetOwnerOrphanedWaitsForConcurrentWriter(t *testing.T) {
 		}
 	})
 }
+
+func TestStorePurgeArtifactEvents(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, db *sql.DB, st Store, reopen func() *sql.DB) {
+		ctx := context.Background()
+		ss := st.(*sqlStore)
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		cutoff := now.Add(-90 * 24 * time.Hour)
+		a := seedOwned(t, st, PrincipalKindAgent, "agent-ev-purge")
+
+		insertAt := func(at time.Time, action string) {
+			t.Helper()
+			if _, err := db.ExecContext(ctx, ss.rebind(`INSERT INTO artifact_event
+				(id, artifact_id, at, action, actor_kind, actor_ref, authority, detail)
+				VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`),
+				uuid.NewString(), a.ID, ss.timeArg(at), action, testActor.Kind, testActor.Ref, testActor.Authority); err != nil {
+				t.Fatalf("insert artifact_event: %v", err)
+			}
+		}
+
+		insertAt(cutoff.Add(-3*time.Hour), EventOrphaned)
+		insertAt(cutoff.Add(-2*time.Hour), EventUnorphaned)
+		insertAt(cutoff.Add(-1*time.Hour), EventExpirySet)
+		insertAt(cutoff, EventExpiryCleared)        // boundary: at == cutoff, preserved
+		insertAt(cutoff.Add(time.Hour), EventMoved) // recent: preserved
+
+		if _, err := st.PurgeArtifactEvents(ctx, cutoff, 0); err == nil {
+			t.Fatal("PurgeArtifactEvents(limit=0): expected error, got nil")
+		}
+
+		// Bounded batch 1 deletes 2 oldest rows.
+		n1, err := st.PurgeArtifactEvents(ctx, cutoff, 2)
+		if err != nil || n1 != 2 {
+			t.Fatalf("PurgeArtifactEvents batch 1 = (%d, %v), want (2, nil)", n1, err)
+		}
+		// Batch 2 deletes the remaining 1 old row.
+		n2, err := st.PurgeArtifactEvents(ctx, cutoff, 2)
+		if err != nil || n2 != 1 {
+			t.Fatalf("PurgeArtifactEvents batch 2 = (%d, %v), want (1, nil)", n2, err)
+		}
+		// Batch 3 is a no-op.
+		n3, err := st.PurgeArtifactEvents(ctx, cutoff, 2)
+		if err != nil || n3 != 0 {
+			t.Fatalf("PurgeArtifactEvents batch 3 = (%d, %v), want (0, nil)", n3, err)
+		}
+
+		remaining := eventsOf(t, st, a.ID)
+		if len(remaining) != 2 {
+			t.Fatalf("remaining artifact_event rows = %d, want 2 (%+v)", len(remaining), remaining)
+		}
+		if remaining[0].Action != EventExpiryCleared || remaining[1].Action != EventMoved {
+			t.Fatalf("remaining actions = [%s, %s], want [%s, %s]",
+				remaining[0].Action, remaining[1].Action, EventExpiryCleared, EventMoved)
+		}
+	})
+}

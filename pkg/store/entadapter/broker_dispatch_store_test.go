@@ -1050,3 +1050,66 @@ func TestExpireAndListStuckPendingMessages_SkipsRowDispatchedConcurrently(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, store.MessageDispatchDispatched, gotRaced.DispatchState, "the dispatched row is not overwritten to failed")
 }
+
+func TestPurgeTerminalBrokerDispatches(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewBrokerDispatchStore(client)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	older := cutoff.Add(-4 * time.Hour)
+	old := cutoff.Add(-2 * time.Hour)
+	recent := cutoff.Add(2 * time.Hour)
+
+	seed := func(state string, updatedAt time.Time) string {
+		t.Helper()
+		row, err := client.BrokerDispatch.Create().
+			SetBrokerID(uuid.New()).
+			SetOp("start").
+			SetState(state).
+			SetCreatedAt(updatedAt.Add(-time.Minute)).
+			SetUpdatedAt(updatedAt).
+			Save(ctx)
+		require.NoError(t, err)
+		return row.ID.String()
+	}
+
+	oldDone1 := seed(store.DispatchStateDone, older)
+	oldFailed1 := seed(store.DispatchStateFailed, old)
+	oldDone2 := seed(store.DispatchStateDone, old.Add(time.Minute))
+
+	oldPending := seed(store.DispatchStatePending, older)
+	oldInProgress := seed(store.DispatchStateInProgress, older)
+	recentDone := seed(store.DispatchStateDone, recent)
+	recentFailed := seed(store.DispatchStateFailed, recent)
+
+	// Non-positive limit is a no-op.
+	n, err := s.PurgeTerminalBrokerDispatches(ctx, cutoff, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	// Bounded batch 1 deletes the 2 oldest terminal rows.
+	n, err = s.PurgeTerminalBrokerDispatches(ctx, cutoff, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	// Batch 2 deletes the remaining 1 old terminal row.
+	n, err = s.PurgeTerminalBrokerDispatches(ctx, cutoff, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	// Batch 3 is a no-op.
+	n, err = s.PurgeTerminalBrokerDispatches(ctx, cutoff, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	for _, id := range []string{oldDone1, oldFailed1, oldDone2} {
+		_, err := s.GetBrokerDispatch(ctx, id)
+		assert.ErrorIs(t, err, store.ErrNotFound, "old terminal dispatch %s must be deleted", id)
+	}
+	for _, id := range []string{oldPending, oldInProgress, recentDone, recentFailed} {
+		_, err := s.GetBrokerDispatch(ctx, id)
+		assert.NoError(t, err, "non-terminal or recent dispatch %s must be preserved", id)
+	}
+}

@@ -422,6 +422,11 @@ const (
 	// claiming hub instance is no longer live.
 	LockMaintenanceClaimReaper AdvisoryLockKey = 0x5C100043
 
+	// LockLowVolumeRetention guards the hourly retention sweeper for
+	// low-volume event/history tables (command_runs, command_requests,
+	// artifact_event, broker_dispatch; ptone/scion#12279).
+	LockLowVolumeRetention AdvisoryLockKey = 0x5C100051
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).

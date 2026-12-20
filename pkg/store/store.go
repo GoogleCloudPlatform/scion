@@ -2697,6 +2697,12 @@ type BrokerDispatchStore interface {
 	// hub replica reports the same numbers.
 	CountBrokerDispatchHealth(ctx context.Context, stuckBefore, failedSince time.Time) (stuck, failed int, err error)
 
+	// PurgeTerminalBrokerDispatches deletes up to limit terminal
+	// broker_dispatch rows (state in done, failed) whose updated_at is before
+	// the given cutoff, oldest updated_at first. Pending and in_progress rows
+	// are never deleted.
+	PurgeTerminalBrokerDispatches(ctx context.Context, before time.Time, limit int) (int, error)
+
 	// CountStuckPendingMessages returns the number of messages still in
 	// dispatch_state='pending' whose created timestamp is before the given
 	// cutoff. Used by the stuck-message sweep (B5-2) to surface messages that
