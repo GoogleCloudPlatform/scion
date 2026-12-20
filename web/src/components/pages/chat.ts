@@ -1756,7 +1756,7 @@ export class ScionPageChat extends LitElement {
       align-items: center;
       gap: 0.375rem;
       margin-left: auto;
-      flex: 0 2 auto;
+      flex: 0 100 auto;
       min-width: 0;
       overflow: hidden;
     }
