@@ -50,6 +50,7 @@ SCHEDULE_CRON="0 5 * * *"
 REPOSITORY_2ND_GEN=""
 GITHUB_OWNER=""
 GITHUB_REPO=""
+CONFIRM_1ST_GEN_GITHUB_CONNECTED="false"
 TRIGGER_BRANCH="main"
 PROJECT_NUMBER_OVERRIDE=""
 BOOTSTRAP_STORAGE_ADMIN="false"
@@ -86,6 +87,11 @@ Options:
                              (projects/<p>/locations/<r>/connections/<c>/repositories/<repo>)
   --github-owner <owner>     1st-gen Cloud Build GitHub App owner (use with --github-repo)
   --github-repo <repo>       1st-gen Cloud Build GitHub App repo name (use with --github-owner)
+  --confirm-1st-gen-github-connected
+                             Confirm that --github-owner/--github-repo is already linked under
+                             Cloud Build -> Repositories (1st gen) in the Cloud Console (required
+                             for live 1st-gen trigger creation; Cloud Build has no public API to
+                             verify 1st-gen GitHub App linkage)
   --trigger-branch <branch>  Branch hosting deploy/cd/cloudbuild-gke-cd.yaml (default: main)
   --bootstrap-storage-admin  Temporarily grant unconditioned roles/storage.admin so Pass 1 can run
                              project-level storage.buckets.create for <project>-<hub-name>-artifacts
@@ -122,6 +128,7 @@ while [[ $# -gt 0 ]]; do
     --repository)         need_arg "$1" $#; REPOSITORY_2ND_GEN="$2"; shift 2 ;;
     --github-owner)       need_arg "$1" $#; GITHUB_OWNER="$2"; shift 2 ;;
     --github-repo)        need_arg "$1" $#; GITHUB_REPO="$2"; shift 2 ;;
+    --confirm-1st-gen-github-connected) CONFIRM_1ST_GEN_GITHUB_CONNECTED="true"; shift ;;
     --trigger-branch)     need_arg "$1" $#; TRIGGER_BRANCH="$2"; shift 2 ;;
     --bootstrap-storage-admin)        BOOTSTRAP_STORAGE_ADMIN="true"; shift ;;
     --revoke-bootstrap-storage-admin) REVOKE_BOOTSTRAP_STORAGE_ADMIN="true"; shift ;;
@@ -169,6 +176,12 @@ if [[ -n "${REPOSITORY_2ND_GEN}" && ( -n "${GITHUB_OWNER}" || -n "${GITHUB_REPO}
 fi
 if [[ ( -n "${GITHUB_OWNER}" && -z "${GITHUB_REPO}" ) || ( -z "${GITHUB_OWNER}" && -n "${GITHUB_REPO}" ) ]]; then
   die "--github-owner and --github-repo must be provided together"
+fi
+if [[ "${CONFIRM_1ST_GEN_GITHUB_CONNECTED}" == "true" && -z "${GITHUB_OWNER}" ]]; then
+  die "--confirm-1st-gen-github-connected requires --github-owner and --github-repo"
+fi
+if [[ -n "${GITHUB_OWNER}" && "${DRY_RUN}" != "true" && "${CONFIRM_1ST_GEN_GITHUB_CONNECTED}" != "true" ]]; then
+  die "Cloud Build has no public API to verify whether 1st-gen GitHub repository '${GITHUB_OWNER}/${GITHUB_REPO}' is connected in project '${PROJECT}' (${REGION}); creating a 1st-gen manual trigger for an unlinked repository exits 0 but fails at run time with NOT_FOUND ('Couldn't read commit'). Recommended: connect your repository via Cloud Build 2nd-gen and pass --repository projects/${PROJECT}/locations/${REGION}/connections/<connection>/repositories/<repo> (which setup-cd.sh verifies directly). If you have already connected '${GITHUB_OWNER}/${GITHUB_REPO}' under Cloud Build -> Repositories (1st gen) in the Cloud Console (external operators must connect their own repository, not GoogleCloudPlatform/scion), re-run with --confirm-1st-gen-github-connected (see deploy/cd/README.md Step 5)."
 fi
 
 AR_REPO="${SHARED_PREFIX}-scion"
@@ -266,8 +279,10 @@ run_iam_binding_cmd() {
   return "${rc}"
 }
 
-# Verify that the target Cloud Build repository is connected before creating
-# the manual trigger and Cloud Scheduler job.
+# Verify that a 2nd-gen Cloud Build repository resource exists before creating
+# the manual trigger and Cloud Scheduler job. (1st-gen --github-owner/--github-repo
+# has no public Cloud Build verification API and is gated up front by
+# --confirm-1st-gen-github-connected.)
 verify_cloud_build_repo_connection() {
   if [[ "${DRY_RUN}" == "true" ]]; then
     return 0
@@ -287,94 +302,7 @@ verify_cloud_build_repo_connection() {
       fi
       die "Cloud Build 2nd-gen repository '${REPOSITORY_2ND_GEN}' could not be verified in project '${PROJECT}'. Create a Cloud Build 2nd-gen GitHub connection and link your repository first (see deploy/cd/README.md Step 5)."
     fi
-    return 0
   fi
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    log_warn "python3 not found on PATH; cannot verify 1st-gen Cloud Build GitHub connection for '${GITHUB_OWNER}/${GITHUB_REPO}' before trigger creation. Ensure the repository is connected in Cloud Build -> Repositories (1st gen) or use --repository (2nd-gen)."
-    return 0
-  fi
-
-  local token=""
-  token="$(gcloud auth print-access-token 2>/dev/null || true)"
-  if [[ -z "${token}" ]]; then
-    log_warn "Could not obtain gcloud access token to verify 1st-gen Cloud Build GitHub connection for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding."
-    return 0
-  fi
-
-  local gh_resp=""
-  gh_resp="$(curl -sf \
-    "https://cloudbuild.googleapis.com/v1/projects/${PROJECT}/locations/${REGION}/github/installations" \
-    -H "Authorization: Bearer ${token}" \
-    2>/dev/null || true)"
-  if [[ -z "${gh_resp}" ]]; then
-    gh_resp="$(curl -sf \
-      "https://cloudbuild.googleapis.com/v1/projects/${PROJECT}/github/installations" \
-      -H "Authorization: Bearer ${token}" \
-      2>/dev/null || true)"
-  fi
-
-  if [[ -z "${gh_resp}" ]]; then
-    log_warn "Could not query Cloud Build 1st-gen GitHub App installations for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding. If trigger runs fail with NOT_FOUND ('Couldn't read commit'), connect your own repository in Cloud Build -> Repositories (1st gen) or use a 2nd-gen connection with --repository (see deploy/cd/README.md Step 5)."
-    return 0
-  fi
-
-  local gh_status=""
-  gh_status="$(python3 - "${gh_resp}" "${GITHUB_OWNER}" "${GITHUB_REPO}" <<'PY' 2>/dev/null
-import json
-import sys
-
-try:
-    data = json.loads(sys.argv[1])
-except Exception:
-    print("unknown")
-    sys.exit(0)
-if not isinstance(data, dict):
-    print("unknown")
-    sys.exit(0)
-
-installations = data.get("installations") or []
-if not installations:
-    print("none")
-    sys.exit(0)
-
-want_owner = sys.argv[2].lower()
-want_repo = sys.argv[3].lower()
-has_unrestricted = False
-for inst in installations:
-    if not isinstance(inst, dict):
-        continue
-    setting_list = inst.get("repositorySettingList") or {}
-    settings = setting_list.get("repositorySettings") or []
-    if not settings:
-        has_unrestricted = True
-        continue
-    for s in settings:
-        if not isinstance(s, dict):
-            continue
-        if (s.get("owner") or "").lower() == want_owner and (s.get("name") or "").lower() == want_repo:
-            print("linked")
-            sys.exit(0)
-
-print("installation_present" if has_unrestricted else "not_linked")
-PY
-  )" || true
-
-  case "${gh_status}" in
-    linked|installation_present)
-      return 0
-      ;;
-    none)
-      die "No 1st-gen Cloud Build GitHub App installation is connected in project '${PROJECT}' (${REGION}); trigger '${TRIGGER_NAME}' for 'https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}' would fail at run time with NOT_FOUND ('Couldn't read commit'). Connect your own GitHub repository in Cloud Build -> Repositories (1st gen) in the Cloud Console and pass your --github-owner/--github-repo, or create a 2nd-gen Cloud Build GitHub connection and pass --repository instead (see deploy/cd/README.md Step 5)."
-      ;;
-    not_linked)
-      die "GitHub repository '${GITHUB_OWNER}/${GITHUB_REPO}' is not linked to any 1st-gen Cloud Build GitHub App installation in project '${PROJECT}' (${REGION}); trigger '${TRIGGER_NAME}' would fail at run time with NOT_FOUND ('Couldn't read commit'). Connect your own repository in Cloud Build -> Repositories (1st gen) and pass your --github-owner/--github-repo, or use a 2nd-gen connection with --repository (see deploy/cd/README.md Step 5)."
-      ;;
-    *)
-      log_warn "Could not parse Cloud Build 1st-gen GitHub App installations response for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding."
-      return 0
-      ;;
-  esac
 }
 
 if [[ "${REVOKE_BOOTSTRAP_STORAGE_ADMIN}" == "true" ]]; then

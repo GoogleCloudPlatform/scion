@@ -1327,6 +1327,7 @@ GOEOF
     assert_contains "README documents operator roles/artifactregistry.admin prerequisite" "${readme}" "roles/artifactregistry.admin"
     assert_contains "README documents --gcs-source-staging-dir for custom-SA local builds submit" "${readme}" "--gcs-source-staging-dir"
     assert_contains "README Step 5 documents 2nd-gen --repository connection" "${readme}" "--repository projects/<project_id>/locations/us-central1/connections/"
+    assert_contains "README Step 5 documents --confirm-1st-gen-github-connected for 1st-gen triggers" "${readme}" "--confirm-1st-gen-github-connected"
     assert_not_contains "README Step 5 does not instruct external operators to link GoogleCloudPlatform/scion via 1st-gen" "${readme}" "--github-owner GoogleCloudPlatform"
   else
     fail "missing deploy/cd/README.md"
@@ -1554,17 +1555,6 @@ if [[ "${url}" == *"artifactregistry.googleapis.com"*":testIamPermissions" ]]; t
   fi
   exit 0
 fi
-if [[ "${url}" == *"cloudbuild.googleapis.com"*"/github/installations"* ]]; then
-  if [[ "${MOCK_SETUP_GH_API_FAIL:-false}" == "true" ]]; then
-    exit 22
-  fi
-  if [[ -n "${MOCK_SETUP_GH_INSTALLATIONS:-}" ]]; then
-    printf '%s\n' "${MOCK_SETUP_GH_INSTALLATIONS}"
-  else
-    printf '%s\n' '{"installations":[{"id":"12345","repositorySettingList":{"repositorySettings":[{"owner":"GoogleCloudPlatform","name":"scion"}]}}]}'
-  fi
-  exit 0
-fi
 echo "unexpected setup curl call: ${url}" >&2
 exit 1
 EOF
@@ -1586,6 +1576,7 @@ EOF
       --agent-platforms "linux/amd64,linux/arm64" \
       --github-owner GoogleCloudPlatform \
       --github-repo scion \
+      --confirm-1st-gen-github-connected \
       --trigger-branch release-main >/dev/null
 
   local r1_r2_1st_check=""
@@ -1868,8 +1859,9 @@ EOF
       --region us-central1 \
       --shared-prefix cdha \
       --hub-name cdha-gke-1 \
-      --github-owner GoogleCloudPlatform \
-      --github-repo scion 2>&1)" || rc=$?
+      --github-owner my-org \
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
   assert_eq "setup-cd.sh succeeds after transient SA describe and IAM binding propagation races" "${rc}" "0"
   assert_contains "logs wait for newly created CD SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com'"
   assert_contains "logs wait for newly created Scheduler SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com'"
@@ -1943,7 +1935,7 @@ EOF
     fail "setup-cd.sh did not fail when SA propagation error persisted"
   fi
 
-  # (l) Unlinked 1st-gen GitHub repo (#12244): zero installations fails fast BEFORE creating trigger or scheduler job
+  # (l) Unconfirmed 1st-gen GitHub repo (#12244): fails closed BEFORE any GCP mutation, trigger, or scheduler job
   local jsonl_cb="${setup_stub}/calls-cb.jsonl"
   rm -rf "${state_prop}" && mkdir -p "${state_prop}"
   : > "${jsonl_cb}"
@@ -1951,7 +1943,6 @@ EOF
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
     "MOCK_SETUP_STATE_DIR=${state_prop}" \
-    "MOCK_SETUP_GH_INSTALLATIONS={}" \
     "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -1961,45 +1952,36 @@ EOF
       --github-owner GoogleCloudPlatform \
       --github-repo scion 2>&1)" || rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    assert_contains "1st-gen zero installations fails with actionable guidance" "${pf_out}" "No 1st-gen Cloud Build GitHub App installation is connected"
-    assert_contains "1st-gen zero installations recommends --repository 2nd-gen" "${pf_out}" "--repository"
-    assert_not_contains "1st-gen zero installations does not create broken trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
-    assert_not_contains "1st-gen zero installations does not create broken scheduler job" "$(cat "${jsonl_cb}")" '"scheduler", "jobs", "create"'
+    assert_contains "1st-gen without confirmation fails closed with NOT_FOUND guidance" "${pf_out}" "Cloud Build has no public API to verify whether 1st-gen GitHub repository"
+    assert_contains "1st-gen without confirmation recommends --repository 2nd-gen" "${pf_out}" "--repository"
+    assert_contains "1st-gen without confirmation names --confirm-1st-gen-github-connected" "${pf_out}" "--confirm-1st-gen-github-connected"
+    assert_eq "1st-gen without confirmation makes zero gcloud mutations" "$(cat "${jsonl_cb}")" ""
   else
-    fail "setup-cd.sh did not fail when no 1st-gen GitHub App installation was connected"
+    fail "setup-cd.sh did not fail closed for unconfirmed 1st-gen --github-owner/--github-repo"
   fi
 
-  # (m) 1st-gen installation exists but only links a different repo: fails fast before trigger creation
-  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
-  : > "${jsonl_cb}"
+  # (m) --confirm-1st-gen-github-connected without --github-owner/--github-repo fails fast
   rc=0
-  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
-    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
-    "MOCK_SETUP_STATE_DIR=${state_prop}" \
-    'MOCK_SETUP_GH_INSTALLATIONS={"installations":[{"id":"999","repositorySettingList":{"repositorySettings":[{"owner":"my-org","name":"other-repo"}]}}]}' \
-    "IAM_PROPAGATION_RETRY_DELAY=0" \
-    bash "${SCRIPT_DIR}/setup-cd.sh" \
-      --project my-prod-proj \
-      --region us-central1 \
-      --shared-prefix cdha \
-      --hub-name cdha-gke-1 \
-      --github-owner GoogleCloudPlatform \
-      --github-repo scion 2>&1)" || rc=$?
+  pf_out="$(bash "${SCRIPT_DIR}/setup-cd.sh" \
+    --project my-prod-proj \
+    --region us-central1 \
+    --shared-prefix cdha \
+    --hub-name cdha-gke-1 \
+    --confirm-1st-gen-github-connected \
+    --dry-run 2>&1)" || rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    assert_contains "1st-gen mismatched repo fails with clear message" "${pf_out}" "is not linked to any 1st-gen Cloud Build GitHub App installation"
-    assert_not_contains "1st-gen mismatched repo does not create broken trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
+    assert_contains "--confirm-1st-gen-github-connected requires --github-owner and --github-repo" "${pf_out}" "requires --github-owner and --github-repo"
   else
-    fail "setup-cd.sh did not fail when 1st-gen installation only linked a different repo"
+    fail "setup-cd.sh accepted --confirm-1st-gen-github-connected without --github-owner/--github-repo"
   fi
 
-  # (n) 1st-gen unrestricted installation (no repositorySettings list) succeeds
+  # (n) 1st-gen with explicit --confirm-1st-gen-github-connected succeeds without calling any undocumented API
   rm -rf "${state_prop}" && mkdir -p "${state_prop}"
   : > "${jsonl_cb}"
   rc=0
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
     "MOCK_SETUP_STATE_DIR=${state_prop}" \
-    'MOCK_SETUP_GH_INSTALLATIONS={"installations":[{"id":"777"}]}' \
     "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -2007,28 +1989,10 @@ EOF
       --shared-prefix cdha \
       --hub-name cdha-gke-1 \
       --github-owner my-org \
-      --github-repo scion 2>&1)" || rc=$?
-  assert_eq "1st-gen unrestricted installation proceeds cleanly" "${rc}" "0"
-  assert_contains "1st-gen unrestricted installation creates trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
-
-  # (p) 1st-gen github/installations API unavailable warns clearly and proceeds
-  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
-  : > "${jsonl_cb}"
-  rc=0
-  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
-    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
-    "MOCK_SETUP_STATE_DIR=${state_prop}" \
-    "MOCK_SETUP_GH_API_FAIL=true" \
-    "IAM_PROPAGATION_RETRY_DELAY=0" \
-    bash "${SCRIPT_DIR}/setup-cd.sh" \
-      --project my-prod-proj \
-      --region us-central1 \
-      --shared-prefix cdha \
-      --hub-name cdha-gke-1 \
-      --github-owner my-org \
-      --github-repo scion 2>&1)" || rc=$?
-  assert_eq "1st-gen API unavailable proceeds cleanly" "${rc}" "0"
-  assert_contains "1st-gen API unavailable warns operator with guidance" "${pf_out}" "Could not query Cloud Build 1st-gen GitHub App installations"
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
+  assert_eq "1st-gen with explicit confirmation proceeds cleanly" "${rc}" "0"
+  assert_contains "1st-gen with explicit confirmation creates trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
 
   # (o) 2nd-gen --repository NOT_FOUND fails fast before creating trigger or scheduler job
   rm -rf "${state_prop}" && mkdir -p "${state_prop}"
