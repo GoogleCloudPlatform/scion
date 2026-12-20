@@ -49,6 +49,7 @@ delivery:
 instructions_file: .claude/CLAUDE.md
 system_prompt_file: .claude/system-prompt.md
 system_prompt_mode: native
+model: auto
 model_aliases:
   small: claude-haiku-5-5
   medium: claude-sonnet-5-5
@@ -73,7 +74,8 @@ env:
   # over the provisioner's env overlay, which made the agent's requested model
   # (SCION_MODEL) impossible to apply. provision.py now owns ANTHROPIC_MODEL:
   # it resolves SCION_MODEL through model_aliases above and falls back to
-  # "opus" when no model is requested. Setting ANTHROPIC_MODEL here (or in a
+  # medium (claude-sonnet-5-5) when no model is requested. Setting
+  # ANTHROPIC_MODEL here (or in a
   # template's env block) still works as an explicit, non-overridable pin.
   # Consequence: ANTHROPIC_MODEL now reaches the supervised harness process
   # (and what it spawns) rather than every process in the container.

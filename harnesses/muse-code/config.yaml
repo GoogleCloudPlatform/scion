@@ -41,6 +41,7 @@ delivery:
 instructions_file: AGENTS.md
 system_prompt_mode: prepend_to_instructions
 
+model: auto
 model_aliases:
   small: muse-spark-1.2
   medium: muse-spark-1.2

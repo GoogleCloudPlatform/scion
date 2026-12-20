@@ -78,7 +78,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 VALID_AUTH_TYPES = ("api-key", "auth-file")
-_TIER_NAMES = frozenset({"small", "medium", "large", "extra-large", "s", "m", "l", "xl"})
+_TIER_NAMES = frozenset({"auto", "small", "medium", "large", "extra-large", "s", "m", "l", "xl"})
 # pi's thinking levels, as accepted in a ":<level>" model suffix
 # (VALID_THINKING_LEVELS in pi's packages/coding-agent/src/cli/args.ts).
 # _THINKING_LEVELS_PI_VERSION is checked against Dockerfile's PI_VERSION by

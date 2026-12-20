@@ -20,7 +20,7 @@ FROM ${BASE_IMAGE}
 # floating tag (passing --build-arg COPILOT_CLI_VERSION=latest still works for
 # ad-hoc testing). The build-time smoke check below verifies that the installed
 # binary accepts every launch flag configured in config.yaml.
-ARG COPILOT_CLI_VERSION=1.0.114
+ARG COPILOT_CLI_VERSION=1.0.129
 
 RUN mkdir -p /home/scion/.copilot /home/scion/.copilot/skills \
              /home/scion/.github && \

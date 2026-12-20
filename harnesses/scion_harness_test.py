@@ -2116,6 +2116,25 @@ class TestResolveModel(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SCION_MODEL": "fast"}):
             self.assertEqual(sh.resolve_model(ctx), "fast")
 
+    def test_auto_alias_uses_explicit_mapping(self):
+        ctx = _make_ctx(
+            harness_config={"model_aliases": {"auto": "auto", "medium": "gemini-3.6-flash"}}
+        )
+        for raw in ("auto", "AUTO", " Auto "):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"SCION_MODEL": raw}):
+                self.assertEqual(sh.resolve_model(ctx), "auto")
+
+    def test_auto_alias_falls_back_to_medium_when_unmapped(self):
+        ctx = _make_ctx(harness_config={"model_aliases": {"medium": "claude-sonnet-5-5"}})
+        for raw in ("auto", "AUTO"):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"SCION_MODEL": raw}):
+                self.assertEqual(sh.resolve_model(ctx), "claude-sonnet-5-5")
+
+    def test_auto_alias_passes_through_when_neither_auto_nor_medium_mapped(self):
+        ctx = _make_ctx(harness_config={"model_aliases": {"small": "haiku"}})
+        with mock.patch.dict(os.environ, {"SCION_MODEL": "AUTO"}):
+            self.assertEqual(sh.resolve_model(ctx), "auto")
+
 
 # ---------------------------------------------------------------------------
 # Thinking level resolution

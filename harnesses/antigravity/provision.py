@@ -33,7 +33,7 @@ assert scion_harness.INTERFACE_VERSION >= 3, (
 
 PROVISION_VERSION = "2026-07-09T01:00:00Z"
 
-DEFAULT_MODEL_ALIAS = "medium"
+DEFAULT_MODEL_ALIAS = "auto"
 # Effort suffixes accepted on agy model IDs. Bundled size aliases normally
 # arrive suffix-free (paired with model-alias-thinking-levels.yaml), so this
 # strip is a no-op for them, but it remains necessary for explicit concrete
@@ -214,7 +214,12 @@ def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
         else None
     )
     if isinstance(aliases, dict):
-        default_model = str(aliases.get(DEFAULT_MODEL_ALIAS) or "").strip()
+        if DEFAULT_MODEL_ALIAS in aliases:
+            default_model = str(aliases.get(DEFAULT_MODEL_ALIAS) or "").strip()
+        elif DEFAULT_MODEL_ALIAS == "auto" and "medium" in aliases:
+            default_model = str(aliases.get("medium") or "").strip()
+        else:
+            default_model = ""
         if default_model:
             return default_model
     return ""
