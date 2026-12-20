@@ -458,6 +458,7 @@ func TestAgentAllowedList(t *testing.T) {
 		"harness-config.sync", "harness-config.push", "harness-config.pull",
 		"harness-config.delete", "harness-config.reset", "harness-config.upgrade",
 		"trigger", "trigger.create", "trigger.list", "trigger.delete", "trigger.pause", "trigger.resume",
+		"trigger.chat", "trigger.chat.status",
 		"trigger.github", "trigger.github.status",
 		"trigger.webhook", "trigger.webhook.create", "trigger.webhook.list", "trigger.webhook.delete",
 	}
@@ -477,6 +478,7 @@ func TestAgentAllowedList(t *testing.T) {
 		"hub.test-identity.delegate", "hub.users", "hub.users.invite", "hub.allow-list",
 		"messages.read",
 		"shared-dir.create", "shared-dir.remove",
+		"trigger.chat.enable", "trigger.chat.disable",
 		"trigger.github.settings", "trigger.github.primary",
 		"trigger.github.primary.list", "trigger.github.primary.set", "trigger.github.primary.unset",
 	}

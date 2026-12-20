@@ -352,10 +352,12 @@ var agentAllowed = map[string]bool{
 	"trigger.preset.list":           true,
 	"trigger.preset.show":           true,
 	"trigger.preset.apply":          true,
-	// Chat trigger source management parent command (ptone/scion#12066 Rev 4):
-	// per-conversation bind/unbind/bindings were removed in Slice 1; Slice 2 adds
-	// enable/disable/status under trigger.chat.
-	"trigger.chat": true,
+	// Chat trigger source management (ptone/scion#12066 Rev 4, decisions
+	// p3-chat-cli-modes-12066 / p3-chat-cli-windows-12066):
+	// trigger.chat and trigger.chat.status are agent-allowed (read-only);
+	// trigger.chat.enable and trigger.chat.disable are human-only (API refuses agents 403).
+	"trigger.chat":        true,
+	"trigger.chat.status": true,
 	// Read-only GitHub trigger source status for the project (ptone/scion#11898,
 	// ptone decision trigger_github_status_v2 = get_only_redacted). The Hub
 	// redacts cross-project routing details for agent identities.
