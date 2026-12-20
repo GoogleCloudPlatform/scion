@@ -717,4 +717,75 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
     };
     expect(sheet.quickReactions).toHaveLength(12);
   });
+
+  it('cancels pending live trigger-reaction timers when thread disconnects', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm-trig-disconnect',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'hello',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-20T12:00:00Z',
+        },
+      ],
+    };
+
+    const thread = await open('topic-trig-disconnect');
+    vi.useFakeTimers();
+    try {
+      const internals = thread as unknown as {
+        handleV2MessageReactions(e: Event): void;
+        reactionsStore: { get(id: string): { items: unknown[] } | undefined };
+      };
+      internals.handleV2MessageReactions(
+        new CustomEvent('chat-message-reactions', {
+          detail: {
+            conversationKey: 'topic-trig-disconnect',
+            conversationId: 'conv-uuid-1',
+            messageId: 'm-trig-disconnect',
+            rev: 1,
+            op: 'add',
+            emoji: '👍',
+            actor: { kind: 'agent', id: 'agent-1', name: 'Helper', source: 'trigger:trig-1' },
+            reactions: {
+              rev: 1,
+              items: [
+                {
+                  emoji: '👍',
+                  name: '+1',
+                  count: 1,
+                  actors: [
+                    {
+                      kind: 'agent',
+                      id: 'agent-1',
+                      name: 'Helper',
+                      reactedAt: '2026-12-20T12:00:01Z',
+                      source: 'trigger:trig-1',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        })
+      );
+
+      expect(internals.reactionsStore.get('m-trig-disconnect')?.items).toEqual([]);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      // Disconnecting the thread cancels pending timers cleanly.
+      thread.remove();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -2121,6 +2121,7 @@ export interface ReactionActorView {
   id: string;
   name: string;
   reactedAt: string;
+  source?: string;
 }
 
 /** Aggregated state for one emoji on a message. */

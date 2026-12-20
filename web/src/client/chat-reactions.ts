@@ -162,6 +162,105 @@ export interface ChatReactionEventActor {
   kind: string;
   id: string;
   name: string;
+  source?: string;
+}
+
+/** Prefix marking trigger-placed reaction provenance (`trigger:<id>`). */
+export const TRIGGER_REACTION_SOURCE_PREFIX = 'trigger:';
+
+/** Inclusive display-delay bounds (ms) for live trigger-placed reactions. */
+export const TRIGGER_REACTION_DELAY_MIN_MS = 1000;
+export const TRIGGER_REACTION_DELAY_MAX_MS = 1500;
+
+/** Report whether a reaction actor `source` marks a trigger-placed reaction. */
+export function isTriggerReactionSource(source: string | undefined): boolean {
+  return typeof source === 'string' && source.startsWith(TRIGGER_REACTION_SOURCE_PREFIX);
+}
+
+/**
+ * Compute a deterministic display delay in [1000, 1500] ms for a live
+ * trigger-placed reaction keyed by `(messageId, actorId, emoji)`.
+ */
+export function computeTriggerReactionDelayMs(
+  messageId: string,
+  actorId: string,
+  emoji: string
+): number {
+  const key = `${messageId}\0${actorId}\0${emoji}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const span = TRIGGER_REACTION_DELAY_MAX_MS - TRIGGER_REACTION_DELAY_MIN_MS + 1;
+  return TRIGGER_REACTION_DELAY_MIN_MS + ((hash >>> 0) % span);
+}
+
+interface HeldReactionEntry {
+  emoji: string;
+  actorId: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function heldReactionKey(emoji: string, actorId: string): string {
+  return `${emoji}\0${actorId}`;
+}
+
+function applyHeldActors(
+  base: MessageReactions,
+  held: ReadonlyMap<string, HeldReactionEntry>
+): MessageReactions {
+  if (held.size === 0 || base.items.length === 0) {
+    return base;
+  }
+  const heldByEmoji = new Map<string, Set<string>>();
+  for (const entry of held.values()) {
+    let set = heldByEmoji.get(entry.emoji);
+    if (!set) {
+      set = new Set<string>();
+      heldByEmoji.set(entry.emoji, set);
+    }
+    set.add(entry.actorId);
+  }
+
+  let modified = false;
+  const nextItems: ReactionSummary[] = [];
+  for (const item of base.items) {
+    const heldIds = heldByEmoji.get(item.emoji);
+    if (!heldIds || heldIds.size === 0) {
+      nextItems.push(item);
+      continue;
+    }
+    let subtracted = 0;
+    const filteredActors: ReactionActorView[] = [];
+    for (const actor of item.actors) {
+      if (heldIds.has(actor.id)) {
+        subtracted += 1;
+      } else {
+        filteredActors.push(actor);
+      }
+    }
+    // If the summary's actors list was capped (count > actors.length), held
+    // actors beyond the cap still contributed to count.
+    if (subtracted < heldIds.size && item.count > item.actors.length) {
+      const overflowRoom = item.count - item.actors.length;
+      subtracted += Math.min(heldIds.size - subtracted, overflowRoom);
+    }
+    if (subtracted === 0) {
+      nextItems.push(item);
+      continue;
+    }
+    modified = true;
+    const nextCount = Math.max(0, item.count - subtracted);
+    if (nextCount > 0) {
+      nextItems.push({
+        ...item,
+        count: nextCount,
+        actors: filteredActors,
+      });
+    }
+  }
+  return modified ? { rev: base.rev, items: nextItems } : base;
 }
 
 /**
@@ -270,6 +369,8 @@ export class ChatReactionsStore {
   private readonly serverSnapshot = new Map<string, MessageReactions>();
   /** In-flight optimistic toggles overlaid on top of `serverSnapshot`. */
   private readonly pendingOps = new Map<string, PendingReactionOp[]>();
+  /** Live trigger-placed actors currently held back before display. */
+  private readonly heldActors = new Map<string, Map<string, HeldReactionEntry>>();
   /** Monotonic local request sequence per message. */
   private readonly reqSeq = new Map<string, number>();
   /** Incremented on `clear()` so in-flight responses from a previous conversation are ignored. */
@@ -280,9 +381,42 @@ export class ChatReactionsStore {
     return this.byMessage.get(messageId);
   }
 
+  /** Cancel all pending live trigger-reaction display-delay timers. */
+  cancelPendingDelays(): void {
+    for (const perMsg of this.heldActors.values()) {
+      for (const entry of perMsg.values()) {
+        clearTimeout(entry.timer);
+      }
+    }
+    this.heldActors.clear();
+  }
+
+  private cancelPendingDelaysForMessage(messageId: string): void {
+    const perMsg = this.heldActors.get(messageId);
+    if (!perMsg) return;
+    for (const entry of perMsg.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.heldActors.delete(messageId);
+  }
+
+  private cancelHeldActor(messageId: string, emoji: string, actorId: string): void {
+    const perMsg = this.heldActors.get(messageId);
+    if (!perMsg) return;
+    const key = heldReactionKey(emoji, actorId);
+    const existing = perMsg.get(key);
+    if (!existing) return;
+    clearTimeout(existing.timer);
+    perMsg.delete(key);
+    if (perMsg.size === 0) {
+      this.heldActors.delete(messageId);
+    }
+  }
+
   /** Clear all state (call when switching conversations). */
   clear(): void {
     this.clearGen += 1;
+    this.cancelPendingDelays();
     this.byMessage.clear();
     this.serverRev.clear();
     this.serverSnapshot.clear();
@@ -292,6 +426,7 @@ export class ChatReactionsStore {
 
   /** Remove state for a single message (e.g. evicted or soft-deleted). */
   delete(messageId: string): boolean {
+    this.cancelPendingDelaysForMessage(messageId);
     this.serverRev.delete(messageId);
     this.serverSnapshot.delete(messageId);
     this.pendingOps.delete(messageId);
@@ -299,9 +434,14 @@ export class ChatReactionsStore {
     return this.byMessage.delete(messageId);
   }
 
-  /** Recompute the visible `byMessage` entry by overlaying `pendingOps` on `serverSnapshot`. */
+  /**
+   * Recompute the visible `byMessage` entry by stripping any currently held
+   * live trigger actors from `serverSnapshot` and overlaying `pendingOps`.
+   */
   private recompute(messageId: string): void {
-    const base = this.serverSnapshot.get(messageId);
+    const rawBase = this.serverSnapshot.get(messageId);
+    const held = this.heldActors.get(messageId);
+    const base = rawBase && held && held.size > 0 ? applyHeldActors(rawBase, held) : rawBase;
     const ops = this.pendingOps.get(messageId);
     if (!ops || ops.length === 0) {
       if (base === undefined) {
@@ -350,6 +490,7 @@ export class ChatReactionsStore {
       const normalized = Array.isArray(msg.reactions.items)
         ? msg.reactions
         : { rev: msg.reactions.rev, items: [] };
+      this.cancelPendingDelaysForMessage(msg.id);
       this.serverRev.set(msg.id, msg.reactions.rev);
       this.serverSnapshot.set(msg.id, normalized);
       this.recompute(msg.id);
@@ -370,6 +511,7 @@ export class ChatReactionsStore {
       return false;
     }
     const normalized = Array.isArray(incoming.items) ? incoming : { rev: incoming.rev, items: [] };
+    this.cancelPendingDelaysForMessage(messageId);
     this.serverRev.set(messageId, incoming.rev);
     this.serverSnapshot.set(messageId, normalized);
     this.recompute(messageId);
@@ -386,9 +528,17 @@ export class ChatReactionsStore {
    * state), overriding `evt.emoji` when `evt.actor.id === selfUserId` (for
    * human user actors), then re-overlays any in-flight optimistic toggles.
    *
+   * Live trigger-placed additions (`source` starting with `trigger:`) are held
+   * back for a deterministic 1000–1500 ms jitter keyed by `(messageId, actor.id, emoji)`
+   * before merging into the visible summary; when released, `onRelease` is invoked.
+   *
    * Returns `true` if the stored reference changed.
    */
-  applyLiveEvent(evt: ChatMessageReactionsEvent, selfUserId?: string): boolean {
+  applyLiveEvent(
+    evt: ChatMessageReactionsEvent,
+    selfUserId?: string,
+    onRelease?: () => void
+  ): boolean {
     if (!evt.messageId || typeof evt.rev !== 'number' || evt.rev <= 0) {
       return false;
     }
@@ -429,6 +579,43 @@ export class ChatReactionsStore {
       rev: evt.rev,
       items: nextItems,
     };
+
+    if (evt.op === 'clear') {
+      this.cancelPendingDelaysForMessage(evt.messageId);
+    } else if (evt.op === 'remove' && evt.emoji && evt.actor?.id) {
+      this.cancelHeldActor(evt.messageId, evt.emoji, evt.actor.id);
+    } else if (evt.op === 'add' && evt.emoji && evt.actor?.id) {
+      const actorId = evt.actor.id;
+      const emoji = evt.emoji;
+      const actorViewSource = nextItems
+        .find((it) => it.emoji === emoji)
+        ?.actors.find((a) => a.id === actorId)?.source;
+      if (isTriggerReactionSource(evt.actor.source) || isTriggerReactionSource(actorViewSource)) {
+        const gen = this.clearGen;
+        const messageId = evt.messageId;
+        const delayMs = computeTriggerReactionDelayMs(messageId, actorId, emoji);
+        this.cancelHeldActor(messageId, emoji, actorId);
+        let perMsg = this.heldActors.get(messageId);
+        if (!perMsg) {
+          perMsg = new Map<string, HeldReactionEntry>();
+          this.heldActors.set(messageId, perMsg);
+        }
+        const key = heldReactionKey(emoji, actorId);
+        const timer = setTimeout(() => {
+          if (this.clearGen !== gen) return;
+          const map = this.heldActors.get(messageId);
+          if (!map || !map.has(key)) return;
+          map.delete(key);
+          if (map.size === 0) {
+            this.heldActors.delete(messageId);
+          }
+          this.recompute(messageId);
+          onRelease?.();
+        }, delayMs);
+        perMsg.set(key, { emoji, actorId, timer });
+      }
+    }
+
     this.serverRev.set(evt.messageId, evt.rev);
     this.serverSnapshot.set(evt.messageId, next);
     this.recompute(evt.messageId);
