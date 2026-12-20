@@ -154,6 +154,65 @@ func TestStartAgent_EnvGather_Pass2ResolvesAsNeededAndPersistsKeys(t *testing.T)
 	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_LOCATION"])
 }
 
+// TestStartAgent_EnvGather_AuthTypeChangeMergesGatheredAsNeededKeys covers
+// resume/start after a harness auth-type change (e.g. api-key -> vertex-ai):
+// an agent whose AppliedConfig.GatheredAsNeededKeys only contains create-time
+// api-key vars gathers newly required hub/project-scope as_needed vertex-ai
+// vars on pass 2 and merges them into AppliedConfig.GatheredAsNeededKeys
+// without losing prior entries (ptone/scion#6101).
+func TestStartAgent_EnvGather_AuthTypeChangeMergesGatheredAsNeededKeys(t *testing.T) {
+	m := newLDFixture(t, "start-gather-auth-switch", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	// Seed agent as originally created under api-key auth.
+	m.agent.AppliedConfig.GatheredAsNeededKeys = map[string]string{
+		"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY",
+	}
+	require.NoError(t, m.store.UpdateAgent(context.Background(), m.agent))
+
+	// Hub- and project-scope as_needed vars exist for the new vertex-ai auth type.
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "hub-vertex-proj", store.ScopeHub)
+	m.asNeededEnv(t, "GOOGLE_CLOUD_LOCATION", "us-east5", store.ScopeProject)
+
+	gc.startWithGatherFunc = func(_ context.Context, env map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		if env["GOOGLE_CLOUD_PROJECT"] == "" || env["GOOGLE_CLOUD_REGION"] == "" {
+			return nil, &RemoteEnvRequirementsResponse{
+				AgentID: m.agent.Slug,
+				Needs:   []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+				Alternatives: map[string][]string{
+					"GOOGLE_CLOUD_REGION": {"CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"},
+				},
+			}, nil
+		}
+		return &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{ID: m.agent.ID, Slug: m.agent.Slug, Name: m.agent.Name, Phase: string(state.PhaseRunning)},
+		}, nil, nil
+	}
+
+	// Resume the agent after auth-type switched to vertex-ai.
+	err := m.d.DispatchAgentStart(context.Background(), m.agent, "", true)
+	require.NoError(t, err)
+	require.Len(t, gc.startCalls, 2)
+
+	// Pass 1 advertised both hub- and project-scope as_needed keys.
+	assert.Contains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GOOGLE_CLOUD_PROJECT")
+	assert.Contains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GOOGLE_CLOUD_LOCATION")
+
+	// Pass 2 delivered the resolved vertex-ai values under their canonical keys.
+	assert.Equal(t, "hub-vertex-proj", gc.startCalls[1].resolvedEnv["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "us-east5", gc.startCalls[1].resolvedEnv["GOOGLE_CLOUD_REGION"])
+
+	// AppliedConfig.GatheredAsNeededKeys merged the new vertex-ai keys while
+	// preserving the create-time api-key entry.
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloaded.AppliedConfig)
+	assert.Equal(t, "ANTHROPIC_API_KEY", reloaded.AppliedConfig.GatheredAsNeededKeys["ANTHROPIC_API_KEY"])
+	assert.Equal(t, "GOOGLE_CLOUD_PROJECT", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_REGION"])
+	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_LOCATION"])
+}
+
 func TestStartAgent_EnvGather_MissingEnvShortCircuitsAndRevertsRunID(t *testing.T) {
 	m := newLDFixture(t, "start-gather-missing", ldOptions{})
 	gc := enableStartEnvGather(t, m)
