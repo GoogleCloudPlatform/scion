@@ -1547,6 +1547,14 @@ type startEnvGatherBrokerClient interface {
 	StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
 }
 
+// restartEnvGatherBrokerClient is an optional RuntimeBrokerClient extension
+// implemented by transports that disambiguate 202 EnvRequirementsResponse vs
+// 202 RemoteAgentResponse on POST /restart when GatherEnv is set
+// (ptone/scion#6101).
+type restartEnvGatherBrokerClient interface {
+	RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+}
+
 // RuntimeBrokerClient is an interface for communicating with runtime brokers over HTTP.
 // This allows the hub to dispatch operations to remote runtime brokers.
 // All methods take a brokerID parameter which is used for HMAC authentication when

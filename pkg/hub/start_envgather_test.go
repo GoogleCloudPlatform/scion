@@ -42,8 +42,31 @@ type startGatherCall struct {
 // startEnvGatherBrokerClient for Phase 1 start env-gather tests.
 type startGatherBrokerClient struct {
 	*mockRuntimeBrokerClient
-	startCalls          []startGatherCall
-	startWithGatherFunc func(ctx context.Context, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+	startCalls            []startGatherCall
+	restartCalls          []startGatherCall
+	startWithGatherFunc   func(ctx context.Context, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+	restartWithGatherFunc func(ctx context.Context, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+}
+
+func (c *startGatherBrokerClient) RestartAgentWithGather(
+	ctx context.Context,
+	brokerID, brokerEndpoint, agentID, projectID string,
+	resolvedEnv map[string]string,
+	extras StartExtras,
+) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	envCopy := make(map[string]string, len(resolvedEnv))
+	for k, v := range resolvedEnv {
+		envCopy[k] = v
+	}
+	c.restartCalls = append(c.restartCalls, startGatherCall{
+		resolvedEnv: envCopy,
+		extras:      extras,
+	})
+	if c.restartWithGatherFunc != nil {
+		return c.restartWithGatherFunc(ctx, envCopy, extras)
+	}
+	resp, err := c.mockRuntimeBrokerClient.RestartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+	return resp, nil, err
 }
 
 func (c *startGatherBrokerClient) StartAgentWithGather(
@@ -231,4 +254,66 @@ func TestWriteEnvStillMissingError_Maps422And502(t *testing.T) {
 	handled2 := writeEnvStillMissingError(context.Background(), srv, w2, ag, ErrBrokerRequestedBlockedGitHubEnv)
 	require.True(t, handled2)
 	assert.Equal(t, http.StatusBadGateway, w2.Code)
+}
+
+func TestRestartAgent_EnvGather_Pass2ResolvesAsNeededAndPersistsKeys(t *testing.T) {
+	m := newLDFixture(t, "restart-gather-pass2", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "my-gcp-proj", store.ScopeProject)
+	m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "us-central1", store.ScopeProject)
+
+	gc.restartWithGatherFunc = func(_ context.Context, env map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		if env["GOOGLE_CLOUD_PROJECT"] == "" || env["GOOGLE_CLOUD_REGION"] == "" {
+			return nil, &RemoteEnvRequirementsResponse{
+				AgentID: m.agent.Slug,
+				Needs:   []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+				Alternatives: map[string][]string{
+					"GOOGLE_CLOUD_REGION": {"CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"},
+				},
+			}, nil
+		}
+		return &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{ID: m.agent.ID, Slug: m.agent.Slug, Name: m.agent.Name, Phase: string(state.PhaseRunning)},
+		}, nil, nil
+	}
+
+	err := m.d.DispatchAgentRestart(context.Background(), m.agent)
+	require.NoError(t, err)
+	require.Len(t, gc.restartCalls, 2)
+	assert.True(t, gc.restartCalls[0].extras.GatherEnv)
+	assert.Contains(t, gc.restartCalls[0].extras.AvailableAsNeededKeys, "GOOGLE_CLOUD_PROJECT")
+	assert.Equal(t, gc.restartCalls[0].extras.RunID, gc.restartCalls[1].extras.RunID)
+	assert.Equal(t, "my-gcp-proj", gc.restartCalls[1].resolvedEnv["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "us-central1", gc.restartCalls[1].resolvedEnv["GOOGLE_CLOUD_REGION"])
+
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "GOOGLE_CLOUD_PROJECT", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_LOCATION"])
+}
+
+func TestRestartAgent_EnvGather_MissingEnvShortCircuitsAndRevertsRunID(t *testing.T) {
+	m := newLDFixture(t, "restart-gather-missing", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	_, err := m.store.SetAgentRunID(context.Background(), m.agent.ID, "prior-restart-run", nil)
+	require.NoError(t, err)
+	m.agent.RunID = "prior-restart-run"
+
+	gc.restartWithGatherFunc = func(_ context.Context, _ map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: m.agent.Slug,
+			Needs:   []string{"ANTHROPIC_API_KEY"},
+		}, nil
+	}
+
+	err = m.d.DispatchAgentRestart(context.Background(), m.agent)
+	var stillMissing *ErrEnvStillMissing
+	require.ErrorAs(t, err, &stillMissing)
+	assert.Len(t, gc.restartCalls, 1)
+
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "prior-restart-run", reloaded.RunID)
 }

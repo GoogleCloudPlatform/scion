@@ -210,6 +210,14 @@ func (c *ControlChannelBrokerClient) StopAgent(ctx context.Context, brokerID, br
 
 // RestartAgent restarts an agent via control channel.
 func (c *ControlChannelBrokerClient) RestartAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, error) {
+	extras.GatherEnv = false
+	extras.CheckEnvOnly = false
+	resp, _, err := c.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+	return resp, err
+}
+
+// RestartAgentWithGather restarts an agent via control channel and handles 202 env-gather responses.
+func (c *ControlChannelBrokerClient) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	_ = brokerEndpoint
 	path := fmt.Sprintf("/api/v1/agents/%s/restart", url.PathEscape(agentID))
 	query := ""
@@ -231,19 +239,26 @@ func (c *ControlChannelBrokerClient) RestartAgent(ctx context.Context, brokerID,
 		var err error
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal restart request: %w", err)
+			return nil, nil, fmt.Errorf("failed to marshal restart request: %w", err)
 		}
 	}
 	resp, err := c.doRequest(ctx, brokerID, "POST", path, query, body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// As on HTTP: an undecodable body is not an error.
-	var result RemoteAgentResponse
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, nil
+	if !extras.GatherEnv {
+		// As on HTTP: an undecodable body is not an error.
+		var result RemoteAgentResponse
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, nil, nil
+		}
+		return &result, nil, nil
 	}
-	return &result, nil
+	agentResp, envReqs, err := decodeStartGatherResponse(resp.Body, extras.GatherEnv, false)
+	if err != nil {
+		return nil, nil, nil
+	}
+	return agentResp, envReqs, nil
 }
 
 // ResetAuthAgent injects a fresh auth token into a running agent via the control channel.
@@ -1017,6 +1032,21 @@ func (c *HybridBrokerClient) RestartAgent(ctx context.Context, brokerID, brokerE
 		return c.httpClient.RestartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
 	default:
 		return nil, ErrLifecycleDeferred
+	}
+}
+
+func (c *HybridBrokerClient) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+	case routeHTTP:
+		if gc, ok := c.httpClient.(restartEnvGatherBrokerClient); ok {
+			return gc.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+		}
+		resp, err := c.httpClient.RestartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+		return resp, nil, err
+	default:
+		return nil, nil, ErrLifecycleDeferred
 	}
 }
 

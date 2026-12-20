@@ -5408,6 +5408,14 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// InitFirewall carries the hub's operator-authoritative egress firewall policy.
 		InitFirewall *RemoteInitFirewall   `json:"initFirewall,omitempty"`
 		AppSnapshot  *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
+		// GatherEnv asks the broker to evaluate required env completeness and
+		// return 202 EnvRequirementsResponse when required keys are missing,
+		// before stopping the running container or mutating scion-agent.json
+		// (ptone/scion#6101).
+		GatherEnv bool `json:"gatherEnv,omitempty"`
+		// AvailableAsNeededKeys lists authorized as_needed env/secret target
+		// names the Hub can resolve in pass 2, for broker auth auto-detection.
+		AvailableAsNeededKeys []string `json:"availableAsNeededKeys,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := readJSONWithLimit(w, r, defaultMaxJSONBodyBytes, &restartReq); err != nil {
@@ -5720,6 +5728,51 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		if se, ok := storageMigrationRequiredFrom(err); ok {
 			trace.SpanFromContext(ctx).SetStatus(codes.Error, ErrCodeStorageMigrationRequired)
 			s.writeStorageMigrationRequired(w, se, "restart agent", id, nil)
+			return
+		}
+	}
+
+	// Live env-gather evaluation (ptone/scion#6101): runs after all pre-stop
+	// admission guards and BEFORE stopMgr.StopTarget so a gather response or
+	// missing-env failure leaves the running container untouched.
+	if restartReq.GatherEnv && !restartReq.NoAuth {
+		envResp, gatherErr := s.evaluateStartEnvGather(ctx, startEnvGatherInput{
+			AgentID:               agentName,
+			ProjectID:             projectID,
+			ProjectPath:           opts.ProjectPath,
+			Profile:               opts.Profile,
+			RuntimeType:           resolvedRuntimeType,
+			SharedWorkspace:       opts.SharedWorkspace,
+			NoAuth:                restartReq.NoAuth,
+			AvailableAsNeededKeys: restartReq.AvailableAsNeededKeys,
+			ResolvedEnv:           opts.Env,
+			ResolvedSecrets:       opts.ResolvedSecrets,
+			InlineConfig:          opts.InlineConfig,
+			HarnessConfig:         restartReq.HarnessConfig,
+			HarnessConfigID:       restartReq.HarnessConfigID,
+			HarnessConfigHash:     restartReq.HarnessConfigHash,
+			TemplateName:          restartReq.TemplateName,
+			TemplateID:            restartReq.TemplateID,
+			TemplateHash:          restartReq.TemplateHash,
+			StartOpts:             opts,
+		})
+		if gatherErr != nil {
+			if re, ok := hostedConfigRefusalFrom(gatherErr); ok {
+				trace.SpanFromContext(ctx).SetStatus(codes.Error, hostedguard.ErrorCode)
+				writeHostedConfigRefusalDetails(w, re, nil)
+				return
+			}
+			if errors.Is(gatherErr, config.ErrAgentStateDirUnavailable) {
+				trace.SpanFromContext(ctx).SetStatus(codes.Error, gatherErr.Error())
+				writeError(w, http.StatusConflict, ErrCodeConflict, gatherErr.Error(), nil)
+				return
+			}
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, gatherErr.Error())
+			RuntimeError(w, gatherErr.Error())
+			return
+		}
+		if envResp != nil && len(envResp.Needs) > 0 {
+			writeJSON(w, http.StatusAccepted, *envResp)
 			return
 		}
 	}

@@ -130,6 +130,11 @@ func (c *HTTPRuntimeBrokerClient) StartAgentWithGather(ctx context.Context, brok
 	return c.transport.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 }
 
+// RestartAgentWithGather restarts an agent and handles 202 env-gather responses.
+func (c *HTTPRuntimeBrokerClient) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	return c.transport.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+}
+
 func (c *HTTPRuntimeBrokerClient) GetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, error) {
 	return c.transport.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 }
@@ -5528,7 +5533,36 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	// secret-bootstrap kind, without which the broker drops it.
 	extras.EnvClassifications = envClassifications
 
-	resp, err := d.sendRestart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+	restartGatherEnabled := d.brokerSupportsStartEnvGather(ctx, agent) && !launchesWithoutCredentials(agent) && !isShellAgent(agent)
+	if restartGatherEnabled {
+		extras.GatherEnv = true
+		extras.AvailableAsNeededKeys = startEnv.availableAsNeededKeys
+	}
+
+	var resp *RemoteAgentResponse
+	var envReqs *RemoteEnvRequirementsResponse
+	var newlyGatheredKeys map[string]string
+	if restartGatherEnabled {
+		resp, envReqs, err = d.sendRestartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+		if err == nil && envReqs != nil && len(envReqs.Needs) > 0 {
+			var resolvedCount int
+			newlyGatheredKeys, resolvedCount, err = d.resolveStartAsNeededPass2(ctx, startEnv.sel, agent, startEnv.credNames, "restarted", envReqs, resolvedEnv, &envClassifications)
+			if err == nil {
+				if resolvedCount == 0 {
+					err = &ErrEnvStillMissing{Requirements: envReqs}
+				} else {
+					extras.EnvClassifications = envClassifications
+					var envReqs2 *RemoteEnvRequirementsResponse
+					resp, envReqs2, err = d.sendRestartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+					if err == nil && envReqs2 != nil && len(envReqs2.Needs) > 0 {
+						err = &ErrEnvStillMissing{Requirements: envReqs2}
+					}
+				}
+			}
+		}
+	} else {
+		resp, err = d.sendRestart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+	}
 	d.reportSkippedSecrets(ctx, agent, startEnv, err)
 	if errors.Is(err, ErrLifecycleDeferred) {
 		// The owning node mints and records its own run ID.
@@ -5539,6 +5573,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	if err != nil {
 		return err
 	}
+	d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
 	d.forgetRuntimeTarget(ctx, agent)
 	// A restart whose stop failed can find the entry still running and
 	// keep it, reporting that entry's (older) run ID.

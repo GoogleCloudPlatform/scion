@@ -230,3 +230,88 @@ func TestStartAgent_EnvGather_NoAuthAndShellSkipGather(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartAgent_EnvGather_MissingEnvLeavesContainerRunning(t *testing.T) {
+	srv, mgr, projectDir := setupStartEnvGatherFixture(t, true)
+	mgr.agents = []api.AgentInfo{{
+		Name:        "agent-gather",
+		ContainerID: "ctr-running-1",
+		ProjectPath: projectDir,
+		Labels:      map[string]string{"scion.project_id": "proj-1"},
+	}}
+
+	body, err := json.Marshal(map[string]any{
+		"projectPath":   projectDir,
+		"harnessConfig": "claude",
+		"profile":       "",
+		"gatherEnv":     true,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-gather/restart?projectId=proj-1", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", w.Code, w.Body.String())
+	}
+	var envResp EnvRequirementsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &envResp); err != nil {
+		t.Fatalf("unmarshal EnvRequirementsResponse: %v", err)
+	}
+	if !slices.Contains(envResp.Needs, "ANTHROPIC_API_KEY") {
+		t.Fatalf("expected ANTHROPIC_API_KEY in Needs, got %v", envResp.Needs)
+	}
+	if mgr.stopCalls != 0 {
+		t.Fatalf("expected mgr.Stop NOT to be called when env requirements are missing, got %d", mgr.stopCalls)
+	}
+	if mgr.startCalls != 0 {
+		t.Fatalf("expected mgr.Start NOT to be called when env requirements are missing, got %d", mgr.startCalls)
+	}
+}
+
+func TestRestartAgent_EnvGather_SatisfiedEnvStopsAndStarts(t *testing.T) {
+	srv, mgr, projectDir := setupStartEnvGatherFixture(t, true)
+	mgr.agents = []api.AgentInfo{{
+		Name:        "agent-gather",
+		ContainerID: "ctr-running-1",
+		ProjectPath: projectDir,
+		Labels:      map[string]string{"scion.project_id": "proj-1"},
+	}}
+
+	body, err := json.Marshal(map[string]any{
+		"projectPath":   projectDir,
+		"harnessConfig": "claude",
+		"profile":       "",
+		"gatherEnv":     true,
+		"resolvedEnv": map[string]string{
+			"ANTHROPIC_API_KEY": "sk-ant-test-123",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-gather/restart?projectId=proj-1", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", w.Code, w.Body.String())
+	}
+	var agentResp CreateAgentResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &agentResp); err != nil {
+		t.Fatalf("unmarshal CreateAgentResponse: %v", err)
+	}
+	if agentResp.Agent == nil {
+		t.Fatalf("expected Agent in response, got body: %s", w.Body.String())
+	}
+	if mgr.stopCalls != 1 {
+		t.Fatalf("expected mgr.Stop to be called once, got %d", mgr.stopCalls)
+	}
+	if mgr.startCalls != 1 {
+		t.Fatalf("expected mgr.Start to be called once, got %d", mgr.startCalls)
+	}
+}

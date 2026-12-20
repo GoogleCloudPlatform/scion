@@ -426,6 +426,13 @@ func (t *brokerHTTPTransport) StopAgent(ctx context.Context, brokerID, brokerEnd
 }
 
 func (t *brokerHTTPTransport) RestartAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, error) {
+	extras.GatherEnv = false
+	extras.CheckEnvOnly = false
+	resp, _, err := t.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+	return resp, err
+}
+
+func (t *brokerHTTPTransport) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/restart", strings.TrimSuffix(brokerEndpoint, "/"), url.PathEscape(agentID))
 	if projectID != "" {
 		endpoint += "?projectId=" + url.QueryEscape(projectID)
@@ -445,25 +452,36 @@ func (t *brokerHTTPTransport) RestartAgent(ctx context.Context, brokerID, broker
 		var err error
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal restart request: %w", err)
+			return nil, nil, fmt.Errorf("failed to marshal restart request: %w", err)
 		}
 	}
 	resp, err := t.doRequest(ctx, brokerID, http.MethodPost, endpoint, body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return nil, brokerHTTPError(brokerID, resp)
+		return nil, nil, brokerHTTPError(brokerID, resp)
 	}
-	// The broker answers a restart with the entry it started (or found
-	// still running), including its run ID. An empty or undecodable body
-	// (an older broker) is not an error: the restart succeeded.
-	var result RemoteAgentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, nil
+	if !extras.GatherEnv {
+		// The broker answers a restart with the entry it started (or found
+		// still running), including its run ID. An empty or undecodable body
+		// (an older broker) is not an error: the restart succeeded.
+		var result RemoteAgentResponse
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			return nil, nil, nil
+		}
+		return &result, nil, nil
 	}
-	return &result, nil
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read restart response body: %w", err)
+	}
+	agentResp, envReqs, err := decodeStartGatherResponse(rawBody, extras.GatherEnv, false)
+	if err != nil {
+		return nil, nil, nil
+	}
+	return agentResp, envReqs, nil
 }
 
 // resetAuthBody builds the broker reset-auth request body. The transport
