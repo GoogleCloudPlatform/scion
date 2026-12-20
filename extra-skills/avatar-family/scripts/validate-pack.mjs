@@ -480,6 +480,64 @@ function validateGesture(issues, fieldPath, g, railParts) {
   validateSafeText(issues, `${fieldPath}.summary`, g.summary, 0, MAX_DESCRIPTION_RUNES);
 }
 
+function validatePrimitiveFieldTypes(issues, prim, pPath) {
+  for (const boolKey of ['detail', 'hero_only', 'flat_only']) {
+    if (prim[boolKey] !== undefined && prim[boolKey] !== null && typeof prim[boolKey] !== 'boolean') {
+      issues.push({
+        path: `${pPath}.${boolKey}`,
+        code: 'invalid_json',
+        message: `${boolKey} must be a boolean`,
+      });
+    }
+  }
+  for (const strKey of ['kind', 'part', 'mirror_part', 'd', 'fill', 'stroke']) {
+    if (prim[strKey] !== undefined && prim[strKey] !== null && typeof prim[strKey] !== 'string') {
+      issues.push({
+        path: `${pPath}.${strKey}`,
+        code: 'invalid_json',
+        message: `${strKey} must be a string`,
+      });
+    }
+  }
+  for (const numKey of ['x', 'y', 'width', 'height', 'rx', 'cx', 'cy', 'r', 'stroke_width', 'opacity']) {
+    if (
+      prim[numKey] !== undefined &&
+      prim[numKey] !== null &&
+      (typeof prim[numKey] !== 'number' || !Number.isFinite(prim[numKey]))
+    ) {
+      issues.push({
+        path: `${pPath}.${numKey}`,
+        code: 'invalid_json',
+        message: `${numKey} must be a finite number`,
+      });
+    }
+  }
+  if (prim.primitives !== undefined && prim.primitives !== null) {
+    if (!Array.isArray(prim.primitives)) {
+      issues.push({
+        path: `${pPath}.primitives`,
+        code: 'invalid_json',
+        message: 'primitives must be an array of primitive objects',
+      });
+    } else if (prim.kind !== 'mirror') {
+      for (let ci = 0; ci < prim.primitives.length; ci++) {
+        const child = prim.primitives[ci];
+        const cPath = `${pPath}.primitives[${ci}]`;
+        if (!isPlainObject(child)) {
+          issues.push({
+            path: cPath,
+            code: 'invalid_json',
+            message: 'primitive must be an object',
+          });
+          continue;
+        }
+        checkUnknownKeys(issues, child, PRIMITIVE_KEYS, cPath);
+        validatePrimitiveFieldTypes(issues, child, cPath);
+      }
+    }
+  }
+}
+
 function validatePrimitiveList(issues, fieldPath, list, depth, counter, railParts, inHeroOnly) {
   if (list === undefined || list === null) {
     return;
@@ -504,19 +562,10 @@ function validatePrimitiveList(issues, fieldPath, list, depth, counter, railPart
       continue;
     }
     checkUnknownKeys(issues, prim, PRIMITIVE_KEYS, pPath);
-
-    for (const boolKey of ['detail', 'hero_only', 'flat_only']) {
-      if (prim[boolKey] !== undefined && typeof prim[boolKey] !== 'boolean') {
-        issues.push({
-          path: `${pPath}.${boolKey}`,
-          code: 'invalid_type',
-          message: `${boolKey} must be a boolean`,
-        });
-      }
-    }
+    validatePrimitiveFieldTypes(issues, prim, pPath);
 
     const survivesFlatRail = !inHeroOnly && !prim.hero_only && !prim.detail;
-    if (prim.part !== undefined && prim.part !== '') {
+    if (prim.part !== undefined && prim.part !== null && prim.part !== '') {
       if (typeof prim.part !== 'string' || !PACK_SLUG_RE.test(prim.part)) {
         issues.push({
           path: `${pPath}.part`,
@@ -527,7 +576,7 @@ function validatePrimitiveList(issues, fieldPath, list, depth, counter, railPart
         railParts.add(prim.part);
       }
     }
-    if (prim.mirror_part !== undefined && prim.mirror_part !== '') {
+    if (prim.mirror_part !== undefined && prim.mirror_part !== null && prim.mirror_part !== '') {
       if (typeof prim.mirror_part !== 'string' || !PACK_SLUG_RE.test(prim.mirror_part)) {
         issues.push({
           path: `${pPath}.mirror_part`,
@@ -538,14 +587,14 @@ function validatePrimitiveList(issues, fieldPath, list, depth, counter, railPart
         railParts.add(prim.mirror_part);
       }
     }
-    if (prim.opacity !== undefined && !isFiniteInRange(prim.opacity, 0, 1)) {
+    if (prim.opacity !== undefined && prim.opacity !== null && !isFiniteInRange(prim.opacity, 0, 1)) {
       issues.push({
         path: `${pPath}.opacity`,
         code: 'invalid_number',
         message: 'opacity must be within [0, 1]',
       });
     }
-    if (prim.stroke_width !== undefined && !isFiniteInRange(prim.stroke_width, 0, 20)) {
+    if (prim.stroke_width !== undefined && prim.stroke_width !== null && !isFiniteInRange(prim.stroke_width, 0, 20)) {
       issues.push({
         path: `${pPath}.stroke_width`,
         code: 'invalid_number',
@@ -943,6 +992,101 @@ export function validateManifestObject(m, opts = {}) {
   return issues;
 }
 
+function extractTopLevelRawToken(jsonText, targetKey) {
+  let i = 0;
+  const n = jsonText.length;
+  const skipWS = () => {
+    while (i < n && (jsonText[i] === ' ' || jsonText[i] === '\t' || jsonText[i] === '\n' || jsonText[i] === '\r')) {
+      i++;
+    }
+  };
+  const readString = () => {
+    if (jsonText[i] !== '"') return null;
+    const start = i;
+    i++;
+    while (i < n) {
+      const ch = jsonText[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        i++;
+        return JSON.parse(jsonText.slice(start, i));
+      }
+      i++;
+    }
+    return null;
+  };
+  const skipValue = () => {
+    skipWS();
+    if (i >= n) return '';
+    const ch = jsonText[i];
+    if (ch === '"') {
+      const start = i;
+      readString();
+      return jsonText.slice(start, i);
+    }
+    if (ch === '{' || ch === '[') {
+      const start = i;
+      let depth = 0;
+      while (i < n) {
+        const c = jsonText[i];
+        if (c === '"') {
+          readString();
+          continue;
+        }
+        if (c === '{' || c === '[') depth++;
+        else if (c === '}' || c === ']') {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+      return jsonText.slice(start, i);
+    }
+    const start = i;
+    while (
+      i < n &&
+      jsonText[i] !== ',' &&
+      jsonText[i] !== '}' &&
+      jsonText[i] !== ']' &&
+      jsonText[i] !== ' ' &&
+      jsonText[i] !== '\t' &&
+      jsonText[i] !== '\n' &&
+      jsonText[i] !== '\r'
+    ) {
+      i++;
+    }
+    return jsonText.slice(start, i);
+  };
+
+  skipWS();
+  if (jsonText[i] !== '{') return null;
+  i++;
+  while (i < n) {
+    skipWS();
+    if (jsonText[i] === '}') break;
+    if (jsonText[i] === ',') {
+      i++;
+      continue;
+    }
+    const key = readString();
+    if (key === null) break;
+    skipWS();
+    if (jsonText[i] !== ':') break;
+    i++;
+    const rawVal = skipValue();
+    if (key === targetKey) {
+      return rawVal;
+    }
+  }
+  return null;
+}
+
 export function parseAndValidateManifestBytes(rawBuf, opts = {}) {
   const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf);
   if (buf.length === 0) {
@@ -984,13 +1128,28 @@ export function parseAndValidateManifestBytes(rawBuf, opts = {}) {
 
   let text;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
   } catch {
     return {
       valid: false,
       manifest: null,
       bytes: buf.length,
       issues: [{ path: '$', code: 'invalid_utf8', message: 'manifest payload must be valid UTF-8' }],
+    };
+  }
+
+  if (text.startsWith('\uFEFF')) {
+    return {
+      valid: false,
+      manifest: null,
+      bytes: buf.length,
+      issues: [
+        {
+          path: '$',
+          code: 'invalid_json',
+          message: 'manifest payload must not start with a UTF-8 BOM',
+        },
+      ],
     };
   }
 
@@ -1023,6 +1182,22 @@ export function parseAndValidateManifestBytes(rawBuf, opts = {}) {
           path: '$',
           code: 'invalid_json',
           message: `failed to parse manifest JSON: ${err.message}`,
+        },
+      ],
+    };
+  }
+
+  const rawFormatVersion = extractTopLevelRawToken(text, 'format_version');
+  if (rawFormatVersion !== null && !/^-?[0-9]+$/.test(rawFormatVersion)) {
+    return {
+      valid: false,
+      manifest: null,
+      bytes: buf.length,
+      issues: [
+        {
+          path: 'format_version',
+          code: 'invalid_json',
+          message: `format_version must be an integer JSON literal (got ${rawFormatVersion})`,
         },
       ],
     };

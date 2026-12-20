@@ -344,6 +344,46 @@ test('validate-pack rejects malformed, oversized, and malicious manifests', () =
   badPathChars.bodies[0].shell = [{ kind: 'path', d: 'M10 10;alert(1)', fill: '@case' }];
   const pathCharIssues = validateManifestObject(badPathChars);
   assert.ok(pathCharIssues.some((i) => i.code === 'invalid_path'));
+
+  // 10. UTF-8 BOM prefix
+  const validJson = JSON.stringify(makeSampleFamilyPack());
+  const bomBuf = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(validJson, 'utf8')]);
+  const bomRes = parseAndValidateManifestBytes(bomBuf);
+  assert.equal(bomRes.valid, false);
+  assert.equal(bomRes.issues[0].code, 'invalid_json');
+
+  // 11. Non-integer JSON number literals for format_version (1.0, 1e0)
+  for (const literal of ['1.0', '1e0']) {
+    const floatVerJson = validJson.replace('"format_version":1', `"format_version":${literal}`);
+    const floatVerRes = parseAndValidateManifestBytes(Buffer.from(floatVerJson, 'utf8'));
+    assert.equal(floatVerRes.valid, false, `expected rejection for format_version ${literal}`);
+    assert.equal(floatVerRes.issues[0].code, 'invalid_json');
+    assert.equal(floatVerRes.issues[0].path, 'format_version');
+  }
+
+  // 12. Wrong-typed ignored fields on primitives (must match typed JSON decoding)
+  const badPrimX = makeSampleFamilyPack();
+  badPrimX.bodies[0].shell = [{ kind: 'path', d: 'M20 20H80V80H20Z', fill: '@case', x: 'abc' }];
+  const badPrimXIssues = validateManifestObject(badPrimX);
+  assert.ok(badPrimXIssues.some((i) => i.code === 'invalid_json' && i.path.endsWith('.x')));
+
+  const badPrimChildren = makeSampleFamilyPack();
+  badPrimChildren.bodies[0].shell = [
+    { kind: 'path', d: 'M20 20H80V80H20Z', fill: '@case', primitives: 'zzz' },
+  ];
+  const badPrimChildrenIssues = validateManifestObject(badPrimChildren);
+  assert.ok(
+    badPrimChildrenIssues.some((i) => i.code === 'invalid_json' && i.path.endsWith('.primitives'))
+  );
+
+  const badNestedChild = makeSampleFamilyPack();
+  badNestedChild.bodies[0].shell = [
+    { kind: 'path', d: 'M20 20H80V80H20Z', fill: '@case', primitives: [{ x: 'bad' }] },
+  ];
+  const badNestedChildIssues = validateManifestObject(badNestedChild);
+  assert.ok(
+    badNestedChildIssues.some((i) => i.code === 'invalid_json' && i.path.endsWith('.primitives[0].x'))
+  );
 });
 
 test('render-preview generates hero sheet, 16/28 px collision review, 6-state motion preview, and escapes metadata safely', () => {

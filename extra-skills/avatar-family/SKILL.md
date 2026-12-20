@@ -68,7 +68,8 @@ Before writing geometry, establish and record:
      - `rim`: deepest outline / visor bezel / dark-pigment eye contrast
      - `eyes`: bright eye/mouth glow on dark visor panels
    - Ensure strong contrast between `enamel` and both light and dark page
-     surfaces, and between `eyes` (or `face.pigment`) and the face background.
+     surfaces (target `>= 3:1` enamel contrast on both `#ffffff` and `#111827`),
+     and between `eyes` (or `face.pigment`) and the face background.
 4. **Artwork provenance:**
    - Record `author`, `license` (e.g. `"Apache-2.0"`, `"CC-BY-4.0"`), and
      `credits`.
