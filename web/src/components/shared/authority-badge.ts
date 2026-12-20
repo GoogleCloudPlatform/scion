@@ -42,6 +42,10 @@ export class ScionAuthorityBadge extends LitElement {
       display: inline-flex;
     }
 
+    :host([hidden]) {
+      display: none;
+    }
+
     sl-badge::part(base) {
       gap: 0.25rem;
     }
@@ -50,6 +54,10 @@ export class ScionAuthorityBadge extends LitElement {
       font-size: 0.75rem;
     }
   `;
+
+  protected override willUpdate(): void {
+    this.toggleAttribute('hidden', !isAuthorityFlagged(this.authority));
+  }
 
   override render() {
     const a = this.authority;

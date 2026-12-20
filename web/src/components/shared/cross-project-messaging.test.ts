@@ -250,6 +250,14 @@ describe('scion-message-mode-badge — hub mode', () => {
     const text = el.shadowRoot?.textContent?.trim() ?? '';
     expect(text).toContain('Sealed');
   });
+
+  it('matches compact small-badge sizing and subtle border weight', async () => {
+    const el = await createBadge('project');
+    const styles = (el.constructor as unknown as { styles: { cssText: string } }).styles.cssText;
+    expect(styles).toMatch(/line-height:\s*1\.25/);
+    expect(styles).toMatch(/\.badge\.small sl-icon\s*\{[^}]*font-size:\s*1em/);
+    expect(styles).toMatch(/border-color:\s*var\(--sl-color-success-300\)/);
+  });
 });
 
 // ── Agent tree view edge styling tests ──

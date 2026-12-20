@@ -462,16 +462,15 @@ export class ScionPageAgentDetail extends LitElement {
       }
 
       /* ---- Header (layout in scion-detail-header) ---- */
+      scion-detail-header::part(info) {
+        flex-basis: 26rem;
+      }
       .header-labels {
-        display: inline-flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 0.35em;
-        min-width: 0;
-        max-width: 100%;
+        display: contents;
       }
       .header-labels sl-tag {
         max-width: 100%;
+        min-width: 0;
       }
       .header-labels sl-tag::part(base) {
         max-width: min(20rem, 100%);
@@ -2852,7 +2851,7 @@ export class ScionPageAgentDetail extends LitElement {
           ? html`
               <scion-message-mode-badge
                 mode=${agent.messageMode || 'project'}
-                size="medium"
+                size="small"
               ></scion-message-mode-badge>
             `
           : nothing}

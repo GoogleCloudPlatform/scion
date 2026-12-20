@@ -44,6 +44,20 @@ describe('agent detail layout', () => {
     }
   });
 
+  it('keeps header badges in a compact wrapping row at mid viewport widths', () => {
+    // Give the title + avatar column enough basis so actions wrap below before
+    // the badges collapse into a one-chip-per-line column beside the avatar.
+    const info = rules.get('scion-detail-header::part(info)') ?? '';
+    expect(info).toMatch(/flex-basis:\s*26rem/);
+    // Label tags flow directly inside the header's wrapping flex row rather
+    // than forming a nested flex container that forces breaks before/after.
+    const labels = rules.get('.header-labels') ?? '';
+    expect(labels).toMatch(/display:\s*contents/);
+    const tag = rules.get('.header-labels sl-tag') ?? '';
+    expect(tag).toMatch(/max-width:\s*100%/);
+    expect(tag).toMatch(/(^|;)\s*min-width:\s*0/);
+  });
+
   it('wraps the template, project and broker links under the name', () => {
     const meta = rules.get('.header-meta') ?? '';
     expect(meta).toMatch(/display:\s*flex/);
