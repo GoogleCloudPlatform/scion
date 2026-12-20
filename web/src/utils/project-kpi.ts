@@ -41,7 +41,7 @@ function compactMagnitude(value: number): string {
     [1_000_000_000, 'B'],
   ];
   for (let i = 0; i < units.length; i++) {
-    const [size, suffix] = units[i]!;
+    const [size, suffix] = units[i];
     const next = units[i + 1];
     if (next && abs >= next[0]) continue;
     const scaled = Number((value / size).toFixed(1));

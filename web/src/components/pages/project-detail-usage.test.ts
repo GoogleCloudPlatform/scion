@@ -428,7 +428,7 @@ describe('project-detail token total fix & measurement badges', () => {
     expect(pressed('30d')).toBe('false');
     expect(text(el, 'project-sessions')).toBe('2');
     expect(text(el, 'project-tokens')).toBe('25.0K');
-    expect(text(el, 'project-est-cost')).toBe('~\$768');
+    expect(text(el, 'project-est-cost')).toBe('~$768');
 
     await selectWindow(el, '30d');
     expect(pressed('24h')).toBe('false');
