@@ -907,7 +907,7 @@ var messagingOperations = []OperationSpec{
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
 		ResourceResolver: "self-principal",
 		BasePermission:   "agent.message",
-		Effects:          []SecurityEffect{EffectCreateResource, EffectEmitExternal},
+		Effects:          []SecurityEffect{EffectEmitExternal},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
 		ExternalPolicy: &ExternalEffectPolicy{

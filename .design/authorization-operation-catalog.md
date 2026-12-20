@@ -9884,7 +9884,7 @@
 
 **Resource Resolver:** self-principal
 
-**Effects:** `create-resource`, `emit-external-effect`
+**Effects:** `emit-external-effect`
 
 ### Audit
 
