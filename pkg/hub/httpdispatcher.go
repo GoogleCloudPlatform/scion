@@ -4683,9 +4683,16 @@ func (d *HTTPAgentDispatcher) resolveStartAsNeededPass2(
 
 	// Build expanded reprovisionGatheredEnv: start from existing gathered keys
 	// and add every broker-requested need plus its accepted alternatives.
+	// When installation-only GitHub token mode is enabled, strip any blocked
+	// GitHub token key name from both existing and broker-supplied alternatives
+	// so a broker cannot retrieve stored PATs under an alternate env var name.
+	installationOnly := usesInstallationGitHubToken(agent)
 	expandedKeys := make(map[string]string)
 	if existing := gatheredEnvForStart(ctx, agent); existing != nil {
 		for k, v := range existing.keys {
+			if installationOnly && (isBlockedInstallationGitHubEnvKey(k) || isBlockedInstallationGitHubEnvKey(v)) {
+				continue
+			}
 			expandedKeys[k] = v
 		}
 	}
@@ -4695,6 +4702,9 @@ func (d *HTTPAgentDispatcher) resolveStartAsNeededPass2(
 	}
 	requestedKeyMap := buildGatheredEnvKeys(needsSet, envReqs.Alternatives)
 	for storedKey, canonical := range requestedKeyMap {
+		if installationOnly && (isBlockedInstallationGitHubEnvKey(storedKey) || isBlockedInstallationGitHubEnvKey(canonical)) {
+			continue
+		}
 		if cur, taken := expandedKeys[storedKey]; taken && cur == storedKey && canonical != storedKey {
 			continue
 		}
@@ -4734,6 +4744,13 @@ func (d *HTTPAgentDispatcher) resolveStartAsNeededPass2(
 	}
 
 	newlyGatheredKeys := buildGatheredEnvKeys(newlyResolved, envReqs.Alternatives)
+	if installationOnly && len(newlyGatheredKeys) > 0 {
+		for storedKey, canonical := range newlyGatheredKeys {
+			if isBlockedInstallationGitHubEnvKey(storedKey) || isBlockedInstallationGitHubEnvKey(canonical) {
+				delete(newlyGatheredKeys, storedKey)
+			}
+		}
+	}
 	return newlyGatheredKeys, resolvedCount, nil
 }
 

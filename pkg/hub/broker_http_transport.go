@@ -291,11 +291,30 @@ func (t *brokerHTTPTransport) CreateAgent(ctx context.Context, brokerID, brokerE
 	return &result, nil
 }
 
+// maxBrokerStartGatherResponseBytes bounds how much of a broker's HTTP 202
+// start/restart gather response body the Hub buffers in memory.
+const maxBrokerStartGatherResponseBytes = 1 << 20 // 1 MiB
+
+func readBoundedBrokerResponse(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("broker response body exceeds %d bytes", limit)
+	}
+	return raw, nil
+}
+
 // decodeStartGatherResponse disambiguates HTTP 202 Accepted payloads from
 // broker POST /start and POST /restart when GatherEnv or CheckEnvOnly was sent
 // (ptone/scion#6101, ptone/scion#6109).
 func decodeStartGatherResponse(body []byte, gatherEnv, checkEnvOnly bool) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	if checkEnvOnly {
+		var agentResp RemoteAgentResponse
+		if err := json.Unmarshal(body, &agentResp); err == nil && (agentResp.Agent != nil || agentResp.LaunchPending) {
+			return nil, nil, fmt.Errorf("broker returned start response for checkEnvOnly request")
+		}
 		var envReqs RemoteEnvRequirementsResponse
 		if err := json.Unmarshal(body, &envReqs); err != nil {
 			return nil, nil, err
@@ -398,7 +417,7 @@ func (t *brokerHTTPTransport) StartAgentWithGather(ctx context.Context, brokerID
 		return &result, nil, nil
 	}
 
-	rawBody, err := io.ReadAll(resp.Body)
+	rawBody, err := readBoundedBrokerResponse(resp.Body, maxBrokerStartGatherResponseBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -473,7 +492,7 @@ func (t *brokerHTTPTransport) RestartAgentWithGather(ctx context.Context, broker
 		}
 		return &result, nil, nil
 	}
-	rawBody, err := io.ReadAll(resp.Body)
+	rawBody, err := readBoundedBrokerResponse(resp.Body, maxBrokerStartGatherResponseBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read restart response body: %w", err)
 	}

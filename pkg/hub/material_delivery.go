@@ -305,8 +305,12 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvForStart(ctx context.Context, sel
 				if secret.IsReservedEnvTarget(v.Key) || v.Key == agentTZEnvKey {
 					continue
 				}
+				installationOnly := usesInstallationGitHubToken(agent)
+				if installationOnly && isBlockedInstallationGitHubEnvKey(v.Key) {
+					continue
+				}
 				canonical, ok := gathered.canonicalKey(v.Key)
-				if ok && !secret.IsReservedEnvTarget(canonical) && canonical != agentTZEnvKey {
+				if ok && !secret.IsReservedEnvTarget(canonical) && canonical != agentTZEnvKey && !(installationOnly && isBlockedInstallationGitHubEnvKey(canonical)) {
 					asNeededKey = canonical
 				} else if !collectAvailable {
 					continue
@@ -662,6 +666,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 	// Skip fetching values for unadmitted as_needed environment secrets:
 	// their values are never delivered unless gathered names their target,
 	// while keeping them in precedence/shadowing and availableAsNeededKeys.
+	installationOnly := usesInstallationGitHubToken(agent)
 	isUnadmittedAsNeededEnvSecret := func(m secret.SecretMeta) bool {
 		if m.InjectionMode != store.InjectionModeAsNeeded {
 			return false
@@ -672,6 +677,9 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 		target := m.Target
 		if target == "" {
 			target = m.Name
+		}
+		if installationOnly && isBlockedInstallationGitHubSecret(m.SecretType, m.Name, target) {
+			return true
 		}
 		_, admitted := gathered.canonicalKey(target)
 		return !admitted
@@ -788,6 +796,9 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 			continue
 		}
 		if sv.InjectionMode == store.InjectionModeAsNeeded && (sv.SecretType == store.SecretTypeEnvironment || sv.SecretType == "") {
+			if installationOnly && isBlockedInstallationGitHubSecret(sv.SecretType, sv.Name, sv.Target) {
+				continue
+			}
 			if collectAvailable && sv.Target != "" && sv.Target != agentTZEnvKey {
 				if availableAsNeeded == nil {
 					availableAsNeeded = make(map[string]struct{})
@@ -796,7 +807,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 			}
 			// Left for the gather's second pass, unless gathered names it.
 			canonical, ok := gathered.canonicalKey(sv.Target)
-			if !ok || secret.IsReservedEnvTarget(canonical) || canonical == agentTZEnvKey {
+			if !ok || secret.IsReservedEnvTarget(canonical) || canonical == agentTZEnvKey || (installationOnly && isBlockedInstallationGitHubEnvKey(canonical)) {
 				continue
 			}
 			isCanonical := sv.Target == canonical

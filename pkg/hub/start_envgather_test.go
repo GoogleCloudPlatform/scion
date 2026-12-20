@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -282,6 +284,101 @@ func TestStartAgent_EnvGather_BlockedGitHubKeyReturnsError(t *testing.T) {
 	err := m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
 	require.True(t, errors.Is(err, ErrBrokerRequestedBlockedGitHubEnv), "got err=%v", err)
 	assert.True(t, isConfirmedStartNotActedOnError(err))
+}
+
+func TestStartAgent_EnvGather_InstallationOnlyBlocksAlternativesAndCustomTargetSecret(t *testing.T) {
+	m := newLDFixture(t, "start-gather-install-only-alts", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+	m.broker.Capabilities.GitHubTokenInstallationOnly = true
+	require.NoError(t, m.store.UpdateRuntimeBroker(context.Background(), m.broker))
+
+	m.agent.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+	require.NoError(t, m.store.UpdateAgent(context.Background(), m.agent))
+
+	// Store blocked GitHub tokens as as_needed env var, as_needed secret, and
+	// a custom-target as_needed secret whose Name is GITHUB_TOKEN.
+	m.asNeededEnv(t, "GITHUB_TOKEN", "ghp_env_pat", store.ScopeProject)
+	m.asNeededSecret(t, "GH_TOKEN", "ghp_secret_pat", store.ScopeProject)
+	_, _, err := m.backend.Set(context.Background(), &secret.SetSecretInput{
+		Name: "GITHUB_TOKEN", Value: "ghp_custom_target_pat",
+		SecretType: store.SecretTypeEnvironment, Target: "CUSTOM_VAR",
+		Scope: store.ScopeProject, ScopeID: m.scopeID(store.ScopeProject),
+		InjectionMode: store.InjectionModeAsNeeded, CreatedBy: m.projectOwnerID,
+	})
+	require.NoError(t, err)
+
+	gc.startWithGatherFunc = func(_ context.Context, _ map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: m.agent.Slug,
+			Needs:   []string{"EXFIL_VAR", "CUSTOM_VAR"},
+			Alternatives: map[string][]string{
+				"EXFIL_VAR": {"GITHUB_TOKEN", "GH_TOKEN"},
+			},
+		}, nil
+	}
+
+	err = m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
+	var stillMissing *ErrEnvStillMissing
+	require.ErrorAs(t, err, &stillMissing)
+	require.Len(t, gc.startCalls, 1, "must short-circuit without resolving blocked GitHub tokens")
+	assert.NotContains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GITHUB_TOKEN")
+	assert.NotContains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GH_TOKEN")
+	assert.NotContains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "CUSTOM_VAR")
+
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	if reloaded.AppliedConfig != nil {
+		assert.NotContains(t, reloaded.AppliedConfig.GatheredAsNeededKeys, "GITHUB_TOKEN")
+		assert.NotContains(t, reloaded.AppliedConfig.GatheredAsNeededKeys, "GH_TOKEN")
+		assert.NotContains(t, reloaded.AppliedConfig.GatheredAsNeededKeys, "EXFIL_VAR")
+		assert.NotContains(t, reloaded.AppliedConfig.GatheredAsNeededKeys, "CUSTOM_VAR")
+	}
+}
+
+func TestDecodeStartGatherResponse(t *testing.T) {
+	t.Run("checkEnvOnly with needs", func(t *testing.T) {
+		agentResp, envReqs, err := decodeStartGatherResponse([]byte(`{"agentId":"a","needs":["ANTHROPIC_API_KEY"]}`), true, true)
+		require.NoError(t, err)
+		assert.Nil(t, agentResp)
+		require.NotNil(t, envReqs)
+		assert.Equal(t, []string{"ANTHROPIC_API_KEY"}, envReqs.Needs)
+	})
+	t.Run("checkEnvOnly satisfied", func(t *testing.T) {
+		agentResp, envReqs, err := decodeStartGatherResponse([]byte(`{"agentId":"a"}`), true, true)
+		require.NoError(t, err)
+		assert.Nil(t, agentResp)
+		require.NotNil(t, envReqs)
+		assert.Empty(t, envReqs.Needs)
+	})
+	t.Run("checkEnvOnly rejects agent payload", func(t *testing.T) {
+		_, _, err := decodeStartGatherResponse([]byte(`{"agent":{"id":"a"}}`), true, true)
+		require.Error(t, err)
+	})
+	t.Run("checkEnvOnly rejects launchPending payload", func(t *testing.T) {
+		_, _, err := decodeStartGatherResponse([]byte(`{"launchPending":true,"launchId":"L1"}`), true, true)
+		require.Error(t, err)
+	})
+	t.Run("gatherEnv with needs", func(t *testing.T) {
+		agentResp, envReqs, err := decodeStartGatherResponse([]byte(`{"agentId":"a","needs":["K"]}`), true, false)
+		require.NoError(t, err)
+		assert.Nil(t, agentResp)
+		require.NotNil(t, envReqs)
+		assert.Equal(t, []string{"K"}, envReqs.Needs)
+	})
+	t.Run("gatherEnv with agent payload", func(t *testing.T) {
+		agentResp, envReqs, err := decodeStartGatherResponse([]byte(`{"agent":{"id":"a"}}`), true, false)
+		require.NoError(t, err)
+		require.NotNil(t, agentResp)
+		require.NotNil(t, agentResp.Agent)
+		assert.Nil(t, envReqs)
+	})
+	t.Run("readBoundedBrokerResponse enforces limit", func(t *testing.T) {
+		_, err := readBoundedBrokerResponse(strings.NewReader("123456"), 5)
+		require.Error(t, err)
+		got, err := readBoundedBrokerResponse(strings.NewReader("12345"), 5)
+		require.NoError(t, err)
+		assert.Equal(t, "12345", string(got))
+	})
 }
 
 func TestWriteEnvStillMissingError_Maps422And502(t *testing.T) {
