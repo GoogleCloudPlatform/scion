@@ -1946,6 +1946,118 @@ func (c *CompositeStore) PurgeOldActionRunOutputs(ctx context.Context, olderThan
 	return n, nil
 }
 
+// PurgeOldCommandRuns implements store.CommandRequestStore.
+func (c *CompositeStore) PurgeOldCommandRuns(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	cutoff := before.UTC().Truncate(time.Microsecond)
+	ids, err := c.client.CommandRun.Query().
+		Where(
+			commandrun.StatusIn(
+				commandrun.StatusSucceeded,
+				commandrun.StatusFailed,
+				commandrun.StatusUnknown,
+				commandrun.StatusNotStarted,
+			),
+			commandrun.FinishedAtNotNil(),
+			commandrun.FinishedAtLT(cutoff),
+		).
+		Order(ent.Asc(commandrun.FieldFinishedAt), ent.Asc(commandrun.FieldID)).
+		Limit(limit).
+		IDs(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	n, err := c.client.CommandRun.Delete().
+		Where(
+			commandrun.IDIn(ids...),
+			commandrun.StatusIn(
+				commandrun.StatusSucceeded,
+				commandrun.StatusFailed,
+				commandrun.StatusUnknown,
+				commandrun.StatusNotStarted,
+			),
+			commandrun.FinishedAtNotNil(),
+			commandrun.FinishedAtLT(cutoff),
+		).
+		Exec(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
+// PurgeOldCommandRequests implements store.CommandRequestStore.
+func (c *CompositeStore) PurgeOldCommandRequests(ctx context.Context, before time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	cutoff := before.UTC().Truncate(time.Microsecond)
+	agePred := commandrequest.Or(
+		commandrequest.And(
+			commandrequest.ResolvedAtNotNil(),
+			commandrequest.ResolvedAtLT(cutoff),
+		),
+		commandrequest.And(
+			commandrequest.ResolvedAtIsNil(),
+			commandrequest.CreatedAtLT(cutoff),
+		),
+	)
+	ids, err := c.client.CommandRequest.Query().
+		Where(
+			commandrequest.StatusNEQ(commandrequest.StatusPending),
+			agePred,
+		).
+		Order(ent.Asc(commandrequest.FieldCreatedAt), ent.Asc(commandrequest.FieldID)).
+		Limit(limit).
+		IDs(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	// Preserve any approved request whose command_runs row still exists
+	// (including active/unfinished runs or finished runs not yet purged).
+	var inUseReqIDs []uuid.UUID
+	if err := c.client.CommandRun.Query().
+		Where(commandrun.RequestIDIn(ids...)).
+		Select(commandrun.FieldRequestID).
+		Scan(ctx, &inUseReqIDs); err != nil {
+		return 0, mapError(err)
+	}
+	inUse := make(map[uuid.UUID]struct{}, len(inUseReqIDs))
+	for _, rid := range inUseReqIDs {
+		inUse[rid] = struct{}{}
+	}
+	deletable := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if _, busy := inUse[id]; !busy {
+			deletable = append(deletable, id)
+		}
+	}
+	if len(deletable) == 0 {
+		return 0, nil
+	}
+
+	n, err := c.client.CommandRequest.Delete().
+		Where(
+			commandrequest.IDIn(deletable...),
+			commandrequest.StatusNEQ(commandrequest.StatusPending),
+			agePred,
+		).
+		Exec(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
 func entCommandRequestToStore(e *ent.CommandRequest) *store.CommandRequest {
 	r := &store.CommandRequest{
 		ID:                   e.ID.String(),

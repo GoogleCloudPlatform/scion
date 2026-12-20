@@ -21,12 +21,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/execrunoutput"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/msgaction"
@@ -1815,5 +1818,155 @@ func TestCommandRequest_RepostAfterExpiredUnsweptAndDeleteWithdrawFilters(t *tes
 	}
 	if expReloaded.Status != store.CommandRequestStatusPending {
 		t.Fatalf("expiredUnswept status = %s, want pending (untouched by delete-withdraw)", expReloaded.Status)
+	}
+}
+
+func TestPurgeOldCommandRunsAndRequests(t *testing.T) {
+	ctx := context.Background()
+	cs, projID, agentID := newCommandRequestTestStore(t)
+	projUID := uuid.MustParse(projID)
+	agentUID := uuid.MustParse(agentID)
+	execAgentUID := uuid.New()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	oldTime := cutoff.Add(-2 * time.Hour)
+	olderTime := cutoff.Add(-4 * time.Hour)
+	recentTime := cutoff.Add(2 * time.Hour)
+
+	createReq := func(key string, status commandrequest.Status, createdAt time.Time, resolvedAt *time.Time) uuid.UUID {
+		t.Helper()
+		b := cs.client.CommandRequest.Create().
+			SetProjectID(projUID).
+			SetAgentID(agentUID).
+			SetAgentName("asker").
+			SetKey(key).
+			SetKeyNorm(key).
+			SetVersion(1).
+			SetScript("echo " + key).
+			SetTimeoutS(30).
+			SetCommandSha256(strings.Repeat("a", 64)).
+			SetApproverUserID("user-approver").
+			SetStatus(status).
+			SetCreatedAt(createdAt).
+			SetExpiresAt(createdAt.Add(24 * time.Hour))
+		if resolvedAt != nil {
+			b.SetResolvedAt(*resolvedAt)
+		}
+		row, err := b.Save(ctx)
+		if err != nil {
+			t.Fatalf("create command_request %s: %v", key, err)
+		}
+		return row.ID
+	}
+
+	createRun := func(reqID uuid.UUID, status commandrun.Status, createdAt time.Time, finishedAt *time.Time) uuid.UUID {
+		t.Helper()
+		b := cs.client.CommandRun.Create().
+			SetRequestID(reqID).
+			SetCommandSha256(strings.Repeat("a", 64)).
+			SetScriptLen(8).
+			SetApproverUserID("user-approver").
+			SetExecAgentID(execAgentUID).
+			SetExecProjectID(projUID).
+			SetStatus(status).
+			SetWake(commandrun.WakeNone).
+			SetTimeoutS(30).
+			SetLeaseUntil(createdAt.Add(5 * time.Minute)).
+			SetCreatedAt(createdAt)
+		if finishedAt != nil {
+			b.SetFinishedAt(*finishedAt)
+		}
+		row, err := b.Save(ctx)
+		if err != nil {
+			t.Fatalf("create command_run for %s: %v", reqID, err)
+		}
+		return row.ID
+	}
+
+	// Seed command_requests + command_runs covering terminal, active, and recent states.
+	oldSucceededReq := createReq("old-succeeded", commandrequest.StatusApproved, olderTime, &olderTime)
+	oldSucceededRun := createRun(oldSucceededReq, commandrun.StatusSucceeded, olderTime, &olderTime)
+
+	oldFailedReq := createReq("old-failed", commandrequest.StatusApproved, oldTime, &oldTime)
+	oldFailedRun := createRun(oldFailedReq, commandrun.StatusFailed, oldTime, &oldTime)
+
+	oldUnknownReq := createReq("old-unknown", commandrequest.StatusApproved, oldTime.Add(time.Minute), &oldTime)
+	oldUnknownRun := createRun(oldUnknownReq, commandrun.StatusUnknown, oldTime.Add(time.Minute), &oldTime)
+
+	oldRunningReq := createReq("old-running", commandrequest.StatusApproved, olderTime, &olderTime)
+	oldRunningRun := createRun(oldRunningReq, commandrun.StatusRunning, olderTime, nil)
+
+	recentSucceededReq := createReq("recent-succeeded", commandrequest.StatusApproved, recentTime, &recentTime)
+	recentSucceededRun := createRun(recentSucceededReq, commandrun.StatusSucceeded, recentTime, &recentTime)
+
+	oldDismissedReq := createReq("old-dismissed", commandrequest.StatusDismissed, olderTime, &olderTime)
+	oldExpiredReq := createReq("old-expired", commandrequest.StatusExpired, oldTime, &oldTime)
+	oldPendingReq := createReq("old-pending", commandrequest.StatusPending, olderTime, nil)
+	recentDismissedReq := createReq("recent-dismissed", commandrequest.StatusDismissed, recentTime, &recentTime)
+
+	// Non-positive limit is a no-op.
+	if n, err := cs.PurgeOldCommandRuns(ctx, cutoff, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeOldCommandRuns(limit=0) = (%d, %v), want (0, nil)", n, err)
+	}
+	if n, err := cs.PurgeOldCommandRequests(ctx, cutoff, 0); err != nil || n != 0 {
+		t.Fatalf("PurgeOldCommandRequests(limit=0) = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Purge command_runs in bounded batches of 2 (3 old terminal runs total).
+	n1, err := cs.PurgeOldCommandRuns(ctx, cutoff, 2)
+	if err != nil || n1 != 2 {
+		t.Fatalf("PurgeOldCommandRuns batch 1 = (%d, %v), want (2, nil)", n1, err)
+	}
+	n2, err := cs.PurgeOldCommandRuns(ctx, cutoff, 2)
+	if err != nil || n2 != 1 {
+		t.Fatalf("PurgeOldCommandRuns batch 2 = (%d, %v), want (1, nil)", n2, err)
+	}
+	n3, err := cs.PurgeOldCommandRuns(ctx, cutoff, 2)
+	if err != nil || n3 != 0 {
+		t.Fatalf("PurgeOldCommandRuns batch 3 = (%d, %v), want (0, nil)", n3, err)
+	}
+
+	// Verify deleted vs preserved runs.
+	for _, id := range []uuid.UUID{oldSucceededRun, oldFailedRun, oldUnknownRun} {
+		if _, err := cs.GetCommandRun(ctx, id.String()); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("old terminal run %s should be deleted, got err=%v", id, err)
+		}
+	}
+	for _, id := range []uuid.UUID{oldRunningRun, recentSucceededRun} {
+		if _, err := cs.GetCommandRun(ctx, id.String()); err != nil {
+			t.Fatalf("active/recent run %s should be preserved, got err=%v", id, err)
+		}
+	}
+
+	// Purge command_requests in bounded batches.
+	// Eligible old terminal requests without a remaining command_runs row:
+	// oldSucceededReq, oldFailedReq, oldUnknownReq, oldDismissedReq, oldExpiredReq (5 total).
+	// Preserved: oldRunningReq (still has command_runs row), oldPendingReq (pending),
+	// recentSucceededReq (recent + has run), recentDismissedReq (recent).
+	totalReqs := 0
+	for i := 0; i < 10; i++ {
+		n, err := cs.PurgeOldCommandRequests(ctx, cutoff, 3)
+		if err != nil {
+			t.Fatalf("PurgeOldCommandRequests iter %d: %v", i, err)
+		}
+		totalReqs += n
+		if n == 0 {
+			break
+		}
+	}
+	if totalReqs != 5 {
+		t.Fatalf("total purged command_requests = %d, want 5", totalReqs)
+	}
+
+	for _, id := range []uuid.UUID{oldSucceededReq, oldFailedReq, oldUnknownReq, oldDismissedReq, oldExpiredReq} {
+		if _, err := cs.GetCommandRequest(ctx, id.String()); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("old terminal request %s should be deleted, got err=%v", id, err)
+		}
+	}
+	for _, id := range []uuid.UUID{oldRunningReq, oldPendingReq, recentSucceededReq, recentDismissedReq} {
+		if _, err := cs.GetCommandRequest(ctx, id.String()); err != nil {
+			t.Fatalf("active/pending/recent request %s should be preserved, got err=%v", id, err)
+		}
 	}
 }

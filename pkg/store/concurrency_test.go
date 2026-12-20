@@ -132,6 +132,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockSCIMTokenIssuance,
 		LockChatSearchTrigramIndex,
 		LockMaintenanceClaimReaper,
+		LockLowVolumeRetention,
 		LockJiraHealthCheck,
 	}
 
@@ -283,6 +284,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockTrajectoryGeneration", LockTrajectoryGeneration},
 		{"LockSecretMutation", LockSecretMutation},
 		{"LockJiraHealthCheck", LockJiraHealthCheck},
+		{"LockLowVolumeRetention", LockLowVolumeRetention},
 	}
 
 	// --- Check 1: value uniqueness ---

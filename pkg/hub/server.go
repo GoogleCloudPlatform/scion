@@ -76,6 +76,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/retention"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
@@ -8669,6 +8670,24 @@ func (s *Server) registerSchedulerHandlers() {
 	s.scheduler.RegisterRecurringSingleton("exposed-ports-sweep", 5, store.LockExposedPortsSweep, s.exposedPortsSweepHandler())
 	s.scheduler.RegisterRecurringSingleton("notification-dispatch-sweep", 5, store.LockNotificationDispatchSweep, s.notificationDispatchSweepHandler())
 	s.scheduler.RegisterRecurringSingleton("notification-orphan-gc", 60, store.LockNotificationOrphanGC, s.notificationOrphanGCHandler())
+	// Hourly: bounded retention purge for low-volume terminal/audit tables
+	// (command_runs, command_requests, artifact_event, broker_dispatch).
+	s.scheduler.RegisterRecurringSingleton(
+		retention.LowVolumeJobName,
+		retention.LowVolumeSweepIntervalMinutes,
+		store.LockLowVolumeRetention,
+		retention.NewLowVolumeHandler(retention.LowVolumeDeps{
+			Store: s.store,
+			ArtifactStore: func() retention.ArtifactEventPurger {
+				st := s.ArtifactStore()
+				if st == nil {
+					return nil
+				}
+				return st
+			},
+			Logger: slog.Default(),
+		}),
+	)
 	// Hourly: delete hub-instance registry rows 24 h after their last write.
 	s.registerHubInstancePrune(s.scheduler)
 	// Reconcile stale max_agents_per_broker reservations (ptone/scion#1963),

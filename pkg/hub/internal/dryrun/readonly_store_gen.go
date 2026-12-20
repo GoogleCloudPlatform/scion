@@ -4732,6 +4732,14 @@ func (r *ReadOnlyStore) PurgeOldActionRunOutputs(_ context.Context, _ time.Time)
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) PurgeOldCommandRequests(_ context.Context, _ time.Time, _ int) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeOldCommandRuns(_ context.Context, _ time.Time, _ int) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PurgeOldScheduledEvents(_ context.Context, _ time.Time) (int, error) {
 	return 0, ErrReadOnly
 }
@@ -4757,6 +4765,10 @@ func (r *ReadOnlyStore) PurgeSkill(_ context.Context, _ string) error {
 }
 
 func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeTerminalBrokerDispatches(_ context.Context, _ time.Time, _ int) (int, error) {
 	return 0, ErrReadOnly
 }
 

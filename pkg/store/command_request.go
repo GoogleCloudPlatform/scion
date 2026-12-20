@@ -529,4 +529,17 @@ type CommandRequestStore interface {
 	// PurgeOldActionRunOutputs deletes exec_run_outputs rows with
 	// owner_kind='action_run' whose created_at is older than olderThan.
 	PurgeOldActionRunOutputs(ctx context.Context, olderThan time.Time) (int, error)
+
+	// PurgeOldCommandRuns deletes up to limit terminal command_runs rows
+	// (status in succeeded, failed, unknown, not_started) with finished_at
+	// before the given cutoff, oldest finished_at first. Unfinished and
+	// non-terminal runs are never deleted.
+	PurgeOldCommandRuns(ctx context.Context, before time.Time, limit int) (int, error)
+
+	// PurgeOldCommandRequests deletes up to limit terminal command_requests
+	// rows (status != pending) whose resolved_at is before the given cutoff
+	// (falling back to created_at when resolved_at is null), excluding any
+	// request still referenced by a command_runs row. Pending requests and
+	// rows with an existing command_runs row are never deleted.
+	PurgeOldCommandRequests(ctx context.Context, before time.Time, limit int) (int, error)
 }
