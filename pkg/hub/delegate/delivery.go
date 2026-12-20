@@ -72,7 +72,9 @@ func (h *Handlers) DeliverReply(ctx context.Context, in DeliverReplyInput) (*sto
 		maxPending = store.DefaultMaxDelegatePendingReplies
 	}
 
-	// Persist reply identity durably BEFORE notifying any active session.
+	// Persist message, addressee, and pending reply identity atomically in a
+	// single transaction BEFORE notifying any active session so a denied or
+	// queue-full reply never leaves orphaned rows in messages.
 	reply := &store.DelegatePendingReply{
 		DelegateID:      del.ID,
 		OwnerUserID:     owner.ID,
@@ -83,7 +85,21 @@ func (h *Handlers) DeliverReply(ctx context.Context, in DeliverReplyInput) (*sto
 		ProjectID:       in.SenderAgent.ProjectID,
 		CreatedAt:       time.Now().UTC(),
 	}
-	if err := st.EnqueueDelegateReply(ctx, reply, maxPending); err != nil {
+	if err := st.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.CreateMessage(ctx, in.Message); err != nil {
+			return err
+		}
+		if err := tx.AddAddressee(ctx, &store.MessageAddressee{
+			MessageID:     in.Message.ID,
+			PrincipalKind: PrincipalKind,
+			PrincipalID:   del.ID,
+			Via:           "direct",
+			DeliveryState: "pending",
+		}); err != nil {
+			return err
+		}
+		return tx.EnqueueDelegateReply(ctx, reply, maxPending)
+	}); err != nil {
 		return nil, err
 	}
 

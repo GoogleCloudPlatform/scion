@@ -1150,6 +1150,9 @@ func (h *SCIMHandlers) revokeUserSessionsAndTokensTx(ctx context.Context, tx sto
 	if _, err := tx.RevokeMCPOAuthForUser(ctx, userID, h.d.Now().UTC()); err != nil {
 		return fmt.Errorf("revoke mcp oauth grants: %w", err)
 	}
+	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, userID); err != nil {
+		return fmt.Errorf("purge delegate pending replies: %w", err)
+	}
 	return nil
 }
 

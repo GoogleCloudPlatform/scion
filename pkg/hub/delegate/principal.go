@@ -19,12 +19,17 @@ package delegate
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// ErrDispatcherUnavailable is returned by DispatchToAgent when no agent
+// message dispatcher is configured on the Hub.
+var ErrDispatcherUnavailable = errors.New("agent message dispatcher unavailable")
 
 // PrincipalKind is the canonical principal kind string for personal delegates.
 const PrincipalKind = "delegate"
@@ -64,10 +69,11 @@ type Deps interface {
 	Store() store.Store
 	ExperimentEnabled(name string) bool
 	CallerIdentity(ctx context.Context) principal.Identity
+	RequireSessionCredential(w http.ResponseWriter, ctx context.Context) bool
 	AllowHumanSend(w http.ResponseWriter, ownerUserID string) bool
 	AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
 	AuthorizeOwnerStandingForAgent(ctx context.Context, owner *store.User, target *store.Agent) (bool, string)
-	DispatchToAgent(ctx context.Context, target *store.Agent, msg *messages.StructuredMessage) error
+	DispatchToAgent(ctx context.Context, msgID string, target *store.Agent, msg *messages.StructuredMessage) error
 	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
 	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)
 }

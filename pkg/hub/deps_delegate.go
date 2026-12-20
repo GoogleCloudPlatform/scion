@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -40,6 +41,11 @@ func (d delegateDeps) ExperimentEnabled(name string) bool { return d.s.experimen
 
 func (d delegateDeps) CallerIdentity(ctx context.Context) principal.Identity {
 	return GetIdentityFromContext(ctx)
+}
+
+func (d delegateDeps) RequireSessionCredential(w http.ResponseWriter, ctx context.Context) bool {
+	_, ok := d.s.requireSessionCredentialFor(w, ctx, authzop.ReasonInteractiveState)
+	return ok
 }
 
 func (d delegateDeps) AllowHumanSend(w http.ResponseWriter, ownerUserID string) bool {
@@ -70,11 +76,20 @@ func (d delegateDeps) AuthorizeOwnerStandingForAgent(ctx context.Context, owner 
 	return svc.AuthorizeUserToAgent(ctx, ownerIdent, target)
 }
 
-func (d delegateDeps) DispatchToAgent(ctx context.Context, target *store.Agent, msg *messages.StructuredMessage) error {
+func (d delegateDeps) DispatchToAgent(ctx context.Context, msgID string, target *store.Agent, msg *messages.StructuredMessage) error {
 	if d.s.dispatcher == nil {
-		return nil
+		return hubdelegate.ErrDispatcherUnavailable
 	}
-	return d.s.dispatcher.DispatchAgentMessage(ctx, target, msg.Msg, false, msg)
+	return dispatchWithBrokerRetry(
+		withDispatchMessageID(ctx, msgID),
+		d.s.deliveryMarker(),
+		nil,
+		d.s.dispatcher,
+		target,
+		msg.Msg,
+		false,
+		msg,
+	)
 }
 
 func (d delegateDeps) RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any) {

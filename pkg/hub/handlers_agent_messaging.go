@@ -741,48 +741,9 @@ func (s *Server) resolveOutboundRouting(
 				recipientID = targetAgent.ID
 				def152DerivedRecipient = true
 			} else if addrKind == "delegate" {
-				// Personal live-agent delegate reply (ptone/scion#12181).
-				// Phase 1 is strictly reply-only to existing delegate-initiated DMs.
-				if !s.experimentEnabled(experiments.VoiceMode) {
-					writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
-						"Voice mode is not enabled on this hub", nil)
-					return nil, fmt.Errorf("voice mode disabled")
-				}
-				if !asserted && !convRefResolved {
-					writeError(w, http.StatusForbidden, ErrCodeForbidden,
-						"unsolicited agent-initiated delegate DMs are not permitted", nil)
-					return nil, fmt.Errorf("unsolicited delegate DM rejected")
-				}
-				hasDelegateMsg, hasErr := s.store.ConversationHasDelegateMessage(ctx, convResult.ConversationID, addrID)
-				if hasErr != nil {
-					s.messageLog.Error("delegate reply-only check failed",
-						"conversation_id", convResult.ConversationID, "delegate_id", addrID, "error", hasErr)
-					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-						"failed to verify delegate conversation origin", nil)
-					return nil, hasErr
-				}
-				if !hasDelegateMsg {
-					writeError(w, http.StatusForbidden, ErrCodeForbidden,
-						"Phase 1 delegate DMs are reply-only to existing delegate-initiated conversations", nil)
-					return nil, fmt.Errorf("unsolicited delegate DM rejected")
-				}
-				del, delErr := s.store.GetPersonalDelegate(ctx, addrID)
-				if delErr != nil {
-					if errors.Is(delErr, store.ErrNotFound) {
-						writeError(w, http.StatusForbidden, ErrCodeForbidden,
-							"delegate principal no longer exists", nil)
-						return nil, delErr
-					}
-					s.messageLog.Error("delegate lookup for derived addressee failed",
-						"addr_id", addrID, "error", delErr)
-					writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-						"failed to look up delegate addressee", nil)
-					return nil, delErr
-				}
-				if _, ok, reason := s.delegateArea().CheckOwnerStandingForAgent(ctx, del.OwnerUserID, agent); !ok {
-					writeError(w, http.StatusForbidden, ErrCodeForbidden,
-						"delegate owner no longer authorized for this agent: "+reason, nil)
-					return nil, fmt.Errorf("delegate owner standing denied: %s", reason)
+				del, valErr := validateDelegateDMReply(ctx, s, w, convResult, addrID, agent, asserted, convRefResolved)
+				if valErr != nil {
+					return nil, valErr
 				}
 				delegateID = del.ID
 				recipientID = del.ID
@@ -946,6 +907,15 @@ func (s *Server) resolveOutboundRouting(
 					recipientID = resolvedID
 					userResolved = true
 				}
+				if explicitRecipient && addrKind == "delegate" {
+					del, valErr := validateDelegateDMReply(ctx, s, w, convResult, recipientID, agent, asserted, convRefResolved)
+					if valErr != nil {
+						return nil, valErr
+					}
+					delegateID = del.ID
+					recipientID = del.ID
+					recipient = "delegate:" + del.ID
+				}
 
 				// DEF-168: The affinity re-run that was here (DEF-158) has been
 				// removed. When a conv-ref is resolved, the conversation's own
@@ -1008,6 +978,31 @@ func (s *Server) resolveOutboundRouting(
 			recipientID = resolvedID
 			userResolved = true
 		}
+		if explicitRecipient && addrKind == "delegate" {
+			del, valErr := validateDelegateDMReply(ctx, s, w, convResult, recipientID, agent, asserted, convRefResolved)
+			if valErr != nil {
+				return nil, valErr
+			}
+			delegateID = del.ID
+			recipientID = del.ID
+			recipient = "delegate:" + del.ID
+		}
+	}
+
+	// Fail-closed safety net: a direct conversation naming a delegate peer must
+	// never fall through to deliveryUserBroker or deliveryUserDirect.
+	if convResult != nil && convResult.Kind == "direct" && strings.HasPrefix(convResult.ExternalRef, "dm:") {
+		if kindA, idA, kindB, idB, parseErr := messages.ParseDMKey(convResult.ExternalRef); parseErr == nil {
+			if addrKind, addrID, ok := nonSenderDMSide(ctx, kindA, idA, kindB, idB); ok && addrKind == "delegate" && delegateID == "" {
+				del, valErr := validateDelegateDMReply(ctx, s, w, convResult, addrID, agent, asserted, convRefResolved)
+				if valErr != nil {
+					return nil, valErr
+				}
+				delegateID = del.ID
+				recipientID = del.ID
+				recipient = "delegate:" + del.ID
+			}
+		}
 	}
 
 	if convResult != nil && convResult.Kind == "group" {
@@ -1059,6 +1054,67 @@ func (s *Server) resolveOutboundRouting(
 	result.ExplicitUserRecipient = explicitUserRecipient
 
 	return result, nil
+}
+
+// validateDelegateDMReply enforces all Phase 1 security invariants for an
+// agent reply to a personal delegate DM regardless of whether the agent omitted
+// recipient (S5 derivation) or supplied an explicit recipient/recipient_id (S6):
+//   - hub.voice_mode experiment enabled (404 when off)
+//   - existing asserted/resolved conversation only (403 on unsolicited DM)
+//   - at least one prior delegate-sent message in the conversation (403)
+//   - delegate exists and owning user standing + live agent access pass (403)
+func validateDelegateDMReply(
+	ctx context.Context,
+	s *Server,
+	w http.ResponseWriter,
+	convResult *messaging.ConversationResult,
+	delegateID string,
+	agent *store.Agent,
+	asserted bool,
+	convRefResolved bool,
+) (*store.PersonalDelegate, error) {
+	if !s.experimentEnabled(experiments.VoiceMode) {
+		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return nil, fmt.Errorf("voice mode disabled")
+	}
+	if !asserted && !convRefResolved {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"unsolicited agent-initiated delegate DMs are not permitted", nil)
+		return nil, fmt.Errorf("unsolicited delegate DM rejected")
+	}
+	hasDelegateMsg, hasErr := s.store.ConversationHasDelegateMessage(ctx, convResult.ConversationID, delegateID)
+	if hasErr != nil {
+		s.messageLog.Error("delegate reply-only check failed",
+			"conversation_id", convResult.ConversationID, "delegate_id", delegateID, "error", hasErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"failed to verify delegate conversation origin", nil)
+		return nil, hasErr
+	}
+	if !hasDelegateMsg {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"Phase 1 delegate DMs are reply-only to existing delegate-initiated conversations", nil)
+		return nil, fmt.Errorf("unsolicited delegate DM rejected")
+	}
+	del, delErr := s.store.GetPersonalDelegate(ctx, delegateID)
+	if delErr != nil {
+		if errors.Is(delErr, store.ErrNotFound) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"delegate principal no longer exists", nil)
+			return nil, delErr
+		}
+		s.messageLog.Error("delegate lookup for addressee failed",
+			"addr_id", delegateID, "error", delErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"failed to look up delegate addressee", nil)
+		return nil, delErr
+	}
+	if _, ok, reason := s.delegateArea().CheckOwnerStandingForAgent(ctx, del.OwnerUserID, agent); !ok {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"delegate owner no longer authorized for this agent: "+reason, nil)
+		return nil, fmt.Errorf("delegate owner standing denied: %s", reason)
+	}
+	return del, nil
 }
 
 // nonSenderDMSide returns the DM key participant that is NOT the
@@ -1311,20 +1367,20 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 
 	// A decision prompt is for humans: a recipient that routing resolved to
-	// an agent (an agent DM, or a conversation that is one) is refused.
-	if decisionSend != nil && (outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM) {
-		ValidationError(w, "decisions can be sent only to a user or a conversation, not to an agent",
+	// an agent or personal delegate is refused.
+	if decisionSend != nil && (outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM || result.DeliveryPath == deliveryDelegateDirect) {
+		ValidationError(w, "decisions can be sent only to a user or a conversation, not to an agent or delegate",
 			map[string]interface{}{"field": "recipient"})
 		return
 	}
-	if secretRequestSend != nil && (outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM) {
-		ValidationError(w, "secret requests can be sent only to a user or a conversation, not to an agent",
+	if secretRequestSend != nil && (outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM || result.DeliveryPath == deliveryDelegateDirect) {
+		ValidationError(w, "secret requests can be sent only to a user or a conversation, not to an agent or delegate",
 			map[string]interface{}{"field": "recipient"})
 		return
 	}
 	if commandRequestSend != nil {
-		if outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM {
-			ValidationError(w, "command requests can be sent only to a user or a conversation, not to an agent",
+		if outboundTargetAgentID != "" || result.DeliveryPath == deliveryAgentDM || result.DeliveryPath == deliveryDelegateDirect {
+			ValidationError(w, "command requests can be sent only to a user or a conversation, not to an agent or delegate",
 				map[string]interface{}{"field": "recipient"})
 			return
 		}
@@ -1864,22 +1920,11 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 
 	case deliveryDelegateDirect:
 		// Containerless durable delivery to a user's personal delegate
-		// (ptone/scion#12181): persist message + addressee + pending reply row
-		// BEFORE notifying any active session, with zero Runtime Broker,
-		// container, ChannelRegistry, or webchat_dm dispatch.
-		if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
-			s.messageLog.Error("Failed to persist delegate reply message", "error", err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Failed to persist message", nil)
-			return
-		}
-		_ = s.store.AddAddressee(ctx, &store.MessageAddressee{
-			MessageID:     storeMsg.ID,
-			PrincipalKind: hubdelegate.PrincipalKind,
-			PrincipalID:   result.DelegateID,
-			Via:           "direct",
-			DeliveryState: "pending",
-		})
+		// (ptone/scion#12181): DeliverReply atomically persists the message,
+		// addressee, and pending reply row in a single transaction BEFORE
+		// notifying any active session, leaving zero orphaned rows on denial or
+		// queue-full rejection, with zero Runtime Broker, container,
+		// ChannelRegistry, or webchat_dm dispatch.
 		if _, err := s.delegateArea().DeliverReply(ctx, hubdelegate.DeliverReplyInput{
 			DelegateID:     result.DelegateID,
 			ConversationID: result.ConversationID,

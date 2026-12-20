@@ -2100,6 +2100,11 @@ const (
 // wording, which the decision enum alone does not carry.
 func (s *Server) crossProjectPeerAllowed(ctx context.Context, callerProjectID, peerKind, peerID string, stampedPeerProject *string) (peerDecision, string) {
 	if peerKind == "delegate" {
+		// Delegate peers are user-owned, not project-scoped agents. Historical
+		// read visibility for the participating agent aligns with human DM
+		// history visibility (requiring the experiment to be enabled and the
+		// owning user to be active), while outbound delegate replies and reply
+		// presentation independently enforce live owner project/agent access.
 		if !s.experimentEnabled(experiments.VoiceMode) {
 			return peerDenied403, "voice mode experiment is disabled"
 		}

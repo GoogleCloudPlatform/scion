@@ -521,8 +521,8 @@ func (a *Addressee) Validate() error {
 	if a.MessageID == "" {
 		return fmt.Errorf("addressee message_id is required")
 	}
-	if a.PrincipalKind != "user" && a.PrincipalKind != "agent" {
-		return fmt.Errorf("addressee principal_kind must be user or agent, got %q", a.PrincipalKind)
+	if a.PrincipalKind != "user" && a.PrincipalKind != "agent" && a.PrincipalKind != "delegate" {
+		return fmt.Errorf("addressee principal_kind must be user, agent, or delegate, got %q", a.PrincipalKind)
 	}
 	if a.PrincipalID == "" {
 		return fmt.Errorf("addressee principal_id is required")

@@ -150,6 +150,14 @@ func (h *Handlers) HandleGetDelegate(w http.ResponseWriter, r *http.Request) {
 		apierr.MethodNotAllowed(w, r.Method, http.MethodGet)
 		return
 	}
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
+		return
+	}
 	_, user, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
@@ -304,7 +312,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Msg:                req.Message,
 		Type:               messages.TypeInstruction,
 		AgentID:            targetAgent.ID,
-		DispatchState:      store.MessageDispatchDispatched,
+		DispatchState:      store.MessageDispatchPending,
 		CreatedAt:          now,
 	}
 	if err := st.CreateMessage(ctx, storeMsg); err != nil {
@@ -317,7 +325,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		PrincipalKind: "agent",
 		PrincipalID:   targetAgent.ID,
 		Via:           "direct",
-		DeliveryState: "delivered",
+		DeliveryState: "pending",
 	})
 
 	// Distinct audit attribution recording both owning user (from ctx) and
@@ -341,17 +349,30 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Type:           messages.TypeInstruction,
 		Metadata:       cleanMeta,
 	}
-	status := "sent"
-	if err := h.deps.DispatchToAgent(ctx, targetAgent, structuredMsg); err != nil {
-		status = "persisted_dispatch_error"
+	if err := h.deps.DispatchToAgent(ctx, storeMsg.ID, targetAgent, structuredMsg); err != nil {
+		_ = st.MarkMessageFailed(ctx, storeMsg.ID, err.Error())
+		httpStatus := http.StatusBadGateway
+		if errors.Is(err, ErrDispatcherUnavailable) {
+			httpStatus = http.StatusServiceUnavailable
+		}
+		apierr.WriteError(w, httpStatus, apierr.ErrCodeDeliveryFailed,
+			"Failed to dispatch delegate message to agent", map[string]any{
+				"messageId":      storeMsg.ID,
+				"conversationId": conv.ID,
+				"delegateId":     del.ID,
+				"dmKey":          dmKey,
+				"status":         "failed",
+			})
+		return
 	}
+	_, _ = st.MarkMessageDispatched(ctx, storeMsg.ID)
 
 	writeJSON(w, http.StatusOK, SendMessageResponse{
 		MessageID:      storeMsg.ID,
 		ConversationID: conv.ID,
 		DelegateID:     del.ID,
 		DMKey:          dmKey,
-		Status:         status,
+		Status:         "sent",
 	})
 }
 
@@ -361,6 +382,14 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		apierr.MethodNotAllowed(w, r.Method, http.MethodGet)
+		return
+	}
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
 		return
 	}
 	callerIdent, user, ok := h.requireActiveUser(w, r)
@@ -449,7 +478,15 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callerIdent, user, ok := h.requireActiveUser(w, r)
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
+		return
+	}
+	_, user, ok := h.requireActiveUser(w, r)
 	if !ok {
 		return
 	}
@@ -490,23 +527,20 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Recheck live target access before mutating presentation/ack state.
-	senderAgent, err := st.GetAgent(ctx, rep.SenderAgentID)
-	if err != nil || senderAgent == nil || !senderAgent.DeletedAt.IsZero() {
-		apierr.Forbidden(w)
-		return
-	}
-	if allowed, _ := h.deps.AuthorizeCallerToAgent(ctx, callerIdent, senderAgent); !allowed {
-		apierr.Forbidden(w)
-		return
-	}
-
+	// State transitions (presented/acknowledged) return only {id, state} with
+	// zero message body or metadata, so the owning user can always discard or
+	// acknowledge pending replies even if the replying agent was later deleted
+	// or became inaccessible, preventing queue wedging.
 	now := time.Now().UTC()
 	if req.Action == store.DelegateReplyStatePresented {
 		if err := st.MarkDelegateReplyPresented(ctx, rep.ID, now); err != nil {
 			apierr.NotFound(w, "DelegateReply")
 			return
 		}
+		h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
+			"state":      store.DelegateReplyStatePresented,
+			"message_id": rep.MessageID,
+		})
 		writeJSON(w, http.StatusOK, AckReplyResponse{ID: rep.ID, State: store.DelegateReplyStatePresented})
 		return
 	}
@@ -515,6 +549,10 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 		apierr.NotFound(w, "DelegateReply")
 		return
 	}
+	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
+		"state":      store.DelegateReplyStateAcknowledged,
+		"message_id": rep.MessageID,
+	})
 	writeJSON(w, http.StatusOK, AckReplyResponse{ID: rep.ID, State: store.DelegateReplyStateAcknowledged})
 }
 

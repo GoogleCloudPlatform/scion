@@ -19,7 +19,10 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -40,11 +43,15 @@ type spyDelegateDispatcher struct {
 	AgentDispatcher
 	mu         sync.Mutex
 	dispatched []*messages.StructuredMessage
+	err        error
 }
 
 func (d *spyDelegateDispatcher) DispatchAgentMessage(_ context.Context, _ *store.Agent, _ string, _ bool, sm *messages.StructuredMessage) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.err != nil {
+		return d.err
+	}
 	if sm != nil {
 		cp := *sm
 		d.dispatched = append(d.dispatched, &cp)
@@ -400,4 +407,265 @@ func TestDelegate_EndToEndAndSecurityInvariants(t *testing.T) {
 		require.Equal(t, http.StatusOK, r.Code, "unexpected status before rate limit: %s", r.Body.String())
 	}
 	assert.True(t, got429, "delegate outbound sends must be rate-limited within owning user's human send budget")
+}
+
+func mintDelegateTestUAT(t *testing.T, s store.Store, userID, projectID string, scopes []string) string {
+	t.Helper()
+	raw := "scion_pat_" + uuid.NewString()
+	sum := sha256.Sum256([]byte(raw))
+	exp := time.Now().Add(time.Hour)
+	require.NoError(t, s.CreateUserAccessToken(context.Background(), &store.UserAccessToken{
+		ID:        uuid.NewString(),
+		UserID:    userID,
+		Name:      "delegate-test-uat",
+		Prefix:    raw[:14],
+		KeyHash:   hex.EncodeToString(sum[:]),
+		ProjectID: projectID,
+		Scopes:    scopes,
+		ExpiresAt: &exp,
+		Created:   time.Now(),
+	}))
+	return raw
+}
+
+func doDelegateBearerRequest(t *testing.T, srv *Server, method, path, bearer string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDelegate_ExplicitRecipientGuardsSessionOnlyDispatchAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	spyDisp := &spyDelegateDispatcher{}
+	srv.dispatcher = spyDisp
+
+	admin := &store.User{ID: uuid.NewString(), Email: "del2-admin@example.com", DisplayName: "Admin", Role: "admin", Status: store.UserStatusActive}
+	alice := &store.User{ID: uuid.NewString(), Email: "del2-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
+	require.NoError(t, s.CreateUser(ctx, admin))
+	require.NoError(t, s.CreateUser(ctx, alice))
+
+	superRole, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: superRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      admin.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+	bindPricingTestSystemRole(t, s, alice.ID, store.SystemRoleHubMember)
+
+	projA := &store.Project{ID: uuid.NewString(), Name: "Voice Proj A", Slug: "voice-proj-a"}
+	projB := &store.Project{ID: uuid.NewString(), Name: "Voice Proj B", Slug: "voice-proj-b"}
+	require.NoError(t, s.CreateProject(ctx, projA))
+	require.NoError(t, s.CreateProject(ctx, projB))
+	aliceProjABinding := bindProjectRoleForDelegateTest(t, s, alice.ID, projA.ID, store.ProjectRoleMember)
+	bindProjectRoleForDelegateTest(t, s, alice.ID, projB.ID, store.ProjectRoleMember)
+
+	agentA := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "agent-a",
+		Name:        "Agent A",
+		ProjectID:   projA.ID,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentA))
+	agentTok, err := srv.GenerateAgentToken(agentA.ID, projA.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	// --- Session-only enforcement & UAT boundary checks ---
+	uatProjAReadOnly := mintDelegateTestUAT(t, s, alice.ID, projA.ID, []string{"project:read"})
+	uatProjAMsg := mintDelegateTestUAT(t, s, alice.ID, projA.ID, []string{"project:read", "agent:message"})
+	uatProjBMsg := mintDelegateTestUAT(t, s, alice.ID, projB.ID, []string{"project:read", "agent:message"})
+
+	// Scoped UATs must be refused on session-only routes (GET /delegate, GET /replies, POST /replies/{id}/ack).
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate", uatProjAReadOnly, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", uatProjAMsg, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+uuid.NewString()+"/ack", uatProjAMsg, map[string]any{"action": "acknowledged"}).Code)
+
+	// On POST /api/v1/delegate/messages, UAT without agent:message or scoped to another project is denied;
+	// UAT scoped to projA with agent:message succeeds.
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", uatProjAReadOnly, map[string]any{
+		"agentId": agentA.ID,
+		"message": "missing scope",
+	}).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", uatProjBMsg, map[string]any{
+		"agentId": agentA.ID,
+		"message": "wrong project boundary",
+	}).Code)
+	uatSendRec := doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", uatProjAMsg, map[string]any{
+		"agentId": agentA.ID,
+		"message": "in-boundary UAT send",
+	})
+	require.Equal(t, http.StatusOK, uatSendRec.Code, uatSendRec.Body.String())
+	var sendResp hubdelegate.SendMessageResponse
+	require.NoError(t, json.Unmarshal(uatSendRec.Body.Bytes(), &sendResp))
+	sentRow, err := s.GetMessage(ctx, sendResp.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, sentRow.DispatchState)
+
+	// --- Dispatch failure & nil dispatcher state handling ---
+	spyDisp.err = errors.New("broker connection refused")
+	failRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", alice, map[string]any{
+		"agentId": agentA.ID,
+		"message": "broker fails",
+	})
+	assert.Equal(t, http.StatusBadGateway, failRec.Code)
+	spyDisp.err = nil
+
+	srv.dispatcher = nil
+	nilDispRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", alice, map[string]any{
+		"agentId": agentA.ID,
+		"message": "nil dispatcher",
+	})
+	assert.Equal(t, http.StatusServiceUnavailable, nilDispRec.Code)
+	var errBody struct {
+		Error struct {
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(nilDispRec.Body.Bytes(), &errBody))
+	failedMsgID, _ := errBody.Error.Details["messageId"].(string)
+	require.NotEmpty(t, failedMsgID)
+	failedRow, err := s.GetMessage(ctx, failedMsgID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchFailed, failedRow.DispatchState)
+	srv.dispatcher = spyDisp
+
+	// --- Explicit recipient_id cannot bypass delegate DM guards ---
+	// 1. Unsolicited DM (no delegate-sent message) with explicit recipient_id + conversation_id and conversation_ref.
+	unsolicitedDelID := uuid.NewString()
+	unsolicitedKey, err := messages.DMConversationKey("agent", agentA.ID, "delegate", unsolicitedDelID)
+	require.NoError(t, err)
+	unsolicitedConv, err := s.UpsertConversationByExternalRef(ctx, &store.Conversation{
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: unsolicitedKey,
+	})
+	require.NoError(t, err)
+	for _, body := range []map[string]any{
+		{"conversation_id": unsolicitedConv.ID, "recipient_id": unsolicitedDelID, "msg": "bypass 1"},
+		{"conversation_ref": "conv:" + unsolicitedConv.ID, "recipient_id": unsolicitedDelID, "recipient": "delegate:" + unsolicitedDelID, "msg": "bypass 2"},
+	} {
+		rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentTok, body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	}
+
+	// 2. Experiment OFF with explicit recipient_id + conversation_id must return 404.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
+	expOffRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentTok, map[string]any{
+		"conversation_id": sendResp.ConversationID,
+		"recipient_id":    sendResp.DelegateID,
+		"recipient":       "delegate:" + sendResp.DelegateID,
+		"msg":             "experiment off bypass",
+	})
+	assert.Equal(t, http.StatusNotFound, expOffRec.Code, expOffRec.Body.String())
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	// 3. Interactive prompts (decisions / secret_request / command_request) are rejected on delegate DM.
+	promptRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentTok, map[string]any{
+		"conversation_ref": "conv:" + sendResp.ConversationID,
+		"msg":              "pick one",
+		"decisions": []map[string]any{
+			{"id": "d1", "question": "Proceed?", "choices": []string{"Yes", "No"}},
+		},
+	})
+	assert.Equal(t, http.StatusBadRequest, promptRec.Code, promptRec.Body.String())
+
+	// 4. Valid delegate DM reply with explicit recipient_id routes through deliveryDelegateDirect.
+	validExplicitRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentTok, map[string]any{
+		"conversation_id": sendResp.ConversationID,
+		"recipient_id":    sendResp.DelegateID,
+		"recipient":       "delegate:" + sendResp.DelegateID,
+		"msg":             "explicit recipient_id reply",
+	})
+	require.Equal(t, http.StatusOK, validExplicitRec.Code, validExplicitRec.Body.String())
+
+	repliesRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil)
+	require.Equal(t, http.StatusOK, repliesRec.Code)
+	var listResp hubdelegate.ListRepliesResponse
+	require.NoError(t, json.Unmarshal(repliesRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Replies, 1)
+	assert.Equal(t, "explicit recipient_id reply", listResp.Replies[0].Body)
+	replyID := listResp.Replies[0].ID
+
+	// --- Denied reply leaves zero orphaned rows in messages; owner can ack unreachable reply + audit recorded ---
+	msgsBefore, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: sendResp.ConversationID}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	countBefore := len(msgsBefore.Items)
+
+	// Revoke Alice's project access.
+	require.NoError(t, s.DeleteRoleBinding(ctx, aliceProjABinding))
+	deniedReplyRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentTok, map[string]any{
+		"conversation_id": sendResp.ConversationID,
+		"recipient_id":    sendResp.DelegateID,
+		"msg":             "must not persist when revoked",
+	})
+	assert.Equal(t, http.StatusForbidden, deniedReplyRec.Code)
+
+	msgsAfterDenied, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: sendResp.ConversationID}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	assert.Equal(t, countBefore, len(msgsAfterDenied.Items), "denied delegate reply must leave zero orphaned message rows")
+
+	// Owner can still ack/clear the pending reply even after losing project access, and ack emits audit.
+	ackUnreachableRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+replyID+"/ack", alice, map[string]any{
+		"action": "acknowledged",
+	})
+	require.Equal(t, http.StatusOK, ackUnreachableRec.Code, ackUnreachableRec.Body.String())
+
+	ackAudits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		TargetID: replyID,
+		Limit:    10,
+	})
+	require.NoError(t, err)
+	foundAckAudit := false
+	for _, a := range ackAudits {
+		if a.MutationType == "delegate.replies.ack" {
+			foundAckAudit = true
+			assert.Equal(t, "user", a.ActorPrincipalKind)
+			assert.Equal(t, alice.ID, a.ActorPrincipalID)
+			assert.Equal(t, "delegate", a.ExecutorKind)
+			assert.Equal(t, sendResp.DelegateID, a.ExecutorID)
+		}
+	}
+	assert.True(t, foundAckAudit, "expected delegate.replies.ack audit record")
+
+	// --- User deletion purges pending replies and removes PersonalDelegate ---
+	charlie := &store.User{ID: uuid.NewString(), Email: "del2-charlie@example.com", DisplayName: "Charlie", Role: "member", Status: store.UserStatusActive}
+	require.NoError(t, s.CreateUser(ctx, charlie))
+	bindPricingTestSystemRole(t, s, charlie.ID, store.SystemRoleHubMember)
+	charlieDel, err := s.GetOrCreatePersonalDelegate(ctx, charlie.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.EnqueueDelegateReply(ctx, &store.DelegatePendingReply{
+		DelegateID:      charlieDel.ID,
+		OwnerUserID:     charlie.ID,
+		ConversationID:  uuid.NewString(),
+		MessageID:       uuid.NewString(),
+		SenderAgentID:   agentA.ID,
+		SenderAgentSlug: agentA.Slug,
+	}, 10))
+
+	delUserRec := doDelegateUserRequest(t, srv, http.MethodDelete, "/api/v1/users/"+charlie.ID, admin, nil)
+	require.Equal(t, http.StatusNoContent, delUserRec.Code, delUserRec.Body.String())
+
+	_, err = s.GetPersonalDelegateByOwner(ctx, charlie.ID)
+	assert.True(t, errors.Is(err, store.ErrNotFound), "user deletion must delete PersonalDelegate")
+	remCharlie, err := s.ListDelegatePendingReplies(ctx, charlieDel.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, remCharlie, "user deletion must purge pending delegate replies")
 }
