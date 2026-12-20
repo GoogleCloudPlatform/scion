@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/google/uuid"
 )
 
 const (
@@ -146,7 +147,11 @@ func (svc Service) HandleCompileTriggerPreset(w http.ResponseWriter, r *http.Req
 		// Authorize project read BEFORE any provider call or store lookup.
 		// Cross-project agent identities are refused before GetProject so they
 		// cannot probe project existence across projects.
-		if agentIdent := svc.agentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != projectID {
+		canonicalProjectID := projectID
+		if parsed, err := uuid.Parse(projectID); err == nil {
+			canonicalProjectID = parsed.String()
+		}
+		if agentIdent := svc.agentIdentityFromContext(ctx); agentIdent != nil && agentIdent.ProjectID() != canonicalProjectID {
 			apierr.Forbidden(w)
 			return
 		}
@@ -188,7 +193,7 @@ func (svc Service) HandleCompileTriggerPreset(w http.ResponseWriter, r *http.Req
 		// SECURITY-GATE: CheckAccess — verify read access to the project
 		if decision := authzSvc.CheckAccess(ctx, identity, authz.ProjectResource(project), authzkernel.ActionRead); !decision.Allowed {
 			if scoped, ok := identity.(*principal.ScopedUserIdentity); ok && scoped != nil {
-				if b := scoped.Boundary(); b.Kind == principal.BoundaryKindProject && b.ProjectID == projectID && !scoped.HasScope("project:read") {
+				if b := scoped.Boundary(); b.Kind == principal.BoundaryKindProject && b.ProjectID == project.ID && !scoped.HasScope("project:read") {
 					apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
 						"Missing required scope: project:read", nil)
 					return

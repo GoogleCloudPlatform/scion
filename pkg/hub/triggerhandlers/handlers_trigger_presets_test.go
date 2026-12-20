@@ -717,6 +717,9 @@ func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
 
 	projA := hubtestutil.TID("preset-proj-a")
 	projB := hubtestutil.TID("preset-proj-b")
+	projAUpper := strings.ToUpper(projA)
+	projBUpper := strings.ToUpper(projB)
+	require.NotEqual(t, projA, projAUpper, "test requires a UUID with alphabetic hex digits so upper-case differs from canonical")
 	for _, p := range []struct {
 		id   string
 		name string
@@ -735,26 +738,37 @@ func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
 		bindProjectRoleForTriggerTest(t, s, p.id, member.ID, store.ProjectRoleMember)
 	}
 
-	compileBody, err := json.Marshal(map[string]any{
-		"preset":     "github.command",
-		"fields":     map[string]any{"command": "review"},
-		"project_id": projA,
-	})
-	require.NoError(t, err)
+	agentID := hubtestutil.TID("preset-scoped-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "worker",
+		Name:      "worker",
+		ProjectID: projA,
+		Phase:     "running",
+		OwnerID:   member.ID,
+	}))
+
+	makeCompileBody := func(projectID string) []byte {
+		t.Helper()
+		b, err := json.Marshal(map[string]any{
+			"preset":     "github.command",
+			"fields":     map[string]any{"command": "review"},
+			"project_id": projectID,
+		})
+		require.NoError(t, err)
+		return b
+	}
+	compileBody := makeCompileBody(projA)
 
 	// Reference 404 body for a nonexistent project to verify anti-enumeration parity.
-	missingBody, err := json.Marshal(map[string]any{
-		"preset":     "github.command",
-		"fields":     map[string]any{"command": "review"},
-		"project_id": hubtestutil.TID("preset-proj-missing"),
-	})
-	require.NoError(t, err)
+	missingBody := makeCompileBody(hubtestutil.TID("preset-proj-missing"))
 	missingRec := doTriggerRawReq(t, deps, svc, memberAuth, http.MethodPost, "/api/v1/trigger-presets/compile", missingBody)
 	require.Equal(t, http.StatusNotFound, missingRec.Code)
 	wantNotFoundBody := missingRec.Body.String()
 
 	cases := []struct {
 		name        string
+		projectID   string
 		identity    principal.Identity
 		wantStatus  int
 		wantCode    string
@@ -762,6 +776,17 @@ func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
 	}{
 		{
 			name: "project_bound_without_project_read",
+			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
+				Kind:      principal.BoundaryKindProject,
+				ProjectID: projA,
+			}, "trigger:create"),
+			wantStatus:  http.StatusForbidden,
+			wantCode:    apierr.ErrCodeForbidden,
+			wantMessage: "Missing required scope: project:read",
+		},
+		{
+			name:      "project_bound_without_project_read_uppercase_uuid",
+			projectID: projAUpper,
 			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
 				Kind:      principal.BoundaryKindProject,
 				ProjectID: projA,
@@ -814,11 +839,53 @@ func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
 			}, "project:read", "trigger:create"),
 			wantStatus: http.StatusOK,
 		},
+		{
+			// An agent targeting its own project with a non-canonical (upper-case)
+			// UUID spelling must pass the pre-GetProject cross-project guard and
+			// compile when it holds project:read (before canonicalisation, raw
+			// string inequality rejected it with 403 Insufficient permissions).
+			name:      "agent_same_project_uppercase_uuid",
+			projectID: projAUpper,
+			identity: &fakeAgentIdentity{
+				id:        agentID,
+				projectID: projA,
+				scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:      "agent_other_project_uppercase_uuid",
+			projectID: projBUpper,
+			identity: &fakeAgentIdentity{
+				id:        agentID,
+				projectID: projA,
+				scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+			},
+			wantStatus:  http.StatusForbidden,
+			wantCode:    apierr.ErrCodeForbidden,
+			wantMessage: "Insufficient permissions",
+		},
+		{
+			name:      "agent_unparsable_project_id",
+			projectID: "not-a-uuid",
+			identity: &fakeAgentIdentity{
+				id:        agentID,
+				projectID: projA,
+				scopes:    []principal.AgentTokenScope{principal.ScopeProjectRead},
+			},
+			wantStatus:  http.StatusForbidden,
+			wantCode:    apierr.ErrCodeForbidden,
+			wantMessage: "Insufficient permissions",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := doTriggerRawReq(t, deps, svc, tc.identity, http.MethodPost, "/api/v1/trigger-presets/compile", compileBody)
+			body := compileBody
+			if tc.projectID != "" {
+				body = makeCompileBody(tc.projectID)
+			}
+			rr := doTriggerRawReq(t, deps, svc, tc.identity, http.MethodPost, "/api/v1/trigger-presets/compile", body)
 			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
 
 			if tc.wantStatus == http.StatusOK {
