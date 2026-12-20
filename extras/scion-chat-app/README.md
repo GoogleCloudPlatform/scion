@@ -14,6 +14,7 @@ A standalone service that bridges Google Chat (and future Slack) with the Scion 
 
 ## Prerequisites
 
+- **Platform:** Unix host (Linux or macOS). This plugin is Unix-only and does not build for `GOOS=windows` because inbound attachment writes rely on Unix-only `projectfs.WriteAttachment`.
 - Go 1.25+
 - A running Scion Hub instance
 - A GCP project with the Google Chat API enabled

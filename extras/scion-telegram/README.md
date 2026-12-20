@@ -7,6 +7,7 @@ Telegram message broker plugin for the Scion hub. Runs as a [go-plugin](https://
 
 ## Prerequisites
 
+- **Platform:** Unix host (Linux or macOS). This plugin is Unix-only and does not build for `GOOS=windows` because inbound attachment writes rely on Unix-only `projectfs.WriteAttachment`.
 - Scion hub running with FanOutBroker support (`server.message_broker.types`)
 - A Telegram account to create a bot via [@BotFather](https://t.me/BotFather)
 - Public HTTPS URL for the hub (required for webhook mode)
