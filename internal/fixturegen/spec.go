@@ -262,6 +262,14 @@ func Spec() []TableFixture {
 				"expires_at": baseTime.Add(7 * 24 * time.Hour),
 			},
 		}},
+		{Table: "pending_secret_held_refs", Rows: []row{
+			{ // an externally held pending secret reference tracked for orphan sweep
+				"id":         "5ec20000-0000-0000-0000-000000000001",
+				"pending_id": "5ec10000-0000-0000-0000-000000000001",
+				"value_ref":  "gcpsm:projects/fixture-project/secrets/scion-fixture00000-pending-5ec10000-0000-0000-0000-000000000001",
+				"created_at": baseTime,
+			},
+		}},
 		{Table: "templates", Rows: []row{
 			{
 				"id": "7e000000-0000-0000-0000-000000000001", "name": "claude", "slug": "claude",
