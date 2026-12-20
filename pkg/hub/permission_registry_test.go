@@ -426,6 +426,9 @@ func TestArtifactPermissionsConsumedUnlessReserved(t *testing.T) {
 		"PermissionManage":        artifacts.PermissionManage,
 		"PermissionSteward":       artifacts.PermissionSteward,
 		"PermissionRequestReview": artifacts.PermissionRequestReview,
+		"PermissionAppPublish":    artifacts.PermissionAppPublish,
+		"PermissionAppInvoke":     artifacts.PermissionAppInvoke,
+		"PermissionAppRespond":    artifacts.PermissionAppRespond,
 	}
 	uses := artifactPermissionUses(t, constants, isSeedRoleTable)
 	seen := map[string]bool{}

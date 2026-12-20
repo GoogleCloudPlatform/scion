@@ -935,10 +935,6 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact or does not own the request",
 		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
 	},
-	{OperationID: "artifact.app.respond", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}/response"}: {
-		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and restricted to the owning agent principal with artifact.app.respond",
-		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
-	},
 	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/comments"}: {
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT comment reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
