@@ -2337,7 +2337,9 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
-    this.reactionsStore.cancelPendingDelays();
+    if (this.reactionsStore.cancelPendingDelays() && this.isConnected) {
+      this.requestUpdate();
+    }
     stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
 
@@ -2447,7 +2449,9 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
-    this.reactionsStore.cancelPendingDelays();
+    if (this.reactionsStore.cancelPendingDelays() && this.isConnected) {
+      this.requestUpdate();
+    }
     stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
     this.clearSeenState();
@@ -2673,7 +2677,9 @@ export class ScionChatThread extends LitElement {
     stateManager.removeEventListener('chat-message-edited', this._v2EditHandler);
     stateManager.removeEventListener('chat-message-deleted', this._v2DeleteHandler);
     stateManager.removeEventListener('chat-message-reactions', this._v2ReactionsHandler);
-    this.reactionsStore.cancelPendingDelays();
+    if (this.reactionsStore.cancelPendingDelays() && this.isConnected) {
+      this.requestUpdate();
+    }
     stateManager.removeEventListener('agents-updated', this._v2AgentsUpdatedHandler);
     this.unsubscribeDecisionUpdated();
   }

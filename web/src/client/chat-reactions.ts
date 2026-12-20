@@ -381,14 +381,26 @@ export class ChatReactionsStore {
     return this.byMessage.get(messageId);
   }
 
-  /** Cancel all pending live trigger-reaction display-delay timers. */
-  cancelPendingDelays(): void {
+  /**
+   * Cancel all pending live trigger-reaction display-delay timers and recompute
+   * affected messages so their visible state reflects the full server snapshot.
+   * Returns `true` if any pending holds were cleared.
+   */
+  cancelPendingDelays(): boolean {
+    if (this.heldActors.size === 0) {
+      return false;
+    }
+    const affectedMessageIds = Array.from(this.heldActors.keys());
     for (const perMsg of this.heldActors.values()) {
       for (const entry of perMsg.values()) {
         clearTimeout(entry.timer);
       }
     }
     this.heldActors.clear();
+    for (const messageId of affectedMessageIds) {
+      this.recompute(messageId);
+    }
+    return true;
   }
 
   private cancelPendingDelaysForMessage(messageId: string): void {

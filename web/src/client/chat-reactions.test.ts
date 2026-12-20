@@ -1090,4 +1090,238 @@ describe('trigger-placed reaction display delay', () => {
     vi.advanceTimersByTime(5000);
     expect(onRelease).not.toHaveBeenCalled();
   });
+
+  it('recomputes affected messages on cancelPendingDelays so held reactions become visible without further events', () => {
+    const store = new ChatReactionsStore();
+    const onRelease = vi.fn();
+
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-cancel-visible',
+        rev: 1,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'agent', id: 'agent-1', name: 'Helper', source: 'trigger:trig-1' },
+        reactions: {
+          rev: 1,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 1,
+              actors: [
+                {
+                  kind: 'agent',
+                  id: 'agent-1',
+                  name: 'Helper',
+                  reactedAt: '2026-12-20T00:00:00Z',
+                  source: 'trigger:trig-1',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      'me',
+      onRelease
+    );
+
+    expect(store.get('msg-cancel-visible')?.items).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Cancelling pending delays clears timers and reveals the server snapshot without any further event.
+    store.cancelPendingDelays();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(store.get('msg-cancel-visible')?.items).toHaveLength(1);
+    expect(store.get('msg-cancel-visible')?.items[0]).toMatchObject({
+      emoji: '👍',
+      count: 1,
+    });
+    expect(store.get('msg-cancel-visible')?.items[0].actors.map((a) => a.id)).toEqual(['agent-1']);
+
+    vi.advanceTimersByTime(5000);
+    expect(onRelease).not.toHaveBeenCalled();
+  });
+
+  it('preserves server summary counts when another actor adds while trigger reaction is held and then releases', () => {
+    const store = new ChatReactionsStore();
+    const onRelease = vi.fn();
+    const delayMs = computeTriggerReactionDelayMs('msg-ord-a', 'agent-t', '👍');
+
+    const actorT = {
+      kind: 'agent' as const,
+      id: 'agent-t',
+      name: 'TriggerBot',
+      reactedAt: '2026-12-20T00:00:00Z',
+      source: 'trigger:trig-1',
+    };
+    const actorH = {
+      kind: 'user' as const,
+      id: 'user-h',
+      name: 'Hannah',
+      reactedAt: '2026-12-20T00:00:01Z',
+    };
+
+    // Step 1: trigger T adds 👍 (held).
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-a',
+        rev: 1,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'agent', id: 'agent-t', name: 'TriggerBot', source: 'trigger:trig-1' },
+        reactions: {
+          rev: 1,
+          items: [{ emoji: '👍', name: '+1', count: 1, actors: [actorT] }],
+        },
+      },
+      'me',
+      onRelease
+    );
+    expect(store.get('msg-ord-a')?.items).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Step 2: human H adds 👍 while T is held -> displayed count is 1 (H only).
+    vi.advanceTimersByTime(100);
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-a',
+        rev: 2,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'user', id: 'user-h', name: 'Hannah' },
+        reactions: {
+          rev: 2,
+          items: [{ emoji: '👍', name: '+1', count: 2, actors: [actorT, actorH] }],
+        },
+      },
+      'me'
+    );
+    expect(store.get('msg-ord-a')?.items).toHaveLength(1);
+    expect(store.get('msg-ord-a')?.items[0]).toMatchObject({ emoji: '👍', count: 1 });
+    expect(store.get('msg-ord-a')?.items[0].actors.map((a) => a.id)).toEqual(['user-h']);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Step 3: T's hold releases -> displayed count equals server summary (2: T and H).
+    vi.advanceTimersByTime(delayMs - 100);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(store.get('msg-ord-a')?.items).toHaveLength(1);
+    expect(store.get('msg-ord-a')?.items[0]).toMatchObject({ emoji: '👍', count: 2 });
+    expect(store.get('msg-ord-a')?.items[0].actors.map((a) => a.id)).toEqual(['agent-t', 'user-h']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('prevents double counting and resurrection when a held trigger reaction is removed before release and re-added', () => {
+    const store = new ChatReactionsStore();
+    const onReleaseFirst = vi.fn();
+    const onReleaseSecond = vi.fn();
+
+    const actorT = {
+      kind: 'agent' as const,
+      id: 'agent-t',
+      name: 'TriggerBot',
+      reactedAt: '2026-12-20T00:00:00Z',
+      source: 'trigger:trig-1',
+    };
+    const actorH = {
+      kind: 'user' as const,
+      id: 'user-h',
+      name: 'Hannah',
+      reactedAt: '2026-12-20T00:00:01Z',
+    };
+
+    // 1. Trigger T adds 👍 (held) -> displayed count 0.
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-b',
+        rev: 1,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'agent', id: 'agent-t', name: 'TriggerBot', source: 'trigger:trig-1' },
+        reactions: {
+          rev: 1,
+          items: [{ emoji: '👍', name: '+1', count: 1, actors: [actorT] }],
+        },
+      },
+      'me',
+      onReleaseFirst
+    );
+    expect(store.get('msg-ord-b')?.items).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 2. Human H adds 👍 -> displayed count 1.
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-b',
+        rev: 2,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'user', id: 'user-h', name: 'Hannah' },
+        reactions: {
+          rev: 2,
+          items: [{ emoji: '👍', name: '+1', count: 2, actors: [actorT, actorH] }],
+        },
+      },
+      'me'
+    );
+    expect(store.get('msg-ord-b')?.items[0]).toMatchObject({ emoji: '👍', count: 1 });
+
+    // 3. Trigger T removes 👍 before release -> displayed count stays 1, 0 timers.
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-b',
+        rev: 3,
+        op: 'remove',
+        emoji: '👍',
+        actor: { kind: 'agent', id: 'agent-t', name: 'TriggerBot' },
+        reactions: {
+          rev: 3,
+          items: [{ emoji: '👍', name: '+1', count: 1, actors: [actorH] }],
+        },
+      },
+      'me'
+    );
+    expect(store.get('msg-ord-b')?.items[0]).toMatchObject({ emoji: '👍', count: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 4. Advance 2s past original delay -> no resurrection, count still 1.
+    vi.advanceTimersByTime(2000);
+    expect(onReleaseFirst).not.toHaveBeenCalled();
+    expect(store.get('msg-ord-b')?.items[0]).toMatchObject({ emoji: '👍', count: 1 });
+    expect(store.get('msg-ord-b')?.items[0].actors.map((a) => a.id)).toEqual(['user-h']);
+
+    // 5. Trigger T re-adds 👍 -> held again, displayed count still 1.
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-ord-b',
+        rev: 4,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'agent', id: 'agent-t', name: 'TriggerBot', source: 'trigger:trig-1' },
+        reactions: {
+          rev: 4,
+          items: [{ emoji: '👍', name: '+1', count: 2, actors: [actorH, actorT] }],
+        },
+      },
+      'me',
+      onReleaseSecond
+    );
+    expect(store.get('msg-ord-b')?.items[0]).toMatchObject({ emoji: '👍', count: 1 });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 6. Advance 1.5s -> released once, final count 2 matching server summary, 0 timers left.
+    vi.advanceTimersByTime(1500);
+    expect(onReleaseFirst).not.toHaveBeenCalled();
+    expect(onReleaseSecond).toHaveBeenCalledTimes(1);
+    expect(store.get('msg-ord-b')?.items[0]).toMatchObject({ emoji: '👍', count: 2 });
+    expect(store.get('msg-ord-b')?.items[0].actors.map((a) => a.id)).toEqual(['user-h', 'agent-t']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
