@@ -82,8 +82,9 @@ export const VENDOR_MARKS: Readonly<Record<string, VendorMark>> = {
 /** The mark of a custom or unresolved harness (no `harnessVendor`). */
 export const UNKNOWN_VENDOR_MARK: VendorMark = { label: 'Unknown', src: unknownMark };
 
-/** Model size alias to its chip text and its full word for the tooltip. */
+/** Model alias to its chip text and its full word for the tooltip. */
 export const MODEL_SIZE_CHIPS: Readonly<Record<string, { chip: string; label: string }>> = {
+  auto: { chip: 'Auto', label: 'Auto' },
   small: { chip: 'S', label: 'Small' },
   medium: { chip: 'M', label: 'Medium' },
   large: { chip: 'L', label: 'Large' },

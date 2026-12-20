@@ -2100,6 +2100,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private defaultModel = '';
   @state() private defaultModelSelection:
     | ''
+    | 'auto'
     | 'small'
     | 'medium'
     | 'large'
@@ -3532,8 +3533,8 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.defaultModel = data.default_model || '';
     if (this.defaultModel) {
       const dm = normalizeModelAlias(this.defaultModel);
-      if (['small', 'medium', 'large', 'extra-large'].includes(dm)) {
-        this.defaultModelSelection = dm as 'small' | 'medium' | 'large' | 'extra-large';
+      if (['auto', 'small', 'medium', 'large', 'extra-large'].includes(dm)) {
+        this.defaultModelSelection = dm as 'auto' | 'small' | 'medium' | 'large' | 'extra-large';
         this.defaultCustomModelId = '';
       } else {
         this.defaultModelSelection = 'other';
@@ -6410,6 +6411,7 @@ export class ScionPageAdminServerConfig extends LitElement {
                         @sl-change=${(e: Event) => {
                           const val = (e.target as HTMLSelectElement).value as
                             | ''
+                            | 'auto'
                             | 'small'
                             | 'medium'
                             | 'large'
@@ -6419,6 +6421,7 @@ export class ScionPageAdminServerConfig extends LitElement {
                           if (val !== 'other') this.defaultCustomModelId = '';
                         }}
                       >
+                        <sl-option value="auto">Auto</sl-option>
                         <sl-option value="small">Small</sl-option>
                         <sl-option value="medium">Medium</sl-option>
                         <sl-option value="large">Large</sl-option>

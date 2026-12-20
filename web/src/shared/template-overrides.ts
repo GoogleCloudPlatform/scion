@@ -31,8 +31,8 @@ export const MAX_TEMPLATE_OVERRIDES = 100;
 /** Allowed lowercase template slug pattern (matches Hub PUT validation). */
 export const TEMPLATE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
-/** Portable model size aliases offered in the model picker. */
-export const MODEL_SIZE_ALIASES = ['small', 'medium', 'large', 'extra-large'] as const;
+/** Portable model aliases offered in the model picker. */
+export const MODEL_SIZE_ALIASES = ['auto', 'small', 'medium', 'large', 'extra-large'] as const;
 export type ModelSizeAlias = (typeof MODEL_SIZE_ALIASES)[number];
 export type TemplateOverrideModelSelection = '' | ModelSizeAlias | 'other';
 

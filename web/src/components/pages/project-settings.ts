@@ -605,7 +605,14 @@ export class ScionPageProjectSettings extends LitElement {
   private configDefaultAgentRole = '';
 
   @state()
-  private defaultModelSelection: '' | 'small' | 'medium' | 'large' | 'extra-large' | 'other' = '';
+  private defaultModelSelection:
+    | ''
+    | 'auto'
+    | 'small'
+    | 'medium'
+    | 'large'
+    | 'extra-large'
+    | 'other' = '';
 
   @state()
   private defaultCustomModelId = '';
@@ -2174,8 +2181,8 @@ export class ScionPageProjectSettings extends LitElement {
       this.configDefaultAgentRole = this.settings.defaultAgentRole || '';
       if (this.settings.defaultModel) {
         const dm = normalizeModelAlias(this.settings.defaultModel);
-        if (['small', 'medium', 'large', 'extra-large'].includes(dm)) {
-          this.defaultModelSelection = dm as 'small' | 'medium' | 'large' | 'extra-large';
+        if (['auto', 'small', 'medium', 'large', 'extra-large'].includes(dm)) {
+          this.defaultModelSelection = dm as 'auto' | 'small' | 'medium' | 'large' | 'extra-large';
         } else {
           this.defaultModelSelection = 'other';
           this.defaultCustomModelId = this.settings.defaultModel;
@@ -3044,6 +3051,7 @@ export class ScionPageProjectSettings extends LitElement {
                 });
               }}
             >
+              <sl-option value="auto">Auto</sl-option>
               <sl-option value="small">Small</sl-option>
               <sl-option value="medium">Medium</sl-option>
               <sl-option value="large">Large</sl-option>
@@ -3910,6 +3918,7 @@ export class ScionPageProjectSettings extends LitElement {
                   @sl-change=${(e: Event) => {
                     const val = (e.target as HTMLSelectElement).value as
                       | ''
+                      | 'auto'
                       | 'small'
                       | 'medium'
                       | 'large'
@@ -3919,6 +3928,7 @@ export class ScionPageProjectSettings extends LitElement {
                     if (val !== 'other') this.defaultCustomModelId = '';
                   }}
                 >
+                  <sl-option value="auto">Auto</sl-option>
                   <sl-option value="small">Small</sl-option>
                   <sl-option value="medium">Medium</sl-option>
                   <sl-option value="large">Large</sl-option>

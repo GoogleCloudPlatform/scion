@@ -68,7 +68,7 @@ Common fields:
 | `agent_instructions` | Path to (or inline) operational instructions, mounted as the harness's agent instructions file. |
 | `system_prompt` | Path to (or inline) the system prompt / persona. |
 | `default_harness_config` | The harness-config to use when the user does not pass one. |
-| `model` | Model **size alias** (`small`, `medium`, `large`, `extra-large`) — see [Model size aliases](#model-size-aliases). |
+| `model` | Model **alias** (`auto`, `small`, `medium`, `large`, `extra-large`) — see [Model size aliases](#model-size-aliases). |
 | `skills` | Skill references to resolve at provision time — see [Skills](#skills). |
 | `env` | Environment variables for the job's own tools: a fallback, see [Template env](#template-env). |
 | `mcp_servers` | Universal MCP server definitions, translated per harness (supports `disabled: true` to keep an entry without provisioning it) — see [MCP Servers (`mcp_servers`)](/scion/reference/agent-config/#mcp-servers-mcp_servers). |
@@ -470,7 +470,7 @@ A **harness-config** is the counterpart to a template: it holds the runtime *mec
 
 ### Model size aliases
 
-Templates should express model choice with abstract **size aliases** — `small`, `medium`, `large`, `extra-large` — rather than provider model names. The shorthand tiers `s`, `m`, `l`, and `xl` are accepted too, case-insensitively (so `L` means `large`). Each harness-config maps those aliases to real models:
+Templates should express model choice with abstract **model aliases** — `auto` (the out-of-the-box default), `small`, `medium`, `large`, `extra-large` — rather than provider model names. The shorthand tiers `s`, `m`, `l`, and `xl` are accepted too, case-insensitively (so `L` means `large`). `auto` uses each harness's native automatic model routing when supported (`gemini-cli` and `copilot`) and falls back to `medium` otherwise. Each harness-config maps those aliases to real models:
 
 ```yaml
 # ~/.scion/harness-configs/claude/config.yaml

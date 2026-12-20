@@ -397,7 +397,7 @@ levels:
 
 Like `usage.yaml` and `agent-plugins.yaml`, this lives in a separate bundle file rather than in
 `config.yaml` so older hubs, brokers, and CLIs ignore it instead of failing schema validation.
-Keys must be canonical size aliases (`small`, `medium`, `large`, `extra-large`) and values must be
+Keys must be canonical model aliases (`auto`, `small`, `medium`, `large`, `extra-large`) and values must be
 integers from 0 to 100. An invalid or unreadable sidecar logs a warning and is ignored without
 failing the harness-config load.
 

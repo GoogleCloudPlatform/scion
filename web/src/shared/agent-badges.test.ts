@@ -49,7 +49,15 @@ describe('agent badge view', () => {
   });
 
   it('shows a chip for each size alias and none for an unknown or empty size', () => {
-    expect(Object.keys(MODEL_SIZE_CHIPS)).toEqual(['small', 'medium', 'large', 'extra-large']);
+    expect(Object.keys(MODEL_SIZE_CHIPS)).toEqual([
+      'auto',
+      'small',
+      'medium',
+      'large',
+      'extra-large',
+    ]);
+    expect(agentBadgeView('google', 'auto').size).toEqual({ chip: 'Auto', label: 'Auto' });
+    expect(agentBadgeView('google', 'AUTO').size).toEqual({ chip: 'Auto', label: 'Auto' });
     expect(agentBadgeView('google', 'medium').size?.chip).toBe('M');
     expect(agentBadgeView('google', '').size).toBeNull();
     expect(agentBadgeView('google', undefined).size).toBeNull();
