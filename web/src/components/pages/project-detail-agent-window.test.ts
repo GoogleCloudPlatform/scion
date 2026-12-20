@@ -4843,7 +4843,8 @@ describe('project-detail — agent list window', () => {
       });
 
       const el = await createComponent(projectId);
-      const actionMenus = (): number => el.shadowRoot?.querySelectorAll('.agent-more').length ?? 0;
+      const actionMenus = (): number =>
+        el.shadowRoot?.querySelectorAll('.agent-card [data-action="delete"]').length ?? 0;
       expect(actionMenus()).toBe(3);
 
       const page = el as unknown as {
@@ -5218,16 +5219,29 @@ describe('project-detail — agent list window', () => {
           view
         );
         const root = el.shadowRoot!;
-        expect(root.querySelectorAll('.agent-more')).toHaveLength(1);
         expect(root.querySelectorAll('.agent-message')).toHaveLength(1);
-        root.querySelector<HTMLButtonElement>('.agent-more')!.click();
-        await el.updateComplete;
-        expect(root.querySelector('[data-action="suspend"]')).toBeTruthy();
+        if (view === 'list') {
+          expect(root.querySelectorAll('.agent-more')).toHaveLength(1);
+          root.querySelector<HTMLButtonElement>('.agent-more')!.click();
+          await el.updateComplete;
+          expect(root.querySelector('[data-action="suspend"]')).toBeTruthy();
+        } else {
+          expect(root.querySelectorAll('.agent-more')).toHaveLength(0);
+          const suspendBtn = root.querySelector<HTMLButtonElement>('[data-action="suspend"]');
+          expect(suspendBtn).toBeTruthy();
+          suspendBtn!.focus();
+        }
         sseUpdate('agent.a-0.status', { phase: 'suspended' });
         await vi.waitFor(() =>
           expect(root.querySelector('.agent-play[title="Resume"]')).toBeTruthy()
         );
         expect(root.querySelector('.agent-menu')).toBeNull();
+        expect(root.querySelector('[data-action="suspend"]')).toBeNull();
+        if (view === 'grid') {
+          const deleteBtn = root.querySelector<HTMLButtonElement>('[data-action="delete"]');
+          expect(deleteBtn).toBeTruthy();
+          expect(root.activeElement).not.toBe(deleteBtn);
+        }
         expect(mutations).toEqual([]);
       }
     );
@@ -5329,8 +5343,9 @@ describe('project-detail — agent list window', () => {
       return badge?.shadowRoot?.querySelector('.badge')?.textContent?.trim() ?? '';
     }
 
-    function menus(row: Element | null): number {
-      return row?.querySelectorAll('.agent-more').length ?? 0;
+    function menus(row: Element | null, view: 'list' | 'grid'): number {
+      const selector = view === 'grid' ? '[data-action="delete"]' : '.agent-more';
+      return row?.querySelectorAll(selector).length ?? 0;
     }
 
     interface StateRow {
@@ -5388,8 +5403,12 @@ describe('project-detail — agent list window', () => {
         const statsBefore = { ...internals(el).agentStats };
         const requestsBefore = requests.length;
         const row = rowOf(el, id)!;
-        row.querySelector<HTMLButtonElement>('.agent-more')!.click();
-        await el.updateComplete;
+        if (view === 'list') {
+          row.querySelector<HTMLButtonElement>('.agent-more')!.click();
+          await el.updateComplete;
+        } else {
+          expect(row.querySelector('.agent-more')).toBeNull();
+        }
         expect(row.querySelector('[data-action="delete"]')).toBeTruthy();
         expect(row.querySelector('[data-action="stop"]')).toBeTruthy();
 
@@ -5404,8 +5423,8 @@ describe('project-detail — agent list window', () => {
         expect(win.items).toHaveLength(rowsBefore);
         expect(win.items.find((a) => a.id === id)?.deletion?.state).toBe('deleting');
         expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-        expect(menus(rowOf(el, id))).toBe(0);
-        expect(menus(rowOf(el, win.items[1].id))).toBe(1);
+        expect(menus(rowOf(el, id), view)).toBe(0);
+        expect(menus(rowOf(el, win.items[1].id), view)).toBe(1);
         expect(win.updatesAvailable).toBe(false);
         expect(internals(el).agentStats).toEqual(statsBefore);
         await settle(el);

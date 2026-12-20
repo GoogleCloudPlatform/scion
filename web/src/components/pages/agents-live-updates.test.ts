@@ -438,7 +438,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       agent(id, { _capabilities: { actions: ['read', 'lifecycle', 'delete'] } });
 
     function actionMenus(el: TestEl): number {
-      return el.shadowRoot?.querySelectorAll('.agent-more').length ?? 0;
+      return el.shadowRoot?.querySelectorAll('.agent-card [data-action="delete"]').length ?? 0;
     }
 
     async function badgeTexts(el: TestEl): Promise<string[]> {

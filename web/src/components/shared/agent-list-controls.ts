@@ -22,6 +22,7 @@ import {
   type ReactiveController,
   type TemplateResult,
 } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import {
   can,
   canLifecycle,
@@ -36,6 +37,8 @@ import { getDenialMessage } from '../../shared/message-mode.js';
 import { terminalHref } from '../../client/open-terminal.js';
 import './quick-message-dialog.js';
 import { showToast } from '../../utils/toast.js';
+
+export type AgentActionsLayout = 'list' | 'card';
 
 interface Action {
   id: AgentLifecycleAction;
@@ -244,7 +247,39 @@ export class AgentListControls implements ReactiveController {
         : nothing}`;
   }
 
-  renderActions(agent: Agent, busy: boolean, deleting: boolean): TemplateResult | typeof nothing {
+  private inlineActions(
+    agent: Agent,
+    items: Action[],
+    busy: boolean
+  ): TemplateResult | typeof nothing {
+    if (!items.length) return nothing;
+    // Key by action id and label so a live update removes a disappeared or
+    // relabeled button instead of reusing the focused node for another action
+    // (for example turning focused Suspend into Delete).
+    return html`${repeat(
+      items,
+      (item) => `${item.id}:${item.label}`,
+      ({ id, label, icon }) =>
+        html`<button
+          type="button"
+          class="agent-action"
+          data-action=${id}
+          title=${label}
+          aria-label=${label + ' ' + agent.name}
+          ?disabled=${busy}
+          @click=${(event: MouseEvent): void => this.run(agent.id, id, event)}
+        >
+          <sl-icon name=${icon}></sl-icon>
+        </button>`
+    )}`;
+  }
+
+  renderActions(
+    agent: Agent,
+    busy: boolean,
+    deleting: boolean,
+    layout: AgentActionsLayout = 'list'
+  ): TemplateResult | typeof nothing {
     if (deleting) return nothing;
     const lifecycle = canLifecycle(agent._capabilities);
     const denied = agent._messageability?.canMessage === false;
@@ -252,6 +287,7 @@ export class AgentListControls implements ReactiveController {
       agent.messageMode !== 'none' && (denied || canMessageAgent(agent._capabilities));
     const start = agent.phase === 'suspended' ? 'resume' : 'start';
     const label = start === 'start' ? 'Start' : 'Resume';
+    const secondary = secondaryActions(agent, lifecycle);
     return html`
       ${message
         ? html`<sl-tooltip
@@ -304,7 +340,9 @@ export class AgentListControls implements ReactiveController {
             <sl-icon name="play-circle"></sl-icon>
           </button>`
         : nothing}
-      ${this.more(agent, secondaryActions(agent, lifecycle), busy)}
+      ${layout === 'card'
+        ? this.inlineActions(agent, secondary, busy)
+        : this.more(agent, secondary, busy)}
     `;
   }
 
@@ -476,14 +514,14 @@ export const agentListStyles = css`
     width: 100%;
     padding: 0.5rem 0.75rem;
   }
-  .agent-menu [data-action='delete'] {
+  .row-tools [data-action='delete'] {
     color: light-dark(var(--scion-danger-700), var(--scion-danger-400));
   }
   .agent-menu button + [data-action='delete'] {
     border-top: 1px solid var(--scion-border);
     margin-top: 0.25rem;
   }
-  .agent-menu [data-action='delete']:hover {
+  .row-tools [data-action='delete']:hover {
     background: var(--scion-action-hover-danger-bg);
   }
   .agent-list table tbody td {
