@@ -232,7 +232,7 @@ function headings(el: MetricsPage, panel: string = el.activeTab): (string | unde
 }
 
 const TABS = [
-  { tab: 'sessions', titles: ['Daily Sessions', 'Active Agents per Day'] },
+  { tab: 'sessions', titles: ['Daily Sessions', 'Distinct Agents per Day'] },
   { tab: 'model-calls', titles: ['Daily API Calls by Model', 'Daily API Calls by Harness'] },
   { tab: 'tokens', titles: ['Daily Input Tokens by Model', 'Daily Output Tokens by Model'] },
 ];
@@ -292,7 +292,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
     reportedZone = 'UTC';
     element = await mountOnTab('sessions');
     expect(requestedZones).toContain('America/Chicago');
-    expect(headings(element)).toEqual(['Daily Sessions (UTC)', 'Active Agents per Day (UTC)']);
+    expect(headings(element)).toEqual(['Daily Sessions (UTC)', 'Distinct Agents per Day (UTC)']);
     for (const config of chartConfigs) {
       expect(config.options.scales.x.title.text).toBe('Day (UTC)');
     }
@@ -328,7 +328,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
     element = await mountOnTab('sessions');
     expect(headings(element)).toEqual([
       'Daily Sessions (America/Chicago)',
-      'Active Agents per Day (America/Chicago)',
+      'Distinct Agents per Day (America/Chicago)',
     ]);
 
     // Load another view in a different zone, then show the sessions tab
@@ -339,7 +339,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
 
     expect(headings(element)).toEqual([
       'Daily Sessions (America/Chicago)',
-      'Active Agents per Day (America/Chicago)',
+      'Distinct Agents per Day (America/Chicago)',
     ]);
     // Both panels are rendered at once, each with its own zone.
     expect(headings(element, 'model-calls')).toEqual([
@@ -359,7 +359,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
     expect(chartConfigs.length).toBe(chartsBefore);
     expect(headings(element)).toEqual([
       'Daily Sessions (Asia/Tokyo)',
-      'Active Agents per Day (Asia/Tokyo)',
+      'Distinct Agents per Day (Asia/Tokyo)',
     ]);
     for (const config of chartConfigs) {
       expect(config.options.scales.x.title.text).toBe('Day (Asia/Tokyo)');
@@ -368,7 +368,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
 
   it('drops a stale response that arrives after a newer one for the same view', async () => {
     element = await mountOnTab('sessions');
-    expect(headings(element)).toEqual(['Daily Sessions (UTC)', 'Active Agents per Day (UTC)']);
+    expect(headings(element)).toEqual(['Daily Sessions (UTC)', 'Distinct Agents per Day (UTC)']);
 
     // An old-zone request is held, then the zone changes and the refetch
     // completes first; the late old-zone response must not win.
@@ -381,7 +381,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
     await settle(element);
     expect(headings(element)).toEqual([
       'Daily Sessions (Asia/Kathmandu)',
-      'Active Agents per Day (Asia/Kathmandu)',
+      'Distinct Agents per Day (Asia/Kathmandu)',
     ]);
 
     release();
@@ -390,7 +390,7 @@ describe('scion-page-metrics — day-bucket zone', () => {
     expect(requestedZones.slice(-2)).toEqual(['UTC', 'Asia/Kathmandu']);
     expect(headings(element)).toEqual([
       'Daily Sessions (Asia/Kathmandu)',
-      'Active Agents per Day (Asia/Kathmandu)',
+      'Distinct Agents per Day (Asia/Kathmandu)',
     ]);
   });
 

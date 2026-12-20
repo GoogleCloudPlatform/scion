@@ -637,7 +637,7 @@ export class ScionPageMetrics extends LitElement {
               sorted.map((p) => p.timestamp),
               [
                 {
-                  label: 'Active Agents',
+                  label: 'Distinct Agents',
                   data: sorted.map((p) => p.value),
                   borderColor: CHART_COLORS[1],
                   backgroundColor: CHART_COLORS[1] + '33',
@@ -1093,6 +1093,16 @@ export class ScionPageMetrics extends LitElement {
               : this.formatCompactNumber(s.totalSessions!)}</span
           >
         </div>
+        <div class="stat-card" data-testid="metrics-summary-distinct-agents-card">
+          <span
+            class="stat-label"
+            title="Distinct agents that ran in this period, not concurrent agents"
+            >Distinct Agents (${s.periodDays}d)</span
+          >
+          <span class="stat-value" data-testid="metrics-summary-distinct-agents"
+            >${this.formatCompactNumber(s.uniqueAgents)}</span
+          >
+        </div>
         <div class="stat-card">
           <span class="stat-label">API Calls</span>
           <span class="stat-value" data-testid="metrics-summary-calls"
@@ -1181,7 +1191,7 @@ export class ScionPageMetrics extends LitElement {
           </div>
         </div>
         <div class="section">
-          <h3 class="chart-section-title">Active Agents per Day (${zone})</h3>
+          <h3 class="chart-section-title">Distinct Agents per Day (${zone})</h3>
           <div class="chart-container">
             <canvas id="chart-agents"></canvas>
           </div>

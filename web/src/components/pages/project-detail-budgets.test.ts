@@ -340,4 +340,63 @@ describe('scion-page-project-detail — budget status badges', () => {
       expect(usdItem?.textContent).toContain('$18.45+ / $50.00');
     });
   });
+
+  it('hides unconfigured (Unlimited) budgets and shows only a quiet Manage Budgets link', async () => {
+    stubEventSource();
+    window.history.pushState({}, '', '/projects/proj-1');
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+
+    const base = stubProjectDetailFetch();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/projects/proj-1/usage/budgets')) {
+          return Promise.resolve(
+            jsonResponse({
+              scope: { kind: 'project', id: 'proj-1' },
+              as_of: '2026-11-28T12:00:00Z',
+              budgets: [
+                {
+                  limit_definition_id: 'def-day',
+                  limit_name: 'llm_tokens_per_project_day',
+                  scope_kind: 'project',
+                  scope_id: 'proj-1',
+                  window_start_utc: '2026-11-28T00:00:00Z',
+                  window_end_utc: '2026-11-29T00:00:00Z',
+                  cap: null,
+                  token_action: 'pause_new',
+                  consumed: 10,
+                  state: 'ok',
+                  thresholds_notified: 0,
+                  override_until: null,
+                  state_version: 1,
+                  as_of: '2026-11-28T12:00:00Z',
+                },
+              ],
+            })
+          );
+        }
+        return base(url);
+      })
+    );
+
+    element = document.createElement('scion-page-project-detail') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      const root = element?.shadowRoot;
+      expect(root?.querySelector('[data-testid="project-kpi-strip"]')).not.toBeNull();
+      expect(
+        root?.querySelector('[data-testid="project-manage-budgets-link"]')?.getAttribute('href')
+      ).toBe('/projects/proj-1/settings?configTab=limits');
+    });
+    const root = element.shadowRoot!;
+    expect(root.querySelector('[data-testid="project-budgets-summary"]')).toBeNull();
+    expect(root.querySelector('[data-testid="project-budget-badge-item"]')).toBeNull();
+    expect(root.textContent).not.toContain('Unlimited');
+  });
 });

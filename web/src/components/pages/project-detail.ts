@@ -120,6 +120,14 @@ import { showConfirm } from '../shared/confirm-dialog.js';
 import { AgentListControls, agentListStyles } from '../shared/agent-list-controls.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
+import {
+  DEFAULT_KPI_WINDOW,
+  buildKpiCost,
+  formatKpiCount,
+  isAlertBudgetState,
+  selectVisibleBudgets,
+  type KpiWindow,
+} from '../../utils/project-kpi.js';
 import { replaceSearch } from '../../client/navigation.js';
 import { fetchProjectGitHub, setProjectGitHubVisibility } from '../../client/project-github.js';
 import { seedProjectNavContext } from '../../client/project-nav-context.js';
@@ -193,6 +201,7 @@ import '../shared/project-import-checklist-banner.js';
 import {
   BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
+  budgetUsagePercent,
   formatBudgetAmount,
   isOverrideActive,
   isUsdBudget,
@@ -220,11 +229,7 @@ import type {
 } from '../../shared/types.js';
 import {
   formatCompactUsageToken,
-  formatUsageCostDisplay,
-  formatUsageCostWindowLabel,
-  formatUsageWindowLabel,
   hasPartialDashboardTotals,
-  hasUsageCostFields,
   isMeasurementPartial,
   summableUnknownEvents,
 } from '../../utils/usage-format.js';
@@ -701,6 +706,7 @@ export class ScionPageProjectDetail extends LitElement {
       this.usageLedgerEnabled = nextUsage;
       if (!nextUsage) {
         this.projectUsage = null;
+        this.projectUsage24h = null;
       } else if (this.projectId) {
         void this.loadProjectUsage();
       }
@@ -773,6 +779,14 @@ export class ScionPageProjectDetail extends LitElement {
    */
   @state()
   private projectUsage: ScopedUsageResponse | null = null;
+
+  /** Usage over the trailing 24 hours (for the KPI strip's 24h cost). */
+  @state()
+  private projectUsage24h: ScopedUsageResponse | null = null;
+
+  /** Window selected on the KPI strip. */
+  @state()
+  private kpiWindow: KpiWindow = DEFAULT_KPI_WINDOW;
 
   /**
    * Whether the messages section is expanded (lazy-load trigger)
@@ -864,6 +878,150 @@ export class ScionPageProjectDetail extends LitElement {
         color: var(--scion-text-muted, #64748b);
         margin-top: 0.25rem;
         word-break: break-all;
+      }
+
+      .header-timestamps {
+        display: inline-block;
+        margin-top: 0.25rem;
+        font-family: inherit;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted, #64748b);
+        cursor: default;
+      }
+
+      .kpi-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem 2rem;
+        margin-bottom: 1rem;
+        padding: 0.75rem 1.25rem;
+        background: var(--scion-surface, #ffffff);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: var(--scion-radius-lg, 0.75rem);
+      }
+
+      .kpi-item {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .kpi-item .stat-label {
+        margin-bottom: 0.125rem;
+      }
+
+      .kpi-value {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-size: 1.25rem;
+        font-weight: 700;
+        color: var(--scion-text, #1e293b);
+      }
+
+      .kpi-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        margin-left: auto;
+      }
+
+      .kpi-note {
+        font-size: 0.75rem;
+        color: var(--scion-text-muted, #64748b);
+      }
+
+      .kpi-note-warn {
+        color: var(--scion-warning-600, #d97706);
+      }
+
+      .kpi-toggle {
+        display: inline-flex;
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: var(--scion-radius, 0.5rem);
+        overflow: hidden;
+      }
+
+      .kpi-toggle-btn {
+        padding: 0.25rem 0.625rem;
+        border: none;
+        background: transparent;
+        color: var(--scion-text-muted, #64748b);
+        font: inherit;
+        font-size: 0.8125rem;
+        cursor: pointer;
+      }
+
+      .kpi-toggle-btn[aria-pressed='true'] {
+        background: var(--scion-primary-50, #eff6ff);
+        color: var(--scion-primary, #3b82f6);
+        font-weight: 600;
+      }
+
+      .kpi-link {
+        font-size: 0.8125rem;
+        color: var(--scion-primary, #3b82f6);
+        text-decoration: none;
+      }
+
+      .kpi-link:hover {
+        text-decoration: underline;
+      }
+
+      .kpi-link-quiet {
+        color: var(--scion-text-muted, #64748b);
+      }
+
+      .budget-bars {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem 1.5rem;
+        margin: -0.5rem 0 1rem;
+        padding: 0.5rem 1.25rem;
+        background: var(--scion-surface, #ffffff);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: var(--scion-radius-lg, 0.75rem);
+      }
+
+      .budget-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-size: 0.8125rem;
+      }
+
+      .budget-bar-label {
+        color: var(--scion-text-muted, #64748b);
+      }
+
+      .budget-bar-track {
+        display: inline-block;
+        width: 6rem;
+        height: 0.5rem;
+        border-radius: 999px;
+        background: var(--scion-border, #e2e8f0);
+        overflow: hidden;
+      }
+
+      .budget-bar-fill {
+        display: block;
+        height: 100%;
+        background: var(--scion-success-500, #22c55e);
+      }
+
+      .budget-bar-warn .budget-bar-fill {
+        background: var(--scion-warning-500, #f59e0b);
+      }
+
+      .budget-bar-exhausted .budget-bar-fill {
+        background: var(--scion-danger-500, #ef4444);
+      }
+
+      .budget-bar-warn,
+      .budget-bar-exhausted {
+        font-weight: 600;
       }
 
       .stats-row {
@@ -2432,6 +2590,7 @@ export class ScionPageProjectDetail extends LitElement {
   private async loadProjectUsage(): Promise<void> {
     if (!this.usageLedgerEnabled || !this.projectId) return;
     const projectId = this.projectId;
+    void this.loadProjectUsage24h();
     try {
       const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/usage`, {
         suppressAccessDeniedToast: true,
@@ -2446,6 +2605,24 @@ export class ScionPageProjectDetail extends LitElement {
       if (this.projectId === projectId) {
         this.projectUsage = null;
       }
+    }
+  }
+
+  private async loadProjectUsage24h(): Promise<void> {
+    if (!this.usageLedgerEnabled || !this.projectId) return;
+    const projectId = this.projectId;
+    const until = new Date();
+    const since = new Date(until.getTime() - 24 * 60 * 60 * 1000);
+    const qs = new URLSearchParams({ since: since.toISOString(), until: until.toISOString() });
+    try {
+      const res = await apiFetch(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/usage?${qs.toString()}`,
+        { suppressAccessDeniedToast: true }
+      );
+      if (!this.isConnected || this.projectId !== projectId || !this.usageLedgerEnabled) return;
+      this.projectUsage24h = res.ok ? ((await res.json()) as ScopedUsageResponse) : null;
+    } catch {
+      if (this.projectId === projectId) this.projectUsage24h = null;
     }
   }
 
@@ -2472,13 +2649,6 @@ export class ScionPageProjectDetail extends LitElement {
         this.projectBudgets = [];
       }
     }
-  }
-
-  private formatTokenCount(n: number): string {
-    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-    return formatNumber(n);
   }
 
   private backgroundRefresh(trigger: AgentsViewTrigger = 'lifecycle-refresh'): void {
@@ -2972,6 +3142,273 @@ export class ScionPageProjectDetail extends LitElement {
     return html`<sl-tooltip content="Linked project"
       ><sl-icon class="linked-badge" name="link-45deg"></sl-icon
     ></sl-tooltip>`;
+  }
+
+  /** Muted "Updated 3 hours ago" line with full Created / Updated timestamps in a tooltip. */
+  private renderProjectTimestamps(): TemplateResult | typeof nothing {
+    if (!this.project) return nothing;
+    const created = this.project.created || this.project.createdAt;
+    const updated = this.project.updated || this.project.updatedAt;
+    if (!created && !updated) return nothing;
+    const rel = (iso: string | undefined) => (iso ? formatRelative(iso) : '');
+    const label = updated ? `Updated ${rel(updated)}` : `Created ${rel(created)}`;
+    return html`<sl-tooltip>
+      <div slot="content" data-testid="project-timestamps-tooltip">
+        <div>Created: ${this.formatDate(created)}</div>
+        <div>Updated: ${this.formatDate(updated)}</div>
+      </div>
+      <span class="header-timestamps" data-testid="project-timestamps">${label}</span>
+    </sl-tooltip>`;
+  }
+
+  /** Token figure + partial flag for the selected KPI window. */
+  private kpiTokens(): { value: string; badge: TemplateResult | typeof nothing } | null {
+    if (this.kpiWindow === '24h') {
+      const ms = this.metricsSummary;
+      if (!ms) return null;
+      const value =
+        this.usageLedgerEnabled && ms.tokens
+          ? formatCompactUsageToken(
+              ms.tokens.summableTokens,
+              isMeasurementPartial(ms.measurement) || hasPartialDashboardTotals(ms.tokens),
+              Boolean(ms.tokens.saturated)
+            )
+          : formatKpiCount(ms.tokenUsage24h);
+      const badge =
+        this.usageLedgerEnabled && ms.measurement
+          ? html`<scion-measurement-status-badge
+              .status=${ms.measurement.status}
+              .unmeasuredAgents=${ms.measurement.unmeasuredAgents}
+              .staleAgents=${ms.measurement.staleAgents}
+              data-testid="project-metrics-24h-measurement"
+            ></scion-measurement-status-badge>`
+          : nothing;
+      return { value, badge };
+    }
+    const u = this.projectUsage;
+    if (this.usageLedgerEnabled && u) {
+      const partial =
+        summableUnknownEvents(u.tokens, u.null_token_events) > 0 ||
+        (u.tokens.summable_tokens !== null &&
+          (u.tokens.input === null ||
+            u.tokens.output === null ||
+            u.tokens.cache_read === null ||
+            u.tokens.cache_write === null)) ||
+        isMeasurementPartial({
+          status: u.measurement_status,
+          unmeasuredAgents: u.unmeasured_agents,
+          staleAgents: u.stale_agents,
+        });
+      return {
+        value: formatCompactUsageToken(
+          u.tokens.summable_tokens,
+          partial,
+          Boolean(u.tokens.saturated)
+        ),
+        badge: html`<scion-measurement-status-badge
+          .status=${u.measurement_status}
+          .unmeasuredAgents=${u.unmeasured_agents}
+          .staleAgents=${u.stale_agents}
+          data-testid="project-total-tokens-measurement"
+        ></scion-measurement-status-badge>`,
+      };
+    }
+    if (this.sessionMetricsSummary) {
+      const s = this.sessionMetricsSummary;
+      return {
+        value: formatKpiCount(s.totalTokensInput + s.totalTokensOutput),
+        badge: nothing,
+      };
+    }
+    return null;
+  }
+
+  private renderKpiStrip(): TemplateResult {
+    const is24h = this.kpiWindow === '24h';
+    const ms = this.metricsSummary;
+    const sessionsValue = is24h
+      ? ms
+        ? ms.sessionsCount24h === null || ms.sessionsCount24h === undefined
+          ? 'Unavailable'
+          : formatKpiCount(ms.sessionsCount24h)
+        : null
+      : this.sessionMetricsSummary
+        ? formatKpiCount(this.sessionMetricsSummary.totalSessions)
+        : null;
+    const tokens = this.kpiTokens();
+    const usage = is24h ? this.projectUsage24h : this.projectUsage;
+    const cost =
+      this.usageLedgerEnabled && this.pricingFlagEnabled && usage
+        ? buildKpiCost(usage, { saturated: Boolean(usage.tokens.saturated) })
+        : null;
+    const winLabel = is24h ? '24h' : '30d';
+    const period = ms?.periodLabel;
+    const showPeriodLabel =
+      is24h && this.usageLedgerEnabled && Boolean(period) && period !== 'Last 24 hours';
+    return html`
+      <div class="kpi-strip" data-testid="project-kpi-strip">
+        <div class="kpi-item" data-testid="project-kpi-agents">
+          <span class="stat-label">Agents</span>
+          <span class="kpi-value"
+            >${this.renderAgentStat('running')} running / ${this.renderAgentStat('total')}</span
+          >
+        </div>
+        ${sessionsValue !== null
+          ? html`<div class="kpi-item">
+              <span class="stat-label" data-testid="project-sessions-label"
+                >Sessions${is24h ? '' : ' (all-time)'}</span
+              >
+              <span class="kpi-value" data-testid="project-sessions">${sessionsValue}</span>
+            </div>`
+          : nothing}
+        ${tokens
+          ? html`<div class="kpi-item">
+              <span class="stat-label" data-testid="project-tokens-label">Tokens</span>
+              <span class="kpi-value" data-testid="project-tokens"
+                >${tokens.value}${tokens.badge}</span
+              >
+            </div>`
+          : nothing}
+        ${cost
+          ? html`<div class="kpi-item" data-testid="project-est-cost-stat">
+              <span class="stat-label" data-testid="project-est-cost-label">Est. Cost</span>
+              <span class="kpi-value" data-testid="project-est-cost"
+                >${cost.value}${cost.partial
+                  ? html`<sl-tooltip content=${cost.tooltip ?? ''}
+                      ><sl-badge variant="warning" data-testid="project-est-cost-partial"
+                        >Partial</sl-badge
+                      ></sl-tooltip
+                    >`
+                  : nothing}</span
+              >
+            </div>`
+          : nothing}
+        <div class="kpi-actions">
+          ${showPeriodLabel
+            ? html`<span class="kpi-note" data-testid="project-metrics-period-label"
+                >${period}</span
+              >`
+            : nothing}
+          ${this.usageLedgerEnabled && ms?.partialFailure
+            ? html`<span
+                class="kpi-note kpi-note-warn"
+                data-testid="project-metrics-24h-partial-failure"
+                >Some data unavailable</span
+              >`
+            : nothing}
+          <div class="kpi-toggle" role="group" aria-label="KPI window">
+            ${(['24h', '30d'] as const).map(
+              (w) =>
+                html`<button
+                  type="button"
+                  class="kpi-toggle-btn"
+                  data-window=${w}
+                  aria-pressed=${this.kpiWindow === w ? 'true' : 'false'}
+                  @click=${() => {
+                    this.kpiWindow = w;
+                  }}
+                >
+                  ${w}
+                </button>`
+            )}
+          </div>
+          <a
+            href="/projects/${this.projectId}/metrics"
+            class="kpi-link"
+            data-testid="project-view-metrics-link"
+            >View Metrics →</a
+          >
+          ${this.tokenBudgetsFlagEnabled && this.configuredBudgets().length === 0
+            ? html`<a
+                href="/projects/${encodeURIComponent(this.projectId)}/settings?configTab=limits"
+                class="kpi-link kpi-link-quiet"
+                data-testid="project-manage-budgets-link"
+                >Manage Budgets</a
+              >`
+            : nothing}
+        </div>
+      </div>
+      <span hidden data-testid="project-kpi-window" data-window=${winLabel}></span>
+    `;
+  }
+
+  private configuredBudgets(): UsageBudgetEntry[] {
+    return selectVisibleBudgets(this.projectBudgets, this.pricingFlagEnabled);
+  }
+
+  /** Budget bars for configured caps only; nothing when no cap is configured. */
+  private renderBudgetBars(): TemplateResult | typeof nothing {
+    if (!this.tokenBudgetsFlagEnabled) return nothing;
+    const visible = this.configuredBudgets();
+    if (visible.length === 0) return nothing;
+    return html`
+      <div class="budget-bars" data-testid="project-budgets-summary">
+        ${visible.map((b) => {
+          const info = budgetStateDisplay(b.state);
+          const usd = isUsdBudget(b);
+          const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : b.unit || 'tokens';
+          const isPartial = usd && b.coverage === 'partial';
+          const isSaturated = usd && Boolean(b.saturated);
+          const windowLabel = b.limit_name.endsWith('_day')
+            ? usd
+              ? 'Daily Cost Budget (Est.)'
+              : 'Daily Budget'
+            : b.limit_name.endsWith('_month')
+              ? usd
+                ? 'Monthly Cost Budget (Est.)'
+                : 'Monthly Budget'
+              : b.limit_name;
+          const consumedText = formatBudgetAmount(b.consumed, effectiveUnit, {
+            saturated: isSaturated,
+            partial: isPartial,
+          });
+          const capText = formatBudgetAmount(b.cap as number, effectiveUnit);
+          const pct = budgetUsagePercent(b.consumed, b.cap) ?? 0;
+          const alert = isAlertBudgetState(b.state);
+          return html`
+            <div
+              class="budget-bar ${alert ? `budget-bar-${b.state}` : ''}"
+              data-testid="project-budget-badge-item"
+              data-budget-unit=${effectiveUnit}
+            >
+              <span class="budget-bar-label">${windowLabel}</span>
+              <span
+                class="budget-bar-track"
+                role="progressbar"
+                aria-valuenow=${pct}
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-label=${windowLabel}
+              >
+                <span class="budget-bar-fill" style="width: ${pct}%"></span>
+              </span>
+              <span class="budget-bar-text">${consumedText} / ${capText}</span>
+              <sl-badge
+                variant=${info.variant}
+                data-testid="project-budget-state-badge"
+                data-state=${b.state}
+              >
+                ${info.label}
+              </sl-badge>
+              ${isPartial
+                ? html`<sl-badge variant="warning" data-testid="project-budget-partial-badge">
+                    Partial
+                  </sl-badge>`
+                : nothing}
+              ${isOverrideActive(b)
+                ? html`<sl-badge variant="primary">Override</sl-badge>`
+                : nothing}
+            </div>
+          `;
+        })}
+        <a
+          href="/projects/${encodeURIComponent(this.projectId)}/settings?configTab=limits"
+          class="kpi-link kpi-link-quiet"
+          data-testid="project-manage-budgets-link"
+          >Manage Budgets</a
+        >
+      </div>
+    `;
   }
 
   /** Formats a timestamp for the header stats; "—" when missing or invalid. */
@@ -3805,6 +4242,7 @@ export class ScionPageProjectDetail extends LitElement {
         ${this.renderProjectIcon()} ${this.renderLinkedBadge()}
         <div slot="meta" class="header-path">
           <scion-git-remote-display .project=${this.project}></scion-git-remote-display>
+          ${this.renderProjectTimestamps()}
         </div>
         <div slot="actions" class="header-actions">
           ${can(this.agentScopeCapabilities, 'create')
@@ -3935,285 +4373,7 @@ export class ScionPageProjectDetail extends LitElement {
             ></scion-project-app-binding-card>
           `
         : nothing}
-
-      <div class="stats-row">
-        <div class="stat">
-          <span class="stat-label">Agents</span>
-          <span class="stat-value">${this.renderAgentStat('total')}</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Running</span>
-          <span class="stat-value">${this.renderAgentStat('running')}</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Created</span>
-          <span class="stat-value" style="font-size: 1rem; font-weight: 500;">
-            ${this.formatDate(this.project.created || this.project.createdAt)}
-          </span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Updated</span>
-          <span class="stat-value" style="font-size: 1rem; font-weight: 500;">
-            ${this.formatDate(this.project.updated || this.project.updatedAt)}
-          </span>
-        </div>
-      </div>
-
-      ${this.metricsSummary
-        ? (() => {
-            const ms = this.metricsSummary;
-            const isDailyFallback =
-              this.usageLedgerEnabled &&
-              (ms.granularity === 'day' ||
-                (Boolean(ms.periodLabel) && ms.periodLabel.startsWith('Since ')));
-            const showPeriodLabel =
-              this.usageLedgerEnabled &&
-              Boolean(ms.periodLabel) &&
-              ms.periodLabel !== 'Last 24 hours';
-            const windowSuffix = isDailyFallback ? '' : ' (24h)';
-            const sessionsUnavailable =
-              ms.sessionsCount24h === null || ms.sessionsCount24h === undefined;
-            return html`
-              <div class="stats-row" style="margin-top: 0.5rem;">
-                <div class="stat">
-                  <span class="stat-label" data-testid="project-sessions-24h-label"
-                    >Sessions${windowSuffix}</span
-                  >
-                  <span class="stat-value" data-testid="project-sessions-24h"
-                    >${sessionsUnavailable ? 'Unavailable' : ms.sessionsCount24h}</span
-                  >
-                </div>
-                <div class="stat">
-                  <span class="stat-label">API Calls${windowSuffix}</span>
-                  <span class="stat-value">${ms.apiCalls24h}</span>
-                </div>
-                <div class="stat">
-                  <span class="stat-label" data-testid="project-tokens-24h-label"
-                    >Tokens${windowSuffix}</span
-                  >
-                  <span class="stat-value" data-testid="project-tokens-24h"
-                    >${this.usageLedgerEnabled && ms.tokens
-                      ? formatCompactUsageToken(
-                          ms.tokens.summableTokens,
-                          isMeasurementPartial(ms.measurement) ||
-                            hasPartialDashboardTotals(ms.tokens),
-                          Boolean(ms.tokens.saturated)
-                        )
-                      : this.formatTokenCount(ms.tokenUsage24h)}</span
-                  >
-                  ${this.usageLedgerEnabled && ms.measurement
-                    ? html`<scion-measurement-status-badge
-                        .status=${ms.measurement.status}
-                        .unmeasuredAgents=${ms.measurement.unmeasuredAgents}
-                        .staleAgents=${ms.measurement.staleAgents}
-                        data-testid="project-metrics-24h-measurement"
-                      ></scion-measurement-status-badge>`
-                    : nothing}
-                </div>
-                <div class="stat">
-                  <span class="stat-label">Active Agents${windowSuffix}</span>
-                  <span class="stat-value">${ms.activeAgents24h}</span>
-                </div>
-                ${showPeriodLabel
-                  ? html`<div
-                      style="display: flex; align-items: center; font-size: 0.75rem; color: var(--scion-text-muted);"
-                      data-testid="project-metrics-period-label"
-                    >
-                      ${ms.periodLabel}
-                    </div>`
-                  : nothing}
-                ${this.usageLedgerEnabled && ms.partialFailure
-                  ? html`<div
-                      style="display: flex; align-items: center; font-size: 0.75rem; color: var(--scion-warning-600);"
-                      data-testid="project-metrics-24h-partial-failure"
-                    >
-                      Some data unavailable
-                    </div>`
-                  : nothing}
-                <div style="display: flex; align-items: center; margin-left: auto;">
-                  <a href="/projects/${this.projectId}/metrics" style="text-decoration: none;">
-                    <sl-button size="small" variant="text">
-                      <sl-icon slot="prefix" name="graph-up"></sl-icon>
-                      View Details
-                    </sl-button>
-                  </a>
-                </div>
-              </div>
-            `;
-          })()
-        : nothing}
-      ${this.sessionMetricsSummary
-        ? html`
-            <div class="stats-row" style="margin-top: 0.5rem;">
-              <div class="stat">
-                <span class="stat-label">Total Sessions</span>
-                <span class="stat-value">${this.sessionMetricsSummary.totalSessions}</span>
-              </div>
-              <div class="stat">
-                <span class="stat-label" data-testid="project-total-tokens-label"
-                  >${this.usageLedgerEnabled && this.projectUsage
-                    ? formatUsageWindowLabel(this.projectUsage.window)
-                    : 'Total Tokens'}</span
-                >
-                <span class="stat-value" data-testid="project-total-tokens"
-                  >${this.usageLedgerEnabled && this.projectUsage
-                    ? formatCompactUsageToken(
-                        this.projectUsage.tokens.summable_tokens,
-                        summableUnknownEvents(
-                          this.projectUsage.tokens,
-                          this.projectUsage.null_token_events
-                        ) > 0 ||
-                          (this.projectUsage.tokens.summable_tokens !== null &&
-                            (this.projectUsage.tokens.input === null ||
-                              this.projectUsage.tokens.output === null ||
-                              this.projectUsage.tokens.cache_read === null ||
-                              this.projectUsage.tokens.cache_write === null)) ||
-                          isMeasurementPartial({
-                            status: this.projectUsage.measurement_status,
-                            unmeasuredAgents: this.projectUsage.unmeasured_agents,
-                            staleAgents: this.projectUsage.stale_agents,
-                          }),
-                        Boolean(this.projectUsage.tokens.saturated)
-                      )
-                    : this.formatTokenCount(
-                        this.sessionMetricsSummary.totalTokensInput +
-                          this.sessionMetricsSummary.totalTokensOutput
-                      )}</span
-                >
-                ${this.usageLedgerEnabled && this.projectUsage
-                  ? html`<scion-measurement-status-badge
-                      .status=${this.projectUsage.measurement_status}
-                      .unmeasuredAgents=${this.projectUsage.unmeasured_agents}
-                      .staleAgents=${this.projectUsage.stale_agents}
-                      data-testid="project-total-tokens-measurement"
-                    ></scion-measurement-status-badge>`
-                  : nothing}
-              </div>
-              ${(() => {
-                if (
-                  !this.usageLedgerEnabled ||
-                  !this.pricingFlagEnabled ||
-                  !this.projectUsage ||
-                  !hasUsageCostFields(this.projectUsage)
-                ) {
-                  return nothing;
-                }
-                const costDisplay = formatUsageCostDisplay(this.projectUsage, {
-                  saturated: Boolean(this.projectUsage.tokens.saturated),
-                });
-                if (!costDisplay) return nothing;
-                return html`
-                  <div class="stat" data-testid="project-est-cost-stat">
-                    <span class="stat-label" data-testid="project-est-cost-label"
-                      >${formatUsageCostWindowLabel(this.projectUsage.window)}</span
-                    >
-                    <span class="stat-value" data-testid="project-est-cost"
-                      >${costDisplay.value}</span
-                    >
-                    ${costDisplay.detail
-                      ? html`<span
-                          class="stat-detail"
-                          style="font-size: 0.75rem; color: var(--scion-text-muted);"
-                          data-testid="project-est-cost-detail"
-                          >${costDisplay.detail}</span
-                        >`
-                      : nothing}
-                  </div>
-                `;
-              })()}
-              <div class="stat">
-                <span class="stat-label">Active Agents</span>
-                <span class="stat-value">${this.sessionMetricsSummary.activeAgents}</span>
-              </div>
-            </div>
-          `
-        : nothing}
-      ${this.tokenBudgetsFlagEnabled && this.projectBudgets.length > 0
-        ? (() => {
-            const visibleBudgets = this.pricingFlagEnabled
-              ? this.projectBudgets
-              : this.projectBudgets.filter((b) => !isUsdBudget(b));
-            if (visibleBudgets.length === 0) return nothing;
-            return html`
-              <div
-                class="stats-row"
-                style="margin-top: 0.5rem; align-items: center;"
-                data-testid="project-budgets-summary"
-              >
-                ${visibleBudgets.map((b) => {
-                  const info = budgetStateDisplay(b.state);
-                  const usd = isUsdBudget(b);
-                  const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : b.unit || 'tokens';
-                  const isPartial = usd && b.coverage === 'partial';
-                  const isSaturated = usd && Boolean(b.saturated);
-                  const windowLabel = b.limit_name.endsWith('_day')
-                    ? usd
-                      ? 'Daily Cost Budget (Est.)'
-                      : 'Daily Budget'
-                    : b.limit_name.endsWith('_month')
-                      ? usd
-                        ? 'Monthly Cost Budget (Est.)'
-                        : 'Monthly Budget'
-                      : b.limit_name;
-                  const consumedText = formatBudgetAmount(b.consumed, effectiveUnit, {
-                    saturated: isSaturated,
-                    partial: isPartial,
-                  });
-                  const capText =
-                    b.cap === null || b.cap <= 0
-                      ? 'Unlimited'
-                      : formatBudgetAmount(b.cap, effectiveUnit);
-                  const overrideActive = isOverrideActive(b);
-                  return html`
-                    <div
-                      class="stat"
-                      data-testid="project-budget-badge-item"
-                      data-budget-unit=${effectiveUnit}
-                    >
-                      <span class="stat-label">${windowLabel}</span>
-                      <span
-                        class="stat-value"
-                        style="display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem;"
-                      >
-                        <span>${consumedText} / ${capText}</span>
-                        <sl-badge
-                          variant=${info.variant}
-                          data-testid="project-budget-state-badge"
-                          data-state=${b.state}
-                        >
-                          ${info.label}
-                        </sl-badge>
-                        ${isPartial
-                          ? html`<sl-badge
-                              variant="warning"
-                              data-testid="project-budget-partial-badge"
-                            >
-                              Partial
-                            </sl-badge>`
-                          : nothing}
-                        ${overrideActive
-                          ? html`<sl-badge variant="primary">Override</sl-badge>`
-                          : nothing}
-                      </span>
-                    </div>
-                  `;
-                })}
-                <div style="display: flex; align-items: center; margin-left: auto;">
-                  <a
-                    href="/projects/${encodeURIComponent(this.projectId)}/settings?configTab=limits"
-                    data-testid="project-manage-budgets-link"
-                    style="text-decoration: none;"
-                  >
-                    <sl-button size="small" variant="text">
-                      <sl-icon slot="prefix" name="speedometer2"></sl-icon>
-                      Manage Budgets
-                    </sl-button>
-                  </a>
-                </div>
-              </div>
-            `;
-          })()
-        : nothing}
+      ${this.renderKpiStrip()} ${this.renderBudgetBars()}
       ${this.pullResult
         ? html`
             <sl-alert
