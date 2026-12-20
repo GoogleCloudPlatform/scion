@@ -1247,6 +1247,7 @@ describe('preset plugins', () => {
     'history',
     'MILKDOWN_STATE_TRACKER',
     'plugin', // Milkdown's keymap
+    'plugin', // Milkdown's aria-multiline attribute (props only, no state)
   ];
 
   it('keeps only the audited plugins', async () => {

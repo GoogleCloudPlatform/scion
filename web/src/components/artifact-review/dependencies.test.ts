@@ -25,7 +25,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const MILKDOWN_VERSION = '7.22.3';
+const MILKDOWN_VERSION = '7.26.0';
 
 /** The Milkdown packages the editor depends on directly. */
 const DIRECT = [
