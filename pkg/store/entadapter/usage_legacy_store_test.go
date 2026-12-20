@@ -646,6 +646,112 @@ func TestGetUsageScopeCoverage_SurvivesUsageEventsPurgeAt7d(t *testing.T) {
 	assert.Equal(t, 1, legacyOnlyCount, "legacy-only agent must remain legacy_only")
 }
 
+func TestBackfillRunAttributionLegacyUsage_PreUpgradeFixture(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "bf-leg")
+	ts := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	now := ts.Add(20 * 24 * time.Hour)
+
+	agLegacy := uuid.NewString()
+	agMixed := uuid.NewString()
+	runLegacy := "run-bf-leg-" + uuid.NewString()[:8]
+	runMixed := "run-bf-mix-" + uuid.NewString()[:8]
+
+	for _, tc := range []struct {
+		id, name, runID string
+	}{
+		{agLegacy, "ag-bf-leg", runLegacy},
+		{agMixed, "ag-bf-mix", runMixed},
+	} {
+		require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+			ID:        tc.id,
+			Slug:      tc.name,
+			Name:      tc.name,
+			ProjectID: projectID,
+			Phase:     "stopped",
+			RunID:     tc.runID,
+		}))
+		_, err := cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:     tc.runID,
+			HubID:     "hub-bf",
+			ProjectID: projectID,
+			AgentID:   tc.id,
+			CreatedAt: ts,
+		})
+		require.NoError(t, err)
+	}
+
+	legEv := makeStoreUsageEvent("hub-bf", "ev-bf-leg", runLegacy, projectID, agLegacy, nil, 0, ts, 100, 50, 0, 0)
+	legEv.UsageSource = store.UsageSourceLegacySessionMetrics
+	mixLeg := makeStoreUsageEvent("hub-bf", "ev-bf-mix-leg", runMixed, projectID, agMixed, nil, 0, ts, 100, 50, 0, 0)
+	mixLeg.UsageSource = store.UsageSourceLegacySessionMetrics
+	mixT1 := makeStoreUsageEvent("hub-bf", "ev-bf-mix-t1", runMixed, projectID, agMixed, nil, 1, ts.Add(time.Minute), 200, 80, 0, 0)
+
+	_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agLegacy, Events: []*store.UsageEvent{legEv}})
+	require.NoError(t, err)
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{AgentID: agMixed, Events: []*store.UsageEvent{mixLeg, mixT1}})
+	require.NoError(t, err)
+
+	// Simulate pre-upgrade state: reset has_legacy_usage to default false on all rows.
+	_, err = client.RunAttribution.Update().SetHasLegacyUsage(false).Save(ctx)
+	require.NoError(t, err)
+
+	preSummary, err := cs.GetRunUsageSourceSummary(ctx, agLegacy, runLegacy)
+	require.NoError(t, err)
+	assert.False(t, preSummary.HasLegacyEvents, "pre-upgrade fixture starts with has_legacy_usage=false")
+
+	// 1. Run idempotent backfill.
+	updated, err := cs.BackfillRunAttributionLegacyUsage(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), updated)
+
+	// 2. Re-running is a no-op.
+	updated2, err := cs.BackfillRunAttributionLegacyUsage(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), updated2)
+
+	// 3. Purge usage_events > 7d and verify both summary and scope coverage remain accurate.
+	purged, err := cs.SweepUsageEventsBatch(ctx, now.Add(-7*24*time.Hour), nil, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), purged)
+
+	sumLeg, err := cs.GetRunUsageSourceSummary(ctx, agLegacy, runLegacy)
+	require.NoError(t, err)
+	assert.False(t, sumLeg.HasTrack1Events)
+	assert.True(t, sumLeg.HasLegacyEvents)
+
+	sumMix, err := cs.GetRunUsageSourceSummary(ctx, agMixed, runMixed)
+	require.NoError(t, err)
+	assert.True(t, sumMix.HasTrack1Events)
+	assert.True(t, sumMix.HasLegacyEvents)
+
+	cov, err := cs.GetUsageScopeCoverage(ctx, store.UsageCoverageFilter{
+		ProjectID: projectID,
+		Since:     ts.Add(-24 * time.Hour),
+		Until:     now,
+		DBNow:     now,
+	})
+	require.NoError(t, err)
+	var legacyOnlyCount, track1Count, unmeasuredCount int
+	for _, b := range cov.Buckets {
+		switch {
+		case !b.HasUsageData:
+			unmeasuredCount += b.AgentCount
+		case b.HasLegacyOnly:
+			legacyOnlyCount += b.AgentCount
+		default:
+			track1Count += b.AgentCount
+		}
+	}
+	assert.Equal(t, 0, unmeasuredCount)
+	assert.Equal(t, 1, legacyOnlyCount)
+	assert.Equal(t, 1, track1Count)
+}
+
 func TestLegacySessionMetrics_ConvertRow_RevokedSinkLaterSessionConverted(t *testing.T) {
 	// R1: A run with earlier Track 1 events (e.g. before sink revocation) must
 	// still convert a later unmarked legacy segment with a new session_id and

@@ -830,6 +830,52 @@ func (s *UsageLedgerStore) BackfillActiveRunAttributions(ctx context.Context, hu
 	return s.backfillActiveRunAttributionsPaged(ctx, hubID, defaultRunAttributionBackfillPageSize)
 }
 
+// BackfillRunAttributionLegacyUsage implements store.UsageLedgerStore.BackfillRunAttributionLegacyUsage.
+// Idempotently marks pre-upgrade run_attribution rows with has_legacy_usage=true
+// when legacy_session_metrics rows exist in usage_events so measurement_status
+// probes remain accurate immediately after upgrade and after 7d sweeps.
+func (s *UsageLedgerStore) BackfillRunAttributionLegacyUsage(ctx context.Context) (int64, error) {
+	const query = `
+UPDATE run_attribution
+SET has_legacy_usage = ?
+WHERE has_legacy_usage = ?
+  AND EXISTS (
+	SELECT 1 FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source = ?
+  )`
+	run := func(client *ent.Client) (int64, error) {
+		drv := client.Driver()
+		rebound := usageRebindSQL(drv.Dialect(), query)
+		var res sql.Result
+		if err := drv.Exec(ctx, rebound, []any{true, false, store.UsageSourceLegacySessionMetrics}, &res); err != nil {
+			return 0, mapError(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+		return n, nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	n, err := run(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
 func (s *UsageLedgerStore) backfillActiveRunAttributionsPaged(ctx context.Context, hubID string, pageSize int) (int, error) {
 	if pageSize <= 0 {
 		pageSize = defaultRunAttributionBackfillPageSize

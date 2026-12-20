@@ -860,6 +860,84 @@ func TestUsageRetention_7dWithGCSExportNeverPrunesUnexportedRows(t *testing.T) {
 	assert.Equal(t, int64(1), ueDeleted3, "ev-ret7d-2 should be pruned once exported")
 }
 
+func TestUsageRetention_PreUpgradeBackfillRunsBeforePruningUsageEvents(t *testing.T) {
+	srv, st := testServer(t)
+	setUsageLedgerExperimentForTest(t, srv, true)
+	setExperimentDefaultForTest(t, srv, experiments.TokenomicsAnalyticsExport, true)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "preup-proj", Slug: "preup-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	u := &store.User{ID: uuid.NewString(), Email: "preup-u@example.com", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, st.CreateUser(ctx, u))
+	g := &store.Group{ID: uuid.NewString(), Name: "preup-grp", Slug: "preup-grp-" + uuid.NewString()[:8], GroupType: store.GroupTypeExplicit}
+	require.NoError(t, st.CreateGroup(ctx, g))
+
+	agID := uuid.NewString()
+	runID := "run-preup-" + uuid.NewString()[:8]
+	_, err := st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: runID, HubID: "hub-1", ProjectID: proj.ID, AgentID: agID, BillingUserID: &u.ID,
+	})
+	require.NoError(t, err)
+
+	now, err := st.DBNow(ctx)
+	require.NoError(t, err)
+	evTS := now.Add(-10 * 24 * time.Hour)
+	recTS := evTS.Add(time.Minute)
+	in1, out1 := int64(500), int64(250)
+
+	_, err = st.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: agID,
+		Events: []*store.UsageEvent{
+			{
+				HubID: "hub-1", EventID: "ev-preup-leg", RunID: runID, ProjectID: proj.ID, AgentID: agID,
+				BillingUserID: &u.ID, UsageSource: store.UsageSourceLegacySessionMetrics, Calls: 1,
+				Input: &in1, Output: &out1, ChargedGroupIDs: []string{g.ID},
+				EventTS: evTS, ReceivedAt: recTS, ProducerEpoch: "ep-preup", ProducerSeq: 1,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Mark GCS export cursor past the event so the 7d sweeper is allowed to prune it.
+	require.NoError(t, st.SaveUsageAnalyticsExportState(ctx, &store.UsageAnalyticsExportState{
+		Cursor: &store.UsageExportCursor{ReceivedAt: recTS, EventID: "ev-preup-leg", HubID: "hub-1"},
+	}))
+
+	// Run sweeper: pre-upgrade backfills run before usage_events deletion, then
+	// usage_events is pruned and PreUpgradeBackfillDone is persisted.
+	sw := srv.UsageRetentionSweeper()
+	sw.SetBatchYield(0)
+	cfg := srv.usageRetentionConfig()
+	cfg.SweepInterval = time.Minute
+	rep := sw.Run(ctx, cfg)
+	require.Zero(t, rep.ErrorCount)
+
+	var ueDeleted int64
+	for _, tr := range rep.Tables {
+		if tr.Table == "usage_events" {
+			ueDeleted = tr.Deleted
+		}
+	}
+	assert.Equal(t, int64(1), ueDeleted, "10d-old exported usage_event should be pruned after backfill")
+
+	retState, err := st.GetUsageRetentionState(ctx)
+	require.NoError(t, err)
+	assert.True(t, retState.PreUpgradeBackfillDone)
+
+	sum, err := st.GetRunUsageSourceSummary(ctx, agID, runID)
+	require.NoError(t, err)
+	assert.True(t, sum.HasLegacyEvents)
+
+	winStart := time.Date(evTS.Year(), evTS.Month(), 1, 0, 0, 0, 0, time.UTC)
+	winEnd := winStart.AddDate(0, 1, 0)
+	bd, err := st.QueryGroupMemberUsageBreakdown(ctx, g.ID, "", nil, winStart, winEnd)
+	require.NoError(t, err)
+	require.Len(t, bd, 1)
+	assert.Equal(t, u.ID, bd[0].UserID)
+	assert.Equal(t, int64(750), bd[0].TokensSummable)
+}
+
 func TestUsageRetention_HourlyHorizonSweptThroughWatermark(t *testing.T) {
 	srv, st := testServer(t)
 	setUsageLedgerExperimentForTest(t, srv, true)

@@ -41,6 +41,14 @@ const (
 	usageRetentionTickMargin = 2 * time.Second
 )
 
+// usageRetentionPreUpgradeBackfillStore is the optional Ent-backed store
+// capability used to run idempotent pre-upgrade backfills before usage_events
+// retention can prune pre-upgrade rows.
+type usageRetentionPreUpgradeBackfillStore interface {
+	BackfillRunAttributionLegacyUsage(ctx context.Context) (int64, error)
+	BackfillUsageGroupMemberRollupsDaily(ctx context.Context) (int64, error)
+}
+
 // UsageExportCursorProvider returns the analytics export watermark for
 // usage_events (Tokenomics P8 hook, D8/O1).
 //   - When no provider is installed (nil), usage_events is swept by age only.
@@ -545,6 +553,42 @@ func (sw *UsageRetentionSweeper) Run(ctx context.Context, cfg config.ResolvedTel
 		// reports no cursor yet (nil, nil), fail closed and record an explicit
 		// skipped_reason so operators see that usage_events was held back.
 		if t.Name == "usage_events" {
+			// Ensure pre-upgrade backfills (run_attribution.has_legacy_usage and
+			// usage_group_member_rollups_daily) complete before usage_events
+			// retention can ever prune pre-upgrade rows. Fail closed on error.
+			if !state.PreUpgradeBackfillDone {
+				if preUp, ok := sw.store.(usageRetentionPreUpgradeBackfillStore); ok {
+					if _, bfErr := preUp.BackfillRunAttributionLegacyUsage(tickCtx); bfErr != nil {
+						report.ErrorCount++
+						allDrained = false
+						if !advancedNextIdx {
+							nextIdx = (idx + 1) % len(targets)
+							advancedNextIdx = true
+						}
+						report.Tables = append(report.Tables, UsageRetentionTableReport{
+							Table:  t.Name,
+							Cutoff: cutoff,
+							Err:    fmt.Errorf("pre-upgrade backfill has_legacy_usage: %w", bfErr),
+						})
+						continue
+					}
+					if _, bfErr := preUp.BackfillUsageGroupMemberRollupsDaily(tickCtx); bfErr != nil {
+						report.ErrorCount++
+						allDrained = false
+						if !advancedNextIdx {
+							nextIdx = (idx + 1) % len(targets)
+							advancedNextIdx = true
+						}
+						report.Tables = append(report.Tables, UsageRetentionTableReport{
+							Table:  t.Name,
+							Cutoff: cutoff,
+							Err:    fmt.Errorf("pre-upgrade backfill usage_group_member_rollups_daily: %w", bfErr),
+						})
+						continue
+					}
+				}
+				state.PreUpgradeBackfillDone = true
+			}
 			_, skipCursor, curErr := sw.resolveExportCursor(tickCtx)
 			if curErr != nil {
 				report.ErrorCount++

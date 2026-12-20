@@ -16,6 +16,7 @@ package entadapter
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +30,11 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupbudgetseed"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
 const usageGroupEpisodeTTLCoverDelay = 2 * time.Minute
@@ -1359,4 +1362,293 @@ ORDER BY tok_sum DESC, uid ASC`,
 		return nil, fmt.Errorf("iterate group member usage breakdown: %w", err)
 	}
 	return out, nil
+}
+
+// BackfillUsageGroupMemberRollupsDaily implements
+// store.UsageLedgerStore.BackfillUsageGroupMemberRollupsDaily.
+//
+// Runs a one-time idempotent backfill of origin='ingest' rows in
+// usage_group_member_rollups_daily from retained pre-upgrade charged
+// usage_events (charged_group_ids IS NOT NULL, billing_user_id <> ”), guarded
+// by a durable hub_settings completion marker so subsequent starts are no-ops.
+// Uses a monotonic MAX(existing, EXCLUDED) upsert on origin='ingest' so any
+// post-upgrade live-ingested events already present in both usage_events and
+// usage_group_member_rollups_daily are never double-counted, and never touches
+// origin='seed:<episodeID>' rows.
+func (s *UsageLedgerStore) BackfillUsageGroupMemberRollupsDaily(ctx context.Context) (int64, error) {
+	run := func(client *ent.Client) (int64, error) {
+		done, err := client.HubSetting.Query().
+			Where(hubsetting.SectionEQ(store.UsageGroupMemberRollupBackfillSection)).
+			Exist(ctx)
+		if err != nil {
+			return 0, mapError(err)
+		}
+		if done {
+			return 0, nil
+		}
+
+		drv := client.Driver()
+		dialectName := drv.Dialect()
+
+		const selectSQL = `
+SELECT
+	event_ts,
+	COALESCE(project_id, ''),
+	billing_user_id,
+	charged_group_ids,
+	anomalous,
+	input,
+	output,
+	cache_read,
+	cache_write,
+	COALESCE(calls, 0),
+	budget_charge_nanos,
+	cost_counts_unpriced
+FROM usage_events
+WHERE charged_group_ids IS NOT NULL
+  AND billing_user_id IS NOT NULL
+  AND billing_user_id <> ''`
+
+		rows := &entsql.Rows{}
+		if err := drv.Query(ctx, selectSQL, []any{}, rows); err != nil {
+			return 0, fmt.Errorf("query charged usage_events for member rollup backfill: %w", err)
+		}
+
+		aggs := make(map[groupMemberRollupKey]*groupMemberRollupAgg)
+		addBucket := func(dayUTC time.Time, groupID, projectScopeID, uid string, tokens, calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents int64) {
+			k := groupMemberRollupKey{
+				dayUTC:         dayUTC,
+				groupID:        groupID,
+				projectScopeID: projectScopeID,
+				billingUserID:  uid,
+			}
+			agg, ok := aggs[k]
+			if !ok {
+				agg = &groupMemberRollupAgg{key: k}
+				aggs[k] = agg
+			}
+			agg.tokensSummable = saturatingAddInt64(agg.tokensSummable, tokens)
+			agg.calls = saturatingAddInt64(agg.calls, calls)
+			agg.events = saturatingAddInt64(agg.events, 1)
+			agg.costUSDNanos = saturatingAddInt64(agg.costUSDNanos, costNanos)
+			agg.costUnpricedEvents = saturatingAddInt64(agg.costUnpricedEvents, unpricedEvents)
+			agg.costUnpricedTokens = saturatingAddInt64(agg.costUnpricedTokens, unpricedTokens)
+			agg.costMeteredEvents = saturatingAddInt64(agg.costMeteredEvents, meteredEvents)
+		}
+
+		for rows.Next() {
+			var (
+				rawTS         any
+				projID, uid   string
+				rawGroupIDs   any
+				anomalous     bool
+				inTok         sql.NullInt64
+				outTok        sql.NullInt64
+				crTok         sql.NullInt64
+				cwTok         sql.NullInt64
+				calls         int64
+				chargeNanos   sql.NullInt64
+				countsUnprice sql.NullBool
+			)
+			if err := rows.Scan(
+				&rawTS, &projID, &uid, &rawGroupIDs, &anomalous,
+				&inTok, &outTok, &crTok, &cwTok, &calls,
+				&chargeNanos, &countsUnprice,
+			); err != nil {
+				_ = rows.Close()
+				return 0, fmt.Errorf("scan charged usage_event for member rollup backfill: %w", err)
+			}
+			if uid == "" || rawGroupIDs == nil {
+				continue
+			}
+			var rawJSON []byte
+			switch v := rawGroupIDs.(type) {
+			case []byte:
+				rawJSON = v
+			case string:
+				rawJSON = []byte(v)
+			default:
+				continue
+			}
+			var groupIDs []string
+			if err := json.Unmarshal(rawJSON, &groupIDs); err != nil || len(groupIDs) == 0 {
+				continue
+			}
+			ts, err := parseSQLTimestamp(rawTS)
+			if err != nil || ts == nil {
+				_ = rows.Close()
+				return 0, fmt.Errorf("parse event_ts for member rollup backfill: %w", err)
+			}
+			dayUTC := utcDayStart(*ts)
+
+			var inPtr, outPtr, crPtr, cwPtr *int64
+			if inTok.Valid {
+				v := inTok.Int64
+				inPtr = &v
+			}
+			if outTok.Valid {
+				v := outTok.Int64
+				outPtr = &v
+			}
+			if crTok.Valid {
+				v := crTok.Int64
+				crPtr = &v
+			}
+			if cwTok.Valid {
+				v := cwTok.Int64
+				cwPtr = &v
+			}
+
+			var tokens int64
+			if !anomalous {
+				tokens, _ = telemetrycontract.SumNonNegativeTokens(inPtr, outPtr, crPtr, cwPtr)
+			}
+
+			var costNanos, unpricedEvents, unpricedTokens, meteredEvents int64
+			if chargeNanos.Valid && countsUnprice.Valid {
+				meteredEvents = 1
+				if !anomalous && chargeNanos.Int64 > 0 {
+					costNanos = chargeNanos.Int64
+				}
+				if countsUnprice.Bool {
+					unpricedEvents = 1
+					if !anomalous && tokens > 0 {
+						unpricedTokens = tokens
+					}
+				}
+			}
+
+			seenGroup := make(map[string]struct{}, len(groupIDs))
+			for _, gid := range groupIDs {
+				if gid == "" {
+					continue
+				}
+				if _, dup := seenGroup[gid]; dup {
+					continue
+				}
+				seenGroup[gid] = struct{}{}
+				addBucket(dayUTC, gid, "", uid, tokens, calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
+				if projID != "" {
+					addBucket(dayUTC, gid, projID, uid, tokens, calls, costNanos, unpricedEvents, unpricedTokens, meteredEvents)
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("iterate charged usage_events for member rollup backfill: %w", err)
+		}
+		_ = rows.Close()
+
+		ordered := make([]*groupMemberRollupAgg, 0, len(aggs))
+		for _, agg := range aggs {
+			ordered = append(ordered, agg)
+		}
+		sort.Slice(ordered, func(i, j int) bool {
+			a, b := ordered[i].key, ordered[j].key
+			if !a.dayUTC.Equal(b.dayUTC) {
+				return a.dayUTC.Before(b.dayUTC)
+			}
+			if a.groupID != b.groupID {
+				return a.groupID < b.groupID
+			}
+			if a.projectScopeID != b.projectScopeID {
+				return a.projectScopeID < b.projectScopeID
+			}
+			return a.billingUserID < b.billingUserID
+		})
+
+		maxCol := func(col string) string {
+			return fmt.Sprintf(
+				"%s = CASE WHEN EXCLUDED.%s > usage_group_member_rollups_daily.%s THEN EXCLUDED.%s ELSE usage_group_member_rollups_daily.%s END",
+				col, col, col, col, col,
+			)
+		}
+
+		upsertSQL := usageRebindSQL(dialectName, fmt.Sprintf(`
+INSERT INTO usage_group_member_rollups_daily (
+	id, day_utc, group_id, project_scope_id, billing_user_id, origin,
+	tokens_summable, calls, events,
+	cost_usd_nanos, cost_unpriced_events, cost_unpriced_tokens, cost_metered_events
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (day_utc, group_id, project_scope_id, billing_user_id, origin)
+DO UPDATE SET
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s,
+	%s`,
+			maxCol("tokens_summable"),
+			maxCol("calls"),
+			maxCol("events"),
+			maxCol("cost_usd_nanos"),
+			maxCol("cost_unpriced_events"),
+			maxCol("cost_unpriced_tokens"),
+			maxCol("cost_metered_events"),
+		))
+
+		var upserted int64
+		for _, agg := range ordered {
+			var res sql.Result
+			args := []any{
+				uuid.New(),
+				agg.key.dayUTC,
+				agg.key.groupID,
+				agg.key.projectScopeID,
+				agg.key.billingUserID,
+				store.UsageGroupRollupOriginIngest,
+				agg.tokensSummable,
+				agg.calls,
+				agg.events,
+				agg.costUSDNanos,
+				agg.costUnpricedEvents,
+				agg.costUnpricedTokens,
+				agg.costMeteredEvents,
+			}
+			if err := drv.Exec(ctx, upsertSQL, args, &res); err != nil {
+				return 0, mapError(err)
+			}
+			upserted++
+		}
+
+		// Record durable completion marker in hub_settings inside the same tx.
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		markerPayload, err := json.Marshal(struct {
+			CompletedAt time.Time `json:"completed_at"`
+			Rows        int64     `json:"rows"`
+		}{CompletedAt: now, Rows: upserted})
+		if err != nil {
+			return 0, fmt.Errorf("marshal member rollup backfill marker: %w", err)
+		}
+		valParam := "?"
+		if dialectName == dialect.Postgres {
+			valParam = "CAST(? AS jsonb)"
+		}
+		markerSQL := usageRebindSQL(dialectName, fmt.Sprintf(`
+INSERT INTO hub_settings (id, section, value, revision, updated_by, origin, create_time, update_time)
+VALUES (?, ?, %s, 1, 'seed', 'seeded', ?, ?)
+ON CONFLICT (section) DO NOTHING`, valParam))
+		if err := drv.Exec(ctx, markerSQL, []any{uuid.New(), store.UsageGroupMemberRollupBackfillSection, string(markerPayload), now, now}, nil); err != nil {
+			return 0, mapError(err)
+		}
+		return upserted, nil
+	}
+
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	n, err := run(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
 }

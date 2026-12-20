@@ -923,3 +923,129 @@ func TestUsageGroupMemberRollups_AccurateAfterUsageEventsPurgedAt7d(t *testing.T
 	assert.Equal(t, u1.ID, bdAfterMemberSweep[0].UserID)
 	assert.Equal(t, int64(2500), bdAfterMemberSweep[0].TokensSummable)
 }
+
+func TestBackfillUsageGroupMemberRollupsDaily_PreUpgradeFixture(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	nov01 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	dec01 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	day02 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	day19 := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+
+	p1 := createTestProject(t, cs, "bf-grp-p1")
+	p2 := createTestProject(t, cs, "bf-grp-p2")
+
+	u1 := &store.User{ID: uuid.NewString(), Email: "bf-u1@example.com", Role: store.UserRoleMember, Status: "active"}
+	u2 := &store.User{ID: uuid.NewString(), Email: "bf-u2@example.com", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, cs.CreateUser(ctx, u1))
+	require.NoError(t, cs.CreateUser(ctx, u2))
+
+	g := &store.Group{ID: uuid.NewString(), Name: "bf-grp", Slug: "bf-grp-" + uuid.NewString()[:8], GroupType: store.GroupTypeExplicit}
+	require.NoError(t, cs.CreateGroup(ctx, g))
+
+	ag1 := uuid.NewString()
+	ag2 := uuid.NewString()
+	run1 := "run-bf-g1-" + uuid.NewString()[:8]
+	run2 := "run-bf-g2-" + uuid.NewString()[:8]
+	seedRunForIngestTest(t, cs, p1, ag1, run1, &u1.ID)
+	seedRunForIngestTest(t, cs, p2, ag2, run2, &u2.ID)
+
+	charge1 := int64(1_000_000)
+	charge2 := int64(2_000_000)
+	falseBool := false
+
+	// Pre-upgrade charged events on Day 2 and Day 19.
+	_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: ag1,
+		Events: []*store.UsageEvent{
+			{
+				HubID: "hub-bf", EventID: "ev-pre-u1-d2", RunID: run1, ProjectID: p1, AgentID: ag1,
+				BillingUserID: &u1.ID, UsageSource: store.UsageSourceNative, Calls: 1,
+				Input: i64Ptr(1000), Output: i64Ptr(500), TokenStatus: telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos: &charge1, CostCountsUnpriced: &falseBool, ChargedGroupIDs: []string{g.ID},
+				EventTS: day02, ReceivedAt: day02.Add(time.Second), ProducerEpoch: "ep-bf-1", ProducerSeq: 1,
+			},
+			{
+				HubID: "hub-bf", EventID: "ev-pre-u1-d19", RunID: run1, ProjectID: p1, AgentID: ag1,
+				BillingUserID: &u1.ID, UsageSource: store.UsageSourceNative, Calls: 2,
+				Input: i64Ptr(600), Output: i64Ptr(400), TokenStatus: telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos: &charge1, CostCountsUnpriced: &falseBool, ChargedGroupIDs: []string{g.ID},
+				EventTS: day19, ReceivedAt: day19.Add(time.Second), ProducerEpoch: "ep-bf-1", ProducerSeq: 2,
+			},
+		},
+	})
+	require.NoError(t, err)
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: ag2,
+		Events: []*store.UsageEvent{
+			{
+				HubID: "hub-bf", EventID: "ev-pre-u2-d2", RunID: run2, ProjectID: p2, AgentID: ag2,
+				BillingUserID: &u2.ID, UsageSource: store.UsageSourceNative, Calls: 1,
+				Input: i64Ptr(2000), Output: i64Ptr(500), TokenStatus: telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos: &charge2, CostCountsUnpriced: &falseBool, ChargedGroupIDs: []string{g.ID},
+				EventTS: day02, ReceivedAt: day02.Add(time.Second), ProducerEpoch: "ep-bf-2", ProducerSeq: 1,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Simulate pre-upgrade DB: wipe usage_group_member_rollups_daily while keeping
+	// usage_group_rollups_daily and usage_events intact.
+	_, err = client.UsageGroupMemberRollupDaily.Delete().Exec(ctx)
+	require.NoError(t, err)
+
+	// Simulate a post-upgrade live ingest on Day 19 BEFORE backfill runs to
+	// prove backfill never double-counts live-ingested rows.
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID: ag1,
+		Events: []*store.UsageEvent{
+			{
+				HubID: "hub-bf", EventID: "ev-live-u1-d19", RunID: run1, ProjectID: p1, AgentID: ag1,
+				BillingUserID: &u1.ID, UsageSource: store.UsageSourceNative, Calls: 1,
+				Input: i64Ptr(300), Output: i64Ptr(200), TokenStatus: telemetrycontract.TokenStatusReported,
+				BudgetChargeNanos: &charge1, CostCountsUnpriced: &falseBool, ChargedGroupIDs: []string{g.ID},
+				EventTS: day19.Add(time.Minute), ReceivedAt: day19.Add(2 * time.Minute), ProducerEpoch: "ep-bf-1", ProducerSeq: 3,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Run backfill.
+	upserted, err := cs.BackfillUsageGroupMemberRollupsDaily(ctx)
+	require.NoError(t, err)
+	assert.Greater(t, upserted, int64(0))
+
+	// 2. Second run is a marker-guarded no-op (never doubles).
+	upserted2, err := cs.BackfillUsageGroupMemberRollupsDaily(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), upserted2)
+
+	// 3. Purge Day 2 usage_events (> 7d) and verify member breakdown equals pool total.
+	purged, err := cs.SweepUsageEventsBatch(ctx, now.Add(-7*24*time.Hour), nil, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), purged)
+
+	poolSum, err := cs.SumUsageGroupRollupWindow(ctx, g.ID, "", nov01, dec01)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5500), poolSum.TokensSummable)
+	assert.Equal(t, int64(5_000_000), poolSum.CostUSDNanos)
+
+	bd, err := cs.QueryGroupMemberUsageBreakdown(ctx, g.ID, "", nil, nov01, dec01)
+	require.NoError(t, err)
+	require.Len(t, bd, 2)
+	byUser := make(map[string]store.UsageGroupMemberBreakdown, len(bd))
+	var sumTok, sumCost int64
+	for _, m := range bd {
+		byUser[m.UserID] = m
+		sumTok += m.TokensSummable
+		sumCost += m.CostUSDNanos
+	}
+	assert.Equal(t, int64(3000), byUser[u1.ID].TokensSummable, "u1: 1500 (Day 2 pre) + 1000 (Day 19 pre) + 500 (Day 19 live)")
+	assert.Equal(t, int64(2500), byUser[u2.ID].TokensSummable, "u2: 2500 (Day 2 pre)")
+	assert.Equal(t, poolSum.TokensSummable, sumTok, "member breakdown sum must equal pool total")
+	assert.Equal(t, poolSum.CostUSDNanos, sumCost, "member cost sum must equal pool cost total")
+}

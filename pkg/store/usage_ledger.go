@@ -155,6 +155,11 @@ const (
 // watermark across replicas and restarts.
 const UsageRetentionStateSection = "system.usage_retention_state"
 
+// UsageGroupMemberRollupBackfillSection is the internal hub_settings section
+// recording completion of the one-time pre-upgrade ingest-origin backfill for
+// usage_group_member_rollups_daily.
+const UsageGroupMemberRollupBackfillSection = "system.usage_group_member_rollup_backfill_v1"
+
 // UsageAnalyticsExportStateSection is the internal hub_settings section that
 // persists durable export cursor progress for the usage_events analytics export
 // stream across replicas and restarts (Tokenomics P8, ptone/scion#9262).
@@ -762,6 +767,19 @@ type UsageLedgerStore interface {
 	// Returns the number of newly inserted rows.
 	BackfillActiveRunAttributions(ctx context.Context, hubID string) (int, error)
 
+	// BackfillRunAttributionLegacyUsage idempotently sets
+	// run_attribution.has_legacy_usage = true for pre-upgrade runs that have
+	// legacy_session_metrics rows in usage_events. Returns the number of updated
+	// run_attribution rows.
+	BackfillRunAttributionLegacyUsage(ctx context.Context) (int64, error)
+
+	// BackfillUsageGroupMemberRollupsDaily performs a one-time idempotent
+	// backfill of origin='ingest' rows in usage_group_member_rollups_daily from
+	// retained pre-upgrade charged usage_events, without double-counting live
+	// ingest or touching origin='seed:<episodeID>' rows. Returns the number of
+	// upserted rollup rows (0 once the durable completion marker is recorded).
+	BackfillUsageGroupMemberRollupsDaily(ctx context.Context) (int64, error)
+
 	// GetMeterHealth returns all meter_health rows for (agentID, runID).
 	GetMeterHealth(ctx context.Context, agentID, runID string) ([]*MeterHealth, error)
 
@@ -962,6 +980,10 @@ type UsageRetentionState struct {
 	// backward, preventing silent under-reporting if hourly_rollups_days is
 	// later increased.
 	HourlySweptThrough *time.Time `json:"hourly_swept_through,omitempty"`
+	// PreUpgradeBackfillDone records that the idempotent pre-upgrade backfills
+	// (run_attribution.has_legacy_usage and usage_group_member_rollups_daily)
+	// have completed before usage_events retention may prune pre-upgrade rows.
+	PreUpgradeBackfillDone bool `json:"pre_upgrade_backfill_done,omitempty"`
 }
 
 // UsageRetentionStore defines bounded-batch retention sweep operations for the
