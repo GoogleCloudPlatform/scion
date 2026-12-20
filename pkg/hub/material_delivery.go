@@ -310,7 +310,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvForStart(ctx context.Context, sel
 					continue
 				}
 				canonical, ok := gathered.canonicalKey(v.Key)
-				if ok && !secret.IsReservedEnvTarget(canonical) && canonical != agentTZEnvKey && !(installationOnly && isBlockedInstallationGitHubEnvKey(canonical)) {
+				if ok && !secret.IsReservedEnvTarget(canonical) && canonical != agentTZEnvKey && (!installationOnly || !isBlockedInstallationGitHubEnvKey(canonical)) {
 					asNeededKey = canonical
 				} else if !collectAvailable {
 					continue
