@@ -52,6 +52,10 @@ type HubBackend interface {
 	InboxStream(ctx context.Context, c Credential) (*hubclient.UserMessageStream, error)
 	ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error)
 	ProxyOAuth(ctx context.Context, method, hubPath string, headers http.Header, body io.Reader) (*http.Response, error)
+	GetArtifactInfo(ctx context.Context, c Credential, artifactID string) (*ArtifactSummary, error)
+	AppLoad(ctx context.Context, c Credential, artifactID string, req AppLoadRequest) (*AppLoadResult, error)
+	AppCreateRequest(ctx context.Context, c Credential, artifactID string, req AppCreateRequestInput) (*AppCreateRequestResult, error)
+	AppWaitRequest(ctx context.Context, c Credential, artifactID, requestID string, after int) (*AppWaitResult, bool, error)
 }
 
 // ExperimentChecker resolves whether a named server experiment is enabled.

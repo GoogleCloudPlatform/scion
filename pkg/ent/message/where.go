@@ -235,6 +235,11 @@ func TriggerFireID(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldTriggerFireID, v))
 }
 
+// DelegateRequestKey applies equality check predicate on the "delegate_request_key" field. It's identical to DelegateRequestKeyEQ.
+func DelegateRequestKey(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldDelegateRequestKey, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldCreated, v))
@@ -2278,6 +2283,81 @@ func TriggerFireIDEqualFold(v string) predicate.Message {
 // TriggerFireIDContainsFold applies the ContainsFold predicate on the "trigger_fire_id" field.
 func TriggerFireIDContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldTriggerFireID, v))
+}
+
+// DelegateRequestKeyEQ applies the EQ predicate on the "delegate_request_key" field.
+func DelegateRequestKeyEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyNEQ applies the NEQ predicate on the "delegate_request_key" field.
+func DelegateRequestKeyNEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyIn applies the In predicate on the "delegate_request_key" field.
+func DelegateRequestKeyIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldDelegateRequestKey, vs...))
+}
+
+// DelegateRequestKeyNotIn applies the NotIn predicate on the "delegate_request_key" field.
+func DelegateRequestKeyNotIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldDelegateRequestKey, vs...))
+}
+
+// DelegateRequestKeyGT applies the GT predicate on the "delegate_request_key" field.
+func DelegateRequestKeyGT(v string) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyGTE applies the GTE predicate on the "delegate_request_key" field.
+func DelegateRequestKeyGTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyLT applies the LT predicate on the "delegate_request_key" field.
+func DelegateRequestKeyLT(v string) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyLTE applies the LTE predicate on the "delegate_request_key" field.
+func DelegateRequestKeyLTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyContains applies the Contains predicate on the "delegate_request_key" field.
+func DelegateRequestKeyContains(v string) predicate.Message {
+	return predicate.Message(sql.FieldContains(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyHasPrefix applies the HasPrefix predicate on the "delegate_request_key" field.
+func DelegateRequestKeyHasPrefix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasPrefix(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyHasSuffix applies the HasSuffix predicate on the "delegate_request_key" field.
+func DelegateRequestKeyHasSuffix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasSuffix(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyIsNil applies the IsNil predicate on the "delegate_request_key" field.
+func DelegateRequestKeyIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldDelegateRequestKey))
+}
+
+// DelegateRequestKeyNotNil applies the NotNil predicate on the "delegate_request_key" field.
+func DelegateRequestKeyNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldDelegateRequestKey))
+}
+
+// DelegateRequestKeyEqualFold applies the EqualFold predicate on the "delegate_request_key" field.
+func DelegateRequestKeyEqualFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldEqualFold(FieldDelegateRequestKey, v))
+}
+
+// DelegateRequestKeyContainsFold applies the ContainsFold predicate on the "delegate_request_key" field.
+func DelegateRequestKeyContainsFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldContainsFold(FieldDelegateRequestKey, v))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

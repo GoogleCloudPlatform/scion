@@ -306,13 +306,19 @@ func TestStandalone_ExperimentProbeCachingAndAuthErrors(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/experiments":
-			if r.URL.Query().Get("name") != experiments.MCPServer {
-				t.Errorf("expected name=%s query param, got %q", experiments.MCPServer, r.URL.RawQuery)
+			switch name := r.URL.Query().Get("name"); name {
+			case experiments.MCPServer:
+				expCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"experiments": map[string]bool{experiments.MCPServer: expFlag.Load()},
+				})
+			case experiments.ArtifactsApps:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"experiments": map[string]bool{experiments.ArtifactsApps: false},
+				})
+			default:
+				t.Errorf("unexpected experiment query param: %q", r.URL.RawQuery)
 			}
-			expCalls.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"experiments": map[string]bool{experiments.MCPServer: expFlag.Load()},
-			})
 		case "/api/v1/auth/me":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u1", "email": "u1@example.com"})
 		default:

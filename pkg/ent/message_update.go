@@ -827,6 +827,9 @@ func (_u *MessageUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.TriggerFireIDCleared() {
 		_spec.ClearField(message.FieldTriggerFireID, field.TypeString)
 	}
+	if _u.mutation.DelegateRequestKeyCleared() {
+		_spec.ClearField(message.FieldDelegateRequestKey, field.TypeString)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{message.Label}
@@ -1674,6 +1677,9 @@ func (_u *MessageUpdateOne) sqlSave(ctx context.Context) (_node *Message, err er
 	}
 	if _u.mutation.TriggerFireIDCleared() {
 		_spec.ClearField(message.FieldTriggerFireID, field.TypeString)
+	}
+	if _u.mutation.DelegateRequestKeyCleared() {
+		_spec.ClearField(message.FieldDelegateRequestKey, field.TypeString)
 	}
 	_node = &Message{config: _u.config}
 	_spec.Assign = _node.assignValues

@@ -28,8 +28,9 @@ Cloud Build (deploy/cd/cloudbuild-gke-cd.yaml, dedicated CD SA)
   │        builds `scion-hub-gke` + `core-base` + `scion-base` + all catalog harnesses
   │        from /workspace/release-src, and captures `scion-hub-gke`'s `sha256` digest.
   │
-  └── 4. fetch-hub-tfvars + terraform-apply-hub-gke + record-deployed
-           Runs `hashicorp/terraform:1.9.8` (acquiring a fresh 60m OAuth token for the
+  └── 4. fetch-hub-tfvars + cleanup-failed-initial-helm + terraform-apply-hub-gke + record-deployed
+           Cleans up any stuck revision-1 failed initial Helm release, then runs
+           `hashicorp/terraform:1.9.8` (acquiring a fresh 60m OAuth token for the
            `kubernetes` and `helm` providers after long image builds):
            `init -lockfile=readonly` -> `plan -out` -> `apply` -> post-apply
            `plan -detailed-exitcode` convergence gate -> writes `deployed.json` to GCS.
@@ -173,9 +174,9 @@ After `shared-infra` creates the `<shared_prefix>-scion` Artifact Registry repos
    ```
 
 3. **Two-pass first install (`iap_oauth_client_id`):**
-   - **If you already know the project's Google-managed IAP OAuth client ID** (e.g. `<id>.apps.googleusercontent.com` from an existing IAP service in the same project), set `iap_oauth_client_id` in `hub.tfvars` up front—the first CD run installs everything in a single pass (`hub_installed = true`).
+   - **If you already have a candidate IAP OAuth client ID** (e.g. `<id>.apps.googleusercontent.com` from an existing IAP-protected hub in the same project), you can set `iap_oauth_client_id` in `hub.tfvars` up front to install in a single pass (`hub_installed = true`). Do not assume one Google-managed client is shared across every IAP resource in a project—multiple clients have been observed in projects running more than one hub—so confirm afterward via the IAP `302` redirect below that `<hub_name>-hub-backend` actually uses that ID, and update `hub.tfvars` + re-run if it differs.
    - **Fresh project (general two-pass flow):**
-     1. **Pass 1:** Leave `iap_oauth_client_id` commented out (`null`) in `hub.tfvars` and run the CD trigger (having passed `--bootstrap-storage-admin` to `setup-cd.sh` so Pass 1 can create `<project_id>-<hub_name>-artifacts`). The pipeline builds all images, provisions the load balancer + IAP backend + database + artifacts bucket + namespaces, and exits green with `hub_installed = false`. *(Note: if the very first create of `<hub>-neg` races the GKE NEG controller with a zonal NEG `not found` error, simply re-run the trigger—NEGs already exist and image builds will be skipped automatically.)*
+     1. **Pass 1:** Leave `iap_oauth_client_id` commented out (`null`) in `hub.tfvars` and run the CD trigger (having passed `--bootstrap-storage-admin` to `setup-cd.sh` so Pass 1 can create `<project_id>-<hub_name>-artifacts`). The pipeline builds all images, provisions the load balancer + IAP backend + database + artifacts bucket + namespaces, and exits green with `hub_installed = false`. *(Note: if the first apply races the GKE NEG controller on `networkEndpointGroups/<hub_name>-hub-neg`, Step 4 automatically re-plans and retries up to 4 attempts total with a 20s delay between attempts—at most 60s of backoff—so no manual rerun is needed for the normal race. A manual rerun is still needed if the NEG controller does not create the NEGs within that retry window or if Step 4 fails with any other error; on rerun, already-pushed image builds are skipped automatically.)*
      2. **Lock down Storage IAM after Pass 1:** Once `<project_id>-<hub_name>-artifacts` exists, remove temporary unconditioned `roles/storage.admin` so steady-state CD keeps only the bucket-prefix IAM Condition:
         ```bash
         deploy/cd/scripts/setup-cd.sh \
@@ -184,7 +185,11 @@ After `shared-infra` creates the `<shared_prefix>-scion` Artifact Registry repos
           --hub-name cdha-gke-1 \
           --revoke-bootstrap-storage-admin
         ```
-     3. **Discover the client ID (read-only):** In the Cloud Console, open **Security -> Identity-Aware Proxy**, locate `<hub_name>-hub-backend`, and copy its OAuth Client ID (`<id>.apps.googleusercontent.com`; also visible under **Google Auth Platform -> Clients**).
+     3. **Discover the client ID (read-only):** The ID cannot be fetched programmatically (`gcloud compute backend-services describe <hub_name>-hub-backend --global` returns an empty `oauth2ClientId` for Google-managed IAP, and the IAP OAuth Admin API has been shut down—see [`deploy/terraform/README.md`](../terraform/README.md#iap-oauth-client)). In the Cloud Console, open **Security -> Identity-Aware Proxy** on `<hub_name>-hub-backend` (or **Google Auth Platform -> Clients**). If more than one client is listed, confirm which client belongs to `<hub_name>-hub-backend` by completing Step 4 (DNS + `ACTIVE` managed certificate) and reading the `client_id` query parameter from the load balancer's IAP `302` redirect:
+        ```bash
+        curl -sS -D - -o /dev/null https://<hostname>/ | grep -i '^location:'
+        ```
+        Copy `client_id=<id>.apps.googleusercontent.com` from the `https://accounts.google.com/o/oauth2/...` `Location` header (or open `https://<hostname>/` in an incognito browser window and read `client_id` from the Google sign-in URL).
      4. **Pass 2:** Uncomment and set `iap_oauth_client_id = "<id>.apps.googleusercontent.com"` in `hub.tfvars`, re-upload it to GCS, and run the CD trigger again. Pass 1's `hub_installed = false` (and the updated `hub.tfvars` SHA-256) prevents no-op short-circuiting, Step 3 skips all already-built images in ~5 seconds, and Step 4 installs the `scion-hub` Helm release (`hub_installed = true`).
 
    > **Important:** Once `iap_oauth_client_id` is set, never revert it to `null`—doing so plans a destroy of `helm_release.hub`.
@@ -235,18 +240,34 @@ gcloud compute ssl-certificates list --project=<project_id> --filter="name~^<hub
 
 ## Step 5: Cloud Build Trigger, Substitutions & Daily Cloud Scheduler
 
-Pass `--repository` (2nd-gen Cloud Build repository connection) or `--github-owner` + `--github-repo` (1st-gen GitHub App) to `setup-cd.sh` to create both the Cloud Build Trigger (using `^|^` delimiter escaping so multi-platform `_AGENT_PLATFORMS` values parse cleanly) and the daily Cloud Scheduler job (`0 5 * * *` UTC, posting a `RunBuildTriggerRequest` JSON payload—`{"source":{"branchName":"<branch>"}}` for 1st-gen GitHub triggers or `{}` for 2nd-gen `--repository` manual triggers—to `projects.locations.triggers.run`):
+Before running Step 5, **connect a GitHub repository that you control to Cloud Build** in `<project_id>` (`<region>`). External operators cannot link `GoogleCloudPlatform/scion` directly via the 1st-gen Cloud Build GitHub App; without a linked repository, Cloud Build trigger runs and scheduled jobs fail with `NOT_FOUND: Couldn't read commit`. The connected repository only needs to host `deploy/cd/cloudbuild-gke-cd.yaml` on `--trigger-branch` (for example, your fork or mirror of Scion)—`_REPO_URL` still defaults to `https://github.com/GoogleCloudPlatform/scion.git` so builds clone official release tags.
 
-```bash
-deploy/cd/scripts/setup-cd.sh \
-  --project <project_id> \
-  --region us-central1 \
-  --shared-prefix cdha \
-  --hub-name cdha-gke-1 \
-  --channel nightly \
-  --github-owner GoogleCloudPlatform \
-  --github-repo scion
-```
+Choose one of two connection methods before invoking `setup-cd.sh`:
+
+1. **2nd-gen Cloud Build repository connection (recommended):** Connect your repository under **Cloud Build -> Repositories (2nd gen)** in the Cloud Console (or via `gcloud builds connections create github` and `gcloud builds repositories create`), then pass `--repository` (`setup-cd.sh` verifies the repository resource directly via `gcloud builds repositories describe` before creating the trigger):
+   ```bash
+   deploy/cd/scripts/setup-cd.sh \
+     --project <project_id> \
+     --region us-central1 \
+     --shared-prefix cdha \
+     --hub-name cdha-gke-1 \
+     --channel nightly \
+     --repository projects/<project_id>/locations/us-central1/connections/<connection>/repositories/<repo>
+   ```
+2. **1st-gen Cloud Build GitHub App:** Cloud Build exposes no public API to check 1st-gen GitHub App linkage, so `setup-cd.sh` refuses live 1st-gen trigger creation unless you explicitly confirm the repository is already connected. Connect **your own** GitHub repository under **Cloud Build -> Repositories (1st gen)** in the Cloud Console first, then pass `--github-owner`, `--github-repo`, and `--confirm-1st-gen-github-connected`:
+   ```bash
+   deploy/cd/scripts/setup-cd.sh \
+     --project <project_id> \
+     --region us-central1 \
+     --shared-prefix cdha \
+     --hub-name cdha-gke-1 \
+     --channel nightly \
+     --github-owner <your-github-owner> \
+     --github-repo <your-scion-repo> \
+     --confirm-1st-gen-github-connected
+   ```
+
+`setup-cd.sh` creates both the Cloud Build Trigger (using `^|^` delimiter escaping so multi-platform `_AGENT_PLATFORMS` values parse cleanly) and the daily Cloud Scheduler job (`0 5 * * *` UTC, posting a `RunBuildTriggerRequest` JSON payload—`{"source":{"branchName":"<branch>"}}` for 1st-gen GitHub triggers or `{}` for 2nd-gen `--repository` manual triggers—to `projects.locations.triggers.run`).
 
 ### Configurable Substitutions (`deploy/cd/cloudbuild-gke-cd.yaml`)
 
@@ -264,6 +285,31 @@ deploy/cd/scripts/setup-cd.sh \
 | `_ALLOW_DOWNGRADE` | `'false'` | Set `'true'` to permit deploying a tag older than `deployed.json`'s `version` when the target is at or above `deployed.json`'s `downgrade_floor` (see Rollback notes below). |
 | `_ALLOW_BELOW_DOWNGRADE_FLOOR` | `'false'` | Set `'true'` (together with `_ALLOW_DOWNGRADE=true`) **only after restoring Cloud SQL via PITR/backup** to permit deploying a tag below (or unorderable against) `deployed.json`'s schema `downgrade_floor`. |
 | `_REPO_URL` | `'https://github.com/GoogleCloudPlatform/scion.git'` | Git repository cloned at `TARGET_TAG` (and used to derive `LATEST.json` on `main`). |
+
+### External Operators: 2nd-Gen Fork Connection & Trust Boundary
+
+External operators cannot install the Cloud Build GitHub App on `GoogleCloudPlatform/scion`. Instead, connect an **operator-owned fork** of Scion using a **2nd-gen Cloud Build GitHub connection**:
+
+1. **Create the 2nd-gen GitHub connection (no CMEK or bot account needed):**
+   - In the Cloud Console under **Cloud Build -> Repositories (2nd gen)**, create a GitHub connection in `<region>` (or use `gcloud builds connections create github`).
+   - Leave encryption on **Google-managed encryption key** — a Customer-Managed Encryption Key (CMEK) is not required.
+   - Complete the GitHub OAuth prompt with your own GitHub account — a dedicated GitHub bot account is not required (Cloud Build stores the connection token in Secret Manager).
+   - Link your personal or org-owned fork of `GoogleCloudPlatform/scion` under that connection (`gcloud builds repositories create`).
+
+2. **Point the trigger at your fork while keeping the upstream `_REPO_URL`:**
+   - Pass your fork's 2nd-gen resource name via `--repository` and keep `_REPO_URL` at its default (`https://github.com/GoogleCloudPlatform/scion.git`) so Step 2 still resolves `LATEST.json` and clones official upstream release tags:
+     ```bash
+     deploy/cd/scripts/setup-cd.sh \
+       --project <project_id> \
+       --region us-central1 \
+       --shared-prefix cdha \
+       --hub-name cdha-gke-1 \
+       --channel nightly \
+       --repository projects/<project_id>/locations/us-central1/connections/<your-connection>/repositories/<your-fork-repo>
+     ```
+   - For 2nd-gen `--repository` manual triggers, Cloud Scheduler posts an empty `{}` JSON payload to `projects.locations.triggers.run` (unlike 1st-gen triggers, which post `{"source":{"branchName":"<branch>"}}`). If you are migrating an existing trigger or Scheduler job from 1st-gen to 2nd-gen, re-running `setup-cd.sh` inspects the existing trigger and Scheduler job for mismatched configuration (such as a stale `{"source":{"branchName":...}}` body, outdated trigger URI, or wrong service account) and prints the exact `gcloud` fix command while preserving `<shared_prefix>-cd-deployer`.
+
+> **Fork-trigger trust boundary:** Cloud Build executes `deploy/cd/cloudbuild-gke-cd.yaml` and `deploy/cd/scripts/*` from the fork's trigger branch as `<prefix>-cd-deployer`, which is project-admin-equivalent, so the fork must be operator-owned with branch protection and the trigger must remain `manual`, never a PR trigger. Require reviews on `--trigger-branch` and restrict `cloudbuild.builds.create` and trigger-edit permissions to trusted project operators.
 
 ### Running Ad-Hoc Builds, Applying `hub.tfvars` Edits, or Pinning a Version
 
@@ -345,3 +391,56 @@ Step 1 refuses any `TARGET_TAG` older than `deployed.json`'s `version` unless `_
    Because Step 4 runs `plan` and `apply` back-to-back from the checked-out `TARGET_TAG`, rolling backward to an older tag whose Terraform modules lack resources added in a newer release will plan and apply **destroys** of those resources in the same step. Always check out the older tag locally and run `terraform plan` manually to inspect the diff before triggering a cross-minor rollback in Cloud Build.
 3. **`nightly-YYYYMMDD` 14-day tag retention:**
    `nightly-*` Git tags are pruned from GitHub after **14 days**. For long-lived production stability or reproducible rollbacks beyond 14 days, track `_CHANNEL=preview` or `_CHANNEL=stable` (whose `vX.Y.Z*` Git tags are permanent), and keep Artifact Registry images in your project's `<prefix>-scion` repository.
+
+### Recovering from a Failed Initial Helm Release
+
+When a first-time `helm_release` install times out, Terraform's Helm provider (`hashicorp/helm` `v3.3.0` / Helm `v3.20.2`) returns an error without recording the release in Terraform state while leaving revision `1` (`status: failed`) and partially created chart resources in the cluster. `modules/hub-gke` and `modules/relay-gke` set `cleanup_on_fail = true` (which deletes newly created resources on a failed **upgrade**, not a failed first install) and intentionally omit `atomic = true` so a later failed upgrade never auto-rolls back an older binary onto a migrated database (`DowngradeFloor`).
+
+#### Automatic CD Pre-Apply Cleanup (`cleanup-failed-initial-helm`)
+Before `terraform-apply-hub-gke` runs, the Cloud Build pipeline executes `cleanup-failed-initial-helm` (`deploy/cd/scripts/cleanup-failed-initial-helm.sh` in `alpine/helm:3.20.2`), which inspects both `<hub_name>` (Hub) and `<hub_name>-scion-relay` (Relay) in `<hub_name>-system`:
+
+- **Strict guard:** It runs `helm uninstall <release> -n <hub_name>-system --wait` **only** when `helm history` shows **exactly one revision, revision `1`, with status `failed`**. Any release with a `deployed` or `superseded` revision, any `pending-*` status, or more than one revision is logged and left untouched. If the cluster, namespace, or release does not exist yet (fresh Pass 1 install), the step is a clean no-op.
+- **Inspecting build logs:** Open the `cleanup-failed-initial-helm` step in the Cloud Build log to see the exact revision count and status inspected for each release and whether a stuck revision-1 release was removed.
+- **First-install rollback caveat:** If a timed-out revision-1 Hub pod booted far enough to run a one-way database migration before failing, `deployed.json` was not yet written, so Step 1 has no recorded `downgrade_floor` guard. Confirm schema compatibility (or reset/restore the database) before rolling back to an older tag.
+
+#### Manual Recovery Fallback
+Use manual recovery when running `terraform apply` locally outside Cloud Build, when a killed build left revision `1` in `pending-install`, or when someone deleted the `owner=helm` release Secret without removing the chart's Kubernetes objects:
+
+1. **Inspect and uninstall the stuck release with Helm** (deletes both the `owner=helm` release Secret and all chart-managed objects, including the agents `Role`/`RoleBinding` in `<hub_name>` and hub/relay `Service` objects in `<hub_name>-system`):
+   ```bash
+   gcloud container clusters get-credentials <shared_prefix>-agents \
+     --region=<region> --project=<project_id>
+
+   helm history <hub_name> -n <hub_name>-system
+   helm uninstall <hub_name> -n <hub_name>-system --wait
+
+   # If conduit_relay_mode = "external" (separate relay release):
+   helm history <hub_name>-scion-relay -n <hub_name>-system
+   helm uninstall <hub_name>-scion-relay -n <hub_name>-system --wait
+   ```
+   Only uninstall when history confirms a stuck initial install (no previously `deployed` revision you need to keep).
+
+2. **`kubectl` fallback** (only if `helm uninstall` cannot run because the release Secret was already deleted or corrupted, leaving chart objects behind):
+   ```bash
+   # Agents Role and RoleBinding in the runtime namespace (<hub_name>):
+   kubectl delete role,rolebinding -n <hub_name> -l app.kubernetes.io/instance=<hub_name>
+
+   # Chart-managed Services, workloads, and settings Secrets in <hub_name>-system
+   # (Terraform-owned <hub_name>-neg Service and <hub_name>-session / <hub_name>-conduit-tls
+   # Secrets do not carry app.kubernetes.io/instance and are untouched):
+   kubectl delete svc,deploy,cm,secret,sa,pdb,netpol -n <hub_name>-system -l app.kubernetes.io/instance=<hub_name>
+   # If conduit_relay_mode = "external":
+   kubectl delete deploy,secret,sa,pdb,netpol -n <hub_name>-system -l app.kubernetes.io/instance=<hub_name>-scion-relay
+
+   # Leftover owner=helm release Secrets in <hub_name>-system:
+   kubectl delete secret -n <hub_name>-system -l owner=helm,name=<hub_name>
+   kubectl delete secret -n <hub_name>-system -l owner=helm,name=<hub_name>-scion-relay
+   ```
+
+3. **Retry or roll back to a known-good tag:**
+   After cleanup (or directly via Cloud Build, which runs `cleanup-failed-initial-helm` automatically for failed revision-1 releases), re-run the trigger on the target tag—or pin an older known-good tag with `_ALLOW_DOWNGRADE=true`:
+   ```bash
+   gcloud builds triggers run <hub_name>-cd \
+     --region=<region> --project=<project_id> --branch=main \
+     --substitutions=_VERSION_TAG=<known-good-tag>,_ALLOW_DOWNGRADE=true
+   ```

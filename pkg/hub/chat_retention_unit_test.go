@@ -101,6 +101,9 @@ type fakeChatRetentionStore struct {
 	conversationSelectFail map[string]bool
 	// topicListErr, when set, fails ListChatRetentionDeletedTopics.
 	topicListErr error
+	// orphanedDMs holds simulated orphaned agent DM IDs -> lastActivityAt
+	// for SoftDeleteOrphanedAgentDMs unit tests.
+	orphanedDMs map[string]time.Time
 }
 
 // addConv adds a message of a conversation and/or thread.
@@ -206,6 +209,80 @@ func (f *fakeChatRetentionStore) SelectChatRetentionConversationPage(ctx context
 			continue
 		}
 		out = append(out, store.ChatRetentionCandidate{ID: m.id, Created: m.created, ProjectID: m.project, ConversationID: m.conv})
+	}
+	return out, nil
+}
+
+func (f *fakeChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conversationID string, graceCutoff time.Time) (store.ChatRetentionConversationPurgeResult, error) {
+	res := store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	if conversationID == "" {
+		return res, nil
+	}
+	for _, m := range f.msgs {
+		if m.conv == conversationID {
+			return res, nil
+		}
+	}
+	var c store.ChatRetentionCounts
+	if at, ok := f.convDeleted[conversationID]; ok && at.Before(graceCutoff) {
+		delete(f.convDeleted, conversationID)
+		c.Conversations++
+	}
+	var kept []fakeChatRetentionTopic
+	for _, t := range f.topics {
+		if t.conv == conversationID && !t.deleted.IsZero() && t.deleted.Before(graceCutoff) {
+			c.Topics++
+			continue
+		}
+		kept = append(kept, t)
+	}
+	f.topics = kept
+	if c.Conversations > 0 || c.Topics > 0 {
+		res.ByProject[""] = c
+	}
+	return res, nil
+}
+
+func (f *fakeChatRetentionStore) PurgeDeletedTopic(ctx context.Context, topicID string, graceCutoff time.Time) (store.ChatRetentionConversationPurgeResult, error) {
+	res := store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	var kept []fakeChatRetentionTopic
+	var deleted int64
+	for _, t := range f.topics {
+		if t.id == topicID && t.conv == "" && !t.deleted.IsZero() && t.deleted.Before(graceCutoff) {
+			deleted++
+			continue
+		}
+		kept = append(kept, t)
+	}
+	f.topics = kept
+	if deleted > 0 {
+		res.ByProject[""] = store.ChatRetentionCounts{Topics: deleted}
+	}
+	return res, nil
+}
+
+func (f *fakeChatRetentionStore) SoftDeleteOrphanedAgentDMs(ctx context.Context, inactivityCutoff, deletedAt time.Time, limit int) (map[string]int64, error) {
+	out := map[string]int64{}
+	if limit <= 0 || len(f.orphanedDMs) == 0 {
+		return out, nil
+	}
+	var ids []string
+	for id, act := range f.orphanedDMs {
+		if act.Before(inactivityCutoff) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	if f.convDeleted == nil {
+		f.convDeleted = map[string]time.Time{}
+	}
+	for _, id := range ids {
+		delete(f.orphanedDMs, id)
+		f.convDeleted[id] = deletedAt.UTC()
+		out[""]++
 	}
 	return out, nil
 }
@@ -1288,4 +1365,36 @@ func TestChatRetentionSweeper_AttachmentRelinkedAfterByteDelete(t *testing.T) {
 	assert.Contains(t, h.st.attachments, att, "the row is kept for the new link")
 	assert.Equal(t, 1, res.AttachmentRelinked)
 	assert.Zero(t, res.Purged.AttachmentRows)
+}
+
+// TestChatRetentionSweeper_OrphanedDMsBoundedBatches: a backlog larger than
+// chatRetentionOrphanedDMBatch * chatRetentionOrphanedDMMaxBatches is bounded
+// to one tick's batch cap (marking the run partial) and finished on the next.
+func TestChatRetentionSweeper_OrphanedDMsBoundedBatches(t *testing.T) {
+	h := newChatRetentionUnitHarness()
+	h.st.orphanedDMs = map[string]time.Time{}
+	old := h.clock.t.Add(-60 * 24 * time.Hour)
+	total := chatRetentionOrphanedDMBatch*chatRetentionOrphanedDMMaxBatches + 50
+	for i := 0; i < total; i++ {
+		h.st.orphanedDMs[fmt.Sprintf("dm-%04d", i)] = old
+	}
+	cfg := chatRetentionTestConfig(func(c *opsettings.ChatRetentionConfig) {
+		c.MessagesRetentionDays = 0
+		c.PauseMS = 0
+	})
+
+	res1, err := h.sw.RunTick(context.Background(), h.policy(cfg))
+	require.NoError(t, err)
+	assert.False(t, res1.DeletedDone, "batch cap leaves remaining DMs for the next tick")
+	assert.Equal(t, int64(chatRetentionOrphanedDMBatch*chatRetentionOrphanedDMMaxBatches), res1.Purged.OrphanedDMsSoftDeleted)
+	assert.Len(t, h.st.orphanedDMs, 50)
+	assert.Equal(t, store.ChatRetentionStatusPartial, h.st.runs[0].Status)
+
+	h.clock.t = h.clock.t.Add(time.Hour)
+	res2, err := h.sw.RunTick(context.Background(), h.policy(cfg))
+	require.NoError(t, err)
+	assert.True(t, res2.DeletedDone)
+	assert.Equal(t, int64(50), res2.Purged.OrphanedDMsSoftDeleted)
+	assert.Empty(t, h.st.orphanedDMs)
+	assert.Equal(t, store.ChatRetentionStatusOK, h.st.runs[0].Status)
 }

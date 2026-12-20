@@ -71,6 +71,7 @@ type Deps interface {
 	CallerIdentity(ctx context.Context) principal.Identity
 	RequireSessionCredential(w http.ResponseWriter, ctx context.Context) bool
 	AllowHumanSend(w http.ResponseWriter, ownerUserID string) bool
+	AllowHumanSendCheck(ownerUserID string) bool
 	AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
 	AuthorizeOwnerStandingForAgent(ctx context.Context, owner *store.User, target *store.Agent) (bool, string)
 	DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
@@ -80,7 +81,9 @@ type Deps interface {
 
 // Handlers serves the Phase 1 personal delegate HTTP API.
 type Handlers struct {
-	deps Deps
+	deps             Deps
+	agentPageSize    int
+	maxAgentScanRows int
 }
 
 // NewHandlers constructs Handlers backed by deps.

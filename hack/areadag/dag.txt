@@ -83,7 +83,7 @@ area        scimserver
 area        substratesnapshots
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        triggerhandlers internal/authz trigger
-area        voice
+area        voice delegate
 area        webchat
 area        workspacemigrate
 area        workspacesync

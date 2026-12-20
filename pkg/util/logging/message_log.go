@@ -163,10 +163,17 @@ func (h *messageCloudHandler) handleWithLabels(ctx context.Context, r slog.Recor
 		target[group] = sub
 		target = sub
 	}
+	topLevel := len(h.groups) == 0
 	for _, a := range h.attrs {
+		if topLevel {
+			a = renameTopLevelMessageAttr(a)
+		}
 		addAttrToMap(target, a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
+		if topLevel {
+			a = renameTopLevelMessageAttr(a)
+		}
 		addAttrToMap(target, a)
 		return true
 	})

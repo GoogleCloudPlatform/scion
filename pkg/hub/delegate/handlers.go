@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -29,7 +28,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
-	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -43,9 +41,10 @@ type DelegateResponse struct {
 
 // SendMessageRequest is the payload for POST /api/v1/delegate/messages.
 type SendMessageRequest struct {
-	AgentID  string            `json:"agentId"`
-	Message  string            `json:"message"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+	AgentID   string            `json:"agentId"`
+	Message   string            `json:"message"`
+	RequestID string            `json:"requestId,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
 // SendMessageResponse is returned by POST /api/v1/delegate/messages.
@@ -212,145 +211,58 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
-	st := h.deps.Store()
-
-	targetAgent, err := st.GetAgent(ctx, req.AgentID)
+	res, err := h.SendMessage(r.Context(), SendInput{
+		Caller:        callerIdent,
+		AgentID:       req.AgentID,
+		Message:       req.Message,
+		Metadata:      req.Metadata,
+		RequestID:     req.RequestID,
+		SkipRateLimit: true,
+	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+		switch {
+		case errors.Is(err, ErrExperimentDisabled):
+			apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+				"Voice mode is not enabled on this hub", nil)
+		case errors.Is(err, ErrUnauthorized):
+			apierr.WriteError(w, http.StatusUnauthorized, apierr.ErrCodeUnauthorized,
+				"Authentication required", nil)
+		case errors.Is(err, ErrForbidden):
+			apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
+				err.Error(), nil)
+		case errors.Is(err, ErrAgentNotFound):
 			apierr.NotFound(w, "Agent")
-			return
+		case errors.Is(err, ErrRequestConflict):
+			apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict,
+				"requestId already used with a different target or message", nil)
+		case errors.Is(err, ErrInvalidSendInput):
+			apierr.ValidationError(w, err.Error(), nil)
+		case res != nil && res.Status == "failed":
+			httpStatus := http.StatusBadGateway
+			if errors.Is(err, ErrDispatcherUnavailable) {
+				httpStatus = http.StatusServiceUnavailable
+			}
+			apierr.WriteError(w, httpStatus, apierr.ErrCodeDeliveryFailed,
+				"Failed to dispatch delegate message to agent", map[string]any{
+					"messageId":      res.MessageID,
+					"conversationId": res.ConversationID,
+					"delegateId":     res.DelegateID,
+					"dmKey":          res.DMKey,
+					"status":         "failed",
+				})
+		default:
+			apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+				"Failed to send delegate message", nil)
 		}
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to look up target agent", nil)
 		return
 	}
-	if !targetAgent.DeletedAt.IsZero() {
-		apierr.NotFound(w, "Agent")
-		return
-	}
-
-	// Authorize using live user-to-agent authorization evaluated against the
-	// caller's actual authenticated Identity (preserving UAT scopes/boundaries
-	// and view_as_member session mode). Never reconstruct a synthetic owner.
-	allowed, reason := h.deps.AuthorizeCallerToAgent(ctx, callerIdent, targetAgent)
-	if !allowed {
-		apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
-			"Delegate send not authorized: "+reason, nil)
-		return
-	}
-
-	del, err := st.GetOrCreatePersonalDelegate(ctx, user.ID)
-	if err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to resolve personal delegate", nil)
-		return
-	}
-
-	principalObj := Principal{
-		DelegateID:  del.ID,
-		OwnerUserID: user.ID,
-		Kind:        del.Kind,
-	}
-
-	dmKey, err := messages.DMConversationKey("agent", targetAgent.ID, PrincipalKind, del.ID)
-	if err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to derive delegate DM key", nil)
-		return
-	}
-
-	// Resolve or create the native direct conversation and register both
-	// participants via pkg/messaging (without touching webchat_dm).
-	conv, err := messaging.ResolveOrCreateConversationByKey(ctx, st, slog.Default(), dmKey, "direct", nil, messaging.WithParticipants(st))
-	if err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to resolve delegate conversation", nil)
-		return
-	}
-
-	// Strip reserved metadata at ingress (including any forged sender_kind),
-	// keep only non-reserved metadata, then stamp sender_kind="live_agent"
-	// strictly from the authenticated delegate principal.
-	cleanMeta := sanitizeDelegateOutboundMetadata(req.Metadata)
-	cleanMeta[messages.MetadataSenderKind] = messages.SenderKindLiveAgent
-
-	msgID := uuid.NewString()
-	now := time.Now().UTC()
-	recipientProjID := targetAgent.ProjectID
-	storeMsg := &store.Message{
-		ID:                 msgID,
-		ProjectID:          targetAgent.ProjectID,
-		ConversationID:     conv.ConversationID,
-		Sender:             principalObj.Address(),
-		SenderID:           del.ID,
-		Recipient:          "agent:" + targetAgent.Slug,
-		RecipientID:        targetAgent.ID,
-		RecipientProjectID: &recipientProjID,
-		Msg:                req.Message,
-		Type:               messages.TypeInstruction,
-		AgentID:            targetAgent.ID,
-		DispatchState:      store.MessageDispatchPending,
-		CreatedAt:          now,
-	}
-	if err := st.CreateMessage(ctx, storeMsg); err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to persist delegate message", nil)
-		return
-	}
-	_ = st.AddAddressee(ctx, &store.MessageAddressee{
-		MessageID:     storeMsg.ID,
-		PrincipalKind: "agent",
-		PrincipalID:   targetAgent.ID,
-		Via:           "direct",
-		DeliveryState: "pending",
-	})
-
-	// Distinct audit attribution recording both owning user (from ctx) and
-	// delegate principal (ExecutorKind="delegate", ExecutorID=del.ID).
-	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.message.send", "agent", targetAgent.ID, map[string]any{
-		"message_id":      storeMsg.ID,
-		"conversation_id": conv.ConversationID,
-		"project_id":      targetAgent.ProjectID,
-		"dm_key":          dmKey,
-	})
-
-	structuredMsg := &messages.StructuredMessage{
-		Version:        messages.Version,
-		Timestamp:      now.Format(time.RFC3339),
-		Sender:         principalObj.Address(),
-		SenderID:       del.ID,
-		Recipient:      "agent:" + targetAgent.Slug,
-		RecipientID:    targetAgent.ID,
-		ConversationID: conv.ConversationID,
-		Msg:            req.Message,
-		Type:           messages.TypeInstruction,
-		Metadata:       cleanMeta,
-	}
-	if err := h.deps.DispatchToAgent(ctx, storeMsg, targetAgent, structuredMsg); err != nil {
-		_ = st.MarkMessageFailed(ctx, storeMsg.ID, err.Error())
-		httpStatus := http.StatusBadGateway
-		if errors.Is(err, ErrDispatcherUnavailable) {
-			httpStatus = http.StatusServiceUnavailable
-		}
-		apierr.WriteError(w, httpStatus, apierr.ErrCodeDeliveryFailed,
-			"Failed to dispatch delegate message to agent", map[string]any{
-				"messageId":      storeMsg.ID,
-				"conversationId": conv.ConversationID,
-				"delegateId":     del.ID,
-				"dmKey":          dmKey,
-				"status":         "failed",
-			})
-		return
-	}
-	_, _ = st.MarkMessageDispatched(ctx, storeMsg.ID)
 
 	writeJSON(w, http.StatusOK, SendMessageResponse{
-		MessageID:      storeMsg.ID,
-		ConversationID: conv.ConversationID,
-		DelegateID:     del.ID,
-		DMKey:          dmKey,
-		Status:         "sent",
+		MessageID:      res.MessageID,
+		ConversationID: res.ConversationID,
+		DelegateID:     res.DelegateID,
+		DMKey:          res.DMKey,
+		Status:         res.Status,
 	})
 }
 

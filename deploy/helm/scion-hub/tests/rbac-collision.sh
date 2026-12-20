@@ -455,10 +455,10 @@ else
   fail "(k) rbac.create=false still rendered cluster-scoped objects: $_absent"
 fi
 _absent2="$(names t team-alpha-production --set runtime.listAllNamespaces=false)"
-if [ "$_absent2" = "- - - -" ]; then
-  pass "(k) runtime.listAllNamespaces=false renders no cluster-scoped objects at all"
+if [ "$_absent2" != "- - - -" ]; then
+  pass "(k) runtime.listAllNamespaces=false still renders the minimal kube-system ClusterRole and ClusterRoleBinding using the collision-safe name"
 else
-  fail "(k) runtime.listAllNamespaces=false still rendered cluster-scoped objects: $_absent2"
+  fail "(k) runtime.listAllNamespaces=false rendered no cluster-scoped objects; expected minimal kube-system ClusterRole/ClusterRoleBinding"
 fi
 
 # --------------------------------------------------------------------------

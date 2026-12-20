@@ -25,8 +25,8 @@ Key properties:
 - The IAP audience is `/projects/<PROJECT_NUMBER>/locations/<REGION>/services/<SERVICE_NAME>`.
 - Hub state and realtime events use Postgres, not SQLite.
 - Template/workspace artifacts use GCS, not instance-local storage.
-- One logical broker identity (`server.broker.broker_id`) is shared by all Cloud Run replicas.
-- The default runtime is Cloud Run Instances (`runtimes.cloudrun.type: cloudrun`).
+- Co-located flat Runtime Broker identity is derived deterministically per Hub/target and shared across Cloud Run replicas.
+- The Runtime Broker is configured via flat `server.broker.instances` targeting Cloud Run Instances (`runtime_target.type: cloudrun`).
 
 ## Prerequisites
 
@@ -63,6 +63,7 @@ Set these environment variables before running `deploy.sh`:
 | `SCION_RUNTIME_SUBNETWORK` | VPC subnetwork for Cloud Run Instances. |
 | `SCION_FILESTORE_IP` | Filestore/NFS server IP. |
 | `SCION_FILESTORE_EXPORT` | Filestore/NFS export path, for example `/scion-workspaces`. |
+| `SCION_CLOUDRUN_CREDENTIALS_FILE` | Path inside the Hub container to the GCP credentials file for the Cloud Run runtime target (`runtime_target.credentials_file`). Operators must provide or mount this credentials file at that path in the container. |
 
 Useful optional variables:
 
@@ -73,8 +74,8 @@ Useful optional variables:
 | `SCION_DB_MAX_OPEN_CONNS` | `10` | Per-replica Postgres max open connections. |
 | `SCION_DB_MAX_IDLE_CONNS` | `5` | Per-replica Postgres idle connections. |
 | `SCION_PUBLIC_URL` | discovered after first deploy | Public Hub URL injected into settings. |
-| `SCION_BROKER_ID` | `cloudrun-instances` | Stable logical broker ID shared by all replicas. |
-| `SCION_BROKER_NAME` | `Cloud Run Instances` | Display name for the logical broker. |
+| `SCION_BROKER_NAME` | `Cloud Run` | Display name for the flat Cloud Run Runtime Broker instance (distinct from legacy `Cloud Run Instances` rows so upgrades avoid name conflicts). |
+| `SCION_BLOCK_SA_NAME` | `${SCION_RUNTIME_SA_NAME}-block` | Service account name (no IAM roles) used as `runtime_target.block_service_account`. |
 | `SCION_SESSION_SECRET` | generated | Shared cookie/JWT signing secret stored in Secret Manager. |
 | `SCION_IAP_CLIENT_ID` / `SCION_IAP_CLIENT_SECRET` | unset | Optional custom OAuth client for IAP. |
 | `SCION_HUB_SA_MINTING` | `true` | `true` or `false`. `true` grants the Hub service account `roles/iam.serviceAccountAdmin` on the project so the Hub can mint service accounts for agents; `false` skips the grant (and does not revoke an earlier one). See [Hub-minted service accounts](#hub-minted-service-accounts). |
@@ -93,6 +94,7 @@ export SCION_RUNTIME_NETWORK=projects/deploy-demo-test/global/networks/scion
 export SCION_RUNTIME_SUBNETWORK=projects/deploy-demo-test/regions/us-central1/subnetworks/scion
 export SCION_FILESTORE_IP=10.0.0.2
 export SCION_FILESTORE_EXPORT=/scion-workspaces
+export SCION_CLOUDRUN_CREDENTIALS_FILE=/etc/scion/cloudrun-credentials.json
 
 ./scripts/cloudrun/deploy.sh
 ```

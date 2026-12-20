@@ -881,3 +881,135 @@ npm() { echo "UNEXPECTED-NPM $*"; exit 99; }
 		}
 	})
 }
+
+// TestToolchainGcloudAndGkeAuthPlugin verifies that step_gcloud reconciles
+// gcloud and gke-gcloud-auth-plugin independently: when gcloud is already
+// present (such as on thick-prep / Cloud Workstations), skipping
+// google-cloud-cli must still install google-cloud-cli-gke-gcloud-auth-plugin,
+// and an already-configured cloud-sdk apt repo is reused without writing a
+// duplicate sources list entry.
+func TestToolchainGcloudAndGkeAuthPlugin(t *testing.T) {
+	runCase := func(t *testing.T, hasGcloud, hasPlugin, repoConfigured bool) (string, int, string) {
+		t.Helper()
+		e := newToolchainEnv(t)
+		listFile := filepath.Join(t.TempDir(), "google-cloud-sdk.list")
+
+		var present []string
+		if hasGcloud {
+			present = append(present, "gcloud")
+		}
+		if hasPlugin {
+			present = append(present, "gke-gcloud-auth-plugin")
+		}
+
+		// Stub `command -v` for gcloud and gke-gcloud-auth-plugin so the test
+		// is independent of what the host container has installed.
+		cmdStub := `command() {
+  if [ "${1:-}" = -v ]; then
+    case "${2:-}" in
+      gcloud|gke-gcloud-auth-plugin)
+        case " ` + strings.Join(present, " ") + ` " in
+          *" ${2} "*) printf '/usr/bin/%s\n' "$2"; return 0 ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  fi
+  builtin command "$@"
+}
+`
+		simRC := "100"
+		if repoConfigured {
+			simRC = "0"
+		}
+		stubs := cmdStub + `exec 3>&1
+GOOGLE_CLOUD_SDK_LIST="` + listFile + `"
+ensure_google_keyring() { echo "ENSURE-KEYRING" >&3; }
+apt-get() {
+  echo "APT $*" >&3
+  if [ "$1" = install ] && [ "$2" = -s ]; then
+    return ` + simRC + `
+  fi
+  return 0
+}
+apt_cleanup() { echo "APT-CLEANUP" >&3; }
+step_gcloud
+`
+		out, code := e.run(systemPath, stubs)
+		return out, code, listFile
+	}
+
+	t.Run("neither present configures repo and installs both", func(t *testing.T) {
+		out, code, listFile := runCase(t, false, false, false)
+		expectOutput(t, "neither present", out, code, 0,
+			"ENSURE-KEYRING",
+			"APT install -y --no-install-recommends google-cloud-cli google-cloud-cli-gke-gcloud-auth-plugin",
+			"APT-CLEANUP",
+		)
+		got, err := os.ReadFile(listFile)
+		if err != nil {
+			t.Fatalf("expected %s to be written: %v", listFile, err)
+		}
+		wantLine := "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main\n"
+		if string(got) != wantLine {
+			t.Errorf("sources list = %q, want %q", string(got), wantLine)
+		}
+	})
+
+	t.Run("gcloud present and plugin absent without repo configures repo and installs plugin only", func(t *testing.T) {
+		out, code, listFile := runCase(t, true, false, false)
+		expectOutput(t, "gcloud present no repo", out, code, 0,
+			"skip: gcloud already present (/usr/bin/gcloud)",
+			"ENSURE-KEYRING",
+			"APT install -y --no-install-recommends google-cloud-cli-gke-gcloud-auth-plugin",
+			"APT-CLEANUP",
+		)
+		if strings.Contains(out, " google-cloud-cli ") || strings.HasSuffix(strings.TrimSpace(out), " google-cloud-cli") {
+			t.Errorf("reinstalled google-cloud-cli when gcloud was already present; output:\n%s", out)
+		}
+		if _, err := os.Stat(listFile); err != nil {
+			t.Errorf("expected %s to be written: %v", listFile, err)
+		}
+	})
+
+	t.Run("gcloud present and plugin absent with preconfigured repo reuses repo", func(t *testing.T) {
+		out, code, listFile := runCase(t, true, false, true)
+		expectOutput(t, "gcloud present with repo", out, code, 0,
+			"skip: gcloud already present (/usr/bin/gcloud)",
+			"APT install -y --no-install-recommends google-cloud-cli-gke-gcloud-auth-plugin",
+			"APT-CLEANUP",
+		)
+		if strings.Contains(out, "ENSURE-KEYRING") {
+			t.Errorf("unexpected keyring install when repo already resolved package; output:\n%s", out)
+		}
+		if _, err := os.Stat(listFile); !os.IsNotExist(err) {
+			t.Errorf("wrote duplicate sources list %s even though apt already resolved package", listFile)
+		}
+	})
+
+	t.Run("gcloud absent and plugin present installs only google-cloud-cli", func(t *testing.T) {
+		out, code, _ := runCase(t, false, true, true)
+		expectOutput(t, "plugin present only", out, code, 0,
+			"skip: gke-gcloud-auth-plugin already present (/usr/bin/gke-gcloud-auth-plugin)",
+			"APT install -y --no-install-recommends google-cloud-cli",
+			"APT-CLEANUP",
+		)
+		if strings.Contains(out, "google-cloud-cli-gke-gcloud-auth-plugin") {
+			t.Errorf("reinstalled plugin when already present; output:\n%s", out)
+		}
+	})
+
+	t.Run("both present skips without touching apt", func(t *testing.T) {
+		out, code, listFile := runCase(t, true, true, false)
+		expectOutput(t, "both present", out, code, 0,
+			"skip: gcloud already present (/usr/bin/gcloud)",
+			"skip: gke-gcloud-auth-plugin already present (/usr/bin/gke-gcloud-auth-plugin)",
+		)
+		if strings.Contains(out, "APT ") || strings.Contains(out, "ENSURE-KEYRING") {
+			t.Errorf("touched apt when both tools were already present; output:\n%s", out)
+		}
+		if _, err := os.Stat(listFile); !os.IsNotExist(err) {
+			t.Errorf("wrote sources list %s when both tools were already present", listFile)
+		}
+	})
+}

@@ -78,6 +78,25 @@ type ReplyRecord struct {
 	Dismissed              bool
 }
 
+// DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per
+// active utterance when SessionConfig.MaxUtteranceBytes is unset.
+const DefaultMaxUtteranceBytes int64 = 12 * 1024 * 1024
+
+// ReplyAckAction classifies a terminal reply acknowledgment produced by Session.
+type ReplyAckAction string
+
+const (
+	ReplyAckCompleted ReplyAckAction = "completed"
+	ReplyAckDismissed ReplyAckAction = "dismissed"
+)
+
+// ReplyAckEvent records a validated terminal reply completion or explicit
+// dismissal ready to be persisted by the Hub.
+type ReplyAckEvent struct {
+	MessageID string
+	Action    ReplyAckAction
+}
+
 // SessionConfig configures a deterministic Hub Voice Session.
 type SessionConfig struct {
 	SessionID          string
@@ -89,6 +108,9 @@ type SessionConfig struct {
 	// MaxRetainedReplies caps retained replies when > 0, pruning oldest
 	// completed or dismissed replies first (0 = unlimited).
 	MaxRetainedReplies int
+	// MaxUtteranceBytes caps bounded in-memory PCM16 buffering per active
+	// utterance (<= 0 defaults to DefaultMaxUtteranceBytes).
+	MaxUtteranceBytes int64
 }
 
 type activeInputState struct {
@@ -97,6 +119,8 @@ type activeInputState struct {
 	Trigger     InputTrigger
 	Transcript  string
 	RequestID   string
+	AudioFormat AudioFormat
+	AudioBuf    []byte
 	NextSeq     uint64
 	FrameCount  int
 	ByteCount   int64
@@ -159,9 +183,13 @@ type Session struct {
 	audioFormat        AudioFormat
 	maxTimelineEvents  int
 	maxRetainedReplies int
+	maxUtteranceBytes  int64
 
 	epoch          uint64
 	generation     uint64
+	turnSeq        uint64
+	inFlightTurnID uint64
+	inFlightCancel context.CancelFunc
 	nextStreamID   uint32
 	nextPlaybackID uint64
 	nextArrivalSeq uint64
@@ -195,6 +223,7 @@ type Session struct {
 
 	outboundMessages []Message
 	outboundFrames   []AudioFrame
+	pendingReplyAcks []ReplyAckEvent
 	timeline         []TimelineEvent
 }
 
@@ -221,6 +250,10 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 	if idle <= 0 {
 		idle = time.Duration(DefaultIdleTimeoutMs) * time.Millisecond
 	}
+	maxUtteranceBytes := cfg.MaxUtteranceBytes
+	if maxUtteranceBytes <= 0 {
+		maxUtteranceBytes = DefaultMaxUtteranceBytes
+	}
 	now := clk()
 	return &Session{
 		sessionID:          sid,
@@ -234,6 +267,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		audioFormat:        DefaultAudioFormat(),
 		maxTimelineEvents:  cfg.MaxTimelineEvents,
 		maxRetainedReplies: cfg.MaxRetainedReplies,
+		maxUtteranceBytes:  maxUtteranceBytes,
 		userPresent:        true,
 		replies:            make(map[string]*ReplyRecord),
 	}
@@ -258,6 +292,15 @@ func (s *Session) HasActiveInput() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeInput != nil
+}
+
+// DiscardActiveInput immediately zeroes and drops any buffered PCM16 audio
+// for an open input stream and releases active capture state.
+func (s *Session) DiscardActiveInput() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearActiveInputLocked()
+	s.talking = false
 }
 
 // OutboundMessages returns a snapshot of all control messages emitted by the Hub.
@@ -288,6 +331,34 @@ func (s *Session) DrainOutbound() ([]Message, []AudioFrame) {
 	s.outboundMessages = nil
 	s.outboundFrames = nil
 	return msgs, frames
+}
+
+// DrainReplyAcks atomically removes and returns all validated terminal reply
+// completion or dismissal events accumulated since the last drain.
+func (s *Session) DrainReplyAcks() []ReplyAckEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acks := s.pendingReplyAcks
+	s.pendingReplyAcks = nil
+	return acks
+}
+
+// Close tears down the session immediately, cancelling any in-flight provider
+// turn, zeroing any buffered input audio, stopping active playback, and
+// clearing retained transport state.
+func (s *Session) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
+	if s.activePlayback != nil {
+		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_closed")
+		s.activePlayback = nil
+	}
+	s.unackedPlayback = nil
+	s.talking = false
+	s.connected = false
+	s.reconciled = false
 }
 
 // Timeline returns a snapshot of the session's structured timeline log.
@@ -346,12 +417,13 @@ func (s *Session) BeginTransportConnect() {
 func (s *Session) Disconnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "transport_disconnect")
 		s.unackedPlayback = s.activePlayback
 		s.activePlayback = nil
 	}
-	s.activeInput = nil
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
@@ -378,7 +450,8 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		s.unackedPlayback = s.activePlayback
 		s.activePlayback = nil
 	}
-	s.activeInput = nil
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
 	s.talking = false
 
 	s.epoch++
@@ -443,6 +516,10 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 						rec.AwaitExplicitSelection = false
 						rec.PlaybackState = CardPlaybackCompleted
 						s.removePendingLocked(mid)
+						s.pendingReplyAcks = append(s.pendingReplyAcks, ReplyAckEvent{
+							MessageID: mid,
+							Action:    ReplyAckCompleted,
+						})
 						s.recordTimelineLocked(TimelineCompletion, upb.Generation, mid, upb.PlaybackID, "reconciled_via_hello_acked_eof")
 					}
 				}
@@ -524,6 +601,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceAway:
 		s.userPresent = false
 		s.talking = false
+		s.cancelInFlightTurnLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     true,
 			cancelMessage:  "stopped because client presence became away",
@@ -594,6 +672,8 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 
 	// Route barge-in through the single stop operation before capturing or planning.
 	// If session.cancel already stopped the stream, this is a no-op.
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     true,
 		cancelMessage:  "superseded by user input start",
@@ -603,6 +683,10 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		emitCard:       true,
 	})
 
+	inAudio := msg.Audio
+	if inAudio == (AudioFormat{}) {
+		inAudio = s.audioFormat
+	}
 	s.userPresent = true
 	s.talking = true
 	s.activeInput = &activeInputState{
@@ -611,13 +695,15 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		Trigger:     msg.Trigger,
 		Transcript:  transcript,
 		RequestID:   requestID,
+		AudioFormat: inAudio,
 	}
 	return nil
 }
 
 // HandleInputFrame validates an inbound client binary audio frame against the
-// active input stream, updates frame/byte accounting, and immediately discards
-// raw PCM payload bytes without retaining them in Session or TimelineEvent.
+// active input stream, updates frame/byte accounting, and buffers bounded
+// PCM16 payload bytes strictly in memory until commit, discard, cancel,
+// disconnect, or close.
 func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	if err := frame.Validate(); err != nil {
 		return err
@@ -644,36 +730,51 @@ func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	if frame.Sequence < s.activeInput.NextSeq {
 		return fmt.Errorf("input frame sequence %d is not monotonic (want >= %d)", frame.Sequence, s.activeInput.NextSeq)
 	}
+	if s.maxUtteranceBytes > 0 && s.activeInput.ByteCount+int64(len(frame.Payload)) > s.maxUtteranceBytes {
+		s.clearActiveInputLocked()
+		s.talking = false
+		return errors.New("input utterance audio buffer limit exceeded")
+	}
 
 	s.lastActivity = s.clock()
 	s.activeInput.NextSeq = frame.Sequence + 1
 	s.activeInput.FrameCount++
 	s.activeInput.ByteCount += int64(len(frame.Payload))
+	if len(frame.Payload) > 0 {
+		s.activeInput.AudioBuf = append(s.activeInput.AudioBuf, frame.Payload...)
+	}
 	return nil
 }
 
 // HandleInputEnd closes the active input turn with an explicit commit or discard.
 // A later PresenceAway signal takes priority over an old input ending, so
 // HandleInputEnd releases capture without overriding userPresent back to true.
+//
+// Provider and dispatcher I/O run with s.mu released under a cancellable turn
+// reservation so concurrent reads, delayed replies, cancellation, and idle
+// checks remain responsive without blocking behind slow upstream turns.
 func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error {
 	if err := msg.Validate(); err != nil {
 		return err
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	s.lastActivity = s.clock()
 
 	in := s.activeInput
 	if in == nil || in.UtteranceID != msg.UtteranceID || in.StreamID != msg.StreamID {
+		s.mu.Unlock()
 		return errors.New("no matching active input utterance")
 	}
+	pcm := in.AudioBuf
+	in.AudioBuf = nil
 	s.activeInput = nil
 	s.talking = false
+	defer clear(pcm)
 
 	// If the user started speaking directly from away (and did not subsequently
 	// go away before input ended), run the shared return transition now that
@@ -681,29 +782,67 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	s.handleReturnIfPendingLocked(ctx, true)
 
 	if msg.Disposition == InputDispositionDiscard {
-		// Explicitly discarded input: zero provider planning call, zero dispatch.
+		// Explicitly discarded input: zero buffered PCM16, zero provider planning, zero dispatch.
+		clear(pcm)
 		if s.canEmitAudioLocked() && s.activePlayback == nil && !s.catchupAfterNextTurn {
 			s.maybeStartNextPendingReplyLocked(ctx)
 		}
+		s.mu.Unlock()
 		return nil
 	}
 
 	if s.provider == nil {
 		s.emitErrorLocked(ErrCodeProviderError, "voice provider is not configured", true, in.RequestID)
+		s.mu.Unlock()
 		return errors.New("voice provider is not configured")
 	}
 
-	// Committed turn: run provider planning and Hub dispatch strictly before any
-	// spoken confirmation.
-	plan, err := s.provider.PlanUtterance(ctx, UtteranceRequest{
-		SessionID:   s.sessionID,
+	// Reserve a cancellable turn and snapshot state before releasing s.mu.
+	s.cancelInFlightTurnLocked()
+	s.turnSeq++
+	turnID := s.turnSeq
+	turnEpoch := s.epoch
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	s.inFlightTurnID = turnID
+	s.inFlightCancel = cancelTurn
+	provider := s.provider
+	dispatcher := s.dispatcher
+	sessionID := s.sessionID
+	activeView := s.activeView
+	audioFormat := in.AudioFormat
+	s.mu.Unlock()
+
+	defer func() {
+		cancelTurn()
+		s.mu.Lock()
+		if s.inFlightTurnID == turnID {
+			s.inFlightTurnID = 0
+			s.inFlightCancel = nil
+		}
+		s.mu.Unlock()
+	}()
+
+	// Committed turn: run provider planning with s.mu released.
+	plan, err := provider.PlanUtterance(turnCtx, UtteranceRequest{
+		SessionID:   sessionID,
 		UtteranceID: in.UtteranceID,
 		RequestID:   in.RequestID,
 		Transcript:  in.Transcript,
-		ActiveView:  s.activeView,
+		AudioPCM16:  pcm,
+		AudioFormat: audioFormat,
+		ActiveView:  activeView,
 	})
+	clear(pcm)
+
+	s.mu.Lock()
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_plan_utterance")
+		s.mu.Unlock()
+		return nil
+	}
 	if err != nil {
-		s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, in.RequestID)
+		s.emitErrorLocked(ErrCodeProviderError, "voice provider failed to plan utterance", true, in.RequestID)
+		s.mu.Unlock()
 		return err
 	}
 
@@ -715,16 +854,19 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		if reqID == "" {
 			err := errors.New("provider tool call missing request_id")
-			s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, "")
+			s.emitErrorLocked(ErrCodeProviderError, "voice provider returned an invalid tool request", true, "")
+			s.mu.Unlock()
 			return err
 		}
-		if s.dispatcher == nil {
+		if dispatcher == nil {
 			err := errors.New("voice dispatcher is not configured")
-			s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, reqID)
+			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher is not configured", true, reqID)
+			s.mu.Unlock()
 			return err
 		}
+		s.mu.Unlock()
 
-		rec, dispatchErr := s.dispatcher.Dispatch(ctx, DispatchRequest{
+		rec, dispatchErr := dispatcher.Dispatch(turnCtx, DispatchRequest{
 			RequestID:   reqID,
 			TargetHint:  tc.TargetHint,
 			ProjectHint: tc.ProjectHint,
@@ -738,14 +880,22 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 				Outcome:   ToolOutcomeUnknown,
 				Recipient: tc.TargetHint,
 				Project:   tc.ProjectHint,
-				Reason:    fmt.Sprintf("dispatch status unknown: %v", dispatchErr),
+				Reason:    "delivery status unknown; pending hub reconciliation",
 			}
 		} else if rec.RequestID == "" {
 			rec.RequestID = reqID
 		}
 
-		// Validate dispatcher output before emitting so invalid receipts return
-		// explicit errors and never panic.
+		s.mu.Lock()
+		// A late committed send stays reconcilable even if its audio turn was
+		// cancelled; emit authoritative tool.result if still connected on the
+		// same epoch, but suppress audio if the turn was superseded/cancelled.
+		if !s.connected || !s.reconciled || s.epoch != turnEpoch {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, rec.MessageID, "", "stale_dispatch_result")
+			s.mu.Unlock()
+			return nil
+		}
+
 		toolMsg := ToolResultMessage{
 			V:           ProtocolVersion,
 			Type:        TypeToolResult,
@@ -761,26 +911,43 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		if err := toolMsg.Validate(); err != nil {
 			wrapped := fmt.Errorf("invalid dispatcher receipt: %w", err)
-			s.emitErrorLocked(ErrCodeProviderError, wrapped.Error(), true, reqID)
+			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher returned an invalid receipt", true, reqID)
+			s.mu.Unlock()
 			return wrapped
 		}
 
 		// Emit authoritative Hub tool.result BEFORE any spoken confirmation or caption.
 		// ProviderToolCallID is intentionally kept internal to the Hub boundary.
 		if err := s.emitMessageLocked(toolMsg); err != nil {
-			s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, reqID)
+			s.emitErrorLocked(ErrCodeProviderError, "failed to emit tool receipt", true, reqID)
+			s.mu.Unlock()
 			return err
 		}
 		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
 
-		spoken, err := s.provider.RespondToReceipt(ctx, tc.ProviderToolCallID, toolMsg)
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mu.Unlock()
+
+		spoken, err := provider.RespondToReceipt(turnCtx, tc.ProviderToolCallID, toolMsg)
+
+		s.mu.Lock()
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, rec.MessageID, "", "stale_receipt_response")
+			s.mu.Unlock()
+			return nil
+		}
 		if err != nil {
-			s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, reqID)
+			s.emitErrorLocked(ErrCodeProviderError, "voice provider failed to generate receipt response", true, reqID)
+			s.mu.Unlock()
 			return err
 		}
 		if strings.TrimSpace(spoken.Text) == "" {
 			err := errors.New("provider returned empty spoken receipt text")
-			s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, reqID)
+			s.emitErrorLocked(ErrCodeProviderError, "voice provider returned an empty receipt response", true, reqID)
+			s.mu.Unlock()
 			return err
 		}
 
@@ -790,31 +957,41 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		s.inFlightReceiptRequest = reqID
 		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackLocked(ctx, kind, nil, reqID, spoken.Text, spoken.FrameCount); err != nil {
-				s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, reqID)
+			if err := s.startPlaybackLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount); err != nil {
+				s.emitErrorLocked(ErrCodeProviderError, "speech synthesis failed", true, reqID)
+				s.mu.Unlock()
 				return err
 			}
 		}
+		s.mu.Unlock()
 		return nil
 	}
 
 	if strings.TrimSpace(plan.DirectReply) != "" {
 		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackLocked(ctx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4); err != nil {
-				s.emitErrorLocked(ErrCodeProviderError, err.Error(), true, in.RequestID)
+			if err := s.startPlaybackLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4); err != nil {
+				s.emitErrorLocked(ErrCodeProviderError, "speech synthesis failed", true, in.RequestID)
+				s.mu.Unlock()
 				return err
 			}
 		}
+		s.mu.Unlock()
 		return nil
 	}
 
+	// Clear in-flight turn marker before draining queued pending replies.
+	if s.inFlightTurnID == turnID {
+		s.inFlightTurnID = 0
+		s.inFlightCancel = nil
+	}
 	if s.canEmitAudioLocked() && s.activePlayback == nil {
 		if s.catchupAfterNextTurn && s.pendingCountLocked() > 0 {
-			s.startCatchupOfferLocked(ctx)
+			s.startCatchupOfferLocked(turnCtx)
 		} else {
-			s.maybeStartNextPendingReplyLocked(ctx)
+			s.maybeStartNextPendingReplyLocked(turnCtx)
 		}
 	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -822,18 +999,23 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 // and emits the updated tool.result to the client.
 func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolResultMessage, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.dispatcher == nil {
+	dispatcher := s.dispatcher
+	if dispatcher == nil {
+		s.mu.Unlock()
 		return ToolResultMessage{}, errors.New("voice dispatcher is not configured")
 	}
-	rec, err := s.dispatcher.Reconcile(ctx, requestID)
+	s.mu.Unlock()
+
+	rec, err := dispatcher.Reconcile(ctx, requestID)
 	if err != nil {
 		return ToolResultMessage{}, err
 	}
 	if rec.RequestID == "" {
 		rec.RequestID = requestID
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	toolMsg := ToolResultMessage{
 		V:          ProtocolVersion,
 		Type:       TypeToolResult,
@@ -849,7 +1031,7 @@ func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolR
 	if s.connected && s.reconciled {
 		if err := toolMsg.Validate(); err != nil {
 			wrapped := fmt.Errorf("invalid reconciled receipt: %w", err)
-			s.emitErrorLocked(ErrCodeProviderError, wrapped.Error(), true, requestID)
+			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher returned an invalid reconciled receipt", true, requestID)
 			return ToolResultMessage{}, wrapped
 		}
 		if err := s.emitMessageLocked(toolMsg); err != nil {
@@ -909,8 +1091,8 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		return nil
 	}
 
-	// Case 3: Another playback stream is active -> emit queued card, queue in arrival order.
-	if s.activePlayback != nil {
+	// Case 3: Another playback stream or committed user turn is active -> emit queued card, queue in arrival order.
+	if s.activePlayback != nil || s.inFlightTurnID != 0 {
 		rec.PlaybackState = CardPlaybackQueued
 		s.emitReplyCardLocked(rec)
 		return nil
@@ -952,6 +1134,10 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 	case CardActionDismissed:
 		rec.Dismissed = true
 		s.removePendingLocked(msg.MessageID)
+		s.pendingReplyAcks = append(s.pendingReplyAcks, ReplyAckEvent{
+			MessageID: msg.MessageID,
+			Action:    ReplyAckDismissed,
+		})
 		s.pruneRetainedRepliesLocked()
 		return nil
 
@@ -1096,6 +1282,10 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 					rec.HasRemainder = false
 					rec.PlaybackState = CardPlaybackCompleted
 					s.removePendingLocked(mid)
+					s.pendingReplyAcks = append(s.pendingReplyAcks, ReplyAckEvent{
+						MessageID: mid,
+						Action:    ReplyAckCompleted,
+					})
 					s.emitReplyCardLocked(rec)
 				}
 			}
@@ -1152,6 +1342,8 @@ func (s *Session) CheckIdleTimeout() bool {
 		return false
 	}
 
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "idle_timeout",
@@ -1163,7 +1355,6 @@ func (s *Session) CheckIdleTimeout() bool {
 		s.transitionIncompleteReplyLocked(s.unackedPlayback, CardPlaybackPending, false, false, "", false)
 		s.unackedPlayback = nil
 	}
-	s.activeInput = nil
 	s.talking = false
 
 	_ = s.emitMessageLocked(SessionCloseMessage{
@@ -1193,6 +1384,8 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 		s.emitErrorLocked(ErrCodeStaleEpoch, fmt.Sprintf("close epoch %d does not match active epoch %d", msg.Epoch, s.epoch), true, "")
 		return fmt.Errorf("stale close epoch %d (active %d)", msg.Epoch, s.epoch)
 	}
+	s.cancelInFlightTurnLocked()
+	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "session_close",
@@ -1204,7 +1397,6 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 		s.transitionIncompleteReplyLocked(s.unackedPlayback, CardPlaybackPending, false, false, "", false)
 		s.unackedPlayback = nil
 	}
-	s.activeInput = nil
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
@@ -1214,6 +1406,26 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 }
 
 // --- Internal helpers (caller must hold s.mu) ---
+
+func (s *Session) clearActiveInputLocked() {
+	if s.activeInput != nil {
+		clear(s.activeInput.AudioBuf)
+		s.activeInput.AudioBuf = nil
+		s.activeInput = nil
+	}
+}
+
+func (s *Session) cancelInFlightTurnLocked() {
+	if s.inFlightCancel != nil {
+		s.inFlightCancel()
+		s.inFlightCancel = nil
+	}
+	s.inFlightTurnID = 0
+}
+
+func (s *Session) isTurnCurrentLocked(turnEpoch, turnID uint64, turnCtx context.Context) bool {
+	return s.connected && s.reconciled && s.epoch == turnEpoch && s.inFlightTurnID == turnID && turnCtx.Err() == nil
+}
 
 // canEmitAudioLocked is the single shared output eligibility check required
 // before cue generation, speech synthesis, resume, queue drain, and
@@ -1312,9 +1524,17 @@ func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
 	if s.provider == nil {
 		return errors.New("voice provider is not configured")
 	}
-	frames, err := s.provider.SynthesizeSpeech(ctx, refID, "cue", s.audioFormat, 1)
+	provider := s.provider
+	format := s.audioFormat
+	startEpoch := s.epoch
+	s.mu.Unlock()
+	frames, err := provider.SynthesizeSpeech(ctx, refID, "cue", format, 1)
+	s.mu.Lock()
 	if err != nil {
 		return err
+	}
+	if !s.canEmitAudioLocked() || s.epoch != startEpoch {
+		return errors.New("session no longer eligible for audio output")
 	}
 	if err := validateSynthesizedFrames(frames); err != nil {
 		return err
@@ -1376,12 +1596,16 @@ func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
 		frameCount = 16
 	}
 	if err := s.startPlaybackLocked(ctx, PlaybackKindReply, []string{rec.MessageID}, rec.MessageID, summaryText, frameCount); err != nil {
+		if errors.Is(err, errPlaybackSuperseded) {
+			rec.PlaybackState = CardPlaybackQueued
+			return
+		}
 		// Card MUST be preserved if speech synthesis fails.
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.CardPreserved = true
-		s.emitErrorLocked(ErrCodeSpeechFailed, fmt.Sprintf("speech synthesis failed for %s: %v", rec.MessageID, err), true, "")
+		s.emitErrorLocked(ErrCodeSpeechFailed, "speech synthesis failed", true, "")
 		s.emitReplyCardLocked(rec)
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", err.Error())
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
 		return
 	}
 	rec.PlaybackState = CardPlaybackPlaying
@@ -1431,6 +1655,8 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 	}
 }
 
+var errPlaybackSuperseded = errors.New("playback superseded during speech synthesis")
+
 func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int) error {
 	if !s.canEmitAudioLocked() {
 		return errors.New("session not eligible for audio output")
@@ -1444,9 +1670,17 @@ func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, me
 	if strings.TrimSpace(text) == "" {
 		return errors.New("playback caption text is required")
 	}
-	frames, err := s.provider.SynthesizeSpeech(ctx, refID, text, s.audioFormat, frameCount)
+	provider := s.provider
+	format := s.audioFormat
+	startEpoch := s.epoch
+	s.mu.Unlock()
+	frames, err := provider.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	s.mu.Lock()
 	if err != nil {
 		return err
+	}
+	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.activePlayback != nil {
+		return errPlaybackSuperseded
 	}
 	if err := validateSynthesizedFrames(frames); err != nil {
 		return err
@@ -1587,7 +1821,7 @@ func (s *Session) pumpPlaybackFramesLocked() {
 			Payload:    pb.Frames[nextSeq],
 		}
 		if err := s.emitFrameLocked(frame); err != nil {
-			s.emitErrorLocked(ErrCodeSpeechFailed, err.Error(), true, "")
+			s.emitErrorLocked(ErrCodeSpeechFailed, "failed to encode audio frame", true, "")
 			return
 		}
 		pb.LastSentSeq = nextSeq

@@ -40,15 +40,13 @@ cd /tmp/scion-repo || exit 1
 |------|---------------|------------------|
 | Terraform | `terraform version` | `>= 1.9` (cross-variable `validation` blocks require it) |
 | gcloud CLI | `gcloud --version` | Version string (any version) |
-| `gcloud alpha` component | `gcloud components list --filter='id:alpha' --format='value(state.name)'` | `Installed`; used for step 6's IAP client discovery as a convenience only — **do not stop on this check failing.** If it's missing, fall back to the console (Security → Identity-Aware Proxy) for that step. |
 | `gcloud storage` | `gcloud storage --help` | Use `gcloud storage` throughout this runbook; do not mix in `gsutil` on the same bucket. |
 | `python3` | `python3 --version` | Needed by `check-broker.sh` (step 8). |
 | `git` | `git --version` | Needed for step 0 and the teardown branch in §13. |
 | An authenticated GCP identity | `gcloud auth list --filter=status:ACTIVE --format='value(account)'` | An email or service account |
 | The `scion` CLI, authenticated to the new hub | `scion hub status` | Only available after step 7's first hub apply — see step 9's gate below. |
 
-If any check fails, stop and tell the user what is missing — except the
-`gcloud alpha` component, which is a convenience only (see its row above).
+If any check fails, stop and tell the user what is missing.
 
 ### Operator role set
 
@@ -615,32 +613,35 @@ from moving `:latest`.
 
 ## 6. IAP OAuth Client
 
-`iap_enabled = true` works immediately using the project's Google-managed
+`iap_enabled = true` works immediately using a Google-managed
 OAuth client — nothing to create before the first hub apply. Two cases:
 
-- **In-org (common case):** after the shared-infra apply has enabled IAP,
-  discover the Google-managed client ID read-only. You need the project
-  number and the IAP brand number first:
-  ```bash
-  terraform -chdir=deploy/terraform/configurations/shared-infra output \
-    -raw project_number
-  gcloud alpha iap oauth-brands list --project=<project>
-  gcloud alpha iap oauth-clients list projects/<project_number>/brands/<brand_number>
-  ```
-  (Treat the `oauth-clients list` command as a convenience only — the
-  console, Security → Identity-Aware Proxy, is the durable source if this
-  command stops working.) Set `iap_oauth_client_id` in the hub tfvars to
-  this value. Until it's set, the hub and browser login work fine, but
-  agent transport is disabled — a `check` block will warn on every plan.
-  **If no client is listed yet** (a genuinely fresh project: the
-  Google-managed client only appears once IAP has actually been turned on
-  by a hub's Cloud Run service, not merely by shared-infra enabling the
-  API) — leave `iap_oauth_client_id` null, do the first hub apply (step 7)
-  to turn IAP on, then come back here to discover the client ID and
-  re-apply the hub root through the plan-review gate.
-  Setting `iap_oauth_client_id` replaces the settings secret version and
-  rolls a new revision — that's expected, and it still needs the replace
-  ack from the plan-review gate.
+- **In-org (common case):** the Google-managed client ID cannot be fetched
+  programmatically — `gcloud compute backend-services describe` returns an
+  empty `oauth2ClientId` for Google-managed IAP, and the IAP OAuth Admin API
+  has been shut down (see [`deploy/terraform/README.md`](../../deploy/terraform/README.md#iap-oauth-client)).
+  Leave `iap_oauth_client_id` null for the first hub apply (step 7) so IAP
+  is enabled on the hub, then discover and confirm the client ID read-only:
+  - Ask the user to check **Security → Identity-Aware Proxy** (or **Google
+    Auth Platform → Clients**) in the Cloud Console.
+  - To reliably match the client to this hub when multiple IAP clients exist
+    in the project, read the `client_id` query parameter from an
+    unauthenticated IAP `302` redirect against the hub's HTTPS URL (for
+    Cloud Run, `terraform -chdir=deploy/terraform/configurations/hub output
+    -raw service_uri`):
+    ```bash
+    curl -sS -D - -o /dev/null <hub-url> | grep -i '^location:'
+    ```
+    Look for `client_id=<id>.apps.googleusercontent.com` in the
+    `https://accounts.google.com/o/oauth2/...` `Location` header (or open
+    the URL in an incognito browser window and read `client_id` from the
+    Google sign-in URL).
+  Set `iap_oauth_client_id` in the hub tfvars to this value and re-apply the
+  hub root through the plan-review gate. Until it's set, the hub and browser
+  login work fine, but agent transport is disabled — a `check` block will
+  warn on every plan. Setting `iap_oauth_client_id` replaces the settings
+  secret version and rolls a new revision — that's expected, and it still
+  needs the replace ack from the plan-review gate.
 - **Cross-org:** a custom OAuth client must be created in the console (the
   IAP OAuth Admin API cannot create clients). **Stop and tell the user** to
   do this manually; it cannot be scripted. Once they've set it on the

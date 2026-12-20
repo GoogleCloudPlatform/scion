@@ -132,7 +132,7 @@ func callRPC(t *testing.T, endpoint, token, method string, params any) (rpcReply
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func callRPCAsync(endpoint, token, method string, params any) <-chan asyncRPCRes
 			result <- asyncRPCResult{err: err}
 			return
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
 			result <- asyncRPCResult{err: err}
@@ -261,7 +261,7 @@ func publishBrokerMessageAt(t *testing.T, bridgeProcess *testProcess, hubToken, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.Close()
+	defer func() { _ = connection.Close() }()
 	metadata := map[string]string{"msgId": messageID}
 	if taskID != "" {
 		metadata["a2aTaskId"] = taskID
@@ -625,7 +625,7 @@ func TestCrossReplicaStreamCursor(t *testing.T) {
 
 	h.bridgeB = h.restartBridge(t, h.bridgeB, "ha-bridge-b-restarted")
 	reconnected := subscribeTask(t, h.bridgeB.URL(), h.userToken, taskID)
-	defer reconnected.response.Body.Close()
+	defer func() { _ = reconnected.response.Body.Close() }()
 	restartSnapshot := nextSSE(t, reconnected, 3*time.Second)
 	if !bytes.Contains(restartSnapshot.data, []byte(taskID)) || bytes.Contains(restartSnapshot.data, []byte("_bridgeEventID")) {
 		t.Fatalf("invalid restart snapshot: %s", cursorSSEEvidence(restartSnapshot))
@@ -642,7 +642,7 @@ func TestCrossReplicaStreamCursor(t *testing.T) {
 	storePreClosed := false
 	defer func() {
 		if !storePreClosed {
-			storePre.Close()
+			_ = storePre.Close()
 		}
 	}()
 	var snapCursor, workingEventID int64
@@ -652,7 +652,7 @@ func TestCrossReplicaStreamCursor(t *testing.T) {
 	if err := storePre.DB().QueryRow(`SELECT id FROM a2a_task_events WHERE task_id=$1 AND dedup_key='cursor-working'`, taskID).Scan(&workingEventID); err != nil {
 		t.Fatal(err)
 	}
-	storePre.Close()
+	_ = storePre.Close()
 	storePreClosed = true
 	if !(workingEventID > snapCursor) {
 		t.Fatalf("expected working event id (%d) > last_event_cursor (%d)", workingEventID, snapCursor)
@@ -701,7 +701,7 @@ func TestCrossReplicaStreamCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	var cursor, distinct, total int64
 	if err := store.DB().QueryRow(`SELECT last_event_cursor FROM a2a_sdk_tasks WHERE id=$1`, taskID).Scan(&cursor); err != nil {
 		t.Fatal(err)
@@ -734,7 +734,7 @@ func logCursorFailureEvidence(t *testing.T, taskID string) {
 		t.Log("cursor failure evidence unavailable: store open failed; error withheld")
 		return
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	var payload []byte
 	var cursor int64
 	var ownerPresent, execOwnerPresent bool
@@ -753,7 +753,7 @@ func logCursorFailureEvidence(t *testing.T, taskID string) {
 		t.Logf("cursor failure events query task_id=%s: failed; error withheld", cursorUUID(taskID))
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var eventID int64
 		var kind, dedupKey string
@@ -809,7 +809,7 @@ func TestCrashLeaseBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Await observable lease expiration eligibility rather than a fixed sleep.
 	leaseDeadline := time.Now().Add(10 * time.Second)

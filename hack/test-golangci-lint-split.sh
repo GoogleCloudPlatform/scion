@@ -84,26 +84,33 @@ run() {
 calls() { cat "$tmp/$1.calls"; }
 ncalls() { wc -l <"$tmp/$1.calls" | tr -d ' '; }
 
-# 1. Both passes, exact package lists and flags: pass 1 gets every package but
-#    ./pkg/hub (its sub-packages and the root package included), pass 2 only
-#    ./pkg/hub with --tests=false.
-run ok 0 "0 0" --new-from-merge-base=origin/main --concurrency=4
+# 1. All three passes, exact package lists and flags: pass 1 gets every root
+#    package but ./pkg/hub (its sub-packages and the root package included),
+#    pass 2 only ./pkg/hub with --tests=false, pass 3 ./extras/scion-a2a-bridge.
+run ok 0 "0 0 0" --new-from-merge-base=origin/main --concurrency=4
 want='run --new-from-merge-base=origin/main --concurrency=4 . ./cmd/scion ./pkg/hub/authzop ./pkg/hubclient
-run --new-from-merge-base=origin/main --concurrency=4 --tests=false ./pkg/hub'
+run --new-from-merge-base=origin/main --concurrency=4 --tests=false ./pkg/hub
+run --new-from-merge-base=origin/main --concurrency=4 ./...'
 [ "$(calls ok)" = "$want" ] || fail "ok: calls were:
 $(calls ok)
 want:
 $want"
 grep -qx 'golangci-lint-split: pass 1: 4 packages (all but ./pkg/hub), tests: true' "$tmp/ok.out" ||
 	fail "ok: no pass 1 summary line"
+grep -qx 'golangci-lint-split: pass 3: ./extras/scion-a2a-bridge (separate module), tests: true' "$tmp/ok.out" ||
+	fail "ok: no pass 3 summary line"
 
-# 2-4. Exit code: pass 1's if non-zero, else pass 2's; both passes always run.
-run p1fail 1 "1 0"
-[ "$(ncalls p1fail)" = 2 ] || fail "p1fail: $(ncalls p1fail) calls, want 2"
-run p2fail 1 "0 1"
-[ "$(ncalls p2fail)" = 2 ] || fail "p2fail: $(ncalls p2fail) calls, want 2"
-run bothfail 3 "3 1"
-[ "$(ncalls bothfail)" = 2 ] || fail "bothfail: $(ncalls bothfail) calls, want 2"
+# 2-6. Exit code: first non-zero among passes 1, 2, 3; all passes always run.
+run p1fail 1 "1 0 0"
+[ "$(ncalls p1fail)" = 3 ] || fail "p1fail: $(ncalls p1fail) calls, want 3"
+run p2fail 1 "0 1 0"
+[ "$(ncalls p2fail)" = 3 ] || fail "p2fail: $(ncalls p2fail) calls, want 3"
+run p3fail 1 "0 0 1"
+[ "$(ncalls p3fail)" = 3 ] || fail "p3fail: $(ncalls p3fail) calls, want 3"
+run bothfail 3 "3 1 0"
+[ "$(ncalls bothfail)" = 3 ] || fail "bothfail: $(ncalls bothfail) calls, want 3"
+run p2p3fail 3 "0 3 1"
+[ "$(ncalls p2p3fail)" = 3 ] || fail "p2p3fail: $(ncalls p2p3fail) calls, want 3"
 
 # 5. No ./pkg/hub in the list: exit 4, nothing linted.
 DIRS="$root

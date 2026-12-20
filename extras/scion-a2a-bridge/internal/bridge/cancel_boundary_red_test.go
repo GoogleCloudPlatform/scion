@@ -44,7 +44,7 @@ func TestCrossReplicaCancelTerminatesOriginalWaiter(t *testing.T) {
 			sendDone <- sendResult{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
 		sendDone <- sendResult{body: body, err: err}
 	}()

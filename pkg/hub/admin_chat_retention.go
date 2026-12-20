@@ -203,9 +203,10 @@ type chatRetentionPutRequest struct {
 // answers 404 while the experiment is off.
 //
 // PUT semantics:
-//   - omitted field = unchanged; explicit null = compiled default (enabled
-//     false, no window, a 30-day grace, default sweep tuning; "sweep": null
-//     resets all of the tuning);
+//   - omitted field = unchanged; explicit null disables enabled (false),
+//     clears messages_retention_days to keep forever (0), or resets
+//     deleted_conversation_grace_days (30) / sweep tuning to compiled
+//     defaults ("sweep": null resets all of the tuning);
 //   - changing enabled, messages_retention_days or
 //     deleted_conversation_grace_days (each decides what is deleted)
 //     requires expected_revision; a stale one is a 409;
@@ -253,7 +254,7 @@ func chatRetentionResponseFor(cfg opsettings.ChatRetentionConfig, revision int64
 }
 
 func (s *Server) writeChatRetentionResponse(ctx context.Context, w http.ResponseWriter) {
-	cfg := opsettings.DefaultChatRetentionConfig()
+	cfg := opsettings.DisabledChatRetentionConfig()
 	var rev int64
 	if ops := s.GetOperationalSettings(); ops != nil {
 		cfg = ops.ChatRetention()

@@ -230,9 +230,28 @@ describe('Phase 3: graph card 224x112 rework & status pill truncation', () => {
     expect(av).not.toBeNull();
     expect(av.placement).toBe('graph');
     expect(av.size).toBe(20);
-    expect(av.state).toBe('static');
+    expect(av.state).toBe('suspended');
     expect(av.animated).toBe(false);
     expect(node.querySelector('.mode-icon')).not.toBeNull();
+
+    // Live state pose updates with animated=false across waiting, active, error, and idle
+    tree.agents = [{ ...agent, phase: 'running', activity: 'waiting_for_input' }];
+    await tree.updateComplete;
+    expect(
+      tree.shadowRoot!.querySelector<ScionAgentAvatar>('scion-agent-avatar.node-avatar')!.state
+    ).toBe('waiting');
+    expect(
+      tree.shadowRoot!.querySelector<ScionAgentAvatar>('scion-agent-avatar.node-avatar')!.animated
+    ).toBe(false);
+
+    tree.agents = [{ ...agent, phase: 'running', activity: 'executing' }];
+    await tree.updateComplete;
+    expect(
+      tree.shadowRoot!.querySelector<ScionAgentAvatar>('scion-agent-avatar.node-avatar')!.state
+    ).toBe('active');
+
+    tree.agents = [agent];
+    await tree.updateComplete;
 
     // Status badge constrains pill text with ellipsis and exposes full label
     const statusBadge = tree.shadowRoot!.querySelector('scion-status-badge')!;

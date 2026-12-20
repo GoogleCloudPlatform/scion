@@ -2380,6 +2380,10 @@ func (r *ReadOnlyStore) GetMessage(p0 context.Context, p1 string) (*store.Messag
 	return r.inner.GetMessage(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetMessageByDelegateRequestKey(_ context.Context, _ string) (*store.Message, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetMessagePolicy(p0 context.Context, p1 string) (*store.MessagePolicy, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4756,7 +4760,7 @@ func (r *ReadOnlyStore) PurgeSkill(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time) (int, error) {
+func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time, _ time.Time) (int, error) {
 	return 0, ErrReadOnly
 }
 

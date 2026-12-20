@@ -496,6 +496,20 @@ func (_c *MessageCreate) SetNillableTriggerFireID(v *string) *MessageCreate {
 	return _c
 }
 
+// SetDelegateRequestKey sets the "delegate_request_key" field.
+func (_c *MessageCreate) SetDelegateRequestKey(v string) *MessageCreate {
+	_c.mutation.SetDelegateRequestKey(v)
+	return _c
+}
+
+// SetNillableDelegateRequestKey sets the "delegate_request_key" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableDelegateRequestKey(v *string) *MessageCreate {
+	if v != nil {
+		_c.SetDelegateRequestKey(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *MessageCreate) SetCreated(v time.Time) *MessageCreate {
 	_c.mutation.SetCreated(v)
@@ -682,6 +696,11 @@ func (_c *MessageCreate) check() error {
 			return &ValidationError{Name: "trigger_fire_id", err: fmt.Errorf(`ent: validator failed for field "Message.trigger_fire_id": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.DelegateRequestKey(); ok {
+		if err := message.DelegateRequestKeyValidator(v); err != nil {
+			return &ValidationError{Name: "delegate_request_key", err: fmt.Errorf(`ent: validator failed for field "Message.delegate_request_key": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		return &ValidationError{Name: "created", err: errors.New(`ent: missing required field "Message.created"`)}
 	}
@@ -864,6 +883,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.TriggerFireID(); ok {
 		_spec.SetField(message.FieldTriggerFireID, field.TypeString, value)
 		_node.TriggerFireID = &value
+	}
+	if value, ok := _c.mutation.DelegateRequestKey(); ok {
+		_spec.SetField(message.FieldDelegateRequestKey, field.TypeString, value)
+		_node.DelegateRequestKey = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(message.FieldCreated, field.TypeTime, value)
@@ -1435,6 +1458,9 @@ func (u *MessageUpsertOne) UpdateNewValues() *MessageUpsertOne {
 		}
 		if _, exists := u.create.mutation.TriggerFireID(); exists {
 			s.SetIgnore(message.FieldTriggerFireID)
+		}
+		if _, exists := u.create.mutation.DelegateRequestKey(); exists {
+			s.SetIgnore(message.FieldDelegateRequestKey)
 		}
 		if _, exists := u.create.mutation.Created(); exists {
 			s.SetIgnore(message.FieldCreated)
@@ -2230,6 +2256,9 @@ func (u *MessageUpsertBulk) UpdateNewValues() *MessageUpsertBulk {
 			}
 			if _, exists := b.mutation.TriggerFireID(); exists {
 				s.SetIgnore(message.FieldTriggerFireID)
+			}
+			if _, exists := b.mutation.DelegateRequestKey(); exists {
+				s.SetIgnore(message.FieldDelegateRequestKey)
 			}
 			if _, exists := b.mutation.Created(); exists {
 				s.SetIgnore(message.FieldCreated)

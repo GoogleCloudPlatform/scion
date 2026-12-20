@@ -52,6 +52,13 @@ func (d delegateDeps) AllowHumanSend(w http.ResponseWriter, ownerUserID string) 
 	return d.s.allowChatSend(w, ownerUserID, chatSenderHuman)
 }
 
+func (d delegateDeps) AllowHumanSendCheck(ownerUserID string) bool {
+	if d.s == nil || d.s.chatSendLimiter == nil {
+		return true
+	}
+	return d.s.chatSendLimiter.Allow(ownerUserID, chatSenderHuman).Allowed
+}
+
 func (d delegateDeps) AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string) {
 	svc := d.s.authorizeSvc()
 	return svc.AuthorizeUserToAgent(ctx, caller, target)

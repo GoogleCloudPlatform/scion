@@ -27,10 +27,11 @@
  *   geometry.
  */
 
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { render, type TemplateResult } from 'lit';
 import { elementStyleRules } from './__fixtures__/css-rules.js';
 import { FakeEventSource } from '../../client/__fixtures__/agent-store-harness.js';
+import { applyBranding } from '../../client/branding.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -55,6 +56,11 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.stubGlobal('EventSource', FakeEventSource);
+});
+
+afterEach(() => {
+  applyBranding(null);
+  vi.useRealTimers();
 });
 
 /** The last value a rule body gives `prop`, as the cascade would apply it. */
@@ -291,9 +297,9 @@ describe('conversation header — consistent layout markup', () => {
     expect(avatar).not.toBeNull();
     expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
     expect(avatar?.getAttribute('size')).toBe('28');
-    expect(avatar?.getAttribute('state')).toBe('static');
+    expect(avatar?.getAttribute('state')).toBe('idle');
     expect(avatar?.getAttribute('placement')).toBe('conversation');
-    expect(avatar?.hasAttribute('animated')).toBe(false);
+    expect(avatar?.hasAttribute('animated')).toBe(true);
     expect(avatar?.getAttribute('family')).toBe('pocket-bots');
     expect(avatar?.getAttribute('body')).toBe('pip');
     expect(avatar?.getAttribute('finish')).toBe('jade');
@@ -324,9 +330,9 @@ describe('conversation header — consistent layout markup', () => {
     expect(avatar).not.toBeNull();
     expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
     expect(avatar?.getAttribute('size')).toBe('24');
-    expect(avatar?.getAttribute('state')).toBe('static');
+    expect(avatar?.getAttribute('state')).toBe('idle');
     expect(avatar?.getAttribute('placement')).toBe('conversation');
-    expect(avatar?.hasAttribute('animated')).toBe(false);
+    expect(avatar?.hasAttribute('animated')).toBe(true);
 
     const agentCrumb = header?.querySelector('a.conv-agent-crumb');
     expect(agentCrumb?.querySelector('scion-agent-avatar')).toBeNull();
@@ -353,7 +359,8 @@ describe('conversation header — consistent layout markup', () => {
       '.conv-title .conv-name > scion-agent-avatar.conv-hero-avatar'
     );
     expect(desktopAvatar?.getAttribute('size')).toBe('56');
-    expect(desktopAvatar?.getAttribute('state')).toBe('static');
+    expect(desktopAvatar?.getAttribute('state')).toBe('idle');
+    expect(desktopAvatar?.hasAttribute('animated')).toBe(true);
     expect(desktopHeader?.querySelector('.conv-agent-crumb scion-agent-avatar')).toBeNull();
     expect(desktopHeader?.querySelector('.conv-agent-crumb sl-icon')?.getAttribute('name')).toBe(
       'robot'
@@ -371,7 +378,8 @@ describe('conversation header — consistent layout markup', () => {
       '.conv-agent-crumb scion-agent-avatar.conv-hero-avatar'
     );
     expect(compactAvatar?.getAttribute('size')).toBe('40');
-    expect(compactAvatar?.getAttribute('state')).toBe('static');
+    expect(compactAvatar?.getAttribute('state')).toBe('idle');
+    expect(compactAvatar?.hasAttribute('animated')).toBe(true);
   });
 });
 
@@ -446,5 +454,103 @@ describe('phone conversation header — style contract', () => {
     for (const [key, body] of headerRules) {
       expect(body, key).not.toMatch(keyboardTokens);
     }
+  });
+
+  it('enables Hub-gated motion and active burst on DM and group conversation header avatars', () => {
+    vi.useFakeTimers();
+    const avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'fin',
+      palette: 'sky',
+    } as const;
+
+    // Desktop DM peer hero in .conv-title (motion enabled by default)
+    const dmDesktop = phonePageWithAgentDM('coord');
+    dmDesktop.isMobileLayout = false;
+    dmDesktop.v2AgentMembers[0].avatar = avatar;
+    dmDesktop.v2AgentMembers[0].phase = 'running';
+    dmDesktop.v2AgentMembers[0].activity = 'waiting_for_input';
+    const dmDesktopHeader = renderToFragment(dmDesktop.renderV2Conversation());
+    const dmDesktopAv = dmDesktopHeader.querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(dmDesktopAv).not.toBeNull();
+    expect(dmDesktopAv.placement).toBe('conversation');
+    expect(dmDesktopAv.state).toBe('waiting');
+    expect(dmDesktopAv.animated).toBe(true);
+
+    // Compact DM peer hero in .conv-agent-context
+    const dmCompact = phonePageWithAgentDM('coord');
+    dmCompact.v2AgentMembers[0].avatar = avatar;
+    dmCompact.v2AgentMembers[0].phase = 'suspended';
+    dmCompact.v2AgentMembers[0].activity = 'idle';
+    const dmCompactHeader = renderToFragment(dmCompact.renderV2Conversation());
+    const dmCompactAv = dmCompactHeader.querySelector(
+      '.conv-agent-context scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(dmCompactAv).not.toBeNull();
+    expect(dmCompactAv.placement).toBe('conversation');
+    expect(dmCompactAv.state).toBe('suspended');
+    expect(dmCompactAv.animated).toBe(true);
+
+    // Group conversation default agent hero (right of .conv-name inside .conv-title):
+    // idle at rest while motion is enabled, enters 3s active burst on thinking -> executing
+    // transition, then returns to idle.
+    const groupPage = pageWithGroupConversation('preston-agent');
+    groupPage.v2AgentMembers = [
+      { ...groupPage.v2AgentMembers[0], avatar, phase: 'running', activity: 'thinking' },
+    ];
+    groupPage.checkHeaderAgentStateChanges();
+    let groupAv = renderToFragment(groupPage.renderV2Conversation()).querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(groupAv).not.toBeNull();
+    expect(groupAv.placement).toBe('conversation');
+    expect(groupAv.state).toBe('idle');
+    expect(groupAv.animated).toBe(true);
+
+    groupPage.v2AgentMembers = [
+      { ...groupPage.v2AgentMembers[0], phase: 'running', activity: 'executing' },
+    ];
+    groupPage.checkHeaderAgentStateChanges();
+    groupAv = renderToFragment(groupPage.renderV2Conversation()).querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(groupAv.state).toBe('active');
+    expect(groupAv.animated).toBe(true);
+
+    // Disabling Hub agent_avatar_motion immediately turns motion off and degrades to static pose
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#3b82f6',
+      agentAvatars: 'pocket-bots',
+      agentAvatarMotion: 'disabled',
+    });
+    groupPage._handleBrandingUpdated();
+    groupAv = renderToFragment(groupPage.renderV2Conversation()).querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(groupAv.animated).toBe(false);
+    expect(groupAv.state).toBe('active');
+
+    // Re-enabling motion resumes animated mode; after 3s the burst expires back to idle
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#3b82f6',
+      agentAvatars: 'pocket-bots',
+      agentAvatarMotion: 'enabled',
+    });
+    groupPage._handleBrandingUpdated();
+    vi.advanceTimersByTime(3100);
+    groupAv = renderToFragment(groupPage.renderV2Conversation()).querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(groupAv.animated).toBe(true);
+    expect(groupAv.state).toBe('idle');
   });
 });

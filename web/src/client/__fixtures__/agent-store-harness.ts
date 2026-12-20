@@ -207,6 +207,7 @@ export const COMPACT_KEYS = [
   '_messageability',
   'harnessVendor',
   'modelSize',
+  'avatar',
   // Always sent by the hub (null when no delete is active or failed); rows
   // here that leave it out stand for a listing without the deletion view.
   'deletion',

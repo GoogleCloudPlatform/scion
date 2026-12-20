@@ -73,7 +73,7 @@ BASE=("${BASE_NO_SECRET[@]}" --set auth.sessionSecret=chart-integrity-not-a-real
 # honest encoding of the hold, and bumping it would be the defeat gd-p0-dev
 # warned about. Lifting the hold is a two-line change: 26 -> 35 here, and
 # 107 -> 116 in run-all.sh, in one diff.
-EXPECTED_TOTAL=84
+EXPECTED_TOTAL=86
 
 # TOOL-PRESENCE ARM. A MISSING TOOLCHAIN MUST NOT BE REPORTED AS A BROKEN CHART.
 # Without this every helm invocation fails, every assertion fails, and the output
@@ -161,6 +161,8 @@ RENDER="$("$HELM" template t "$CHART" "${BASE[@]}" 2>/dev/null)" || RENDER=""
 # maintained beside it. Strictly stronger than what it replaces: a stray second
 # Deployment is now caught by its own kind's assertion and not only in aggregate.
 declare -A EXPECTED_KINDS=(
+  [ClusterRole]=1
+  [ClusterRoleBinding]=1
   [ConfigMap]=1
   [Deployment]=1
   [Role]=1

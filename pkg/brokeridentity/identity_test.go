@@ -248,7 +248,7 @@ func TestIdentity_InvalidKeyRejected(t *testing.T) {
 func TestIdentity_LinkEEXISTLoadsWinner(t *testing.T) {
 	dir := instanceDir(t)
 	writeIdentityFile(t, dir, validIdentityJSON(t, nil))
-	got, err := mint(dir, filepath.Join(dir, IdentityFileName), "local-docker", TargetTypeDocker, dockerScope("D1", ""))
+	got, err := mint(dir, filepath.Join(dir, IdentityFileName), "local-docker", TargetTypeDocker, dockerScope("D1", ""), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +316,97 @@ func TestReadExisting_ReadsPersistedWithoutMinting(t *testing.T) {
 	}
 	if _, err := ReadExisting(dir, "wrong-key"); !errors.Is(err, ErrIdentityKeyMismatch) {
 		t.Fatalf("wrong key: got %v, want ErrIdentityKeyMismatch", err)
+	}
+}
+
+func TestIdentity_DeterministicSeedRepeatableOnEmptyDir(t *testing.T) {
+	opts := LoadOrCreateOptions{DeterministicSeed: "hub-prod-1"}
+	scope := k8sScope("cluster-uid-abc", "scion-agents", "https://10.0.0.1:443")
+
+	dir1 := InstanceDir(t.TempDir(), "kubernetes")
+	first, err := LoadOrCreateWithOptions(dir1, "kubernetes", TargetTypeKubernetes, scope, nil, opts)
+	if err != nil {
+		t.Fatalf("first boot: %v", err)
+	}
+	if first.RuntimeBrokerID == "" || first.RuntimeTarget.ID == "" || first.RuntimeBrokerID == first.RuntimeTarget.ID {
+		t.Fatalf("expected two distinct deterministic IDs, got %+v", first)
+	}
+
+	// Simulated emptyDir wipe on pod restart: fresh empty directory yields identical IDs.
+	dir2 := InstanceDir(t.TempDir(), "kubernetes")
+	second, err := LoadOrCreateWithOptions(dir2, "kubernetes", TargetTypeKubernetes, scope, nil, opts)
+	if err != nil {
+		t.Fatalf("second boot on empty dir: %v", err)
+	}
+	if second.RuntimeBrokerID != first.RuntimeBrokerID || second.RuntimeTarget.ID != first.RuntimeTarget.ID {
+		t.Fatalf("deterministic IDs drifted across empty dirs: %+v vs %+v", first, second)
+	}
+}
+
+func TestIdentity_DeterministicSeedDistinctAcrossDimensions(t *testing.T) {
+	baseScope := k8sScope("cluster-uid-1", "ns-a", "https://10.0.0.1:443")
+	base, err := LoadOrCreateWithOptions(InstanceDir(t.TempDir(), "kubernetes"), "kubernetes", TargetTypeKubernetes, baseScope, nil, LoadOrCreateOptions{DeterministicSeed: "hub-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		seed  string
+		key   string
+		scope ExecutionScope
+	}{
+		{"different hub seed", "hub-2", "kubernetes", baseScope},
+		{"different key", "hub-1", "kubernetes-alt", baseScope},
+		{"different cluster UID", "hub-1", "kubernetes", k8sScope("cluster-uid-2", "ns-a", "https://10.0.0.1:443")},
+		{"different namespace", "hub-1", "kubernetes", k8sScope("cluster-uid-1", "ns-b", "https://10.0.0.1:443")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LoadOrCreateWithOptions(InstanceDir(t.TempDir(), tc.key), tc.key, TargetTypeKubernetes, tc.scope, nil, LoadOrCreateOptions{DeterministicSeed: tc.seed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.RuntimeBrokerID == base.RuntimeBrokerID {
+				t.Fatalf("expected distinct RuntimeBrokerID for %s, got %s", tc.name, got.RuntimeBrokerID)
+			}
+			if got.RuntimeTarget.ID == base.RuntimeTarget.ID {
+				t.Fatalf("expected distinct RuntimeTarget.ID for %s, got %s", tc.name, got.RuntimeTarget.ID)
+			}
+		})
+	}
+}
+
+func TestIdentity_OnDiskPrecedesDeterministicSeed(t *testing.T) {
+	dir := InstanceDir(t.TempDir(), "kubernetes")
+	scope := k8sScope("cluster-uid-1", "ns-a", "https://10.0.0.1:443")
+
+	// First boot without seed mints random UUIDv4s on disk.
+	original, err := LoadOrCreate(dir, "kubernetes", TargetTypeKubernetes, scope, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Subsequent load with DeterministicSeed must keep the on-disk identity.
+	loaded, err := LoadOrCreateWithOptions(dir, "kubernetes", TargetTypeKubernetes, scope, nil, LoadOrCreateOptions{DeterministicSeed: "hub-prod-1"})
+	if err != nil {
+		t.Fatalf("load with seed over existing file: %v", err)
+	}
+	if loaded.RuntimeBrokerID != original.RuntimeBrokerID || loaded.RuntimeTarget.ID != original.RuntimeTarget.ID {
+		t.Fatalf("on-disk identity was overwritten by seed: got %+v, want %+v", loaded, original)
+	}
+}
+
+func TestIdentity_DeterministicSeedLegacyCollisionRejected(t *testing.T) {
+	opts := LoadOrCreateOptions{DeterministicSeed: "hub-prod-1"}
+	scope := k8sScope("cluster-uid-1", "ns-a", "https://10.0.0.1:443")
+	probe, err := LoadOrCreateWithOptions(InstanceDir(t.TempDir(), "kubernetes"), "kubernetes", TargetTypeKubernetes, scope, nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = LoadOrCreateWithOptions(InstanceDir(t.TempDir(), "kubernetes"), "kubernetes", TargetTypeKubernetes, scope, []string{probe.RuntimeBrokerID}, opts)
+	if !errors.Is(err, ErrIdentityCollidesWithLegacy) {
+		t.Fatalf("want ErrIdentityCollidesWithLegacy, got %v", err)
 	}
 }

@@ -92,6 +92,15 @@ const (
 	// chatRetentionCandidatePage is how many deleted conversations or
 	// topics the deleted-conversation phase reads at a time.
 	chatRetentionCandidatePage = 100
+	// chatRetentionOrphanedDMInactivity is how long a direct conversation
+	// whose agent participants have all been purged must be inactive before
+	// the sweep soft-deletes it.
+	chatRetentionOrphanedDMInactivity = 30 * 24 * time.Hour
+	// chatRetentionOrphanedDMBatch bounds one SoftDeleteOrphanedAgentDMs
+	// transaction, and chatRetentionOrphanedDMMaxBatches bounds how many
+	// batches one tick runs.
+	chatRetentionOrphanedDMBatch      = 100
+	chatRetentionOrphanedDMMaxBatches = 10
 )
 
 // chatRetentionPolicy is the policy snapshot of one tick (design §4.2).
@@ -137,12 +146,12 @@ func newChatRetentionPolicy(experimentOn bool, cfg opsettings.ChatRetentionConfi
 }
 
 // chatRetentionConfig returns the resolved chat_retention section, or the
-// disabled default without DB-backed operational settings.
+// disabled config without DB-backed operational settings.
 func (s *Server) chatRetentionConfig() opsettings.ChatRetentionConfig {
 	if ops := s.GetOperationalSettings(); ops != nil {
 		return ops.ChatRetention()
 	}
-	return opsettings.DefaultChatRetentionConfig()
+	return opsettings.DisabledChatRetentionConfig()
 }
 
 // chatRetentionPolicyAt takes the policy snapshot at now.
@@ -266,9 +275,15 @@ func (s *Server) chatRetentionHandler() func(ctx context.Context) {
 				"purged", res.Purged.Main, "purged_deleted_conv", res.Purged.DeletedConv)
 			return
 		}
-		if res.Ran && (res.Purged.Main > 0 || res.Purged.DeletedConv > 0 || res.Purged.AttachmentRows > 0) {
+		if res.Ran && (res.Purged.Main > 0 || res.Purged.DeletedConv > 0 || res.Purged.AttachmentRows > 0 ||
+			res.Purged.Conversations > 0 || res.Purged.Topics > 0 || res.Purged.OrphanedDMsSoftDeleted > 0) {
 			slog.Info("chat retention: purged messages", "purged", res.Purged.Main,
-				"purged_deleted_conv", res.Purged.DeletedConv, "attachments", res.Purged.AttachmentRows,
+				"purged_deleted_conv", res.Purged.DeletedConv,
+				"purged_conversations", res.Purged.Conversations,
+				"purged_participants", res.Purged.Participants,
+				"purged_topics", res.Purged.Topics,
+				"orphaned_dms_soft_deleted", res.Purged.OrphanedDMsSoftDeleted,
+				"attachments", res.Purged.AttachmentRows,
 				"attachment_byte_failures", res.AttachmentDeleteFailures, "chunks", res.Chunks,
 				"max_tx_ms", res.MaxTx.Milliseconds(), "reached_cutoff", res.ReachedCutoff,
 				"deleted_done", res.DeletedDone, "cutoff", p.MainCutoff, "grace_cutoff", p.GraceCutoff)
@@ -710,7 +725,7 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 	// visit drains one candidate. stop is true when the phase must end:
 	// out of time, or the context is done (err is then set).
 	visit := func(conversationID string) (stop bool, err error) {
-		done, err := sw.drainDeleted(ctx, conversationID, run, res, pacer, end, &chunk, p.Config.ChunkSize)
+		done, err := sw.drainDeleted(ctx, conversationID, p.GraceCutoff, run, res, pacer, end, &chunk, p.Config.ChunkSize)
 		if err != nil {
 			if ctx.Err() != nil {
 				return true, err
@@ -758,7 +773,31 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 		}
 		for _, t := range topics {
 			conv := t.ConversationID
-			if conv == "" || seen[conv] {
+			if conv == "" {
+				if err := ctx.Err(); err != nil {
+					return firstChatRetentionErr(candidateErr, err)
+				}
+				if !sw.now().Before(end) {
+					return candidateErr
+				}
+				var tr store.ChatRetentionConversationPurgeResult
+				err := chatRetentionWithTimeout(ctx, func(cctx context.Context) (err error) {
+					tr, err = sw.store.PurgeDeletedTopic(cctx, t.ID, p.GraceCutoff)
+					return err
+				})
+				if err != nil {
+					if ctx.Err() != nil {
+						return firstChatRetentionErr(candidateErr, err)
+					}
+					slog.Warn("chat retention: deleted topic purge failed; skipped this tick",
+						"topic", t.ID, "error", err)
+					candidateErr = firstChatRetentionErr(candidateErr, err)
+					continue
+				}
+				addChatRetentionCounts(run, res, tr.ByProject)
+				continue
+			}
+			if seen[conv] {
 				continue
 			}
 			seen[conv] = true
@@ -771,8 +810,54 @@ func (sw *chatRetentionSweeper) walkDeleted(ctx context.Context, p chatRetention
 		}
 		after = topics[len(topics)-1].ID
 	}
-	res.DeletedDone = candidateErr == nil
+
+	orphansDone, err := sw.sweepOrphanedAgentDMs(ctx, p, run, res, end)
+	if err != nil {
+		if ctx.Err() != nil {
+			return firstChatRetentionErr(candidateErr, err)
+		}
+		slog.Warn("chat retention: orphaned agent DM sweep failed; skipped this tick", "error", err)
+		candidateErr = firstChatRetentionErr(candidateErr, err)
+	}
+	res.DeletedDone = candidateErr == nil && orphansDone
 	return candidateErr
+}
+
+// sweepOrphanedAgentDMs soft-deletes inactive direct conversations whose agent
+// participants have all been hard-deleted/purged, in bounded batches within
+// end. Soft-deleted DMs are then drained and hard-deleted by the
+// deleted-conversation phase once past deleted_conversation_grace_days.
+func (sw *chatRetentionSweeper) sweepOrphanedAgentDMs(ctx context.Context, p chatRetentionPolicy, run *store.ChatRetentionRun, res *chatRetentionTickResult, end time.Time) (bool, error) {
+	cutoff := p.Now.Add(-chatRetentionOrphanedDMInactivity)
+	for batch := 0; batch < chatRetentionOrphanedDMMaxBatches; batch++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if !sw.now().Before(end) {
+			return false, nil
+		}
+		var byProject map[string]int64
+		err := chatRetentionWithTimeout(ctx, func(cctx context.Context) (err error) {
+			byProject, err = sw.store.SoftDeleteOrphanedAgentDMs(cctx, cutoff, p.Now, chatRetentionOrphanedDMBatch)
+			return err
+		})
+		if err != nil {
+			return false, err
+		}
+		var total int64
+		counts := make(map[string]store.ChatRetentionCounts, len(byProject))
+		for project, n := range byProject {
+			total += n
+			if n > 0 {
+				counts[project] = store.ChatRetentionCounts{OrphanedDMsSoftDeleted: n}
+			}
+		}
+		addChatRetentionCounts(run, res, counts)
+		if total < chatRetentionOrphanedDMBatch {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // chatRetentionWithTimeout runs f under the chunk timeout.
@@ -784,8 +869,10 @@ func chatRetentionWithTimeout(ctx context.Context, f func(context.Context) error
 
 // drainDeleted purges the messages of one deleted conversation in chunks of at
 // most *chunk messages, adapting *chunk to the transaction time up to
-// maxChunk. done is false when the phase must stop first (end passed).
-func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID string, run *store.ChatRetentionRun, res *chatRetentionTickResult, pacer *chatRetentionPacer, end time.Time, chunk *int, maxChunk int) (done bool, err error) {
+// maxChunk, and then hard-deletes the drained conversation row (plus its
+// participants and linked soft-deleted topic) when no messages remain.
+// done is false when the phase must stop first (end passed).
+func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID string, graceCutoff time.Time, run *store.ChatRetentionRun, res *chatRetentionTickResult, pacer *chatRetentionPacer, end time.Time, chunk *int, maxChunk int) (done bool, err error) {
 	for {
 		ok, err := pacer.wait(ctx, end)
 		if err != nil || !ok {
@@ -818,7 +905,7 @@ func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID
 			return false, err
 		}
 		if len(cands) == 0 {
-			return true, nil
+			break
 		}
 		pacer.owed = true
 		res.Chunks++
@@ -835,9 +922,20 @@ func (sw *chatRetentionSweeper) drainDeleted(ctx context.Context, conversationID
 		addChatRetentionAttachments(run, res, sw.deleteAttachments(ctx, pr.UnlinkedAttachments))
 		*chunk = nextChatRetentionChunk(*chunk, maxChunk, tx)
 		if len(cands) < limit {
-			return true, nil
+			break
 		}
 	}
+
+	var cpr store.ChatRetentionConversationPurgeResult
+	err = chatRetentionWithTimeout(ctx, func(cctx context.Context) (err error) {
+		cpr, err = sw.store.PurgeDeletedConversation(cctx, conversationID, graceCutoff)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	addChatRetentionCounts(run, res, cpr.ByProject)
+	return true, nil
 }
 
 // chatRetentionAttachmentResult is what deleteAttachments did.

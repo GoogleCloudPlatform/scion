@@ -47,7 +47,7 @@ func TestProductionLifecycleInputRequiredContinuationAndTerminal(t *testing.T) {
 			done <- result{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
 		done <- result{body: body, err: err}
 	}()
@@ -97,7 +97,7 @@ func TestProductionLifecycleInputRequiredContinuationAndTerminal(t *testing.T) {
 			continued <- result{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
 		continued <- result{body: body, err: err}
 	}()
@@ -134,7 +134,7 @@ func TestProductionLifecycleInputRequiredContinuationAndTerminal(t *testing.T) {
 		t.Fatalf("terminal snapshot missing: %s", terminal)
 	}
 	stream := subscribeSSE(t, procB.URL(), taskID, nil)
-	defer stream.Body.Close()
+	defer func() { _ = stream.Body.Close() }()
 	events := readSSEEvents(t, stream.Body, 2, time.Second)
 	if len(events) != 1 || !bytes.Contains(events[0], []byte("TASK_STATE_COMPLETED")) {
 		t.Fatalf("terminal resubscribe replayed old events: %q", events)
@@ -150,7 +150,7 @@ func TestProductionLifecycleInputRequiredContinuationAndTerminal(t *testing.T) {
 			cancelDone <- result{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
 		cancelDone <- result{body: body, err: err}
 	}()
@@ -186,7 +186,7 @@ func TestContinuationWaitStartsAfterOwnedTaskCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stateStore.Close()
+	defer func() { _ = stateStore.Close() }()
 	ctx := ctxForRouteAndCaller("accepted-cursor-project-"+suffix, "agent-cursor", "caller-cursor")
 	_, err = sdkStore.Create(ctx, &a2a.Task{ID: a2a.TaskID(taskID), Status: a2a.TaskStatus{State: a2a.TaskStateInputRequired}})
 	if err != nil {
@@ -229,7 +229,7 @@ func TestContinuationCursorOwnershipDenials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stateStore.Close()
+	defer func() { _ = stateStore.Close() }()
 	ownerCtx := ctxForRouteAndCaller("owner-project-"+suffix, "owner-agent", "owner-user")
 	_, err = sdkStore.Create(ownerCtx, &a2a.Task{ID: a2a.TaskID(taskID), Status: a2a.TaskStatus{State: a2a.TaskStateWorking}})
 	if err != nil {

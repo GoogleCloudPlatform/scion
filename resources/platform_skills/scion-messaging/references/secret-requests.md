@@ -74,6 +74,8 @@ Example `req.json`:
   `--secret-request-file` (or `-` for stdin) for multiple keys with
   descriptions.
 
+For user-mediated agent deputization with a scoped Scion User Access Token (UAT), pair an `on_demand` `--secret-request` with a prefilled `/profile/tokens?...` link (see `scion-access-token-link`).
+
 After sending, signal `sciontool status blocked "Waiting for secret request"`
 (or continue unblocked work) until the user responds.
 

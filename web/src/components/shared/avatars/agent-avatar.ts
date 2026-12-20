@@ -741,6 +741,10 @@ export class ScionAgentAvatar extends LitElement {
       .avatar * {
         animation: none !important;
       }
+
+      .avatar.motion-enabled.state-waiting .character {
+        transform: rotate(-6deg);
+      }
     }
   `;
 
@@ -1255,6 +1259,7 @@ export class ScionAgentAvatar extends LitElement {
     const compact = this.placement === 'dense' || safeSize <= 20;
 
     const motionEnabled = this.animated && this.state !== 'static' && !this.reducedMotion;
+    const staticWaitingTilt = !motionEnabled && this.state === 'waiting';
     const phaseSeed = this.phaseSeed || `${bodyDef.id}:${palette.id}`;
     const phaseSeconds = computePhaseOffset(phaseSeed, 5.2);
 
@@ -1298,7 +1303,7 @@ export class ScionAgentAvatar extends LitElement {
       >
         ${shaded ? this.renderGradientDefs(palette) : nothing}
         <g class="slide">
-          <g class="character">
+          <g class="character" transform=${staticWaitingTilt ? 'rotate(-6 50 50)' : nothing}>
             <g class="layer-back-accessories" data-layer="accessories-back">
               ${this.renderPrimitiveList(
                 bodyDef.backAccessories,

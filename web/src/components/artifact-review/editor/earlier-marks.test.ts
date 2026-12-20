@@ -286,10 +286,12 @@ describe('own marks are set only when made here (identical marks at the same pla
 describe('typing right after a comment at the edge of formatting', () => {
   const cases: [string, string, string][] = [
     ['Make it *clear{>>why?<<}* now.\n', 'why?', 'Make it *clear{>>why?<<}{++X++}* now.\n'],
+    // A link is not inclusive (Milkdown 7.24), as inline code is not:
+    // text typed at its end is outside it.
     [
       'See [the docs{>>n<<}](https://e.example) for more.\n',
       'n',
-      'See [the docs{>>n<<}{++X++}](https://e.example) for more.\n',
+      'See [the docs{>>n<<}](https://e.example){++X++} for more.\n',
     ],
   ];
   for (const [version, note, want] of cases) {

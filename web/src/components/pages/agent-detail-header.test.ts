@@ -431,4 +431,37 @@ describe('agent detail header labels', () => {
     );
     expect(titles).not.toContain('Labels');
   });
+
+  it('forwards live agent state pose to the shaded hero avatar with animated=false', () => {
+    const avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'pip',
+      palette: 'jade',
+    } as const;
+    const cases: Array<{ phase: Agent['phase']; activity?: Agent['activity']; expected: string }> =
+      [
+        { phase: 'running', activity: 'idle', expected: 'idle' },
+        { phase: 'running', activity: 'executing', expected: 'active' },
+        { phase: 'running', activity: 'waiting_for_input', expected: 'waiting' },
+        { phase: 'suspended', activity: 'idle', expected: 'suspended' },
+        { phase: 'error', activity: 'harness_error', expected: 'error' },
+        { phase: 'stopped', activity: 'completed', expected: 'static' },
+      ];
+
+    for (const c of cases) {
+      const host = renderHeaderHost(makeAgent({ phase: c.phase, activity: c.activity, avatar }));
+      const av = host.querySelector('scion-agent-avatar') as HTMLElement & {
+        state: string;
+        animated: boolean;
+        placement: string;
+        size: number;
+      };
+      expect(av, `${c.phase}/${c.activity}`).not.toBeNull();
+      expect(av.placement).toBe('hero');
+      expect(av.size).toBe(88);
+      expect(av.state).toBe(c.expected);
+      expect(av.animated).toBe(false);
+    }
+  });
 });

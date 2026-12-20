@@ -42,7 +42,7 @@ func mustOpenPgStore(t *testing.T, dbURL string) *PostgresTaskStore {
 	t.Helper()
 	db, err := sql.Open("pgx", dbURL)
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	pgStore := &PostgresTaskStore{db: db, ownsPool: false}
 	err = pgStore.migrate()
 	require.NoError(t, err)

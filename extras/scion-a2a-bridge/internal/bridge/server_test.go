@@ -63,7 +63,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server, state.Store) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -144,7 +144,7 @@ func doRPC(t *testing.T, ts *httptest.Server, path string, method string, params
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var rpcResp jsonRPCResponse
 	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
@@ -160,7 +160,7 @@ func TestHealthEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /healthz: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -180,7 +180,7 @@ func TestWellKnownAgentCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /.well-known/agent-card.json: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -231,7 +231,7 @@ func TestPerAgentCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET agent card: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -268,7 +268,7 @@ func TestPerAgentCardSupportedInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET agent card: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
@@ -307,7 +307,7 @@ func TestGenerateAgentCardSupportedInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -368,7 +368,7 @@ func TestPerAgentCardNotExposed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET agent card: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 for non-exposed agent", resp.StatusCode)
@@ -382,7 +382,7 @@ func TestPerAgentCardUnknownProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET agent card: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 for unknown project", resp.StatusCode)
@@ -397,7 +397,7 @@ func TestAuthMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("agent card without auth: status = %d, want 200", resp.StatusCode)
 	}
@@ -411,7 +411,7 @@ func TestAuthMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("RPC without auth: status = %d, want 401", resp.StatusCode)
 	}
@@ -425,7 +425,7 @@ func TestAuthMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("RPC with valid auth: status = %d, want 200", resp.StatusCode)
 	}
@@ -491,7 +491,7 @@ func TestInvalidJSONRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var rpcResp jsonRPCResponse
 	json.NewDecoder(resp.Body).Decode(&rpcResp)
@@ -513,7 +513,7 @@ func TestMalformedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var rpcResp jsonRPCResponse
 	json.NewDecoder(resp.Body).Decode(&rpcResp)
@@ -566,7 +566,7 @@ func TestAuthorizeTaskReturnsNilNil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://a2a.test.example.com"},
@@ -616,7 +616,7 @@ func TestSetJWTValidator_EnablesHubJWTAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	signingKey := make([]byte, 32)
 	for i := range signingKey {
@@ -691,7 +691,7 @@ func TestSetJWTValidator_EnablesHubJWTAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// Should be 200 (the RPC itself may error with task-not-found, but auth passes).
 	if resp.StatusCode != http.StatusOK {
@@ -713,7 +713,7 @@ func TestSetJWTValidator_EnablesHubJWTAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("without JWTValidator status = %d, want 500", resp.StatusCode)
@@ -752,7 +752,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -810,7 +810,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("service token: status = %d, want 200", resp.StatusCode)
@@ -829,7 +829,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("admin token: status = %d, want 403", resp.StatusCode)
@@ -848,7 +848,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("user token: status = %d, want 403", resp.StatusCode)
@@ -862,7 +862,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("no token: status = %d, want 401", resp.StatusCode)
@@ -877,7 +877,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("invalid token: status = %d, want 401", resp.StatusCode)
@@ -897,7 +897,7 @@ func TestInternalSweepServiceClaimPin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request failed: %v", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("wrong key: status = %d, want 401", resp.StatusCode)
@@ -913,7 +913,7 @@ func TestInternalSweepWithoutValidator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -961,7 +961,7 @@ func TestInternalSweepWithoutValidator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("without validator: status = %d, want 503", resp.StatusCode)
@@ -979,7 +979,7 @@ func TestHealthEndpointsRemainUnauthenticated(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GET %s: %v", path, err)
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != http.StatusOK {
 				t.Errorf("GET %s without auth: status = %d, want 200", path, resp.StatusCode)

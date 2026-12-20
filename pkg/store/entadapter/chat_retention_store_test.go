@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversationparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -989,4 +990,345 @@ func TestChatRetentionStore_FailRunningRuns(t *testing.T) {
 	assert.Equal(t, store.ChatRetentionStatusRunning, byID[sweep].Status)
 	assert.Equal(t, store.ChatRetentionStatusOK, byID[okPreview].Status)
 	assert.Equal(t, store.ChatRetentionStatusRunning, byID[late].Status)
+}
+
+// TestChatRetentionStore_PurgeDeletedConversation verifies that drained
+// soft-deleted conversations, their conversation_participants (including
+// left_at IS NOT NULL rows), thread_group_members, and linked soft-deleted
+// webchat_topic rows are hard-deleted past graceCutoff, while conversations
+// with remaining messages (including pending/deferred), conversations inside
+// grace, and live conversations are preserved. Also verifies PurgeDeletedTopic
+// for unlinked legacy soft-deleted topics.
+func TestChatRetentionStore_PurgeDeletedConversation(t *testing.T) {
+	f := newChatRetentionFixture(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	graceCutoff := now.Add(-30 * day)
+	projectID := uuid.New()
+
+	addParticipant := func(convID uuid.UUID, kind conversationparticipant.PrincipalKind, principalID string, leftAt *time.Time) {
+		t.Helper()
+		c := f.client.ConversationParticipant.Create().
+			SetConversationID(convID).
+			SetPrincipalKind(kind).
+			SetPrincipalID(principalID)
+		if leftAt != nil {
+			c.SetLeftAt(*leftAt)
+		}
+		_, err := c.Save(f.ctx)
+		require.NoError(t, err)
+	}
+	createConv := func(deletedAt *time.Time) uuid.UUID {
+		t.Helper()
+		c := f.client.Conversation.Create().
+			SetProjectID(projectID).
+			SetKind(conversation.KindGroup).
+			SetSurface(conversation.SurfaceNative)
+		if deletedAt != nil {
+			c.SetDeletedAt(*deletedAt)
+		}
+		row, err := c.Save(f.ctx)
+		require.NoError(t, err)
+		return row.ID
+	}
+
+	oldDel := now.Add(-40 * day)
+	recentDel := now.Add(-10 * day)
+	left := now.Add(-50 * day)
+
+	// 1. Drained soft-deleted conversation past grace + 2 participants (1 left) + soft-deleted topic.
+	drainedID := createConv(&oldDel)
+	addParticipant(drainedID, conversationparticipant.PrincipalKindUser, "u1", nil)
+	addParticipant(drainedID, conversationparticipant.PrincipalKindUser, "u2", &left)
+	drainedTopicID := uuid.NewString()
+	_, err := f.db.ExecContext(f.ctx, f.q(`INSERT INTO webchat_topic (id, project_id, name, conversation_id, created_by, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		drainedTopicID, projectID.String(), "drained", drainedID.String(), "u1", f.webchatTime(now.Add(-90*day)), f.webchatTime(oldDel))
+	require.NoError(t, err)
+
+	// 2. Soft-deleted conversation past grace that still has a pending message.
+	pendingID := createConv(&oldDel)
+	addParticipant(pendingID, conversationparticipant.PrincipalKindUser, "u1", nil)
+	pendingTopicID := uuid.NewString()
+	_, err = f.db.ExecContext(f.ctx, f.q(`INSERT INTO webchat_topic (id, project_id, name, conversation_id, created_by, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		pendingTopicID, projectID.String(), "pending", pendingID.String(), "u1", f.webchatTime(now.Add(-90*day)), f.webchatTime(oldDel))
+	require.NoError(t, err)
+	f.message(chatRetentionMsg{project: projectID, created: now.Add(-time.Hour), state: store.MessageDispatchPending, conv: &pendingID})
+
+	// 3. Soft-deleted conversation still within grace.
+	graceID := createConv(&recentDel)
+	addParticipant(graceID, conversationparticipant.PrincipalKindUser, "u1", nil)
+
+	// 4. Live conversation with a departed participant (left_at IS NOT NULL).
+	liveID := createConv(nil)
+	addParticipant(liveID, conversationparticipant.PrincipalKindUser, "u1", &left)
+
+	// 5. Unlinked legacy soft-deleted topics (one past grace, one inside grace).
+	unlinkedOldTopic := uuid.NewString()
+	unlinkedRecentTopic := uuid.NewString()
+	f.topic(unlinkedOldTopic, "", oldDel)
+	f.topic(unlinkedRecentTopic, "", recentDel)
+
+	// Hard-delete drained conversation.
+	res, err := f.st.PurgeDeletedConversation(f.ctx, drainedID.String(), graceCutoff)
+	require.NoError(t, err)
+	assert.Equal(t, store.ChatRetentionCounts{Conversations: 1, Participants: 2, Topics: 1}, res.ByProject[projectID.String()])
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, drainedID.String()))
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, drainedID.String()))
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, drainedTopicID))
+
+	// ListChatRetentionDeletedConversations no longer returns drainedID.
+	listed, err := f.st.ListChatRetentionDeletedConversations(f.ctx, graceCutoff, "", 100)
+	require.NoError(t, err)
+	assert.NotContains(t, listed, drainedID.String())
+	assert.Contains(t, listed, pendingID.String())
+
+	// Conversation with pending message is NOT hard-deleted.
+	res, err = f.st.PurgeDeletedConversation(f.ctx, pendingID.String(), graceCutoff)
+	require.NoError(t, err)
+	assert.Empty(t, res.ByProject)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, pendingID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, pendingID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, pendingTopicID))
+
+	// Conversation within grace is NOT hard-deleted.
+	res, err = f.st.PurgeDeletedConversation(f.ctx, graceID.String(), graceCutoff)
+	require.NoError(t, err)
+	assert.Empty(t, res.ByProject)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, graceID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, graceID.String()))
+
+	// Live conversation (and its left_at IS NOT NULL participant) is untouched.
+	res, err = f.st.PurgeDeletedConversation(f.ctx, liveID.String(), graceCutoff)
+	require.NoError(t, err)
+	assert.Empty(t, res.ByProject)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, liveID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, liveID.String()))
+
+	// Unlinked legacy topic past grace is hard-deleted; one inside grace is kept.
+	tres, err := f.st.PurgeDeletedTopic(f.ctx, unlinkedOldTopic, graceCutoff)
+	require.NoError(t, err)
+	var totalTopics int64
+	for _, c := range tres.ByProject {
+		totalTopics += c.Topics
+	}
+	assert.Equal(t, int64(1), totalTopics)
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, unlinkedOldTopic))
+
+	tres, err = f.st.PurgeDeletedTopic(f.ctx, unlinkedRecentTopic, graceCutoff)
+	require.NoError(t, err)
+	assert.Empty(t, tres.ByProject)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, unlinkedRecentTopic))
+}
+
+// TestChatRetentionStore_SoftDeleteOrphanedAgentDMs verifies the orphaned
+// ephemeral agent DM inactivity predicate and bounded batching:
+//   - only direct live conversations inactive past cutoff whose participants
+//     are all purged agents (absent from agents) are soft-deleted;
+//   - recent DMs, DMs with a live or soft-deleted agent, user-to-agent DMs
+//     (including departed left_at IS NOT NULL participants), group
+//     conversations, and participant-less conversations are preserved;
+//   - limit strictly bounds each batch.
+func TestChatRetentionStore_SoftDeleteOrphanedAgentDMs(t *testing.T) {
+	f := newChatRetentionFixture(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	cutoff := now.Add(-30 * day)
+	projectID := uuid.New()
+
+	_, err := f.client.Project.Create().
+		SetID(projectID).
+		SetName("retention-proj").
+		SetSlug("retention-proj").
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	liveAgentID := uuid.New()
+	_, err = f.client.Agent.Create().
+		SetID(liveAgentID).
+		SetSlug("live-agent").
+		SetName("Live Agent").
+		SetProjectID(projectID).
+		SetMessageMode("project").
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	softDeletedAgentID := uuid.New()
+	_, err = f.client.Agent.Create().
+		SetID(softDeletedAgentID).
+		SetSlug("soft-deleted-agent").
+		SetName("Soft Deleted Agent").
+		SetProjectID(projectID).
+		SetMessageMode("project").
+		SetDeletedAt(now.Add(-5 * day)).
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	createDM := func(kind conversation.Kind, proj *uuid.UUID, lastActivity time.Time) uuid.UUID {
+		t.Helper()
+		c := f.client.Conversation.Create().
+			SetKind(kind).
+			SetSurface(conversation.SurfaceNative).
+			SetLastActivityAt(lastActivity)
+		if proj != nil {
+			c.SetProjectID(*proj)
+		}
+		row, err := c.Save(f.ctx)
+		require.NoError(t, err)
+		return row.ID
+	}
+	addPart := func(convID uuid.UUID, kind conversationparticipant.PrincipalKind, pid string, leftAt *time.Time) {
+		t.Helper()
+		c := f.client.ConversationParticipant.Create().
+			SetConversationID(convID).
+			SetPrincipalKind(kind).
+			SetPrincipalID(pid)
+		if leftAt != nil {
+			c.SetLeftAt(*leftAt)
+		}
+		_, err := c.Save(f.ctx)
+		require.NoError(t, err)
+	}
+
+	// 5 eligible orphaned agent-to-agent DMs (all agent participants purged, inactive > 30d).
+	var eligible []uuid.UUID
+	for i := 0; i < 5; i++ {
+		var p *uuid.UUID
+		if i%2 == 0 {
+			p = &projectID
+		}
+		id := createDM(conversation.KindDirect, p, now.Add(-time.Duration(40+i)*day))
+		addPart(id, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+		addPart(id, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+		eligible = append(eligible, id)
+	}
+
+	// Non-eligible conversations that MUST be preserved:
+	// 1. Recent orphaned agent DM (within inactivity window).
+	recentOrphan := createDM(conversation.KindDirect, &projectID, now.Add(-5*day))
+	addPart(recentOrphan, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+	addPart(recentOrphan, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+
+	// 2. Old agent DM where one agent is still live.
+	withLiveAgent := createDM(conversation.KindDirect, &projectID, now.Add(-60*day))
+	addPart(withLiveAgent, conversationparticipant.PrincipalKindAgent, liveAgentID.String(), nil)
+	addPart(withLiveAgent, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+
+	// 3. Old agent DM where one agent is soft-deleted (restorable, still in agents table).
+	withSoftDelAgent := createDM(conversation.KindDirect, &projectID, now.Add(-60*day))
+	addPart(withSoftDelAgent, conversationparticipant.PrincipalKindAgent, softDeletedAgentID.String(), nil)
+	addPart(withSoftDelAgent, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+
+	// 4. Old user-to-purged-agent DM (with departed user left_at IS NOT NULL).
+	leftAt := now.Add(-55 * day)
+	userToPurgedAgent := createDM(conversation.KindDirect, &projectID, now.Add(-60*day))
+	addPart(userToPurgedAgent, conversationparticipant.PrincipalKindUser, uuid.NewString(), &leftAt)
+	addPart(userToPurgedAgent, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+
+	// 5. Old group conversation with only purged agents.
+	groupOnlyPurged := createDM(conversation.KindGroup, &projectID, now.Add(-60*day))
+	addPart(groupOnlyPurged, conversationparticipant.PrincipalKindAgent, uuid.NewString(), nil)
+
+	// 6. Old direct conversation with zero participants.
+	noParticipants := createDM(conversation.KindDirect, &projectID, now.Add(-60*day))
+
+	sum := func(m map[string]int64) int64 {
+		var s int64
+		for _, n := range m {
+			s += n
+		}
+		return s
+	}
+
+	// Bounded batching: limit=2 drains 5 eligible rows in 2 + 2 + 1 + 0.
+	b1, err := f.st.SoftDeleteOrphanedAgentDMs(f.ctx, cutoff, now, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), sum(b1))
+
+	b2, err := f.st.SoftDeleteOrphanedAgentDMs(f.ctx, cutoff, now, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), sum(b2))
+
+	b3, err := f.st.SoftDeleteOrphanedAgentDMs(f.ctx, cutoff, now, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), sum(b3))
+
+	b4, err := f.st.SoftDeleteOrphanedAgentDMs(f.ctx, cutoff, now, 2)
+	require.NoError(t, err)
+	assert.Zero(t, sum(b4))
+
+	// All 5 eligible DMs now have deleted_at set.
+	for _, id := range eligible {
+		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ? AND deleted_at IS NOT NULL`, id.String()), "eligible %s soft-deleted", id)
+	}
+	// All 6 preserved conversations remain live (deleted_at IS NULL) with participants intact.
+	for _, id := range []uuid.UUID{recentOrphan, withLiveAgent, withSoftDelAgent, userToPurgedAgent, groupOnlyPurged, noParticipants} {
+		assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ? AND deleted_at IS NULL`, id.String()), "preserved %s still live", id)
+	}
+	assert.Equal(t, 2, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, userToPurgedAgent.String()),
+		"left_at IS NOT NULL participant on live conversation must be preserved")
+}
+
+// TestChatRetentionStore_PurgeDeletedConversation_RollsBackIfMessageAppearsAfterDelete
+// verifies the delete-then-check ordering in PurgeDeletedConversation: the
+// conversations row is deleted first (acquiring its row lock before checking
+// messages), and if a message is visible after the DELETE (as happens under
+// Postgres READ COMMITTED when an in-flight sender holding the conversation
+// row lock commits), the transaction rolls back so the conversation, its
+// participants, and its topic all survive.
+func TestChatRetentionStore_PurgeDeletedConversation_RollsBackIfMessageAppearsAfterDelete(t *testing.T) {
+	f := newChatRetentionFixture(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	graceCutoff := now.Add(-30 * day)
+	oldDel := now.Add(-40 * day)
+	projectID := uuid.New()
+
+	convRow, err := f.client.Conversation.Create().
+		SetProjectID(projectID).
+		SetKind(conversation.KindGroup).
+		SetSurface(conversation.SurfaceNative).
+		SetDeletedAt(oldDel).
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	_, err = f.client.ConversationParticipant.Create().
+		SetConversationID(convRow.ID).
+		SetPrincipalKind(conversationparticipant.PrincipalKindUser).
+		SetPrincipalID("u1").
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	topicID := uuid.NewString()
+	_, err = f.db.ExecContext(f.ctx, f.q(`INSERT INTO webchat_topic (id, project_id, name, conversation_id, created_by, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		topicID, projectID.String(), "raced", convRow.ID.String(), "u1", f.webchatTime(now.Add(-90*day)), f.webchatTime(oldDel))
+	require.NoError(t, err)
+
+	hookRan := false
+	f.st.afterPurgeConvDelete = func(ctx context.Context, tx *sql.Tx) error {
+		hookRan = true
+		// Prove DELETE FROM conversations already executed inside tx before
+		// the messages check runs.
+		var inTxConv int
+		if err := tx.QueryRowContext(ctx, f.q(`SELECT COUNT(*) FROM conversations WHERE id = ?`), convRow.ID.String()).Scan(&inTxConv); err != nil {
+			return err
+		}
+		assert.Equal(t, 0, inTxConv, "conversations row must be deleted before checking messages")
+
+		// Simulate a message becoming visible in the post-DELETE snapshot.
+		_, err := tx.ExecContext(ctx, f.q(`INSERT INTO messages (id, project_id, sender, recipient, msg, type, urgent, broadcasted, read, dispatch_state, conversation_id, created)
+VALUES (?, ?, 'user:alice', 'agent:bot', 'in-flight', 'chat', false, false, false, 'delivered', ?, ?)`),
+			uuid.NewString(), projectID.String(), convRow.ID.String(), now)
+		return err
+	}
+	t.Cleanup(func() { f.st.afterPurgeConvDelete = nil })
+
+	res, err := f.st.PurgeDeletedConversation(f.ctx, convRow.ID.String(), graceCutoff)
+	require.NoError(t, err)
+	require.True(t, hookRan)
+	assert.Empty(t, res.ByProject, "rolled-back purge must report zero deleted rows")
+
+	// Rollback restores the conversation row and leaves participants + topic intact.
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, convRow.ID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, convRow.ID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, topicID))
 }

@@ -237,7 +237,7 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	attFail := attach(l1)
 
 	cfg := opsettings.DefaultChatRetentionConfig()
-	cfg.Enabled, cfg.PauseMS = true, 0
+	cfg.Enabled, cfg.MessagesRetentionDays, cfg.PauseMS = true, 0, 0
 	sw := newChatRetentionSweeper(cs.ChatRetention())
 	blobs := &fakeChatRetentionBlobs{fail: map[string]bool{attFail: true}}
 	sw.attachments = blobs
@@ -430,7 +430,7 @@ func TestChatRetention_Postgres_DeleteTopicSweep(t *testing.T) {
 	require.NotNil(t, cDel, "conversations.deleted_at must be set by DeleteTopic")
 
 	cfg := opsettings.DefaultChatRetentionConfig()
-	cfg.Enabled, cfg.PauseMS = true, 0
+	cfg.Enabled, cfg.MessagesRetentionDays, cfg.PauseMS = true, 0, 0
 	sw := newChatRetentionSweeper(cs.ChatRetention())
 	res, err := sw.RunTick(ctx, newChatRetentionPolicy(true, cfg, now.Add(35*day)))
 	require.NoError(t, err)
@@ -444,4 +444,9 @@ func TestChatRetention_Postgres_DeleteTopicSweep(t *testing.T) {
 	}
 	assert.False(t, exists(mConv))
 	assert.True(t, exists(mKeep))
+	var topicCount, convCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM webchat_topic WHERE id = $1`, topicID).Scan(&topicCount))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversations WHERE id = $1`, convID).Scan(&convCount))
+	assert.Equal(t, 0, topicCount, "drained soft-deleted webchat_topic must be hard-deleted")
+	assert.Equal(t, 0, convCount, "drained soft-deleted conversations row must be hard-deleted")
 }

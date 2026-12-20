@@ -27,6 +27,9 @@ const ChatRetentionSectionName = "chat_retention"
 
 // Compiled defaults and bounds of the chat_retention section.
 const (
+	// ChatRetentionDefaultMessagesRetentionDays is the shipped default
+	// messages_retention_days when no chat_retention section is stored.
+	ChatRetentionDefaultMessagesRetentionDays = 90
 	// ChatRetentionMinDays is the shortest messages_retention_days a hub
 	// admin may set.
 	ChatRetentionMinDays = 7
@@ -60,13 +63,15 @@ const (
 
 // ChatRetentionSettings is the stored chat_retention section. DB-only
 // (runtime state), no settings.yaml representation, written through PUT
-// /api/v1/admin/chat-retention. Absent row = compiled defaults: disabled,
-// no window.
+// /api/v1/admin/chat-retention. Absent row = compiled defaults: enabled,
+// 90-day window, 30-day deleted-conversation grace.
 type ChatRetentionSettings struct {
-	// Enabled turns the retention sweep on. Default false. It doubles as
+	// Enabled turns the retention sweep on. Default true when the section
+	// is absent; false in a stored document that omits it. It doubles as
 	// the legal hold: while it is false nothing is purged.
 	Enabled *bool `json:"enabled,omitempty"`
-	// MessagesRetentionDays is the hub-wide age window. Absent = keep
+	// MessagesRetentionDays is the hub-wide age window. Default 90 when
+	// the section is absent; omitted in a stored document means keep
 	// forever. When set it is at least ChatRetentionMinDays.
 	MessagesRetentionDays *int `json:"messages_retention_days,omitempty"`
 	// DeletedConversationGraceDays is how long after a conversation or
@@ -105,15 +110,28 @@ type ChatRetentionConfig struct {
 	TickIntervalMinutes          int
 }
 
-// DefaultChatRetentionConfig is the resolved value of an absent section.
+// DefaultChatRetentionConfig is the resolved value of an absent section:
+// enabled with a 90-day message window and 30-day deleted-conversation grace.
 func DefaultChatRetentionConfig() ChatRetentionConfig {
 	return ChatRetentionConfig{
+		Enabled:                      true,
+		MessagesRetentionDays:        ChatRetentionDefaultMessagesRetentionDays,
 		DeletedConversationGraceDays: ChatRetentionDefaultGraceDays,
 		ChunkSize:                    ChatRetentionDefaultChunkSize,
 		PauseMS:                      ChatRetentionDefaultPauseMS,
 		TickBudgetSeconds:            ChatRetentionDefaultTickBudgetSeconds,
 		TickIntervalMinutes:          ChatRetentionDefaultTickIntervalMinutes,
 	}
+}
+
+// DisabledChatRetentionConfig is the fail-closed value used when a stored
+// chat_retention document is malformed or invalid, or when DB-backed
+// operational settings are unavailable.
+func DisabledChatRetentionConfig() ChatRetentionConfig {
+	c := DefaultChatRetentionConfig()
+	c.Enabled = false
+	c.MessagesRetentionDays = 0
+	return c
 }
 
 // HasWindow reports whether a retention window is set.
@@ -175,9 +193,12 @@ func ParseChatRetentionDoc(raw json.RawMessage) (ChatRetentionConfig, error) {
 	return s.Resolve()
 }
 
-// Resolve applies the compiled defaults to s and checks every bound.
+// Resolve applies the stored-document defaults to s and checks every bound.
+// Omitted enabled or messages_retention_days in a stored document resolves to
+// disabled / keep-forever (0) so that Settings() round-trips a keep-forever
+// config cleanly and partial stored documents never silently enable purging.
 func (s ChatRetentionSettings) Resolve() (ChatRetentionConfig, error) {
-	c := DefaultChatRetentionConfig()
+	c := DisabledChatRetentionConfig()
 	if s.Enabled != nil {
 		c.Enabled = *s.Enabled
 	}

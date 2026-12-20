@@ -151,6 +151,15 @@ export interface ChatScheduleDetail {
   onError?: (errorMsg: string) => void;
 }
 
+/** Reply-to target context passed from the parent thread. */
+export interface ComposerReplyTo {
+  messageId: string;
+  senderName: string;
+  content: string;
+  sender?: string;
+  senderId?: string;
+}
+
 /** Composer draft state saved before an optimistic clear. */
 interface ComposerSnapshot {
   /** The conversation the state was taken in. */
@@ -161,7 +170,7 @@ interface ComposerSnapshot {
   mentionRanges: MentionRange[];
   pendingFiles: UploadedAttachment[];
   pendingArtifacts: PendingArtifact[];
-  replyTo: { messageId: string; senderName: string; content: string } | null;
+  replyTo: ComposerReplyTo | null;
 }
 
 /** Event detail for the chat-edit custom event (Phase 3). */
@@ -288,7 +297,7 @@ export class ScionChatComposer extends LitElement {
 
   /** Reply-to context: shows a reply preview bar above the input. */
   @property({ type: Object })
-  replyTo: { messageId: string; senderName: string; content: string } | null = null;
+  replyTo: ComposerReplyTo | null = null;
 
   /** Optional non-blocking inline warning displayed in the reply bar (e.g. deleted reply target). */
   @property({ type: String })
@@ -1344,8 +1353,17 @@ export class ScionChatComposer extends LitElement {
     const sendVariant = inEditMode ? 'warning' : 'primary';
 
     return html`
-      ${guard([this.conversationMode, this.peerName, this.defaultAgent, this.members], () =>
-        this.conversationMode ? this.renderDestinationChip() : nothing
+      ${guard(
+        [
+          this.conversationMode,
+          this.peerName,
+          this.defaultAgent,
+          this.members,
+          this.agents,
+          this.projectId,
+          this.replyTo,
+        ],
+        () => (this.conversationMode ? this.renderDestinationChip() : nothing)
       )}
       <div
         class="composer-wrapper"
@@ -1570,6 +1588,29 @@ export class ScionChatComposer extends LitElement {
       `;
     }
 
+    const replyTarget = this.resolveReplyTargetAgent();
+    if (replyTarget) {
+      return html`
+        <div class="destination-chip reply-target">
+          <span class="arrow">&rarr;</span>
+          ${replyTarget.avatar
+            ? html`<scion-agent-avatar
+                class="destination-avatar"
+                family=${replyTarget.avatar.family}
+                body=${replyTarget.avatar.body}
+                finish=${replyTarget.avatar.finish}
+                placement="list"
+                size="18"
+                state="static"
+                phase-seed=${replyTarget.id || replyTarget.name}
+              ></scion-agent-avatar>`
+            : html`<span class="destination-avatar-fallback">🤖</span>`}
+          <span class="agent-name" title=${replyTarget.name}>${replyTarget.name}</span>
+          <span class="hint">(reply target)</span>
+        </div>
+      `;
+    }
+
     // Thread mode: clickable chip to set/change default agent
     const agentMembers = this.members.filter((m) => m.kind === 'agent');
     const hasAgents = agentMembers.length > 0;
@@ -1620,6 +1661,49 @@ export class ScionChatComposer extends LitElement {
         ${hasAgents ? this.renderAgentMenu(agentMembers) : nothing}
       </sl-dropdown>
     `;
+  }
+
+  /**
+   * Resolve the reply-target agent override for the destination chip,
+   * mirroring the server rule in `pkg/hub/handlers_chat_v2.go`
+   * (`resolveReplyTarget`):
+   * - Applies only when replying to an agent message (`sender` starts with
+   *   `"agent:"`) that carries a non-empty `senderId`.
+   * - Does not apply when `projectId` is empty, or when the resolved agent
+   *   belongs to a different project (foreign-project agents fall through to
+   *   the thread default).
+   * - Applies for live project agents (including agents that left the
+   *   conversation) and for deleted/missing agents (which override the thread
+   *   default as unreachable rather than falling back to it).
+   */
+  private resolveReplyTargetAgent(): {
+    id: string;
+    name: string;
+    avatar: ReturnType<typeof resolveRenderableAvatar>;
+  } | null {
+    const reply = this.replyTo;
+    if (!reply?.sender?.startsWith('agent:')) return null;
+    const senderId = reply.senderId?.trim() ?? '';
+    if (!senderId) return null;
+    if (!this.projectId) return null;
+
+    const agentSlug = reply.sender.slice('agent:'.length);
+    const matchedAgent = this.agents.find((a) => a.id === senderId);
+    if (matchedAgent?.projectId && matchedAgent.projectId !== this.projectId) {
+      return null;
+    }
+
+    const matchedMember = this.members.find((m) => m.kind === 'agent' && m.id === senderId);
+    const name = matchedMember?.name || matchedAgent?.name || reply.senderName || agentSlug;
+    const avatar = matchedMember
+      ? this.resolveMemberAvatar(matchedMember)
+      : resolveRenderableAvatar(matchedAgent?.avatar);
+
+    return {
+      id: matchedMember?.id || matchedAgent?.id || senderId,
+      name,
+      avatar,
+    };
   }
 
   /**

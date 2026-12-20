@@ -4210,11 +4210,15 @@ type NotificationStore interface {
 	// deleted. Unacknowledged notifications are kept.
 	PurgeOrphanedNotifications(ctx context.Context) (int, error)
 
-	// PurgeStaleNotifications deletes notifications created before cutoff that
-	// are either acknowledged (preserving non-zero decisions_waiting high-water
-	// marks) or terminal-failed agent notifications, and returns how many it
-	// deleted. Unacknowledged user notifications are never deleted.
-	PurgeStaleNotifications(ctx context.Context, cutoff time.Time) (int, error)
+	// PurgeStaleNotifications deletes stale notifications in batches and returns
+	// how many it deleted:
+	//   - When ackedCutoff is non-zero: notifications created before ackedCutoff
+	//     that are either acknowledged (preserving non-zero decisions_waiting
+	//     high-water marks) or terminal-failed agent notifications.
+	//   - When unackedCutoff is non-zero: unacknowledged notifications created
+	//     before unackedCutoff (preserving non-zero decisions_waiting high-water
+	//     marks).
+	PurgeStaleNotifications(ctx context.Context, ackedCutoff, unackedCutoff time.Time) (int, error)
 
 	// CreateSubscriptionTemplate creates a new subscription template.
 	CreateSubscriptionTemplate(ctx context.Context, tmpl *SubscriptionTemplate) error
@@ -4662,6 +4666,11 @@ type MessageStore interface {
 	// GetMessage returns a single message by ID.
 	// Returns ErrNotFound if the message doesn't exist.
 	GetMessage(ctx context.Context, id string) (*Message, error)
+
+	// GetMessageByDelegateRequestKey returns the persisted message bound to
+	// an owner-scoped delegate request key ("<owner_user_id>:<request_id>").
+	// Returns ErrNotFound if no message exists for that key.
+	GetMessageByDelegateRequestKey(ctx context.Context, delegateRequestKey string) (*Message, error)
 
 	// GetMessagesByIDs retrieves messages by a list of IDs.
 	// Returns only messages that exist; missing IDs are silently skipped.

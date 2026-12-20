@@ -136,6 +136,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		NotReachedAt:          timePtrUTC(e.NotReachedAt),
 		ScheduledEventID:      derefString(e.ScheduledEventID),
 		TriggerFireID:         derefString(e.TriggerFireID),
+		DelegateRequestKey:    derefString(e.DelegateRequestKey),
 		ChatV2Origin:          e.ChatV2Origin,
 		FanoutCopy:            e.FanoutCopy,
 		FanoutPrimaryID:       fanoutPrimaryID,
@@ -331,6 +332,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		if msg.TriggerFireID != "" {
 			create.SetTriggerFireID(msg.TriggerFireID)
 		}
+		if msg.DelegateRequestKey != "" {
+			create.SetDelegateRequestKey(msg.DelegateRequestKey)
+		}
 		if !msg.CreatedAt.IsZero() {
 			create.SetCreated(msg.CreatedAt)
 		} else {
@@ -407,6 +411,21 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		_ = s.publisher.PublishUserMessage(ctx, msg)
 	}
 	return nil
+}
+
+// GetMessageByDelegateRequestKey looks up an outbound delegate message by its
+// owner-scoped idempotency key ("<owner_user_id>:<request_id>").
+func (s *MessageStore) GetMessageByDelegateRequestKey(ctx context.Context, delegateRequestKey string) (*store.Message, error) {
+	if delegateRequestKey == "" {
+		return nil, store.ErrInvalidInput
+	}
+	e, err := s.client.Message.Query().
+		Where(message.DelegateRequestKeyEQ(delegateRequestKey)).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entMessageToStore(e), nil
 }
 
 // lastMissingConvWarnUnix rate-limits missing-conversation warnings from

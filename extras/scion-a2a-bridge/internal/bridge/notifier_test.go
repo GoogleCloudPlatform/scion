@@ -49,7 +49,7 @@ func TestNotifyAcceleratesDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	log := slog.Default()
 	notifier := NewNotifier(dbURL, log)
@@ -150,7 +150,7 @@ func TestDegradationToPurePolling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now()
@@ -239,7 +239,7 @@ func TestNotifierReconnectsOnConnectionDeath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now()

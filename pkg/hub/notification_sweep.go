@@ -88,12 +88,19 @@ func (s *Server) notificationDispatchSweepHandler() func(ctx context.Context) {
 // removes them. Variable so tests can override it.
 var defaultNotificationRetention = 30 * 24 * time.Hour
 
+// defaultUnacknowledgedNotificationRetention is how long unacknowledged
+// notifications are kept before PurgeStaleNotifications removes them. Longer
+// than defaultNotificationRetention so unread user notifications remain visible
+// for a generous window while still bounding table growth. Variable so tests
+// can override it.
+var defaultUnacknowledgedNotificationRetention = 90 * 24 * time.Hour
+
 // notificationOrphanGCHandler returns a recurring handler that deletes
 // acknowledged notifications whose agent and subscription are both gone,
-// and purges stale acknowledged / terminal-failed agent notifications older
-// than defaultNotificationRetention. Unacknowledged user notifications stay
-// until acknowledged. Registered as a RecurringSingleton guarded by
-// LockNotificationOrphanGC.
+// purges stale acknowledged / terminal-failed agent notifications older than
+// defaultNotificationRetention, and purges unacknowledged notifications older
+// than defaultUnacknowledgedNotificationRetention. Registered as a
+// RecurringSingleton guarded by LockNotificationOrphanGC.
 func (s *Server) notificationOrphanGCHandler() func(ctx context.Context) {
 	return func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -107,7 +114,12 @@ func (s *Server) notificationOrphanGCHandler() func(ctx context.Context) {
 				"count", purged)
 		}
 
-		stalePurged, staleErr := s.store.PurgeStaleNotifications(ctx, time.Now().Add(-defaultNotificationRetention))
+		now := time.Now()
+		stalePurged, staleErr := s.store.PurgeStaleNotifications(
+			ctx,
+			now.Add(-defaultNotificationRetention),
+			now.Add(-defaultUnacknowledgedNotificationRetention),
+		)
 		if staleErr != nil {
 			s.agentLifecycleLog.Error("notification-orphan-gc: stale retention purge failed", "error", staleErr)
 		} else if stalePurged > 0 {

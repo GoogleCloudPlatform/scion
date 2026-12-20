@@ -50,11 +50,14 @@ SCHEDULE_CRON="0 5 * * *"
 REPOSITORY_2ND_GEN=""
 GITHUB_OWNER=""
 GITHUB_REPO=""
+CONFIRM_1ST_GEN_GITHUB_CONNECTED="false"
 TRIGGER_BRANCH="main"
 PROJECT_NUMBER_OVERRIDE=""
 BOOTSTRAP_STORAGE_ADMIN="false"
 REVOKE_BOOTSTRAP_STORAGE_ADMIN="false"
 DRY_RUN="false"
+IAM_PROPAGATION_MAX_ATTEMPTS="${IAM_PROPAGATION_MAX_ATTEMPTS:-12}"
+IAM_PROPAGATION_RETRY_DELAY="${IAM_PROPAGATION_RETRY_DELAY:-5}"
 
 usage() {
   cat <<EOF
@@ -84,6 +87,11 @@ Options:
                              (projects/<p>/locations/<r>/connections/<c>/repositories/<repo>)
   --github-owner <owner>     1st-gen Cloud Build GitHub App owner (use with --github-repo)
   --github-repo <repo>       1st-gen Cloud Build GitHub App repo name (use with --github-owner)
+  --confirm-1st-gen-github-connected
+                             Confirm that --github-owner/--github-repo is already linked under
+                             Cloud Build -> Repositories (1st gen) in the Cloud Console (required
+                             for live 1st-gen trigger creation; Cloud Build has no public API to
+                             verify 1st-gen GitHub App linkage)
   --trigger-branch <branch>  Branch hosting deploy/cd/cloudbuild-gke-cd.yaml (default: main)
   --bootstrap-storage-admin  Temporarily grant unconditioned roles/storage.admin so Pass 1 can run
                              project-level storage.buckets.create for <project>-<hub-name>-artifacts
@@ -120,6 +128,7 @@ while [[ $# -gt 0 ]]; do
     --repository)         need_arg "$1" $#; REPOSITORY_2ND_GEN="$2"; shift 2 ;;
     --github-owner)       need_arg "$1" $#; GITHUB_OWNER="$2"; shift 2 ;;
     --github-repo)        need_arg "$1" $#; GITHUB_REPO="$2"; shift 2 ;;
+    --confirm-1st-gen-github-connected) CONFIRM_1ST_GEN_GITHUB_CONNECTED="true"; shift ;;
     --trigger-branch)     need_arg "$1" $#; TRIGGER_BRANCH="$2"; shift 2 ;;
     --bootstrap-storage-admin)        BOOTSTRAP_STORAGE_ADMIN="true"; shift ;;
     --revoke-bootstrap-storage-admin) REVOKE_BOOTSTRAP_STORAGE_ADMIN="true"; shift ;;
@@ -168,6 +177,12 @@ fi
 if [[ ( -n "${GITHUB_OWNER}" && -z "${GITHUB_REPO}" ) || ( -z "${GITHUB_OWNER}" && -n "${GITHUB_REPO}" ) ]]; then
   die "--github-owner and --github-repo must be provided together"
 fi
+if [[ "${CONFIRM_1ST_GEN_GITHUB_CONNECTED}" == "true" && -z "${GITHUB_OWNER}" ]]; then
+  die "--confirm-1st-gen-github-connected requires --github-owner and --github-repo"
+fi
+if [[ -n "${GITHUB_OWNER}" && "${DRY_RUN}" != "true" && "${CONFIRM_1ST_GEN_GITHUB_CONNECTED}" != "true" ]]; then
+  die "Cloud Build has no public API to verify whether 1st-gen GitHub repository '${GITHUB_OWNER}/${GITHUB_REPO}' is connected in project '${PROJECT}' (${REGION}); creating a 1st-gen manual trigger for an unlinked repository exits 0 but fails at run time with NOT_FOUND ('Couldn't read commit'). Recommended: connect your repository via Cloud Build 2nd-gen and pass --repository projects/${PROJECT}/locations/${REGION}/connections/<connection>/repositories/<repo> (which setup-cd.sh verifies directly). If you have already connected '${GITHUB_OWNER}/${GITHUB_REPO}' under Cloud Build -> Repositories (1st gen) in the Cloud Console (external operators must connect their own repository, not GoogleCloudPlatform/scion), re-run with --confirm-1st-gen-github-connected (see deploy/cd/README.md Step 5)."
+fi
 
 AR_REPO="${SHARED_PREFIX}-scion"
 REGISTRY="${REGION}-docker.pkg.dev/${PROJECT}/${AR_REPO}"
@@ -181,6 +196,11 @@ validate_registry_path "${REGISTRY}"
 CD_SA_EMAIL="${CD_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 SCHEDULER_SA_EMAIL="${SCHEDULER_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 
+[[ "${IAM_PROPAGATION_MAX_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] \
+  || die "IAM_PROPAGATION_MAX_ATTEMPTS must be a positive integer (got '${IAM_PROPAGATION_MAX_ATTEMPTS}')"
+[[ "${IAM_PROPAGATION_RETRY_DELAY}" =~ ^[0-9]+$ ]] \
+  || die "IAM_PROPAGATION_RETRY_DELAY must be a non-negative integer (got '${IAM_PROPAGATION_RETRY_DELAY}')"
+
 run_cmd() {
   printf '+ '
   local arg
@@ -190,6 +210,98 @@ run_cmd() {
   printf '\n'
   if [[ "${DRY_RUN}" != "true" ]]; then
     "$@"
+  fi
+}
+
+# Wait for a newly created service account to become visible via IAM describe.
+wait_for_service_account() {
+  local sa_email="$1"
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+  local attempt=1
+  while [[ ${attempt} -le ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; do
+    if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT}" >/dev/null 2>&1; then
+      return 0
+    fi
+    if [[ ${attempt} -lt ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; then
+      log_warn "Waiting for newly created service account '${sa_email}' to propagate (attempt ${attempt}/${IAM_PROPAGATION_MAX_ATTEMPTS}; retrying in ${IAM_PROPAGATION_RETRY_DELAY}s)..."
+      if [[ "${IAM_PROPAGATION_RETRY_DELAY}" -gt 0 ]]; then
+        sleep "${IAM_PROPAGATION_RETRY_DELAY}"
+      fi
+    fi
+    attempt=$((attempt + 1))
+  done
+  die "Service account '${sa_email}' did not become visible after ${IAM_PROPAGATION_MAX_ATTEMPTS} attempts."
+}
+
+# Execute an IAM policy-binding command, retrying transient service-account
+# propagation errors (e.g. "Service account ... does not exist") across GCS,
+# Resource Manager, Artifact Registry, and IAM caches right after SA creation.
+run_iam_binding_cmd() {
+  printf '+ '
+  local arg
+  for arg in "$@"; do
+    printf '%q ' "${arg}"
+  done
+  printf '\n'
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+
+  local attempt=1 err_file="" err="" rc=0
+  while [[ ${attempt} -le ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; do
+    err_file="$(mktemp "${TMPDIR:-/tmp}/setup-cd-iam-err.XXXXXX")"
+    rc=0
+    "$@" 2>"${err_file}" || rc=$?
+    err="$(cat "${err_file}")"
+    rm -f -- "${err_file}"
+    if [[ ${rc} -eq 0 ]]; then
+      if [[ -n "${err}" ]]; then
+        printf '%s\n' "${err}" >&2
+      fi
+      return 0
+    fi
+    if grep -qiE '(service account|member|principal)[^[:cntrl:]]*does not exist|unknown service account' <<<"${err}" \
+      && [[ ${attempt} -lt ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; then
+      log_warn "IAM binding hit transient service-account propagation error (attempt ${attempt}/${IAM_PROPAGATION_MAX_ATTEMPTS}); retrying in ${IAM_PROPAGATION_RETRY_DELAY}s..."
+      if [[ "${IAM_PROPAGATION_RETRY_DELAY}" -gt 0 ]]; then
+        sleep "${IAM_PROPAGATION_RETRY_DELAY}"
+      fi
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if [[ -n "${err}" ]]; then
+      printf '%s\n' "${err}" >&2
+    fi
+    return "${rc}"
+  done
+  return "${rc}"
+}
+
+# Verify that a 2nd-gen Cloud Build repository resource exists before creating
+# the manual trigger and Cloud Scheduler job. (1st-gen --github-owner/--github-repo
+# has no public Cloud Build verification API and is gated up front by
+# --confirm-1st-gen-github-connected.)
+verify_cloud_build_repo_connection() {
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+
+  if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
+    local repo_err_file="" repo_rc=0 repo_err=""
+    repo_err_file="$(mktemp "${TMPDIR:-/tmp}/setup-cd-cb-repo-err.XXXXXX")"
+    gcloud builds repositories describe "${REPOSITORY_2ND_GEN}" \
+      --project="${PROJECT}" \
+      --format="value(name)" >/dev/null 2>"${repo_err_file}" || repo_rc=$?
+    repo_err="$(cat "${repo_err_file}")"
+    rm -f -- "${repo_err_file}"
+    if [[ ${repo_rc} -ne 0 ]]; then
+      if [[ -n "${repo_err}" ]]; then
+        printf '%s\n' "${repo_err}" >&2
+      fi
+      die "Cloud Build 2nd-gen repository '${REPOSITORY_2ND_GEN}' could not be verified in project '${PROJECT}'. Create a Cloud Build 2nd-gen GitHub connection and link your repository first (see deploy/cd/README.md Step 5)."
+    fi
   fi
 }
 
@@ -374,20 +486,21 @@ if [[ "${DRY_RUN}" == "true" ]] || ! gcloud iam service-accounts describe "${CD_
   run_cmd gcloud iam service-accounts create "${CD_SA_NAME}" \
     --project="${PROJECT}" \
     --display-name="Scion GKE CD deployer (${HUB_NAME})"
+  wait_for_service_account "${CD_SA_EMAIL}"
 fi
 
 # 4. Resource-scoped & IAM-Condition-scoped grants for CD SA
 log_info "Step 4: Granting least-privilege IAM bindings to ${CD_SA_EMAIL}..."
 
 # 4a. Bucket-scoped objectAdmin on state bucket ONLY (not project-wide storage.objectAdmin)
-run_cmd gcloud storage buckets add-iam-policy-binding "gs://${STATE_BUCKET}" \
+run_iam_binding_cmd gcloud storage buckets add-iam-policy-binding "gs://${STATE_BUCKET}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/storage.objectAdmin" \
   --quiet
 
 # 4b. Repository-scoped writer on <shared_prefix>-scion Artifact Registry repo (if shared-infra already applied)
 if [[ "${DRY_RUN}" == "true" ]] || gcloud artifacts repositories describe "${AR_REPO}" --location="${REGION}" --project="${PROJECT}" >/dev/null 2>&1; then
-  run_cmd gcloud artifacts repositories add-iam-policy-binding "${AR_REPO}" \
+  run_iam_binding_cmd gcloud artifacts repositories add-iam-policy-binding "${AR_REPO}" \
     --project="${PROJECT}" \
     --location="${REGION}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
@@ -401,7 +514,7 @@ fi
 #     Secret Manager evaluates resource.name on secrets.create against the new child secret path
 #     (empirically verified against the live API in deploy/terraform/modules/hub-identity/main.tf).
 SM_CONDITION="expression=resource.name.startsWith(\"projects/${PROJECT_NUMBER}/secrets/${HUB_NAME}-\"),title=${HUB_NAME}-cd-secrets,description=Terraform-managed secrets for ${HUB_NAME} only"
-run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/secretmanager.admin" \
   --condition="${SM_CONDITION}" \
@@ -413,7 +526,7 @@ run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
 #     CD SA can create gs://<project>-<hub_name>-artifacts, then run --revoke-bootstrap-storage-admin
 #     after Pass 1 so steady-state runs keep only this bucket-prefix condition.
 GCS_CONDITION="expression=resource.name.startsWith(\"projects/_/buckets/${PROJECT}-${HUB_NAME}-\"),title=${HUB_NAME}-cd-buckets,description=Artifacts bucket for ${HUB_NAME} only"
-run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/storage.admin" \
   --condition="${GCS_CONDITION}" \
@@ -422,7 +535,7 @@ run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
 ARTIFACTS_BUCKET="${PROJECT}-${HUB_NAME}-artifacts"
 if [[ "${BOOTSTRAP_STORAGE_ADMIN}" == "true" ]]; then
   log_info "Granting temporary unconditioned roles/storage.admin for Pass 1 bucket creation (gs://${ARTIFACTS_BUCKET})..."
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
     --role="roles/storage.admin" \
     --condition=None \
@@ -448,7 +561,7 @@ PROJECT_ROLES=(
 )
 
 for role in "${PROJECT_ROLES[@]}"; do
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
     --role="${role}" \
     --condition=None \
@@ -467,6 +580,8 @@ CD_SA_RESOURCE="projects/${PROJECT}/serviceAccounts/${CD_SA_EMAIL}"
 
 if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
   log_info "Step 5: Configuring Cloud Build Trigger (${TRIGGER_NAME}) and Cloud Scheduler (${SCHEDULER_JOB_NAME})..."
+
+  verify_cloud_build_repo_connection
 
   if [[ "${DRY_RUN}" == "true" ]] || ! gcloud builds triggers describe "${TRIGGER_NAME}" --region="${REGION}" --project="${PROJECT}" >/dev/null 2>&1; then
     if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
@@ -491,6 +606,101 @@ if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
         --service-account="${CD_SA_RESOURCE}" \
         --substitutions="${SUBSTITUTIONS}"
     fi
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      log_warn "Skipping configuration mismatch check for existing Cloud Build Trigger '${TRIGGER_NAME}' (python3 not found on PATH)."
+    else
+      TRIGGER_DESCRIBE_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-cd-trigger-desc-err.XXXXXX")"
+      TRIGGER_DESCRIBE_RC=0
+      EXISTING_TRIGGER_JSON="$(gcloud builds triggers describe "${TRIGGER_NAME}" --region="${REGION}" --project="${PROJECT}" --format=json 2>"${TRIGGER_DESCRIBE_ERR_FILE}")" || TRIGGER_DESCRIBE_RC=$?
+      rm -f -- "${TRIGGER_DESCRIBE_ERR_FILE}"
+      if [[ ${TRIGGER_DESCRIBE_RC} -ne 0 || -z "${EXISTING_TRIGGER_JSON}" ]]; then
+        log_warn "Skipping configuration mismatch check for existing Cloud Build Trigger '${TRIGGER_NAME}' (gcloud builds triggers describe failed or returned empty output)."
+        log_warn "Check manually with: gcloud builds triggers describe '${TRIGGER_NAME}' --region='${REGION}' --project='${PROJECT}' --format=json"
+      else
+        TRIGGER_MISMATCHES="$(python3 -c '
+import json
+import sys
+
+exp_repo_2nd, exp_owner, exp_repo, exp_branch, exp_sa, exp_filename = sys.argv[1:7]
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    print("trigger metadata: failed to parse JSON from gcloud builds triggers describe")
+    sys.exit(0)
+
+mismatches = []
+stb = data.get("sourceToBuild") or {}
+gh = data.get("github") or {}
+rec = data.get("repositoryEventConfig") or {}
+
+if gh.get("pullRequest") or rec.get("pullRequest"):
+    mismatches.append("trigger type: existing trigger is a pull-request trigger (must remain manual)")
+elif data.get("webhookConfig") or data.get("pubsubConfig") or gh.get("push") or rec.get("push"):
+    mismatches.append("trigger type: existing trigger has an automatic event trigger config (must remain manual)")
+elif not stb:
+    mismatches.append("trigger type: existing trigger has no sourceToBuild (expected a manual trigger)")
+
+actual_repo = stb.get("repository") or ""
+actual_uri = (stb.get("uri") or "").rstrip("/")
+
+if exp_repo_2nd:
+    if actual_repo != exp_repo_2nd:
+        if actual_repo:
+            mismatches.append(f"repository: expected \x27{exp_repo_2nd}\x27, found \x27{actual_repo}\x27")
+        elif actual_uri:
+            mismatches.append(f"repository generation: expected 2nd-gen \x27{exp_repo_2nd}\x27, found 1st-gen URI \x27{actual_uri}\x27")
+        else:
+            mismatches.append(f"repository: expected 2nd-gen \x27{exp_repo_2nd}\x27, found none")
+else:
+    exp_uri = f"https://github.com/{exp_owner}/{exp_repo}"
+    norm_uri = actual_uri[:-4] if actual_uri.endswith(".git") else actual_uri
+    if actual_repo:
+        mismatches.append(f"repository generation: expected 1st-gen \x27{exp_uri}\x27, found 2nd-gen \x27{actual_repo}\x27")
+    elif norm_uri != exp_uri:
+        shown_uri = actual_uri or "<none>"
+        mismatches.append(f"repository URI: expected \x27{exp_uri}\x27, found \x27{shown_uri}\x27")
+
+exp_ref = f"refs/heads/{exp_branch}"
+actual_ref = stb.get("ref") or ""
+if stb and actual_ref not in (exp_ref, exp_branch):
+    shown_ref = actual_ref or "<none>"
+    mismatches.append(f"branch ref: expected \x27{exp_ref}\x27, found \x27{shown_ref}\x27")
+
+actual_sa = data.get("serviceAccount") or ""
+if actual_sa != exp_sa:
+    shown_sa = actual_sa or "<default Cloud Build SA>"
+    mismatches.append(f"serviceAccount: expected \x27{exp_sa}\x27, found \x27{shown_sa}\x27")
+
+actual_filename = data.get("filename") or ""
+if actual_filename != exp_filename:
+    shown_filename = actual_filename or "<none>"
+    mismatches.append(f"build config: expected \x27{exp_filename}\x27, found \x27{shown_filename}\x27")
+
+for item in mismatches:
+    print(item)
+' \
+          "${REPOSITORY_2ND_GEN}" "${GITHUB_OWNER}" "${GITHUB_REPO}" \
+          "${TRIGGER_BRANCH}" "${CD_SA_RESOURCE}" "deploy/cd/cloudbuild-gke-cd.yaml" \
+          <<<"${EXISTING_TRIGGER_JSON}")"
+        if [[ -n "${TRIGGER_MISMATCHES}" ]]; then
+          log_warn "Existing Cloud Build Trigger '${TRIGGER_NAME}' has mismatched configuration:"
+          while IFS= read -r MISMATCH_LINE; do
+            [[ -n "${MISMATCH_LINE}" ]] && log_warn "  - ${MISMATCH_LINE}"
+          done <<<"${TRIGGER_MISMATCHES}"
+          log_warn "To recreate it safely while preserving the dedicated CD service account (${CD_SA_EMAIL}), run:"
+          log_warn "  gcloud builds triggers delete '${TRIGGER_NAME}' --region='${REGION}' --project='${PROJECT}'"
+          if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
+            log_warn "  gcloud builds triggers create manual --project='${PROJECT}' --region='${REGION}' --name='${TRIGGER_NAME}' --repository='${REPOSITORY_2ND_GEN}' --branch='${TRIGGER_BRANCH}' --build-config='deploy/cd/cloudbuild-gke-cd.yaml' --service-account='${CD_SA_RESOURCE}' --substitutions='${SUBSTITUTIONS}'"
+          else
+            log_warn "  gcloud builds triggers create manual --project='${PROJECT}' --region='${REGION}' --name='${TRIGGER_NAME}' --repo='https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}' --repo-type='GITHUB' --branch='${TRIGGER_BRANCH}' --build-config='deploy/cd/cloudbuild-gke-cd.yaml' --service-account='${CD_SA_RESOURCE}' --substitutions='${SUBSTITUTIONS}'"
+          fi
+          log_warn "After recreating the trigger, re-run setup-cd.sh to verify the Cloud Scheduler job points to the new trigger ID."
+        else
+          log_info "Cloud Build Trigger '${TRIGGER_NAME}' already exists and matches expected configuration."
+        fi
+      fi
+    fi
   fi
 
   # Dedicated Scheduler SA with least-privilege trigger invocation
@@ -498,15 +708,16 @@ if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
     run_cmd gcloud iam service-accounts create "${SCHEDULER_SA_NAME}" \
       --project="${PROJECT}" \
       --display-name="Scion CD Cloud Scheduler invoker (${HUB_NAME})"
+    wait_for_service_account "${SCHEDULER_SA_EMAIL}"
   fi
 
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${SCHEDULER_SA_EMAIL}" \
     --role="roles/cloudbuild.builds.editor" \
     --condition=None \
     --quiet
 
-  run_cmd gcloud iam service-accounts add-iam-policy-binding "${CD_SA_EMAIL}" \
+  run_iam_binding_cmd gcloud iam service-accounts add-iam-policy-binding "${CD_SA_EMAIL}" \
     --project="${PROJECT}" \
     --member="serviceAccount:${SCHEDULER_SA_EMAIL}" \
     --role="roles/iam.serviceAccountUser" \
@@ -545,6 +756,88 @@ PY
       --message-body="${SCHEDULER_MESSAGE_BODY}" \
       --oauth-service-account-email="${SCHEDULER_SA_EMAIL}" \
       --oauth-token-scope="https://www.googleapis.com/auth/cloud-platform"
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      log_warn "Skipping configuration mismatch check for existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' (python3 not found on PATH)."
+    else
+      SCHED_DESCRIBE_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-cd-sched-desc-err.XXXXXX")"
+      SCHED_DESCRIBE_RC=0
+      EXISTING_SCHED_JSON="$(gcloud scheduler jobs describe "${SCHEDULER_JOB_NAME}" --location="${REGION}" --project="${PROJECT}" --format=json 2>"${SCHED_DESCRIBE_ERR_FILE}")" || SCHED_DESCRIBE_RC=$?
+      rm -f -- "${SCHED_DESCRIBE_ERR_FILE}"
+      if [[ ${SCHED_DESCRIBE_RC} -ne 0 || -z "${EXISTING_SCHED_JSON}" ]]; then
+        log_warn "Skipping configuration mismatch check for existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' (gcloud scheduler jobs describe failed or returned empty output)."
+        log_warn "Check manually with: gcloud scheduler jobs describe '${SCHEDULER_JOB_NAME}' --location='${REGION}' --project='${PROJECT}' --format=json"
+      else
+        SCHED_MISMATCHES="$(python3 -c '
+import base64
+import json
+import sys
+
+exp_body, exp_uri, exp_sa, exp_schedule = sys.argv[1:5]
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    print("scheduler metadata: failed to parse JSON from gcloud scheduler jobs describe")
+    sys.exit(0)
+
+mismatches = []
+http_target = data.get("httpTarget") or {}
+
+raw_body = http_target.get("body") or ""
+decoded_body = ""
+if raw_body:
+    try:
+        json.loads(raw_body)
+        decoded_body = raw_body
+    except Exception:
+        try:
+            decoded_body = base64.b64decode(raw_body, validate=True).decode("utf-8")
+        except Exception:
+            decoded_body = "<unreadable body>"
+
+body_matches = False
+try:
+    body_matches = json.loads(decoded_body) == json.loads(exp_body)
+except Exception:
+    body_matches = decoded_body == exp_body
+
+if not body_matches:
+    shown_body = decoded_body or "<empty>"
+    mismatches.append(f"message body: expected \x27{exp_body}\x27, found \x27{shown_body}\x27")
+
+actual_uri = http_target.get("uri") or ""
+if actual_uri != exp_uri:
+    shown_uri = actual_uri or "<none>"
+    mismatches.append(f"target URI: expected \x27{exp_uri}\x27, found \x27{shown_uri}\x27")
+
+actual_sa = (http_target.get("oauthToken") or {}).get("serviceAccountEmail") or ""
+if actual_sa != exp_sa:
+    shown_sa = actual_sa or "<none>"
+    mismatches.append(f"OAuth service account: expected \x27{exp_sa}\x27, found \x27{shown_sa}\x27")
+
+actual_schedule = data.get("schedule") or ""
+if actual_schedule != exp_schedule:
+    shown_schedule = actual_schedule or "<none>"
+    mismatches.append(f"schedule: expected \x27{exp_schedule}\x27, found \x27{shown_schedule}\x27")
+
+for item in mismatches:
+    print(item)
+' \
+          "${SCHEDULER_MESSAGE_BODY}" "${TRIGGER_RUN_URI}" \
+          "${SCHEDULER_SA_EMAIL}" "${SCHEDULE_CRON}" \
+          <<<"${EXISTING_SCHED_JSON}")"
+        if [[ -n "${SCHED_MISMATCHES}" ]]; then
+          log_warn "Existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' has mismatched configuration:"
+          while IFS= read -r MISMATCH_LINE; do
+            [[ -n "${MISMATCH_LINE}" ]] && log_warn "  - ${MISMATCH_LINE}"
+          done <<<"${SCHED_MISMATCHES}"
+          log_warn "To update it in place, run:"
+          log_warn "  gcloud scheduler jobs update http '${SCHEDULER_JOB_NAME}' --project='${PROJECT}' --location='${REGION}' --schedule='${SCHEDULE_CRON}' --time-zone='Etc/UTC' --uri='${TRIGGER_RUN_URI}' --http-method=POST --update-headers='Content-Type=application/json' --message-body='${SCHEDULER_MESSAGE_BODY}' --oauth-service-account-email='${SCHEDULER_SA_EMAIL}' --oauth-token-scope='https://www.googleapis.com/auth/cloud-platform'"
+        else
+          log_info "Cloud Scheduler job '${SCHEDULER_JOB_NAME}' already exists and matches expected configuration."
+        fi
+      fi
+    fi
   fi
 else
   log_info "Step 5: Skipping Cloud Build Trigger creation (pass --repository or --github-owner/--github-repo to create automatically)."

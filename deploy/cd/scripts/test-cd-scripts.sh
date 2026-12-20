@@ -127,6 +127,21 @@ if [[ -n "${MOCK_GCLOUD_LOG:-}" ]]; then
   printf 'gcloud %s\n' "$*" >> "${MOCK_GCLOUD_LOG}"
 fi
 
+# gcloud container clusters describe <name> ...
+if [[ "${1:-}" == "container" && "${2:-}" == "clusters" && "${3:-}" == "describe" ]]; then
+  if [[ "${MOCK_GKE_CLUSTER_NOT_FOUND:-}" == "true" ]]; then
+    echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/myproj/locations/us-central1/clusters/${4:-}" >&2
+    exit 1
+  fi
+  if [[ "${MOCK_GKE_CLUSTER_DENIED:-}" == "true" ]]; then
+    echo "ERROR: (gcloud.container.clusters.describe) PERMISSION_DENIED: Permission 'container.clusters.get' denied" >&2
+    exit 1
+  fi
+  # Base64 of "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n"
+  printf '34.1.2.3\tLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1PQ0sKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=\n'
+  exit 0
+fi
+
 # gcloud auth print-access-token
 if [[ "${1:-}" == "auth" && "${2:-}" == "print-access-token" ]]; then
   echo "stub-gcloud-token"
@@ -1050,6 +1065,28 @@ case "${sub}" in
     ;;
   plan)
     if [ -n "${plan_out}" ]; then
+      if [ -n "${MOCK_TF_PLAN_SLEEP_READY_FILE:-}" ]; then
+        printf 'mock-tfplan\n' > "${plan_out}"
+        printf 'ready\n' > "${MOCK_TF_PLAN_SLEEP_READY_FILE}"
+        sleep 30
+        exit 0
+      fi
+      if [ -n "${MOCK_TF_PLAN_COUNT_FILE:-}" ]; then
+        cnt=0
+        if [ -f "${MOCK_TF_PLAN_COUNT_FILE}" ]; then
+          cnt="$(cat "${MOCK_TF_PLAN_COUNT_FILE}")"
+        fi
+        cnt=$((cnt + 1))
+        printf '%s\n' "${cnt}" > "${MOCK_TF_PLAN_COUNT_FILE}"
+        if [ -n "${MOCK_TF_PLAN_FAIL_ON:-}" ] && [ "${cnt}" -eq "${MOCK_TF_PLAN_FAIL_ON}" ]; then
+          printf '%s\n' "${MOCK_TF_PLAN_ERR:-Error: mock plan failure}" >&2
+          exit "${MOCK_TF_PLAN_EXIT:-1}"
+        fi
+        if [ -n "${MOCK_TF_PLAN_FAIL_UNTIL:-}" ] && [ "${cnt}" -le "${MOCK_TF_PLAN_FAIL_UNTIL}" ]; then
+          printf '%s\n' "${MOCK_TF_PLAN_ERR:-Error: mock plan failure}" >&2
+          exit "${MOCK_TF_PLAN_EXIT:-1}"
+        fi
+      fi
       printf 'mock-tfplan\n' > "${plan_out}"
       exit 0
     fi
@@ -1059,6 +1096,18 @@ case "${sub}" in
     exit 0
     ;;
   apply)
+    if [ -n "${MOCK_TF_APPLY_COUNT_FILE:-}" ]; then
+      cnt=0
+      if [ -f "${MOCK_TF_APPLY_COUNT_FILE}" ]; then
+        cnt="$(cat "${MOCK_TF_APPLY_COUNT_FILE}")"
+      fi
+      cnt=$((cnt + 1))
+      printf '%s\n' "${cnt}" > "${MOCK_TF_APPLY_COUNT_FILE}"
+      if [ -n "${MOCK_TF_APPLY_FAIL_UNTIL:-}" ] && [ "${cnt}" -le "${MOCK_TF_APPLY_FAIL_UNTIL}" ]; then
+        printf '%s\n' "${MOCK_TF_APPLY_ERR:-Error: mock apply failure}" >&2
+        exit "${MOCK_TF_APPLY_EXIT:-1}"
+      fi
+    fi
     exit 0
     ;;
   output)
@@ -1209,9 +1258,529 @@ PY
   else
     fail "post-apply drift (exit 2) did not fail terraform-apply-hub-gke.sh"
   fi
+
+  # 4. Standalone NEG not-found race on attempt 1 retries (re-planning) and succeeds
+  local neg_err="Error: Error reading NetworkEndpointGroup: googleapi: Error 404: The resource 'projects/myproj/zones/us-central1-a/networkEndpointGroups/cdha-gke-1-hub-neg' was not found, notFound"
+  local plan_cnt_file="${d}/tf-plan-count"
+  local apply_cnt_file="${d}/tf-apply-count"
+  local retry_out=""
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  : > "${d}/tf.log"
+  rc=0
+  retry_out="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=1 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "standalone NEG not-found race retries and succeeds" "${rc}" "0"
+  assert_eq "standalone NEG race re-plans before retry (2 plans)" "$(cat "${plan_cnt_file}")" "2"
+  assert_eq "standalone NEG race runs apply twice" "$(cat "${apply_cnt_file}")" "2"
+  assert_contains "standalone NEG race logs retry warning" "${retry_out}" "networkEndpointGroups/cdha-gke-1-hub-neg"
+  assert_contains "standalone NEG race still runs post-apply convergence check" "$(cat "${d}/tf.log")" "plan -input=false -detailed-exitcode"
+  if [[ ! -f "${d}/workspace/hub.tfplan" ]]; then
+    pass "standalone NEG race cleans up hub.tfplan"
+  else
+    fail "standalone NEG race left hub.tfplan behind on disk"
+  fi
+
+  # 5. Standalone NEG not-found race on attempt 1 (apply) and attempt 2 (re-plan), succeeds on attempt 3
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=1 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    MOCK_TF_PLAN_FAIL_ON=2 \
+    MOCK_TF_PLAN_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "standalone NEG race across apply and subsequent plan succeeds on attempt 3" "${rc}" "0"
+  assert_eq "standalone NEG race across apply+plan runs 3 plans" "$(cat "${plan_cnt_file}")" "3"
+  assert_eq "standalone NEG race skips apply when retry plan fails (2 applies)" "$(cat "${apply_cnt_file}")" "2"
+
+  # 6. Persistent standalone NEG not-found race gives up after bound with original error and exit code
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  retry_out="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=7 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=3 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "persistent NEG race exits with original exit code" "${rc}" "7"
+  assert_eq "persistent NEG race stops at NEG_RETRY_MAX_ATTEMPTS plans" "$(cat "${plan_cnt_file}")" "3"
+  assert_eq "persistent NEG race stops at NEG_RETRY_MAX_ATTEMPTS applies" "$(cat "${apply_cnt_file}")" "3"
+  assert_contains "persistent NEG race preserves original NEG error" "${retry_out}" "${neg_err}"
+  if [[ ! -f "${d}/workspace/hub.tfplan" ]]; then
+    pass "persistent NEG race cleans up hub.tfplan on failure"
+  else
+    fail "persistent NEG race left hub.tfplan behind on failure"
+  fi
+
+  # 7. Non-matching errors (403 on same NEG, or 404 on a different NEG) fail immediately without retrying
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=5 \
+    MOCK_TF_APPLY_ERR="Error: googleapi: Error 403: Required 'compute.networkEndpointGroups.get' permission for 'projects/myproj/zones/us-central1-a/networkEndpointGroups/cdha-gke-1-hub-neg', forbidden" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "403 on same NEG exits immediately with original exit code" "${rc}" "5"
+  assert_eq "403 on same NEG does not retry (1 apply)" "$(cat "${apply_cnt_file}")" "1"
+
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=6 \
+    MOCK_TF_APPLY_ERR="Error: googleapi: Error 404: The resource 'projects/myproj/zones/us-central1-a/networkEndpointGroups/other-hub-neg' was not found, notFound" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "404 on different NEG exits immediately with original exit code" "${rc}" "6"
+  assert_eq "404 on different NEG does not retry (1 apply)" "$(cat "${apply_cnt_file}")" "1"
+
+  # 8. SIGTERM during plan cleans up hub.tfplan, terraform-step.log, and terraform-step.rc under POSIX sh
+  local sig_ready="${d}/tf-sig-ready"
+  rm -f "${sig_ready}" "${d}/workspace/hub.tfplan" "${d}/workspace/terraform-step.log" "${d}/workspace/terraform-step.rc"
+  local sig_check=""
+  sig_check="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_SLEEP_READY_FILE="${sig_ready}" \
+    SKIP_WRITE_DEPLOYED=true \
+    python3 - "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" "${sig_ready}" "${d}/workspace" <<'PY'
+import os, signal, subprocess, sys, time
+
+script, ready_file, ws = sys.argv[1], sys.argv[2], sys.argv[3]
+p = subprocess.Popen(
+    ["sh", script],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+deadline = time.time() + 10.0
+while not os.path.exists(ready_file):
+    if p.poll() is not None:
+        print(f"EARLY_EXIT:{p.returncode}")
+        sys.exit(0)
+    if time.time() > deadline:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        print("TIMEOUT")
+        sys.exit(0)
+    time.sleep(0.05)
+
+os.killpg(p.pid, signal.SIGTERM)
+rc = p.wait(timeout=10)
+leftovers = [
+    name for name in ("hub.tfplan", "terraform-step.log", "terraform-step.rc")
+    if os.path.exists(os.path.join(ws, name))
+]
+print(f"rc={rc} leftovers={','.join(leftovers)}")
+PY
+  )"
+  assert_eq "SIGTERM during plan cleans up plan/log/rc files and exits 143" "${sig_check}" "rc=143 leftovers="
+
+  # 9. Empty or non-numeric terraform-step.rc fails closed with exit 1 and no shell Illegal number error
+  local rc_stub_bin="${d}/rc-stub-bin"
+  mkdir -p "${rc_stub_bin}"
+  local real_cat
+  real_cat="$(command -v cat)"
+  cat >"${rc_stub_bin}/cat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == *"terraform-step.rc" ]]; then
+  printf '%s' "\${MOCK_RC_FILE_CONTENT:-}"
+  exit 0
+fi
+exec "${real_cat}" "\$@"
+EOF
+  chmod +x "${rc_stub_bin}/cat"
+
+  local rc_out=""
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "empty terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "empty terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "empty terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "empty terraform-step.rc on plan unexpectedly ran apply"
+  fi
+
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="not-a-number" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "non-numeric terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "non-numeric terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "non-numeric terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "non-numeric terraform-step.rc on plan unexpectedly ran apply"
+  fi
 }
 
 test_slice4
+
+echo "==> Running Slice 4b tests: cleanup-failed-initial-helm.sh (POSIX sh) & GKE cred handoff..."
+
+make_helm_stub() {
+  local dir="$1"
+  cat >"${dir}/bin/helm" <<'EOF'
+#!/bin/sh
+set -eu
+
+# Log argv + whether HELM_KUBETOKEN was set (never log the token value itself)
+tok_state="unset"
+if [ -n "${HELM_KUBETOKEN:-}" ]; then
+  tok_state="set"
+fi
+printf 'helm %s [apiserver=%s ca=%s token=%s]\n' \
+  "$*" "${HELM_KUBEAPISERVER:-}" "${HELM_KUBECAFILE:-}" "${tok_state}" >> "${MOCK_HELM_LOG:?}"
+
+# Verify token is never passed on argv
+for arg in "$@"; do
+  case "${arg}" in
+    *--kube-token*|*stub-gcloud-token*)
+      echo "ERROR: bearer token leaked onto helm argv" >&2
+      exit 99
+      ;;
+  esac
+done
+
+sub="${1:-}"
+shift || true
+rel=""
+after_dd="false"
+while [ $# -gt 0 ]; do
+  if [ "${after_dd}" = "true" ]; then
+    rel="$1"
+    shift
+    continue
+  fi
+  case "$1" in
+    --) after_dd="true"; shift ;;
+    -n|--namespace|-o|--output) shift 2 ;;
+    -*) shift ;;
+    *) rel="$1"; shift ;;
+  esac
+done
+state_dir="${MOCK_HELM_STATE_DIR:?}"
+
+case "${sub}" in
+  history)
+    err_file="${state_dir}/${rel}.history.err"
+    out_file="${state_dir}/${rel}.history.json"
+    if [ -f "${err_file}" ]; then
+      cat "${err_file}" >&2
+      exit 1
+    fi
+    if [ -f "${out_file}" ]; then
+      cat "${out_file}"
+      exit 0
+    fi
+    echo "Error: release: not found" >&2
+    exit 1
+    ;;
+  uninstall)
+    if [ "${MOCK_HELM_UNINSTALL_FAIL:-false}" = "true" ]; then
+      echo "Error: uninstall: Failed to purge the release: mock failure" >&2
+      exit 1
+    fi
+    printf '%s\n' "${rel}" >> "${MOCK_HELM_UNINSTALL_LOG:?}"
+    rm -f -- "${state_dir}/${rel}.history.json" "${state_dir}/${rel}.history.err"
+    echo "release \"${rel}\" uninstalled"
+    exit 0
+    ;;
+  *)
+    echo "unexpected helm subcommand: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+  chmod +x "${dir}/bin/helm"
+}
+
+test_slice4b_helm_cleanup() {
+  local d="${TMP_ROOT}/s4b"
+  make_stub_env "${d}"
+  make_helm_stub "${d}"
+
+  mkdir -p "${d}/helm-state" "${d}/gcs/myproj-cdha-tfstate/cdha/hubs/cdha-gke-1"
+  cat >"${d}/gcs/myproj-cdha-tfstate/cdha/hubs/cdha-gke-1/hub.tfvars" <<'EOF'
+project_id    = "myproj"
+region        = "us-central1"
+zone          = "us-central1-a"
+shared_prefix = "cdha"
+hub_name      = "cdha-gke-1"
+state_prefix  = "cdha/hubs/cdha-gke-1"
+hostname      = "cdha-gke-1.endpoints.myproj.cloud.goog"
+EOF
+
+  local base_env=(
+    "PATH=${d}/bin:${PATH}"
+    "WORKSPACE_DIR=${d}/workspace"
+    "MOCK_GCS_ROOT=${d}/gcs"
+    "MOCK_HELM_STATE_DIR=${d}/helm-state"
+    "MOCK_HELM_LOG=${d}/helm.log"
+    "MOCK_HELM_UNINSTALL_LOG=${d}/helm-uninstall.log"
+    "_STATE_BUCKET=myproj-cdha-tfstate"
+    "_SHARED_PREFIX=cdha"
+    "_HUB_NAME=cdha-gke-1"
+    "_REGISTRY=us-central1-docker.pkg.dev/myproj/cdha-scion"
+  )
+
+  prep_creds() {
+    env "${base_env[@]}" FETCH_GKE_CREDS=true bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null
+  }
+
+  # 1. Failed single-revision (rev 1, status=failed) hub release gets uninstalled with --wait;
+  #    absent relay release is a no-op; cred files cleaned up; token via env not argv;
+  #    rerun is idempotent no-op.
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm.log"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"failed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"Release \"cdha-gke-1\" failed: timed out waiting for the condition"}]
+EOF
+  prep_creds
+  local out1=""
+  out1="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "failed rev-1 hub release uninstalled" "$(cat "${d}/helm-uninstall.log")" "cdha-gke-1"
+  assert_contains "helm uninstall invoked with --wait and namespace" "$(cat "${d}/helm.log")" "helm uninstall -n cdha-gke-1-system --wait -- cdha-gke-1"
+  assert_contains "helm invoked with env-var token and apiserver" "$(cat "${d}/helm.log")" "[apiserver=https://34.1.2.3 ca=${d}/workspace/.gke-ca.crt token=set]"
+  assert_contains "logs inspection and removal details" "${out1}" "Removed failed initial Helm release 'cdha-gke-1'"
+  if [[ ! -f "${d}/workspace/.gke-endpoint" && ! -f "${d}/workspace/.gke-ca.crt" && ! -f "${d}/workspace/.gke-token" ]]; then
+    pass "cleans up short-lived .gke-* credential files after run"
+  else
+    fail "left .gke-* credential files behind in workspace"
+  fi
+
+  # Idempotent rerun after cleanup is a no-op
+  : > "${d}/helm-uninstall.log"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "idempotent rerun after cleanup runs zero uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 2. Both hub and relay names covered: hub deployed (untouched), relay rev-1 failed (uninstalled)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"deployed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"Install complete"}]
+EOF
+  cat >"${d}/helm-state/cdha-gke-1-scion-relay.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:15:00Z","status":"failed","chart":"scion-relay-0.1.0","app_version":"0.1.0","description":"Release failed: timed out"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "deployed hub untouched while failed rev-1 relay is uninstalled" "$(cat "${d}/helm-uninstall.log")" "cdha-gke-1-scion-relay"
+
+  # 3. Deployed single-revision release untouched (even with deceptive description text!)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"deployed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"note: {\"revision\":1,\"status\":\"failed\"}"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "deployed release with deceptive description is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 4. Failed revision 2 with history > 1 ([rev 1 deployed, rev 2 failed]) untouched
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"status":"deployed","description":"Install complete"},{"revision":2,"status":"failed","description":"Upgrade failed"}]
+EOF
+  prep_creds
+  local multi_out=""
+  multi_out="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "multi-revision history ending in failed rev 2 is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "multi-revision history logs history > 1" "${multi_out}" "leaving untouched (history > 1)"
+
+  # 4b. Multi-entry history ending at revision 1 failed is still untouched (independently guards obj_count == 1)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":2,"status":"deployed","description":"Prior revision"},{"revision":1,"status":"failed","description":"Failed revision"}]
+EOF
+  prep_creds
+  local multi_rev1_out=""
+  multi_rev1_out="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "multi-entry history ending in rev 1 failed is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "multi-entry history ending in rev 1 failed logs history > 1" "${multi_rev1_out}" "leaving untouched (history > 1)"
+
+  # 5. Single-entry history with revision 2 failed (e.g. pruned history) untouched
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":2,"status":"failed","description":"Upgrade failed"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "single-entry revision 2 failed is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 6. Superseded and pending-* statuses at revision 1 are untouched
+  local st
+  for st in superseded pending-install pending-upgrade pending-rollback uninstalling; do
+    rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+    : > "${d}/helm-uninstall.log"
+    printf '[{"revision":1,"status":"%s","description":"state test"}]\n' "${st}" \
+      > "${d}/helm-state/cdha-gke-1.history.json"
+    prep_creds
+    env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+    assert_eq "rev-1 status '${st}' is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  done
+
+  # 7. Namespace absent is a clean no-op
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  echo 'Error: namespaces "cdha-gke-1-system" not found' > "${d}/helm-state/cdha-gke-1.history.err"
+  echo 'Error: namespaces "cdha-gke-1-system" not found' > "${d}/helm-state/cdha-gke-1-scion-relay.history.err"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "absent namespace is a no-op" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 8. Cluster absent (fresh install before shared-infra) is a clean no-op
+  : > "${d}/helm.log"
+  env "${base_env[@]}" FETCH_GKE_CREDS=true MOCK_GKE_CLUSTER_NOT_FOUND=true \
+    bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "absent cluster runs zero helm calls" "$(cat "${d}/helm.log")" ""
+
+  # 9. Cluster describe PERMISSION_DENIED fails closed
+  local gke_rc=0
+  env "${base_env[@]}" FETCH_GKE_CREDS=true MOCK_GKE_CLUSTER_DENIED=true \
+    bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null 2>&1 || gke_rc=$?
+  if [[ ${gke_rc} -ne 0 ]]; then
+    pass "cluster describe PERMISSION_DENIED fails closed"
+  else
+    fail "cluster describe PERMISSION_DENIED did not fail"
+  fi
+
+  # 10. Unexpected helm history error fails closed and cleans up cred files
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  echo "Error: Kubernetes cluster unreachable: Unauthorized" > "${d}/helm-state/cdha-gke-1.history.err"
+  prep_creds
+  local hist_rc=0
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || hist_rc=$?
+  if [[ ${hist_rc} -ne 0 ]]; then
+    pass "unexpected helm history error fails closed"
+  else
+    fail "unexpected helm history error did not fail"
+  fi
+  if [[ ! -f "${d}/workspace/.gke-token" && ! -f "${d}/workspace/.gke-ca.crt" ]]; then
+    pass "cleans up .gke-* credential files even on error"
+  else
+    fail "left .gke-* credential files behind after error"
+  fi
+
+  # 11. helm uninstall failure fails the step loudly
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"status":"failed","description":"timed out"}]
+EOF
+  prep_creds
+  local un_rc=0
+  env "${base_env[@]}" MOCK_HELM_UNINSTALL_FAIL=true \
+    sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || un_rc=$?
+  if [[ ${un_rc} -ne 0 ]]; then
+    pass "helm uninstall failure fails the step loudly"
+  else
+    fail "helm uninstall failure did not fail the step"
+  fi
+
+  # 12. DRY_RUN=true logs action and does not call helm uninstall
+  : > "${d}/helm-uninstall.log"
+  prep_creds
+  local dry_out=""
+  dry_out="$(env "${base_env[@]}" DRY_RUN=true sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "DRY_RUN=true runs zero helm uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "DRY_RUN=true logs planned uninstall command" "${dry_out}" "DRY_RUN=true: would run 'helm uninstall -n cdha-gke-1-system --wait -- cdha-gke-1'"
+
+  # 13. SKIP_DEPLOY short-circuits cleanly and removes any stale cred files
+  : > "${d}/helm.log"
+  prep_creds
+  printf 'nightly-20261218\n' > "${d}/workspace/SKIP_DEPLOY"
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "SKIP_DEPLOY runs zero helm calls" "$(cat "${d}/helm.log")" ""
+  rm -f "${d}/workspace/SKIP_DEPLOY"
+
+  # 14. Empty JSON array [] (exit 0) is a clean no-op
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  printf '[]\n' > "${d}/helm-state/cdha-gke-1.history.json"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "empty JSON array [] is a no-op" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 15. Malformed, empty, garbled, and unexpected-status helm history stdout (exit 0)
+  #     must fail closed, execute zero uninstalls, and clean up .gke-* cred files.
+  local bad_case bad_rc
+  for bad_case in empty garbled truncated status_whitespace status_glob; do
+    rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+    : > "${d}/helm-uninstall.log"
+    case "${bad_case}" in
+      empty)             : > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      garbled)           printf 'WARNING: unexpected non-json output\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      truncated)         printf '[{"revision":1,"status":"failed"\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      status_whitespace) printf '[{"revision":1,"status":"failed extra"}]\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      status_glob)       printf '[{"revision":1,"status":"*"}]\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+    esac
+    prep_creds
+    bad_rc=0
+    env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || bad_rc=$?
+    if [[ ${bad_rc} -ne 0 ]]; then
+      pass "malformed helm history (${bad_case}) fails closed"
+    else
+      fail "malformed helm history (${bad_case}) did not fail closed"
+    fi
+    assert_eq "malformed helm history (${bad_case}) runs zero uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+    if [[ ! -f "${d}/workspace/.gke-endpoint" && ! -f "${d}/workspace/.gke-ca.crt" && ! -f "${d}/workspace/.gke-token" ]]; then
+      pass "malformed helm history (${bad_case}) cleans up .gke-* cred files"
+    else
+      fail "malformed helm history (${bad_case}) left .gke-* cred files behind"
+    fi
+  done
+
+  # 16. Standalone input validation rejects malformed _HUB_NAME / _SHARED_PREFIX
+  local inv_rc=0
+  env "${base_env[@]}" _HUB_NAME="-bad" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || inv_rc=$?
+  if [[ ${inv_rc} -ne 0 ]]; then
+    pass "rejects dash-prefixed _HUB_NAME"
+  else
+    fail "accepted dash-prefixed _HUB_NAME"
+  fi
+}
+
+test_slice4b_helm_cleanup
 
 echo "==> Running Slice 5 tests: cloudbuild-gke-cd.yaml contract, setup-cd.sh & lint..."
 
@@ -1238,6 +1807,8 @@ test_slice5() {
   assert_contains "has resolve-and-check-noop step" "${yaml_content}" "id: 'resolve-and-check-noop'"
   assert_contains "has checkout-release-tag step" "${yaml_content}" "id: 'checkout-release-tag'"
   assert_contains "has build-images step" "${yaml_content}" "id: 'build-images'"
+  assert_contains "has cleanup-failed-initial-helm step" "${yaml_content}" "id: 'cleanup-failed-initial-helm'"
+  assert_contains "uses digest-pinned alpine/helm:3.20.2 image" "${yaml_content}" "alpine/helm:3.20.2@sha256:"
   assert_contains "has terraform-apply-hub-gke step" "${yaml_content}" "id: 'terraform-apply-hub-gke'"
   assert_not_contains "zero mock/dev E2E steps in prod CD YAML" "${yaml_content}" "e2e"
   assert_not_contains "zero test_identities in prod CD YAML" "${yaml_content}" "test_identities"
@@ -1280,15 +1851,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if len(cfg.Steps) != 7 {
-		fmt.Fprintf(os.Stderr, "expected 7 steps, got %d\n", len(cfg.Steps))
+	if len(cfg.Steps) != 8 {
+		fmt.Fprintf(os.Stderr, "expected 8 steps, got %d\n", len(cfg.Steps))
 		os.Exit(1)
 	}
-	for _, s := range cfg.Steps {
+	cleanupIdx, applyIdx := -1, -1
+	for i, s := range cfg.Steps {
 		if s.Name == "" || s.ID == "" || s.Entrypoint == "" || len(s.Args) == 0 {
 			fmt.Fprintf(os.Stderr, "incomplete step %+v\n", s)
 			os.Exit(1)
 		}
+		if s.ID == "cleanup-failed-initial-helm" {
+			cleanupIdx = i
+		}
+		if s.ID == "terraform-apply-hub-gke" {
+			applyIdx = i
+		}
+	}
+	if cleanupIdx < 0 || applyIdx < 0 || cleanupIdx >= applyIdx {
+		fmt.Fprintf(os.Stderr, "cleanup-failed-initial-helm (%d) must run before terraform-apply-hub-gke (%d)\n", cleanupIdx, applyIdx)
+		os.Exit(1)
 	}
 	if mt, _ := cfg.Options["machineType"].(string); mt != "E2_HIGHCPU_32" {
 		fmt.Fprintf(os.Stderr, "expected options.machineType E2_HIGHCPU_32, got %q\n", mt)
@@ -1326,6 +1908,9 @@ GOEOF
     assert_contains "README documents DowngradeFloor & rollback" "${readme}" "DowngradeFloor"
     assert_contains "README documents operator roles/artifactregistry.admin prerequisite" "${readme}" "roles/artifactregistry.admin"
     assert_contains "README documents --gcs-source-staging-dir for custom-SA local builds submit" "${readme}" "--gcs-source-staging-dir"
+    assert_contains "README Step 5 documents 2nd-gen --repository connection" "${readme}" "--repository projects/<project_id>/locations/us-central1/connections/"
+    assert_contains "README Step 5 documents --confirm-1st-gen-github-connected for 1st-gen triggers" "${readme}" "--confirm-1st-gen-github-connected"
+    assert_not_contains "README Step 5 does not instruct external operators to link GoogleCloudPlatform/scion via 1st-gen" "${readme}" "--github-owner GoogleCloudPlatform"
   else
     fail "missing deploy/cd/README.md"
   fi
@@ -1424,8 +2009,72 @@ fi
 if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
   exit 1
 fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "create" ]]; then
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" ]]; then
+    mkdir -p "${MOCK_SETUP_STATE_DIR}"
+    touch "${MOCK_SETUP_STATE_DIR}/sa-created-${4}"
+  fi
+  exit 0
+fi
 if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  sa_email="${4:-}"
+  sa_name="${sa_email%@*}"
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -f "${MOCK_SETUP_STATE_DIR}/sa-created-${sa_name}" ]]; then
+    if [[ -n "${MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL:-}" ]]; then
+      cnt_f="${MOCK_SETUP_STATE_DIR}/sa-desc-cnt-${sa_name}"
+      cnt=0
+      [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+      cnt=$((cnt + 1))
+      printf '%s\n' "${cnt}" > "${cnt_f}"
+      if [[ ${cnt} -le ${MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL} ]]; then
+        echo "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account" >&2
+        exit 1
+      fi
+    fi
+    exit 0
+  fi
   exit 1
+fi
+if [[ "$*" == *"add-iam-policy-binding"* ]]; then
+  if [[ "${MOCK_SETUP_IAM_BIND_MODE:-ok}" == "permission_denied" ]]; then
+    echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) PERMISSION_DENIED: Permission denied" >&2
+    exit 1
+  fi
+  if [[ "${MOCK_SETUP_IAM_BIND_MODE:-ok}" == "bucket_not_found" ]]; then
+    echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) HTTPError 404: The specified bucket does not exist." >&2
+    exit 1
+  fi
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -n "${MOCK_SETUP_CD_IAM_FAIL_UNTIL:-}" && "${1:-}" == "storage" && "${2:-}" == "buckets" ]]; then
+    cnt_f="${MOCK_SETUP_STATE_DIR}/cd-iam-cnt"
+    cnt=0
+    [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+    cnt=$((cnt + 1))
+    printf '%s\n' "${cnt}" > "${cnt_f}"
+    if [[ ${cnt} -le ${MOCK_SETUP_CD_IAM_FAIL_UNTIL} ]]; then
+      echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) HTTPError 400: Service account cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com does not exist." >&2
+      exit 1
+    fi
+  fi
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -n "${MOCK_SETUP_SCHED_IAM_FAIL_UNTIL:-}" && "$*" == *"cdha-cd-scheduler@"* ]]; then
+    cnt_f="${MOCK_SETUP_STATE_DIR}/sched-iam-cnt"
+    cnt=0
+    [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+    cnt=$((cnt + 1))
+    printf '%s\n' "${cnt}" > "${cnt_f}"
+    if [[ ${cnt} -le ${MOCK_SETUP_SCHED_IAM_FAIL_UNTIL} ]]; then
+      echo "ERROR: (gcloud.projects.add-iam-policy-binding) INVALID_ARGUMENT: Service account cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com does not exist." >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  if [[ "${MOCK_SETUP_CB_REPO_MODE:-ok}" == "not_found" ]]; then
+    echo "ERROR: (gcloud.builds.repositories.describe) NOT_FOUND: Repository not found" >&2
+    exit 1
+  fi
+  echo "${4:-}"
+  exit 0
 fi
 if [[ "${1:-}" == "artifacts" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
   case "${MOCK_SETUP_AR_DESCRIBE_MODE:-ok}" in
@@ -1495,8 +2144,11 @@ EOF
 
   # (a) 1st-gen GitHub + multi-arch _AGENT_PLATFORMS=linux/amd64,linux/arm64 + custom branch
   local jsonl_1st="${setup_stub}/calls-1st.jsonl"
+  local state_1st="${setup_stub}/state-1st"
+  rm -rf "${state_1st}" && mkdir -p "${state_1st}"
   : > "${jsonl_1st}"
-  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_1st}" \
+  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_1st}" "MOCK_SETUP_STATE_DIR=${state_1st}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1506,6 +2158,7 @@ EOF
       --agent-platforms "linux/amd64,linux/arm64" \
       --github-owner GoogleCloudPlatform \
       --github-repo scion \
+      --confirm-1st-gen-github-connected \
       --trigger-branch release-main >/dev/null
 
   local r1_r2_1st_check=""
@@ -1561,8 +2214,11 @@ PY
 
   # (b) 2nd-gen --repository trigger sends empty {} RunBuildTriggerRequest body
   local jsonl_2nd="${setup_stub}/calls-2nd.jsonl"
+  local state_2nd="${setup_stub}/state-2nd"
+  rm -rf "${state_2nd}" && mkdir -p "${state_2nd}"
   : > "${jsonl_2nd}"
-  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_2nd}" \
+  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_2nd}" "MOCK_SETUP_STATE_DIR=${state_2nd}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1664,8 +2320,12 @@ PY
 
   # (f) AR repo NOT_FOUND (before shared-infra is applied) passes preflight cleanly
   : > "${jsonl_pf}"
+  local state_pf="${setup_stub}/state-pf"
+  rm -rf "${state_pf}" && mkdir -p "${state_pf}"
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_pf}" \
+    "MOCK_SETUP_STATE_DIR=${state_pf}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     "MOCK_SETUP_AR_DESCRIBE_MODE=not_found" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -1677,9 +2337,12 @@ PY
 
   # (g) AR API not yet enabled on fresh project (SERVICE_DISABLED / "has not been used") passes preflight cleanly
   : > "${jsonl_pf}"
+  rm -rf "${state_pf}" && mkdir -p "${state_pf}"
   rc=0
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_pf}" \
+    "MOCK_SETUP_STATE_DIR=${state_pf}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     "MOCK_SETUP_AR_DESCRIBE_MODE=service_disabled" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -1697,7 +2360,7 @@ PY
   local no_py_curl_log="${TMP_ROOT}/setup-no-py-curl.log"
   mkdir -p "${no_py_bin}"
   local req_tool req_path
-  for req_tool in bash env dirname mktemp cat rm grep; do
+  for req_tool in bash env dirname mktemp cat rm grep touch; do
     req_path="$(command -v "${req_tool}")"
     ln -sf "${req_path}" "${no_py_bin}/${req_tool}"
   done
@@ -1716,7 +2379,15 @@ fi
 if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
   exit 1
 fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "create" ]]; then
+  touch "${MOCK_NO_PY_STATE_DIR:?}/sa-${4}"
+  exit 0
+fi
 if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  sa_name="${4%@*}"
+  if [[ -f "${MOCK_NO_PY_STATE_DIR:?}/sa-${sa_name}" ]]; then
+    exit 0
+  fi
   exit 1
 fi
 exit 0
@@ -1728,12 +2399,16 @@ printf 'curl %s\n' "$*" >> "${MOCK_NO_PY_CURL_LOG:?}"
 exit 1
 EOF
   chmod +x "${no_py_bin}/curl"
+  local no_py_state="${TMP_ROOT}/setup-no-py-state"
+  mkdir -p "${no_py_state}"
   : > "${no_py_gcloud_log}"
   : > "${no_py_curl_log}"
   rc=0
   pf_out="$(env "PATH=${no_py_bin}" \
     "MOCK_NO_PY_GCLOUD_LOG=${no_py_gcloud_log}" \
     "MOCK_NO_PY_CURL_LOG=${no_py_curl_log}" \
+    "MOCK_NO_PY_STATE_DIR=${no_py_state}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1745,6 +2420,184 @@ EOF
   assert_eq "preflight missing python3 skips testIamPermissions curl calls" "$(cat "${no_py_curl_log}")" ""
   assert_contains "preflight missing python3 still inspects AR repository via gcloud" "$(cat "${no_py_gcloud_log}")" "gcloud artifacts repositories describe cdha-scion"
   assert_contains "setup-cd.sh proceeds to enable APIs when python3 is absent" "$(cat "${no_py_gcloud_log}")" "gcloud services enable"
+
+  # (i) IAM propagation race (#12243): both CD deployer SA and Scheduler SA wait for describe
+  #     visibility and retry transient "Service account ... does not exist" IAM binding errors.
+  local jsonl_prop="${setup_stub}/calls-prop.jsonl"
+  local state_prop="${setup_stub}/state-prop"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_prop}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_prop}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL=2" \
+    "MOCK_SETUP_CD_IAM_FAIL_UNTIL=2" \
+    "MOCK_SETUP_SCHED_IAM_FAIL_UNTIL=2" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner my-org \
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
+  assert_eq "setup-cd.sh succeeds after transient SA describe and IAM binding propagation races" "${rc}" "0"
+  assert_contains "logs wait for newly created CD SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com'"
+  assert_contains "logs wait for newly created Scheduler SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com'"
+  assert_contains "logs IAM binding propagation retry warning" "${pf_out}" "IAM binding hit transient service-account propagation error"
+  assert_eq "CD deployer bucket IAM binding retried 3 times (2 failures + 1 success)" "$(cat "${state_prop}/cd-iam-cnt")" "3"
+  assert_eq "Scheduler SA IAM bindings ran 4 times (2 failures + 2 successful bindings)" "$(cat "${state_prop}/sched-iam-cnt")" "4"
+
+  # (j) Non-transient IAM binding errors (PERMISSION_DENIED, bucket not found) fail fast without retrying
+  local jsonl_nontrans="${setup_stub}/calls-nontrans.jsonl"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_IAM_BIND_MODE=permission_denied" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "non-transient PERMISSION_DENIED propagates error" "${pf_out}" "PERMISSION_DENIED"
+    assert_not_contains "non-transient PERMISSION_DENIED does not retry" "${pf_out}" "retrying in"
+  else
+    fail "setup-cd.sh did not fail on PERMISSION_DENIED IAM binding"
+  fi
+
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_IAM_BIND_MODE=bucket_not_found" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "non-transient bucket-not-found propagates error" "${pf_out}" "bucket does not exist"
+    assert_not_contains "non-transient bucket-not-found does not retry as SA propagation" "${pf_out}" "retrying in"
+  else
+    fail "setup-cd.sh did not fail on bucket-not-found IAM binding"
+  fi
+
+  # (k) Persistent SA propagation failure exhausts IAM_PROPAGATION_MAX_ATTEMPTS and fails
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_CD_IAM_FAIL_UNTIL=99" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=3" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_eq "persistent SA propagation error stops after IAM_PROPAGATION_MAX_ATTEMPTS" "$(cat "${state_prop}/cd-iam-cnt")" "3"
+    assert_contains "persistent SA propagation error surfaces gcloud error" "${pf_out}" "does not exist"
+  else
+    fail "setup-cd.sh did not fail when SA propagation error persisted"
+  fi
+
+  # (l) Unconfirmed 1st-gen GitHub repo (#12244): fails closed BEFORE any GCP mutation, trigger, or scheduler job
+  local jsonl_cb="${setup_stub}/calls-cb.jsonl"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner GoogleCloudPlatform \
+      --github-repo scion 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "1st-gen without confirmation fails closed with NOT_FOUND guidance" "${pf_out}" "Cloud Build has no public API to verify whether 1st-gen GitHub repository"
+    assert_contains "1st-gen without confirmation recommends --repository 2nd-gen" "${pf_out}" "--repository"
+    assert_contains "1st-gen without confirmation names --confirm-1st-gen-github-connected" "${pf_out}" "--confirm-1st-gen-github-connected"
+    assert_eq "1st-gen without confirmation makes zero gcloud mutations" "$(cat "${jsonl_cb}")" ""
+  else
+    fail "setup-cd.sh did not fail closed for unconfirmed 1st-gen --github-owner/--github-repo"
+  fi
+
+  # (m) --confirm-1st-gen-github-connected without --github-owner/--github-repo fails fast
+  rc=0
+  pf_out="$(bash "${SCRIPT_DIR}/setup-cd.sh" \
+    --project my-prod-proj \
+    --region us-central1 \
+    --shared-prefix cdha \
+    --hub-name cdha-gke-1 \
+    --confirm-1st-gen-github-connected \
+    --dry-run 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "--confirm-1st-gen-github-connected requires --github-owner and --github-repo" "${pf_out}" "requires --github-owner and --github-repo"
+  else
+    fail "setup-cd.sh accepted --confirm-1st-gen-github-connected without --github-owner/--github-repo"
+  fi
+
+  # (n) 1st-gen with explicit --confirm-1st-gen-github-connected succeeds without calling any undocumented API
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner my-org \
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
+  assert_eq "1st-gen with explicit confirmation proceeds cleanly" "${rc}" "0"
+  assert_contains "1st-gen with explicit confirmation creates trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
+
+  # (o) 2nd-gen --repository NOT_FOUND fails fast before creating trigger or scheduler job
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_CB_REPO_MODE=not_found" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "projects/my-prod-proj/locations/us-central1/connections/gh/repositories/missing" 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "2nd-gen missing repo fails with actionable guidance" "${pf_out}" "could not be verified in project"
+    assert_not_contains "2nd-gen missing repo does not create broken trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
+    assert_not_contains "2nd-gen missing repo does not create broken scheduler job" "$(cat "${jsonl_cb}")" '"scheduler", "jobs", "create"'
+  else
+    fail "setup-cd.sh did not fail when 2nd-gen --repository was missing"
+  fi
 
   # R4 end-to-end: editing hub.tfvars on an already-deployed tag triggers TF apply
   # with ZERO docker buildx rebuilds, updates tfvars_sha256, and re-converges on next run!
@@ -1897,6 +2750,362 @@ EOF
 }
 
 test_slice5
+
+test_slice5_existing_mismatch() {
+  echo "==> Running Slice 5b tests: README external-operator guide & setup-cd.sh existing-resource mismatch checks..."
+
+  local readme=""
+  readme="$(cat "${CD_DIR}/README.md")"
+  assert_contains "README Step 5 documents Google-managed encryption (no CMEK)" "${readme}" "Google-managed encryption key"
+  assert_contains "README Step 5 documents no bot account needed" "${readme}" "bot account is not required"
+  assert_contains "README Step 5 documents operator-owned fork with upstream _REPO_URL" "${readme}" "operator-owned fork"
+  assert_contains "README Step 5 documents {} Scheduler body for 2nd-gen" "${readme}" "empty \`{}\` JSON payload"
+  assert_contains "README Step 5 includes verbatim fork-trigger trust boundary" "${readme}" \
+    "Cloud Build executes \`deploy/cd/cloudbuild-gke-cd.yaml\` and \`deploy/cd/scripts/*\` from the fork's trigger branch as \`<prefix>-cd-deployer\`, which is project-admin-equivalent, so the fork must be operator-owned with branch protection and the trigger must remain \`manual\`, never a PR trigger."
+
+  local stub="${TMP_ROOT}/setup-mismatch-stub"
+  mkdir -p "${stub}/bin"
+  cat >"${stub}/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+python3 - "${MOCK_MISMATCH_ARGV_JSONL:?}" "$@" <<'PY'
+import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[2:]) + "\n")
+PY
+if [[ "${1:-}" == "auth" && "${2:-}" == "print-access-token" ]]; then
+  echo "stub-operator-token"
+  exit 0
+fi
+if [[ "${1:-}" == "projects" && "${2:-}" == "describe" ]]; then
+  echo "123456789012"
+  exit 0
+fi
+if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "artifacts" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  echo "projects/my-prod-proj/locations/us-central1/repositories/cdha-scion"
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  echo "${4:-}"
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "triggers" && "${3:-}" == "describe" ]]; then
+  if [[ "$*" == *"--format=value(id)"* ]]; then
+    echo "trigger-uuid-2nd-gen"
+    exit 0
+  fi
+  if [[ "$*" == *"--format=json"* ]]; then
+    case "${MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE:-ok}" in
+      fail)
+        echo "ERROR: (gcloud.builds.triggers.describe) PERMISSION_DENIED: permission denied" >&2
+        exit 1
+        ;;
+      empty)
+        exit 0
+        ;;
+    esac
+    cat "${MOCK_MISMATCH_TRIGGER_JSON:?}"
+    exit 0
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "scheduler" && "${2:-}" == "jobs" && "${3:-}" == "describe" ]]; then
+  if [[ "$*" == *"--format=json"* ]]; then
+    case "${MOCK_MISMATCH_SCHED_DESCRIBE_MODE:-ok}" in
+      fail)
+        echo "ERROR: (gcloud.scheduler.jobs.describe) UNAVAILABLE: transient error" >&2
+        exit 1
+        ;;
+      empty)
+        exit 0
+        ;;
+    esac
+    cat "${MOCK_MISMATCH_SCHED_JSON:?}"
+    exit 0
+  fi
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "${stub}/bin/gcloud"
+
+  cat >"${stub}/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -H|-X|-d|--max-time|-m|-o) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+if [[ "${url}" == *"cloudresourcemanager.googleapis.com"*":testIamPermissions" ]]; then
+  printf '%s\n' '{"permissions":["serviceusage.services.enable","iam.serviceAccounts.create","resourcemanager.projects.setIamPolicy"]}'
+  exit 0
+fi
+if [[ "${url}" == *"artifactregistry.googleapis.com"*":testIamPermissions" ]]; then
+  printf '%s\n' '{"permissions":["artifactregistry.repositories.setIamPolicy"]}'
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "${stub}/bin/curl"
+
+  local repo_2nd="projects/my-prod-proj/locations/us-central1/connections/my-gh/repositories/my-scion-fork"
+  local cd_sa_res="projects/my-prod-proj/serviceAccounts/cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com"
+  local trig_json="${stub}/trigger.json"
+  local sched_json="${stub}/sched.json"
+  local argv_jsonl="${stub}/calls.jsonl"
+  local out=""
+
+  # Case 1: Matching 2nd-gen trigger + stale 1st-gen Scheduler body (base64 {"source":{"branchName":"main"}}) & old URI
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  # Base64 of {"source":{"branchName":"main"}} is eyJzb3VyY2UiOnsiYnJhbmNoTmFtZSI6Im1haW4ifX0=
+  cat >"${sched_json}" <<'EOF'
+{
+  "schedule": "0 5 * * *",
+  "timeZone": "Etc/UTC",
+  "httpTarget": {
+    "uri": "https://cloudbuild.googleapis.com/v1/projects/my-prod-proj/locations/us-central1/triggers/old-1st-gen-id:run",
+    "httpMethod": "POST",
+    "body": "eyJzb3VyY2UiOnsiYnJhbmNoTmFtZSI6Im1haW4ifX0=",
+    "oauthToken": {
+      "serviceAccountEmail": "cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com"
+    }
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --channel nightly \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "matching 2nd-gen trigger reports clean match" "${out}" "already exists and matches expected configuration."
+  assert_contains "stale 1st-gen Scheduler body warns with expected {} and found payload" "${out}" 'message body: expected '\''{}'\'', found '\''{"source":{"branchName":"main"}}'\'''
+  assert_contains "stale Scheduler URI warns with expected trigger ID" "${out}" "triggers/trigger-uuid-2nd-gen:run"
+  assert_contains "stale Scheduler warning prints exact gcloud scheduler jobs update http fix command" "${out}" "gcloud scheduler jobs update http 'cdha-gke-1-cd-daily'"
+  assert_contains "stale Scheduler fix command sets --message-body='{}'" "${out}" "--message-body='{}'"
+  assert_contains "stale Scheduler fix command preserves dedicated Scheduler SA" "${out}" "--oauth-service-account-email='cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com'"
+  assert_not_contains "stale Scheduler check does not recreate existing job" "$(cat "${argv_jsonl}")" '"scheduler", "jobs", "create"'
+
+  # Case 2: Existing 1st-gen trigger with default Cloud Build SA (empty serviceAccount) when user passes 2nd-gen --repository
+  cat >"${trig_json}" <<'EOF'
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "sourceToBuild": {
+    "uri": "https://github.com/my-org/scion",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  # Matching 2nd-gen Scheduler job (base64 {} is e30=)
+  cat >"${sched_json}" <<'EOF'
+{
+  "schedule": "0 5 * * *",
+  "timeZone": "Etc/UTC",
+  "httpTarget": {
+    "uri": "https://cloudbuild.googleapis.com/v1/projects/my-prod-proj/locations/us-central1/triggers/trigger-uuid-2nd-gen:run",
+    "httpMethod": "POST",
+    "body": "e30=",
+    "oauthToken": {
+      "serviceAccountEmail": "cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com"
+    }
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --channel nightly \
+      --agent-platforms "linux/amd64,linux/arm64" \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "1st-gen existing trigger warns on generation mismatch" "${out}" "repository generation: expected 2nd-gen"
+  assert_contains "existing trigger missing dedicated SA warns against default Cloud Build SA" "${out}" "found '<default Cloud Build SA>'"
+  assert_contains "trigger fix command deletes and recreates manual trigger" "${out}" "gcloud builds triggers delete 'cdha-gke-1-cd'"
+  assert_contains "trigger fix command preserves dedicated CD SA" "${out}" "--service-account='${cd_sa_res}'"
+  assert_contains "trigger fix command preserves ^|^ substitutions quoting" "${out}" "--substitutions='^|^_CHANNEL=nightly|"
+  assert_not_contains "existing trigger mismatch does not blindly recreate trigger" "$(cat "${argv_jsonl}")" '"triggers", "create"'
+
+  # Case 3: Existing PR trigger is flagged as non-manual
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "github": {
+    "owner": "my-org",
+    "name": "scion",
+    "pullRequest": {"branch": "^main$"}
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing PR trigger is flagged as must remain manual" "${out}" "pull-request trigger (must remain manual)"
+
+  # Case 4 (negative / happy-path): Matching existing 2nd-gen trigger and matching Scheduler job emit zero warnings
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_not_contains "matching trigger and Scheduler job emit zero warnings" "${out}" "WARNING:"
+  assert_contains "matching trigger logs clean match" "${out}" "Cloud Build Trigger 'cdha-gke-1-cd' already exists and matches expected configuration."
+  assert_contains "matching Scheduler job logs clean match" "${out}" "Cloud Scheduler job 'cdha-gke-1-cd-daily' already exists and matches expected configuration."
+
+  # Case 5: describe --format=json failure (non-zero exit) warns explicitly and never treats failure as a match
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    "MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE=fail" \
+    "MOCK_MISMATCH_SCHED_DESCRIBE_MODE=fail" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "failed trigger describe emits skip warning naming trigger" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Build Trigger 'cdha-gke-1-cd'"
+  assert_contains "failed trigger describe includes manual check command" "${out}" "gcloud builds triggers describe 'cdha-gke-1-cd' --region='us-central1' --project='my-prod-proj' --format=json"
+  assert_not_contains "failed trigger describe is never treated as a match" "${out}" "Cloud Build Trigger 'cdha-gke-1-cd' already exists and matches expected configuration."
+  assert_contains "failed scheduler describe emits skip warning naming job" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Scheduler job 'cdha-gke-1-cd-daily'"
+  assert_contains "failed scheduler describe includes manual check command" "${out}" "gcloud scheduler jobs describe 'cdha-gke-1-cd-daily' --location='us-central1' --project='my-prod-proj' --format=json"
+  assert_not_contains "failed scheduler describe is never treated as a match" "${out}" "Cloud Scheduler job 'cdha-gke-1-cd-daily' already exists and matches expected configuration."
+
+  # Case 6: describe --format=json returning empty stdout warns explicitly and never treats empty output as a match
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    "MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE=empty" \
+    "MOCK_MISMATCH_SCHED_DESCRIBE_MODE=empty" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "empty trigger describe emits skip warning naming trigger" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Build Trigger 'cdha-gke-1-cd'"
+  assert_contains "empty scheduler describe emits skip warning naming job" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Scheduler job 'cdha-gke-1-cd-daily'"
+
+  # Case 7: Existing 2nd-gen PR trigger (repositoryEventConfig.pullRequest) gets the specific PR-trigger warning
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "repositoryEventConfig": {
+    "repository": "${repo_2nd}",
+    "pullRequest": {"branch": "^main$"}
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing 2nd-gen PR trigger is flagged as must remain manual" "${out}" "pull-request trigger (must remain manual)"
+
+  # Case 8: Existing webhook/Pub/Sub trigger carrying sourceToBuild is flagged as non-manual
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "webhookConfig": {"secret": "projects/my-prod-proj/secrets/hook/versions/latest"},
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing webhook trigger with sourceToBuild is flagged as must remain manual" "${out}" "automatic event trigger config (must remain manual)"
+}
+
+test_slice5_existing_mismatch
 
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"

@@ -115,7 +115,7 @@ func TestChatRetentionPreview_CountsEqualPurge(t *testing.T) {
 func TestChatRetentionPreview_HypotheticalWindowAndNoWindow(t *testing.T) {
 	h := newChatRetentionUnitHarness()
 	seedPreviewFixture(h)
-	saved := opsettings.DefaultChatRetentionConfig() // disabled, no window
+	saved := opsettings.DisabledChatRetentionConfig() // disabled, no window
 
 	p := chatRetentionPreviewPolicy(saved, 0, h.clock.t)
 	assert.True(t, p.purges(), "a preview runs whatever enabled says")
@@ -125,6 +125,13 @@ func TestChatRetentionPreview_HypotheticalWindowAndNoWindow(t *testing.T) {
 	assert.Zero(t, res.ByProject["p1"].Main)
 	assert.Zero(t, res.ByProject["p2"].Main)
 	assert.Equal(t, int64(32), res.ByProject["p1"].DeletedConv)
+
+	// Default config previews the shipped 90-day window.
+	p = chatRetentionPreviewPolicy(opsettings.DefaultChatRetentionConfig(), 0, h.clock.t)
+	assert.Equal(t, opsettings.ChatRetentionDefaultMessagesRetentionDays, p.Config.MessagesRetentionDays)
+	res, err = h.sw.Preview(context.Background(), p)
+	require.NoError(t, err)
+	assert.Equal(t, int64(70), res.ByProject["p1"].Main)
 
 	p = chatRetentionPreviewPolicy(saved, 365, h.clock.t)
 	assert.Equal(t, 365, p.Config.MessagesRetentionDays)

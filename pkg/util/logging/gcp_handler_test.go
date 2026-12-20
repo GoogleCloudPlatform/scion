@@ -697,3 +697,91 @@ func TestGCPHandler_TraceLabelMatchesField(t *testing.T) {
 		}, nil, ""},
 	})
 }
+
+// TestGCPHandler_MessageAttrDoesNotCollide checks that a top-level user
+// attribute keyed "message" or "msg" (on the record, via With, or inside an
+// inlined empty-key group) does not emit a duplicate top-level "message" key
+// alongside the record's own message, while grouped attributes retain their
+// original key (ptone/scion#12250).
+func TestGCPHandler_MessageAttrDoesNotCollide(t *testing.T) {
+	cases := []struct {
+		name     string
+		log      func(l *slog.Logger)
+		extraKey string
+		wantAttr any
+	}{
+		{
+			name: "record_message_attr",
+			log: func(l *slog.Logger) {
+				l.Error("API Error", "message", "Cloud Logging is not configured")
+			},
+			extraKey: "attr_message",
+			wantAttr: "Cloud Logging is not configured",
+		},
+		{
+			name: "with_message_attr",
+			log: func(l *slog.Logger) {
+				l.With("message", "from-with").Info("API Error")
+			},
+			extraKey: "attr_message",
+			wantAttr: "from-with",
+		},
+		{
+			name: "inlined_empty_group_message_attr",
+			log: func(l *slog.Logger) {
+				l.Info("API Error", slog.Group("", "message", "inlined"))
+			},
+			extraKey: "attr_message",
+			wantAttr: "inlined",
+		},
+		{
+			name: "record_msg_attr",
+			log: func(l *slog.Logger) {
+				l.Info("API Error", "msg", "user-msg")
+			},
+			extraKey: "attr_msg",
+			wantAttr: "user-msg",
+		},
+		{
+			name: "grouped_message_attr_kept",
+			log: func(l *slog.Logger) {
+				l.WithGroup("g").Info("API Error", "message", "nested", "msg", "nested-msg")
+			},
+			extraKey: "g",
+			wantAttr: map[string]any{"message": "nested", "msg": "nested-msg"},
+		},
+		{
+			name: "explicit_group_message_attr_kept",
+			log: func(l *slog.Logger) {
+				l.Info("API Error", slog.Group("sub", "message", "nested", "msg", "nested-msg"))
+			},
+			extraKey: "sub",
+			wantAttr: map[string]any{"message": "nested", "msg": "nested-msg"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tc.log(slog.New(NewGCPHandler(&buf, nil, "test-component", "")))
+
+			if !json.Valid(bytes.TrimSpace(buf.Bytes())) {
+				t.Fatalf("invalid JSON: %s", buf.Bytes())
+			}
+
+			wantKeys := withBaseKeys(tc.extraKey)
+			if tc.name == "record_message_attr" {
+				wantKeys = append(wantKeys, gcpKeyStackTrace, gcpKeyType)
+			}
+			assertKeys(t, buf.Bytes(), wantKeys...)
+
+			data := decodeLine(t, buf.Bytes())
+			if data[GCPKeyMessage] != "API Error" {
+				t.Errorf("message = %v, want %q", data[GCPKeyMessage], "API Error")
+			}
+			if !reflect.DeepEqual(data[tc.extraKey], tc.wantAttr) {
+				t.Errorf("%s = %#v, want %#v", tc.extraKey, data[tc.extraKey], tc.wantAttr)
+			}
+		})
+	}
+}

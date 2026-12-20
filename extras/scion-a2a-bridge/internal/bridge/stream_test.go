@@ -232,7 +232,7 @@ func TestStreamSession_ReadNext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 
@@ -297,7 +297,7 @@ func TestStreamTaskEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -377,7 +377,7 @@ func TestStreamTaskEvents_ContextCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -508,7 +508,7 @@ func TestHandleBrokerMessage_WritesToEventLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &Config{

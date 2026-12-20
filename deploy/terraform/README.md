@@ -59,7 +59,7 @@ reads it, by naming convention, through the `shared-lookup` module (no
 2. A GCS state bucket, versioned: `<project>-<name_prefix>-tfstate` (e.g.
    `my-project-tfha-tfstate`). Access limited to operators.
 3. ~~An IAP OAuth web client~~ — **not a prerequisite.** `iap_enabled = true`
-   works immediately with the project's Google-managed OAuth client; see
+   works immediately with a Google-managed OAuth client; see
    "IAP OAuth client" below. It's a post-apply step (to enable agent
    transport), not something you need before the first apply.
 4. The hub image, built and pushed to the Artifact Registry repo that
@@ -261,8 +261,8 @@ create asynchronous upstream, not a larger value here.
 
 ## IAP OAuth client
 
-`iap_enabled = true` on the Cloud Run service turns on direct IAP using the
-project's **Google-managed** OAuth client immediately — there is nothing to
+`iap_enabled = true` on the Cloud Run service turns on direct IAP using a
+**Google-managed** OAuth client immediately — there is nothing to
 create, and no Terraform input is required for the first apply. Terraform
 manages no `google_iap_settings` and holds no OAuth client secret in state.
 
@@ -277,24 +277,46 @@ Two ways to get a real value, both post-apply:
 **(a) In-org (the common case): discover the Google-managed client ID,
 read-only, and re-apply.**
 
-The durable way to find it is the **console**: Security → Identity-Aware
-Proxy → the service's OAuth settings (or Google Auth Platform → Clients).
-A convenience command exists for the same read-only lookup:
-```bash
-gcloud alpha iap oauth-clients list projects/<project_number>/brands/<brand_number>
-```
-but treat it as just that — it currently prints its own March 2026
-shutdown warning, so don't depend on it as the only way to find the ID; the
-console is where to look if/when it stops working.
+This ID cannot be fetched reliably through a GCP admin API:
+`gcloud compute backend-services describe` returns an empty `oauth2ClientId`
+when IAP uses a Google-managed client (only custom OAuth clients populate
+that field), and the IAP OAuth Admin API was permanently shut down on
+March 19, 2026.
 
-This client exists in any project where IAP has ever been enabled —
-including a project that already runs a live Scion stack — so on a
-project like that, the first apply can pass it right away and wait on
-nothing. In a genuinely fresh project it
-only appears after IAP has been turned on by a first apply, so the flow there is
-apply → discover → re-apply with `-var iap_oauth_client_id=<id>`. Changing
-the value only re-renders the settings secret and rolls a new revision;
-nothing else changes.
+To find and confirm the client ID for a specific hub:
+
+1. **Cloud Console:** open **Security → Identity-Aware Proxy** and inspect
+   the service's or backend service's OAuth settings (or check **Google Auth
+   Platform → Clients**).
+2. **Disambiguate via the IAP `302` redirect (reliable when multiple clients
+   exist):** in a project that already runs other IAP-protected services or
+   hubs, **Google Auth Platform → Clients** can list more than one OAuth
+   client. To confirm which client ID is actually bound to this hub, send an
+   unauthenticated request to the hub's HTTPS URL and read the `client_id`
+   query parameter from the `Location` header:
+   ```bash
+   curl -sS -D - -o /dev/null <hub-url> | grep -i '^location:'
+   ```
+   Look for `client_id=<id>.apps.googleusercontent.com` in the
+   `https://accounts.google.com/o/oauth2/...` redirect URL (or open
+   `<hub-url>` in an incognito/private browser window and read
+   `client_id` from the Google sign-in URL). For a Cloud Run hub,
+   `service_uri` (`terraform output -raw service_uri`, which already includes
+   `https://`) serves HTTPS immediately after the first apply; for a GKE hub
+   (`hub-gke`, `https://<hostname>/`), DNS must resolve `<hostname>` to
+   `lb_ip` and the Google-managed SSL certificate must be `ACTIVE` before
+   HTTPS responds.
+
+Do not assume a single Google-managed client is shared across every IAP
+resource in a project — multiple clients have been observed in projects
+running more than one IAP-protected hub. In a fresh project (or when
+unsure), follow the two-pass flow: apply with `iap_oauth_client_id` unset →
+discover/confirm the client ID → re-apply with
+`-var iap_oauth_client_id=<id>` (or set it in `<hub_name>.tfvars`). If you
+pass a known client ID on the first apply, confirm afterward that it matches
+the hub's IAP `302` redirect and re-apply if it differs. On `configurations/hub`,
+changing `iap_oauth_client_id` only re-renders the settings secret and rolls
+a new revision; nothing else changes.
 
 **(b) Cross-org: create a custom OAuth client in the console, set it on the
 service's IAP settings, and re-apply immediately.** The IAP OAuth Admin API

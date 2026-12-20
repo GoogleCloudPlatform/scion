@@ -129,7 +129,7 @@ func newFollowUpTestBridge(t *testing.T, agents *mockAgentService) (*Bridge, sta
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Hub: HubConfig{User: "test-user"},
@@ -370,7 +370,7 @@ func TestSendFollowUp_BlockingTimeout_CleansUpActiveTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Hub: HubConfig{User: "test-user"},
