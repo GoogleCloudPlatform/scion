@@ -33,10 +33,12 @@
 #        expiry), skips already-built images on retry, caches core-base by content+platform
 #        hash, builds version-stamped scion-hub-gke + core-base + scion-base + catalog
 #        harnesses from /workspace/release-src, and captures scion-hub-gke's sha256 digest.
-#   4. fetch-hub-tfvars + terraform-apply-hub-gke + record-deployed:
-#        Downloads hub.tfvars from GCS, runs Terraform 1.9.8 (acquiring a fresh OAuth token
-#        for the kubernetes and helm providers) through init -> plan -> apply -> post-apply
-#        convergence check (-detailed-exitcode), and writes updated deployed.json to GCS.
+#   4. fetch-hub-tfvars + cleanup-failed-initial-helm + terraform-apply-hub-gke + record-deployed:
+#        Downloads hub.tfvars from GCS (and prepares short-lived GKE credentials),
+#        cleans up any never-succeeded revision-1 failed Helm release before apply,
+#        runs Terraform 1.9.8 (acquiring a fresh OAuth token for the kubernetes and
+#        helm providers) through init -> plan -> apply -> post-apply convergence
+#        check (-detailed-exitcode), and writes updated deployed.json to GCS.
 
 steps:
   - name: 'gcr.io/cloud-builders/gcloud'
@@ -91,10 +93,19 @@ steps:
     entrypoint: 'bash'
     args: ['deploy/cd/scripts/gcs-hub-state.sh', 'fetch-tfvars']
     env:
+      - 'FETCH_GKE_CREDS=true'
       - '_STATE_BUCKET=$_STATE_BUCKET'
       - '_SHARED_PREFIX=$_SHARED_PREFIX'
       - '_HUB_NAME=$_HUB_NAME'
       - '_REGISTRY=$_REGISTRY'
+
+  - name: 'alpine/helm:3.20.2@sha256:0dc15c3084f75cdf39823f63efbe7c21084d2dbffefce2637effc1b093485d81'
+    id: 'cleanup-failed-initial-helm'
+    entrypoint: 'sh'
+    args: ['deploy/cd/scripts/cleanup-failed-initial-helm.sh']
+    env:
+      - '_SHARED_PREFIX=$_SHARED_PREFIX'
+      - '_HUB_NAME=$_HUB_NAME'
 
   - name: 'hashicorp/terraform:1.9.8'
     id: 'terraform-apply-hub-gke'
