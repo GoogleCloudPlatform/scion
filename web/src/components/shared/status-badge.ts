@@ -246,25 +246,19 @@ export class ScionStatusBadge extends LitElement {
     }
 
     .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
+      display: inline-block;
       max-width: 100%;
       min-width: 0;
       box-sizing: border-box;
       overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      vertical-align: middle;
+      line-height: 1.4;
       padding: 0.25rem 0.625rem;
       border-radius: 9999px;
       font-weight: 500;
       text-transform: capitalize;
-      white-space: nowrap;
-    }
-
-    .badge-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
     }
 
     .badge:focus-visible {
@@ -289,19 +283,24 @@ export class ScionStatusBadge extends LitElement {
     }
 
     .badge sl-icon {
+      display: inline-block;
       font-size: 1.125em;
-      flex-shrink: 0;
+      vertical-align: -0.15em;
+      margin-inline-end: 0.375rem;
     }
 
     .badge .emoji {
+      display: inline-block;
       font-size: 1.125em;
       line-height: 1;
-      flex-shrink: 0;
+      vertical-align: -0.1em;
+      margin-inline-end: 0.375rem;
     }
 
     .badge.small sl-icon,
     .badge.small .emoji {
       font-size: 1em;
+      margin-inline-end: 0.25rem;
     }
 
     .badge.large sl-icon,
@@ -344,6 +343,8 @@ export class ScionStatusBadge extends LitElement {
       content: '';
       position: absolute;
       left: 0.5rem;
+      top: 50%;
+      transform: translateY(-50%);
       width: 0.375rem;
       height: 0.375rem;
       border-radius: 50%;
@@ -407,8 +408,7 @@ export class ScionStatusBadge extends LitElement {
           ? html`<span class="emoji" aria-hidden="true">${config.emoji}</span>`
           : this.showIcon && config.icon
             ? html`<sl-icon name="${config.icon}" aria-hidden="true"></sl-icon>`
-            : ''}
-        <span class="badge-label">${displayLabel}</span>
+            : ''}${displayLabel}
       </span>
     `;
 

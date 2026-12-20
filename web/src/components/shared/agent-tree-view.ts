@@ -541,7 +541,7 @@ export class ScionAgentTreeView extends LitElement {
       box-sizing: border-box;
       width: 224px;
       height: 112px;
-      padding: 8px 10px 12px 10px;
+      padding: 32px 10px 12px 10px;
       border: 1px solid var(--sl-color-neutral-300);
       border-left-width: 4px;
       border-radius: var(--sl-border-radius-medium, 6px);
@@ -598,32 +598,19 @@ export class ScionAgentTreeView extends LitElement {
       box-shadow: 0 0 0 4px var(--sl-color-primary-300);
     }
 
-    .node .top-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      min-height: 20px;
-      flex-shrink: 0;
-    }
-
-    .node .avatar-slot {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-      flex-shrink: 0;
-      color: var(--sl-color-neutral-500);
-      font-size: 0.9rem;
+    .node .node-avatar {
+      position: absolute;
+      top: 8px;
+      left: 10px;
     }
 
     .node .mode-icon {
+      position: absolute;
+      top: 8px;
+      right: 10px;
       display: inline-flex;
       align-items: center;
       font-size: 0.875rem;
-      flex-shrink: 0;
-      margin-left: auto;
     }
 
     .node .name {
@@ -1678,26 +1665,23 @@ export class ScionAgentTreeView extends LitElement {
                 ><sl-icon name="diagram-3"></sl-icon> ancestor not loaded</span
               >`
             : nothing}
-          <span class="top-row">
-            ${(() => {
-              const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
-              return resolvedAvatar
-                ? html`<span class="avatar-slot">
-                    <scion-agent-avatar
-                      family=${resolvedAvatar.family}
-                      body=${resolvedAvatar.body}
-                      finish=${resolvedAvatar.finish}
-                      placement="graph"
-                      size="20"
-                      state="static"
-                      phase-seed=${agent.id}
-                    ></scion-agent-avatar>
-                  </span>`
-                : nothing;
-            })()}
-            <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
-              <sl-icon name=${modeDisplay.icon}></sl-icon>
-            </span>
+          ${(() => {
+            const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+            return resolvedAvatar
+              ? html`<scion-agent-avatar
+                  class="node-avatar"
+                  family=${resolvedAvatar.family}
+                  body=${resolvedAvatar.body}
+                  finish=${resolvedAvatar.finish}
+                  placement="graph"
+                  size="20"
+                  state="static"
+                  phase-seed=${agent.id}
+                ></scion-agent-avatar>`
+              : nothing;
+          })()}
+          <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
+            <sl-icon name=${modeDisplay.icon}></sl-icon>
           </span>
           ${badgesOn
             ? html`<span class="name-row"

@@ -219,22 +219,21 @@ describe('Phase 3: graph card 224x112 rework & status pill truncation', () => {
     document.body.appendChild(tree);
     await tree.updateComplete;
 
-    const topRow = tree.shadowRoot!.querySelector('.node .top-row');
-    expect(topRow).not.toBeNull();
-    const av = topRow!.querySelector<ScionAgentAvatar>('scion-agent-avatar')!;
+    const node = tree.shadowRoot!.querySelector('.node')!;
+    const av = node.querySelector<ScionAgentAvatar>('scion-agent-avatar.node-avatar')!;
     expect(av).not.toBeNull();
     expect(av.placement).toBe('graph');
     expect(av.size).toBe(20);
     expect(av.state).toBe('static');
     expect(av.animated).toBe(false);
-    expect(topRow!.querySelector('.mode-icon')).not.toBeNull();
+    expect(node.querySelector('.mode-icon')).not.toBeNull();
 
-    // Status badge wraps label in .badge-label for ellipsis truncation
+    // Status badge constrains pill text with ellipsis and exposes full label
     const statusBadge = tree.shadowRoot!.querySelector('scion-status-badge')!;
     await (statusBadge as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    const labelEl = statusBadge.shadowRoot!.querySelector('.badge-label');
-    expect(labelEl).not.toBeNull();
-    expect(labelEl!.textContent?.toLowerCase()).toContain('suspended · idle (idle)');
+    const badgeEl = statusBadge.shadowRoot!.querySelector('.badge');
+    expect(badgeEl).not.toBeNull();
+    expect(badgeEl!.textContent?.toLowerCase()).toContain('suspended · idle (idle)');
   });
 });
 
