@@ -246,12 +246,6 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 		}
 		ceiling := s.effectiveUATCeiling(tok)
 		ident = NewScopedUserIdentityWithBoundary(baseUser, boundary, tok.Scopes, tok.ID, ceiling)
-		ctx = contextWithCredentialContext(ctx, CredentialContext{
-			Kind:     CredentialKindUAT,
-			ID:       tok.ID,
-			Boundary: &boundary,
-			Ceiling:  ceiling,
-		})
 	default:
 		return false, nil
 	}
