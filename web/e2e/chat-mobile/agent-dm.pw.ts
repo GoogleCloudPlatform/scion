@@ -575,6 +575,39 @@ test.describe('agent DM header on tablet landscape (1024x768)', () => {
 });
 
 /*
+ * Standard 1280x800 desktop 3-column layout: an agent DM with an avatar
+ * keeps the full single-row toolbar (non-compact) without folding terminal
+ * or graph into the More menu.
+ */
+test.describe('agent DM header on 1280x800 desktop', () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test('stays non-compact with full single-row toolbar when agent has an avatar', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-1440', 'the viewport is fixed by this test');
+    await openAgentDM(page, 'scion-tutor', TEST_AVATAR);
+    const compact = await page
+      .locator('.v2-thread-header')
+      .evaluate((el) => el.classList.contains('compact'));
+    expect(compact, '1280x800 desktop header stays non-compact').toBe(false);
+    const m = await measureHeader(page);
+    expectOneLine(m.name, 'the agent name');
+    expect(m.name!.truncated, 'agent slug is not truncated on 1280x800 desktop').toBe(false);
+    expect(m.buttons.map((b) => b.label)).toEqual([
+      'Open terminal',
+      'Open in graph',
+      'Search messages',
+      'More actions',
+      'Show/Hide members',
+    ]);
+    for (const b of m.buttons) {
+      expect(b.right, `${b.label} ends inside the header`).toBeLessThanOrEqual(m.right + 0.5);
+    }
+  });
+});
+
+/*
  * A landscape phone is wider than the mobile breakpoint, so the header sits
  * in the centre column between the rail and the members tray, a column no
  * wider than a portrait phone. The viewport is set here, so one Chromium

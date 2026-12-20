@@ -538,10 +538,13 @@ export const HEADER_ACTION_PX = 36;
 export const HEADER_TITLE_MIN_PX = 200;
 /**
  * Minimum single-row width reserved for `.conv-agent-context` (status badge +
- * project/agent breadcrumb) when the conversation has an associated agent.
+ * breadcrumb icons) when the conversation has an associated agent.
  */
-export const HEADER_AGENT_CONTEXT_MIN_PX = 240;
-/** Width reserved for the desktop 56 px DM hero avatar and gap in `.conv-title`. */
+export const HEADER_AGENT_CONTEXT_MIN_PX = 180;
+/**
+ * Single-row width reserved for the 56 px DM hero avatar and gap inside
+ * `.conv-title` when deciding whether the full non-compact row fits.
+ */
 export const HEADER_DM_HERO_PX = 64;
 
 /**

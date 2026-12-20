@@ -429,20 +429,30 @@ describe('conversation header — consistent layout markup', () => {
     expect(tabletMoreIds).toContain('terminal');
     expect(tabletMoreIds).toContain('graph');
 
-    // Wide desktop center column (~900px): stays single-row with full toolbar.
-    const desktop = phonePageWithAgentDM('scion-tutor');
-    desktop.isMobileLayout = false;
-    desktop.v2AgentMembers[0].avatar = avatarSpec;
-    desktop.headerWidth = 900;
-    const desktopHeader = renderToFragment(desktop.renderV2Conversation()).querySelector(
-      '.v2-thread-header'
-    );
-    expect(desktopHeader?.classList.contains('compact')).toBe(false);
-    const desktopMoreIds = desktop
-      .headerMoreActions(desktop.v2Conversation)
-      .map((a: { id: string }) => a.id);
-    expect(desktopMoreIds).not.toContain('terminal');
-    expect(desktopMoreIds).not.toContain('graph');
+    // Desktop 1280px center column (~748px content width, ~780px box width):
+    // stays single-row with full toolbar even with web.decisions enabled.
+    (window as unknown as { __SCION_FEATURES__?: Record<string, boolean> }).__SCION_FEATURES__ = {
+      'web.decisions': true,
+    };
+    try {
+      for (const width of [748, 780, 900]) {
+        const desktop = phonePageWithAgentDM('scion-tutor');
+        desktop.isMobileLayout = false;
+        desktop.v2AgentMembers[0].avatar = avatarSpec;
+        desktop.headerWidth = width;
+        const desktopHeader = renderToFragment(desktop.renderV2Conversation()).querySelector(
+          '.v2-thread-header'
+        );
+        expect(desktopHeader?.classList.contains('compact'), `width=${width}`).toBe(false);
+        const desktopMoreIds = desktop
+          .headerMoreActions(desktop.v2Conversation)
+          .map((a: { id: string }) => a.id);
+        expect(desktopMoreIds, `width=${width}`).not.toContain('terminal');
+        expect(desktopMoreIds, `width=${width}`).not.toContain('graph');
+      }
+    } finally {
+      delete (window as unknown as { __SCION_FEATURES__?: unknown }).__SCION_FEATURES__;
+    }
   });
 });
 
