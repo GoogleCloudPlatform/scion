@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -572,6 +573,7 @@ func TestEvaluateAppInputMessagePolicies(t *testing.T) {
 func TestRevalidateDeferredAppViewer_HardenedUATAndCredentialKinds(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
+	enableArtifactsAppsForTest(t, srv)
 
 	projectA := uuid.NewString()
 	projectB := uuid.NewString()
@@ -622,59 +624,68 @@ func TestRevalidateDeferredAppViewer_HardenedUATAndCredentialKinds(t *testing.T)
 	future := time.Now().UTC().Add(time.Hour)
 	past := time.Now().UTC().Add(-time.Minute)
 	validScopes := []string{"artifact:read", "artifact_app:invoke", "agent:message"}
+	validCeilingPerms := []string{"artifact.read", "artifact.app.invoke", "agent.message"}
 
 	// Create valid UAT for projectA, revoked UAT, expired UAT, and wrong-project UAT.
 	validTokID := uuid.NewString()
 	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
-		ID:           validTokID,
-		UserID:       adminID,
-		Name:         "valid-uat",
-		Prefix:       "scion_uat_valid",
-		KeyHash:      "hash-valid-" + validTokID,
-		BoundaryKind: store.UATBoundaryProject,
-		ProjectID:    projectA,
-		Scopes:       validScopes,
-		ExpiresAt:    &future,
+		ID:                   validTokID,
+		UserID:               adminID,
+		Name:                 "valid-uat",
+		Prefix:               "scion_uat_valid",
+		KeyHash:              "hash-valid-" + validTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &future,
 	}))
 
 	revokedTokID := uuid.NewString()
 	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
-		ID:           revokedTokID,
-		UserID:       adminID,
-		Name:         "revoked-uat",
-		Prefix:       "scion_uat_rev",
-		KeyHash:      "hash-rev-" + revokedTokID,
-		BoundaryKind: store.UATBoundaryProject,
-		ProjectID:    projectA,
-		Scopes:       validScopes,
-		Revoked:      true,
-		ExpiresAt:    &future,
+		ID:                   revokedTokID,
+		UserID:               adminID,
+		Name:                 "revoked-uat",
+		Prefix:               "scion_uat_rev",
+		KeyHash:              "hash-rev-" + revokedTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		Revoked:              true,
+		ExpiresAt:            &future,
 	}))
 
 	expiredTokID := uuid.NewString()
 	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
-		ID:           expiredTokID,
-		UserID:       adminID,
-		Name:         "expired-uat",
-		Prefix:       "scion_uat_exp",
-		KeyHash:      "hash-exp-" + expiredTokID,
-		BoundaryKind: store.UATBoundaryProject,
-		ProjectID:    projectA,
-		Scopes:       validScopes,
-		ExpiresAt:    &past,
+		ID:                   expiredTokID,
+		UserID:               adminID,
+		Name:                 "expired-uat",
+		Prefix:               "scion_uat_exp",
+		KeyHash:              "hash-exp-" + expiredTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &past,
 	}))
 
 	wrongProjTokID := uuid.NewString()
 	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
-		ID:           wrongProjTokID,
-		UserID:       adminID,
-		Name:         "wrong-proj-uat",
-		Prefix:       "scion_uat_wp",
-		KeyHash:      "hash-wp-" + wrongProjTokID,
-		BoundaryKind: store.UATBoundaryProject,
-		ProjectID:    projectB,
-		Scopes:       validScopes,
-		ExpiresAt:    &future,
+		ID:                   wrongProjTokID,
+		UserID:               adminID,
+		Name:                 "wrong-proj-uat",
+		Prefix:               "scion_uat_wp",
+		KeyHash:              "hash-wp-" + wrongProjTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectB,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &future,
 	}))
 
 	// 1. Platform admin with unscoped session pierces MessageModeNone -> allowed.
