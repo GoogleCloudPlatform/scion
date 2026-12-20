@@ -49,6 +49,12 @@ type ChatRetentionStore struct {
 	client *ent.Client
 	db     *sql.DB
 	pg     bool
+	// afterPurgeConvDelete, when non-nil in tests, runs inside
+	// PurgeDeletedConversation's transaction immediately after the
+	// DELETE FROM conversations statement and before the remaining-messages
+	// check so tests can verify the rollback path when a message becomes
+	// visible after acquiring the conversation row lock.
+	afterPurgeConvDelete func(ctx context.Context, tx *sql.Tx) error
 }
 
 // NewChatRetentionStore creates a ChatRetentionStore over client and its
@@ -687,8 +693,18 @@ func (s *ChatRetentionStore) selectMessagesWhere(ctx context.Context, where stri
 }
 
 // PurgeDeletedConversation implements store.ChatRetentionStore.
+//
+// Delete-then-check order: deleting the conversations row first acquires its
+// row lock before checking messages. Under Postgres READ COMMITTED, any
+// concurrent sender holding the conversation row lock (bumpConversationSeq)
+// finishes and commits before DELETE proceeds, and the subsequent SELECT on
+// messages takes a fresh snapshot that sees the committed message and aborts
+// the transaction (rolling back the DELETE).
 func (s *ChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conversationID string, graceCutoff time.Time) (store.ChatRetentionConversationPurgeResult, error) {
-	res := store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	empty := func() store.ChatRetentionConversationPurgeResult {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	}
+	res := empty()
 	if conversationID == "" {
 		return res, nil
 	}
@@ -701,17 +717,8 @@ func (s *ChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conve
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Never hard-delete while any message (including pending/deferred) still
-	// references this conversation.
-	var hasMsg int
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1`), conversationID).Scan(&hasMsg)
-	if err == nil {
-		return res, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return res, fmt.Errorf("chat retention: check remaining messages: %w", err)
-	}
-
+	// Delete the soft-deleted conversation row first so we serialize against
+	// any concurrent sender holding the conversation row lock.
 	var convDeleted bool
 	var convProject string
 	if err := s.deleteReturning(ctx, tx,
@@ -721,20 +728,38 @@ func (s *ChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conve
 			convDeleted = true
 			return rows.Scan(&convProject)
 		}); err != nil {
-		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete conversation: %w", err)
+		return empty(), fmt.Errorf("chat retention: hard-delete conversation: %w", err)
 	}
+	if s.afterPurgeConvDelete != nil {
+		if err := s.afterPurgeConvDelete(ctx, tx); err != nil {
+			return empty(), err
+		}
+	}
+
+	// Guard: if any message (including pending/deferred or one committed by a
+	// concurrent sender just before DELETE acquired the row lock) references
+	// this conversation, roll back the DELETE and leave everything intact.
+	var hasMsg int
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1`), conversationID).Scan(&hasMsg)
+	if err == nil {
+		return empty(), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return empty(), fmt.Errorf("chat retention: check remaining messages: %w", err)
+	}
+
 	if convDeleted {
 		c := res.ByProject[convProject]
 		c.Conversations++
 		pRes, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM conversation_participants WHERE conversation_id = ?`), conversationID)
 		if err != nil {
-			return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete conversation participants: %w", err)
+			return empty(), fmt.Errorf("chat retention: hard-delete conversation participants: %w", err)
 		}
 		if n, err := pRes.RowsAffected(); err == nil {
 			c.Participants += n
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM thread_group_members WHERE conversation_id = ?`), conversationID); err != nil {
-			return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete thread group members: %w", err)
+			return empty(), fmt.Errorf("chat retention: hard-delete thread group members: %w", err)
 		}
 		res.ByProject[convProject] = c
 	}
@@ -752,11 +777,11 @@ func (s *ChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conve
 			res.ByProject[projectID] = c
 			return nil
 		}); err != nil {
-		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete topic: %w", err)
+		return empty(), fmt.Errorf("chat retention: hard-delete topic: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: commit purge deleted conversation: %w", err)
+		return empty(), fmt.Errorf("chat retention: commit purge deleted conversation: %w", err)
 	}
 	return res, nil
 }

@@ -1267,3 +1267,68 @@ func TestChatRetentionStore_SoftDeleteOrphanedAgentDMs(t *testing.T) {
 	assert.Equal(t, 2, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, userToPurgedAgent.String()),
 		"left_at IS NOT NULL participant on live conversation must be preserved")
 }
+
+// TestChatRetentionStore_PurgeDeletedConversation_RollsBackIfMessageAppearsAfterDelete
+// verifies the delete-then-check ordering in PurgeDeletedConversation: the
+// conversations row is deleted first (acquiring its row lock before checking
+// messages), and if a message is visible after the DELETE (as happens under
+// Postgres READ COMMITTED when an in-flight sender holding the conversation
+// row lock commits), the transaction rolls back so the conversation, its
+// participants, and its topic all survive.
+func TestChatRetentionStore_PurgeDeletedConversation_RollsBackIfMessageAppearsAfterDelete(t *testing.T) {
+	f := newChatRetentionFixture(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	graceCutoff := now.Add(-30 * day)
+	oldDel := now.Add(-40 * day)
+	projectID := uuid.New()
+
+	convRow, err := f.client.Conversation.Create().
+		SetProjectID(projectID).
+		SetKind(conversation.KindGroup).
+		SetSurface(conversation.SurfaceNative).
+		SetDeletedAt(oldDel).
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	_, err = f.client.ConversationParticipant.Create().
+		SetConversationID(convRow.ID).
+		SetPrincipalKind(conversationparticipant.PrincipalKindUser).
+		SetPrincipalID("u1").
+		Save(f.ctx)
+	require.NoError(t, err)
+
+	topicID := uuid.NewString()
+	_, err = f.db.ExecContext(f.ctx, f.q(`INSERT INTO webchat_topic (id, project_id, name, conversation_id, created_by, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		topicID, projectID.String(), "raced", convRow.ID.String(), "u1", f.webchatTime(now.Add(-90*day)), f.webchatTime(oldDel))
+	require.NoError(t, err)
+
+	hookRan := false
+	f.st.afterPurgeConvDelete = func(ctx context.Context, tx *sql.Tx) error {
+		hookRan = true
+		// Prove DELETE FROM conversations already executed inside tx before
+		// the messages check runs.
+		var inTxConv int
+		if err := tx.QueryRowContext(ctx, f.q(`SELECT COUNT(*) FROM conversations WHERE id = ?`), convRow.ID.String()).Scan(&inTxConv); err != nil {
+			return err
+		}
+		assert.Equal(t, 0, inTxConv, "conversations row must be deleted before checking messages")
+
+		// Simulate a message becoming visible in the post-DELETE snapshot.
+		_, err := tx.ExecContext(ctx, f.q(`INSERT INTO messages (id, project_id, sender, recipient, msg, type, urgent, broadcasted, read, dispatch_state, conversation_id, created)
+VALUES (?, ?, 'user:alice', 'agent:bot', 'in-flight', 'chat', false, false, false, 'delivered', ?, ?)`),
+			uuid.NewString(), projectID.String(), convRow.ID.String(), now)
+		return err
+	}
+	t.Cleanup(func() { f.st.afterPurgeConvDelete = nil })
+
+	res, err := f.st.PurgeDeletedConversation(f.ctx, convRow.ID.String(), graceCutoff)
+	require.NoError(t, err)
+	require.True(t, hookRan)
+	assert.Empty(t, res.ByProject, "rolled-back purge must report zero deleted rows")
+
+	// Rollback restores the conversation row and leaves participants + topic intact.
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, convRow.ID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, convRow.ID.String()))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, topicID))
+}
