@@ -28,7 +28,7 @@ Ask at most **3–4 questions** covering only what inspection could not settle:
 
 1. **The one job:** What single responsibility does this agent own? (Skip if already clear from the opening message.)
 2. **Track & concrete tools:** Is this a **coding** agent (repo, commits, PRs, tests) or a **non-coding** agent (research, triage, monitoring, ops)? Which exact MCP servers, CLIs, APIs, or conversations does it touch?
-3. **Wake posture:** On-demand interactive, recurring schedule (`scion schedule`), or event-driven (`scion triggers`)?
+3. **Wake posture:** On-demand interactive, recurring schedule (`scion schedule`), or event-driven (`scion trigger`)?
 4. **Name & voice (optional):** Propose a sensible kebab-case directory name and concise default voice; do not stall waiting on cosmetic preferences.
 
 Use `scion message --decisions-file` whenever options are concrete (for example, choosing a track, wake posture, or approval gate). Keep open-ended job descriptions in normal Markdown prose. Pick sensible defaults for reversible details, announce them, and move straight to drafting once the job is clear.
@@ -74,7 +74,7 @@ For optional fields (`model`, `default_harness_config`, `max_turns`, `max_durati
 
 When the new agent runs on a schedule or responds to events, apply these guardrails before emitting commands:
 
-- **Prefer events over dense polling:** Use `scion triggers` for GitHub, webhook, or chat events instead of high-frequency (`< 1h`) crons.
+- **Prefer events over dense polling:** Use `scion trigger` for GitHub, webhook, or chat events instead of high-frequency (`< 1h`) crons.
 - **Isolate recurring sweeps:** Run periodic checks on a dedicated agent rather than attaching a recurring schedule to a long interactive conversation whose context grows every wake.
 - **Quiet when nothing:** Include an explicit silent-exit rule in `agents.md` so empty sweeps do not spam users or conversations.
 - **Avoid duplicates:** Check existing schedules/triggers for overlapping jobs before creating new ones.
@@ -86,5 +86,5 @@ Do not hand off a template on file-write alone:
 1. **Validate the template:** Run the single-template validation checklist in `team-creation`'s `references/template-mechanics.md` (`schema_version: "1"`, kebab-case directory name, no forbidden fields, `SKILL.md` frontmatter `name == dir`, no local+URI collision, no unintended `system-prompt.md`).
 2. **Provision smoke (when URI skills or custom scripts are attached):** Start one cheap agent on a small model, have it list its harness skills directory and read the first 3 lines of expected `SKILL.md` files to confirm local + URI + platform skills resolved, then delete the smoke agent.
 3. **Sync with consent & live readback:** Tell the user before running `scion templates sync <name>` (syncing publishes at **project scope**). After syncing, verify the resolved template with `scion templates show <name>` or `scion templates list` rather than trusting only the write acknowledgement.
-4. **Operational wiring:** If the agent needs a schedule or trigger, emit exact, copyable `scion schedule create` or `scion triggers` commands — or wire them directly only after explicit user confirmation — instead of leaving `TODO` placeholders.
+4. **Operational wiring:** If the agent needs a schedule or trigger, emit exact, copyable `scion schedule create` / `scion schedule create-recurring` or `scion trigger create` commands — or wire them directly only after explicit user confirmation — instead of leaving `TODO` placeholders.
 5. **Stay available:** Summarize what was created, list any defaults inherited or assumed, and signal `sciontool status idle` so the user can iterate on the template.

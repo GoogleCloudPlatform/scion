@@ -253,7 +253,10 @@ func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
 		"explicit_workspace",
 		"config_dir",
 		"scion schedule",
-		"scion triggers",
+		"scion schedule create",
+		"scion schedule create-recurring",
+		"scion trigger",
+		"scion trigger create",
 	} {
 		if !strings.Contains(combined, want) {
 			t.Errorf("agent-designer instructions/skill missing required guidance %q", want)
@@ -262,11 +265,14 @@ func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
 
 	// Ensure no legacy terminology, staging fork names, internal paths, or nonexistent CLI subcommands leak into the bundled template.
 	allText := strings.ToLower(cfg + "\n" + agentsMD + "\n" + skillMD)
-	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/", "templates get"} {
+	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/", "templates get", "scion triggers"} {
 		if strings.Contains(allText, forbidden) {
 			t.Errorf("agent-designer template contains forbidden token %q", forbidden)
 		}
 	}
+
+	assertValidScionCLICommands(t, "agent-designer/agents.md", agentsMD)
+	assertValidScionCLICommands(t, "agent-designer/skills/agent-design/SKILL.md", skillMD)
 }
 
 func TestBuiltinHarnessConfigs(t *testing.T) {
@@ -753,6 +759,40 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 	}
 	if strings.Contains(mechText, "templates get") {
 		t.Errorf("team-creation/references/template-mechanics.md references nonexistent `templates get` subcommand")
+	}
+
+	teamSkillData, err := fs.ReadFile(fsys, "team-creation/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded team-creation/SKILL.md: %v", err)
+	}
+	assertValidScionCLICommands(t, "team-creation/SKILL.md", string(teamSkillData))
+	assertValidScionCLICommands(t, "team-creation/references/template-mechanics.md", string(mechData))
+}
+
+var backtickScionCmdRe = regexp.MustCompile("`scion\\s+([a-z0-9-]+)(?:\\s+([a-z0-9-]+))?")
+
+// assertValidScionCLICommands verifies that every backticked `scion <cmd> [<subcmd>]`
+// invocation in embedded template/skill prose uses a real CLI command and subcommand.
+func assertValidScionCLICommands(t *testing.T, file, content string) {
+	t.Helper()
+	validRoot := map[string]map[string]bool{
+		"harness-config": {"list": true},
+		"message":        {},
+		"schedule":       {"create": true, "create-recurring": true, "list": true},
+		"start":          {},
+		"templates":      {"list": true, "show": true, "sync": true},
+		"trigger":        {"create": true, "list": true},
+	}
+	for _, m := range backtickScionCmdRe.FindAllStringSubmatch(content, -1) {
+		root, sub := m[1], m[2]
+		subs, ok := validRoot[root]
+		if !ok {
+			t.Errorf("%s references unverified or nonexistent command `scion %s`", file, root)
+			continue
+		}
+		if sub != "" && len(subs) > 0 && !subs[sub] {
+			t.Errorf("%s references unverified or nonexistent subcommand `scion %s %s`", file, root, sub)
+		}
 	}
 }
 

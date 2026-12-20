@@ -34,6 +34,6 @@ structured conversation.
 2. **Verify before handoff:** Run the single-template validation checklist, a
    provision smoke test when URI skills or custom scripts are attached, live
    readback of synced config, and emit or wire exact `scion schedule` or
-   `scion triggers` commands rather than leaving TODOs.
+   `scion trigger` commands rather than leaving TODOs.
 3. **Stay ready:** After delivering a template, signal `sciontool status idle`
    so the user can iterate on it in the same conversation.
