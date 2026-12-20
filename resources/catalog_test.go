@@ -150,6 +150,124 @@ func TestBuiltinTemplates_ScionTutor(t *testing.T) {
 	}
 }
 
+func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
+	var designer *BundledResource
+	for i := range BuiltinTemplates() {
+		tmpl := BuiltinTemplates()[i]
+		if tmpl.Name == "agent-designer" {
+			designer = &tmpl
+			break
+		}
+	}
+	if designer == nil {
+		t.Fatal("agent-designer template not found in BuiltinTemplates()")
+	}
+
+	if designer.Kind != storage.ResourceKindTemplate {
+		t.Errorf("agent-designer kind = %q, want %q", designer.Kind, storage.ResourceKindTemplate)
+	}
+	if designer.Scope != "global" {
+		t.Errorf("agent-designer scope = %q, want %q", designer.Scope, "global")
+	}
+	if designer.ScopeID != "" {
+		t.Errorf("agent-designer scopeID = %q, want empty", designer.ScopeID)
+	}
+	if designer.Root != "agent-designer" {
+		t.Errorf("agent-designer root = %q, want %q", designer.Root, "agent-designer")
+	}
+	assertSourceURL(t, *designer)
+
+	for _, file := range []string{"scion-agent.yaml", "agents.md", "skills/agent-design/SKILL.md"} {
+		assertFileReadable(t, *designer, file)
+	}
+
+	// Must not bundle system-prompt.md or home/ (models its own best practice).
+	for _, absent := range []string{"system-prompt.md", "home"} {
+		if _, err := fs.Stat(designer.FS, path.Join(designer.Root, absent)); err == nil {
+			t.Errorf("agent-designer template must not bundle %q", absent)
+		}
+	}
+
+	read := func(name string) string {
+		t.Helper()
+		data, err := fs.ReadFile(designer.FS, path.Join(designer.Root, name))
+		if err != nil {
+			t.Fatalf("reading agent-designer/%s: %v", name, err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+
+	cfg := read("scion-agent.yaml")
+	for _, want := range []string{
+		`schema_version: "1"`,
+		"description:",
+		"agent_instructions: agents.md",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("agent-designer/scion-agent.yaml missing %q", want)
+		}
+	}
+	if strings.Contains(cfg, "system_prompt:") {
+		t.Errorf("agent-designer/scion-agent.yaml must not set system_prompt:\n%s", cfg)
+	}
+
+	agentsMD := read("agents.md")
+	skillMD := read("skills/agent-design/SKILL.md")
+
+	// Validate agentskills.io frontmatter on bundled skills/agent-design/SKILL.md.
+	front, _, ok := strings.Cut(strings.TrimPrefix(skillMD, "---\n"), "\n---\n")
+	if !strings.HasPrefix(skillMD, "---\n") || !ok {
+		t.Fatalf("agent-designer/skills/agent-design/SKILL.md has no frontmatter block")
+	}
+	if !strings.Contains("\n"+front+"\n", "\nname: agent-design\n") {
+		t.Errorf("agent-design SKILL.md frontmatter missing exact name: agent-design:\n%s", front)
+	}
+	if !strings.Contains(front, "description:") {
+		t.Errorf("agent-design SKILL.md frontmatter missing description:\n%s", front)
+	}
+
+	// Ensure only the agent-design skill is bundled in Phase 1 (audit skills deferred).
+	skillEntries, err := fs.ReadDir(designer.FS, path.Join(designer.Root, "skills"))
+	if err != nil {
+		t.Fatalf("reading agent-designer/skills: %v", err)
+	}
+	if len(skillEntries) != 1 || skillEntries[0].Name() != "agent-design" {
+		var names []string
+		for _, e := range skillEntries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("agent-designer/skills contains %v, want only [agent-design]", names)
+	}
+
+	combined := strings.Join(strings.Fields(agentsMD+"\n"+skillMD), " ")
+	for _, want := range []string{
+		"team-creation",
+		"references/template-mechanics.md",
+		"references/skill-uris.md",
+		"references/porting.md",
+		"--decisions-file",
+		"scion templates sync",
+		"sciontool status idle",
+		"schema_version",
+		"explicit_workspace",
+		"config_dir",
+		"scion schedule",
+		"scion triggers",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Errorf("agent-designer instructions/skill missing required guidance %q", want)
+		}
+	}
+
+	// Ensure no legacy terminology, staging fork names, or internal paths leak into the bundled template.
+	allText := strings.ToLower(cfg + "\n" + agentsMD + "\n" + skillMD)
+	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/"} {
+		if strings.Contains(allText, forbidden) {
+			t.Errorf("agent-designer template contains forbidden token %q", forbidden)
+		}
+	}
+}
+
 func TestBuiltinHarnessConfigs(t *testing.T) {
 	configs := BuiltinHarnessConfigs()
 
@@ -575,6 +693,7 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 
 	required := []string{
 		"team-creation/SKILL.md",
+		"team-creation/references/template-mechanics.md",
 		"team-creation/references/skill-uris.md",
 		"team-creation/references/porting.md",
 		"team-creation/references/host-primitive-map.md",

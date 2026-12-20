@@ -58,6 +58,22 @@ func TestMaterializeBundledResources_SeedsAllResources(t *testing.T) {
 		}
 	}
 
+	// Verify the agent-designer built-in template was seeded with its instructions and bundled skill.
+	designerDir := filepath.Join(globalDir, "templates", "agent-designer")
+	for _, name := range []string{"scion-agent.yaml", "agents.md", filepath.Join("skills", "agent-design", "SKILL.md")} {
+		info, err := os.Stat(filepath.Join(designerDir, name))
+		if err != nil {
+			t.Errorf("expected %s in agent-designer template: %v", name, err)
+		} else if info.Size() == 0 {
+			t.Errorf("expected %s in agent-designer template to be non-empty", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(designerDir, "system-prompt.md")); err == nil {
+		t.Error("expected system-prompt.md not to be seeded in agent-designer template, but it exists")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("unexpected error checking agent-designer system-prompt.md: %v", err)
+	}
+
 	// Verify all bundled harness-configs were seeded.
 	for _, res := range resources.BuiltinHarnessConfigs() {
 		configPath := filepath.Join(globalDir, "harness-configs", res.Name, "config.yaml")
