@@ -53,6 +53,29 @@ describe('StateManager project chat subjects', () => {
     const detail = (groups.mock.calls[0]?.[0] as CustomEvent).detail as { data: unknown };
     expect(detail.data).toEqual({ projectId: 'p1', action: 'created', group });
   });
+
+  it('routes project.{id}.chat.participant to chat-participant-updated', () => {
+    const sm = new StateManager();
+    const participants = vi.fn();
+    const topic = vi.fn();
+    sm.addEventListener('chat-participant-updated', participants);
+    sm.addEventListener('chat-topic-updated', topic);
+
+    const payload = {
+      conversationId: 'conv-1',
+      projectId: 'p1',
+      topicKey: 'topic-1',
+      principalKind: 'agent',
+      principalId: 'agent-1',
+      action: 'removed',
+    };
+    emit(sm, 'project.p1.chat.participant', payload);
+
+    expect(topic).not.toHaveBeenCalled();
+    expect(participants).toHaveBeenCalledTimes(1);
+    const detail = (participants.mock.calls[0]?.[0] as CustomEvent).detail as { data: unknown };
+    expect(detail.data).toEqual(payload);
+  });
 });
 
 describe('StateManager user-scoped chat subjects', () => {

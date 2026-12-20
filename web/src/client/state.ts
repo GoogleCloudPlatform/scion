@@ -529,6 +529,7 @@ export type StateEventType =
   | 'chat-message-received'
   | 'chat-topic-updated'
   | 'chat-thread-group-updated'
+  | 'chat-participant-updated'
   | 'chat-presence-updated'
   | 'chat-typing-received'
   | 'chat-read-state-updated'
@@ -1112,6 +1113,9 @@ export class StateManager extends EventTarget {
         } else if (chatEventType === 'thread_group') {
           // Project thread groups (ptone/scion#4424): {action, group}.
           this.notifyWithData('chat-thread-group-updated', chatDetail);
+        } else if (chatEventType === 'participant') {
+          // Group conversation participant changes: {conversationId, projectId, topicKey?, principalKind, principalId, action}.
+          this.notifyWithData('chat-participant-updated', chatDetail);
         } else if (chatEventType === 'presence') {
           this.notifyWithData('chat-presence-updated', chatDetail);
         } else if (chatEventType === 'typing') {
