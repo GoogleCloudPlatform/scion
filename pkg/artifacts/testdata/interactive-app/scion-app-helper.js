@@ -291,6 +291,29 @@
     true
   );
 
+  document.addEventListener(
+    "keydown",
+    function (e) {
+      if (!reviewEnabled) return;
+      if (!(e.shiftKey && e.key === "F10")) return;
+      var active = document.activeElement;
+      var target = active && active.closest ? active.closest("[data-review-id]") : null;
+      if (!target) return;
+      e.preventDefault();
+      var tag = target.getAttribute("data-review-id") || "";
+      var r = rectPayload(target.getBoundingClientRect());
+      postReview({
+        type: "selection",
+        selectionKind: "element",
+        file: currentFileName(),
+        tag: tag,
+        excerpt: "",
+        rects: r ? [r] : []
+      });
+    },
+    true
+  );
+
   window.addEventListener("message", function (e) {
     var data = e && e.data;
     if (!data || typeof data !== "object" || data.type !== APP_BOOTSTRAP_TYPE) return;
