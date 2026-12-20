@@ -130,7 +130,9 @@ CREATE TABLE IF NOT EXISTS discord_pending_ask_users (
 	project_id TEXT NOT NULL DEFAULT '',
 	choices TEXT NOT NULL DEFAULT '[]',
 	expires_at TIMESTAMPTZ NOT NULL,
-	responded BOOLEAN NOT NULL DEFAULT FALSE
+	responded BOOLEAN NOT NULL DEFAULT FALSE,
+	is_dm BOOLEAN NOT NULL DEFAULT FALSE,
+	recipient_discord_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS discord_callback_lookups (
@@ -166,6 +168,8 @@ CREATE TABLE IF NOT EXISTS discord_thread_defaults (
 func (s *postgresStore) migrateSchema() {
 	migrations := []string{
 		`ALTER TABLE discord_channel_links ADD COLUMN IF NOT EXISTS guild_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE discord_pending_ask_users ADD COLUMN IF NOT EXISTS is_dm BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE discord_pending_ask_users ADD COLUMN IF NOT EXISTS recipient_discord_id TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, m := range migrations {
 		if _, err := s.db.Exec(m); err != nil {
@@ -497,26 +501,27 @@ func (s *postgresStore) CreatePendingAskUser(ctx context.Context, req *PendingAs
 		return fmt.Errorf("marshal choices: %w", err)
 	}
 	const q = `
-INSERT INTO discord_pending_ask_users (request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO discord_pending_ask_users (request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded, is_dm, recipient_discord_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT(request_id) DO UPDATE SET
 	message_id=EXCLUDED.message_id, channel_id=EXCLUDED.channel_id, agent_slug=EXCLUDED.agent_slug,
 	project_id=EXCLUDED.project_id, choices=EXCLUDED.choices, expires_at=EXCLUDED.expires_at,
-	responded=EXCLUDED.responded`
+	responded=EXCLUDED.responded, is_dm=EXCLUDED.is_dm, recipient_discord_id=EXCLUDED.recipient_discord_id`
 	_, err = s.db.ExecContext(ctx, q,
 		req.RequestID, req.MessageID, req.ChannelID,
 		req.AgentSlug, req.ProjectID, string(choicesJSON),
-		req.ExpiresAt.UTC(), req.Responded)
+		req.ExpiresAt.UTC(), req.Responded,
+		req.IsDM, req.RecipientDiscordID)
 	return err
 }
 
 func (s *postgresStore) GetPendingAskUser(ctx context.Context, requestID string) (*PendingAskUser, error) {
-	const q = `SELECT request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded FROM discord_pending_ask_users WHERE request_id = $1`
+	const q = `SELECT request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded, is_dm, recipient_discord_id FROM discord_pending_ask_users WHERE request_id = $1`
 	row := s.db.QueryRowContext(ctx, q, requestID)
 
 	var p PendingAskUser
 	var choicesJSON string
-	err := row.Scan(&p.RequestID, &p.MessageID, &p.ChannelID, &p.AgentSlug, &p.ProjectID, &choicesJSON, &p.ExpiresAt, &p.Responded)
+	err := row.Scan(&p.RequestID, &p.MessageID, &p.ChannelID, &p.AgentSlug, &p.ProjectID, &choicesJSON, &p.ExpiresAt, &p.Responded, &p.IsDM, &p.RecipientDiscordID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
