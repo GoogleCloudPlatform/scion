@@ -367,8 +367,11 @@ describe('agent detail header labels', () => {
     ]);
     expect(labelsEl!.querySelector('.header-labels-more')).toBeNull();
 
-    // Positioned immediately left of <scion-message-mode-badge>.
-    expect(labelsEl!.nextElementSibling?.tagName.toLowerCase()).toBe('scion-message-mode-badge');
+    // Positioned immediately left of <scion-message-mode-badge>, which uses
+    // the compact small size to match the Current State phase badge.
+    const modeBadge = labelsEl!.nextElementSibling;
+    expect(modeBadge?.tagName.toLowerCase()).toBe('scion-message-mode-badge');
+    expect(modeBadge?.getAttribute('size')).toBe('small');
   });
 
   it('renders first 3 labels inline and puts all remaining labels in the +N more tooltip', () => {

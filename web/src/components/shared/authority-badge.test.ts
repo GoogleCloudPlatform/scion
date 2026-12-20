@@ -32,10 +32,11 @@ describe('scion-authority-badge', () => {
     return el;
   }
 
-  it('renders nothing for live, unrecorded or no state', async () => {
+  it('renders nothing and hides host for live, unrecorded or no state', async () => {
     for (const a of [null, { state: 'live' }, { state: 'unrecorded' }]) {
       const el = await render(a);
       expect(el.shadowRoot?.querySelector('sl-badge')).toBeNull();
+      expect(el.hasAttribute('hidden')).toBe(true);
     }
   });
 
@@ -45,6 +46,7 @@ describe('scion-authority-badge', () => {
       cause: 'delegator_deleted',
       principal: { kind: 'agent', id: 'a-1', deleted: true },
     });
+    expect(el.hasAttribute('hidden')).toBe(false);
     const badge = el.shadowRoot?.querySelector('sl-badge');
     expect(badge?.textContent?.trim()).toBe('Orphaned');
     expect(badge?.getAttribute('variant')).toBe('warning');
@@ -62,5 +64,6 @@ describe('scion-authority-badge', () => {
     el.authority = { state: 'live' };
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('sl-badge')).toBeNull();
+    expect(el.hasAttribute('hidden')).toBe(true);
   });
 });

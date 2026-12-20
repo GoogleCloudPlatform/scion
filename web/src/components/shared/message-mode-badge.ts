@@ -62,6 +62,7 @@ export class ScionMessageModeBadge extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 0.375rem;
+      line-height: 1.25;
       padding: 0.125rem 0.5rem;
       border-radius: 9999px;
       font-weight: 500;
@@ -76,7 +77,7 @@ export class ScionMessageModeBadge extends LitElement {
     }
 
     .badge.small sl-icon {
-      font-size: 0.875rem;
+      font-size: 1em;
     }
 
     .badge.medium {
@@ -88,28 +89,28 @@ export class ScionMessageModeBadge extends LitElement {
       font-size: 1rem;
     }
 
-    /* Color variants — background tint + border + text */
+    /* Color variants — background tint + subtle border + text */
     .badge.success {
       background: var(--sl-color-success-100);
-      border-color: var(--sl-color-success-600);
+      border-color: var(--sl-color-success-300);
       color: var(--sl-color-success-600);
     }
 
     .badge.primary {
       background: var(--sl-color-primary-100);
-      border-color: var(--sl-color-primary-600);
+      border-color: var(--sl-color-primary-300);
       color: var(--sl-color-primary-600);
     }
 
     .badge.warning {
       background: var(--sl-color-warning-100);
-      border-color: var(--sl-color-warning-600);
+      border-color: var(--sl-color-warning-300);
       color: var(--sl-color-warning-600);
     }
 
     .badge.danger {
       background: var(--sl-color-danger-100);
-      border-color: var(--sl-color-danger-600);
+      border-color: var(--sl-color-danger-300);
       color: var(--sl-color-danger-600);
     }
   `;

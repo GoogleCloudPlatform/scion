@@ -114,6 +114,7 @@ export class ScionDetailHeader extends LitElement {
        line (the group page's tile). */
     .header-title-text {
       display: flex;
+      flex: 1 1 0;
       flex-wrap: wrap;
       align-items: center;
       align-self: stretch;
@@ -146,7 +147,7 @@ export class ScionDetailHeader extends LitElement {
     return html`
       <div class="back" part="back"><slot name="back"></slot></div>
       <div class="header" part="header">
-        <div class="header-info">
+        <div class="header-info" part="info">
           <div class="header-title">
             <slot name="icon"></slot>
             <div class="header-title-text">
