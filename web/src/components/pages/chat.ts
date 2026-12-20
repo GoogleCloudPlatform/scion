@@ -7815,16 +7815,18 @@ export class ScionPageChat extends LitElement {
     if (conv.isDM) {
       if (conv.peerKind !== 'agent') return null;
       const peerId = conv.peerId || '';
-      if (peerId && stateManager.getDeletedAgentIds().has(peerId)) return null;
+      if (peerId && stateManager.getDeletedAgentIds?.().has(peerId)) return null;
       const member = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
       const raw =
-        member?.avatar ?? (peerId ? stateManager.getAgent(peerId)?.avatar : undefined) ?? conv.peerAvatar;
+        member?.avatar ??
+        (peerId ? stateManager.getAgent?.(peerId)?.avatar : undefined) ??
+        conv.peerAvatar;
       const resolved = resolveRenderableAvatar(raw);
       return resolved ? { avatar: resolved, seed: peerId || conv.peerName } : null;
     }
     if (!conv.defaultAgent) return null;
     const member = this.findDefaultAgentMember(conv.defaultAgent);
-    if (!member || stateManager.getDeletedAgentIds().has(member.id)) return null;
+    if (!member || stateManager.getDeletedAgentIds?.().has(member.id)) return null;
     const resolved = resolveRenderableAvatar(member.avatar);
     return resolved ? { avatar: resolved, seed: member.id } : null;
   }

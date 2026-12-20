@@ -91,6 +91,7 @@ async function clear(el: ScionAgentConfigForm, key: string) {
 
 const ALL_CREATE_KEYS = [
   'branch',
+  'avatar',
   'config.model',
   'config.thinking_level',
   'config.image',
@@ -175,6 +176,19 @@ const ROUND_TRIPS: Array<{
     name: 'branch',
     act: (el) => type(el, 'branch', ' feat/x '),
     top: { branch: 'feat/x' },
+  },
+  {
+    key: 'avatar',
+    name: 'avatar',
+    act: async (el) => {
+      await pick(el, 'avatar', 'crab');
+      const honeyBtn = Array.from(
+        field(el, 'avatar').querySelectorAll<HTMLButtonElement>('.avatar-finish-btn')
+      ).find((b) => b.textContent?.includes('Honey'));
+      honeyBtn!.click();
+      await el.updateComplete;
+    },
+    top: { avatar: { family: 'pocket-bots', body: 'crab', palette: 'honey' } },
   },
   {
     key: 'config.model',

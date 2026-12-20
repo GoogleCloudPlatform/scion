@@ -68,9 +68,19 @@ import type {
   CapabilityField,
   HarnessAdvancedCapabilities,
   MessageMode,
+  ResolvedAgentAvatar,
   SecretType,
   TelemetryConfig,
 } from '../../shared/types.js';
+import './avatars/agent-avatar.js';
+import {
+  POCKET_BOT_BODIES,
+  POCKET_BOT_BODY_IDS,
+  isPocketBotBodyId,
+} from './avatars/pocket-bots.js';
+import { POCKET_BOT_FINISH_IDS, POCKET_BOT_FINISHES } from './avatars/pocket-bots-palettes.js';
+import { resolveRenderableAvatar } from './avatars/resolve.js';
+import type { PocketBotBodyId, PocketBotFinishId } from './avatars/types.js';
 import {
   emptyAgentSecretRow,
   isAgentSecretRowEmpty,
@@ -274,6 +284,8 @@ export interface AgentConfigTopLevel {
   explicitTimezone?: string;
   /** Edit mode only (when lifecycle.never_suspend is on): "auto" or "never". */
   suspendPolicy?: AgentSuspendPolicy;
+  /** Optional explicit avatar assignment (family, body, palette). Omitted for Auto. */
+  avatar?: { family: string; body: string; palette: string };
 }
 
 /**
@@ -314,6 +326,8 @@ export interface AgentConfigEditValues {
   fixed?: Record<string, string> | undefined;
   /** The agent's detail page, linked from read-only fields. */
   detailHref?: string | undefined;
+  /** The agent's current resolved avatar (when Hub avatars are enabled). */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 /** A choice of a select control. */
@@ -381,6 +395,7 @@ export type AgentConfigFieldDef = AgentConfigFieldBase &
           | 'name'
           | 'timezone'
           | 'suspend-policy'
+          | 'avatar'
           | 'fixed';
       }
   );
@@ -525,6 +540,15 @@ export const AGENT_CONFIG_FIELDS: ReadonlyArray<AgentConfigFieldDef> = [
     label: 'Branch',
     tier: 'TX',
     help: "Git branch for this agent's workspace; defaults to the agent name.",
+  },
+  {
+    key: 'avatar',
+    control: 'avatar',
+    editabilityKey: 'name',
+    tab: 'general',
+    label: 'Avatar',
+    tier: 'T0',
+    help: 'Auto lets the Hub assign a unique Pocket Bot for this project, or choose a specific character and finish.',
   },
   {
     key: 'config.model',
@@ -991,6 +1015,7 @@ export class ScionAgentConfigForm extends LitElement {
   @state() private autoExpose: AutoExposeDraft | null = null;
   @state() private envEntries: EnvEntry[] | null = null;
   @state() private labelEntries: Array<{ key: string; value: string }> | null = null;
+  @state() private avatarDraft: { body: PocketBotBodyId; palette: PocketBotFinishId } | null = null;
   @state() private mcpServersDraft: Record<string, AgentMCPServerConfig> | null = null;
   @state() private mcpServersErrors: string[] = [];
   @state() private skillRows: Array<{ uri: string; error?: string | undefined }> = [];
@@ -1106,6 +1131,8 @@ export class ScionAgentConfigForm extends LitElement {
         return this.envEntries !== null;
       case 'labels':
         return this.labelEntries !== null;
+      case 'avatar':
+        return this.avatarDraft !== null;
       case 'mcp-servers':
         return this.mcpServersDraft !== null;
       case 'fixed':
@@ -1290,6 +1317,16 @@ export class ScionAgentConfigForm extends LitElement {
           }
           break;
         }
+        case 'avatar': {
+          if (this.avatarDraft) {
+            out.avatar = {
+              family: 'pocket-bots',
+              body: this.avatarDraft.body,
+              palette: this.avatarDraft.palette,
+            };
+          }
+          break;
+        }
         case 'gcp-identity': {
           const v = this.gcpIdentity?.toRequest();
           if (v) out.gcp_identity = v;
@@ -1395,6 +1432,7 @@ export class ScionAgentConfigForm extends LitElement {
     this.autoExpose = null;
     this.envEntries = null;
     this.labelEntries = null;
+    this.avatarDraft = null;
     this.mcpServersDraft = null;
     this.mcpServersErrors = [];
     this.skillRows = [];
@@ -1863,6 +1901,9 @@ export class ScionAgentConfigForm extends LitElement {
       case 'suspend-policy':
         control = this.renderSuspendPolicy(f, off, d, id);
         break;
+      case 'avatar':
+        control = this.renderAvatar(off, id);
+        break;
       case 'resources':
         control = this.renderResources(off, st.disposition === 'held');
         break;
@@ -1984,6 +2025,101 @@ export class ScionAgentConfigForm extends LitElement {
    * Never suspend toggle: switches between "never" and "auto" (T0 metadata,
    * immediate in any phase).
    */
+  private selectAvatarBody(body: string): void {
+    if (!body) {
+      this.avatarDraft = null;
+      this.emitChange();
+      return;
+    }
+    if (!isPocketBotBodyId(body)) return;
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const palette: PocketBotFinishId =
+      this.avatarDraft?.palette ?? existing?.finish ?? POCKET_BOT_BODIES[body].defaultFinish;
+    if (existing && existing.body === body && existing.finish === palette) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = { body, palette };
+    }
+    this.emitChange();
+  }
+
+  private selectAvatarFinish(palette: PocketBotFinishId): void {
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const body: PocketBotBodyId = this.avatarDraft?.body ?? existing?.body ?? 'pip';
+    if (existing && existing.body === body && existing.finish === palette) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = { body, palette };
+    }
+    this.emitChange();
+  }
+
+  private renderAvatar(off: boolean, id: string): TemplateResult {
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const activeBody: PocketBotBodyId | '' = this.avatarDraft?.body ?? existing?.body ?? '';
+    const activeFinish: PocketBotFinishId | '' =
+      this.avatarDraft?.palette ?? existing?.finish ?? '';
+    const autoLabel = this.mode === 'edit' && existing ? 'Keep current' : 'Auto (assigned by Hub)';
+
+    return html`
+      <div class="avatar-picker" data-testid="avatar-picker">
+        <div
+          class="avatar-preview ${activeBody ? 'has-avatar' : ''}"
+          title=${activeBody ? POCKET_BOT_BODIES[activeBody].name : autoLabel}
+        >
+          ${activeBody && activeFinish
+            ? html`<scion-agent-avatar
+                family="pocket-bots"
+                body=${activeBody}
+                finish=${activeFinish}
+                placement="conversation"
+                size="56"
+                state="static"
+              ></scion-agent-avatar>`
+            : html`<sl-icon name="cpu" aria-hidden="true"></sl-icon>`}
+        </div>
+        <div class="avatar-picker-controls">
+          <sl-select
+            id=${id}
+            label="Character"
+            size="small"
+            hoist
+            .value=${activeBody}
+            ?disabled=${off}
+            @sl-change=${(e: Event) =>
+              this.selectAvatarBody((e.target as HTMLElement & { value: string }).value)}
+          >
+            <sl-option value="">${autoLabel}</sl-option>
+            ${POCKET_BOT_BODY_IDS.map(
+              (bodyId) =>
+                html`<sl-option value=${bodyId}>${POCKET_BOT_BODIES[bodyId].name}</sl-option>`
+            )}
+          </sl-select>
+          <div class="avatar-finish-row" role="group" aria-label="Avatar finish">
+            ${POCKET_BOT_FINISH_IDS.map(
+              (finishId) => html`
+                <button
+                  type="button"
+                  class="avatar-finish-btn ${activeFinish === finishId ? 'selected' : ''}"
+                  aria-pressed=${activeFinish === finishId ? 'true' : 'false'}
+                  ?disabled=${off}
+                  @click=${() => this.selectAvatarFinish(finishId)}
+                >
+                  <span
+                    class="avatar-finish-dot"
+                    style="background:${POCKET_BOT_FINISHES[finishId].enamel}"
+                    aria-hidden="true"
+                  ></span>
+                  <span>${POCKET_BOT_FINISHES[finishId].label}</span>
+                </button>
+              `
+            )}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderSuspendPolicy(
     f: AgentConfigFieldDef,
     off: boolean,
@@ -3167,6 +3303,92 @@ export class ScionAgentConfigForm extends LitElement {
       .group.card .sub-label,
       .group.card .env-readonly {
         color: var(--scion-text-muted, #64748b);
+      }
+
+      .avatar-picker {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.875rem;
+        flex-wrap: wrap;
+      }
+
+      .avatar-preview {
+        width: 64px;
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px dashed var(--scion-border, #cbd5e1);
+        border-radius: var(--scion-radius, 6px);
+        background: var(--scion-bg-subtle, #f8fafc);
+        color: var(--scion-text-muted, #64748b);
+        flex-shrink: 0;
+      }
+
+      .avatar-preview.has-avatar {
+        border-style: solid;
+      }
+
+      .avatar-preview sl-icon {
+        font-size: 1.5rem;
+      }
+
+      .avatar-picker-controls {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        flex: 1 1 14rem;
+        min-width: 0;
+      }
+
+      .avatar-finish-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+
+      .avatar-finish-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.25rem 0.5rem;
+        border: 1px solid var(--scion-border, #cbd5e1);
+        border-radius: var(--scion-radius-sm, 4px);
+        background: var(--scion-surface, #ffffff);
+        color: var(--scion-text, #1e293b);
+        font-size: 0.8125rem;
+        font-family: inherit;
+        cursor: pointer;
+        transition:
+          border-color 0.15s ease,
+          background 0.15s ease;
+      }
+
+      .avatar-finish-btn:hover:not(:disabled) {
+        background: var(--scion-bg-subtle, #f1f5f9);
+      }
+
+      .avatar-finish-btn.selected {
+        border-color: var(--scion-primary, #3b82f6);
+        background: var(--scion-primary-tint, #eff6ff);
+        font-weight: 600;
+      }
+
+      .avatar-finish-btn:focus-visible {
+        outline: 2px solid var(--scion-primary, #3b82f6);
+        outline-offset: 1px;
+      }
+
+      .avatar-finish-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .avatar-finish-dot {
+        width: 0.625rem;
+        height: 0.625rem;
+        border-radius: 50%;
+        flex-shrink: 0;
       }
     `,
   ];

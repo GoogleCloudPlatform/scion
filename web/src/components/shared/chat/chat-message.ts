@@ -4856,24 +4856,26 @@ export class ScionChatMessage extends LitElement {
                       >
                         ${this.getInitials()}
                       </div>`}
-                <div class="bubble-header">
-                  <span
-                    class="sender-name${this.senderDeleted ? ' deleted' : ''}"
-                    title=${this.senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
-                    >${this.senderName || this.sender}</span
-                  >
-                  ${this.senderProjectSlug
-                    ? html`<span class="cross-project-label">${this.senderProjectSlug}</span>`
-                    : nothing}
-                  ${this.routedTo
-                    ? html`<span class="routed-to"> &rarr; ${this.routedTo}</span>`
-                    : nothing}
-                  <span class="msg-time" title=${this.formatTimeTitle()}>${this.formatTime()}</span>
-                  ${this.editedAt ? html`<span class="edited-label">(edited)</span>` : nothing}
-                  ${this.renderStarIndicator()}
+                  <div class="bubble-header">
+                    <span
+                      class="sender-name${this.senderDeleted ? ' deleted' : ''}"
+                      title=${this.senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
+                      >${this.senderName || this.sender}</span
+                    >
+                    ${this.senderProjectSlug
+                      ? html`<span class="cross-project-label">${this.senderProjectSlug}</span>`
+                      : nothing}
+                    ${this.routedTo
+                      ? html`<span class="routed-to"> &rarr; ${this.routedTo}</span>`
+                      : nothing}
+                    <span class="msg-time" title=${this.formatTimeTitle()}
+                      >${this.formatTime()}</span
+                    >
+                    ${this.editedAt ? html`<span class="edited-label">(edited)</span>` : nothing}
+                    ${this.renderStarIndicator()}
+                  </div>
                 </div>
-              </div>
-            `;
+              `;
             })()
           : nothing}
         <div

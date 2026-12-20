@@ -286,4 +286,109 @@ describe('scion-chat-thread does not mutate its parent-owned defaultAgent proper
     expect(events).toEqual(['agent-ctx']);
     expect(el.defaultAgent).toBe('agent-old');
   });
+
+  it('updates and clears group conversation hero immediately on default-agent-changed without navigation', () => {
+    const { page, clickThread } = setupPageWithRail();
+    const pageWithHero = page as unknown as {
+      v2AgentMembers: Array<{
+        id: string;
+        kind: 'agent';
+        displayName: string;
+        slug: string;
+        avatar?: { family: string; version: string; body: string; palette: string };
+      }>;
+      v2Conversation: {
+        conversationKey: string;
+        projectId: string;
+        projectSlug: string;
+        threadName: string;
+        defaultAgent: string;
+        isDM: boolean;
+        peerName: string;
+        peerId: string;
+        peerKind: 'user' | 'agent';
+      } | null;
+      resolveConversationHero: (
+        conv: unknown
+      ) => { avatar: { family: string; body: string; finish: string }; seed: string } | null;
+      handleDefaultAgentChanged: (e: CustomEvent) => void;
+    };
+
+    pageWithHero.v2AgentMembers = [
+      {
+        id: 'a-old',
+        kind: 'agent',
+        displayName: 'Agent Old',
+        slug: 'agent-old',
+        avatar: { family: 'pocket-bots', version: '1', body: 'pip', palette: 'jade' },
+      },
+      {
+        id: 'a-new',
+        kind: 'agent',
+        displayName: 'Agent New',
+        slug: 'agent-new',
+        avatar: { family: 'pocket-bots', version: '1', body: 'rotor', palette: 'honey' },
+      },
+    ];
+
+    clickThread('topic-a');
+    expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toEqual({
+      avatar: { family: 'pocket-bots', body: 'pip', finish: 'jade' },
+      seed: 'a-old',
+    });
+
+    // Switching default agent updates hero immediately without navigation
+    pageWithHero.handleDefaultAgentChanged(
+      new CustomEvent('default-agent-changed', { detail: { defaultAgent: 'agent-new' } })
+    );
+    expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toEqual({
+      avatar: { family: 'pocket-bots', body: 'rotor', finish: 'honey' },
+      seed: 'a-new',
+    });
+
+    // Removing default agent clears hero immediately
+    pageWithHero.handleDefaultAgentChanged(
+      new CustomEvent('default-agent-changed', { detail: { defaultAgent: '' } })
+    );
+    expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toBeNull();
+
+    // Invisible / missing default agent omits hero
+    pageWithHero.handleDefaultAgentChanged(
+      new CustomEvent('default-agent-changed', { detail: { defaultAgent: 'agent-hidden' } })
+    );
+    expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toBeNull();
+
+    // Human DM omits hero
+    expect(
+      pageWithHero.resolveConversationHero({
+        conversationKey: 'dm:user:u1:user:u2',
+        projectId: '',
+        projectSlug: '',
+        threadName: '',
+        defaultAgent: '',
+        isDM: true,
+        peerName: 'Alice',
+        peerId: 'u2',
+        peerKind: 'user',
+      })
+    ).toBeNull();
+
+    // Agent DM resolves peer hero
+    expect(
+      pageWithHero.resolveConversationHero({
+        conversationKey: 'dm:user:u1:agent:a-old',
+        projectId: 'proj-1',
+        projectSlug: 'proj',
+        threadName: '',
+        defaultAgent: '',
+        isDM: true,
+        peerName: 'Agent Old',
+        peerId: 'a-old',
+        peerKind: 'agent',
+      })
+    ).toEqual({
+      avatar: { family: 'pocket-bots', body: 'pip', finish: 'jade' },
+      seed: 'a-old',
+    });
+  });
 });

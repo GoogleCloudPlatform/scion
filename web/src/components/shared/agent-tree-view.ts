@@ -1695,10 +1695,7 @@ export class ScionAgentTreeView extends LitElement {
                   </span>`
                 : nothing;
             })()}
-            <span
-              class="mode-icon"
-              style="color: var(--sl-color-${modeDisplay.color}-600);"
-            >
+            <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
               <sl-icon name=${modeDisplay.icon}></sl-icon>
             </span>
           </span>

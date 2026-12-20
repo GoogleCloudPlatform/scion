@@ -123,11 +123,7 @@ export function resolveAgentRailState(
   const activity = (a.activity || '').toLowerCase();
   const badgeStatus = (agentMemberBadgeStatus(a) || '').toLowerCase();
 
-  if (
-    phase === 'error' ||
-    ERROR_STATUSES.has(activity) ||
-    ERROR_STATUSES.has(badgeStatus)
-  ) {
+  if (phase === 'error' || ERROR_STATUSES.has(activity) || ERROR_STATUSES.has(badgeStatus)) {
     return 'error';
   }
   if (phase === 'suspended' || badgeStatus === 'suspended') {

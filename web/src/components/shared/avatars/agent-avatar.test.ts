@@ -375,14 +375,29 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     expect(resolveRenderableAvatar(undefined)).toBeNull();
     expect(resolveRenderableAvatar(null)).toBeNull();
     expect(
-      resolveRenderableAvatar({ family: 'unknown-pack', version: '1', body: 'pip', palette: 'jade' })
+      resolveRenderableAvatar({
+        family: 'unknown-pack',
+        version: '1',
+        body: 'pip',
+        palette: 'jade',
+      })
     ).toBeNull();
     expect(
-      resolveRenderableAvatar({ family: 'pocket-bots', version: '1', body: 'bogus', palette: 'jade' })
+      resolveRenderableAvatar({
+        family: 'pocket-bots',
+        version: '1',
+        body: 'bogus',
+        palette: 'jade',
+      })
     ).toBeNull();
 
     expect(
-      resolveRenderableAvatar({ family: 'pocket-bots', version: '1', body: 'crab', palette: 'honey' })
+      resolveRenderableAvatar({
+        family: 'pocket-bots',
+        version: '1',
+        body: 'crab',
+        palette: 'honey',
+      })
     ).toEqual({ family: 'pocket-bots', body: 'crab', finish: 'honey' });
 
     // Unknown palette falls back to the body default finish

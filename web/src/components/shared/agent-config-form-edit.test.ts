@@ -676,6 +676,7 @@ const EDIT_CLEAR_SWEEP: Record<
   'config.resources': 'undo',
   'config.env': 'editor',
   labels: 'editor',
+  avatar: 'editor',
   'config.mcp_servers': 'editor',
 };
 

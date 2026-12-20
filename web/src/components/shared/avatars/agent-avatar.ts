@@ -24,7 +24,15 @@
  * gating, and offscreen animation suspension.
  */
 
-import { LitElement, html, svg, css, nothing, type PropertyValues, type SVGTemplateResult } from 'lit';
+import {
+  LitElement,
+  html,
+  svg,
+  css,
+  nothing,
+  type PropertyValues,
+  type SVGTemplateResult,
+} from 'lit';
 import { customElement, property, state as litState } from 'lit/decorators.js';
 
 import { getPocketBotBody } from './pocket-bots.js';
