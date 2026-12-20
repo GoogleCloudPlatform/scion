@@ -200,12 +200,19 @@ func (h *CloudHandler) Handle(_ context.Context, r slog.Record) error {
 		target[group] = sub
 		target = sub
 	}
+	topLevel := len(h.groups) == 0
 	for _, a := range h.attrs {
+		if topLevel {
+			a = renameTopLevelMessageAttr(a)
+		}
 		addAttrToMap(target, a)
 	}
 
 	// Add record attrs
 	r.Attrs(func(a slog.Attr) bool {
+		if topLevel {
+			a = renameTopLevelMessageAttr(a)
+		}
 		addAttrToMap(target, a)
 		return true
 	})
@@ -374,6 +381,27 @@ func slogLevelToSeverity(level slog.Level) gcplog.Severity {
 	default:
 		return gcplog.Debug
 	}
+}
+
+// renameTopLevelMessageAttr renames a top-level "message" attribute (directly
+// or inside an inlined empty-key group) to gcpAttrMessageKey so it does not
+// overwrite CloudHandler's payload["message"] set from r.Message.
+func renameTopLevelMessageAttr(a slog.Attr) slog.Attr {
+	if a.Key == GCPKeyMessage {
+		return slog.Attr{Key: gcpAttrMessageKey, Value: a.Value}
+	}
+	if a.Key == "" {
+		v := a.Value.Resolve()
+		if v.Kind() == slog.KindGroup {
+			members := v.Group()
+			renamed := make([]slog.Attr, len(members))
+			for i, m := range members {
+				renamed[i] = renameTopLevelMessageAttr(m)
+			}
+			return slog.Attr{Value: slog.GroupValue(renamed...)}
+		}
+	}
+	return a
 }
 
 // addAttrToMap adds a slog.Attr to a map, handling nested groups. Every
