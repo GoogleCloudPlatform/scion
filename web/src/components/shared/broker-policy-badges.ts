@@ -74,12 +74,6 @@ export function canManageBrokerApproval(broker: RuntimeBroker | null | undefined
   return can(broker._capabilities, 'manage');
 }
 
-export function brokerApprovalTooltip(adminManaged: boolean): string {
-  return adminManaged
-    ? 'Revoke admin-managed status. Under the admin-managed brokers policy, new agents cannot be created on unapproved Runtime Brokers.'
-    : 'Approve as admin-managed so this Runtime Broker is eligible for new agents under the admin-managed brokers policy.';
-}
-
 export function renderAdminManagedBadge(
   broker: Pick<RuntimeBroker, 'adminManaged'> | null | undefined
 ): TemplateResult | typeof nothing {

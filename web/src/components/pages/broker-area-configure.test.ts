@@ -453,7 +453,7 @@ describe('scion-broker-area-configure', () => {
 
       const el = await mount(start, null);
       const section = el.shadowRoot!.querySelector('[data-testid="broker-management-mode"]');
-      expect(section?.querySelector('h2')?.textContent).toBe('Management mode');
+      expect(section?.querySelector('h2')?.textContent).toBe('Admin-managed');
 
       const updated: RuntimeBroker[] = [];
       el.addEventListener('broker-updated', ((e: CustomEvent<RuntimeBroker>) => {

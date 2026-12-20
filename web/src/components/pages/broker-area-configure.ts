@@ -435,7 +435,7 @@ export class ScionBrokerAreaConfigure extends LitElement {
         class="section config-section management-mode-section"
         data-testid="broker-management-mode"
       >
-        <div class="section-header"><h2>Management mode</h2></div>
+        <div class="section-header"><h2>Admin-managed</h2></div>
         ${this.approvalError ? html`<div class="form-error">${this.approvalError}</div>` : nothing}
         <div class="management-mode-toggle">
           <sl-switch
