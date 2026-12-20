@@ -2549,7 +2549,7 @@ func TestReactAction_Fire_HistoryProvenanceFallbackAndNoAuthority(t *testing.T) 
 			emojiName:       "+1",
 			projectID:       f.projA.ID,
 			conv:            f.conv,
-			conversationKey: f.conv.ExternalRef,
+			conversationKey: f.topicID,
 			targetMsg:       targetMsg,
 			targets: []authorizedReactTarget{
 				{
