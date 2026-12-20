@@ -163,8 +163,6 @@ export class ScionAppConfirmDialog extends LitElement {
     if (changed.has('open') || changed.has('proposal')) {
       if (this.open && this.proposal) {
         this.captureReturnFocus();
-      } else if (!this.open || !this.proposal) {
-        this.restoreFocus();
       }
     }
   }
@@ -218,7 +216,6 @@ export class ScionAppConfirmDialog extends LitElement {
     if (this.open) {
       this.dispatchEvent(new CustomEvent('app-confirm-cancel', { bubbles: true, composed: true }));
     }
-    this.restoreFocus();
   };
 
   private onDialogAfterHide = (e: Event): void => {
@@ -228,7 +225,6 @@ export class ScionAppConfirmDialog extends LitElement {
 
   private onCancelClick = (): void => {
     this.dispatchEvent(new CustomEvent('app-confirm-cancel', { bubbles: true, composed: true }));
-    this.restoreFocus();
   };
 
   private onConfirmClick = (): void => {

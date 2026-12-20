@@ -121,7 +121,7 @@ describe('Phase 2C: Authoring Kit, Accessibility, Old-Helper & Review Integratio
     expect(indexHtml).toContain(':focus-visible');
   });
 
-  it('app-confirm-dialog announces owner/action/fields to screen readers and restores focus on cancel/escape/unmount', async () => {
+  it('app-confirm-dialog announces owner/action/fields to screen readers and restores focus on sl-after-hide and unmount without premature restore during sl-hide', async () => {
     const triggerBtn = document.createElement('button');
     triggerBtn.textContent = 'Trigger';
     document.body.appendChild(triggerBtn);
@@ -150,25 +150,49 @@ describe('Phase 2C: Authoring Kit, Accessibility, Old-Helper & Review Integratio
     expect(srSummary?.textContent).toContain('Forecast Agent');
     expect(srSummary?.textContent).toContain('quarter: Q4');
 
-    // Move focus away from triggerBtn
+    // Move focus away from triggerBtn (simulating focus held inside sl-dialog's focus trap)
     const otherBtn = document.createElement('button');
     document.body.appendChild(otherBtn);
     otherBtn.focus();
     expect(document.activeElement).toBe(otherBtn);
 
-    // Clicking Cancel emits app-confirm-cancel and restores focus to triggerBtn
+    const slDialog = dialog.shadowRoot?.querySelector('sl-dialog') as HTMLElement;
+    expect(slDialog).not.toBeNull();
+
+    // Clicking Cancel emits app-confirm-cancel but does NOT prematurely steal/mark-restored
+    // focus while sl-dialog's focus trap / hide transition is still active.
     const cancelSpy = vi.fn();
     dialog.addEventListener('app-confirm-cancel', cancelSpy);
     const cancelBtn = dialog.shadowRoot?.querySelector('[data-confirm-cancel]') as HTMLElement;
     cancelBtn.click();
     await flush();
     expect(cancelSpy).toHaveBeenCalledTimes(1);
-    expect(document.activeElement).toBe(triggerBtn);
+    expect(document.activeElement).toBe(otherBtn);
 
-    // Reopen and unmount (simulating conditional removal after Confirm) -> restores focus
-    otherBtn.focus();
+    // Toggling open=false and firing sl-hide must ALSO not prematurely restore focus
+    // or mark focusRestored=true before sl-after-hide fires.
     dialog.open = false;
     await dialog.updateComplete;
+    slDialog.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await flush();
+    expect(document.activeElement).toBe(otherBtn);
+
+    // A bubbled sl-after-hide from a nested child inside sl-dialog must be ignored
+    const nested = document.createElement('div');
+    slDialog.appendChild(nested);
+    nested.dispatchEvent(new CustomEvent('sl-after-hide', { bubbles: true, composed: true }));
+    await flush();
+    expect(document.activeElement).toBe(otherBtn);
+    nested.remove();
+
+    // Once sl-after-hide fires on sl-dialog itself, focus is restored reliably to triggerBtn
+    slDialog.dispatchEvent(new CustomEvent('sl-after-hide', { bubbles: true, composed: true }));
+    await flush();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    // Reopen and unmount (simulating conditional removal in artifact-detail.ts) -> restores focus
+    otherBtn.focus();
+    expect(document.activeElement).toBe(otherBtn);
     dialog.open = true;
     await dialog.updateComplete;
     dialog.remove();
