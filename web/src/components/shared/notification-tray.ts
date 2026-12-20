@@ -61,6 +61,13 @@ import { visibleInterval } from '../../client/visible-interval.js';
 export const SCHEDULE_BLOCKED_STATUS = 'SCHEDULE_BLOCKED';
 
 /**
+ * A capacity-blocked scheduled wake reached final failure (30m retry window
+ * exhausted, queue drop, or superseded by a newer recurring tick).
+ */
+export const SCHEDULE_WAKE_FAILED_KIND = 'schedule_wake_failed';
+export const SCHEDULE_WAKE_FAILED_STATUS = 'SCHEDULE_WAKE_FAILED';
+
+/**
  * A review of one of the user's artifacts was finalized by another principal
  * allowed to review it (ptone/scion#6853). The row's `excerpt` is the start of the
  * reviewer's summary note, attributed by `message`; its artifact comes from
@@ -144,6 +151,19 @@ export function pendingSecretLink(n: Notification): string | null {
   return n.kind === SECRET_PENDING_KIND || n.status === SECRET_PENDING_STATUS
     ? PROFILE_SECRETS_PATH
     : null;
+}
+
+/**
+ * The project schedules path for a schedule_wake_failed row, or null for any
+ * other row or when the notification carries no usable projectId.
+ */
+export function scheduleWakeFailedLink(n: Notification): string | null {
+  if (n.kind !== SCHEDULE_WAKE_FAILED_KIND && n.status !== SCHEDULE_WAKE_FAILED_STATUS) {
+    return null;
+  }
+  const projectId = n.projectId ?? '';
+  if (!projectId || projectId === NIL_UUID) return null;
+  return `/projects/${encodeURIComponent(projectId)}/schedules`;
 }
 
 /**
@@ -889,6 +909,8 @@ export class ScionNotificationTray extends LitElement {
         return 'Agent Limits Exceeded';
       case SCHEDULE_BLOCKED_STATUS:
         return 'Schedule Blocked';
+      case SCHEDULE_WAKE_FAILED_STATUS:
+        return 'Scheduled Wake Failed';
       case ARTIFACT_REVIEW_SUBMITTED_STATUS:
       case ARTIFACT_REVIEW_REQUESTED_STATUS:
       case ARTIFACT_REVIEW_DISMISSED_STATUS:
@@ -970,6 +992,7 @@ export class ScionNotificationTray extends LitElement {
       case 'LIMITS_EXCEEDED':
         return 'x-circle-fill';
       case SCHEDULE_BLOCKED_STATUS:
+      case SCHEDULE_WAKE_FAILED_STATUS:
         return 'calendar-x';
       case SECRET_PENDING_STATUS:
         return 'shield-lock';
@@ -993,6 +1016,7 @@ export class ScionNotificationTray extends LitElement {
         return 'status-warning';
       case 'LIMITS_EXCEEDED':
       case SCHEDULE_BLOCKED_STATUS:
+      case SCHEDULE_WAKE_FAILED_STATUS:
         return 'status-danger';
       case DECISIONS_WAITING_STATUS:
         return 'status-primary';
@@ -1544,10 +1568,15 @@ export class ScionNotificationTray extends LitElement {
     const excerpt = reviewSummaryExcerpt(n);
     const artifactLink = reviewSummaryLink(n);
     const secretsLink = pendingSecretLink(n);
+    const schedulesLink = scheduleWakeFailedLink(n);
     const decisionsLink = decisionsWaitingLink(n);
     const isDecisions = decisionsLink !== null;
     const itemTitle = notificationItemTitle(n, isDecisions);
-    const iconStatus = isDecisions ? DECISIONS_WAITING_STATUS : n.status;
+    const iconStatus = isDecisions
+      ? DECISIONS_WAITING_STATUS
+      : n.kind === SCHEDULE_WAKE_FAILED_KIND
+        ? SCHEDULE_WAKE_FAILED_STATUS
+        : n.status;
     return html`
       <div class="notif-item ${isDecisions ? 'pinned' : ''}">
         <div class="notif-icon ${this.statusClass(iconStatus)}">
@@ -1585,6 +1614,14 @@ export class ScionNotificationTray extends LitElement {
                   @click=${(e: Event): void => this.navigateToPath(e, secretsLink)}
                 >
                   Review secrets
+                </a>`
+              : nothing}
+            ${schedulesLink
+              ? html`<a
+                  href=${schedulesLink}
+                  @click=${(e: Event): void => this.navigateToPath(e, schedulesLink)}
+                >
+                  View schedules
                 </a>`
               : nothing}
             ${!hasAgentLink(n.agentId)

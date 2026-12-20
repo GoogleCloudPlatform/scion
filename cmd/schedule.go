@@ -620,7 +620,7 @@ func scheduleListViaHub(ctx context.Context, hubCtx *HubContext, projectID strin
 		}
 		fmt.Printf("RECURRING SCHEDULES\n")
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tNAME\tCRON\tNEXT RUN\tSTATUS")
+		_, _ = fmt.Fprintln(w, "ID\tNAME\tCRON\tNEXT RUN\tLAST RUN\tERRORS\tSTATUS")
 		for _, sched := range schedules {
 			id := sched.ID
 			if len(id) > 8 {
@@ -630,7 +630,8 @@ func scheduleListViaHub(ctx context.Context, hubCtx *HubContext, projectID strin
 			if sched.NextRunAt != nil {
 				nextRun = scheduleWhen(*sched.NextRunAt, sched.Status)
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", id, sched.Name, scheduleCronLabel(sched.CronExpr, sched.TimeZone), nextRun, scheduleStatusLabel(sched.Status, sched.StatusReason))
+			lastRun := scheduleLastRunLabel(sched.LastRunAt, sched.LastRunStatus)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", id, sched.Name, scheduleCronLabel(sched.CronExpr, sched.TimeZone), nextRun, lastRun, sched.ErrorCount, scheduleStatusLabel(sched.Status, sched.StatusReason))
 		}
 		_ = w.Flush()
 	}
@@ -740,6 +741,18 @@ func printEventDetail(evt *hubclient.ScheduledEvent) {
 	}
 	if evt.FiredAt != nil {
 		fmt.Printf("  Fired At:   %s\n", clitime.Format(*evt.FiredAt, clitime.Full))
+	}
+	if evt.RetryCount > 0 || evt.NextRetryAt != nil || evt.RetryDeadlineAt != nil || evt.FailureReason != "" {
+		fmt.Printf("  Retries:     %d\n", evt.RetryCount)
+		if evt.Status == "waiting" && evt.NextRetryAt != nil {
+			fmt.Printf("  Next Retry:  %s (%s)\n", clitime.Format(*evt.NextRetryAt, clitime.Full), scheduleWhen(*evt.NextRetryAt, "pending"))
+		}
+		if evt.RetryDeadlineAt != nil {
+			fmt.Printf("  Retry Until: %s (%s)\n", clitime.Format(*evt.RetryDeadlineAt, clitime.Full), clitime.Relative(*evt.RetryDeadlineAt))
+		}
+		if evt.FailureReason != "" {
+			fmt.Printf("  Reason:      %s\n", evt.FailureReason)
+		}
 	}
 	if evt.Error != "" {
 		fmt.Printf("  Error:      %s\n", evt.Error)
@@ -1124,7 +1137,7 @@ func resolveScheduledEventForCancel(ctx context.Context, hubCtx *HubContext, pro
 func filterPendingScheduledEvents(events []hubclient.ScheduledEvent) []hubclient.ScheduledEvent {
 	var pending []hubclient.ScheduledEvent
 	for _, evt := range events {
-		if evt.Status == "pending" {
+		if evt.Status == "pending" || evt.Status == "waiting" {
 			pending = append(pending, evt)
 		}
 	}
@@ -1692,6 +1705,18 @@ func scheduleRunViaHub(ctx context.Context, hubCtx *HubContext, projectID, sched
 	if evt.FiredAt != nil {
 		fmt.Printf("  Fired At:   %s\n", clitime.Format(*evt.FiredAt, clitime.Full))
 	}
+	if evt.RetryCount > 0 || evt.NextRetryAt != nil || evt.RetryDeadlineAt != nil || evt.FailureReason != "" {
+		fmt.Printf("  Retries:     %d\n", evt.RetryCount)
+		if evt.Status == "waiting" && evt.NextRetryAt != nil {
+			fmt.Printf("  Next Retry:  %s (%s)\n", clitime.Format(*evt.NextRetryAt, clitime.Full), scheduleWhen(*evt.NextRetryAt, "pending"))
+		}
+		if evt.RetryDeadlineAt != nil {
+			fmt.Printf("  Retry Until: %s (%s)\n", clitime.Format(*evt.RetryDeadlineAt, clitime.Full), clitime.Relative(*evt.RetryDeadlineAt))
+		}
+		if evt.FailureReason != "" {
+			fmt.Printf("  Reason:      %s\n", evt.FailureReason)
+		}
+	}
 	if evt.Error != "" {
 		fmt.Printf("  Error:      %s\n", evt.Error)
 	}
@@ -1845,6 +1870,7 @@ func printScheduleHistory(events []hubclient.ScheduledEvent) {
 				errStr = errStr[:60] + "..."
 			}
 		}
+		statusLabel := scheduleHistoryStatusLabel(evt)
 		if hasExec {
 			outcome, exitStr, durStr, outStr := "-", "-", "-", "-"
 			if evt.ExecSummary != nil {
@@ -1861,9 +1887,9 @@ func printScheduleHistory(events []hubclient.ScheduledEvent) {
 					outStr = fmt.Sprintf("%d B", *evt.ExecSummary.OutputBytes)
 				}
 			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", id, evt.Status, outcome, exitStr, durStr, outStr, firedAt, errStr)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", id, statusLabel, outcome, exitStr, durStr, outStr, firedAt, errStr)
 		} else {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", id, evt.Status, firedAt, errStr)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", id, statusLabel, firedAt, errStr)
 		}
 	}
 	_ = w.Flush()
@@ -1886,7 +1912,7 @@ func init() {
 	scheduleCmd.AddCommand(scheduleHistoryCmd)
 
 	// List flags
-	scheduleListCmd.Flags().StringVar(&scheduleStatus, "status", "", "Filter by status (pending, firing, fired, skipped, cancelled, expired, failed, active, paused)")
+	scheduleListCmd.Flags().StringVar(&scheduleStatus, "status", "", "Filter by status (pending, firing, waiting, fired, skipped, cancelled, expired, failed, active, paused)")
 	scheduleListCmd.Flags().StringVar(&scheduleType, "type", "", "Filter by event type (message, dispatch_agent, exec)")
 	scheduleListCmd.Flags().StringVar(&scheduleListAgent, "agent", "", "Filter by target agent name or ID")
 	scheduleListCmd.Flags().StringVar(&scheduleListType, "show", "", "Filter by resource type: events, recurring, or all (default: all)")
@@ -1944,6 +1970,39 @@ func scheduleStatusLabel(status, reason string) string {
 		return status
 	}
 	return status + " (" + reason + ")"
+}
+
+// scheduleLastRunLabel renders a recurring schedule's LAST RUN cell for the
+// list table (e.g. "5m ago (error)", "5m ago (success)", or "-" if never run).
+func scheduleLastRunLabel(lastRunAt *time.Time, lastRunStatus string) string {
+	if lastRunAt == nil {
+		return "-"
+	}
+	ago := clitime.Ago(*lastRunAt)
+	if lastRunStatus != "" {
+		return fmt.Sprintf("%s (%s)", ago, lastRunStatus)
+	}
+	return ago
+}
+
+// scheduleHistoryStatusLabel renders an execution history row's STATUS cell,
+// appending structured failure reason and retry count when present.
+func scheduleHistoryStatusLabel(evt hubclient.ScheduledEvent) string {
+	var parts []string
+	if evt.FailureReason != "" {
+		parts = append(parts, evt.FailureReason)
+	}
+	if evt.RetryCount > 0 {
+		noun := "retries"
+		if evt.RetryCount == 1 {
+			noun = "retry"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", evt.RetryCount, noun))
+	}
+	if len(parts) == 0 {
+		return evt.Status
+	}
+	return fmt.Sprintf("%s (%s)", evt.Status, strings.Join(parts, ", "))
 }
 
 type schedulePayloadSummary struct {

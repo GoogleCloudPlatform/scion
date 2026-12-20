@@ -138,3 +138,78 @@ describe('notification tray: SCHEDULE_BLOCKED', () => {
     expect(script).toContain("'calendar-x'");
   });
 });
+
+const wakeFailed = {
+  id: 'notif-wake-failed',
+  kind: 'schedule_wake_failed',
+  status: 'SCHEDULE_WAKE_FAILED',
+  resourceType: 'scheduled_event',
+  resourceId: 'evt-wake-1',
+  projectId: 'proj-42',
+  agentId: 'agent-target-1',
+  message:
+    'Schedule "nightly" could not wake agent "worker-1" after 6 retries (broker at max_agents_per_broker capacity).',
+  createdAt: new Date().toISOString(),
+};
+
+describe('notification tray: SCHEDULE_WAKE_FAILED', () => {
+  let SCHEDULE_WAKE_FAILED_KIND = '';
+  let SCHEDULE_WAKE_FAILED_STATUS = '';
+  let scheduleWakeFailedLink: (n: any) => string | null;
+
+  beforeAll(async () => {
+    ({ SCHEDULE_WAKE_FAILED_KIND, SCHEDULE_WAKE_FAILED_STATUS, scheduleWakeFailedLink } =
+      await import('./notification-tray.js'));
+  });
+
+  beforeEach(() => {
+    popups = [];
+    (window as unknown as { Notification: unknown }).Notification = FakeNotification;
+    localStorage.setItem(PUSH_STORAGE_KEYS.agent, 'true');
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('matches the hub kind and status constants', () => {
+    expect(SCHEDULE_WAKE_FAILED_KIND).toBe('schedule_wake_failed');
+    expect(SCHEDULE_WAKE_FAILED_STATUS).toBe('SCHEDULE_WAKE_FAILED');
+  });
+
+  it('renders danger calendar-x icon and links to project schedules and target agent', () => {
+    const host = document.createElement('div');
+    const tray: any = document.createElement('scion-notification-tray');
+
+    render(tray.renderItem(wakeFailed), host);
+
+    expect(host.textContent).toContain('max_agents_per_broker');
+    const icon = host.querySelector('.notif-icon');
+    expect(icon?.classList.contains('status-danger')).toBe(true);
+    expect(icon?.querySelector('sl-icon')?.getAttribute('name')).toBe('calendar-x');
+
+    const schedulesLink = host.querySelector('a[href="/projects/proj-42/schedules"]');
+    expect(schedulesLink?.textContent?.trim()).toBe('View schedules');
+
+    const agentLink = host.querySelector('a[href="/agents/agent-target-1"]');
+    expect(agentLink?.textContent?.trim()).toBe('View agent');
+  });
+
+  it('omits View agent link when agentId is empty while keeping View schedules link', () => {
+    const host = document.createElement('div');
+    const tray: any = document.createElement('scion-notification-tray');
+
+    render(tray.renderItem({ ...wakeFailed, agentId: '' }), host);
+
+    expect(host.querySelector('a[href="/projects/proj-42/schedules"]')).not.toBeNull();
+    expect(host.querySelector('a[href^="/agents/"]')).toBeNull();
+    expect(scheduleWakeFailedLink({ ...wakeFailed, projectId: '' })).toBeNull();
+  });
+
+  it('fires a browser notification titled Scheduled Wake Failed', () => {
+    const tray: any = document.createElement('scion-notification-tray');
+    tray.dispatchBrowserNotification(wakeFailed);
+    expect(popups.map((p) => p.title)).toEqual(['Scheduled Wake Failed']);
+    expect(popups[0].options.body).toBe(wakeFailed.message);
+  });
+});
