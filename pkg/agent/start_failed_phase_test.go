@@ -195,6 +195,46 @@ func TestStart_FailedLaunch_HomeWritable_RecordsError(t *testing.T) {
 	}
 }
 
+func TestStart_ReportsRuntimeLaunchFailure(t *testing.T) {
+	projectScionDir, agentDir := startTZFixture(t, "", `""`)
+	writeRun1AgentInfo(t, projectScionDir, agentDir)
+	rt := failingLaunch(nil)
+	launched, tracked, finished := false, false, false
+	rt.RunFunc = func(context.Context, runtime.RunConfig) (string, error) {
+		if !tracked {
+			t.Fatal("runtime launched before the broker callback began tracking")
+		}
+		launched = true
+		return "", errLaunchFailed
+	}
+	rt.ListFunc = func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+		if !launched {
+			return nil, nil
+		}
+		return []api.AgentInfo{{Name: "tz-agent", ContainerID: "pending", RunID: "run-2", Phase: "starting", ContainerStatus: "Pending", ProjectPath: projectScionDir}}, nil
+	}
+	mgr := NewManager(rt)
+	defer mgr.Close()
+	_, err := mgr.Start(context.Background(), api.StartOptions{
+		Name: "tz-agent", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true, RunID: "run-2", Template: "default",
+		TrackRuntimeStart: func(runID string) func(bool) {
+			if runID != "run-2" {
+				t.Fatalf("tracking run %q, want run-2", runID)
+			}
+			tracked = true
+			return func(failed bool) {
+				if !failed || !launched {
+					t.Fatalf("completed failed=%v, launched=%v", failed, launched)
+				}
+				finished = true
+			}
+		},
+	})
+	if err == nil || !finished {
+		t.Fatalf("failed launch returned err=%v with evidence completion=%v", err, finished)
+	}
+}
+
 // A later start clears the record before the launch, so a successful
 // start is not shown as the earlier failure.
 func TestStart_ClearsFailedStartRecordBeforeLaunch(t *testing.T) {
@@ -360,10 +400,9 @@ func k8sPendingSameRun(projectScionDir string) *runtime.MockRuntime {
 }
 
 // ptone/scion#5373, Kubernetes: a failed synchronous start that leaves the
-// pod Pending (listed as starting, ptone/scion#5365) shows as error, both
-// through a project-scoped List and through the call the broker heartbeat
-// makes (Manager.List with WithVanishedPodReports and no filter), so the
-// hub is told error too.
+// pod Pending (listed as starting, ptone/scion#5365) shows as error in
+// a project-scoped display List. The authoritative heartbeat listing
+// ignores the display overlay, so the runtime's starting phase is retained.
 func TestList_FailedStartRecord_KubernetesPendingPod(t *testing.T) {
 	projectScionDir, agentDir := startTZFixture(t, "", `""`)
 	writeRun1AgentInfo(t, projectScionDir, agentDir)
@@ -373,7 +412,7 @@ func TestList_FailedStartRecord_KubernetesPendingPod(t *testing.T) {
 		t.Errorf("List phase = %q, want error", got)
 	}
 
-	agents, err := NewManager(rt).List(runtime.WithVanishedPodReports(context.Background()), nil)
+	agents, err := NewManager(rt).List(WithHeartbeatList(runtime.WithVanishedPodReports(context.Background())), nil)
 	if err != nil {
 		t.Fatalf("heartbeat List: %v", err)
 	}
@@ -381,11 +420,8 @@ func TestList_FailedStartRecord_KubernetesPendingPod(t *testing.T) {
 	for _, a := range agents {
 		if a.Name == "tz-agent" && a.RunID == "run-2" {
 			found = true
-			if !a.StartFailed {
-				t.Error("heartbeat List omitted the broker-owned failed-start evidence")
-			}
-			if a.Phase != "error" {
-				t.Errorf("heartbeat List phase = %q, want error", a.Phase)
+			if a.Phase != "starting" {
+				t.Errorf("heartbeat List phase = %q, want runtime starting", a.Phase)
 			}
 		}
 	}

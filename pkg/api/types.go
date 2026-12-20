@@ -903,9 +903,6 @@ type AgentInfo struct {
 	// than for a pod that still exists (see runtime.IsVanishedPodReport).
 	// Never serialized.
 	VanishedPodReport bool `json:"-"`
-	// StartFailed is set only from the broker-owned failed-start record.
-	// Never serialized in agent-info.json.
-	StartFailed bool `json:"-"`
 	// GCPIdentity is the GCP identity the Hub applied to the agent. Set
 	// only for agents listed through a Hub; nil when none is recorded.
 	GCPIdentity *AgentGCPIdentity `json:"gcpIdentity,omitempty"`
@@ -2015,6 +2012,11 @@ type StartOptions struct {
 	// the runtime calls it inline. Nil (the synchronous path) means no
 	// progress is reported.
 	Progress func(step, message string)
+
+	// TrackRuntimeStart begins broker-owned evidence tracking for the actual
+	// runtime launch. Its completion callback records whether that launch failed.
+	// Set only by a broker dispatch; never serialized.
+	TrackRuntimeStart func(runID string) func(failed bool) `json:"-"`
 
 	// ObserveResourceCreated, when set, is also called after each true
 	// create of a launch resource (on the synchronous path as well). It

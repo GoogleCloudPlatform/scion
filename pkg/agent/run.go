@@ -3602,8 +3602,15 @@ authDone:
 	if recErr := WriteMoveBundleHomeRecord(agentDir, runCfg); recErr != nil {
 		slog.Warn("Start: failed to write move-bundle home record", "agent", opts.Name, "error", recErr)
 	}
+	runtimeLaunchFailed := false
+	if opts.TrackRuntimeStart != nil {
+		if finish := opts.TrackRuntimeStart(runID); finish != nil {
+			defer func() { finish(runtimeLaunchFailed) }()
+		}
+	}
 	id, err := m.Runtime.Run(ctx, runCfg)
 	if err != nil {
+		runtimeLaunchFailed = true
 		// agent-info.json was set to the pre-run phase above, before the
 		// runtime launch. If the launch itself fails, keep the provisioned
 		// workspace but record the error so list/status do not report a
@@ -3626,6 +3633,7 @@ authDone:
 	// actual binds against the Runtime Broker control paths; a refused or
 	// unverifiable bind stops it and fails the start (verifyCreatedMounts).
 	if err := m.verifyCreatedMounts(ctx, runtime.RunRef{ID: id, RunID: runID}, opts.Name); err != nil {
+		runtimeLaunchFailed = true
 		if recErr := setStartFailedRunID(RunOwnerTargetFor(opts), runID); recErr != nil {
 			slog.Warn("Start: failed to record the failed start in the host state file",
 				"agent", opts.Name, "run_id", runID, "error", recErr)
@@ -3706,6 +3714,7 @@ authDone:
 			a := *found
 			// Check if the container has already exited
 			if a.Phase == string(state.PhaseStopped) || a.Phase == string(state.PhaseError) || a.Phase == string(state.PhaseHalted) {
+				runtimeLaunchFailed = true
 				// Try to get logs for diagnosis
 				logs, _ := m.Runtime.GetLogs(ctx, id)
 				_ = m.Runtime.Delete(ctx, runtime.RunRef{ID: id, RunID: runID})

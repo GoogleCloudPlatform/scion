@@ -1764,6 +1764,12 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 				report.orphanCandidates = append(report.orphanCandidates, runtimeOrphanCandidate{projectID: project.ProjectID, hb: agentHB, bySlug: agent})
 				continue
 			}
+			// Failed-start evidence is scoped to an identified current run.
+			// A label-less entry or an older run cannot settle this agent.
+			if agentHB.AgentID != agent.ID || agentHB.RunID == "" || agentHB.RunID != agent.RunID {
+				agentHB.StartFailed = false
+			}
+
 			gracefulStop := normalizeHeartbeatStatus(&agentHB, agent)
 			report.present[agent.ID] = true
 			runEntries.addOwn(agent, agentHB)

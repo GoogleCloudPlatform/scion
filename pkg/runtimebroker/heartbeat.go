@@ -89,6 +89,7 @@ type HeartbeatService struct {
 	// (Server.startsInFlightSnapshot). Optional: when nil, the heartbeat
 	// neither lists starts nor advertises the capability.
 	startsInFlight func() []launchKey
+	failedStarts   *failedStartTracker
 	log            *slog.Logger
 
 	// defaultRuntime is the broker's own default runtime instance, set once
@@ -628,7 +629,7 @@ func (s *HeartbeatService) runListing(ctx context.Context, key string, mgr agent
 	// The heartbeat is the one caller that also gets entries for
 	// Kubernetes agent pods removed by a preemption or eviction before any
 	// listing saw them terminal, so the hub can record that reason.
-	agents, err := mgr.List(scionrt.WithVanishedPodReports(listCtx), nil)
+	agents, err := mgr.List(agent.WithHeartbeatList(scionrt.WithVanishedPodReports(listCtx)), nil)
 	if err == nil {
 		// Returned only after its deadline passed (or ctx ended): too old
 		// to report. Check the clock too: listCtx's own timer may not have
@@ -861,6 +862,14 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 			projectID = "default"
 		}
 
+		failedStart := s.failedStarts.confirmed(ag.ProjectID, heartbeatAgentID(ag), ag.RunID) &&
+			ag.Phase != string(state.PhaseRunning) && !strings.EqualFold(ag.ContainerStatus, "running") &&
+			!strings.HasPrefix(strings.ToLower(ag.ContainerStatus), "up")
+		if failedStart {
+			ag.Phase = string(state.PhaseError)
+			ag.Activity = ""
+		}
+
 		// Compute legacy Status using DisplayStatus logic:
 		// if running with an activity, show the activity; otherwise show the phase.
 		as := state.AgentState{Phase: state.Phase(ag.Phase), Activity: state.Activity(ag.Activity)}
@@ -875,7 +884,7 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 			Profile:         heartbeatAgentProfile(ag, s.flat),
 			ExitCode:        ag.ExitCode,
 			ExitReason:      ag.ExitReason,
-			StartFailed:     ag.StartFailed,
+			StartFailed:     failedStart,
 			RuntimeTarget:   agentTargets[heartbeatAgentKey(ag)],
 			RunID:           ag.RunID,
 			AgentID:         heartbeatAgentID(ag),

@@ -872,15 +872,18 @@ func TestStatusEndpoint_ClearExitNotSettableViaJSON(t *testing.T) {
 
 func TestHeartbeatUnconfirmedErrorAndRequestedStop(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		hb     brokerAgentHeartbeat
-		intent store.RunIntent
-		want   string
+		name      string
+		hb        brokerAgentHeartbeat
+		intent    store.RunIntent
+		want      string
+		reportRun string
 	}{
 		{name: "running container", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Up 2 hours", Activity: "crashed", Message: "stale error"}, want: "running"},
 		{name: "unknown container state", hb: brokerAgentHeartbeat{Phase: "error"}, want: "running"},
 		{name: "failed pod without exit code", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Failed (Error)"}, want: "error"},
-		{name: "confirmed failed pending start", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending", StartFailed: true}, want: "error"},
+		{name: "confirmed failed pending start", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending", StartFailed: true}, want: "error", reportRun: "run-1"},
+		{name: "old failed start evidence", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending", StartFailed: true}, want: "running", reportRun: "run-2"},
+		{name: "unidentified failure evidence", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending", StartFailed: true}, want: "running"},
 		{name: "unconfirmed pending start", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Pending"}, want: "running"},
 		{name: "live pod with contradictory error reason", hb: brokerAgentHeartbeat{Phase: "error", ContainerStatus: "Running", ExitReason: "crashed"}, want: "running"},
 		{name: "requested hangup", hb: brokerAgentHeartbeat{Phase: "error", ExitCode: heartbeatTestCode(129), ExitReason: "crashed"}, intent: store.RunIntentStopped, want: "stopped"},
@@ -900,6 +903,12 @@ func TestHeartbeatUnconfirmedErrorAndRequestedStop(t *testing.T) {
 				require.NoError(t, err)
 			}
 			tc.hb.Slug = slug
+			if tc.reportRun != "" {
+				_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-1", nil)
+				require.NoError(t, err)
+				tc.hb.AgentID = agent.ID
+				tc.hb.RunID = tc.reportRun
+			}
 			require.Equal(t, http.StatusOK, sendHeartbeat(t, srv, brokerID, projectID, tc.hb))
 			got := getAgentState(t, s, slug, projectID)
 			assert.Equal(t, tc.want, got.Phase)

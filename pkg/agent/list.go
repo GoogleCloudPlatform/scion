@@ -31,6 +31,14 @@ import (
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
+type heartbeatListKey struct{}
+
+// WithHeartbeatList keeps display-only failed-start records out of the
+// runtime status reports a broker sends to the Hub.
+func WithHeartbeatList(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heartbeatListKey{}, true)
+}
+
 // List returns the agents the runtime reports, plus "created" agents that
 // exist on disk but have no container yet.
 //
@@ -70,6 +78,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 		projectsToScan = append(projectsToScan, projectPath)
 	}
 
+	heartbeatList, _ := ctx.Value(heartbeatListKey{}).(bool)
 	runningNames := make(map[string]bool)
 	runtimePhases := make(map[string]string, len(agents))
 	for i := range agents {
@@ -167,20 +176,17 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			// A runtime-reported "starting" does not suppress the overlay
 			// (ptone/scion#5373): a failed synchronous start can leave this
 			// run's entry starting (a Kubernetes pod left Pending), and it
-			// shows as error. The broker heartbeat uses List, so it reports
-			// such an agent to the hub as error too, the report from before
-			// the Kubernetes pod list gave "starting" (ptone/scion#5365).
-			// Cloud Run sandbox entries are unchanged: their List reports no
-			// ProjectPath, so this block is never reached for them; the
-			// broker heartbeat (an unfiltered List) still reports a failed
-			// start's leftover Starting entry as starting.
+			// shows as error locally. The broker heartbeat requires separate
+			// dispatch-bound failure evidence before that error may affect the Hub.
+			// Cloud Run sandbox entries have no ProjectPath, so their local
+			// display does not reach this overlay.
 			//
 			// Display-only and fail-quiet: HubProjectID is the container's
 			// project-id label (set at create; a local CLI start fills it
 			// from project settings), so this must never feed a delete,
 			// cleanup or ownership decision. Any refusal, error or invalid
 			// record means no overlay.
-			if rp := runtimePhases[agents[i].Name]; rp != string(state.PhaseRunning) && !runningPod &&
+			if rp := runtimePhases[agents[i].Name]; !heartbeatList && rp != string(state.PhaseRunning) && !runningPod &&
 				agents[i].RunID != "" && agents[i].Phase != "deleted" {
 				t := RunOwnerTarget{
 					ProjectPath:  agents[i].ProjectPath,
@@ -191,7 +197,6 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 					agents[i].Phase = string(state.PhaseError)
 					agents[i].Activity = ""
 					startFailed = true
-					agents[i].StartFailed = true
 				}
 			}
 
@@ -378,13 +383,12 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 				// external dir never matches). Nothing from the project
 				// tree feeds the identity. Any refusal, error or invalid
 				// record means no overlay.
-				if info.DeletedAt.IsZero() && info.Phase != "deleted" {
+				if !heartbeatList && info.DeletedAt.IsZero() && info.Phase != "deleted" {
 					t := RunOwnerTarget{ProjectPath: gp, AgentName: e.Name()}
 					if startFailedForDisplay(t, agentDir) != "" {
 						agentEntry.Phase = string(state.PhaseError)
 						agentEntry.Activity = ""
 						agentEntry.ProvisionedOnly = false
-						agentEntry.StartFailed = true
 					}
 				}
 
