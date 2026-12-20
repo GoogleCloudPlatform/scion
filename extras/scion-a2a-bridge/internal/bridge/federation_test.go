@@ -270,7 +270,7 @@ func TestAuthMiddleware_Federation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://test"},
@@ -381,7 +381,7 @@ func TestFederationHeaderTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var body map[string]string
 	json.NewDecoder(resp.Body).Decode(&body)
@@ -409,7 +409,7 @@ func TestPerAgentTaskIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://test"},

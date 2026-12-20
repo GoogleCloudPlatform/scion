@@ -146,7 +146,7 @@ func startTestServer(t *testing.T, dbURL, project, agent string, callerID ...str
 
 // Stop terminates the subprocess gracefully.
 func (p *testServerProcess) Stop() {
-	p.stdin.Close() // signal stdin closure
+	_ = p.stdin.Close() // signal stdin closure
 	p.cancel()
 	p.cmd.Wait()
 }
@@ -171,7 +171,7 @@ func jsonRPC(t *testing.T, serverURL, method string, params interface{}) json.Ra
 	if err != nil {
 		t.Fatalf("POST %s: %v", serverURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(resp.Body)
 
@@ -206,7 +206,7 @@ func jsonRPCExpectError(t *testing.T, serverURL, method string, params interface
 	if err != nil {
 		t.Fatalf("POST %s: %v", serverURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(resp.Body)
 
@@ -594,8 +594,8 @@ func TestPostgresTaskStoreCrashRecovery(t *testing.T) {
 	t.Cleanup(func() {
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_task_events WHERE task_id IN ($1, $2)`, taskID, retryID)
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE id IN ($1, $2)`, taskID, retryID)
-		storeA.Close()
-		storeB.Close()
+		_ = storeA.Close()
+		_ = storeB.Close()
 	})
 
 	ctx := ctxForRoute("proj-crash", "agent-crash")
@@ -735,12 +735,12 @@ func TestPostgresTaskStorePurgeTasksAndEvents(t *testing.T) {
 		t.Fatalf("open base DB: %v", err)
 	}
 	if _, err := baseDB.ExecContext(ctx, "CREATE SCHEMA "+schemaName); err != nil {
-		baseDB.Close()
+		_ = baseDB.Close()
 		t.Fatalf("create schema %s: %v", schemaName, err)
 	}
 	t.Cleanup(func() {
 		baseDB.ExecContext(context.Background(), "DROP SCHEMA "+schemaName+" CASCADE")
-		baseDB.Close()
+		_ = baseDB.Close()
 	})
 
 	// Open a store with search_path pinned to the isolated schema.
@@ -758,13 +758,13 @@ func TestPostgresTaskStorePurgeTasksAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.NewPostgres (isolated schema %s): %v", schemaName, err)
 	}
-	t.Cleanup(func() { isoStateStore.Close() })
+	t.Cleanup(func() { _ = isoStateStore.Close() })
 
 	store, err := NewPostgresTaskStore(regDSN)
 	if err != nil {
 		t.Fatalf("NewPostgresTaskStore (isolated schema %s): %v", schemaName, err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	purgeID := "purge-" + suffix
@@ -917,7 +917,7 @@ func TestPostgresTaskStoreBridgeEventDedup(t *testing.T) {
 	t.Cleanup(func() {
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
-		pgStore.Close()
+		_ = pgStore.Close()
 	})
 
 	// Create a task in bridge state.
@@ -992,13 +992,13 @@ func TestPostgresTaskStoreCrossReplicaEventDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storeA: %v", err)
 	}
-	t.Cleanup(func() { storeA.Close() })
+	t.Cleanup(func() { _ = storeA.Close() })
 
 	storeB, err := state.NewPostgres(dbURL)
 	if err != nil {
 		t.Fatalf("storeB: %v", err)
 	}
-	t.Cleanup(func() { storeB.Close() })
+	t.Cleanup(func() { _ = storeB.Close() })
 
 	ctx := context.Background()
 	taskID := fmt.Sprintf("pg-event-delivery-%d", time.Now().UnixNano())
@@ -1085,7 +1085,7 @@ func TestPostgresTaskStoreDurableResubscribeNoPriorReplay(t *testing.T) {
 	t.Cleanup(func() {
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
-		pgStore.Close()
+		_ = pgStore.Close()
 	})
 
 	pgStore.CreateTask(ctx, &state.Task{
@@ -1301,8 +1301,8 @@ func TestPostgresTaskStoreCrossProcessEventDelivery(t *testing.T) {
 	t.Cleanup(func() {
 		storeA.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		storeA.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
-		storeA.Close()
-		storeB.Close()
+		_ = storeA.Close()
+		_ = storeB.Close()
 	})
 
 	// Create the task via connection A.
@@ -1373,8 +1373,8 @@ func TestPostgresTaskStoreCrossProcessResubscribeNoPriorReplay(t *testing.T) {
 	t.Cleanup(func() {
 		storeA.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		storeA.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
-		storeA.Close()
-		storeB.Close()
+		_ = storeA.Close()
+		_ = storeB.Close()
 	})
 
 	// Create task via connection A.
@@ -1487,7 +1487,7 @@ func TestPostgresTaskStoreBrokerHandlerDedup(t *testing.T) {
 	t.Cleanup(func() {
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
-		pgStore.Close()
+		_ = pgStore.Close()
 	})
 
 	// Create a task in bridge state.
@@ -1594,8 +1594,8 @@ func TestPostgresTaskStoreRetentionThroughRunSweep(t *testing.T) {
 		pgStore.DB().ExecContext(bgCtx, `DELETE FROM a2a_task_events WHERE task_id IN ($1, $2)`, terminalTaskID, workingTaskID)
 		pgStore.DB().ExecContext(bgCtx, `DELETE FROM a2a_tasks WHERE id IN ($1, $2)`, terminalTaskID, workingTaskID)
 		sdkStore.db.ExecContext(bgCtx, `DELETE FROM a2a_sdk_tasks WHERE id IN ($1, $2)`, terminalTaskID, workingTaskID)
-		pgStore.Close()
-		sdkStore.Close()
+		_ = pgStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	// Create a terminal SDK task with correlated bridge events.
@@ -1690,7 +1690,7 @@ func TestPostgresTaskStoreCrossProcessCrashRecoveryKill(t *testing.T) {
 	t.Cleanup(func() {
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		storeA.db.ExecContext(context.Background(), `DELETE FROM a2a_sdk_tasks WHERE project_id = $1`, projID)
-		storeA.Close()
+		_ = storeA.Close()
 	})
 
 	ctx := ctxForRoute(projID, "agent-kill")
@@ -1729,7 +1729,7 @@ func TestPostgresTaskStoreCrossProcessCrashRecoveryKill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storeB: %v", err)
 	}
-	t.Cleanup(func() { storeB.Close() })
+	t.Cleanup(func() { _ = storeB.Close() })
 
 	// Backdate the heartbeat to simulate time passing after crash.
 	// Use 10 seconds (with a 5-second reap threshold) rather than 10 minutes
@@ -1883,7 +1883,7 @@ func TestRegressionCRIT3_ClaimErrorFailsClosed(t *testing.T) {
 	}
 
 	// Close the DB pool to simulate a connection failure.
-	store.db.Close()
+	_ = store.db.Close()
 
 	// ClaimExecution should return an error (not silently succeed or skip).
 	claimed, err := store.ClaimExecution(ctx, taskID, ownerID, 60*time.Second)
@@ -1928,8 +1928,8 @@ func TestRegressionREQ6_ReapEmitsTerminalEvent(t *testing.T) {
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
-		pgStore.Close()
-		sdkStore.Close()
+		_ = pgStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	// Create a working task with a stale execution lease.
@@ -2013,7 +2013,7 @@ func TestRegressionREQ6_ReapEmitsTerminalEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres (replica 2): %v", err)
 	}
-	defer pgStore2.Close()
+	defer func() { _ = pgStore2.Close() }()
 
 	events2, err := pgStore2.ReadTaskEvents(ctx, taskID, 0, 100)
 	if err != nil {
@@ -2053,8 +2053,8 @@ func TestRegressionREQ2_ActiveTaskEventsNotPurged(t *testing.T) {
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, taskID)
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
-		pgStore.Close()
-		sdkStore.Close()
+		_ = pgStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	// Create an active (working) task.
@@ -2625,7 +2625,7 @@ func testEventStore(t *testing.T) *state.PostgresStore {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 
@@ -2795,7 +2795,7 @@ func getHubSends(t *testing.T, serverURL string) []hubSendCapture {
 	if err != nil {
 		t.Fatalf("GET hub-sends: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	var captures []hubSendCapture
 	if err := json.Unmarshal(body, &captures); err != nil {
@@ -2816,7 +2816,7 @@ func postBrokerMessage(t *testing.T, serverURL, topic string, msg *messages.Stru
 	if err != nil {
 		t.Fatalf("POST broker-publish: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("broker-publish failed: %d %s", resp.StatusCode, body)
@@ -2847,7 +2847,7 @@ func jsonRPCWithHeaders(t *testing.T, serverURL, method string, params interface
 	if err != nil {
 		t.Fatalf("POST %s: %v", serverURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(resp.Body)
 
@@ -2891,7 +2891,7 @@ func jsonRPCExpectErrorWithHeaders(t *testing.T, serverURL, method string, param
 	if err != nil {
 		t.Fatalf("POST %s: %v", serverURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(resp.Body)
 
@@ -2980,7 +2980,7 @@ func TestTwoReplicaProductionPath_EndToEnd(t *testing.T) {
 			sendCh <- sendResult{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBody, _ := io.ReadAll(resp.Body)
 
 		var rpcResp struct {
@@ -3301,7 +3301,7 @@ func TestTwoReplicaProductionPath_NoLegacyBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create state store: %v", err)
 	}
-	defer stateStore.Close()
+	defer func() { _ = stateStore.Close() }()
 	now := time.Now()
 	err = stateStore.CreateTask(context.Background(), &state.Task{
 		ID:           legacyTaskID,
@@ -3491,7 +3491,7 @@ func TestTwoReplicaProductionPath_StreamingResubscribe(t *testing.T) {
 			sendCh <- sendResult{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBody, _ := io.ReadAll(resp.Body)
 		var rpcResp struct {
 			Result json.RawMessage `json:"result"`
@@ -3551,7 +3551,7 @@ func TestTwoReplicaProductionPath_StreamingResubscribe(t *testing.T) {
 
 	// Step 3: Subscribe on A (task is completed, should get snapshot immediately).
 	respA := subscribeSSE(t, procA.URL(), taskID, nil)
-	defer respA.Body.Close()
+	defer func() { _ = respA.Body.Close() }()
 
 	eventsA := readSSEEvents(t, respA.Body, 2, 5*time.Second)
 	if len(eventsA) == 0 {
@@ -3574,7 +3574,7 @@ func TestTwoReplicaProductionPath_StreamingResubscribe(t *testing.T) {
 
 	// Step 4: Resubscribe on B (different replica).
 	respB := subscribeSSE(t, procB.URL(), taskID, nil)
-	defer respB.Body.Close()
+	defer func() { _ = respB.Body.Close() }()
 
 	eventsB := readSSEEvents(t, respB.Body, 2, 5*time.Second)
 	if len(eventsB) == 0 {
@@ -3656,7 +3656,7 @@ func TestTwoReplicaProductionPath_StreamingOwnershipNegative(t *testing.T) {
 			sendCh <- sendResult{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBody, _ := io.ReadAll(resp.Body)
 		var rpcResp struct {
 			Result json.RawMessage `json:"result"`
@@ -3709,7 +3709,7 @@ func TestTwoReplicaProductionPath_StreamingOwnershipNegative(t *testing.T) {
 	// Test: Wrong caller subscribes → should get error SSE event, no task data.
 	respWrongCaller := subscribeSSE(t, procB.URL(), taskID,
 		map[string]string{"X-Test-Caller-ID": "user-attacker"})
-	defer respWrongCaller.Body.Close()
+	defer func() { _ = respWrongCaller.Body.Close() }()
 
 	wrongCallerEvents := readSSEEvents(t, respWrongCaller.Body, 1, 3*time.Second)
 	// For wrong caller, the DurableRequestHandler should yield an error.
@@ -3732,7 +3732,7 @@ func TestTwoReplicaProductionPath_StreamingOwnershipNegative(t *testing.T) {
 	// Test: Wrong project subscribes → should get error, no task data.
 	respWrongProj := subscribeSSE(t, procB.URL(), taskID,
 		map[string]string{"X-Test-Project": "proj-attacker"})
-	defer respWrongProj.Body.Close()
+	defer func() { _ = respWrongProj.Body.Close() }()
 
 	wrongProjEvents := readSSEEvents(t, respWrongProj.Body, 1, 3*time.Second)
 	for _, ev := range wrongProjEvents {
@@ -3793,7 +3793,7 @@ func TestTwoReplicaProductionPath_BridgeEventIDStripped(t *testing.T) {
 			sendCh <- sendResult{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBody, _ := io.ReadAll(resp.Body)
 		sendCh <- sendResult{raw: respBody}
 	}()
@@ -3857,7 +3857,7 @@ func TestTwoReplicaProductionPath_BridgeEventIDStripped(t *testing.T) {
 	})
 	listResp, err := http.Post(procA.URL(), "application/json", bytes.NewReader(listReqBody))
 	if err == nil {
-		defer listResp.Body.Close()
+		defer func() { _ = listResp.Body.Close() }()
 		listBody, _ := io.ReadAll(listResp.Body)
 		if strings.Contains(string(listBody), "_bridgeEventID") {
 			t.Errorf("_bridgeEventID in ListTasks response: %s", listBody)
@@ -3866,7 +3866,7 @@ func TestTwoReplicaProductionPath_BridgeEventIDStripped(t *testing.T) {
 
 	// 4. SubscribeToTask on B (SSE stream).
 	sseResp := subscribeSSE(t, procB.URL(), taskID, nil)
-	defer sseResp.Body.Close()
+	defer func() { _ = sseResp.Body.Close() }()
 	sseEvents := readSSEEvents(t, sseResp.Body, 2, 5*time.Second)
 	for i, ev := range sseEvents {
 		if strings.Contains(string(ev), "_bridgeEventID") {
@@ -4001,7 +4001,7 @@ func TestTerminalStateExclusion(t *testing.T) {
 
 	t.Cleanup(func() {
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE project_id = $1`, projID)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	routeCtx := ctxForRoute(projID, agentSlug)
@@ -4073,7 +4073,7 @@ func TestFinishTask1CreateTask2CorrelatesUniquely(t *testing.T) {
 
 	t.Cleanup(func() {
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE project_id = $1`, projID)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	routeCtx := ctxForRoute(projID, agentSlug)
@@ -4147,13 +4147,13 @@ func TestMigrationIdempotentAndNormalizesIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("First migration: %v", err)
 	}
-	store1.Close()
+	_ = store1.Close()
 
 	store2, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
 		t.Fatalf("Second migration (idempotency): %v", err)
 	}
-	defer store2.Close()
+	defer func() { _ = store2.Close() }()
 
 	// Verify the partial index uses the correct predicate.
 	var indexDef string
@@ -4196,7 +4196,7 @@ func TestLegacyTerminalMappingPreservesSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raw sql.Open: %v", err)
 	}
-	defer rawDB.Close()
+	defer func() { _ = rawDB.Close() }()
 
 	legacyMappings := map[string]string{
 		"completed": "TASK_STATE_COMPLETED",
@@ -4225,7 +4225,7 @@ func TestLegacyTerminalMappingPreservesSemantics(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE project_id = $1`, projID)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	// Verify each legacy value was mapped to the correct canonical value.
@@ -4285,7 +4285,7 @@ func TestAtomicReapTransactionRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	defer pgStore.Close()
+	defer func() { _ = pgStore.Close() }()
 
 	sdkStore, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
@@ -4306,7 +4306,7 @@ func TestAtomicReapTransactionRollback(t *testing.T) {
 		sdkStore.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE a2a_task_events DROP CONSTRAINT IF EXISTS %s`, constraintName))
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, taskID)
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, taskID)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	routeCtx := ctxForRoute(projID, agentSlugVal)
@@ -4441,7 +4441,7 @@ func TestReapIdempotencyOneEventOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	defer pgStore.Close()
+	defer func() { _ = pgStore.Close() }()
 
 	sdkStore, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
@@ -4453,7 +4453,7 @@ func TestReapIdempotencyOneEventOnly(t *testing.T) {
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, "reap-idem-"+suffix)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, "reap-idem-"+suffix)
 		pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, "reap-idem-"+suffix)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	taskID := "reap-idem-" + suffix
@@ -4521,7 +4521,7 @@ func TestStartupAndJanitorShareReapPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	defer pgStore.Close()
+	defer func() { _ = pgStore.Close() }()
 
 	sdkStore, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
@@ -4536,7 +4536,7 @@ func TestStartupAndJanitorShareReapPath(t *testing.T) {
 			pgStore.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, tid)
 			sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, tid)
 		}
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	projID := "proj-share-" + suffix
@@ -4620,13 +4620,13 @@ func TestReapedTaskVisibleCrossReplica(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres A: %v", err)
 	}
-	defer pgStoreA.Close()
+	defer func() { _ = pgStoreA.Close() }()
 
 	pgStoreB, err := state.NewPostgres(dbURL)
 	if err != nil {
 		t.Fatalf("NewPostgres B: %v", err)
 	}
-	defer pgStoreB.Close()
+	defer func() { _ = pgStoreB.Close() }()
 
 	sdkStore, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
@@ -4638,7 +4638,7 @@ func TestReapedTaskVisibleCrossReplica(t *testing.T) {
 		pgStoreA.DB().ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id = $1`, "reap-xr-"+suffix)
 		pgStoreA.DB().ExecContext(ctx, `DELETE FROM a2a_tasks WHERE id = $1`, "reap-xr-"+suffix)
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE id = $1`, "reap-xr-"+suffix)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	taskID := "reap-xr-" + suffix
@@ -4690,7 +4690,7 @@ func TestReapedTaskVisibleCrossReplica(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgresTaskStore B: %v", err)
 	}
-	defer sdkStoreB.Close()
+	defer func() { _ = sdkStoreB.Close() }()
 
 	stored, err := sdkStoreB.Get(routeCtx, a2a.TaskID(taskID))
 	if err != nil {
@@ -4743,7 +4743,7 @@ func TestConcurrentMigrationSerialization(t *testing.T) {
 				errs <- fmt.Errorf("NewPostgresTaskStore: %w", err)
 				return
 			}
-			store.Close()
+			_ = store.Close()
 		}()
 	}
 	wg.Wait()
@@ -4759,7 +4759,7 @@ func TestConcurrentMigrationSerialization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post-concurrent migration failed (lock leak?): %v", err)
 	}
-	afterStore.Close()
+	_ = afterStore.Close()
 	t.Log("Post-concurrent migration succeeded — no lock leak")
 
 	// Ownership-scoped lock check: query pg_locks JOIN pg_stat_activity
@@ -4769,7 +4769,7 @@ func TestConcurrentMigrationSerialization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var lockHeld bool
 	err = db.QueryRowContext(context.Background(),
@@ -4821,7 +4821,7 @@ func TestAdvisoryLockOwnershipScopedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open check DB: %v", err)
 	}
-	defer checkDB.Close()
+	defer func() { _ = checkDB.Close() }()
 
 	ownershipQuery := `SELECT EXISTS(
 		SELECT 1 FROM pg_locks l
@@ -4842,7 +4842,7 @@ func TestAdvisoryLockOwnershipScopedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open owned DB: %v", err)
 	}
-	defer ownedDB.Close()
+	defer func() { _ = ownedDB.Close() }()
 
 	ownedConn, err := ownedDB.Conn(ctx)
 	if err != nil {
@@ -4873,7 +4873,7 @@ func TestAdvisoryLockOwnershipScopedQuery(t *testing.T) {
 	if !ownedReleased {
 		t.Fatal("owned advisory lock release returned false — lock was not held")
 	}
-	ownedConn.Close()
+	_ = ownedConn.Close()
 	t.Log("Phase 1: owned lock released and connection closed")
 
 	// --- Phase 2: unrelated marker holds the SAME testLockID → query with
@@ -4887,7 +4887,7 @@ func TestAdvisoryLockOwnershipScopedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open unrelated DB: %v", err)
 	}
-	defer unrelatedDB.Close()
+	defer func() { _ = unrelatedDB.Close() }()
 
 	unrelatedConn, err := unrelatedDB.Conn(ctx)
 	if err != nil {
@@ -4920,7 +4920,7 @@ func TestAdvisoryLockOwnershipScopedQuery(t *testing.T) {
 	if !unrelatedReleased {
 		t.Fatal("unrelated advisory lock release returned false — lock was not held")
 	}
-	unrelatedConn.Close()
+	_ = unrelatedConn.Close()
 	t.Log("Phase 2: unrelated lock released and connection closed — both connections proven clean")
 }
 
@@ -4940,7 +4940,7 @@ func TestPartialIndexPredicateCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgresTaskStore: %v", err)
 	}
-	defer sdkStore.Close()
+	defer func() { _ = sdkStore.Close() }()
 
 	// Verify the index definition references canonical uppercase states.
 	var indexDef string
@@ -4989,7 +4989,7 @@ func TestPartialIndexPredicateCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EXPLAIN: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var planLines []string
 	for rows.Next() {
@@ -5025,7 +5025,7 @@ func TestReapErrorPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPostgres: %v", err)
 	}
-	defer pgStore.Close()
+	defer func() { _ = pgStore.Close() }()
 
 	sdkStore, err := NewPostgresTaskStore(dbURL)
 	if err != nil {
@@ -5044,7 +5044,7 @@ func TestReapErrorPropagation(t *testing.T) {
 		sdkStore.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE a2a_task_events DROP CONSTRAINT IF EXISTS %s`, constraintName))
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_sdk_tasks WHERE project_id = $1`, projID)
 		sdkStore.db.ExecContext(ctx, `DELETE FROM a2a_task_events WHERE task_id LIKE $1`, "erragg-%"+suffix)
-		sdkStore.Close()
+		_ = sdkStore.Close()
 	})
 
 	// Create two stale tasks.

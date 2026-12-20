@@ -82,7 +82,7 @@ func newTestServerWithHub(t *testing.T, hubURL string) (*Server, *httptest.Serve
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -137,7 +137,7 @@ func TestOIDCDiscoveryProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /.well-known/openid-configuration: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -174,7 +174,7 @@ func TestJWKSProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /.well-known/jwks.json: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
@@ -223,7 +223,7 @@ func TestOIDCProxyCaching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first GET: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("first GET status = %d, want 200", resp.StatusCode)
 	}
@@ -233,7 +233,7 @@ func TestOIDCProxyCaching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second GET: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("second GET status = %d, want 200", resp.StatusCode)
 	}
@@ -251,7 +251,7 @@ func TestOIDCProxyHubDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502 when hub is unreachable", resp.StatusCode)
@@ -270,7 +270,7 @@ func TestOIDCProxyHubReturnsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502 when hub returns error", resp.StatusCode)
@@ -286,7 +286,7 @@ func TestOIDCProxyNoAuthRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.New: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{
@@ -340,7 +340,7 @@ func TestOIDCProxyNoAuthRequired(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GET %s: %v", path, err)
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != http.StatusOK {
 				t.Errorf("GET %s without auth: status = %d, want 200", path, resp.StatusCode)
@@ -408,7 +408,7 @@ func TestOIDCProxyOversizedBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502 when response exceeds max body size", resp.StatusCode)
@@ -440,7 +440,7 @@ func TestOIDCProxySingleflight(t *testing.T) {
 				errs <- err
 				return
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				errs <- fmt.Errorf("status = %d, want 200", resp.StatusCode)
 				return

@@ -214,7 +214,7 @@ func TestAuthMiddleware_AllSchemes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer store.Close()
+			defer func() { _ = store.Close() }()
 
 			cfg := &Config{
 				Bridge: BridgeConfig{ExternalURL: "https://test"},
@@ -264,7 +264,7 @@ func TestAuthMiddleware_HubJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://test"},
@@ -323,7 +323,7 @@ func TestAuthMiddleware_PublicEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://test"},
@@ -386,7 +386,7 @@ func TestPerUserTaskIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://test"},

@@ -63,7 +63,7 @@ func newV0TestServer(t *testing.T, scheme, apiKey string, v0handler http.Handler
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://bridge.example.com"},
@@ -230,7 +230,7 @@ func newIntegrationTestServer(t *testing.T, hub *mockHubServer, scheme, apiKey s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://bridge.example.com"},
@@ -303,7 +303,7 @@ func doRPCRaw(t *testing.T, ts *httptest.Server, path string, payload string, he
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, body
 }
@@ -696,7 +696,7 @@ func TestCallerHubClient_GEExchangeTokenType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	cfg := &Config{
 		Hub: HubConfig{Endpoint: hub.URL, User: "admin@test"},
@@ -1028,7 +1028,7 @@ func TestJSONRPC_RealHandler_MessageStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -1056,7 +1056,7 @@ func TestJSONRPC_RealHandler_TasksResubscribe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Tasks/resubscribe on a nonexistent task should return an error
 	// (either as SSE event or JSON-RPC error).
@@ -1302,7 +1302,7 @@ func newSnapshotIntegrationTestServer(t *testing.T, hub *mockHubServer, geOpts .
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 
 	cfg := &Config{
 		Bridge: BridgeConfig{ExternalURL: "https://bridge.example.com"},
