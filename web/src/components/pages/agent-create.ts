@@ -180,6 +180,12 @@ export class ScionPageAgentCreate extends LitElement {
     return this.templates.find((t) => t.id === this.templateId);
   }
 
+  /** Hint text displayed below the Template field when templates loaded cleanly. */
+  private get templateHint(): string {
+    const description = this.selectedTemplate?.description?.trim();
+    return description || 'Agent configuration template.';
+  }
+
   /** Inherited values for the form's unset fields, from what this page fetched. */
   private get placeholders(): Record<string, AgentConfigPlaceholder> {
     const broker = this.selectedBroker;
@@ -1248,7 +1254,7 @@ export class ScionPageAgentCreate extends LitElement {
                 ? html`<div class="hint" style="color: var(--sl-color-danger-600);">
                     Could not load templates. Reload the page to try again.
                   </div>`
-                : html`<div class="hint">Agent configuration template.</div>`}
+                : html`<div class="hint">${this.templateHint}</div>`}
             </div>
           `
         : nothing}
