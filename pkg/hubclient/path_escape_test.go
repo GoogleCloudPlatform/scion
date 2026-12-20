@@ -303,6 +303,8 @@ func TestPathEscape_Projects(t *testing.T) {
 			func(ctx context.Context, c Client, id string) { _, _ = p(c).Leave(ctx, id, false) }},
 		{"ListAgents", "/api/v1/projects/{id}/agents",
 			func(ctx context.Context, c Client, id string) { _, _ = p(c).ListAgents(ctx, id, nil) }},
+		{"ListSharedDirs", "/api/v1/projects/{id}/shared-dirs",
+			func(ctx context.Context, c Client, id string) { _, _ = p(c).ListSharedDirs(ctx, id) }},
 		{"ListProviders", "/api/v1/projects/{id}/providers",
 			func(ctx context.Context, c Client, id string) { _, _ = p(c).ListProviders(ctx, id) }},
 		{"AddProvider", "/api/v1/projects/{id}/providers",

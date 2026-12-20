@@ -734,15 +734,17 @@ You can manage shared directories using the `scion shared-dir` CLI commands:
 # Create a new shared directory
 scion shared-dir create <name>
 
-# List shared directories in the current project
+# List shared directories (and, inside an agent container, all mounted shared volumes with their kind)
 scion shared-dir list
 
-# View details about a specific shared directory
+# View details about a specific shared directory or mounted shared volume
 scion shared-dir info <name>
 
 # Remove a shared directory (permanently deletes contents)
 scion shared-dir remove <name>
 ```
+
+Inside an agent container, `scion shared-dir list` and `scion shared-dir info` query the Hub for project shared directories and also inspect `/scion-volumes/` and `<workspace>/.scion-volumes/`, labelling each entry's `KIND` as `project` (declared project shared directory), `application` (bound Scion Application snapshot mounted at `SCION_APP_DIR`), or `volume` (other mounted shared volume such as a template or Runtime Broker `volumes:` bind mount).
 
 ### Removing a Shared Directory
 

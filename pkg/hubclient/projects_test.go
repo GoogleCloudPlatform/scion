@@ -307,3 +307,38 @@ func TestProjectsClone_GitHubToken(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectService_ListSharedDirs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/proj-1/shared-dirs" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sharedDirs":[{"name":"scratchpad","read_only":false,"in_workspace":false,"target":"/scion-volumes/scratchpad"},{"name":"cache","read_only":true,"in_workspace":true,"target":"/workspace/.scion-volumes/cache"}]}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := client.Projects().ListSharedDirs(context.Background(), "proj-1")
+	if err != nil {
+		t.Fatalf("ListSharedDirs failed: %v", err)
+	}
+	if len(dirs) != 2 {
+		t.Fatalf("len(dirs) = %d, want 2", len(dirs))
+	}
+	if dirs[0].Name != "scratchpad" || dirs[0].ReadOnly || dirs[0].InWorkspace || dirs[0].Target != "/scion-volumes/scratchpad" {
+		t.Errorf("dirs[0] = %+v", dirs[0])
+	}
+	if dirs[1].Name != "cache" || !dirs[1].ReadOnly || !dirs[1].InWorkspace || dirs[1].Target != "/workspace/.scion-volumes/cache" {
+		t.Errorf("dirs[1] = %+v", dirs[1])
+	}
+
+	if _, err := client.Projects().ListSharedDirs(context.Background(), ""); err == nil {
+		t.Error("expected error for empty projectID")
+	}
+}
