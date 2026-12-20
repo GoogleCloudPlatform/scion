@@ -1205,23 +1205,13 @@ func TestCloneSharedWorkspace(t *testing.T) {
 			t.Errorf("unexpected content: %q", content)
 		}
 
-		// Verify git identity was configured
-		cmd := exec.Command("git", "-C", destDir, "config", "user.name")
-		output, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.TrimSpace(string(output)); got != "Scion" {
-			t.Errorf("expected user.name 'Scion', got %q", got)
-		}
-
-		cmd = exec.Command("git", "-C", destDir, "config", "user.email")
-		output, err = cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.TrimSpace(string(output)); got != "agent@scion.dev" {
-			t.Errorf("expected user.email 'agent@scion.dev', got %q", got)
+		// Verify git identity is NOT written to repo-local .git/config (would
+		// override each agent's $HOME/.gitconfig in shared workspaces).
+		for _, key := range []string{"user.name", "user.email"} {
+			cmd := exec.Command("git", "-C", destDir, "config", "--local", "--get", key)
+			if output, err := cmd.Output(); err == nil {
+				t.Errorf("expected repo-local %s to be unset, got %q", key, strings.TrimSpace(string(output)))
+			}
 		}
 	})
 
@@ -1275,14 +1265,12 @@ func TestCloneSharedWorkspace(t *testing.T) {
 			t.Errorf("unexpected content: %q", content)
 		}
 
-		// Verify git identity was still configured
-		cmd = exec.Command("git", "-C", destDir, "config", "user.name")
-		output, err = cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.TrimSpace(string(output)); got != "Scion" {
-			t.Errorf("expected user.name 'Scion', got %q", got)
+		// Verify repo-local git identity remains unset
+		for _, key := range []string{"user.name", "user.email"} {
+			cmd := exec.Command("git", "-C", destDir, "config", "--local", "--get", key)
+			if output, err := cmd.Output(); err == nil {
+				t.Errorf("expected repo-local %s to be unset, got %q", key, strings.TrimSpace(string(output)))
+			}
 		}
 	})
 

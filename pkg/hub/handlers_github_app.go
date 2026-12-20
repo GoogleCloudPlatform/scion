@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -1074,11 +1075,7 @@ func (s *Server) handleProjectGitHubPermissions(w http.ResponseWriter, r *http.R
 func (s *Server) handleProjectGitIdentity(w http.ResponseWriter, r *http.Request, project *store.Project) {
 	switch r.Method {
 	case http.MethodGet:
-		identity := project.GitIdentity
-		if identity == nil {
-			identity = &store.GitIdentityConfig{Mode: "bot"}
-		}
-		writeJSON(w, http.StatusOK, identity)
+		writeJSON(w, http.StatusOK, api.NormalizeGitIdentityConfig(project.GitIdentity))
 
 	case http.MethodPut:
 		var identity store.GitIdentityConfig
@@ -1086,22 +1083,16 @@ func (s *Server) handleProjectGitIdentity(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body", nil)
 			return
 		}
-		switch identity.Mode {
-		case "bot", "custom", "co-authored":
-		default:
-			writeSettingsFieldError(w, "mode", "mode must be 'bot', 'custom', or 'co-authored'")
-			return
-		}
-		if identity.Mode == "custom" && (identity.Name == "" || identity.Email == "") {
-			const msg = "name and email are required when mode is 'custom'"
-			var missing []settingsFieldError
-			if identity.Name == "" {
-				missing = append(missing, settingsFieldError{Field: "name", Message: msg})
+		if errs := api.ValidateGitIdentityConfig(&identity); len(errs) > 0 {
+			if len(errs) == 1 && errs[0].Field == "mode" {
+				writeSettingsFieldError(w, errs[0].Field, errs[0].Message)
+				return
 			}
-			if identity.Email == "" {
-				missing = append(missing, settingsFieldError{Field: "email", Message: msg})
+			fieldErrs := make([]settingsFieldError, 0, len(errs))
+			for _, e := range errs {
+				fieldErrs = append(fieldErrs, settingsFieldError{Field: e.Field, Message: e.Message})
 			}
-			writeSettingsValidation(w, msg, missing, nil)
+			writeSettingsValidation(w, fieldErrs[0].Message, fieldErrs, nil)
 			return
 		}
 		project.GitIdentity = &identity

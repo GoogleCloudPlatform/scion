@@ -2103,11 +2103,13 @@ func TestCloneSharedWorkspaceProject_Success(t *testing.T) {
 	_, err = os.Stat(filepath.Join(workspacePath, ".gitignore"))
 	assert.True(t, os.IsNotExist(err), "seeding should not create a tracked .gitignore")
 
-	// Verify git identity
-	cmd := exec.Command("git", "-C", workspacePath, "config", "user.name")
-	output, err := cmd.Output()
-	require.NoError(t, err)
-	assert.Equal(t, "Scion", strings.TrimSpace(string(output)))
+	// Verify repo-local git identity is NOT set on the shared workspace
+	// (each agent container supplies its own $HOME/.gitconfig or env identity).
+	for _, key := range []string{"user.name", "user.email"} {
+		cmd := exec.Command("git", "-C", workspacePath, "config", "--local", "--get", key)
+		output, err := cmd.Output()
+		assert.Error(t, err, "repo-local %s should not be set on shared workspace (got %q)", key, strings.TrimSpace(string(output)))
+	}
 }
 
 func TestCloneSharedWorkspaceProject_IgnoreRuleFailure_CleansUpWithoutPath(t *testing.T) {

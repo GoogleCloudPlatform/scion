@@ -127,6 +127,7 @@ func TestShellAgentPatch_S7_EveryFieldTable(t *testing.T) {
 		{field: "config.cleared_fields", configKey: "cleared_fields", body: `{"config":{"cleared_fields":["image"]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.changed_fields", configKey: "changed_fields", body: `{"config":{"changed_fields":["skills"]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.avatar", configKey: "avatar", body: `{"config":{"avatar":{"family":"pocket-bots","body":"pip","palette":"jade"}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
+		{field: "config.git_identity", configKey: "git_identity", body: `{"config":{"git_identity":{"mode":"delegator"}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 	}
 
 	// Exhaustiveness check: every JSON-encoded field of api.ScionConfig MUST

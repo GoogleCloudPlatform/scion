@@ -37,6 +37,7 @@ leaf        internal/authzkernel
 leaf        internal/dryrun
 leaf        internal/firepayload    # imports hubfire
 leaf        internal/gcpclient
+leaf        internal/gitidentity
 leaf        internal/googleid       # imports internal/upstreamtext
 leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial

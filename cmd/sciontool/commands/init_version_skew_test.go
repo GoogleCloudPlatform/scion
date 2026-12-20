@@ -249,9 +249,6 @@ func TestConfigureSharedWorkspaceGit_VersionSkewCases(t *testing.T) {
 		if got := gitConfigGet(t, p, "credential."+staleScopedHost+".helper"); got != provision.GitTokenCredentialHelper {
 			t.Errorf("existing scoped helper = %q, want preserved %q", got, provision.GitTokenCredentialHelper)
 		}
-		if got := gitConfigGet(t, p, "user.name"); got != "Scion Agent (skew-agent)" {
-			t.Errorf("user.name = %q, want git identity still configured", got)
-		}
 		if warns := getInitStartupWarnings(); !slices.Contains(warns, startupWarnGitCredPreserved) {
 			t.Errorf("startup warnings = %v, want %q", warns, startupWarnGitCredPreserved)
 		}

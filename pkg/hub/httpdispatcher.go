@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gitidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dispatchmetrics"
@@ -1459,6 +1460,16 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	}
 	setResolvedAgentTZ(req.ResolvedEnv, &req.EnvClassifications, tz)
 
+	// Apply structured git identity (template/inline > project > default)
+	// without overwriting explicit GIT_AUTHOR_* / GIT_COMMITTER_* env vars.
+	if giErr := d.applyResolvedGitIdentity(ctx, agent, projectInfo.gitIdentity, req.ResolvedEnv, &req.EnvClassifications); giErr != nil {
+		if secrets == failOnSecretResolutionError {
+			return nil, fmt.Errorf("%s: %w", callerName, giErr)
+		}
+		d.log.WarnContext(ctx, callerName+": failed to resolve git identity; provisioning without override",
+			"agent_id", agent.ID, "error", giErr)
+	}
+
 	// Include the template's secret declarations for broker env-gather,
 	// from the template's job config (its stripped AgentConfig snapshot,
 	// ptone/scion#4222), not the row's API-written Config.
@@ -1767,6 +1778,9 @@ type projectDispatchInfo struct {
 	// git remote, for previousProjectIDs.
 	projectID string
 	gitRemote string
+	// gitIdentity is the project's structured git commit attribution config
+	// (ptone/scion#8832); nil when unset.
+	gitIdentity *store.GitIdentityConfig
 }
 
 // resolveDispatchProjectInfo resolves the project facts a dispatch carries.
@@ -1803,6 +1817,7 @@ func (d *HTTPAgentDispatcher) resolveDispatchProjectInfo(ctx context.Context, ag
 	info.telemetryPolicy = projectTelemetryPolicy(project)
 	info.projectID = project.ID
 	info.gitRemote = project.GitRemote
+	info.gitIdentity = project.GitIdentity
 
 	// First check if the broker has a registered local path for this project.
 	localPath := ""
@@ -1830,6 +1845,31 @@ func (d *HTTPAgentDispatcher) resolveDispatchProjectInfo(ctx context.Context, ag
 	// reads agent-info.json from (ptone/scion#5113).
 	info.projectPath, info.projectSlug = config.ProjectDispatchLocation(localPath, project.Slug, isGlobalHubProject(project.Slug))
 	return info, nil
+}
+
+// applyResolvedGitIdentity resolves structured git identity (template/inline >
+// project > default) and applies any resulting GIT_AUTHOR_* / GIT_COMMITTER_*
+// overrides into resolvedEnv without overwriting explicit env vars.
+func (d *HTTPAgentDispatcher) applyResolvedGitIdentity(
+	ctx context.Context,
+	agent *store.Agent,
+	projectCfg *store.GitIdentityConfig,
+	resolvedEnv map[string]string,
+	envClassifications *map[string]api.EnvKind,
+) error {
+	overrides, err := gitidentity.Resolve(ctx, gitidentity.Input{
+		Agent:         agent,
+		ProjectConfig: projectCfg,
+		Users:         d.store,
+		Logger:        d.log,
+	})
+	if err != nil {
+		return err
+	}
+	gitidentity.ApplyToEnv(resolvedEnv, overrides, func(k string) {
+		classifyEnv(envClassifications, k, api.EnvKindPlain)
+	})
+	return nil
 }
 
 // dispatchProfile is the profile a start or restart sends: the agent's
@@ -4417,6 +4457,9 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	projectInfo, err := d.resolveDispatchProjectInfo(ctx, agent)
 	if err != nil {
 		return startEnvResult{}, err
+	}
+	if err := d.applyResolvedGitIdentity(ctx, agent, projectInfo.gitIdentity, resolvedEnv, &envClassifications); err != nil {
+		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
 	}
 	resolvedMode := store.ResolveWorkspaceSharingMode(projectInfo.workspaceMode)
 	if projectInfo.workspaceMode != "" {

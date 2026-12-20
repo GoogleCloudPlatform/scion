@@ -909,3 +909,36 @@ Committing changes within your agent's workspace is **not** an automatic guarant
 - **`--preserve-branch` does not push:** The `--preserve-branch` (or `-b`) flag only keeps the agent's branch inside the *local* repository clone on the host/broker. It does **not** push the branch to a remote origin repository.
 - **Avoid losing work:** If you are operating on an ephemeral or remote broker container (where the local clone is discarded when the agent is deleted), any unpushed commits on the agent's branch will be **permanently lost**. Always ensure your agents run `git push` (or you push manually from the workspace) to save your commits upstream before deleting the agent.
 :::
+
+---
+
+## Git Commit Identity
+
+Agent containers default to a neutral git identity — `Scion Agent <agent@scion.dev>` — without embedding the internal agent name, across all workspace modes (`clone-per-agent`, `shared-plain`, `worktree-per-agent`, and `empty-per-agent`).
+
+### Precedence (Highest to Lowest)
+
+1. **Explicit environment variables:** `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` present in Hub-dispatched `resolvedEnv` (set via agent env, template `env`, or Hub stored env). These are preserved in `~/.scion/scion-env` for filtered-environment harnesses and are never overwritten by structured `git_identity` resolution. (Profile or broker-local env vars apply when Hub `resolvedEnv` does not already set those keys.)
+2. **Template or inline `git_identity`:** `git_identity` in `scion-agent.yaml` (or inline agent create config).
+3. **Project `git_identity`:** Configured on the Hub via `GET`/`PUT`/`DELETE /api/v1/projects/{id}/git-identity`. Updates take effect automatically on an agent's next start or restart.
+4. **Existing git configuration:** Pre-existing `[user]` entries in `$HOME/.gitconfig` (for example from a template's `home/.gitconfig` or persistent home) when the effective structured mode is `default`.
+5. **Neutral fallback default:** `Scion Agent <agent@scion.dev>`, written to `$HOME/.gitconfig` by container init only when unset.
+
+### Structured `git_identity` Modes
+
+| Mode | Author | Committer | Notes |
+| --- | --- | --- | --- |
+| `default` | Fallback (`Scion Agent <agent@scion.dev>`) or existing `.gitconfig` | Fallback or existing `.gitconfig` | Injects no `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env vars. |
+| `custom` | Configured `name` and `email` | Configured `name` and `email` | Both `name` and `email` are required (no control characters or newlines). |
+| `delegator` | Delegating human (root human for sub-agents; prefers federated email when present) | `Scion Agent <agent@scion.dev>` | Headless agents or unresolved humans fall back to `default` with a warning log. |
+
+Example template configuration (`scion-agent.yaml`):
+
+```yaml
+git_identity:
+  mode: custom
+  name: "Release Bot"
+  email: "release-bot@example.com"
+```
+
+Commit trailers (such as `Co-Authored-By:` or `Signed-off-by:`) are intentionally left to templates, harnesses, and repository rules rather than enforced by Scion.

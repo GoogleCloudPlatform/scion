@@ -118,6 +118,10 @@
       "enum": ["none", "owner", "direct", "tree", "project", "hub"],
       "description": "Initial message mode for agents created from this template on a Hub, used when the create request names none."
     },
+    "git_identity": {
+      "$ref": "#/$defs/gitIdentityConfig",
+      "description": "Structured git commit attribution for agents created from this template ('default', 'custom', or 'delegator'). Overrides project-level git_identity; explicit GIT_AUTHOR_* / GIT_COMMITTER_* env vars still take precedence."
+    },
     "args": {
       "type": "array",
       "items": { "type": "string" }
@@ -544,6 +548,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "gitIdentityConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["default", "custom", "delegator"],
+          "description": "Git attribution mode: 'default' (Scion Agent fallback), 'custom' (configured name and email), or 'delegator' (author = delegating human, committer = Scion Agent)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Git author and committer name (required when mode is 'custom')."
+        },
+        "email": {
+          "type": "string",
+          "description": "Git author and committer email (required when mode is 'custom')."
+        }
+      }
     }
   }
 }

@@ -464,6 +464,7 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 		out.SparsePaths = slices.Clone(src.SparsePaths)
 	}
 	out.ThinkingLevel = cloneIntPtr(src.ThinkingLevel)
+	out.GitIdentity = src.GitIdentity.Clone()
 	if src.Kubernetes != nil {
 		k := *src.Kubernetes
 		if src.Kubernetes.Resources != nil {

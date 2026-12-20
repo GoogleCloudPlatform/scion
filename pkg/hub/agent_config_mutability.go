@@ -213,6 +213,10 @@ var agentEditFields = []agentEditField{
 	// A template key: the hub reads it from the template's snapshot at
 	// create. An agent's avatar is updated via the top-level avatar field.
 	{Key: "config.avatar", Tier: EditTierImmutable, LockedReason: "Set the agent's avatar with avatar."},
+	// Structured git commit attribution (ptone/scion#8832): stamped from
+	// template or inline config at agent create; project-level git_identity
+	// is updated via /api/v1/projects/{id}/git-identity.
+	{Key: "config.git_identity", Tier: EditTierImmutable, LockedReason: "Git identity is set at agent creation or configured at the project level."},
 }
 
 // agentEditFieldByKey indexes agentEditFields by wire key.
