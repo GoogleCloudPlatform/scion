@@ -16,6 +16,13 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionPageAdminBranding } from './admin-branding.js';
+import {
+  resetAvatarPackRegistry,
+  type AvatarPackManifest,
+  type InstalledAvatarPack,
+} from '../shared/avatars/manifest.js';
+import { POCKET_BOT_BODY_IDS } from '../shared/avatars/pocket-bots.js';
+import { POCKET_BOT_FINISH_IDS } from '../shared/avatars/pocket-bots-palettes.js';
 
 vi.mock('../../client/admin-status.js', () => ({
   loadAdminStatus: vi.fn(),
@@ -75,6 +82,9 @@ function createHandler(
     put?: { status: number; body: unknown };
     del?: { status: number; body: unknown };
     normalize?: { status: number; body: unknown };
+    avatarPacks?: InstalledAvatarPack[];
+    avatarCatalog?: InstalledAvatarPack[];
+    packExports?: Record<string, { status?: number; body: unknown }>;
   } = {}
 ): MockHandler & { normalizes: FormData[] } {
   let gets = 0;
@@ -112,7 +122,8 @@ function createHandler(
     normalizes,
     gets: () => gets,
     fetch: (url, init) => {
-      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      const path =
+        typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
       if (path.endsWith('/api/v1/admin/branding/normalize-asset') && init?.method === 'POST') {
         normalizes.push(init.body as FormData);
         return Promise.resolve(
@@ -129,6 +140,19 @@ function createHandler(
       }
       if (path.endsWith('/api/v1/admin/server-config/schema')) {
         return Promise.resolve(json(BRANDING_SCHEMA));
+      }
+      if (path.endsWith('/api/v1/admin/avatar-packs')) {
+        return Promise.resolve(json({ packs: opts.avatarPacks ?? [] }));
+      }
+      if (path.endsWith('/api/v1/avatars/catalog')) {
+        return Promise.resolve(json({ packs: opts.avatarCatalog ?? [] }));
+      }
+      if (path.includes('/api/v1/avatars/packs/') && path.includes('/export')) {
+        const match = opts.packExports?.[path];
+        if (match) {
+          return Promise.resolve(json(match.body, match.status ?? 200));
+        }
+        return Promise.resolve(json({ error: { message: 'not found' } }, 404));
       }
       if (path.includes('/api/v1/admin/server-config/sections/branding')) {
         if (init?.method === 'DELETE') {
@@ -191,6 +215,7 @@ describe('scion-page-admin-branding', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    resetAvatarPackRegistry();
     vi.clearAllMocks();
   });
 
@@ -1218,5 +1243,255 @@ describe('scion-page-admin-branding', () => {
     expect(query(element, '[data-client-error="logo.light"]')?.textContent).toContain(
       'image dimensions exceed maximum'
     );
+  });
+
+  describe('avatar pack preview dialog', () => {
+    const builtinPocketBots: InstalledAvatarPack = {
+      packId: 'pocket-bots',
+      contentVersion: '1',
+      formatVersion: 1,
+      kind: 'family',
+      displayName: 'Pocket Bots',
+      author: 'Scion',
+      license: 'Apache-2.0',
+      contentHash: 'builtin',
+      builtin: true,
+      bodies: [...POCKET_BOT_BODY_IDS],
+      palettes: [...POCKET_BOT_FINISH_IDS],
+    };
+
+    const customPackManifest: AvatarPackManifest = {
+      format_version: 1,
+      pack_id: 'meadow-kin',
+      content_version: '1.2.0',
+      kind: 'family',
+      display_name: 'Meadow Kin',
+      description: 'Botanical companions.',
+      author: 'Scion Studio',
+      license: 'Apache-2.0',
+      palettes: [
+        {
+          id: 'moss',
+          label: 'Moss',
+          light: '#b7e4c7',
+          enamel: '#52b788',
+          shadow: '#2d6a4f',
+          rim: '#1b4332',
+          eyes: '#d8f3dc',
+        },
+        {
+          id: 'clay',
+          label: 'Clay',
+          light: '#fed7aa',
+          enamel: '#ea580c',
+          shadow: '#9a3412',
+          rim: '#431407',
+          eyes: '#ffedd5',
+        },
+        {
+          id: 'pond',
+          label: 'Pond',
+          light: '#bae6fd',
+          enamel: '#0284c7',
+          shadow: '#075985',
+          rim: '#0c4a6e',
+          eyes: '#e0f2fe',
+        },
+      ],
+      bodies: [
+        {
+          id: 'sprout',
+          name: 'Sprout',
+          default_palette: 'moss',
+          expression: 'round',
+          pale: false,
+          face: { x: 28, y: 42, width: 44, height: 24, rx: 8, panel: 'visor' },
+          shell: [{ kind: 'circle', cx: 50, cy: 54, r: 30, fill: '@case' }],
+        },
+        {
+          id: 'pebble',
+          name: 'Pebble',
+          default_palette: 'clay',
+          expression: 'smile',
+          pale: false,
+          face: { x: 28, y: 42, width: 44, height: 24, rx: 8, panel: 'visor' },
+          shell: [{ kind: 'rect', x: 24, y: 32, width: 52, height: 48, rx: 16, fill: '@case' }],
+        },
+        {
+          id: 'reed',
+          name: 'Reed',
+          default_palette: 'pond',
+          expression: 'lens',
+          pale: false,
+          face: { x: 28, y: 42, width: 44, height: 24, rx: 8, panel: 'visor' },
+          shell: [{ kind: 'rect', x: 26, y: 28, width: 48, height: 52, rx: 14, fill: '@case' }],
+        },
+      ],
+    };
+
+    const customPackMeta: InstalledAvatarPack = {
+      packId: 'meadow-kin',
+      contentVersion: '1.2.0',
+      formatVersion: 1,
+      kind: 'family',
+      displayName: 'Meadow Kin',
+      description: 'Botanical companions.',
+      author: 'Scion Studio',
+      license: 'Apache-2.0',
+      contentHash: 'sha256-meadow',
+      builtin: false,
+      bodies: ['sprout', 'pebble', 'reed'],
+      palettes: ['moss', 'clay', 'pond'],
+    };
+
+    it('renders Preview button on every pack row for both read-only and admin users', async () => {
+      const handler = createHandler({ avatarPacks: [builtinPocketBots, customPackMeta] });
+
+      // Read-only user (canEdit = false)
+      element = await mountPage(handler, ['hub.config.read']);
+      const readOnlyPreviewBtns = element.shadowRoot?.querySelectorAll('[data-preview-pack-btn]');
+      expect(readOnlyPreviewBtns?.length).toBe(2);
+      // Remove button is hidden for read-only users
+      expect(element.shadowRoot?.textContent).not.toContain('Remove');
+      element.remove();
+      element = null;
+
+      // Admin user (canEdit = true)
+      element = await mountPage(handler, ['hub.config.read', 'hub.config.update']);
+      const adminPreviewBtns = element.shadowRoot?.querySelectorAll('[data-preview-pack-btn]');
+      expect(adminPreviewBtns?.length).toBe(2);
+      expect(element.shadowRoot?.textContent).toContain('Remove');
+      expect(query(element, '.avatar-packs-heading')?.textContent?.trim()).toBe(
+        'Installed Avatar Packs'
+      );
+      expect(query(element, '[data-testid="avatar-pack-import"]')?.textContent).toContain(
+        'Import Avatar Pack (Stage → Preview → Install)'
+      );
+      expect(query(element, '[data-testid="portable-avatar-packs"]')?.textContent).not.toMatch(
+        /portable/i
+      );
+    });
+
+    it('opens preview sheet for built-in pocket-bots with all bodies and varied valid palettes', async () => {
+      const handler = createHandler({ avatarPacks: [builtinPocketBots] });
+      element = await mountPage(handler, ['hub.config.read']);
+
+      const previewBtn = query<HTMLElement>(
+        element,
+        '[data-pack-id="pocket-bots"] [data-preview-pack-btn]'
+      )!;
+      previewBtn.click();
+      await element.updateComplete;
+
+      const dialog = query<HTMLElement>(element, '[data-avatar-pack-preview-dialog]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.getAttribute('label')).toContain('Pocket Bots');
+      expect(dialog.textContent).toContain('pocket-bots@1');
+
+      const avatars = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          '[data-testid="avatar-pack-sheet-grid"] scion-agent-avatar'
+        )
+      );
+      expect(avatars.length).toBe(POCKET_BOT_BODY_IDS.length);
+
+      const renderedBodies = avatars.map((a) => a.getAttribute('body'));
+      expect(renderedBodies).toEqual([...POCKET_BOT_BODY_IDS]);
+
+      const validPalettes = new Set<string>(POCKET_BOT_FINISH_IDS);
+      const renderedFinishes = avatars.map((a) => a.getAttribute('finish') ?? '');
+      for (const finish of renderedFinishes) {
+        expect(validPalettes.has(finish)).toBe(true);
+      }
+      // Varied palettes: more than one palette used and no two adjacent bodies repeat
+      expect(new Set(renderedFinishes).size).toBeGreaterThan(1);
+      for (let i = 1; i < renderedFinishes.length; i++) {
+        expect(renderedFinishes[i]).not.toBe(renderedFinishes[i - 1]);
+      }
+    });
+
+    it('hydrates custom pack from export endpoint when not yet in memory and renders all bodies', async () => {
+      const exportPath = '/api/v1/avatars/packs/meadow-kin/export?version=1.2.0';
+      const handler = createHandler({
+        avatarPacks: [customPackMeta],
+        avatarCatalog: [],
+        packExports: {
+          [exportPath]: { body: customPackManifest },
+        },
+      });
+      element = await mountPage(handler, ['hub.config.read']);
+
+      const previewBtn = query<HTMLElement>(
+        element,
+        '[data-pack-id="meadow-kin"] [data-preview-pack-btn]'
+      )!;
+      previewBtn.click();
+      await vi.waitFor(() => {
+        const grid = query(element!, '[data-testid="avatar-pack-sheet-grid"]');
+        expect(grid).not.toBeNull();
+      });
+      await element.updateComplete;
+
+      const dialog = query<HTMLElement>(element, '[data-avatar-pack-preview-dialog]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.textContent).toContain('meadow-kin@1.2.0');
+
+      const avatars = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          '[data-testid="avatar-pack-sheet-grid"] scion-agent-avatar'
+        )
+      );
+      expect(avatars.map((a) => a.getAttribute('body'))).toEqual(['sprout', 'pebble', 'reed']);
+
+      const validPalettes = new Set(['moss', 'clay', 'pond']);
+      const finishes = avatars.map((a) => a.getAttribute('finish') ?? '');
+      for (const f of finishes) {
+        expect(validPalettes.has(f)).toBe(true);
+      }
+      // 3 bodies with 3 palettes -> all 3 distinct palettes used in first shuffled round
+      expect(new Set(finishes).size).toBe(3);
+    });
+
+    it('renders empty state gracefully for packs with zero bodies', async () => {
+      const emptyPack: InstalledAvatarPack = {
+        ...customPackMeta,
+        packId: 'empty-pack',
+        displayName: 'Empty Pack',
+        bodies: [],
+      };
+      const handler = createHandler({ avatarPacks: [emptyPack] });
+      element = await mountPage(handler, ['hub.config.read']);
+
+      query<HTMLElement>(element, '[data-pack-id="empty-pack"] [data-preview-pack-btn]')!.click();
+      await element.updateComplete;
+
+      const dialog = query<HTMLElement>(element, '[data-avatar-pack-preview-dialog]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.querySelector('[data-preview-pack-empty]')).not.toBeNull();
+      expect(dialog.querySelector('[data-testid="avatar-pack-sheet-grid"]')).toBeNull();
+    });
+
+    it('closes cleanly on sl-hide from dialog and ignores bubbled sl-hide from nested controls', async () => {
+      const handler = createHandler({ avatarPacks: [builtinPocketBots] });
+      element = await mountPage(handler, ['hub.config.read']);
+
+      query<HTMLElement>(element, '[data-pack-id="pocket-bots"] [data-preview-pack-btn]')!.click();
+      await element.updateComplete;
+
+      const dialog = query<HTMLElement>(element, '[data-avatar-pack-preview-dialog]')!;
+      expect(dialog.hasAttribute('open')).toBe(true);
+
+      // Bubbled sl-hide from a nested element inside the dialog must NOT close it
+      const nested = dialog.querySelector('[data-testid="avatar-pack-sheet-grid"]')!;
+      nested.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+      await element.updateComplete;
+      expect(dialog.hasAttribute('open')).toBe(true);
+
+      // Direct sl-hide on the dialog itself closes and resets cleanly
+      dialog.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+      await element.updateComplete;
+      expect(dialog.hasAttribute('open')).toBe(false);
+      expect(dialog.querySelector('[data-testid="avatar-pack-sheet-grid"]')).toBeNull();
+    });
   });
 });
