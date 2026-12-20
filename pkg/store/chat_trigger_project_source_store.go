@@ -47,7 +47,7 @@ type ChatTriggerProjectSourceStore interface {
 	DeleteChatTriggerProjectSource(ctx context.Context, projectID string) error
 	// DeleteChatTriggerDataForConversation idempotently deletes the
 	// conversation's chat trigger_events (carrying facts snapshots) and their
-	// trigger_fires in its own transaction (R4-1 [D4] + triggers-arch H2 ruling).
+	// trigger_fires in its own transaction (R4-1 [D4] + H2).
 	DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (events, fires int, err error)
 	// DeleteChatTriggerDirectDataForProject idempotently deletes all
 	// direct-conversation chat trigger_events (including soft-deleted

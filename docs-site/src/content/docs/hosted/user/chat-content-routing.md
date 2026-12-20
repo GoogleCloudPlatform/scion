@@ -1,24 +1,39 @@
 ---
 title: Route Chat Content to an Agent
-description: Watch a bound group conversation and route matching messages to an agent using the chat.content_router preset or the scion trigger CLI.
+description: Enable project chat trigger sources for group and direct conversations and route or react to matching messages using presets or the scion trigger CLI.
 ---
 
-You can watch a group conversation in your project and automatically route matching messages to an agent using the `chat` trigger source.
+You can watch group conversations and (for auto-reactions) direct conversations in your project using the `chat` trigger source.
 
 :::note[Experiments required]
 Chat triggers require both `hub.triggers` and `hub.chat_triggers` to be enabled on the Hub. See [Triggers & Webhooks](/scion/hosted/user/triggers/) for an overview of the trigger system.
 :::
 
-## How conversation bindings work
+## Enable project chat trigger sources
 
-A conversation emits `chat.message.*` trigger events **only** after a human project participant with `trigger.create` explicitly binds it to the project:
+Chat conversations emit `chat.message.*` trigger events **only** after a human project administrator holding `trigger.chat_manage` (project owner, project admin, hub admin, or super admin) explicitly enables chat trigger sources for the project:
 
-- **Explicit project enablement required:** `scion trigger create --chat <conversation>` never enables chat trigger sources implicitly for any principal (human or agent). If the project's chat trigger source is not enabled yet, the Hub refuses the request.
-- **Disabling fails closed:** disabling chat trigger sources stops future event emission and fire-time authorization while leaving existing triggers and historical group records intact.
+```bash
+# Enable both group and direct conversations
+scion trigger chat enable
+
+# Or enable only one kind
+scion trigger chat enable --group
+scion trigger chat enable --direct
+
+# Check current status (read-only; also available in agent mode)
+scion trigger chat status
+scion trigger chat status --json
+```
+
+- **Visibility warning:** Enabling `--group` captures messages from all group conversations in the project as trigger events readable by project members holding `trigger.read`. Enabling `--direct` captures members' direct messages with non-sealed project agents as trigger events readable by project members holding `trigger.read`.
+- **Explicit project enablement required:** `scion trigger create --chat <conversation>` never enables chat trigger sources implicitly for any principal (human or agent). If the matching project chat source is disabled, the Hub refuses the request with an enable hint.
+- **Direct (1:1 DM) coverage rules:** Direct conversations emit events only for native human-to-agent DMs whose peer agent belongs to the project and is neither sealed (`message_mode: none`), held, nor deleted. Direct-conversation events match only `react` triggers authored by human admins (`trigger.react_as_agent`); reactions are visible only to the two DM principals and never send reaction notices to third-party agents.
+- **Disabling fails closed:** Disabling stops future event emission and fire-time authorization immediately. Disabling `--direct` also purges direct-conversation trigger events and fires for the project; disabling `--group` leaves existing triggers and historical group records intact until normal retention.
 
 ## Route messages with the CLI
 
-Create a chat trigger attached to a bound conversation with `--chat <conversation>`, a CEL match expression (`--where`), a concurrency subject (`--subject`), and a `message` action:
+Create a chat trigger attached to a group conversation with `--chat <conversation>`, a CEL match expression (`--where`), a concurrency subject (`--subject`), and a `message` action:
 
 ```bash
 scion trigger create \
@@ -48,7 +63,7 @@ scion trigger list --source chat
 
 ## Acknowledge matching messages with a reaction
 
-To automatically add an emoji reaction on behalf of the addressed agent(s) when a human message matches a rule, attach a `react` action (`--action react --emoji <emoji>`) to a bound `--chat` conversation. Put a cheap CEL prefilter first so a model-backed `system_one:` rule only runs on human messages with a resolved addressee:
+To automatically add an emoji reaction on behalf of the addressed agent(s) when a human message matches a rule, attach a `react` action (`--action react --emoji <emoji>`) to a `--chat` trigger. Put a cheap CEL prefilter first so a model-backed `system_one:` rule only runs on human messages with a resolved addressee:
 
 ```bash
 scion trigger create \
@@ -59,7 +74,7 @@ scion trigger create \
   --action react --emoji 👍
 ```
 
-`react` triggers require `trigger.react_as_agent` (held by project owners, project admins, and hub admins; not available to agents). Every active mentioned agent (or the conversation's active default agent when no agent was mentioned) reacts, up to 8 agents per fire.
+`react` triggers require `trigger.react_as_agent` (held by project owners, project admins, and hub admins; not available to agents). In group conversations, every active mentioned agent (or the conversation's active default agent when no agent was mentioned) reacts, up to 8 agents per fire. In direct conversations, the peer agent reacts (`addressee_basis == "dm_peer"`).
 
 ### Auto-react with the `chat.auto_react` preset
 
@@ -75,12 +90,31 @@ scion trigger preset apply chat.auto_react \
 scion trigger preset apply chat.auto_react \
   --name auto-react-group \
   --field instance=<instance-name> \
-  --field conversation_id=<conversation-id> \
+  --field conversation_kind=group \
+  --action react \
+  --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+
+# Or scope auto-reactions specifically to direct (1:1 DM) conversations
+scion trigger preset apply chat.auto_react \
+  --name auto-react-dm \
+  --field instance=<instance-name> \
+  --field conversation_kind=direct \
   --action react \
   --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
 ```
 
-Optional preset fields include `reactions` (`core` default, `core_celebrate` adding `celebrate` → `🎉`, `core_looking` adding `looking` → `👀`, or `all`), `conversation_id`, and `strict_direct_address` (`"false"` or `"true"`, skipping messages that also mention human users). Because the preset omits a fallback `--emoji`, unmapped or missing answers fail closed without adding a reaction.
+Optional preset fields include:
+
+- `reactions`: `core` (default: `ack`, `agree`, `humor`), `core_celebrate` (adds `celebrate` → `🎉`), `core_looking` (adds `looking` → `👀`), or `all`.
+- `conversation_id`: optional conversation UUID (or `conv:<uuid>`) to restrict matching to one conversation.
+- `conversation_kind`: `any` (default, matches both group and direct conversations), `group`, or `direct`. When set to `group` or `direct`, the preset adds `event.message.context.conversation.kind == "<kind>"` to the CEL prefilter.
+- `strict_direct_address`: `"false"` (default) or `"true"`, requiring `mention_user_count == "0"` in the CEL prefilter so messages that also `@mention` human users are skipped. Note that `strict_direct_address` is **not** a no-op in direct messages: `mention_user_count` counts human `@mentions` in the message body, so a DM message that `@mentions` another user is excluded when `strict_direct_address` is `"true"`.
+
+Because the preset omits a fallback `--emoji`, unmapped or missing answers fail closed without adding a reaction.
+
+:::note[Direct-message classifier cost]
+Unlike group conversations—where unaddressed messages are filtered out in CEL before reaching System One—**every** user text message (2–4000 bytes) in an enabled direct conversation resolves to `addressee_basis == "dm_peer"` and reaches any matching System One classifier. Classifier volume is bounded by per-conversation, per-agent, and per-project rate limits, the pending event cap, the per-event System One allowance, and your bound instance's configured limits.
+:::
 
 ## Route messages with the `chat.content_router` preset
 
@@ -92,7 +126,7 @@ The `chat.content_router` preset compiles a regex pattern and optional conversat
 2. Select **Chat** as the source.
 3. In the **Preset** tab, choose **Chat Content Router** (`chat.content_router`).
 4. Enter a literal RE2 `pattern` (for example `(?i)deploy\s+prod`).
-5. Optionally enter a bound `conversation_id` to restrict matching to one bound conversation (leave blank to match any bound conversation in the project).
+5. Optionally enter a `conversation_id` to restrict matching to one conversation (leave blank to match any enabled group conversation in the project).
 6. Choose the target agent and save.
 
 ### From the CLI
@@ -129,13 +163,13 @@ event.message.kind == "text" &&
 ```
 
 ```cel
-// Scope a project-wide chat trigger to a single bound conversation by ID
+// Scope a project-wide chat trigger to a single conversation by ID
 event.message.context.conversation.id == "11111111-1111-1111-1111-111111111111" &&
   event.message.body.contains("rollback")
 ```
 
 ```cel
-// Match human messages with a resolved addressee (mention or conversation default agent)
+// Match human messages with a resolved addressee (mention, default agent, or DM peer)
 event.attributes.origin == "user" &&
   event.attributes.addressee_basis != "none" &&
   size(event.message.addressee.agent_ids) > 0
@@ -145,10 +179,15 @@ event.attributes.origin == "user" &&
 Agent-sent messages are excluded by default. Only pass `--include-agent-messages` when you intentionally want a trigger to observe agent posts, and guard on `event.actor.slug` or `event.actor.id` to prevent feedback loops.
 :::
 
-## Unbinding a conversation
+## Disable chat trigger sources
 
-To stop a conversation from emitting trigger events:
+To disable chat trigger sources for the project:
 
 ```bash
-scion trigger chat unbind <conversation-id-or-binding-id>
+# Disable both group and direct conversations (purges direct-conversation trigger events and fires)
+scion trigger chat disable
+
+# Or disable only one kind
+scion trigger chat disable --group
+scion trigger chat disable --direct
 ```

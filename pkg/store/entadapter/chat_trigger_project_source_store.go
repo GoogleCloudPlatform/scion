@@ -138,7 +138,7 @@ func (s *TriggerStore) DeleteChatTriggerProjectSource(ctx context.Context, proje
 
 // DeleteChatTriggerDataForConversation idempotently deletes the conversation's
 // chat trigger_events (carrying facts snapshots) and trigger_fires in its own
-// ent transaction (R4-1 [D4] + triggers-arch H2 ruling).
+// ent transaction (R4-1 [D4] + H2).
 func (s *TriggerStore) DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (events, fires int, err error) {
 	cid, parseErr := parseGetID(conversationID)
 	if parseErr != nil {
@@ -161,7 +161,7 @@ func (s *TriggerStore) DeleteChatTriggerDataForConversation(ctx context.Context,
 // deleteChatTriggerDataForConversation removes the conversation's chat
 // trigger_events rows (carrying facts snapshots) and all trigger_fires rows
 // referencing those event_ids in the caller's transaction
-// (R4-1 [D4] + triggers-arch GO #4: no orphan fires).
+// (R4-1 [D4] + GO #4: no orphan fires).
 func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, convID uuid.UUID) (events, fires int, err error) {
 	eventIDs, err := c.TriggerEvent.Query().
 		Where(

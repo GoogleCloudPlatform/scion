@@ -116,8 +116,8 @@ func normalizeChatSourceID(raw string) string {
 
 // authorizeChatEventSource checks at fire time that the event's conversation
 // is still authorized for the event's project:
-//   - group conversations: active chat_trigger_bindings row + matching conv.ProjectID
-//     (triggers-arch GO #3 / H2 ruling).
+//   - group conversations: project group_enabled flag + matching conv.ProjectID
+//     (GO #3 / H2).
 //   - direct conversations: hub.chat_triggers_direct enabled, native surface,
 //     canonical dm:agent:<id>:user:<id> key, active project opt-in, and live
 //     peer agent in ev.ProjectID (ptone/scion#12066 Q4 / SEC3-6.1).
@@ -131,7 +131,7 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 	if strings.TrimSpace(ev.SourceID) == "" || strings.TrimSpace(ev.ProjectID) == "" {
 		return false, nil
 	}
-	// triggers-arch H2 ruling + Q4: load the conversation first and refuse when
+	// H2 + Q4: load the conversation first and refuse when
 	// missing or soft-deleted, then branch on conversation kind.
 	conv, err := srv.store.GetConversation(ctx, ev.SourceID)
 	if err != nil {

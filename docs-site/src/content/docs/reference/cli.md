@@ -2080,10 +2080,10 @@ Manage project event triggers, received trigger events, signed webhook ingress e
 - `scion trigger jira`: Inspect and configure Jira Cloud trigger integration for the current project (requires `hub.triggers`, `hub.jira_integration`, and `hub.jira_triggers`). Human-mode only (not available in agent mode); available on Windows.
     - `status`: Show Jira trigger readiness, linked Atlassian service account and bindings summary, and any stale-preset warnings.
     - `settings [--enable | --disable]`: View or toggle Jira trigger fan-out for the current project.
-- `scion trigger chat`: Manage group/topic conversation bindings for the `chat` trigger source (requires `hub.triggers` and `hub.chat_triggers`). Available on Windows.
-    - `bind <conversation-id>`: Bind a group/topic conversation as a chat trigger source (human-mode only; requires `trigger.create`).
-    - `bindings`: List conversations bound as chat trigger sources in the current project. Available in agent mode.
-    - `unbind <conversation-id-or-binding-id>`: Unbind a conversation from the chat trigger source (human-mode only).
+- `scion trigger chat`: Manage project-level chat trigger sources (group and direct conversations) for the `chat` trigger source (requires `hub.triggers` and `hub.chat_triggers`). Available on Windows.
+    - `enable [--group] [--direct]`: Enable group and/or direct chat trigger sources for the current project; omitting both flags enables both kinds (human-mode only; requires `trigger.chat_manage`).
+    - `disable [--group] [--direct]`: Disable group and/or direct chat trigger sources for the current project; omitting both flags disables both kinds (human-mode only; requires `trigger.chat_manage`). Disabling direct conversations purges direct-conversation trigger events and fires for the project.
+    - `status`: Show whether group and direct chat trigger sources are enabled for the current project (`--json` supported). Available in agent mode.
 
 ### `scion rule proposals`
 

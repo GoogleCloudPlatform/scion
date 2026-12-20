@@ -305,7 +305,7 @@ scion trigger create --name triage-chat --chat <conversation-id> \
 
 When `hub.chat_triggers` is enabled, triggers can watch group/topic conversations for new messages (`--chat <conversation-id>` or `conv:<uuid>`; default `--type` is `chat.message.text`, or pass `--type chat.message.*` for text, events, and reactions).
 
-- **Project-level chat source prerequisite:** a project administrator holding `trigger.chat_manage` must enable chat trigger sources for the project first (`--chat` never enables chat trigger sources implicitly).
+- **Project-level chat source prerequisite:** a project administrator holding `trigger.chat_manage` must enable chat trigger sources for the project first via `scion trigger chat enable [--group] [--direct]` (human-only; `--chat` never enables chat trigger sources implicitly). Check current status with `scion trigger chat status` (available in agent mode). Direct (1:1 DM) events match only admin-authored `react` triggers; disabling `--direct` purges direct-conversation trigger events and fires for the project.
 - **`--chat` flags:**
   - `--history <1..50>` and `--history-since <duration>` (`> 0` and `<= 24h`, e.g. `30m`, `2h`): chat-source `message` actions only; attach preceding conversation messages in `external_payload.history`.
   - `--include-agent-messages`: default `false` (agent-sent messages are ignored unless you opt in; guard on `event.actor.slug` or `event.actor.id` to avoid feedback loops).
@@ -319,7 +319,7 @@ When `hub.chat_triggers` is enabled, triggers can watch group/topic conversation
     --agent "$(scion whoami)" --message 'Matched chat message in ${event.subject}' --wake
   ```
 
-- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`reactions`: `core` (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`), `core_celebrate`, `core_looking`, or `all`; `none` abstain always appended; optional `strict_direct_address` `"false"`/`"true"`) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji.
+- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`reactions`: `core` (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`), `core_celebrate`, `core_looking`, or `all`; `none` abstain always appended; optional `conversation_kind` `any`/`group`/`direct` defaulting to `any`; optional `strict_direct_address` `"false"`/`"true"`—note that `strict_direct_address` is not a no-op in DMs because `mention_user_count` counts human `@mentions` in the message body) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji. In enabled direct conversations, every user text message (2–4000 bytes) resolves to `dm_peer` and reaches the classifier (bounded by per-conversation, per-agent, and project rate limits).
 - **Typed CEL fields (`trigger_chat` scope):**
   - `event.message.body`, `event.message.kind` (`"text"`, `"event"`, `"reaction"`), `event.message.origin`, `event.message.id`, `event.message.type`, `event.message.urgent`, `event.message.bytes`
   - `event.message.context.conversation.{id,kind,thread_id,surface,ref,agent_count,user_count}`
