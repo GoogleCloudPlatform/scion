@@ -222,6 +222,10 @@ type ProjectService interface {
 	// (POST /api/v1/projects/{id}/git/ssh-known-hosts/scan).
 	ScanGitSSHKnownHosts(ctx context.Context, projectID string, req *ScanProjectGitSSHKnownHostsRequest) (*ScanProjectGitSSHKnownHostsResponse, error)
 
+	// ListSharedDirs lists the shared directories declared on projectID
+	// (GET /api/v1/projects/{id}/shared-dirs).
+	ListSharedDirs(ctx context.Context, projectID string) ([]SharedDirEntry, error)
+
 	// StartWorkspaceMigration runs preflight (when DryRun is true) or starts an
 	// in-place workspace mode migration for a project
 	// (POST /api/v1/projects/{id}/workspace-migrations).
@@ -1056,4 +1060,36 @@ func (s *projectService) UpdateJiraTriggerSettings(ctx context.Context, projectI
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ProjectJiraTriggerSettings](resp)
+}
+
+// SharedDirEntry represents a project shared directory returned by
+// GET /api/v1/projects/{id}/shared-dirs.
+type SharedDirEntry struct {
+	Name        string `json:"name"`
+	ReadOnly    bool   `json:"read_only,omitempty"`
+	InWorkspace bool   `json:"in_workspace,omitempty"`
+	Target      string `json:"target,omitempty"`
+}
+
+type listSharedDirsResponse struct {
+	SharedDirs []SharedDirEntry `json:"sharedDirs"`
+}
+
+// ListSharedDirs returns the shared directories declared on projectID.
+func (s *projectService) ListSharedDirs(ctx context.Context, projectID string) ([]SharedDirEntry, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	resp, err := s.c.get(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/shared-dirs", nil)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := apiclient.DecodeRequired[listSharedDirsResponse](resp)
+	if err != nil {
+		return nil, err
+	}
+	if decoded.SharedDirs == nil {
+		return []SharedDirEntry{}, nil
+	}
+	return decoded.SharedDirs, nil
 }
