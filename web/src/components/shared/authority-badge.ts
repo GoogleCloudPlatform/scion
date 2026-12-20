@@ -20,7 +20,7 @@
  * Renders nothing for any other state.
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { AgentAuthority } from '../../shared/types.js';
 import {
@@ -55,7 +55,8 @@ export class ScionAuthorityBadge extends LitElement {
     }
   `;
 
-  protected override willUpdate(): void {
+  protected override willUpdate(changedProperties: PropertyValues<this>): void {
+    super.willUpdate(changedProperties);
     this.toggleAttribute('hidden', !isAuthorityFlagged(this.authority));
   }
 
