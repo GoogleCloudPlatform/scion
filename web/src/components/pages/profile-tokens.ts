@@ -27,10 +27,12 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
+import { replaceSearch } from '../../client/navigation.js';
 
 import type { PageData, Project } from '../../shared/types.js';
 import { SCM_PROVIDERS, matchProviderSecretKeys } from '../../shared/scm.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, scmMultiProviderEnabled } from '../../utils/feature-flags.js';
+import { parseTokenPrefillFromSearch, type TokenPrefill } from '../shared/token-prefill.js';
 
 import '../shared/token-list.js';
 
@@ -58,6 +60,9 @@ export class ScionPageProfileTokens extends LitElement {
 
   @state()
   private userSecretsError = false;
+
+  @state()
+  private pendingPrefill: TokenPrefill | null = null;
 
   private featureFlagsHandler = () => {
     if (scmMultiProviderEnabled() && !this.userSecretsLoaded && !this.userSecretsLoading) {
@@ -212,6 +217,11 @@ export class ScionPageProfileTokens extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    const { prefill, remainingParams } = parseTokenPrefillFromSearch(window.location.search);
+    if (prefill) {
+      replaceSearch(remainingParams);
+      this.pendingPrefill = prefill;
+    }
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
     void this.checkGitHubApp();
     if (scmMultiProviderEnabled()) {
@@ -380,6 +390,7 @@ export class ScionPageProfileTokens extends LitElement {
 
       <scion-token-list
         ?viewAsMember=${this.pageData?.user?.viewAsMember === true}
+        .prefill=${this.pendingPrefill}
       ></scion-token-list>
     `;
   }
