@@ -78,6 +78,30 @@ func TestBuildStartContext_LaunchIDEnv(t *testing.T) {
 	}
 }
 
+func TestBuildStartContext_FailedStartEvidenceBoundToDispatch(t *testing.T) {
+	cfg := DefaultServerConfig()
+	cfg.StateDir = t.TempDir()
+	srv := newTestServerForStartContext(t, cfg)
+	sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+		Name: "my-agent", AgentID: "agent-1", ProjectID: "project-1", RunID: "run-1",
+		ProjectPath: filepath.Join(t.TempDir(), "my-project"), HTTPRequest: httptest.NewRequest("POST", "/api/v1/agents", nil), Operation: opCreate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Opts.TrackRuntimeStart == nil || sc.Opts.TrackRuntimeStart("run-2") != nil {
+		t.Fatal("runtime failure callback does not enforce dispatch run identity")
+	}
+	finish := sc.Opts.TrackRuntimeStart("run-1")
+	if finish == nil {
+		t.Fatal("runtime callback refused its own dispatch")
+	}
+	finish(true)
+	if !srv.runtimeStartEvidence.confirmed("project-1", "agent-1", "run-1") {
+		t.Fatal("broker did not record the dispatch failure")
+	}
+}
+
 func TestBuildStartContext_BasicFields(t *testing.T) {
 	cfg := DefaultServerConfig()
 	cfg.BrokerID = "broker-1"

@@ -71,6 +71,53 @@ func IsHaltEvidence(reason string) bool {
 	return false
 }
 
+// GuardTerminalSelfReport protects a settled phase from a late explicit
+// self-report. A Hub lifecycle write is free to change the phase.
+// reportedExit includes a valid exit reason discarded by later write rules.
+func GuardTerminalSelfReport(agent *Agent, update *AgentStatusUpdate, reportedExit bool) bool {
+	if (agent.Phase == string(state.PhaseStopped) || agent.Phase == string(state.PhaseError)) &&
+		update.Phase != "" && update.Phase != agent.Phase {
+		// An ambiguous restart's start leg may have reached the runtime.
+		// The Hub rests the phase at stopped while retaining its unconfirmed
+		// claim and reservation (ptone/scion#5143). Accept the new run's
+		// running report so the reaper can settle the claim as running.
+		// The provisional start can retain the previous run's exit fields.
+		if agent.Phase == string(state.PhaseStopped) && update.Phase == string(state.PhaseRunning) &&
+			agent.StartClaimID != "" && agent.StartClaimKind == StartClaimRestart &&
+			agent.StartClaimState == StartClaimUnconfirmed && agent.RunIntent == RunIntentRunning &&
+			update.ReportAgentToken && update.ReportRunID != "" && update.ReportRunID == agent.RunID &&
+			agent.StartClaimAt != nil && agent.RunIDUpdatedAt != nil && !agent.RunIDUpdatedAt.Before(*agent.StartClaimAt) &&
+			!reportedExit {
+			return false
+		}
+		DropReportedStatus(update)
+		return true
+	}
+	return false
+}
+
+// RecoverStoppedSelfReport recognizes the activity-only recovery of a live
+// run prematurely marked stopped by SessionEnd (ptone/scion#10502).
+// Only the locked row can decide whether the run is still eligible.
+func RecoverStoppedSelfReport(agent *Agent, update *AgentStatusUpdate) {
+	if agent.Phase == string(state.PhaseStopped) && update.Phase == "" &&
+		state.Activity(update.Activity).ImpliesRunning() && update.ReportAgentToken &&
+		update.ReportRunID != "" && update.ReportRunID == agent.RunID &&
+		agent.RunIntent == RunIntentRunning && agent.ExitCode == nil && agent.ExitReason == "" &&
+		update.ExitCode == nil && update.ExitReason == "" {
+		update.Phase = string(state.PhaseRunning)
+	}
+}
+
+// RequestedSignalStop recognizes a shell signal exit when the Hub requested
+// a stop or has already recorded the agent's own graceful shutdown report.
+// Platform-observed endings and limits stops keep their existing meaning.
+func RequestedSignalStop(agent *Agent, reason string, code *int) bool {
+	return (agent.RunIntent == RunIntentStopped || agent.ExitReason == string(state.ExitReasonSignaled)) &&
+		code != nil && state.IsGracefulStopExitCode(*code) &&
+		!IsHaltEvidence(reason) && !IsHaltEvidence(agent.ExitReason) && reason != string(state.ExitReasonLimitsExceeded)
+}
+
 // RuntimeHaltEligible reports whether an agent runtime name (the runtime's
 // Name()) is one whose end-of-run evidence the halt rule trusts: docker,
 // podman, container (Apple) and kubernetes. Empty, Cloud Run and other

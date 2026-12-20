@@ -2013,6 +2013,11 @@ type StartOptions struct {
 	// progress is reported.
 	Progress func(step, message string)
 
+	// TrackRuntimeStart begins broker-owned evidence tracking for the actual
+	// runtime launch. Its completion callback records whether that launch failed.
+	// Set only by a broker dispatch; never serialized.
+	TrackRuntimeStart func(runID string) func(failed bool) `json:"-"`
+
 	// ObserveResourceCreated, when set, is also called after each true
 	// create of a launch resource (on the synchronous path as well). It
 	// only observes: unlike OnResourceCreated it never changes who cleans

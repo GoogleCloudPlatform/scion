@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -498,7 +499,7 @@ func TestAgentStatusUpdate_ReincarnationStartedAfterRead(t *testing.T) {
 	assert.Equal(t, "Exited (1)", after.ContainerStatus, "the unguarded field must be written")
 }
 
-func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
+func TestRecoverStoppedSelfReport_SameRun(t *testing.T) {
 	exitZero := 0
 	exitOne := 1
 	tests := []struct {
@@ -641,7 +642,7 @@ func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			su := tt.status
-			guardAgentPhaseTransition(tt.agent, &su)
+			store.RecoverStoppedSelfReport(tt.agent, &su)
 			assert.Equal(t, tt.wantPhase, su.Phase)
 		})
 	}
@@ -728,4 +729,92 @@ func TestGuardAgentPhaseTransition_SuspendedDropsGenericShutdownMessage(t *testi
 	}
 	guardAgentPhaseTransition(suspended, &su)
 	assert.Equal(t, "custom note", su.Message)
+}
+
+func TestUpdateAgentStatus_TerminalPhaseGuard(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{{"stopped", "error"}, {"stopped", "running"}, {"error", "running"}} {
+		t.Run(tc.from+"_to_"+tc.to, func(t *testing.T) {
+			srv, s := testServer(t)
+			ctx := context.Background()
+			project := &store.Project{ID: tid("terminal-proj"), Name: "Terminal", Slug: "terminal"}
+			require.NoError(t, s.CreateProject(ctx, project))
+			a := &store.Agent{ID: tid("terminal-agent"), Name: "Terminal Agent", Slug: "terminal-agent", ProjectID: project.ID, Phase: tc.from, Message: "original"}
+			require.NoError(t, s.CreateAgent(ctx, a))
+			_, err := s.SetAgentRunID(ctx, a.ID, "run-1", nil)
+			require.NoError(t, err)
+			body, err := json.Marshal(store.AgentStatusUpdate{Phase: tc.to, Message: "late report"})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+a.ID+"/status", bytes.NewReader(body))
+			req = req.WithContext(agentClaimsCtx(req.Context(), a, "run-1", ScopeAgentStatusUpdate))
+			rec := httptest.NewRecorder()
+			srv.updateAgentStatus(rec, req, a.ID)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var result statusUpdateResult
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+			assert.False(t, result.Applied)
+			assert.Equal(t, "terminal_phase", result.Reason)
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.from, got.Phase)
+			assert.Equal(t, "original", got.Message)
+		})
+	}
+}
+
+func TestUpdateAgentStatus_ActivityRecoveryUsesLockedPhase(t *testing.T) {
+	zero := 0
+	for _, tc := range []struct {
+		name      string
+		intent    store.RunIntent
+		exitCode  *int
+		changeRun bool
+		explicit  string
+		want      string
+	}{
+		{name: "same run activity", intent: store.RunIntentRunning, want: "running"},
+		{name: "requested stop", intent: store.RunIntentStopped, want: "stopped"},
+		{name: "confirmed exit", intent: store.RunIntentRunning, exitCode: &zero, want: "stopped"},
+		{name: "replaced run", intent: store.RunIntentRunning, changeRun: true, want: "stopped"},
+		{name: "explicit running", intent: store.RunIntentRunning, explicit: "running", want: "stopped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			injected := false
+			srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: f, OnUpdateAgentStatus: func(ctx context.Context, id string, update store.AgentStatusUpdate) error {
+					if !injected && update.ReportSource == store.StatusReportSourceAgent {
+						injected = true
+						require.NoError(t, inner.UpdateAgentStatus(ctx, id, store.AgentStatusUpdate{Phase: "stopped", ExitCode: tc.exitCode}))
+						_, err := inner.SetRunIntent(ctx, id, tc.intent)
+						require.NoError(t, err)
+						if tc.changeRun {
+							_, err := inner.SetAgentRunID(ctx, id, "run-2", nil)
+							require.NoError(t, err)
+						}
+					}
+					return inner.UpdateAgentStatus(ctx, id, update)
+				}}
+			})
+			project := &store.Project{ID: tid("recovery-race-project"), Name: "Recovery Race", Slug: "recovery-race"}
+			require.NoError(t, st.CreateProject(ctx, project))
+			a := &store.Agent{ID: tid("recovery-race-agent"), Name: "Recovery Race", Slug: "recovery-race-agent", ProjectID: project.ID, Phase: "starting"}
+			require.NoError(t, st.CreateAgent(ctx, a))
+			_, err := st.SetAgentRunID(ctx, a.ID, "run-1", nil)
+			require.NoError(t, err)
+			_, err = st.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+			require.NoError(t, err)
+			fault.Arm()
+			body, err := json.Marshal(store.AgentStatusUpdate{Phase: tc.explicit, Activity: "executing"})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+a.ID+"/status", bytes.NewReader(body))
+			req = req.WithContext(agentClaimsCtx(req.Context(), a, "run-1", ScopeAgentStatusUpdate))
+			rec := httptest.NewRecorder()
+			srv.updateAgentStatus(rec, req, a.ID)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.True(t, injected)
+			got, err := st.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Phase)
+		})
+	}
 }

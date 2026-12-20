@@ -458,6 +458,8 @@ type Server struct {
 	// synchronous create handlers (start_tracker.go). The heartbeat reports
 	// them, stop waits for its agent's, and Shutdown waits for all.
 	startsInFlight *startTracker
+	// runtimeStartEvidence is broker-process state bound to a dispatch and run.
+	runtimeStartEvidence failedStartTracker
 	// retainedPurges keeps a purge of an agent's retained files and a
 	// start, restart or create of the same agent from overlapping
 	// (retained_purge_guard.go, ptone/scion#4744).

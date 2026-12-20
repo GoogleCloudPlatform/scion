@@ -1356,6 +1356,7 @@ type brokerAgentHeartbeat struct {
 	Profile         string `json:"profile,omitempty"`     // Settings profile used
 	ExitCode        *int   `json:"exitCode,omitempty"`    // Structured exit code from runtime (nil = unknown)
 	ExitReason      string `json:"exitReason,omitempty"`  // Terminal reason: "crashed", "limits_exceeded", "preempted", "evicted", or "oom_killed" (see state.ExitReason)
+	StartFailed     bool   `json:"startFailed,omitempty"` // Broker-owned failed-start record for this entry
 	// Template, HarnessConfig, HarnessConfigSource, Image and Runtime are
 	// the agent config the runtime resolved for the listed entry
 	// (hubclient.AgentHeartbeat). Read only for a create kept after an
@@ -1376,6 +1377,50 @@ type brokerAgentHeartbeat struct {
 	// AgentID mirrors hubclient.AgentHeartbeat.AgentID; empty from an
 	// older broker, in which case the entry is matched by slug only.
 	AgentID string `json:"agentId,omitempty"`
+}
+
+// heartbeatErrorConfirmed requires runtime evidence before an error phase
+// may settle a run. A committed Kubernetes disruption and a broker-owned
+// failed start can be conclusive before the container exits.
+func heartbeatErrorConfirmed(hb brokerAgentHeartbeat) bool {
+	reason := state.ExitReason(hb.ExitReason)
+	if reason == state.ExitReasonPreempted || reason == state.ExitReasonEvicted {
+		return true
+	}
+	cs := strings.ToLower(strings.TrimSpace(hb.ContainerStatus))
+	if strings.HasPrefix(cs, "up") || cs == "running" {
+		return false
+	}
+	return hb.StartFailed || hb.ExitCode != nil || reason == state.ExitReasonCrashed ||
+		reason == state.ExitReasonOOMKilled || heartbeatContainerTerminal(cs) || cs == "condition_failed"
+}
+
+// normalizeHeartbeatStatus discards unsupported error reports before they
+// are used either as status updates or as runtime recovery observations.
+func normalizeHeartbeatStatus(hb *brokerAgentHeartbeat, agent *store.Agent) bool {
+	if hb.Phase == string(state.PhaseError) && !heartbeatErrorConfirmed(*hb) {
+		hb.Phase, hb.Activity, hb.Message, hb.ExitReason = "", "", "", ""
+		hb.ExitCode = nil
+		return false
+	}
+	if hb.Phase != "" && hb.Phase != string(state.PhaseStopped) && hb.Phase != string(state.PhaseError) {
+		return false
+	}
+	code := hb.ExitCode
+	if code == nil {
+		if parsed, ok := scionruntime.ExitCodeFromContainerStatus(hb.ContainerStatus); ok { //nolint:staticcheck // legacy fallback for old brokers
+			code = &parsed
+		}
+	}
+	if !store.RequestedSignalStop(agent, hb.ExitReason, code) {
+		return false
+	}
+	hb.Phase = string(state.PhaseStopped)
+	hb.Activity = ""
+	hb.ExitCode = code
+	hb.ExitReason = string(state.ExitReasonSignaled)
+	hb.Message = "Agent stopped"
+	return true
 }
 
 // brokerAgentRuntimeEntry mirrors hubclient.AgentRuntimeEntry.
@@ -1719,6 +1764,13 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 				report.orphanCandidates = append(report.orphanCandidates, runtimeOrphanCandidate{projectID: project.ProjectID, hb: agentHB, bySlug: agent})
 				continue
 			}
+			// Failed-start evidence is scoped to an identified current run.
+			// A label-less entry or an older run cannot settle this agent.
+			if agentHB.AgentID != agent.ID || agentHB.RunID == "" || agentHB.RunID != agent.RunID {
+				agentHB.StartFailed = false
+			}
+
+			gracefulStop := normalizeHeartbeatStatus(&agentHB, agent)
 			report.present[agent.ID] = true
 			runEntries.addOwn(agent, agentHB)
 			report.observed[agent.ID] = observedAgent{target: agentHB.RuntimeTarget, state: heartbeatObservedState(agentHB)}
@@ -1930,7 +1982,7 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 						}
 						if agentHB.ExitCode != nil && *agentHB.ExitCode != 0 {
 							// crash path
-							if hbPhase == state.PhaseStopped && !hbDisruption {
+							if hbPhase == state.PhaseStopped && !hbDisruption && !gracefulStop {
 								// Promote PhaseStopped→PhaseError when exit code is non-zero.
 								hbPhase = state.PhaseError
 								agentHB.Phase = string(state.PhaseError)

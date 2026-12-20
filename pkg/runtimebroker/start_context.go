@@ -1230,6 +1230,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		GitHubTokenInstallationOnly: in.GitHubTokenInstallationOnly,
 		GitSSH:                      in.GitSSH,
 	}
+	opts.TrackRuntimeStart = s.runtimeStartEvidence.trackDispatch(in.ProjectID, in.AgentID, in.RunID)
 	if in.Operation == opCreate && len(in.HomeFiles) > 0 {
 		opts.HomeFiles = api.CloneHomeFiles(in.HomeFiles)
 	}

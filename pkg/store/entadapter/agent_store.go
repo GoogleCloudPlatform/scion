@@ -2122,6 +2122,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if su.ExitReason != "" && !state.ExitReason(su.ExitReason).IsValid() {
 		su.ExitReason = ""
 	}
+	// The terminal report guard must see a reported exit reason even if
+	// the reason cannot overwrite an existing one below.
+	reportedExit := su.ExitCode != nil || su.ExitReason != ""
 	// A reason that says the platform ended the run (store.IsHaltEvidence)
 	// is recorded only from the agent runtime's own report; any other write
 	// carrying one has it dropped. The container-missing CAS sets its own.
@@ -2139,6 +2142,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// statusOwned is false once a guard below has taken the agent's status
 	// fields away from this report; live work then must not un-stall it.
 	statusOwned := true
+	// Keep the original omission distinct from a phase dropped by a guard.
+	// Only an activity-only report may recover a stopped run.
+	activityOnly := su.Phase == ""
 
 	// Guard 0c, enforced inside the transaction (design ptone/scion#2483
 	// §2.1 Guards, P6.2 H3): while a delete holds a live lease, while the row
@@ -2247,6 +2253,44 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if (preMint && store.RestartPreMintReport(su, current.RunID)) || store.RunlessAgentTokenReport(su, current.RunIDUpdatedAt) {
 			store.DropReportedStatus(&su)
 			statusOwned = false
+		}
+	}
+
+	if statusOwned && su.ReportSource == store.StatusReportSourceAgent && !su.Restore {
+		if store.GuardTerminalSelfReport(sa, &su, reportedExit) {
+			statusOwned = false
+		} else {
+			currentPhase, reportPhase := state.Phase(current.Phase), state.Phase(su.Phase)
+			if currentPhase.IsActivePhase() && reportPhase.IsActivePhase() && reportPhase.Ordinal() < currentPhase.Ordinal() {
+				su.Phase = ""
+			}
+			if su.Phase == "" && state.Activity(su.Activity).ImpliesRunning() &&
+				currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
+				su.Phase = string(state.PhaseRunning)
+			}
+			if activityOnly {
+				store.RecoverStoppedSelfReport(sa, &su)
+			}
+		}
+	}
+
+	// A requested stop may have landed after the heartbeat handler read
+	// the agent. Classify the signal on the locked row as well.
+	if statusOwned && isBrokerHeartbeat(su) &&
+		(su.Phase == string(state.PhaseError) || su.Phase == string(state.PhaseStopped)) &&
+		store.RequestedSignalStop(sa, su.ExitReason, su.ExitCode) {
+		if current.Phase == string(state.PhaseError) {
+			store.DropReportedStatus(&su)
+			statusOwned = false
+		} else {
+			su.Phase = string(state.PhaseStopped)
+			su.Activity = ""
+			if current.ExitReason == "" {
+				su.ExitReason = string(state.ExitReasonSignaled)
+			} else {
+				su.ExitReason = ""
+			}
+			su.Message = "Agent stopped"
 		}
 	}
 

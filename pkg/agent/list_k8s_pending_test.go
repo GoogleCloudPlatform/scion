@@ -59,6 +59,13 @@ func TestListKubernetesPendingPodIsStarting(t *testing.T) {
 			wantPhase:    string(state.PhaseStarting),
 		},
 		{
+			name:       "running pod ignores stale error phase",
+			podPhase:   corev1.PodRunning,
+			agentState: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			infoPhase:  "error",
+			wantPhase:  "running",
+		},
+		{
 			name:         "running pod",
 			podPhase:     corev1.PodRunning,
 			agentState:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},

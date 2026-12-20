@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -604,6 +607,123 @@ func TestHeartbeatService_IncludesPhaseActivity(t *testing.T) {
 	}
 	if stopped.Activity != "" {
 		t.Errorf("agent-stopped Activity = %q, want empty", stopped.Activity)
+	}
+}
+
+func TestHeartbeatService_DisplayFailedStartIsNotEvidence(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, ".scion")
+	slug := "pending-agent"
+	projectID := "11111111-1111-4111-8111-111111111111"
+	agentID := "22222222-2222-4222-8222-222222222222"
+	agentDir := filepath.Join(projectDir, "agents", slug)
+	if err := os.MkdirAll(filepath.Join(agentDir, "home"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// This project directory lives in the workspace, and the display
+	// record has the shape of a failed start for the listed run.
+	if err := os.WriteFile(filepath.Join(agentDir, agent.HostStateFile), []byte(`{"runId":"run-2","startFailedRunId":"run-2"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		phase, status string
+		code          *int
+	}{
+		{phase: "starting", status: "Pending"},
+		{phase: "stopped", status: "Exited (0)", code: new(int)},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			rt := &runtime.MockRuntime{ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{{Name: slug, ID: agentID, ProjectID: projectID, ProjectPath: projectDir, RunID: "run-2",
+					ContainerStatus: tc.status, Phase: tc.phase, ExitCode: tc.code, Runtime: "kubernetes",
+					Labels: map[string]string{api.LabelAgentID: agentID, api.LabelRunID: "run-2", projectkeys.LabelProjectID: projectID},
+				}}, nil
+			}}
+			mgr := agent.NewManager(rt)
+			defer mgr.Close()
+			displayed, err := mgr.List(context.Background(), nil)
+			if err != nil || len(displayed) != 1 || displayed[0].Phase != "error" {
+				t.Fatalf("local display did not keep the failed-start overlay: %v, %+v", err, displayed)
+			}
+			client := &mockRuntimeBrokerService{}
+			svc := NewHeartbeatService(client, "test-host", time.Hour, mgr, nil, slog.Default())
+			if err := svc.ForceHeartbeat(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			sent := client.getHeartbeatCalls()[0].Heartbeat.Projects[0].Agents[0]
+			if sent.Phase != tc.phase {
+				t.Fatalf("heartbeat did not retain the runtime phase: %+v", sent)
+			}
+			if sent.StartFailed {
+				t.Fatalf("display status unexpectedly carried authoritative failed-start evidence: %+v", sent)
+			}
+		})
+	}
+}
+
+func TestHeartbeatService_ForwardsFailedStartEvidence(t *testing.T) {
+	projectID := "11111111-1111-4111-8111-111111111111"
+	agentID := "22222222-2222-4222-8222-222222222222"
+	for _, tc := range []struct {
+		name, project, agent, run, status string
+		want                              bool
+	}{
+		{"failed pending current run", projectID, agentID, "run-2", "Pending", true},
+		{"different run", projectID, agentID, "run-3", "Pending", false},
+		{"different agent", projectID, "33333333-3333-4333-8333-333333333333", "run-2", "Pending", false},
+		{"different project", "44444444-4444-4444-8444-444444444444", agentID, "run-2", "Pending", false},
+		{"missing run", projectID, agentID, "", "Pending", false},
+		{"runtime now live", projectID, agentID, "run-2", "Running", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracker := &failedStartTracker{}
+			finish := tracker.trackDispatch(projectID, agentID, "run-2")("run-2")
+			finish(true)
+			client := &mockRuntimeBrokerService{}
+			manager := &heartbeatMockManager{agents: []api.AgentInfo{{
+				Name: "failed-start", ID: tc.agent, ProjectID: tc.project, RunID: tc.run, Phase: "starting", ContainerStatus: tc.status,
+			}}}
+			svc := NewHeartbeatService(client, "test-host", time.Hour, manager, nil, slog.Default())
+			svc.failedStarts = tracker
+			if err := svc.ForceHeartbeat(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			sent := client.getHeartbeatCalls()[0].Heartbeat.Projects[0].Agents[0]
+			if sent.StartFailed != tc.want {
+				t.Fatalf("failed-start evidence = %v, want %v: %+v", sent.StartFailed, tc.want, sent)
+			}
+			if tc.want && sent.Phase != "error" {
+				t.Fatalf("failed pending start reported as %+v", sent)
+			}
+			if !tc.want && sent.Phase != "starting" {
+				t.Fatalf("unconfirmed start reported as %+v", sent)
+			}
+		})
+	}
+}
+
+func TestFailedStartTracker_ReplacedAttempts(t *testing.T) {
+	tracker := &failedStartTracker{}
+	if finish := tracker.trackDispatch("project", "agent", "run-1")("other-run"); finish != nil {
+		t.Fatal("callback accepted a run other than its dispatch")
+	}
+	old := tracker.trackDispatch("project", "agent", "run-1")("run-1")
+	current := tracker.trackDispatch("project", "agent", "run-2")("run-2")
+	old(true)
+	if tracker.confirmed("project", "agent", "run-1") || tracker.confirmed("project", "agent", "run-2") {
+		t.Fatal("old attempt produced failure evidence after replacement")
+	}
+	current(true)
+	if !tracker.confirmed("project", "agent", "run-2") {
+		t.Fatal("current failed attempt was not recorded")
+	}
+	retry := tracker.trackDispatch("project", "agent", "run-2")("run-2")
+	if tracker.confirmed("project", "agent", "run-2") {
+		t.Fatal("new attempt retained the previous failure")
+	}
+	retry(false)
+	if tracker.confirmed("project", "agent", "run-2") {
+		t.Fatal("successful attempt reported failed")
 	}
 }
 

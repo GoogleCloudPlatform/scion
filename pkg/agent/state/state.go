@@ -901,10 +901,16 @@ const (
 	ActivityDegenerateOutput Activity = "degenerate_output"
 )
 
+// IsGracefulStopExitCode reports shell exit codes for SIGHUP, SIGINT and
+// SIGTERM. Callers must separately establish that shutdown was requested.
+func IsGracefulStopExitCode(code int) bool {
+	return code == 129 || code == 130 || code == 143
+}
+
 // ExitReason describes why an agent process terminated. Unlike Activity
 // (self-reported by the agent), ExitReason is runtime- or hub-derived and
-// set by the platform when it observes a container/process exit. The one
-// exception is ExitReasonSignaled, which the agent reports.
+// set by the platform when it observes a container/process exit. The
+// signaled reason can also be reported by the agent.
 type ExitReason string
 
 const (
@@ -925,9 +931,9 @@ const (
 	// reason OOMKilled). It is a crash, not a disruption: the workload
 	// exceeded its own limit, so a relaunch without a change hits it again.
 	ExitReasonOOMKilled ExitReason = "oom_killed"
-	// ExitReasonSignaled is agent-reported: the agent stopped after it
-	// received a termination signal (SIGTERM/SIGINT), without a crash or a
-	// limits stop. It is not halt evidence. It only fills an empty exit
+	// ExitReasonSignaled records a graceful stop after a termination signal.
+	// The agent reports it, or the Hub infers it from a requested stop and
+	// the corresponding shell exit code. It is not halt evidence. It only fills an empty exit
 	// reason, and it is cleared when the agent next moves to starting or
 	// running.
 	ExitReasonSignaled ExitReason = "signaled"

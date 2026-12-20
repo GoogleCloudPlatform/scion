@@ -801,8 +801,9 @@ func TestAgentHalted_SignaledClearedByProvisionalStart(t *testing.T) {
 }
 
 func TestAgentHalted_SignaledClearedAfterReincarnation(t *testing.T) {
-	// The reincarnation worker's whole-row steps carry the stored reason
-	// through; the new generation's first running report clears it.
+	// The reincarnation worker writes metadata and runtime status separately.
+	// Its starting status write clears the old signaled reason; after
+	// completion the new generation's running report advances the phase.
 	ctx := context.Background()
 	s, projectID := newTestAgentStore(t)
 	id := newHaltAgent(t, ctx, s, projectID, "reincarnate", defaultHaltRow())
@@ -812,15 +813,16 @@ func TestAgentHalted_SignaledClearedAfterReincarnation(t *testing.T) {
 	a, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	a.ReincarnationState = store.ReincarnationStateStarting
-	a.Phase = "starting"
 	require.NoError(t, s.UpdateAgent(ctx, a))
+	require.NoError(t, s.UpdateAgentStatus(ctx, id, store.AgentStatusUpdate{Phase: "starting"}))
 
 	// 2. The completion step: the phase is untouched.
 	a, err = s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	a.ReincarnationState = store.ReincarnationStateNone
 	require.NoError(t, s.UpdateAgent(ctx, a))
-	require.Equal(t, "signaled", exitReasonOf(t, ctx, s, id), "the whole-row steps keep the reason")
+	require.Empty(t, exitReasonOf(t, ctx, s, id), "the starting status write clears the reason")
+	require.Equal(t, "starting", a.Phase, "completion leaves the starting phase intact")
 
 	// 3. The new generation's running report.
 	apply(t, ctx, s, id, selfReport("running", "working"))

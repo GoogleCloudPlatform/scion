@@ -51,13 +51,19 @@ func heartbeatObservedState(hb brokerAgentHeartbeat) store.RecoveryObservedState
 	case state.PhaseStopped, state.PhaseError, state.PhaseHalted, state.PhaseSuspended:
 		return store.ObservedPresentTerminal
 	}
-	cs := strings.ToLower(strings.TrimSpace(hb.ContainerStatus))
-	for _, p := range []string{"exited", "dead", "stopped", "completed", "succeeded", "failed", "terminated", "suspended"} {
-		if strings.HasPrefix(cs, p) {
-			return store.ObservedPresentTerminal
-		}
+	if heartbeatContainerTerminal(strings.ToLower(strings.TrimSpace(hb.ContainerStatus))) {
+		return store.ObservedPresentTerminal
 	}
 	return store.ObservedPresentRunning
+}
+
+func heartbeatContainerTerminal(cs string) bool {
+	for _, p := range []string{"exited", "dead", "stopped", "completed", "succeeded", "failed", "terminated", "suspended"} {
+		if strings.HasPrefix(cs, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // startsInFlightKeys returns the (project, slug) keys of the starts the

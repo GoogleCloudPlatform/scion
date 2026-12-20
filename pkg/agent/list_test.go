@@ -304,6 +304,13 @@ func TestListReconcilesPhaseWithContainerStatus(t *testing.T) {
 		wantActivity    string
 	}{
 		{
+			name:            "running container ignores stale error phase",
+			runtimePhase:    "running",
+			containerStatus: "Up 2 hours",
+			infoPhase:       "error",
+			wantPhase:       "running",
+		},
+		{
 			name:            "running container overrides stopped phase",
 			runtimePhase:    string(state.PhaseRunning),
 			containerStatus: "Up 2 hours",
