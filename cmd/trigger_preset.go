@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -91,6 +92,10 @@ var triggerPresetApplyCmd = &cobra.Command{
 	Long: `Compile a trigger rule preset on the Hub and create a trigger in the current project with the compiled event types, match rules, subject policy, and form state.
 
 Use --dry-run to compile and preview the resulting rule without creating a trigger.
+
+When using a scoped user access token, compiling a preset for a project requires
+the project:read scope in addition to trigger:create (and any action-specific
+trigger scope).
 
 Examples:
   # Preview the compiled rule for a GitHub slash-command preset
@@ -640,7 +645,13 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 
 func formatTriggerPresetCompileError(err error) error {
 	var apiErr *apiclient.APIError
-	if !errors.As(err, &apiErr) || len(apiErr.Details) == 0 {
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	if apiErr.StatusCode == http.StatusForbidden && strings.HasPrefix(apiErr.Message, "Missing required scope:") {
+		return fmt.Errorf("%w\nMint the token with project:read in addition to trigger:create", err)
+	}
+	if len(apiErr.Details) == 0 {
 		return err
 	}
 	rawFields, ok := apiErr.Details["fields"].([]any)

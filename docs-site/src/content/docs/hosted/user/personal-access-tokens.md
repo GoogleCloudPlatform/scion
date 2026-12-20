@@ -42,7 +42,7 @@ permissions). Available scopes:
 
 | Scope | Grants |
 |-------|--------|
-| `project:read` | Read project metadata |
+| `project:read` | Read project metadata. Also required in addition to `trigger:create` when compiling trigger presets for a project (`scion trigger preset apply` or `POST /api/v1/trigger-presets/compile` with `project_id`) |
 | `project:list` | List projects. A project token lists only its own project; on a hub token this scope can be selected only by holders of a hub-wide role that grants it |
 | `project:update` | Update project settings, configurations, and annotations |
 | `project:manage` | Manage project membership through your own project role, under the same governance rules as a signed-in session; hub role-binding authority is not used through a token. A role is granted only when the token also carries a scope for every permission of that role. It is not a read/write alias and does not include `project:read` or `project:list` |
