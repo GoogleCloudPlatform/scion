@@ -326,3 +326,40 @@ func TestListAuthorizedAgents_PaginatesBeyondFirstPage(t *testing.T) {
 	assert.True(t, denied.Denied)
 	assert.Nil(t, denied.Target)
 }
+
+func TestListAuthorizedAgents_ScanCapExceededFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, proj, ag1 := seedUserProjectAgent(t, st, aliceID, "proj-cap", "builder")
+	for range 5 {
+		ag := &store.Agent{
+			ID:          uuid.NewString(),
+			Slug:        "extra-" + uuid.NewString()[:8],
+			Name:        "extra",
+			ProjectID:   proj.ID,
+			MessageMode: store.MessageModeDirect,
+		}
+		require.NoError(t, st.CreateAgent(ctx, ag))
+	}
+
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+	}
+	h := NewHandlers(deps)
+	h.agentPageSize = 2
+	h.maxAgentScanRows = 4
+	alice := testUserIdent{id: aliceID, role: "member"}
+
+	listed, err := h.ListAuthorizedAgents(ctx, alice)
+	assert.ErrorIs(t, err, ErrAuthorizedAgentScanTruncated)
+	assert.Nil(t, listed)
+
+	resolved, err := h.ResolveAuthorizedTarget(ctx, alice, ag1.Slug, proj.Slug)
+	assert.ErrorIs(t, err, ErrAuthorizedAgentScanTruncated)
+	assert.Nil(t, resolved)
+	assert.Equal(t, int32(0), deps.dispatchCount.Load(), "truncated scan must fail closed with zero dispatch")
+}

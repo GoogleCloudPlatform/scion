@@ -212,6 +212,10 @@ func (d voiceDeps) ListAuthorizedDirectory(ctx context.Context, snap hubvoice.Au
 	}
 	agents, err := d.s.delegateArea().ListAuthorizedAgents(ctx, caller)
 	if err != nil {
+		if errors.Is(err, hubdelegate.ErrAuthorizedAgentScanTruncated) {
+			d.Logger().Warn("voice authorized agent directory scan exceeded row limit; omitting directory hint", "user_id", snap.UserID)
+			return nil, nil
+		}
 		return nil, err
 	}
 	out := make([]voiceproto.DirectoryAgent, 0, len(agents))

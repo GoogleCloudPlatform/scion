@@ -49,6 +49,10 @@ var (
 	ErrRequestConflict = errors.New("delegate request_id reused with conflicting target or body")
 	// ErrInvalidSendInput indicates a malformed send request.
 	ErrInvalidSendInput = errors.New("invalid delegate send input")
+	// ErrAuthorizedAgentScanTruncated indicates the hub-wide agent scan
+	// exceeded the bounded row limit before exhausting all pages, so target
+	// resolution cannot guarantee uniqueness and must fail closed.
+	ErrAuthorizedAgentScanTruncated = errors.New("authorized agent directory scan exceeded maximum row limit")
 )
 
 // SendInput carries the verified inputs for an outbound personal-delegate send.
@@ -368,17 +372,28 @@ func (h *Handlers) ReconcileSend(ctx context.Context, caller principal.Identity,
 }
 
 const (
-	delegateAgentPageSize      = 200
-	maxAuthorizedAgentScanRows = 4000
+	defaultDelegateAgentPageSize      = 200
+	defaultMaxAuthorizedAgentScanRows = 4000
 )
 
 // ListAuthorizedAgents returns all active, message-enabled agents that caller
-// is currently authorized to contact via their personal delegate.
+// is currently authorized to contact via their personal delegate. It fails
+// closed with ErrAuthorizedAgentScanTruncated if the hub-wide agent scan
+// exceeds the bounded row limit before exhausting all pages.
 func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Identity) ([]AuthorizedAgent, error) {
 	if _, err := h.verifyActiveCaller(ctx, caller); err != nil {
 		return nil, err
 	}
 	st := h.deps.Store()
+
+	pageSize := h.agentPageSize
+	if pageSize <= 0 {
+		pageSize = defaultDelegateAgentPageSize
+	}
+	maxRows := h.maxAgentScanRows
+	if maxRows <= 0 {
+		maxRows = defaultMaxAuthorizedAgentScanRows
+	}
 
 	projCache := make(map[string]*store.Project)
 	var out []AuthorizedAgent
@@ -387,7 +402,7 @@ func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Id
 
 	for {
 		listed, err := st.ListAgents(ctx, store.AgentFilter{IncludeDeleted: false}, store.ListOptions{
-			Limit:          delegateAgentPageSize,
+			Limit:          pageSize,
 			Cursor:         cursor,
 			SkipTotalCount: true,
 		})
@@ -431,12 +446,12 @@ func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Id
 		if listed.NextCursor == "" || len(listed.Items) == 0 {
 			break
 		}
-		if scanned >= maxAuthorizedAgentScanRows {
-			slog.Warn("delegate authorized agent scan reached row limit; directory truncated",
+		if scanned >= maxRows {
+			slog.Warn("delegate authorized agent scan exceeded row limit; failing closed",
 				"scanned", scanned,
-				"limit", maxAuthorizedAgentScanRows,
+				"limit", maxRows,
 			)
-			break
+			return nil, ErrAuthorizedAgentScanTruncated
 		}
 		cursor = listed.NextCursor
 	}

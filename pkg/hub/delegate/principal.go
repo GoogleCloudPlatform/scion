@@ -81,7 +81,9 @@ type Deps interface {
 
 // Handlers serves the Phase 1 personal delegate HTTP API.
 type Handlers struct {
-	deps Deps
+	deps             Deps
+	agentPageSize    int
+	maxAgentScanRows int
 }
 
 // NewHandlers constructs Handlers backed by deps.
