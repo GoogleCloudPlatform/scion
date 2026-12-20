@@ -73,6 +73,7 @@ export type BrandAttribution = 'shown' | 'hidden';
 export type BrandCorners = 'default' | 'square' | 'rounded';
 export type BrandAgentAvatars = 'off' | 'pocket-bots' | 'mix' | (string & {});
 export type BrandAgentAvatarMotion = 'enabled' | 'disabled';
+export type BrandAgentBadges = 'off' | 'on';
 
 const AGENT_AVATAR_PACK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -326,6 +327,7 @@ export interface RawBrandingConfig {
   font_sans?: string;
   agent_avatars?: string;
   agent_avatar_motion?: string;
+  agent_badges?: string;
   accent_color?: string;
   palette_mode?: string;
   logo?: {
@@ -364,6 +366,7 @@ export interface BrandingFormState {
   font_sans: string;
   agent_avatars: BrandAgentAvatars;
   agent_avatar_motion: BrandAgentAvatarMotion;
+  agent_badges: BrandAgentBadges;
   accent_color: string;
   palette_mode: BrandPaletteMode;
   logo: Record<LogoSlotKey, string>;
@@ -531,6 +534,7 @@ export function defaultBrandingFormState(): BrandingFormState {
     font_sans: 'default',
     agent_avatars: 'off',
     agent_avatar_motion: 'enabled',
+    agent_badges: 'off',
     accent_color: '',
     palette_mode: '',
     logo: {
@@ -571,6 +575,7 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
       ? (raw.agent_avatars as BrandAgentAvatars)
       : 'off',
     agent_avatar_motion: raw.agent_avatar_motion === 'disabled' ? 'disabled' : 'enabled',
+    agent_badges: raw.agent_badges === 'on' ? 'on' : 'off',
     accent_color: raw.accent_color ?? '',
     palette_mode:
       raw.palette_mode === 'derived' || raw.palette_mode === 'accent_only' ? raw.palette_mode : '',
@@ -623,6 +628,7 @@ export function hasAnyConfiguredBranding(state: BrandingFormState, hasPalette: b
     (state.font_sans !== '' && state.font_sans !== 'default') ||
     state.agent_avatars !== 'off' ||
     state.agent_avatar_motion !== 'enabled' ||
+    state.agent_badges !== 'off' ||
     state.accent_color !== '' ||
     state.palette_mode !== '' ||
     Object.values(state.logo).some((v) => v !== '') ||
@@ -711,6 +717,10 @@ export function buildBrandingDiff(
   ) {
     diff.agent_avatar_motion =
       draft.agent_avatar_motion === 'enabled' ? '' : draft.agent_avatar_motion;
+  }
+
+  if (!isLocked('agent_badges') && draft.agent_badges !== baseline.agent_badges) {
+    diff.agent_badges = draft.agent_badges === 'off' ? '' : draft.agent_badges;
   }
 
   const logoDiff: Record<string, string> = {};
@@ -826,6 +836,7 @@ export function buildFileModeResetPayload(
     'font_sans',
     'agent_avatars',
     'agent_avatar_motion',
+    'agent_badges',
     'accent_color',
     'palette_mode',
   ] as const) {

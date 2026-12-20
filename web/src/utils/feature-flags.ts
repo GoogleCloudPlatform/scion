@@ -251,13 +251,6 @@ export function accessConstraintsEnabled(): boolean {
 export const ADMIN_MANAGED_BROKERS_FLAG = 'hub.admin_managed_brokers';
 
 /**
- * Agent badges (ptone/scion#5503): the harness vendor mark and model size
- * chip in the upper-left of agent cards, table rows and graph nodes.
- * Presentation only. Default OFF.
- */
-export const AGENT_BADGES_FLAG = 'web.agent_badges';
-
-/**
  * Edit agent page (ptone/scion#3952): the by-tier grouping of its fields
  * and the tier summary strip. The page and its by-function view are always
  * available. Default ON.

@@ -15,14 +15,26 @@
  */
 
 /**
- * Agent badges on the project page (web.agent_badges, ptone/scion#5503):
+ * Agent badges on the project page (ptone/scion#5503, ptone/scion#12252):
  * the agent card and table row show `scion-agent-badges` in place of the
- * cpu icon while the experiment is on, and nothing changes while it is off.
+ * cpu icon while the Appearance `agent_badges` setting is on, and nothing
+ * changes while it is off.
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { Agent, PageData } from '../../shared/types.js';
+import { applyBranding } from '../../client/branding.js';
 import { resetHubProjectCapabilitiesCache } from '../../client/hub-capabilities.js';
+
+function setBadges(mode: 'on' | 'off'): void {
+  applyBranding({
+    name: 'Scion',
+    shortName: 'Scion',
+    attribution: 'shown',
+    themeColor: '#1e293b',
+    agentBadges: mode,
+  });
+}
 
 /** happy-dom has no EventSource; setScope opens one. */
 class FakeEventSource extends EventTarget {
@@ -158,14 +170,14 @@ describe('scion-page-project-detail agent badges', () => {
   afterEach(() => {
     element?.remove();
     element = null;
-    delete window.__SCION_FEATURES__;
+    applyBranding(null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   for (const view of ['grid', 'list'] as const) {
     it(`${view}: shows the badges in place of the cpu icon when on`, async () => {
-      window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+      setBadges('on');
       localStorage.setItem('scion-view-project-agents', view);
       element = await createComponent();
 
@@ -179,7 +191,7 @@ describe('scion-page-project-detail agent badges', () => {
     });
 
     it(`${view}: keeps the cpu icon and creates no badges when off`, async () => {
-      window.__SCION_FEATURES__ = { 'web.agent_badges': false };
+      setBadges('off');
       localStorage.setItem('scion-view-project-agents', view);
       element = await createComponent();
 

@@ -15,15 +15,15 @@
  */
 
 /**
- * Agent badges (ptone/scion#5503): a harness vendor mark plus a model size
- * chip, shown in the upper-left of an agent card, table row or graph node,
- * behind the `web.agent_badges` experiment. It renders nothing while the
- * experiment is off.
+ * Agent badges (ptone/scion#5503, ptone/scion#12252): a harness vendor mark
+ * plus a model size chip, shown in the upper-left of an agent card, table row
+ * or graph node when the Hub Appearance `agent_badges` setting is on. It
+ * renders nothing while the setting is off.
  *
  * Kept cheap for long lists: no fetches (it reads only fields already on the
  * list row), no sl-tooltip (a native title carries the tooltip), one
  * cached image per vendor (a content-hashed file, not a data URI), and hosts
- * create it only while the experiment is on (see {@link agentBadges}). The
+ * create it only while the setting is on (see {@link agentBadges}). The
  * row is a flex container, so a second badge (a model vendor) can be added
  * after the size chip later.
  */
@@ -32,7 +32,7 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { Agent } from '../../shared/types.js';
 import { agentBadgeView, agentHarnessName } from '../../shared/agent-badges.js';
-import { AGENT_BADGES_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
+import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 
 @customElement('scion-agent-badges')
 export class ScionAgentBadges extends LitElement {
@@ -86,8 +86,26 @@ export class ScionAgentBadges extends LitElement {
     }
   `;
 
+  private readonly onBrandingUpdated = (): void => {
+    this.requestUpdate();
+  };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(BRANDING_UPDATED_EVENT, this.onBrandingUpdated);
+    }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this.onBrandingUpdated);
+    }
+  }
+
   override render(): TemplateResult | typeof nothing {
-    if (!isFeatureEnabled(AGENT_BADGES_FLAG)) return nothing;
+    if (!agentBadgesEnabled()) return nothing;
     const view = agentBadgeView(this.vendor, this.size, this.harness);
     const { mark } = view;
     // role="img" with the full label: assistive tech reads it once and treats
@@ -101,9 +119,9 @@ export class ScionAgentBadges extends LitElement {
 }
 
 /**
- * The badges for `agent`. Hosts call this only while the experiment is on
- * (read once per host render), so a list with the experiment off creates no
- * badge elements at all.
+ * The badges for `agent`. Hosts call this only while the Appearance
+ * `agent_badges` setting is on (read once per host render), so a list with
+ * badges off creates no badge elements at all.
  */
 export function agentBadges(agent: Agent): TemplateResult {
   return html`<scion-agent-badges

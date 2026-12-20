@@ -422,12 +422,6 @@ const AgentPlugins = "hub.agent_plugins"
 // `scion message status` (ptone/scion#10318, #4484).
 const MessageDeliveryStatus = "hub.message_delivery_status"
 
-// AgentBadges gates the agent badges (ptone/scion#5503): a harness vendor
-// mark and a model size chip in the upper-left of agent cards, table rows
-// and graph nodes. It is web-only and presentation-only: the hub sends the
-// harnessVendor and modelSize fields whether or not it is on.
-const AgentBadges = "web.agent_badges"
-
 // ProfileDisplayName gates the Display name field in Profile > Settings
 // (ptone/scion#11176). It is web-only and presentation-only: Hub validation,
 // auditing, and live-row freshness apply unconditionally.
@@ -1467,17 +1461,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-01-20",
 	},
 	{
-		Name:        AgentBadges,
-		Title:       "Agent badges",
-		Description: "Shows a harness vendor mark and the configured model size (S, M, L, XL) in the upper-left of each agent in the agent list, agent cards and graph views; the tooltip names the harness and the size. Multi-vendor harnesses (OpenCode, Copilot, Hermes) show the harness mark only. Presentation only: the hub sends the fields whether or not it is on.",
-		Default:     false,
-		Layers:      []Layer{LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#5503",
-		Owner:       "web",
-		ReviewBy:    "2027-01-19",
-	},
-	{
 		Name:        ProfileDisplayName,
 		Title:       "Editable profile display name",
 		Description: "Shows the Display name field in Profile > Settings so users can edit their own display name. Web only; Hub validation, auditing, and live-row freshness apply unconditionally.",
@@ -2194,6 +2177,8 @@ var compiledRetired = []string{
 	"web.artifact_review_editor",
 	// Graduated: agents list column picker is always on (ptone/scion#12178).
 	"web.agents_column_picker",
+	// Retired: replaced by the server.hub.branding.agent_badges Appearance setting (ptone/scion#12252).
+	"web.agent_badges",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

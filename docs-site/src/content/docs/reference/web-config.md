@@ -61,8 +61,8 @@ Feature flags control the availability of Web Dashboard features. Registered exp
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `web.native_chat` | ON | Enable the [Native Web Chat](/scion/workstation/dashboard/#native-web-chat) workspace. |
-| `web.agent_badges` | OFF | Show a harness vendor mark and the agent's configured model size (S, M, L, XL) on agent cards and rows on the Agents and project pages and on graph cards. Web only; the hub is unaffected. |
-`web.agent_badges` is a registered experiment; `web.native_chat` is not (see [Experiments](/scion/reference/experiments/) for what that distinction means). `web.native_chat` is instead driven by the hub's `nativeChatEnabled` setting (from `/api/v1/settings/public`): when it is `false`, boot writes the flag to `false` directly into the flag bag `isFeatureEnabled` checks first, ahead of any localStorage override.
+
+`web.native_chat` is not a registered experiment (see [Experiments](/scion/reference/experiments/) for what that distinction means). It is instead driven by the hub's `nativeChatEnabled` setting (from `/api/v1/settings/public`): when it is `false`, boot writes the flag to `false` directly into the flag bag `isFeatureEnabled` checks first, ahead of any localStorage override.
 
 To disable a registered experiment hub-wide, use the **Operations Settings → Experiments** tab. A localStorage override has no effect on a registered experiment for a signed-in user on a working hub — it only applies to an unregistered flag (such as `web.native_chat`), or on a page load where the experiments fetch fails:
 

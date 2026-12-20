@@ -92,6 +92,11 @@ export function getNotificationIconUrl(): string {
   return currentBranding?.notificationIconUrl || DEFAULT_NOTIFICATION_ICON;
 }
 
+/** Reports whether Hub-wide agent badges are turned on in Appearance settings. */
+export function agentBadgesEnabled(): boolean {
+  return currentBranding?.agentBadges === 'on';
+}
+
 /**
  * Applies a Hub branding payload (from __SCION_DATA__.branding or
  * GET /api/v1/settings/public). Passing null/undefined resets to stock Scion.

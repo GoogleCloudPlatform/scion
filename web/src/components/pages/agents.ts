@@ -91,14 +91,10 @@ import { runAgentDelete, lifecycleActionErrorMessage } from '../../client/agent-
 import type { AgentDeleteRequest } from '../../client/agent-delete.js';
 import '../shared/message-mode-badge.js';
 import { agentBadges } from '../shared/agent-badges.js';
+import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 import '../shared/avatars/agent-avatar.js';
 import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
-import {
-  AGENT_BADGES_FLAG,
-  FEATURE_FLAGS_CHANGED_EVENT,
-  isFeatureEnabled,
-  neverSuspendEnabled,
-} from '../../utils/feature-flags.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, neverSuspendEnabled } from '../../utils/feature-flags.js';
 import { replaceSearch } from '../../client/navigation.js';
 import '../shared/filter-box/filter-box.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
@@ -682,6 +678,7 @@ export class ScionPageAgents extends LitElement {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.addEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     }
 
     // Read persisted view mode
@@ -806,6 +803,7 @@ export class ScionPageAgents extends LitElement {
     super.disconnectedCallback();
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     }
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
@@ -2111,8 +2109,8 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderGrid(items: Agent[]): TemplateResult {
-    // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
-    const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
+    // Read once per list render, not per row (ptone/scion#5503, #12252).
+    const badgesOn = agentBadgesEnabled();
     return html`
       <div class="resource-grid">
         ${repeat(
@@ -2265,8 +2263,8 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderTable(items: Agent[]): TemplateResult {
-    // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
-    const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
+    // Read once per list render, not per row (ptone/scion#5503, #12252).
+    const badgesOn = agentBadgesEnabled();
     const neverSuspendOn = neverSuspendEnabled();
     const activeColumns = AGENT_COLUMNS.filter((col) => this.visibleColumns.has(col.id));
     return html`

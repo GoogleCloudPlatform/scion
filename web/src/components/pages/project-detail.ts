@@ -179,9 +179,7 @@ import {
   type WorkspaceMigrationResolveAction,
 } from '../../client/workspace-migration.js';
 import {
-  AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
-  isFeatureEnabled,
   projectApplicationsEnabled,
   projectTemplateBundlesEnabled,
   tokenBudgetsEnabled,
@@ -189,6 +187,7 @@ import {
   usageLedgerEnabled,
   workspaceMigrationEnabled,
 } from '../../utils/feature-flags.js';
+import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 import '../shared/project-import-checklist-banner.js';
 import {
   BUDGET_UNIT_USD_MICROS,
@@ -1642,6 +1641,7 @@ export class ScionPageProjectDetail extends LitElement {
     // Listen for real-time updates
     window.addEventListener('hashchange', this.boundOnHashChange);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    window.addEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.addEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.addEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
@@ -1658,6 +1658,7 @@ export class ScionPageProjectDetail extends LitElement {
     this.removeLeaveGuard = null;
     window.removeEventListener('hashchange', this.boundOnHashChange);
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    window.removeEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
@@ -4867,8 +4868,8 @@ export class ScionPageProjectDetail extends LitElement {
    * the wrong order meanwhile.
    */
   private renderAgentRows(): TemplateResult | typeof nothing {
-    // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
-    const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
+    // Read once per list render, not per row (ptone/scion#5503, #12252).
+    const badgesOn = agentBadgesEnabled();
     const win = this.agentWindow;
     if (win.state === 'paged' && !win.isSortedEligible()) {
       return this.agentsLoading
@@ -4993,8 +4994,8 @@ export class ScionPageProjectDetail extends LitElement {
   /** The list view: the window's page `items` and the pager, in every state. */
   private renderAgentWindowList() {
     const items = this.agentWindow.items;
-    // Read once per list render, not per row (web.agent_badges, ptone/scion#5503).
-    const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
+    // Read once per list render, not per row (ptone/scion#5503, #12252).
+    const badgesOn = agentBadgesEnabled();
     const visibleColumns = this.visibleColumns;
     const activeColumns = PROJECT_AGENT_COLUMNS.filter((col) => visibleColumns.has(col.id));
     return html`

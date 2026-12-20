@@ -353,6 +353,22 @@ describe('feature-flags: scheduled send flag removed', () => {
   });
 });
 
+describe('agent badges experiment retired (ptone/scion#12252)', () => {
+  it('no longer exports AGENT_BADGES_FLAG', async () => {
+    const flags = await import('./feature-flags.js');
+    type HasFlag = 'AGENT_BADGES_FLAG' extends keyof typeof flags ? true : false;
+    const hasFlag: HasFlag = false;
+    expect(hasFlag).toBe(false);
+    expect((flags as Record<string, unknown>).AGENT_BADGES_FLAG).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('web.agent_badges')).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // isFeatureEnabled: resolution order
 // ---------------------------------------------------------------------------

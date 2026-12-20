@@ -17,7 +17,18 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { render } from 'lit';
 import { agentBadges, type ScionAgentBadges } from './agent-badges.js';
+import { applyBranding } from '../../client/branding.js';
 import type { Agent } from '../../shared/types.js';
+
+function setBadges(mode: 'on' | 'off'): void {
+  applyBranding({
+    name: 'Scion',
+    shortName: 'Scion',
+    attribution: 'shown',
+    themeColor: '#1e293b',
+    agentBadges: mode,
+  });
+}
 
 async function mount(
   props: Partial<Pick<ScionAgentBadges, 'vendor' | 'size' | 'harness'>>
@@ -43,25 +54,38 @@ describe('scion-agent-badges', () => {
   afterEach(() => {
     document.body.querySelectorAll('scion-agent-badges').forEach((n) => n.remove());
     document.body.querySelectorAll('div[data-host]').forEach((n) => n.remove());
-    delete window.__SCION_FEATURES__;
+    applyBranding(null);
   });
 
-  it('renders nothing while the experiment is off', async () => {
-    window.__SCION_FEATURES__ = { 'web.agent_badges': false };
+  it('renders nothing while the setting is off', async () => {
+    setBadges('off');
     const el = await mount({ vendor: 'anthropic', size: 'large' });
     expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
     expect(el.shadowRoot!.textContent?.trim()).toBe('');
   });
 
-  it('renders nothing when the experiment is unset (default off)', async () => {
+  it('renders nothing when branding is unset (default off)', async () => {
     const el = await mount({ vendor: 'anthropic', size: 'large' });
     expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
   });
 
-  describe('experiment on', () => {
-    afterEach(() => delete window.__SCION_FEATURES__);
+  it('reacts live when branding toggles agentBadges on and off', async () => {
+    const el = await mount({ vendor: 'anthropic', size: 'large' });
+    expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
+
+    setBadges('on');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.badges')).not.toBeNull();
+
+    setBadges('off');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
+  });
+
+  describe('setting on', () => {
+    afterEach(() => applyBranding(null));
     const on = (): void => {
-      window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+      setBadges('on');
     };
 
     it('shows the vendor mark image and the size chip, with both in the tooltip', async () => {

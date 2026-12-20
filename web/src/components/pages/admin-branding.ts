@@ -2980,6 +2980,38 @@ export class ScionPageAdminBranding extends LitElement {
               'agent_avatar_motion'
             )}
           </div>
+
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Agent Badges</span>
+              ${this.renderPerKeyReset('Agent Badges', this.draft.agent_badges !== 'off', () =>
+                this.updateField('agent_badges', 'off')
+              )}
+            </div>
+            <sl-radio-group
+              class="sr-control-label"
+              label="Agent Badges"
+              data-field="agent_badges"
+              .value=${this.draft.agent_badges}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'agent_badges',
+                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
+                )}
+            >
+              <sl-radio-button value="off" ?disabled=${!this.canEdit || this.saving}>
+                Off
+              </sl-radio-button>
+              <sl-radio-button value="on" ?disabled=${!this.canEdit || this.saving}>
+                On
+              </sl-radio-button>
+            </sl-radio-group>
+            <span class="hint">
+              Show a harness vendor mark and configured model size (S, M, L, XL) on agent cards,
+              table rows, and graph nodes.
+            </span>
+            ${renderFieldErrorMessages(this.fieldErrors('agent_badges'), 'agent_badges')}
+          </div>
         </div>
 
         ${this.renderPortableAvatarPacks()}

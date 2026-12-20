@@ -71,6 +71,12 @@ const (
 	AgentAvatarMotionEnabled  = "enabled"
 	AgentAvatarMotionDisabled = "disabled"
 
+	// AgentBadgesOff and AgentBadgesOn are the valid string enum values for
+	// BrandingConfig.AgentBadges. An empty value ("") defaults to
+	// AgentBadgesOff on existing Hubs. No boolean is used.
+	AgentBadgesOff = "off"
+	AgentBadgesOn  = "on"
+
 	// BrandFontSansDefault, BrandFontSansSystem, and the curated preset slugs
 	// are built-in values for BrandingConfig.FontSans. Any other string matching
 	// googleFontFamilyRe is treated as a Google Fonts family name.
@@ -313,6 +319,7 @@ type BrandingConfig struct {
 	FontSans          string                 `json:"font_sans,omitempty" yaml:"font_sans,omitempty" koanf:"font_sans"`
 	AgentAvatars      string                 `json:"agent_avatars,omitempty" yaml:"agent_avatars,omitempty" koanf:"agent_avatars"`
 	AgentAvatarMotion string                 `json:"agent_avatar_motion,omitempty" yaml:"agent_avatar_motion,omitempty" koanf:"agent_avatar_motion"`
+	AgentBadges       string                 `json:"agent_badges,omitempty" yaml:"agent_badges,omitempty" koanf:"agent_badges"`
 	Logo              *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
 	Icons             *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
 	AccentColor       string                 `json:"accent_color,omitempty" yaml:"accent_color,omitempty" koanf:"accent_color"`
@@ -330,6 +337,7 @@ func (c BrandingConfig) IsZero() bool {
 		c.FontSans == "" &&
 		c.AgentAvatars == "" &&
 		c.AgentAvatarMotion == "" &&
+		c.AgentBadges == "" &&
 		c.Logo.IsZero() &&
 		c.Icons.IsZero() &&
 		c.AccentColor == "" &&
@@ -351,6 +359,7 @@ func (c *BrandingConfig) Clone() *BrandingConfig {
 		FontSans:          c.FontSans,
 		AgentAvatars:      c.AgentAvatars,
 		AgentAvatarMotion: c.AgentAvatarMotion,
+		AgentBadges:       c.AgentBadges,
 		Logo:              c.Logo.Clone(),
 		Icons:             c.Icons.Clone(),
 		AccentColor:       c.AccentColor,
@@ -391,6 +400,7 @@ type PublicBranding struct {
 	FontSans            string                   `json:"fontSans,omitempty"`
 	AgentAvatars        string                   `json:"agentAvatars,omitempty"`
 	AgentAvatarMotion   string                   `json:"agentAvatarMotion,omitempty"`
+	AgentBadges         string                   `json:"agentBadges,omitempty"`
 	LogoLight           string                   `json:"logoLight,omitempty"`
 	LogoDark            string                   `json:"logoDark,omitempty"`
 	FaviconURL          string                   `json:"faviconUrl,omitempty"`
@@ -416,6 +426,7 @@ type ResolvedBranding struct {
 	FontSansStylesheetURL string
 	AgentAvatars          string
 	AgentAvatarMotion     string
+	AgentBadges           string
 	LogoLight             string
 	LogoDark              string
 	FaviconURL            string
@@ -449,6 +460,7 @@ func DefaultResolvedBranding() *ResolvedBranding {
 		FontSansStylesheetURL: DefaultBrandFontSansURL,
 		AgentAvatars:          AgentAvatarsOff,
 		AgentAvatarMotion:     AgentAvatarMotionEnabled,
+		AgentBadges:           AgentBadgesOff,
 		ThemeColor:            DefaultBrandThemeColor,
 		Light:                 DefaultLightSemanticMode(),
 		Dark:                  DefaultDarkSemanticMode(),
@@ -473,6 +485,11 @@ func (r *ResolvedBranding) AgentAvatarMotionEnabled() bool {
 	return r.AgentAvatarsEnabled() && r.AgentAvatarMotion != AgentAvatarMotionDisabled
 }
 
+// AgentBadgesEnabled reports whether Hub-wide agent badges are turned on.
+func (r *ResolvedBranding) AgentBadgesEnabled() bool {
+	return r != nil && r.AgentBadges == AgentBadgesOn
+}
+
 // IsCustomized reports whether any effective branding value differs from
 // compiled stock Scion defaults.
 func (r *ResolvedBranding) IsCustomized() bool {
@@ -485,6 +502,7 @@ func (r *ResolvedBranding) IsCustomized() bool {
 		r.Attribution != AttributionShown ||
 		(r.AgentAvatars != "" && r.AgentAvatars != AgentAvatarsOff) ||
 		(r.AgentAvatarMotion != "" && r.AgentAvatarMotion != AgentAvatarMotionEnabled) ||
+		(r.AgentBadges != "" && r.AgentBadges != AgentBadgesOff) ||
 		r.LogoLight != "" ||
 		r.LogoDark != "" ||
 		r.FaviconURL != "" ||
@@ -525,6 +543,9 @@ func (r *ResolvedBranding) Public() *PublicBranding {
 	}
 	if r.AgentAvatarMotion != "" && (r.AgentAvatarMotion != AgentAvatarMotionEnabled || out.AgentAvatars != "") {
 		out.AgentAvatarMotion = r.AgentAvatarMotion
+	}
+	if r.AgentBadges != "" && r.AgentBadges != AgentBadgesOff {
+		out.AgentBadges = r.AgentBadges
 	}
 	if r.HasCustomPalette || r.HasCustomStyle {
 		out.CSSText = r.CSSText
@@ -696,6 +717,19 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		}
 	}
 
+	agentBadges := AgentBadgesOff
+	if cfg.AgentBadges != "" {
+		switch cfg.AgentBadges {
+		case AgentBadgesOff, AgentBadgesOn:
+			agentBadges = cfg.AgentBadges
+		default:
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".agent_badges",
+				Message: fmt.Sprintf("must be %q or %q", AgentBadgesOff, AgentBadgesOn),
+			})
+		}
+	}
+
 	paletteMode := ""
 	if cfg.PaletteMode != "" {
 		switch cfg.PaletteMode {
@@ -800,6 +834,7 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		FontSansStylesheetURL: fontSansURL,
 		AgentAvatars:          agentAvatars,
 		AgentAvatarMotion:     agentAvatarMotion,
+		AgentBadges:           agentBadges,
 		LogoLight:             logoLight,
 		LogoDark:              logoDark,
 		FaviconURL:            faviconURL,
