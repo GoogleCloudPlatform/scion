@@ -110,6 +110,24 @@ type ServerConfigDBResponse struct {
 	// Artifacts holds Hub-level artifact service settings (DB-only opsettings
 	// section artifacts). Omitted when no overrides are configured.
 	Artifacts *opsettings.ArtifactsSettings `json:"artifacts,omitempty"`
+
+	// HomeStorage holds the live Hub-level agent home storage override
+	// (DB-only opsettings section home_storage). Omitted when unconfigured
+	// (inherit broker settings.yaml).
+	HomeStorage *opsettings.HomeStorageSettings `json:"home_storage,omitempty"`
+
+	// ProjectStorageHomesEligibility reports whether this Hub's Layer-0
+	// server.project_storage supports live NFS agent homes (backend == "nfs"
+	// with shares[0].pv_name set) and whether hub.k8s_nfs_home is enabled.
+	// Read-only; set by the GET handler only.
+	ProjectStorageHomesEligibility *ProjectStorageHomesEligibilityView `json:"project_storage_homes_eligibility,omitempty"`
+}
+
+// ProjectStorageHomesEligibilityView is the read-only eligibility summary for
+// the Admin UI's Agent Home Storage card.
+type ProjectStorageHomesEligibilityView struct {
+	Eligible          bool `json:"eligible"`
+	ExperimentEnabled bool `json:"experiment_enabled"`
 }
 
 // SupersededKey represents a bootstrap-material key whose value in the
@@ -149,6 +167,11 @@ type ServerConfigUpdateDBRequest struct {
 	// unchanged; sent fields merge onto the current row (null clears a field
 	// to its compiled default); top-level null clears all overrides.
 	Artifacts *opsettings.ArtifactsSettings `json:"artifacts,omitempty"`
+
+	// HomeStorage updates the DB-only home_storage operational settings section
+	// (live override for newly created Kubernetes agents). Omitted = unchanged;
+	// empty object or null = clear (inherit broker settings.yaml).
+	HomeStorage *opsettings.HomeStorageSettings `json:"home_storage,omitempty"`
 }
 
 // handleGetServerConfigDB handles GET /api/v1/admin/server-config
@@ -243,6 +266,13 @@ func (s *Server) buildServerConfigDBResponse(ctx context.Context, ops *Operation
 	applySnapshotToResponse(&resp.ServerConfigResponse, snap)
 	if al := ops.AgentLimits(); !al.IsEmpty() {
 		resp.AgentLimits = &al
+	}
+	if hs := ops.HomeStorage(); !hs.IsEmpty() {
+		resp.HomeStorage = &hs
+	}
+	resp.ProjectStorageHomesEligibility = &ProjectStorageHomesEligibilityView{
+		Eligible:          projectStorageHomesEligible(s.config.ProjectStorageConfig),
+		ExperimentEnabled: s.experimentEnabled(experiments.K8sNFSHome),
 	}
 	if raw, ok := ops.rawSection("artifacts"); ok && len(bytes.TrimSpace(raw)) > 0 {
 		var art opsettings.ArtifactsSettings
@@ -1335,6 +1365,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if !validateContentURLRequest(w, &req.ServerConfigUpdateRequest, s.HubEndpoints().Public, contentURLAllowSameSiteAfter(&req.ServerConfigUpdateRequest, s.contentURLAllowSameSiteLiveValue()), s.config.PublicIngress.URL, s.config.AgentEndpoint, dbRequestAgentEndpoint) {
 		return
 	}
+	if req.DefaultHarnessConfig != nil &&
+		rejectInvalidDefaultHarnessConfig(w, "default_harness_config", *req.DefaultHarnessConfig) {
+		return
+	}
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}
@@ -1946,6 +1980,46 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		sectionDocs[opsettings.AgentLimitsSectionName] = rawDoc
 	}
 
+	// home_storage: DB-only Layer-1 section (no KoanfPaths). When present in
+	// the request body, build its section doc directly; setting or changing
+	// homes="nfs" is refused while hub.k8s_nfs_home is off (412
+	// experiment_disabled), while echoing the stored value, clearing, or
+	// setting "local" passes. Hub NFS+PVC eligibility is validated below (422).
+	if topFP.has(opsettings.HomeStorageSectionName) {
+		var candidate opsettings.HomeStorageSettings
+		if req.HomeStorage != nil {
+			candidate = *req.HomeStorage
+			if candidate.HomesOptions != nil && *candidate.HomesOptions == (opsettings.HomeStorageOptions{}) {
+				candidate.HomesOptions = nil
+			}
+		}
+		if candidate.Homes == config.HomeStorageBackendNFS && !s.experimentEnabled(experiments.K8sNFSHome) {
+			stored := ops.HomeStorage()
+			if row, err := ops.store.GetHubSetting(r.Context(), opsettings.HomeStorageSectionName); err == nil && len(bytes.TrimSpace(row.Value)) > 0 {
+				if parsed, parseErr := opsettings.ParseHomeStorageDoc(row.Value); parseErr == nil {
+					stored = parsed
+				}
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Error("PUT server-config: failed to read home_storage section", "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+				return
+			}
+			if !candidate.Equal(stored) {
+				writeError(w, http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
+					"home_storage.homes=\"nfs\" is not enabled on this Hub (experiment "+experiments.K8sNFSHome+" is off)",
+					map[string]interface{}{"experiment": experiments.K8sNFSHome})
+				return
+			}
+		}
+		rawDoc, err := json.Marshal(candidate)
+		if err != nil {
+			slog.Error("PUT server-config: failed to marshal home_storage document", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build section documents", nil)
+			return
+		}
+		sectionDocs[opsettings.HomeStorageSectionName] = rawDoc
+	}
+
 	// artifacts: DB-only Layer-1 section (no KoanfPaths). When present in the
 	// request body, merge sent fields onto the current row (null clears a field
 	// back to its compiled default; top-level null clears all overrides).
@@ -2154,6 +2228,14 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)
 			errs = append(errs, opsettings.ValidateTelemetryAnalyticsExport(doc)...)
 		}
+		if secName == opsettings.HomeStorageSectionName {
+			if hs, err := opsettings.ParseHomeStorageDoc(doc); err == nil && hs.Homes == config.HomeStorageBackendNFS && !projectStorageHomesEligible(s.config.ProjectStorageConfig) {
+				errs = append(errs, config.ValidationError{
+					Path:    "homes",
+					Message: "home_storage.homes=\"nfs\" requires Hub server.project_storage with backend \"nfs\" and a claim-backed share (shares[0].pv_name)",
+				})
+			}
+		}
 		if len(errs) > 0 {
 			allValidationErrors[secName] = errs
 		}
@@ -2186,6 +2268,14 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	}
 	if len(sentHarnessConfigs) > 0 || len(sentProfilesForShell) > 0 {
 		saveWarnings = append(saveWarnings, shellHarnessIgnoredSaveWarnings(sentHarnessConfigs, sentProfilesForShell)...)
+	}
+
+	// home_storage timing warning: warn (do not reject) when stop_grace_seconds +
+	// termination_wait_seconds >= HubStartRollingWindowSeconds (90s).
+	if doc, ok := sectionDocs[opsettings.HomeStorageSectionName]; ok {
+		if hs, err := opsettings.ParseHomeStorageDoc(doc); err == nil {
+			saveWarnings = append(saveWarnings, config.HomeStorageWindowWarnings(hs.ToV1HomeStorageConfig())...)
+		}
 	}
 
 	// uploads.max_pending_bytes_per_user warning (§3.11): warn (do not reject)
@@ -4250,6 +4340,26 @@ var serverConfigTokenSections = map[string]settingsTokenClass{
 	"decision_retention":                settingsTokenRefused, // written through PUT /api/v1/admin/decision-retention
 	opsettings.AgentLimitsSectionName:   settingsTokenRefused, // hub-operator run-limit ceilings
 	opsettings.RuleProposalsSectionName: settingsTokenRefused, // agent rule proposal cap and expiry
+	opsettings.HomeStorageSectionName:   settingsTokenRefused, // hub-operator live agent home storage override
+}
+
+// projectStorageHomesEligible reports whether the Hub's Layer-0 project storage
+// configuration supports persistent NFS agent homes: backend == "nfs" (or legacy
+// NFS shared-dir split) with a claim-backed share (shares[0].pv_name != "").
+func projectStorageHomesEligible(ps *config.V1ProjectStorageConfig) bool {
+	if ps == nil {
+		return false
+	}
+	var nfsCfg *config.V1NFSConfig
+	switch {
+	case ps.Backend == config.WorkspaceStorageBackendNFS && ps.NFS != nil:
+		nfsCfg = ps.NFS
+	case ps.LegacySharedDirsNFS != nil:
+		nfsCfg = ps.LegacySharedDirsNFS
+	default:
+		return false
+	}
+	return len(nfsCfg.Shares) > 0 && strings.TrimSpace(nfsCfg.Shares[0].PVName) != ""
 }
 
 // serverConfigTokenKeys classifies each key of a settingsTokenPerKey

@@ -7,6 +7,7 @@
 #
 # After editing this file, regenerate with: make gen-readonly-store
 CheckUsageHourlyConsistency
+ConversationHasDelegateMessage
 CountAccessConstraints
 CountActiveAgentDelegationGrants
 CountActiveReservations
@@ -69,11 +70,11 @@ GetAgentsByIDs
 GetAgentsByIDsIncludingDeleted
 GetAllowListEntry
 GetAppSnapshot
+GetAvatarPack
 GetBrokerDispatch
 GetBrokerProjects
 GetBrokerSettings
-GetChatTriggerBinding
-GetChatTriggerBindingByConversation
+GetChatTriggerProjectSource
 GetCommandRequest
 GetCommandRequestByMessageID
 GetCommandRequestsByIDs
@@ -91,6 +92,7 @@ GetDecision
 GetDecisionAnswersByResponseMessageIDs
 GetDecisionRowsByIDs
 GetDecisionsByMessageIDs
+GetDelegatePendingReply
 GetDelegationAdoption
 GetDelegationEdge
 GetDelegationEdgesForDelegate
@@ -154,6 +156,8 @@ GetNotificationsByAgent
 GetOpenUsageGroupChargingEpisode
 GetParentGroups
 GetPendingAgentReincarnation
+GetPersonalDelegate
+GetPersonalDelegateByOwner
 GetPinnedHash
 GetPricingAlias
 GetPricingConfigRevision
@@ -270,6 +274,8 @@ ListActiveReservations
 ListActiveReservationsByScopeType
 ListActiveZonePrefixedSchedules
 ListAddressees
+ListAgentAvatarsByAgentIDs
+ListAgentAvatarsByProject
 ListAgentCommandRequests
 ListAgentDecisions
 ListAgentDelegationGrants
@@ -290,8 +296,8 @@ ListAllRoleBindings
 ListAllowListEntries
 ListAllowListEntriesWithInvites
 ListAppSnapshots
+ListAvatarPacks
 ListBrokerTargetInventory
-ListChatTriggerBindings
 ListCommandRunsPendingOutcomeDelivery
 ListCommittedTrajectoryRuns
 ListCommittedTrajectorySegments
@@ -303,6 +309,7 @@ ListDecisionAnswers
 ListDecisionAnswersForProjects
 ListDecisionAnswersPerProject
 ListDecisionFacets
+ListDelegatePendingReplies
 ListDelegationAdoptions
 ListDelegationDescendants
 ListDueSchedules
@@ -354,7 +361,6 @@ ListOpenPrompts
 ListOpenSecretRequests
 ListOpenUsageBudgetStatesByLimit
 ListOpenUsageBudgetStatesForUser
-ListOrphanChatTriggerBindingConversationIDs
 ListOrphanedBoundWebhookEndpoints
 ListParkedNotificationSubscribers
 ListParticipants

@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "tool.result",
+  "epoch": 1,
+  "request_id": "req_01JREQ00000000000000000002",
+  "utterance_id": "utt_01JUTT00000000000000000003",
+  "outcome": "ambiguous",
+  "candidates": [
+    {
+      "agent_id": "build-red",
+      "project": "red",
+      "display_name": "Build Agent (Red)"
+    },
+    {
+      "agent_id": "build-blue",
+      "project": "blue",
+      "display_name": "Build Agent (Blue)"
+    }
+  ],
+  "reason": "multiple matching build agents"
+}

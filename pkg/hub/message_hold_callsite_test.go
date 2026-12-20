@@ -15,9 +15,11 @@
 package hub
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"path/filepath"
 	"strings"
@@ -142,4 +144,85 @@ func hasHoldGateAncestor(ancestors []ast.Node) bool {
 		}
 	}
 	return false
+}
+
+// TestMessageHoldRedrive_MatchProvenanceASTPin pins both hubfire.FireRequest
+// rebuild sites (checkReq and rebuildReq) in message_hold_redrive.go so each
+// populates Match with trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect).
+//
+// Standing rule: any future Match consumer flowing through hold-redrive brings
+// its own pre-rule and a runtime observation test.
+func TestMessageHoldRedrive_MatchProvenanceASTPin(t *testing.T) {
+	hubDir := findHubDir(t)
+	fullPath := filepath.Join(hubDir, "message_hold_redrive.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, fullPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse message_hold_redrive.go: %v", err)
+	}
+
+	const wantExpr = "trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect)"
+	found := map[string]int{
+		"checkReq":   0,
+		"rebuildReq": 0,
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		lhsIdent, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if _, tracked := found[lhsIdent.Name]; !tracked {
+			return true
+		}
+		comp, ok := assign.Rhs[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		sel, ok := comp.Type.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkgIdent, ok := sel.X.(*ast.Ident)
+		if !ok || pkgIdent.Name != "hubfire" || sel.Sel.Name != "FireRequest" {
+			return true
+		}
+
+		found[lhsIdent.Name]++
+		var matchExpr ast.Expr
+		for _, elt := range comp.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			kIdent, ok := kv.Key.(*ast.Ident)
+			if ok && kIdent.Name == "Match" {
+				matchExpr = kv.Value
+				break
+			}
+		}
+		pos := fset.Position(comp.Pos())
+		if matchExpr == nil {
+			t.Errorf("%s at message_hold_redrive.go:%d is missing Match field (want %s)", lhsIdent.Name, pos.Line, wantExpr)
+			return true
+		}
+		var buf bytes.Buffer
+		if err := printer.Fprint(&buf, fset, matchExpr); err != nil {
+			t.Fatalf("format Match expr for %s: %v", lhsIdent.Name, err)
+		}
+		if got := buf.String(); got != wantExpr {
+			t.Errorf("%s at message_hold_redrive.go:%d sets Match = %q, want %q", lhsIdent.Name, pos.Line, got, wantExpr)
+		}
+		return true
+	})
+
+	for site, count := range found {
+		if count != 1 {
+			t.Errorf("expected exactly 1 hubfire.FireRequest literal assigned to %s in message_hold_redrive.go, found %d", site, count)
+		}
+	}
 }

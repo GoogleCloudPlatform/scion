@@ -317,3 +317,58 @@ func TestScheduledEventService_ListGroupAndSort(t *testing.T) {
 		t.Errorf("query = %q, want %q", gotQuery, "group=pending&sort=fire_at_asc")
 	}
 }
+
+func TestScheduledEventService_WaitingRetryFields(t *testing.T) {
+	nextRetry := time.Date(2026, 12, 19, 19, 5, 0, 0, time.UTC)
+	deadline := time.Date(2026, 12, 19, 19, 30, 0, 0, time.UTC)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/projects/proj-1/scheduled-events/evt-wait":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":              "evt-wait",
+				"projectId":       "proj-1",
+				"eventType":       "message",
+				"fireAt":          time.Date(2026, 12, 19, 19, 0, 0, 0, time.UTC),
+				"payload":         `{"agentName":"worker-1","message":"ping","wake":true}`,
+				"status":          "waiting",
+				"createdAt":       time.Date(2026, 12, 19, 18, 55, 0, 0, time.UTC),
+				"createdBy":       "user-1",
+				"error":           "failed to wake agent worker-1: quota_exceeded: broker at capacity",
+				"retryCount":      3,
+				"nextRetryAt":     nextRetry,
+				"retryDeadlineAt": deadline,
+				"failureReason":   "broker_capacity",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	c, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("New client: %v", err)
+	}
+
+	got, err := c.ScheduledEvents("proj-1").Get(context.Background(), "evt-wait")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.Status != "waiting" {
+		t.Errorf("Status = %q, want waiting", got.Status)
+	}
+	if got.RetryCount != 3 {
+		t.Errorf("RetryCount = %d, want 3", got.RetryCount)
+	}
+	if got.NextRetryAt == nil || !got.NextRetryAt.Equal(nextRetry) {
+		t.Errorf("NextRetryAt = %v, want %v", got.NextRetryAt, nextRetry)
+	}
+	if got.RetryDeadlineAt == nil || !got.RetryDeadlineAt.Equal(deadline) {
+		t.Errorf("RetryDeadlineAt = %v, want %v", got.RetryDeadlineAt, deadline)
+	}
+	if got.FailureReason != "broker_capacity" {
+		t.Errorf("FailureReason = %q, want broker_capacity", got.FailureReason)
+	}
+}

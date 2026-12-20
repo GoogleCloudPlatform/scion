@@ -62,19 +62,21 @@ func doChatOracleAgentReq(t *testing.T, srv *Server, agent *store.Agent, method,
 	return rr
 }
 
-func countProjectChatBindings(t *testing.T, s store.Store, projectID string) int {
+func projectChatGroupEnabled(t *testing.T, s store.Store, projectID string) bool {
 	t.Helper()
-	bindings, err := s.ListChatTriggerBindings(context.Background(), projectID)
-	require.NoError(t, err)
-	return len(bindings)
+	src, err := s.GetChatTriggerProjectSource(context.Background(), projectID)
+	if err != nil {
+		return false
+	}
+	return src != nil && src.GroupEnabled
 }
 
 // TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent is Oracle (a)
-// for ptone/scion#10797 (994-rescope §6.5): creating a chat trigger for an
-// unbound conversation NEVER binds implicitly for ANY principal (human or agent).
-// Zero binding rows are written, and the refusal shape/status matches what
-// POST .../trigger-sources/chat/bindings (`scion trigger chat bind`) returns
-// for that principal (plus the bind hint when a human could bind it).
+// for ptone/scion#10797 (994-rescope §6.5) updated to Rev 4 (ptone/scion#12066):
+// creating a chat trigger for a conversation when the project switch is off
+// NEVER enables implicitly for ANY principal (human or agent). Non-participants
+// receive uniform 404 Conversation (oracle guard); participants receive kind
+// (409), project mismatch (400), or flag-off hint (`scion trigger chat enable --group`).
 func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -149,7 +151,6 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	bindPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
 	triggersPath := "/api/v1/projects/" + projA.ID + "/triggers"
 
 	makeTriggerBody := func(name, convID string) map[string]any {
@@ -174,58 +175,36 @@ func TestChatContentRouter_Oracle_A_NoBindingRefusedForHumanAndAgent(t *testing.
 		}
 	}
 
-	require.Equal(t, 0, countProjectChatBindings(t, s, projA.ID))
+	require.False(t, projectChatGroupEnabled(t, s, projA.ID))
 
-	// 1. Agent principal: bind refusal == create refusal (403 forbidden, same body), zero bindings written.
-	agentBindRR := doChatOracleAgentReq(t, srv, agent, http.MethodPost, bindPath, map[string]any{
-		"conversationId": groupConv.ID,
-	})
-	require.Equal(t, http.StatusForbidden, agentBindRR.Code)
-
+	// 1. Agent non-participant receives uniform 404 Conversation, never enables implicitly.
 	agentCreateRR := doChatOracleAgentReq(t, srv, agent, http.MethodPost, triggersPath, makeTriggerBody("agent-unbound", groupConv.ID))
-	assert.Equal(t, agentBindRR.Code, agentCreateRR.Code, "agent create on unbound conversation must match bind HTTP status; body=%s", agentCreateRR.Body.String())
-	assert.JSONEq(t, agentBindRR.Body.String(), agentCreateRR.Body.String(), "agent create on unbound conversation must match bind refusal body")
-	assert.Equal(t, 0, countProjectChatBindings(t, s, projA.ID), "zero binding rows written after agent refusal")
+	assert.Equal(t, http.StatusNotFound, agentCreateRR.Code, "agent non-participant create must return uniform 404; body=%s", agentCreateRR.Body.String())
+	assert.False(t, projectChatGroupEnabled(t, s, projA.ID), "group_enabled must remain false after agent refusal")
 
-	// 2. Human non-participant (outsider with admin role): bind refusal == create refusal (404 not_found, no existence oracle), zero bindings written.
-	outsiderBindRR := doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, bindPath, map[string]any{
-		"conversationId": groupConv.ID,
-	})
-	require.Equal(t, http.StatusNotFound, outsiderBindRR.Code)
-
+	// 2. Human non-participant (outsider with admin role): uniform 404 not_found (oracle guard).
 	outsiderCreateRR := doChatTriggerOracleReq(t, srv, outsider, http.MethodPost, triggersPath, makeTriggerBody("outsider-unbound", groupConv.ID))
-	assert.Equal(t, outsiderBindRR.Code, outsiderCreateRR.Code, "non-participant human create must match bind HTTP status; body=%s", outsiderCreateRR.Body.String())
-	assert.JSONEq(t, outsiderBindRR.Body.String(), outsiderCreateRR.Body.String(), "non-participant human create must match bind refusal body")
-	assert.Equal(t, 0, countProjectChatBindings(t, s, projA.ID), "zero binding rows written after non-participant refusal")
+	assert.Equal(t, http.StatusNotFound, outsiderCreateRR.Code, "non-participant human create must return uniform 404; body=%s", outsiderCreateRR.Body.String())
+	assert.False(t, projectChatGroupEnabled(t, s, projA.ID), "group_enabled must remain false after non-participant refusal")
 
-	// 3. Human participant on direct (1:1) conversation: bind refusal == create refusal (409 conversation_not_bindable), zero bindings written.
-	dmBindRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{
-		"conversationId": dmConv.ID,
-	})
-	require.Equal(t, http.StatusConflict, dmBindRR.Code)
-
+	// 3. Human participant on direct (1:1) conversation for non-react trigger: 409 conversation_not_bindable.
 	dmCreateRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, triggersPath, makeTriggerBody("dm-unbound", dmConv.ID))
-	assert.Equal(t, dmBindRR.Code, dmCreateRR.Code, "direct conversation create must match bind HTTP status; body=%s", dmCreateRR.Body.String())
-	assert.JSONEq(t, dmBindRR.Body.String(), dmCreateRR.Body.String(), "direct conversation create must match bind refusal body")
-	assert.Equal(t, 0, countProjectChatBindings(t, s, projA.ID), "zero binding rows written after direct refusal")
+	assert.Equal(t, http.StatusConflict, dmCreateRR.Code, "direct conversation create for message trigger must return 409; body=%s", dmCreateRR.Body.String())
+	assert.Contains(t, dmCreateRR.Body.String(), "conversation_not_bindable")
+	assert.False(t, projectChatGroupEnabled(t, s, projA.ID), "group_enabled must remain false after direct refusal")
 
-	// 4. Human participant on cross-project conversation: bind refusal == create refusal (400 conversation_project_mismatch), zero bindings written.
-	crossBindRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{
-		"conversationId": projBConv.ID,
-	})
-	require.Equal(t, http.StatusBadRequest, crossBindRR.Code)
-
+	// 4. Human participant on cross-project conversation: 400 conversation_project_mismatch.
 	crossCreateRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, triggersPath, makeTriggerBody("cross-unbound", projBConv.ID))
-	assert.Equal(t, crossBindRR.Code, crossCreateRR.Code, "cross-project conversation create must match bind HTTP status; body=%s", crossCreateRR.Body.String())
-	assert.JSONEq(t, crossBindRR.Body.String(), crossCreateRR.Body.String(), "cross-project conversation create must match bind refusal body")
-	assert.Equal(t, 0, countProjectChatBindings(t, s, projA.ID), "zero binding rows written after cross-project refusal")
+	assert.Equal(t, http.StatusBadRequest, crossCreateRR.Code, "cross-project conversation create must return 400; body=%s", crossCreateRR.Body.String())
+	assert.Contains(t, crossCreateRR.Body.String(), "conversation_project_mismatch")
+	assert.False(t, projectChatGroupEnabled(t, s, projA.ID), "group_enabled must remain false after cross-project refusal")
 
-	// 5. Human participant on bindable-but-unbound group conversation: NEVER binds implicitly;
-	// refused with 400 and prints the bind hint (`scion trigger chat bind <convID>`).
+	// 5. Human participant on group conversation while group_enabled=false: NEVER enables implicitly;
+	// refused with 400 and prints the enable hint (`scion trigger chat enable --group`).
 	humanCreateRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, triggersPath, makeTriggerBody("human-unbound", groupConv.ID))
-	assert.Equal(t, http.StatusBadRequest, humanCreateRR.Code, "human create on unbound group conversation must be refused; body=%s", humanCreateRR.Body.String())
-	assert.Contains(t, humanCreateRR.Body.String(), "scion trigger chat bind "+groupConv.ID, "refusal must include bind hint")
-	assert.Equal(t, 0, countProjectChatBindings(t, s, projA.ID), "zero binding rows written after human unbound refusal")
+	assert.Equal(t, http.StatusBadRequest, humanCreateRR.Code, "human create while group_enabled=false must be refused; body=%s", humanCreateRR.Body.String())
+	assert.Contains(t, humanCreateRR.Body.String(), "scion trigger chat enable --group", "refusal must include enable hint")
+	assert.False(t, projectChatGroupEnabled(t, s, projA.ID), "group_enabled must remain false after human flag-off refusal")
 }
 
 // TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd is Oracle (b) for
@@ -265,12 +244,13 @@ func TestChatContentRouter_Oracle_B_ExistingBindingFiresEndToEnd(t *testing.T) {
 		JoinedAt:       now,
 	}))
 
-	// Bind conversation explicitly first.
-	bindPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat/bindings"
-	bindRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, bindPath, map[string]any{
-		"conversationId": groupConv.ID,
+	// Enable group chat trigger source for the project explicitly first.
+	sourcesPath := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
+	enableRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPut, sourcesPath, map[string]any{
+		"group":  true,
+		"direct": false,
 	})
-	require.Equal(t, http.StatusCreated, bindRR.Code, "bind must succeed; body=%s", bindRR.Body.String())
+	require.Equal(t, http.StatusOK, enableRR.Code, "enable group chat source must succeed; body=%s", enableRR.Body.String())
 
 	recDisp := &recordingDispatcher{}
 	srv.SetDispatcher(recDisp)
@@ -436,9 +416,11 @@ func TestChatContentRouter_Oracle_C_PresetRegistrationAndV3Compile(t *testing.T)
 	require.Equal(t, http.StatusOK, listRR.Code, "body=%s", listRR.Body.String())
 	var presets []map[string]any
 	require.NoError(t, json.Unmarshal(listRR.Body.Bytes(), &presets))
-	require.Len(t, presets, 1)
+	require.Len(t, presets, 2)
 	assert.Equal(t, "chat.content_router", presets[0]["id"])
 	assert.Equal(t, "chat", presets[0]["source"])
+	assert.Equal(t, "chat.auto_react", presets[1]["id"])
+	assert.Equal(t, "chat", presets[1]["source"])
 
 	// 2. Compiled output is a clean env v3 CEL rule with zero LintMatch warnings.
 	compileRR := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, "/api/v1/trigger-presets/compile", map[string]any{

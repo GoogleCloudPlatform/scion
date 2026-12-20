@@ -57,6 +57,18 @@ func (f AgentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AgentMutation", m)
 }
 
+// The AgentAvatarFunc type is an adapter to allow the use of ordinary
+// function as AgentAvatar mutator.
+type AgentAvatarFunc func(context.Context, *ent.AgentAvatarMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AgentAvatarFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AgentAvatarMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AgentAvatarMutation", m)
+}
+
 // The AgentCredentialFunc type is an adapter to allow the use of ordinary
 // function as AgentCredential mutator.
 type AgentCredentialFunc func(context.Context, *ent.AgentCredentialMutation) (ent.Value, error)
@@ -261,6 +273,18 @@ func (f AppSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value,
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AppSnapshotMutation", m)
 }
 
+// The AvatarPackFunc type is an adapter to allow the use of ordinary
+// function as AvatarPack mutator.
+type AvatarPackFunc func(context.Context, *ent.AvatarPackMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AvatarPackFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AvatarPackMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AvatarPackMutation", m)
+}
+
 // The BrokerDispatchFunc type is an adapter to allow the use of ordinary
 // function as BrokerDispatch mutator.
 type BrokerDispatchFunc func(context.Context, *ent.BrokerDispatchMutation) (ent.Value, error)
@@ -369,16 +393,16 @@ func (f ChatRetentionRunFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatRetentionRunMutation", m)
 }
 
-// The ChatTriggerBindingFunc type is an adapter to allow the use of ordinary
-// function as ChatTriggerBinding mutator.
-type ChatTriggerBindingFunc func(context.Context, *ent.ChatTriggerBindingMutation) (ent.Value, error)
+// The ChatTriggerProjectSourceFunc type is an adapter to allow the use of ordinary
+// function as ChatTriggerProjectSource mutator.
+type ChatTriggerProjectSourceFunc func(context.Context, *ent.ChatTriggerProjectSourceMutation) (ent.Value, error)
 
 // Mutate calls f(ctx, m).
-func (f ChatTriggerBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.ChatTriggerBindingMutation); ok {
+func (f ChatTriggerProjectSourceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ChatTriggerProjectSourceMutation); ok {
 		return f(ctx, mv)
 	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerBindingMutation", m)
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChatTriggerProjectSourceMutation", m)
 }
 
 // The CommandRequestFunc type is an adapter to allow the use of ordinary
@@ -511,6 +535,18 @@ func (f DecisionRetentionRunFunc) Mutate(ctx context.Context, m ent.Mutation) (e
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DecisionRetentionRunMutation", m)
+}
+
+// The DelegatePendingReplyFunc type is an adapter to allow the use of ordinary
+// function as DelegatePendingReply mutator.
+type DelegatePendingReplyFunc func(context.Context, *ent.DelegatePendingReplyMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DelegatePendingReplyFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DelegatePendingReplyMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DelegatePendingReplyMutation", m)
 }
 
 // The DelegationAdoptionFunc type is an adapter to allow the use of ordinary
@@ -1075,6 +1111,18 @@ func (f PendingSecretFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PendingSecretMutation", m)
+}
+
+// The PersonalDelegateFunc type is an adapter to allow the use of ordinary
+// function as PersonalDelegate mutator.
+type PersonalDelegateFunc func(context.Context, *ent.PersonalDelegateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PersonalDelegateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PersonalDelegateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PersonalDelegateMutation", m)
 }
 
 // The PolicyBindingFunc type is an adapter to allow the use of ordinary

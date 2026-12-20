@@ -190,6 +190,24 @@ export interface BrandingSemanticMode {
   primary_text?: string;
 }
 
+export type AgentAvatarSelection = 'off' | 'pocket-bots' | 'mix';
+export type AgentAvatarMotion = 'enabled' | 'disabled';
+
+/**
+ * Canonical resolved agent avatar assignment delivered by the Hub on agent
+ * detail, list, compact graph, and chat member records when Hub agent avatars
+ * are enabled. Note: Phase 1's local renderer types used `finish` for the
+ * palette key; the Hub API uses `palette` canonically.
+ */
+export interface ResolvedAgentAvatar {
+  family: string;
+  version: string;
+  body: string;
+  palette: string;
+  /** Optional inline portrait manifest scoped to this agent (template-bundled portrait). */
+  manifest?: unknown;
+}
+
 /**
  * Public Hub branding payload delivered via __SCION_DATA__.branding and
  * GET /api/v1/settings/public. Contains zero boolean fields.
@@ -201,6 +219,8 @@ export interface PublicBranding {
   attribution: 'shown' | 'hidden';
   corners?: 'default' | 'square' | 'rounded';
   fontSans?: string;
+  agentAvatars?: AgentAvatarSelection;
+  agentAvatarMotion?: AgentAvatarMotion;
   logoLight?: string;
   logoDark?: string;
   faviconUrl?: string;
@@ -976,6 +996,7 @@ export interface AgentInlineConfig {
   hub?: { endpoint?: string };
   telemetry?: TelemetryConfig;
   clone_depth?: string;
+  sparse_paths?: string[];
   secrets?: AgentRequiredSecret[];
   skills?: AgentSkillReference[];
   agent_instructions?: string;
@@ -1065,6 +1086,7 @@ export interface HarnessAdvancedCapabilities {
     auth_file: CapabilityField;
     oauth_token: CapabilityField;
     vertex_ai: CapabilityField;
+    bedrock?: CapabilityField;
   };
   resume?: CapabilityField;
   mcp?: {
@@ -1276,6 +1298,8 @@ export interface Agent {
   activitySince?: string;
   /** Hub-computed earliest instant the agent becomes due for idle auto-suspend; absent when ineligible or blocked. Set on single-agent GET. */
   idleSuspendAt?: string;
+  /** Resolved Hub-managed agent avatar assignment when Hub agent avatars are enabled; omitted when off or pack missing. */
+  avatar?: ResolvedAgentAvatar | undefined;
   // Backend sends "created"/"updated"; legacy frontend code uses "createdAt"/"updatedAt".
   // Accept both so existing pages and new API responses both work.
   created?: string;
@@ -1519,6 +1543,14 @@ export interface Template {
   files?: TemplateFileInfo[];
   /** Read-only snapshot of the template's own scion-agent.yaml; see TemplateAgentConfig. */
   agentConfig?: TemplateAgentConfig;
+  /** Preview of the template's optional declared avatar, populated on GET /api/v1/templates/{id}. */
+  avatarPreview?: {
+    mode: 'portrait' | 'pack_ref';
+    resolved?: ResolvedAgentAvatar;
+    manifest?: unknown;
+    warnings?: string[];
+    hubOff?: boolean;
+  };
   /** Creation and last-update times, as the hub sends them. */
   created?: string;
   updated?: string;
@@ -1776,6 +1808,7 @@ export interface PresentedAgentDefaults {
   defaultHarnessConfig?: string;
   imageRegistry?: string;
   cloneDepth?: string;
+  sparsePaths?: string[];
   resources?: PresentedResourceSpec;
   volumes?: PresentedVolume[];
   secrets?: PresentedSecretDecl[];

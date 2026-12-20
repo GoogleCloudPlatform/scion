@@ -771,7 +771,7 @@ func (s *Service) handleListReviewDrafts(w http.ResponseWriter, r *http.Request)
 		return nil
 	}
 
-	now := time.Now()
+	now := s.now()
 	items := make([]ReviewDraftListItem, 0, len(rows))
 	for _, row := range rows {
 		a, ok := artsByID[row.ArtifactID]

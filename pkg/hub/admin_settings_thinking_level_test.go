@@ -21,6 +21,7 @@ package hub
 // constraint.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,4 +56,41 @@ func TestServerConfigFile_ThinkingLevel(t *testing.T) {
 	raw := readSettingsYAML(t, settingsPath)
 	assert.NotContains(t, raw, "default_thinking_level")
 	assert.Equal(t, "UTC", raw["default_timezone"], "unrelated keys are kept")
+}
+
+func TestServerConfigFile_DefaultHarnessConfig(t *testing.T) {
+	srv, _, settingsPath := fileModeGCPIdentityServer(t)
+	put := func(body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body))
+		return rr
+	}
+
+	rr := put(`{"default_harness_config": "claude-default"}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, "claude-default", readSettingsYAML(t, settingsPath)["default_harness_config"])
+
+	for _, bad := range []string{"../evil", "a/b", "a//b", ".."} {
+		rr = put(`{"default_harness_config": "` + bad + `"}`)
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "bad %q: %s", bad, rr.Body.String())
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+		errObj, _ := body["error"].(map[string]any)
+		require.NotNil(t, errObj)
+		assert.Equal(t, ErrCodeValidationError, errObj["code"])
+		assert.Contains(t, errObj["message"], "default_harness_config")
+		assert.Contains(t, errObj["message"], harnessConfigNameRefusal)
+		if len(bad) > 2 {
+			assert.NotContains(t, rr.Body.String(), bad)
+		}
+		details, _ := errObj["details"].(map[string]any)
+		require.NotNil(t, details)
+		assert.Equal(t, "default_harness_config", details["field"])
+		assert.Equal(t, "claude-default", readSettingsYAML(t, settingsPath)["default_harness_config"])
+	}
+
+	// Empty string clears it.
+	rr = put(`{"default_harness_config": ""}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.NotContains(t, readSettingsYAML(t, settingsPath), "default_harness_config")
 }

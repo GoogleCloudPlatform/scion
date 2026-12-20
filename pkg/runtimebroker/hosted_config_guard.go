@@ -164,7 +164,7 @@ func (s *Server) hostedWorkspaceValidationProjectPath(req CreateAgentRequest) (s
 // templatePreflightErrorFrom reports whether err is (or wraps) a
 // *config.TemplatePreflightError raised inside Manager.Preflight, Provision,
 // or Start (for example a template carrying a removed top-level 'harness'
-// field or invalid volumes/services/mcp_servers/clone_depth/message_mode).
+// field or invalid volumes/services/mcp_servers/clone_depth/sparse_paths/message_mode).
 func templatePreflightErrorFrom(err error) (*config.TemplatePreflightError, bool) {
 	var tpe *config.TemplatePreflightError
 	if errors.As(err, &tpe) {

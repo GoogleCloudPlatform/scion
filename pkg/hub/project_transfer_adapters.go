@@ -1124,6 +1124,7 @@ func (s *Server) validateAndPrepareImportedSettings(plan *projecttransfer.Import
 		case "defaultHarnessConfig":
 			if v, ok := asString(k, raw); ok {
 				ps.DefaultHarnessConfig = v
+				present[projectSettingsFieldHarnessConfig] = true
 			}
 		case "defaultHarnessAuth":
 			if v, ok := asString(k, raw); ok {
@@ -1262,6 +1263,14 @@ func (s *Server) validateAndPrepareImportedSettings(plan *projecttransfer.Import
 	}
 
 	// Run settings PUT validation parity checks.
+	if present[projectSettingsFieldHarnessConfig] && !harnessConfigNameAllowed(ps.DefaultHarnessConfig) {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			ItemID:  "setting/" + projectSettingsFieldHarnessConfig,
+			Code:    ErrCodeValidationError,
+			Message: fmt.Sprintf("invalid %s: %s", projectSettingsFieldHarnessConfig, harnessConfigNameRefusal),
+		})
+	}
+
 	if present[projectSettingsFieldThinkingLevel] && ps.DefaultThinkingLevel != nil && !validDefaultThinkingLevel(*ps.DefaultThinkingLevel) {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
 			ItemID:  "setting/defaultThinkingLevel",

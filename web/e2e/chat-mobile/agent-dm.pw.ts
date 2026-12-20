@@ -287,8 +287,8 @@ test.describe('agent DM header', () => {
       expect(m.buttons.map((b) => b.label)).toEqual([
         'Back',
         'Search messages',
-        'Members',
         'More actions',
+        'Members',
       ]);
       await assertNoHorizontalOverflow(page);
     });
@@ -419,8 +419,8 @@ test.describe('agent DM header in touch landscape (844x390)', () => {
     }
     expect(m.buttons.map((b) => b.label)).toEqual([
       'Search messages',
-      'Show/Hide members',
       'More actions',
+      'Show/Hide members',
     ]);
 
     const more = page.getByRole('button', { name: 'More actions' });
@@ -524,19 +524,40 @@ test.describe('agent DM header on a wide desktop', () => {
       'agent context is adjacent to the terminal button'
     ).toBeLessThanOrEqual(24);
     const labels = m.buttons.map((b) => b.label);
-    for (const label of [
+    expect(labels).toEqual([
       'Open terminal',
-      'Promote to thread',
-      'Options',
-      'Export conversation',
+      'Open in graph',
       'Search messages',
-    ]) {
-      expect(labels).toContain(label);
-    }
-    expect(labels).not.toContain('More actions');
+      'More actions',
+      'Show/Hide members',
+    ]);
     for (const b of m.buttons) {
       expect(b.right, `${b.label} ends inside the header`).toBeLessThanOrEqual(m.right + 0.5);
     }
+
+    // Moved actions live in the always-visible More actions menu at wide width too.
+    const more = page.getByRole('button', { name: 'More actions' });
+    await more.click();
+    const menu = page.locator('sl-dropdown.header-more sl-menu');
+    await expect(menu).toBeVisible();
+    for (const label of ['Density: Dense', 'Density: Comfortable', 'Density: Expanded']) {
+      await expect(menu.getByRole('menuitemcheckbox', { name: label })).toBeVisible();
+    }
+    for (const label of [
+      'Promote to thread',
+      'Mute conversation',
+      'Download as Markdown',
+      'Print / Save as PDF',
+      'Copy to clipboard',
+    ]) {
+      await expect(menu.getByRole('menuitem', { name: label })).toBeVisible();
+    }
+    await expect(menu.getByRole('menuitem', { name: /^Chime (on|off)$/ })).toBeVisible();
+    // Terminal and graph are visible in the wide toolbar, not duplicated in the menu.
+    await expect(menu.getByRole('menuitem', { name: 'Open terminal' })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'Open in graph' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
 
     // Clicking the breadcrumb segments navigates to the console pages.
     await page.locator('.v2-thread-header a.conv-crumb').click();

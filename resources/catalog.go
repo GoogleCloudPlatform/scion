@@ -66,6 +66,15 @@ func BuiltinTemplates() []BundledResource {
 			FS:        templateFS,
 			Root:      "default",
 		},
+		{
+			Kind:      storage.ResourceKindTemplate,
+			Name:      "scion-tutor",
+			Scope:     "global",
+			ScopeID:   "",
+			SourceURL: sourceURL(storage.ResourceKindTemplate, "scion-tutor"),
+			FS:        templateFS,
+			Root:      "scion-tutor",
+		},
 	}
 }
 

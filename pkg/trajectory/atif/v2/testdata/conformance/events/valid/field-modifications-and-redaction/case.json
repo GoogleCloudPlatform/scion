@@ -1,0 +1,3 @@
+{
+  "description": "FieldModification combining multiple redactions (strategy, reason, code, count, extensions), truncation with extensions, minimal RedactionInfo markers, omitted optional arguments, array-level stripping, and open-vocabulary strategy/reason values."
+}

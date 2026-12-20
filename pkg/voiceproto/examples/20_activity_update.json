@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "activity.update",
+  "epoch": 1,
+  "presence": "talking",
+  "active_view": "chat",
+  "mic_state": "sending"
+}

@@ -34,6 +34,24 @@ import (
 // DefaultSettleDuration is the default --settle window (contract-v3 §C).
 const DefaultSettleDuration = 2 * time.Hour
 
+// DefaultATIFVersion is the default ATIF schema version emitted by convjob
+// (remains ATIF-v1.8 until staged default flip).
+const DefaultATIFVersion = telemetrycontract.ATIFSchemaVersionV18
+
+// NormalizeATIFVersionFlag validates and canonicalizes the --atif-version /
+// SCION_ATIF_VERSION value. An empty value returns DefaultATIFVersion ("ATIF-v1.8").
+// Accepted values: "v1.8", "ATIF-v1.8", "v2.0", "ATIF-v2.0".
+func NormalizeATIFVersionFlag(raw string) (string, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "v1.8", telemetrycontract.ATIFSchemaVersionV18:
+		return telemetrycontract.ATIFSchemaVersionV18, nil
+	case "v2.0", telemetrycontract.ATIFSchemaVersionV20:
+		return telemetrycontract.ATIFSchemaVersionV20, nil
+	default:
+		return "", fmt.Errorf("invalid --atif-version %q (must be v1.8, ATIF-v1.8, v2.0, or ATIF-v2.0)", raw)
+	}
+}
+
 // manifestListClockSkew is the tolerance applied when pre-filtering runs by
 // listed manifest object timestamps before downloading manifests (contract-v3 §E).
 const manifestListClockSkew = 5 * time.Minute
@@ -106,6 +124,7 @@ type Options struct {
 	Until         *time.Time
 	Settle        time.Duration
 	SettleSet     bool
+	ATIFVersion   string
 	ParserVersion string
 	Reconvert     bool
 	MaxRuns       int
@@ -267,6 +286,7 @@ type resolvedConfig struct {
 	hubID                   string
 	baseURI                 string
 	workDir                 string
+	atifVersion             string
 	converterCommand        func(harness, parserVersion string) ([]string, error)
 	limits                  trajectory.NormalizeLimits
 	goMemLimit              string
@@ -331,10 +351,15 @@ func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
 	if singleRunMaxFSize <= 0 {
 		singleRunMaxFSize = DefaultSingleRunMaxFileSizeMiB
 	}
+	atifVer, err := NormalizeATIFVersionFlag(opts.ATIFVersion)
+	if err != nil {
+		atifVer = DefaultATIFVersion
+	}
 	return resolvedConfig{
 		hubID:                   hubID,
 		baseURI:                 baseURI,
 		workDir:                 opts.WorkDir,
+		atifVersion:             atifVer,
 		converterCommand:        cmdFn,
 		limits:                  limits,
 		goMemLimit:              goMemLimit,
@@ -354,15 +379,22 @@ func buildResolvedConfig(opts Options, hubID, baseURI string) resolvedConfig {
 // Run executes one standalone storage-to-storage trajectory conversion batch
 // (contract-v3 §C, §E).
 func Run(ctx context.Context, opts Options) (*Summary, error) {
+	atifVersionExplicit := strings.TrimSpace(opts.ATIFVersion) != ""
+	atifVersion, err := NormalizeATIFVersionFlag(opts.ATIFVersion)
+	if err != nil {
+		return nil, err
+	}
+	opts.ATIFVersion = atifVersion
+
 	if opts.ParserVersion != "" {
 		if err := telemetrycontract.ValidateParserVersion(opts.ParserVersion); err != nil {
 			return nil, fmt.Errorf("--parser-version: %w", err)
 		}
 		if opts.Harness != "" {
-			if _, ok := resolveParserVersion(opts.Harness, opts.ParserVersion, opts.SupportedParserVersions); !ok {
+			if _, ok := resolveParserVersionForATIF(opts.Harness, opts.ParserVersion, atifVersion, atifVersionExplicit, opts.SupportedParserVersions); !ok {
 				return nil, fmt.Errorf("parser_version %q is not implemented for harness %q", opts.ParserVersion, opts.Harness)
 			}
-		} else if !isAnyHarnessImplementing(opts.ParserVersion, opts.SupportedParserVersions) {
+		} else if !isAnyHarnessImplementingForATIF(opts.ParserVersion, atifVersion, atifVersionExplicit, opts.SupportedParserVersions) {
 			return nil, fmt.Errorf("parser_version %q is not implemented by any harness in this binary", opts.ParserVersion)
 		}
 	}
@@ -540,7 +572,7 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 			// 2. Resolve parser version from registry + optional --parser-version.
 			// When --parser-version is set without --harness, skip harnesses that
 			// do not implement it rather than aborting the batch (contract-v3 §E).
-			pv, supported := resolveParserVersion(cand.Harness, opts.ParserVersion, opts.SupportedParserVersions)
+			pv, supported := resolveParserVersionForATIF(cand.Harness, opts.ParserVersion, atifVersion, atifVersionExplicit, opts.SupportedParserVersions)
 			mk := MarkerKey{
 				ProjectID:     cand.Key.ProjectID,
 				AgentID:       cand.Key.AgentID,
@@ -765,12 +797,18 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 }
 
 func resolveParserVersion(harness, override string, supported map[string][]string) (string, bool) {
+	return resolveParserVersionForATIF(harness, override, DefaultATIFVersion, false, supported)
+}
+
+func resolveParserVersionForATIF(harness, override, atifVersion string, atifVersionExplicit bool, supported map[string][]string) (string, bool) {
 	// When opts.SupportedParserVersions is explicitly supplied (e.g. unit
 	// tests overriding implemented versions), resolve against it and the
-	// telemetrycontract spec default.
+	// registry/telemetrycontract default for atifVersion.
 	if supported != nil {
 		defaultPV := ""
-		if c, ok := convert.Lookup(harness, ""); ok {
+		if c, ok := convert.LookupForATIFVersion(harness, atifVersion); ok {
+			defaultPV = c.ParserVersion()
+		} else if c, ok := convert.Lookup(harness, ""); ok {
 			defaultPV = c.ParserVersion()
 		} else if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness); ok {
 			defaultPV = spec.ConverterParserVersion
@@ -790,27 +828,29 @@ func resolveParserVersion(harness, override string, supported map[string][]strin
 		return pv, false
 	}
 
-	// Production path: only harnesses with a converter actually registered in
-	// this binary are considered supported. A harness that has a
-	// telemetrycontract spec (even with ConverterParserVersion set) but no
-	// registered converter is skipped cleanly as skipped_no_converter rather
-	// than spawning failing converter subprocesses.
-	c, ok := convert.Lookup(harness, "")
+	// Production path: when --parser-version is explicitly specified, look up
+	// that exact converter (and confirm it matches --atif-version if explicitly
+	// requested). Otherwise resolve via SupportedParserVersionsForATIF /
+	// LookupForATIFVersion(harness, atifVersion).
+	if override != "" {
+		c, ok := convert.Lookup(harness, override)
+		if !ok {
+			return override, false
+		}
+		if atifVersionExplicit && c.ATIFSchemaVersion() != atifVersion {
+			return override, false
+		}
+		return c.ParserVersion(), true
+	}
+
+	c, ok := convert.LookupForATIFVersion(harness, atifVersion)
 	if !ok {
 		return "", false
 	}
-	pv := c.ParserVersion()
-	if override != "" {
-		pv = override
-	}
-	if pv == "" {
-		return "", false
-	}
-	_, matched := convert.Lookup(harness, pv)
-	return pv, matched
+	return c.ParserVersion(), true
 }
 
-func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
+func isAnyHarnessImplementingForATIF(pv, atifVersion string, atifVersionExplicit bool, supported map[string][]string) bool {
 	if supported != nil {
 		for _, versions := range supported {
 			for _, v := range versions {
@@ -822,8 +862,10 @@ func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
 		return false
 	}
 	for _, h := range convert.RegisteredHarnesses() {
-		if _, ok := convert.Lookup(h, pv); ok {
-			return true
+		if c, ok := convert.Lookup(h, pv); ok {
+			if !atifVersionExplicit || c.ATIFSchemaVersion() == atifVersion {
+				return true
+			}
 		}
 	}
 	return false

@@ -41,7 +41,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/httpcompress"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
@@ -1172,6 +1174,19 @@ type conduitEnabledProvider interface {
 	ConduitEnabled() bool
 }
 
+// experimentEnabledProvider is implemented by *Server (wired via
+// SetAccessSettingsProvider) for synchronous server-side experiment checks.
+type experimentEnabledProvider interface {
+	experimentEnabled(name string) bool
+}
+
+// voiceModeEnabled reports whether hub.voice_mode is enabled server-side.
+// Defaults to false (fail-closed) when no experiment provider is configured.
+func (ws *WebServer) voiceModeEnabled() bool {
+	p, ok := ws.accessSettings.(experimentEnabledProvider)
+	return ok && p.experimentEnabled(experiments.VoiceMode)
+}
+
 // publishConduitAuthzChanged announces a committed change that may revoke
 // conduit stream authorization (see Server.publishConduitAuthzChanged). It
 // is a no-op unless the settings provider reports hub.conduit on and an
@@ -1371,7 +1386,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Authorization") != "" {
 			// Proxy mode only, downgrade-only: see fixtureSessionBearer.
 			if tok := ws.fixtureSessionBearer(w, r); tok != "" {
-				r2 := r.Clone(r.Context())
+				r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 				r2.Header.Set("Authorization", "Bearer "+tok)
 				next.ServeHTTP(w, r2)
 				return
@@ -1442,7 +1457,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			r2 := r.Clone(r.Context())
+			r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 			r2.Header.Set("Authorization", "Bearer "+tok)
 			next.ServeHTTP(w, r2)
 			return
@@ -1651,7 +1666,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		}
 
 		// Clone the request and inject the Authorization header.
-		r2 := r.Clone(r.Context())
+		r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 		r2.Header.Set("Authorization", "Bearer "+accessToken)
 		next.ServeHTTP(w, r2)
 	})
@@ -2149,6 +2164,16 @@ func resolveAPIPath(urlPath string) string {
 	}
 }
 
+// resolveLiveAvatarURL returns the sanitized live users-row avatar URL when
+// non-empty, falling back to the sanitized session avatar URL only when the
+// row value is empty.
+func resolveLiveAvatarURL(rowAvatarURL, sessionAvatarURL string) string {
+	if rowAvatarURL != "" {
+		return sanitizeAvatarURL(rowAvatarURL)
+	}
+	return sanitizeAvatarURL(sessionAvatarURL)
+}
+
 // prefetchPageData builds the initial page data JSON for the __SCION_DATA__
 // script tag. It always includes user info from the session, and optionally
 // prefetches page data from the Hub API via an in-process call.
@@ -2192,20 +2217,23 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 	}
 
 	// Populate user from session context, preferring the live users row for
-	// Name so renames take effect without re-login.
+	// Name and AvatarURL so profile updates take effect without re-login.
 	if u := getWebSessionUser(r.Context()); u != nil {
 		liveName := u.Name
+		var rowAvatar string
 		dbRow, hasDBRow := r.Context().Value(dbUserContextKey{}).(*store.User)
 		if hasDBRow && dbRow != nil && dbRow.ID == u.UserID {
 			liveName = dbRow.DisplayName
+			rowAvatar = dbRow.AvatarURL
 		} else if profile, ok := loadUserProfile(r.Context(), ws.store, u.UserID); ok {
 			liveName = profile.DisplayName
+			rowAvatar = profile.AvatarURL
 		}
 		envelope.User = &pageUser{
 			ID:           u.UserID,
 			Email:        u.Email,
 			Name:         liveName,
-			AvatarURL:    u.AvatarURL,
+			AvatarURL:    resolveLiveAvatarURL(rowAvatar, u.AvatarURL),
 			Role:         u.Role,
 			ViewAsMember: u.ViewAsMember,
 		}
@@ -2348,6 +2376,12 @@ func (ws *WebServer) detectWebAssets() bool {
 // session. Static assets keep their own headers (see serveStaticAsset).
 const perUserPageCacheControl = "no-store"
 
+// isPreAuthSPARoute reports whether path is a pre-auth or first-run setup
+// SPA page that must never receive microphone permissions.
+func isPreAuthSPARoute(path string) bool {
+	return path == "/login" || path == "/invite" || path == "/onboarding"
+}
+
 // spaHandler returns the SPA shell HTML for any route not matched by other handlers.
 func (ws *WebServer) spaHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -2382,6 +2416,11 @@ func (ws *WebServer) spaHandler() http.HandlerFunc {
 		setShellReportHeaders(w.Header())
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", perUserPageCacheControl)
+		if getWebSessionUser(r.Context()) != nil &&
+			!isPreAuthSPARoute(r.URL.Path) &&
+			ws.voiceModeEnabled() {
+			w.Header().Set("Permissions-Policy", webVoicePermissionsPolicy)
+		}
 		w.WriteHeader(http.StatusOK)
 
 		if ws.shellTmpl == nil {
@@ -3748,7 +3787,7 @@ func isCompressBypassPath(path string) bool {
 	}
 	trimmed := strings.TrimSuffix(path, "/")
 	switch trimmed {
-	case "/api/v1/auth", "/api/v1/agent", "/api/v1/brokers", "/api/v1/brokers/join", "/api/v1/projects/register":
+	case "/api/v1/auth", "/api/v1/agent", "/api/v1/brokers", "/api/v1/brokers/join", "/api/v1/projects/register", "/api/v1/voice/ws":
 		return true
 	}
 	// /events is a suffix bypass for SSE event streams, except /usage/events
@@ -3814,10 +3853,10 @@ func isCompressBypassPath(path string) bool {
 				switch segs[i+2] {
 				case "pty", "ports", "workspace", "pending-config", "labels":
 					return true
-				case "workspace-download":
-					// The broker-self signed workspace download
-					// (/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-download)
-					// answers with signed object URLs.
+				case "workspace-download", "workspace-upload":
+					// The broker-self signed workspace download and upload
+					// (/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-{download,upload})
+					// answer with signed object URLs.
 					return true
 				case "move-bundle":
 					// The broker-self move-bundle signed URL endpoints
@@ -4828,7 +4867,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			}
 			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
 				user.AvatarURL = avatarURL
-			} else if isUnauthenticatedAvatarURL(user.AvatarURL) {
+			} else if isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = ""
 			}
 			user.LastLogin = time.Now()
@@ -4850,7 +4889,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		} else {
 			// Update last login
 			user.LastLogin = time.Now()
-			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isUnauthenticatedAvatarURL(user.AvatarURL) {
+			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isInvalidStoredAvatarURL(user.AvatarURL) {
 				user.AvatarURL = avatarURL
 			} else if avatarURL != "" && user.AvatarURL == "" {
 				user.AvatarURL = avatarURL
@@ -5147,12 +5186,16 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	// Check context first (set by devAuthMiddleware or sessionAuthMiddleware)
 	if sessUser := getWebSessionUser(r.Context()); sessUser != nil {
 		resp := *sessUser
+		var rowAvatar string
 		if profile, ok := loadUserProfile(r.Context(), ws.store, sessUser.UserID); ok {
 			resp.Name = profile.DisplayName
 			resp.Preferences = profile.Preferences
 			resp.SCIMManaged = profile.SCIMManaged
+			rowAvatar = profile.AvatarURL
 		}
+		resp.AvatarURL = resolveLiveAvatarURL(rowAvatar, sessUser.AvatarURL)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", perUserPageCacheControl)
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
@@ -5175,13 +5218,17 @@ func (ws *WebServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := ws.webSessionUserFromCookie(session, uid, "")
+	var rowAvatar string
 	if profile, ok := loadUserProfile(r.Context(), ws.store, uid); ok {
 		user.Name = profile.DisplayName
 		user.Preferences = profile.Preferences
 		user.SCIMManaged = profile.SCIMManaged
+		rowAvatar = profile.AvatarURL
 	}
+	user.AvatarURL = resolveLiveAvatarURL(rowAvatar, user.AvatarURL)
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", perUserPageCacheControl)
 	_ = json.NewEncoder(w).Encode(user)
 }
 
@@ -5280,6 +5327,11 @@ func sessionString(session *sessions.Session, key string) string {
 // untrustedContentPermissionsPolicy replaces it on user- and agent-written
 // content and must deny everything this one denies.
 const webPermissionsPolicy = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+
+// webVoicePermissionsPolicy is emitted only on authenticated, non-pre-auth
+// top-level SPA shell HTML responses when hub.voice_mode is enabled
+// server-side. Every directive other than microphone stays denied.
+const webVoicePermissionsPolicy = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(self), payment=(), usb=()"
 
 // securityHeadersMiddleware adds security headers to all responses. Each
 // response gets its own script nonce (see web_csp.go); the SPA shell reads

@@ -433,6 +433,7 @@ capabilities:
     auth_file: { support: "yes" }
     oauth_token: { support: "no" }
     vertex_ai: { support: "no", reason: "..." }
+    bedrock: { support: "no", reason: "..." }
   mcp:
     stdio: { support: "yes" }
     sse: { support: "partial", reason: "mapped to single HTTP type" }
@@ -600,7 +601,7 @@ auth:
   credential, except that when `default_type` is `api-key`, an env API key
   wins over a `vertex-ai` file credential (for example `gcloud-adc`).
 
-Conventional type names — `api-key`, `oauth-token`, `auth-file`, `vertex-ai` —
+Conventional type names — `api-key`, `oauth-token`, `auth-file`, `vertex-ai`, `bedrock` —
 line up with the `capabilities.auth` matrix; use them.
 
 Declare every method your provisioner accepts, with the same name and the

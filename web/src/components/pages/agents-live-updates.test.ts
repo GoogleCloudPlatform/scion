@@ -437,10 +437,8 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
     const actionable = (id: string): Agent =>
       agent(id, { _capabilities: { actions: ['read', 'lifecycle', 'delete'] } });
 
-    function trashButtons(el: TestEl): number {
-      // The badge's own trash icon lives in its shadow root, so only the
-      // Delete buttons are counted here.
-      return el.shadowRoot?.querySelectorAll('sl-icon[name="trash"]').length ?? 0;
+    function actionMenus(el: TestEl): number {
+      return el.shadowRoot?.querySelectorAll('.agent-more').length ?? 0;
     }
 
     async function badgeTexts(el: TestEl): Promise<string[]> {
@@ -474,7 +472,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
           })
       );
       const el = await mountPage();
-      expect(trashButtons(el)).toBe(2);
+      expect(actionMenus(el)).toBe(2);
 
       await (el as unknown as Internals).handleAgentAction('a1', 'delete', altClick);
       await flush();
@@ -483,7 +481,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       expect(el.agents.map((a) => a.id).sort()).toEqual(['a1', 'a2']);
       expect(el.agents.find((a) => a.id === 'a1')?.deletion?.state).toBe('deleting');
       expect(await badgeTexts(el)).toEqual(['Deleting…']);
-      expect(trashButtons(el)).toBe(1);
+      expect(actionMenus(el)).toBe(1);
 
       handleUpdate('agent.a1.deleted', {});
       await flush();
@@ -497,7 +495,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       handleUpdate('agent.a1.status', { deletion: deletionView });
       await flush();
       await el.updateComplete;
-      expect(trashButtons(el)).toBe(0);
+      expect(actionMenus(el)).toBe(0);
 
       handleUpdate('agent.a1.status', {
         deletion: { ...deletionView, state: 'failed', code: 'conflict' },
@@ -507,14 +505,14 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       // Phase 2: the failure shows in the card's banner, not the badge.
       expect(await badgeTexts(el)).toEqual([]);
       expect(await bannerTitles(el)).toEqual(['Delete failed: conflict']);
-      expect(trashButtons(el)).toBe(1);
+      expect(actionMenus(el)).toBe(1);
 
       handleUpdate('agent.a1.status', { deletion: null });
       await flush();
       await el.updateComplete;
       expect(await badgeTexts(el)).toEqual([]);
       expect(await bannerTitles(el)).toEqual([]);
-      expect(trashButtons(el)).toBe(1);
+      expect(actionMenus(el)).toBe(1);
     });
 
     it('force DELETE 202 (502, confirm, force 202) keeps the row with Deleting…', async () => {
@@ -548,7 +546,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       expect(deletes).toEqual(['/api/v1/agents/a1', '/api/v1/agents/a1?force=true']);
       expect(el.agents.map((a) => a.id).sort()).toEqual(['a1', 'a2']);
       expect(await badgeTexts(el)).toEqual(['Deleting…']);
-      expect(trashButtons(el)).toBe(1);
+      expect(actionMenus(el)).toBe(1);
     });
 
     it("table (list) view shows the badge in the row and hides that row's Delete", async () => {
@@ -569,7 +567,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
         .map((b) => b.shadowRoot?.querySelector('.badge')?.textContent?.trim())
         .filter(Boolean);
       expect(rowBadges).toEqual(['Deleting…']);
-      expect(el.shadowRoot?.querySelectorAll('tbody tr sl-icon[name="trash"]').length).toBe(1);
+      expect(el.shadowRoot?.querySelectorAll('tbody tr .agent-more').length).toBe(1);
     });
 
     it('204 removes the row immediately, as before', async () => {

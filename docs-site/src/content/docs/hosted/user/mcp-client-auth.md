@@ -12,7 +12,7 @@ The v1 slice supports only:
 
 - **Dedicated human-created agents** where the signed-in human caller is the agent's creator (`CreatedBy`) and holds `agent.attach` permission. Shared multi-user agents, agent-created agents, and visitor sessions are unsupported.
 - **Docker runtime** with **Claude Code `2.1.332 <= v < 3.0.0`**.
-- **Any eligible `streamable-http` MCP server** configured on the agent (via template `scion-agent.yaml` or inline `mcp_servers`) with `global` scope (or omitted scope, which defaults to `global`), a valid `https://` URL (or loopback `http://`), and no static `Authorization` header. `stdio`, `sse`, and `project`-scoped servers are surfaced as ineligible.
+- **Any eligible `streamable-http` MCP server** configured on the agent (via template `scion-agent.yaml` or inline `mcp_servers`) that is enabled (`disabled` is `false` or omitted), with `global` scope (or omitted scope, which defaults to `global`), a valid `https://` URL (or loopback `http://`), and no static `Authorization` header. Disabled entries are excluded from OAuth discovery, and `stdio`, `sse`, and `project`-scoped servers are surfaced as ineligible.
 
 **Explicitly excluded in v1:** user-profile credential reuse across agents, general template-time credential setup or storage, browser-only Hub HTTPS callbacks, clipboard/paste-back relays, automatic task continuation, automatic agent restarts, `project`-scoped MCP servers, and non-Docker or non-Claude harnesses.
 :::
@@ -29,11 +29,11 @@ The v1 slice supports only:
 
 2. **Install the Scion CLI on the browser's workstation.** This compatibility route requires a local `scion tunnel` on the machine running your browser so `http://localhost:<N>/callback` reaches the agent container's loopback callback listener.
 
-3. **Provision a dedicated Claude Code agent** on a Docker Runtime Broker with one or more eligible `streamable-http` MCP servers configured in the agent's template (`scion-agent.yaml`) or inline `mcp_servers` configuration (valid `https://` or loopback `http://` URL, `global` scope, and no static `Authorization` header). Inline entries override same-named template entries.
+3. **Provision a dedicated Claude Code agent** on a Docker Runtime Broker with one or more eligible, enabled `streamable-http` MCP servers configured in the agent's template (`scion-agent.yaml`) or inline `mcp_servers` configuration (valid `https://` or loopback `http://` URL, `global` scope, no static `Authorization` header, and not `disabled: true`). Inline entries override same-named template entries (including disabling a template server with `disabled: true`).
 
 ## 1. Configure an Eligible MCP Server
 
-Configure the OAuth-protected MCP server on your agent using either a template (`scion-agent.yaml`) or inline agent configuration (`mcp_servers`). Servers that support RFC 7591 Dynamic Client Registration (DCR) or Client ID Metadata Documents (CIMD) — such as Scion's own Hub MCP server — work out of the box with Claude Code's OS-assigned ephemeral loopback callback port.
+Configure the OAuth-protected MCP server on your agent using either a template (`scion-agent.yaml`), inline agent configuration (`mcp_servers`), or the **MCP Servers** editor in the Web Dashboard (**Agent Create** / **Agent Edit** forms, and viewed in the **MCP Servers** card on the **Agent Detail** page). Servers that support RFC 7591 Dynamic Client Registration (DCR) or Client ID Metadata Documents (CIMD) — such as Scion's own Hub MCP server — work out of the box with Claude Code's OS-assigned ephemeral loopback callback port.
 
 ```yaml
 mcp_servers:

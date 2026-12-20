@@ -1,0 +1,3 @@
+{
+  "description": "Canonical file_read/file_write/file_delete with SHA-256 digests, orthogonal MCP provenance, and message_send/message_read."
+}

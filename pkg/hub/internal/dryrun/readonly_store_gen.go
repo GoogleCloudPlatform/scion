@@ -19,6 +19,10 @@ func (r *ReadOnlyStore) AbortRunningMaintenanceOps(_ context.Context, _ string, 
 	return store.MaintenanceAbortResult{}, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AckDelegateReply(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AcknowledgeAllNotifications(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }
@@ -246,6 +250,10 @@ func (r *ReadOnlyStore) ClaimRuntimeBrokerConnection(_ context.Context, _ string
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ClaimScheduleWakeFailureNotifyCooldown(_ context.Context, _ string, _ time.Time, _ time.Duration) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ClaimScheduledExecRunsForPoll(_ context.Context, _ time.Time, _ int, _ []string) ([]store.ScheduledExecRun, error) {
 	return nil, ErrReadOnly
 }
@@ -362,6 +370,10 @@ func (r *ReadOnlyStore) CompleteUserDeletion(_ context.Context, _ string, _ time
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CompleteWaitingScheduledEvent(_ context.Context, _ string, _ string, _ time.Time, _ string, _ string, _ string, _ time.Time) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ConsumeJoinToken(_ context.Context, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
@@ -380,6 +392,13 @@ func (r *ReadOnlyStore) ConsumeMCPOAuthAuthRequest(_ context.Context, _ string, 
 
 func (r *ReadOnlyStore) ConsumeTestIdentityLoginCode(_ context.Context, _ string, _ time.Time) (*store.TestIdentityLoginCode, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ConversationHasDelegateMessage(p0 context.Context, p1 string, p2 string) (bool, error) {
+	if r == nil || r.inner == nil {
+		return false, ErrReadOnly
+	}
+	return r.inner.ConversationHasDelegateMessage(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ConversationHeadSeq(_ context.Context, _ string) (int64, error) {
@@ -676,6 +695,10 @@ func (r *ReadOnlyStore) CreateAgent(_ context.Context, _ *store.Agent) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateAgentAvatar(_ context.Context, _ *store.AgentAvatar) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateAgentCredential(_ context.Context, _ *store.AgentCredential) error {
 	return ErrReadOnly
 }
@@ -704,11 +727,11 @@ func (r *ReadOnlyStore) CreateAndApproveMarkdownCommandRequest(_ context.Context
 	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) CreateBrokerSecret(_ context.Context, _ *store.BrokerSecret) error {
+func (r *ReadOnlyStore) CreateAvatarPack(_ context.Context, _ *store.AvatarPack) error {
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) CreateChatTriggerBinding(_ context.Context, _ *store.ChatTriggerBinding) error {
+func (r *ReadOnlyStore) CreateBrokerSecret(_ context.Context, _ *store.BrokerSecret) error {
 	return ErrReadOnly
 }
 
@@ -1040,6 +1063,10 @@ func (r *ReadOnlyStore) DeactivateDelegationEdgesForDelegator(_ context.Context,
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeferFiringScheduledEvent(_ context.Context, _ string, _ time.Time, _ time.Time, _ string, _ string, _ string) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeferTriggerFire(_ context.Context, _ string, _ time.Time, _ time.Time, _ time.Time, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -1049,6 +1076,10 @@ func (r *ReadOnlyStore) DeleteAccessConstraint(_ context.Context, _ string, _ in
 }
 
 func (r *ReadOnlyStore) DeleteAgent(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteAgentAvatars(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
@@ -1072,6 +1103,10 @@ func (r *ReadOnlyStore) DeleteAppSnapshot(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeleteAvatarPack(_ context.Context, _ string, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeleteBrokerSecret(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
@@ -1080,12 +1115,20 @@ func (r *ReadOnlyStore) DeleteBrokerSettings(_ context.Context, _ string) error 
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) DeleteChatTriggerBinding(_ context.Context, _ string, _ string) error {
-	return ErrReadOnly
+func (r *ReadOnlyStore) DeleteChatTriggerDataForConversation(_ context.Context, _ string) (int, int, error) {
+	return 0, 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) DeleteChatTriggerDataForConversation(_ context.Context, _ string) (int, int, int, error) {
-	return 0, 0, 0, ErrReadOnly
+func (r *ReadOnlyStore) DeleteChatTriggerDataForProject(_ context.Context, _ string) (int, int, int, []string, error) {
+	return 0, 0, 0, nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteChatTriggerDirectDataForProject(_ context.Context, _ string) (int, int, []string, error) {
+	return 0, 0, nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteChatTriggerProjectSource(_ context.Context, _ string) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeleteConversation(_ context.Context, _ string) error {
@@ -1230,6 +1273,10 @@ func (r *ReadOnlyStore) DeletePendingSecretsByProject(_ context.Context, _ strin
 
 func (r *ReadOnlyStore) DeletePendingSecretsByScope(_ context.Context, _ string, _ string) ([]string, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeletePersonalDelegateByOwner(_ context.Context, _ string) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeletePreStartHooksByProject(_ context.Context, _ string) (int, error) {
@@ -1437,6 +1484,10 @@ func (r *ReadOnlyStore) EndLaunch(_ context.Context, _ string, _ string, _ strin
 }
 
 func (r *ReadOnlyStore) EndLaunchWithCode(_ context.Context, _ string, _ string, _ string, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) EnqueueDelegateReply(_ context.Context, _ *store.DelegatePendingReply, _ int) error {
 	return ErrReadOnly
 }
 
@@ -1776,6 +1827,13 @@ func (r *ReadOnlyStore) GetAppSnapshot(p0 context.Context, p1 string) (*store.Ap
 	return r.inner.GetAppSnapshot(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetAvatarPack(p0 context.Context, p1 string, p2 string) (*store.AvatarPack, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetAvatarPack(p0, p1, p2)
+}
+
 func (r *ReadOnlyStore) GetBrokerDispatch(p0 context.Context, p1 string) (*store.BrokerDispatch, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -1801,18 +1859,11 @@ func (r *ReadOnlyStore) GetBrokerSettings(p0 context.Context, p1 string) (*store
 	return r.inner.GetBrokerSettings(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetChatTriggerBinding(p0 context.Context, p1 string, p2 string) (*store.ChatTriggerBinding, error) {
+func (r *ReadOnlyStore) GetChatTriggerProjectSource(p0 context.Context, p1 string) (*store.ChatTriggerProjectSource, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
 	}
-	return r.inner.GetChatTriggerBinding(p0, p1, p2)
-}
-
-func (r *ReadOnlyStore) GetChatTriggerBindingByConversation(p0 context.Context, p1 string) (*store.ChatTriggerBinding, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetChatTriggerBindingByConversation(p0, p1)
+	return r.inner.GetChatTriggerProjectSource(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetCommandRequest(p0 context.Context, p1 string) (*store.CommandRequest, error) {
@@ -1932,6 +1983,13 @@ func (r *ReadOnlyStore) GetDecisionsByMessageIDs(p0 context.Context, p1 []string
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetDecisionsByMessageIDs(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetDelegatePendingReply(p0 context.Context, p1 string) (*store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetDelegatePendingReply(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetDelegationAdoption(p0 context.Context, p1 string) (*store.DelegationAdoption, error) {
@@ -2406,6 +2464,10 @@ func (r *ReadOnlyStore) GetOpenUsageGroupChargingEpisode(p0 context.Context, p1 
 	return r.inner.GetOpenUsageGroupChargingEpisode(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetOrCreatePersonalDelegate(_ context.Context, _ string) (*store.PersonalDelegate, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetParentGroups(p0 context.Context, p1 string) ([]string, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -2422,6 +2484,20 @@ func (r *ReadOnlyStore) GetPendingAgentReincarnation(p0 context.Context, p1 stri
 
 func (r *ReadOnlyStore) GetPendingSecret(_ context.Context, _ string) (*store.PendingSecret, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetPersonalDelegate(p0 context.Context, p1 string) (*store.PersonalDelegate, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetPersonalDelegate(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetPersonalDelegateByOwner(p0 context.Context, p1 string) (*store.PersonalDelegate, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetPersonalDelegateByOwner(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetPinnedHash(p0 context.Context, p1 string, p2 string) (string, error) {
@@ -3279,6 +3355,20 @@ func (r *ReadOnlyStore) ListAddressees(p0 context.Context, p1 string) ([]store.M
 	return r.inner.ListAddressees(p0, p1)
 }
 
+func (r *ReadOnlyStore) ListAgentAvatarsByAgentIDs(p0 context.Context, p1 []string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByAgentIDs(p0, p1)
+}
+
+func (r *ReadOnlyStore) ListAgentAvatarsByProject(p0 context.Context, p1 string, p2 string) ([]*store.AgentAvatar, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAgentAvatarsByProject(p0, p1, p2)
+}
+
 func (r *ReadOnlyStore) ListAgentCommandRequests(p0 context.Context, p1 *store.ListAgentCommandRequestsOptions) (*store.ListAgentCommandRequestsResult, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -3419,18 +3509,18 @@ func (r *ReadOnlyStore) ListAppSnapshots(p0 context.Context) ([]*store.AppSnapsh
 	return r.inner.ListAppSnapshots(p0)
 }
 
+func (r *ReadOnlyStore) ListAvatarPacks(p0 context.Context) ([]*store.AvatarPack, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAvatarPacks(p0)
+}
+
 func (r *ReadOnlyStore) ListBrokerTargetInventory(p0 context.Context, p1 string) ([]store.BrokerTargetInventory, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListBrokerTargetInventory(p0, p1)
-}
-
-func (r *ReadOnlyStore) ListChatTriggerBindings(p0 context.Context, p1 string) ([]store.ChatTriggerBinding, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListChatTriggerBindings(p0, p1)
 }
 
 func (r *ReadOnlyStore) ListCommandRunsPendingOutcomeDelivery(p0 context.Context, p1 time.Time, p2 time.Time, p3 int) ([]*store.CommandRun, error) {
@@ -3508,6 +3598,13 @@ func (r *ReadOnlyStore) ListDecisionFacets(p0 context.Context, p1 []string, p2 [
 		return nil, nil, nil, ErrReadOnly
 	}
 	return r.inner.ListDecisionFacets(p0, p1, p2)
+}
+
+func (r *ReadOnlyStore) ListDelegatePendingReplies(p0 context.Context, p1 string, p2 int) ([]store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListDelegatePendingReplies(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ListDelegationAdoptions(p0 context.Context, p1 store.DelegationAdoptionFilter) ([]*store.DelegationAdoption, int, error) {
@@ -3866,13 +3963,6 @@ func (r *ReadOnlyStore) ListOpenUsageBudgetStatesForUser(p0 context.Context, p1 
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListOpenUsageBudgetStatesForUser(p0, p1, p2)
-}
-
-func (r *ReadOnlyStore) ListOrphanChatTriggerBindingConversationIDs(p0 context.Context) ([]string, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListOrphanChatTriggerBindingConversationIDs(p0)
 }
 
 func (r *ReadOnlyStore) ListOrphanedBoundWebhookEndpoints(p0 context.Context, p1 int) ([]store.WebhookEndpoint, error) {
@@ -4363,6 +4453,10 @@ func (r *ReadOnlyStore) ListWaitingFiresForTarget(p0 context.Context, p1 string,
 	return r.inner.ListWaitingFiresForTarget(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListWaitingScheduledEventsByBroker(_ context.Context, _ string, _ int) ([]string, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListWebhookEndpoints(p0 context.Context, p1 store.WebhookEndpointFilter, p2 store.ListOptions) (*store.ListResult[store.WebhookEndpoint], error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4443,6 +4537,10 @@ func (r *ReadOnlyStore) MarkAllMessagesRead(_ context.Context, _ string) error {
 }
 
 func (r *ReadOnlyStore) MarkBrokerOffline(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) MarkDelegateReplyPresented(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
 
@@ -4569,6 +4667,10 @@ func (r *ReadOnlyStore) Ping(p0 context.Context) error {
 	return r.inner.Ping(p0)
 }
 
+func (r *ReadOnlyStore) PrepareAppDispatch(_ context.Context, _ string, _ string) (store.PrepareAppDispatchResult, error) {
+	return store.PrepareAppDispatchResult{}, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PrepareOrHoldMessage(_ context.Context, _ string, _ string, _ int, _ store.HoldQueueMode, _ time.Duration) (store.PrepareOrHoldResult, error) {
 	return store.PrepareOrHoldResult{}, ErrReadOnly
 }
@@ -4603,6 +4705,10 @@ func (r *ReadOnlyStore) PruneHubInstances(_ context.Context, _ time.Duration) (i
 }
 
 func (r *ReadOnlyStore) PurgeAgentDelegatedCredentials(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeDelegateRepliesByOwner(_ context.Context, _ string) (int, error) {
 	return 0, ErrReadOnly
 }
 
@@ -5284,6 +5390,10 @@ func (r *ReadOnlyStore) SumUsageScopeCounterWindowByPrefix(p0 context.Context, p
 	return r.inner.SumUsageScopeCounterWindowByPrefix(p0, p1, p2, p3, p4)
 }
 
+func (r *ReadOnlyStore) SupersedeWaitingScheduledEvents(_ context.Context, _ string, _ time.Time, _ string) ([]store.ScheduledEvent, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SwapAutoSuspendRunIntent(_ context.Context, _ string, _ store.RunIntent, _ bool) (store.RunIntent, time.Time, error) {
 	return "", time.Time{}, ErrReadOnly
 }
@@ -5294,6 +5404,10 @@ func (r *ReadOnlyStore) SwapRunIntent(_ context.Context, _ string, _ store.RunIn
 
 func (r *ReadOnlyStore) SwapSystemRunIntent(_ context.Context, _ string, _ store.RunIntent) (store.RunIntent, time.Time, error) {
 	return "", time.Time{}, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepDelegateReplies(_ context.Context, _ string, _ time.Time, _ time.Duration, _ time.Duration) (int, int, error) {
+	return 0, 0, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuthSweepCutoffs) (store.MCPOAuthSweepResult, error) {
@@ -5784,7 +5898,19 @@ func (r *ReadOnlyStore) UpdateVisitorRoleBindingWindow(_ context.Context, _ stri
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) UpdateWaitingScheduledEventRetry(_ context.Context, _ string, _ int, _ time.Time, _ string, _ string) (bool, error) {
+	return false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) UpdateWebhookEndpoint(_ context.Context, _ *store.WebhookEndpoint, _ store.WebhookEndpointFieldMask) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertAgentAvatar(_ context.Context, _ *store.AgentAvatar) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertChatTriggerProjectSource(_ context.Context, _ *store.ChatTriggerProjectSource) error {
 	return ErrReadOnly
 }
 

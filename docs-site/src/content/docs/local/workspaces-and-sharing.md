@@ -148,6 +148,10 @@ Present (value `"true"`) when the workspace is a git repository. Absent when the
 
 Present when the workspace is cloned per agent in the container (`clone-per-agent`, or a `worktree-per-agent` start that fell back to a clone). Records the initial git clone depth configured for the workspace: `"1"` by default (shallow clone), `"N"` when `clone_depth: N` is set on the template or profile, or `"0"` when `clone_depth: full` is set. Because an agent can deepen an existing workspace in place (`git fetch --deepen=<N>` or `git fetch --unshallow`), check `git rev-parse --is-shallow-repository` for the live checkout state.
 
+### `SCION_GIT_SPARSE_PATHS`
+
+Present when `sparse_paths` is configured for a `clone-per-agent` workspace. Contains a JSON array of validated repository-relative directory paths checked out in git cone mode (`--filter=blob:none` + `git sparse-checkout set --cone`). Sparse checkout is a working-tree, performance, and scope-focus feature, not an access-control boundary for agents with git remote access.
+
 ---
 
 ## Workspace Orientation & Invariants (Mandatory Boilerplate)

@@ -79,6 +79,20 @@ func (ScheduledEvent) Fields() []ent.Field {
 			Optional(),
 		field.Bool("manual").
 			Default(false),
+		field.Int("retry_count").
+			Default(0),
+		field.Time("next_retry_at").
+			Optional().
+			Nillable(),
+		field.Time("retry_deadline_at").
+			Optional().
+			Nillable(),
+		field.String("failure_reason").
+			Optional().
+			Default(""),
+		field.String("waiting_broker_id").
+			Optional().
+			Default(""),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),
@@ -102,6 +116,7 @@ func (ScheduledEvent) Indexes() []ent.Index {
 		index.Fields("fire_at"),
 		index.Fields("project_id"),
 		index.Fields("status"),
+		index.Fields("status", "waiting_broker_id"),
 	}
 }
 

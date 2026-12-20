@@ -49,7 +49,7 @@
     },
     "default_harness_auth": {
       "type": "string",
-      "enum": ["", "api-key", "oauth-token", "auth-file", "vertex-ai", "none"],
+      "enum": ["", "api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock", "none"],
       "description": "Default authentication type for new agents. Applied when no explicit auth type is set at the agent, harness-config, or profile level.",
       "x-env-var": "SCION_DEFAULT_HARNESS_AUTH",
       "x-scope": "any",
@@ -973,8 +973,8 @@
         },
         "auth_selected_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "none"],
-          "description": "Authentication mechanism to use (e.g., api-key, oauth-token, vertex-ai, auth-file, none)."
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock", "none"],
+          "description": "Authentication mechanism to use (e.g., api-key, oauth-token, vertex-ai, bedrock, auth-file, none)."
         },
         "secrets": {
           "type": "array",
@@ -1361,7 +1361,8 @@
             "api_key": { "$ref": "#/$defs/capabilityField" },
             "auth_file": { "$ref": "#/$defs/capabilityField" },
             "oauth_token": { "$ref": "#/$defs/capabilityField" },
-            "vertex_ai": { "$ref": "#/$defs/capabilityField" }
+            "vertex_ai": { "$ref": "#/$defs/capabilityField" },
+            "bedrock": { "$ref": "#/$defs/capabilityField" }
           },
           "additionalProperties": false
         },
@@ -1385,7 +1386,7 @@
       "properties": {
         "default_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
         },
         "types": {
           "type": "object",
@@ -1444,14 +1445,14 @@
           "type": "object",
           "additionalProperties": {
             "type": "string",
-            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
           }
         },
         "files": {
           "type": "object",
           "additionalProperties": {
             "type": "string",
-            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+            "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
           }
         }
       },
@@ -1516,6 +1517,22 @@
         "substrate_source_tag": {
           "type": "string",
           "description": "Substrate only. Default Substrate Tag reference (\"<tag>\" or \"<atespace>/<tag>\") for fresh actors started under this profile. Wins over the runtime entry's substrate.source_tag; a template or agent substrate.source_tag wins over this."
+        },
+        "sparse_paths": {
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^-/ \\t\\r\\n\\x00-\\x1f\\x7f\\\\*?\\[\\]][^\\x00-\\x1f\\x7f\\\\*?\\[\\]]*$"
+              }
+            },
+            { "type": "null" }
+          ],
+          "description": "Cone-mode git sparse-checkout directory paths for clone-per-agent workspaces of agents under this profile (relative to repository root; root files are also checked out per git cone mode). A template or agent sparse_paths wins over this. Unset (absent, null or empty) keeps a full working tree. Sparse-checkout is a working-tree/performance/scope-focus feature, not an access-control boundary for agents with git remote access."
         },
         "safe_to_evict": {
           "type": "boolean",
@@ -1607,7 +1624,7 @@
         "resources": { "$ref": "#/$defs/resourceSpec" },
         "auth_selected_type": {
           "type": "string",
-          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"]
+          "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"]
         }
       },
       "additionalProperties": false
@@ -2923,6 +2940,22 @@
             { "type": "null" }
           ],
           "description": "Git clone depth for clone-per-agent workspaces: \"full\" or an integer N from 1 to 999999999. A template or agent clone_depth wins over this. Unset keeps the default shallow (depth 1) clone."
+        },
+        "sparse_paths": {
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^-/ \\t\\r\\n\\x00-\\x1f\\x7f\\\\*?\\[\\]][^\\x00-\\x1f\\x7f\\\\*?\\[\\]]*$"
+              }
+            },
+            { "type": "null" }
+          ],
+          "description": "Cone-mode git sparse-checkout directory paths for clone-per-agent workspaces (relative to repository root). A template or agent sparse_paths wins over this. Unset keeps a full working tree."
         }
       }
     },
@@ -4150,6 +4183,19 @@
           "pattern": "^[A-Za-z0-9]([A-Za-z0-9 -]{0,62}[A-Za-z0-9-])?$",
           "description": "UI sans-serif typeface preset ('default', 'system', 'ibm-plex-sans', 'plus-jakarta-sans', 'dm-sans', 'source-sans-3') or any Google Fonts family name. Monospace (code and terminal) remains JetBrains Mono.",
           "x-env-var": "SCION_SERVER_HUB_BRANDING_FONTSANS"
+        },
+        "agent_avatars": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "description": "Hub-wide agent avatar selection mode: 'off' (default on existing Hubs), an installed family pack slug (e.g. 'pocket-bots'), or 'mix' across installed families.",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARS"
+        },
+        "agent_avatar_motion": {
+          "type": "string",
+          "enum": ["enabled", "disabled"],
+          "description": "Independent motion preference for animated agent avatar loops ('enabled', default when avatars are on, or 'disabled').",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARMOTION"
         },
         "logo": {
           "type": "object",

@@ -148,7 +148,6 @@ func TestAgentUpload_NotInStandingRefused(t *testing.T) {
 		child := &store.Agent{ID: uuid.NewString(), ProjectID: f.projA.ID, Name: "child", Slug: "child",
 			Phase: "running", OwnerID: f.ua.ID, CreatedBy: f.aa.ID, Ancestry: []string{f.ua.ID, f.aa.ID}}
 		require.NoError(t, f.st.CreateAgent(context.Background(), child))
-		delegate(t, f.st, store.DelegationPrincipalUser, f.ua.ID, f.aa)
 		delegate(t, f.st, store.DelegationPrincipalAgent, f.aa.ID, child)
 		require.Equal(t, http.StatusCreated, f.agentUpload(t, child, "ok.txt", "before").Code, "precondition: the child uploads")
 		holdAgentFor(t, f.st, f.aa.ID, f.projA.ID, f.ua.ID)
@@ -308,6 +307,32 @@ func TestAgentMaySend_NilRecordRefused(t *testing.T) {
 	require.Nil(t, a)
 }
 
+// roleAgentToken creates a project A agent with the given role and a principal
+// delegation edge from ua, and mints a token carrying exact ScopesForRole(role).
+func (f *refFixture) roleAgentToken(t *testing.T, name string, role AgentRole) (*store.Agent, string) {
+	t.Helper()
+	ctx := context.Background()
+	a := &store.Agent{ID: uuid.NewString(), ProjectID: f.projA.ID, Name: name, Slug: name,
+		Phase: "running", OwnerID: f.ua.ID, CreatedBy: f.ua.ID, Ancestry: []string{f.ua.ID},
+		AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(role)}}
+	require.NoError(t, f.st.CreateAgent(ctx, a))
+	require.NoError(t, f.st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser, DelegatorID: f.ua.ID,
+		DelegateType: store.DelegationPrincipalAgent, DelegateID: a.ID,
+		ScopeType: store.RoleScopeProject, ScopeID: a.ProjectID,
+		Role: string(role), Active: true,
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourcePrincipalKind:  store.DelegationPrincipalUser,
+			SourcePrincipalID:    f.ua.ID,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
+	token := f.srv.generateRecordedAgentToken(t, a.ID, a.ProjectID, ScopesForRole(role), a.Ancestry)
+	return a, token
+}
+
 // ceilingAgentToken stores a baseline-role agent of project A rooted at
 // user ua, delegated by ua under ceiling and given a run, and returns it
 // with a token minted the way a dispatcher mints one (AuthorizeAgentToken),
@@ -353,36 +378,61 @@ func (f *refFixture) agentTokenContext(t *testing.T, token string) context.Conte
 
 // boundedArtifactReadCeiling is preArtifactReadCeiling with artifact.read
 // added: a bounded ceiling that admits project:artifact:read on the agent's
-// minted token (without requiring artifact.create).
+// minted token without artifact.create (so project:artifact:write is withheld).
 func boundedArtifactReadCeiling() store.EffectCeiling {
 	ids := append([]string(nil), preArtifactReadCeiling().PermissionIDs...)
 	ids = append(ids, "artifact.read")
 	return boundedCeiling(ids...)
 }
 
-// TestAgentUpload_CeilingWithoutArtifactRead_Unavailable (ptone/scion#7362,
-// ptone/scion#7369): an agent in good standing whose chain ceiling
-// (unrecorded or bounded without artifact.read) withheld
-// project:artifact:read gets the designed 404
-// attachment_artifacts_unavailable on upload, not a 500; nothing is
-// stored, and the probe answers "legacy".
-func TestAgentUpload_CeilingWithoutArtifactRead_Unavailable(t *testing.T) {
+// boundedArtifactWriteCeiling is boundedArtifactReadCeiling with
+// artifact.create added: a bounded ceiling that admits both
+// project:artifact:read and project:artifact:write on the agent's minted token.
+func boundedArtifactWriteCeiling() store.EffectCeiling {
+	ids := append([]string(nil), boundedArtifactReadCeiling().PermissionIDs...)
+	ids = append(ids, "artifact.create")
+	return boundedCeiling(ids...)
+}
+
+// TestAgentUpload_CeilingWithoutArtifactWrite_Unavailable (ptone/scion#7362,
+// ptone/scion#7366, ptone/scion#7369): an agent in good standing whose token
+// lacks project:artifact:read or project:artifact:write (unrecorded ceiling,
+// bounded ceiling without artifact.read, bounded ceiling with only
+// artifact.read, or readonly role) gets the designed 404
+// attachment_artifacts_unavailable on upload, not a 500; nothing is stored,
+// the probe answers "legacy", and a direct CreateAttachment call is refused.
+func TestAgentUpload_CeilingWithoutArtifactWrite_Unavailable(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		slug    string
-		ceiling store.EffectCeiling
+		name         string
+		slug         string
+		useRoleMint  bool
+		role         AgentRole
+		ceiling      store.EffectCeiling
+		wantHasRead  bool
+		wantHasWrite bool
 	}{
-		{"unrecorded", "legacy-chain", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}},
-		{"bounded without artifact read", "bounded-no-art", preArtifactReadCeiling()},
+		{"unrecorded", "legacy-chain", false, AgentRoleBaseline, store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}, false, false},
+		{"bounded without artifact read", "bounded-no-art", false, AgentRoleBaseline, preArtifactReadCeiling(), false, false},
+		{"bounded with artifact read only", "bounded-art-read-only", false, AgentRoleBaseline, boundedArtifactReadCeiling(), true, false},
+		{"readonly role", "readonly-role", true, AgentRoleReadOnly, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRefFixture(t)
 			st := enableAttachmentArtifacts(t, f)
-			a, token := f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			var (
+				a     *store.Agent
+				token string
+			)
+			if tc.useRoleMint {
+				a, token = f.roleAgentToken(t, tc.slug, tc.role)
+			} else {
+				a, token = f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			}
 			ctx := f.agentTokenContext(t, token)
 			agent, _ := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
 			require.NotNil(t, agent)
-			require.False(t, agent.HasScope(ScopeProjectArtifactRead), "precondition: the mint withheld project:artifact:read")
+			require.Equal(t, tc.wantHasRead, agent.HasScope(ScopeProjectArtifactRead), "precondition: project:artifact:read")
+			require.Equal(t, tc.wantHasWrite, agent.HasScope(ScopeProjectArtifactWrite), "precondition: project:artifact:write")
 			_, ok := f.srv.agentMaySend(ctx)
 			require.True(t, ok, "precondition: the agent may send")
 
@@ -393,28 +443,49 @@ func TestAgentUpload_CeilingWithoutArtifactRead_Unavailable(t *testing.T) {
 
 			probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
 			require.Equal(t, "legacy", probeAnswer(t, probe))
+
+			// Even if the hub HTTP write gate is bypassed, the artifact store
+			// itself refuses an agent lacking project:artifact:write.
+			_, err := f.srv.attachmentService().CreateAttachment(ctx, "direct.txt", "text/plain", http.NoBody)
+			require.Error(t, err)
+			requireNoUploads(t, st, artifacts.PrincipalKindAgent, a.ID)
 		})
 	}
 }
 
-// TestAgentUpload_CeilingWithArtifactRead_Uploads (ptone/scion#7362,
-// ptone/scion#7369): an agent whose token is minted under a chain ceiling
-// that allows artifact reads (principal or bounded with artifact.read)
-// uploads (201), and the upload is owned by the agent in its own upload
-// scope.
-func TestAgentUpload_CeilingWithArtifactRead_Uploads(t *testing.T) {
+// TestAgentUpload_CeilingWithArtifactWrite_Uploads (ptone/scion#7362,
+// ptone/scion#7366, ptone/scion#7369): a baseline-role agent whose token is
+// minted under a chain ceiling that allows artifact.read and artifact.create
+// (principal or bounded with both) carries project:artifact:write, uploads
+// (201), and the upload is owned by the agent in its own upload scope.
+func TestAgentUpload_CeilingWithArtifactWrite_Uploads(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		slug    string
-		ceiling store.EffectCeiling
+		name        string
+		slug        string
+		useRoleMint bool
+		ceiling     store.EffectCeiling
 	}{
-		{"principal", "principal-chain", store.EffectCeiling{Kind: store.EffectCeilingPrincipal}},
-		{"bounded with artifact read", "bounded-art-read", boundedArtifactReadCeiling()},
+		{"baseline role", "baseline-role", true, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}},
+		{"principal baseline", "principal-chain", false, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}},
+		{"bounded with artifact write", "bounded-art-write", false, boundedArtifactWriteCeiling()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRefFixture(t)
 			st := enableAttachmentArtifacts(t, f)
-			a, token := f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			var (
+				a     *store.Agent
+				token string
+			)
+			if tc.useRoleMint {
+				a, token = f.roleAgentToken(t, tc.slug, AgentRoleBaseline)
+			} else {
+				a, token = f.ceilingAgentToken(t, tc.slug, tc.ceiling)
+			}
+			ctx := f.agentTokenContext(t, token)
+			agent, _ := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
+			require.NotNil(t, agent)
+			require.True(t, agent.HasScope(ScopeProjectArtifactWrite), "precondition: baseline agent carries project:artifact:write")
+
 			probe := f.agentTokenRequest(t, token, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
 			require.Equal(t, "artifact", probeAnswer(t, probe))
 
@@ -429,31 +500,45 @@ func TestAgentUpload_CeilingWithArtifactRead_Uploads(t *testing.T) {
 	}
 }
 
-// TestAttachmentWriterKind_AgreesWithPrincipal (ptone/scion#7362,
-// ptone/scion#7369): for an agent token, the hub admits an upload exactly
-// when the artifact service serves the caller, so an admitted upload cannot
-// fail with "no authenticated caller".
-func TestAttachmentWriterKind_AgreesWithPrincipal(t *testing.T) {
+// TestAttachmentWriterKind_AgreesWithAgentCanCreateAttachment (ptone/scion#7362,
+// ptone/scion#7366, ptone/scion#7369): for an agent token, the hub admits an
+// upload exactly when the artifact service's shared agent-permission check
+// admits attachment creation (Principal + Permits(PermissionCreate)), so an
+// admitted upload cannot fail with "no authenticated caller", while read-only
+// agents remain served by Principal for artifact reads.
+func TestAttachmentWriterKind_AgreesWithAgentCanCreateAttachment(t *testing.T) {
 	f := newRefFixture(t)
 	enableAttachmentArtifacts(t, f)
 	host := newArtifactHost(f.srv)
 	for _, tc := range []struct {
-		name    string
-		ceiling store.EffectCeiling
-		served  bool
+		name        string
+		useRoleMint bool
+		role        AgentRole
+		ceiling     store.EffectCeiling
+		served      bool
+		canCreate   bool
 	}{
-		{"unrecorded", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}, false},
-		{"bounded-without-artifact-read", preArtifactReadCeiling(), false},
-		{"bounded-with-artifact-read", boundedArtifactReadCeiling(), true},
-		{"principal", store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true},
+		{"unrecorded", false, AgentRoleBaseline, store.EffectCeiling{Kind: store.EffectCeilingUnrecorded}, false, false},
+		{"bounded-without-artifact-read", false, AgentRoleBaseline, preArtifactReadCeiling(), false, false},
+		{"bounded-with-artifact-read-only", false, AgentRoleBaseline, boundedArtifactReadCeiling(), true, false},
+		{"readonly-role", true, AgentRoleReadOnly, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true, false},
+		{"baseline-role", true, AgentRoleBaseline, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true, true},
+		{"bounded-with-artifact-write", false, AgentRoleBaseline, boundedArtifactWriteCeiling(), true, true},
+		{"principal-baseline", false, AgentRoleBaseline, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, token := f.ceilingAgentToken(t, "agree-"+tc.name, tc.ceiling)
+			var token string
+			if tc.useRoleMint {
+				_, token = f.roleAgentToken(t, "agree-"+tc.name, tc.role)
+			} else {
+				_, token = f.ceilingAgentToken(t, "agree-"+tc.name, tc.ceiling)
+			}
 			ctx := f.agentTokenContext(t, token)
 			_, _, _, served := host.Principal(ctx)
 			require.Equal(t, tc.served, served, "Principal")
+			require.Equal(t, tc.canCreate, host.agentCanCreateAttachment(ctx), "agentCanCreateAttachment")
 			want := ""
-			if tc.served {
+			if tc.canCreate {
 				want = artifacts.PrincipalKindAgent
 			}
 			require.Equal(t, want, f.srv.attachmentWriterKind(ctx), "attachmentWriterKind")

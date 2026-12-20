@@ -936,7 +936,32 @@ func (c *ContainerScriptHarness) ApplyAuthSettings(agentHome string, resolved *a
 	}
 	defer func() { _ = home.Close() }()
 
-	envSecretFiles, err := c.stageEnvSecretFiles(home, resolved.EnvVars)
+	// Prefer the resolved auth's selected type (staged as
+	// SCION_HARNESS_SELECTED_AUTH by ResolveAuth) over harness config
+	// metadata (c.entry.AuthSelectedType). Compute this before staging env
+	// secrets so non-secret AWS region env vars (AWS_REGION /
+	// AWS_DEFAULT_REGION) are not staged as 0600 secret files when a
+	// non-Bedrock auth method is active.
+	explicitType := selectedAuthType(c.entry.AuthSelectedType, resolved)
+	existingEnvSecrets, existingFileSecrets := c.recordedSecretFiles(agentHome)
+
+	// Omit AWS_REGION / AWS_DEFAULT_REGION from 0600 secret staging unless
+	// Bedrock is selected or could still be auto-detected from a present or
+	// recorded AWS_BEARER_TOKEN_BEDROCK.
+	bedrockActive := explicitType == "bedrock" ||
+		(explicitType == "" && (resolved.EnvVars["AWS_BEARER_TOKEN_BEDROCK"] != "" || existingEnvSecrets["AWS_BEARER_TOKEN_BEDROCK"] != ""))
+	stageableEnvVars := resolved.EnvVars
+	if !bedrockActive && (resolved.EnvVars["AWS_REGION"] != "" || resolved.EnvVars["AWS_DEFAULT_REGION"] != "") {
+		stageableEnvVars = make(map[string]string, len(resolved.EnvVars))
+		for k, v := range resolved.EnvVars {
+			if k == "AWS_REGION" || k == "AWS_DEFAULT_REGION" {
+				continue
+			}
+			stageableEnvVars[k] = v
+		}
+	}
+
+	envSecretFiles, err := c.stageEnvSecretFiles(home, stageableEnvVars)
 	if err != nil {
 		return err
 	}
@@ -962,8 +987,7 @@ func (c *ContainerScriptHarness) ApplyAuthSettings(agentHome string, resolved *a
 	// same value ("$HOME/.scion/harness/secrets/<NAME>"), and that file
 	// already holds the new resolution's value because stageEnvSecretFiles
 	// wrote it over the restored one, so the new value wins either way.
-	existingEnvSecrets, existingFileSecrets := c.recordedSecretFiles(agentHome)
-	c.freshResolutionSatisfiedAuth = c.resolutionSatisfiesAuthType(selectedAuthType(c.entry.AuthSelectedType, resolved), resolved.EnvVars, envSecretFiles, fileSecretFiles, resolved.Files)
+	c.freshResolutionSatisfiedAuth = c.resolutionSatisfiesAuthType(explicitType, stageableEnvVars, envSecretFiles, fileSecretFiles, resolved.Files)
 	if !c.freshResolutionSatisfiedAuth {
 		for k, v := range existingEnvSecrets {
 			envSecretFiles[k] = v
@@ -992,28 +1016,11 @@ func (c *ContainerScriptHarness) ApplyAuthSettings(agentHome string, resolved *a
 	// prevents the container-side script from writing the file).
 	resolved.Files = remainingFiles
 
-	// Prefer the resolved auth's selected type (staged as
-	// SCION_HARNESS_SELECTED_AUTH by ResolveAuth) over harness config
-	// metadata (c.entry.AuthSelectedType). The Go side resolves the
-	// auth method correctly on both create and resume; the config
-	// metadata may be empty or stale, causing the container-side
-	// provisioner to auto-detect and potentially pick a wrong method.
-	//
-	// Guard: reject harness implementation names that may have leaked
-	// into SCION_HARNESS_SELECTED_AUTH via a prior data-corruption bug
-	// (the run.go backfill incorrectly wrote resolved.Method instead of
-	// the auth type). These are never valid auth types and would crash
-	// the container-side provisioner.
-	//
-	// The no-auth sentinel "none" is rejected from both sources for the
-	// same reason: the provisioner does not accept it as an auth type.
-	explicitType := selectedAuthType(c.entry.AuthSelectedType, resolved)
-
 	payload := map[string]interface{}{
 		"schema_version":    1,
 		"explicit_type":     explicitType,
 		"resolved_method":   resolved.Method,
-		"env_vars":          sortedKeys(resolved.EnvVars),
+		"env_vars":          sortedKeys(stageableEnvVars),
 		"env_secret_files":  envSecretFiles,
 		"file_secret_files": fileSecretFiles,
 		"files":             fileMappingsToJSON(resolved.Files),

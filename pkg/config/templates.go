@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -154,6 +155,13 @@ func (t *Template) LoadConfig() (*api.ScionConfig, error) {
 	if err := cfg.CloneDepth.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config in %s: %w", configPath, &TemplatePreflightError{
 			Field:   "clone_depth",
+			Message: err.Error(),
+		})
+	}
+
+	if err := api.ValidateSparsePaths(cfg.SparsePaths); err != nil {
+		return nil, fmt.Errorf("invalid config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "sparse_paths",
 			Message: err.Error(),
 		})
 	}
@@ -1249,6 +1257,12 @@ func ValidateTemplateConfigPreflight(cfg *api.ScionConfig) []ValidationError {
 			Message: err.Error(),
 		})
 	}
+	if err := api.ValidateSparsePaths(cfg.SparsePaths); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "sparse_paths",
+			Message: err.Error(),
+		})
+	}
 	if err := api.ValidateMessageMode(cfg.MessageMode); err != nil {
 		findings = append(findings, ValidationError{
 			Path:    "message_mode",
@@ -1518,6 +1532,11 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 	}
 	if override.CloneDepth != "" {
 		result.CloneDepth = override.CloneDepth
+	}
+	if len(override.SparsePaths) > 0 {
+		result.SparsePaths = slices.Clone(override.SparsePaths)
+	} else if len(result.SparsePaths) > 0 {
+		result.SparsePaths = slices.Clone(result.SparsePaths)
 	}
 	if override.Hub != nil {
 		if result.Hub == nil {

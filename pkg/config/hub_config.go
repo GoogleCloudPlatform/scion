@@ -995,6 +995,7 @@ type InstanceAgentDefaultsConfig struct {
 	HarnessOverrides     map[string]V1HarnessOverride `json:"harnessOverrides,omitempty" yaml:"harnessOverrides,omitempty" koanf:"harnessOverrides"`
 	Secrets              []api.RequiredSecret         `json:"secrets,omitempty" yaml:"secrets,omitempty" koanf:"secrets"`
 	CloneDepth           api.CloneDepth               `json:"cloneDepth,omitempty" yaml:"cloneDepth,omitempty" koanf:"cloneDepth"`
+	SparsePaths          []string                     `json:"sparsePaths,omitempty" yaml:"sparsePaths,omitempty" koanf:"sparsePaths"`
 }
 
 // RuntimeTargetConfig is the server-config form of V1RuntimeTargetConfig.

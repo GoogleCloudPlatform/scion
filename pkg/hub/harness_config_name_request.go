@@ -16,7 +16,9 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -34,6 +36,18 @@ const harnessConfigNameRefusal = "harness config must be a harness-config name"
 // absolute path or a remote source is never accepted.
 func harnessConfigNameAllowed(v string) bool {
 	return v == "" || api.IsSingleNameComponent(v)
+}
+
+// rejectInvalidDefaultHarnessConfig writes a 422 validation_error naming field
+// and returns true when value is not accepted by harnessConfigNameAllowed.
+// The error message never echoes value. Shared by the project settings PUT
+// and the server-config PUT handlers.
+func rejectInvalidDefaultHarnessConfig(w http.ResponseWriter, field, value string) bool {
+	if harnessConfigNameAllowed(value) {
+		return false
+	}
+	writeSettingsFieldError(w, field, fmt.Sprintf("invalid %s: %s", field, harnessConfigNameRefusal))
+	return true
 }
 
 // createRequestHarnessConfigAllowed reports whether every harness-config

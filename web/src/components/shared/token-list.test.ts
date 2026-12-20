@@ -1098,3 +1098,426 @@ describe('scion-token-list — copy the revealed token (ptone/scion#7555)', () =
     expect(window.getSelection()?.toString()).toContain('scion_pat_x');
   });
 });
+
+describe('scion-token-list — URL prefill (ptone/scion#12193)', () => {
+  beforeAll(async () => {
+    await import('./token-list.js');
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  const PROJECTS = [
+    { id: 'proj-alpha-id', name: 'Alpha Project', slug: 'alpha' },
+    { id: 'proj-beta-id', name: 'Beta Project', slug: 'beta' },
+  ];
+
+  function fullEligibleResponse(
+    boundary: { kind: 'hub' } | { kind: 'project'; projectId: string }
+  ) {
+    return {
+      scopes: [
+        {
+          id: 'agent:read',
+          resource: 'agent',
+          action: 'read',
+          description: 'Read agents',
+          eligibilityKind: 'flat_role',
+          eligibility: { boundary, eligible: true },
+        },
+        {
+          id: 'agent:delete',
+          resource: 'agent',
+          action: 'delete',
+          description: 'Delete agents',
+          eligibilityKind: 'flat_role',
+          eligibility: { boundary, eligible: false, reason: 'flat_role_insufficient' },
+        },
+      ],
+      aliases: [
+        {
+          id: 'skill:manage',
+          description: 'All skill management operations',
+          expands_to: ['skill:create', 'skill:delete', 'skill:read'],
+          eligibility: { boundary, eligible: true },
+        },
+      ],
+    };
+  }
+
+  it('opens dialog with valid prefill, shows review summary outside scope selector with alias expansion, never auto-submits, and focuses review summary', async () => {
+    const createSpy = vi.fn().mockReturnValue(jsonResponse({ token: 'scion_pat_should_not_run' }));
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.viewAsMember = true;
+    el.prefill = {
+      boundary: 'project',
+      project: 'alpha',
+      scopes: ['agent:read', 'skill:manage', 'agent:delete', 'unknown:scope'],
+      name: 'ci-reader',
+      expiry: '30',
+      purpose: 'Read CI status',
+      labels: [{ key: 'env', value: 'staging' }],
+      drops: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-alpha-id')) {
+              return jsonResponse(
+                fullEligibleResponse({ kind: 'project', projectId: 'proj-alpha-id' })
+              );
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+          create: createSpy,
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createDialogOpen).toBe(true);
+      expect((el as any).createScopes.size).toBe(2);
+    });
+
+    // Never auto-submits
+    expect(createSpy).not.toHaveBeenCalled();
+
+    const sr = el.shadowRoot!;
+    // Untrusted notice and viewAsMember banner are both visible
+    expect(sr.querySelector('[data-testid="prefill-untrusted-notice"]')).not.toBeNull();
+    expect(sr.querySelector('[data-testid="view-as-member-token-note"]')).not.toBeNull();
+
+    // Review summary sits outside .scope-selector and shows resolved project name+slug, scopes, alias expansion, expiry
+    const summary = sr.querySelector<HTMLElement>('[data-testid="prefill-review-summary"]');
+    const scopeSelector = sr.querySelector('.scope-selector');
+    expect(summary).not.toBeNull();
+    expect(scopeSelector?.contains(summary)).toBe(false);
+    expect(summary?.getAttribute('tabindex')).toBe('-1');
+    expect(summary?.textContent).toContain('Alpha Project (alpha)');
+    expect(summary?.textContent).toContain('agent:read');
+    expect(summary?.textContent).toContain('skill:manage');
+    expect(summary?.textContent).toContain('expands to: skill:create, skill:delete, skill:read');
+    expect(summary?.textContent).toContain('30 days');
+
+    // Ineligible and unknown scopes were dropped with visible notice
+    const dropsNotice = sr.querySelector('[data-testid="prefill-drops-notice"]');
+    expect(dropsNotice?.textContent).toContain('agent:delete');
+    expect(dropsNotice?.textContent).toContain('unknown:scope');
+
+    // Safe @sl-initial-focus focuses the review summary, not the Create button
+    const dialog = sr.querySelector('sl-dialog[label="Create Access Token"]')!;
+    const focusSpy = vi.spyOn(summary!, 'focus');
+    const initialFocusEvent = new CustomEvent('sl-initial-focus', { cancelable: true });
+    dialog.dispatchEvent(initialFocusEvent);
+    expect(initialFocusEvent.defaultPrevented).toBe(true);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays Hub boundary callout and long-lifetime expiry callout in review summary', async () => {
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'hub',
+      scopes: ['agent:read'],
+      name: 'hub-reader',
+      expiry: '365',
+      labels: [],
+      drops: ['Project ignored for hub boundary'],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: (url) => {
+            if (url.includes('boundary=hub')) {
+              return jsonResponse(fullEligibleResponse({ kind: 'hub' }));
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createScopes.has('agent:read')).toBe(true);
+    });
+
+    const summary = el.shadowRoot!.querySelector('[data-testid="prefill-review-summary"]')!;
+    expect(summary.textContent).toContain('Hub — all accessible projects');
+    expect(summary.textContent).toContain('365 days');
+    expect(summary.textContent).toContain('Long lifetime');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="prefill-drops-notice"]')?.textContent
+    ).toContain('Project ignored for hub boundary');
+  });
+
+  it('drops all prefilled scopes when /api/v1/auth/scopes fails (fallback guard)', async () => {
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'project',
+      project: 'proj-alpha-id',
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-alpha-id')) {
+              return jsonResponse({ error: 'internal' }, 500);
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="prefill-drops-notice"]')?.textContent
+      ).toContain('Dropped prefilled scopes because eligibility could not be verified');
+    });
+
+    expect((el as any).createScopes.size).toBe(0);
+  });
+
+  it('drops missing project neutrally and drops project + scopes neutrally on 403 eligibility response', async () => {
+    // Case 1: project not in user's projects list
+    const el1 = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el1.prefill = {
+      boundary: 'project',
+      project: 'nonexistent-or-secret-proj',
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+        })
+      )
+    );
+
+    document.body.appendChild(el1);
+    await vi.waitFor(async () => {
+      await el1.updateComplete;
+      expect((el1 as any).createDialogOpen).toBe(true);
+      expect((el1 as any).prefillDrops.length).toBeGreaterThan(0);
+    });
+
+    expect((el1 as any).createProjectId).toBe('');
+    expect((el1 as any).createScopes.size).toBe(0);
+    const drops1 = el1.shadowRoot!.querySelector(
+      '[data-testid="prefill-drops-notice"]'
+    )!.textContent!;
+    expect(drops1).toContain('Project could not be preselected');
+    expect(drops1).not.toContain('nonexistent-or-secret-proj');
+    el1.remove();
+
+    // Case 2: project matches list, but /api/v1/auth/scopes?projectId=... returns 403
+    const el2 = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el2.prefill = {
+      boundary: 'project',
+      project: 'proj-alpha-id',
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-alpha-id')) {
+              return jsonResponse({ error: 'forbidden' }, 403);
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el2);
+    await vi.waitFor(async () => {
+      await el2.updateComplete;
+      expect(
+        el2.shadowRoot?.querySelector('[data-testid="prefill-drops-notice"]')?.textContent
+      ).toContain('Project could not be preselected');
+    });
+
+    expect((el2 as any).createProjectId).toBe('');
+    expect((el2 as any).createScopes.size).toBe(0);
+  });
+
+  it('guards against scopesRequestSeq race when user switches boundary before prefill eligibility resolves', async () => {
+    const slowProjectScopes = deferred<Response>();
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'project',
+      project: 'proj-alpha-id',
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-alpha-id')) {
+              return slowProjectScopes.promise;
+            }
+            if (url.includes('boundary=hub')) {
+              return jsonResponse(fullEligibleResponse({ kind: 'hub' }));
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createDialogOpen).toBe(true);
+      expect((el as any).prefillScopesLoading).toBe(true);
+    });
+
+    // User switches to Hub while project scopes are still in flight
+    (el as any).handleBoundaryChange('hub');
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createBoundaryKind).toBe('hub');
+    });
+
+    // Now the stale project eligibility response resolves — must NOT overwrite hub selection
+    slowProjectScopes.resolve(
+      jsonResponse(fullEligibleResponse({ kind: 'project', projectId: 'proj-alpha-id' }))
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    expect((el as any).createBoundaryKind).toBe('hub');
+    expect((el as any).createScopes.size).toBe(0);
+  });
+
+  it('guards @sl-request-close against bubbled popup events and resets prefill state on dialog close', async () => {
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'hub',
+      scopes: [],
+      expiry: '7',
+      labels: [],
+      drops: ['Dropped invalid name'],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: PROJECTS }),
+          scopes: () => jsonResponse(fullEligibleResponse({ kind: 'hub' })),
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createDialogOpen).toBe(true);
+    });
+
+    const sr = el.shadowRoot!;
+    const dialog = sr.querySelector('sl-dialog[label="Create Access Token"]')!;
+    const nestedSelect = sr.querySelector('sl-select[label="Expires in"]')!;
+
+    // Bubbled sl-request-close from a child control must NOT close the dialog
+    nestedSelect.dispatchEvent(new CustomEvent('sl-request-close', { bubbles: true }));
+    await el.updateComplete;
+    expect((el as any).createDialogOpen).toBe(true);
+    expect((el as any).prefilledFromLink).toBe(true);
+
+    // Direct sl-request-close on the dialog itself closes it and clears prefill banners
+    dialog.dispatchEvent(new CustomEvent('sl-request-close', { bubbles: false }));
+    await el.updateComplete;
+    expect((el as any).createDialogOpen).toBe(false);
+    expect((el as any).prefilledFromLink).toBe(false);
+    expect((el as any).prefillDrops).toEqual([]);
+  });
+
+  it('does not auto-select sole project or prefill scopes when an explicit project parameter was rejected as invalid', async () => {
+    const soleProject = [{ id: 'proj-only-id', name: 'Only Project', slug: 'only' }];
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'project',
+      project: undefined,
+      projectSpecified: true,
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: ['Project could not be preselected'],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: soleProject }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-only-id')) {
+              return jsonResponse(
+                fullEligibleResponse({ kind: 'project', projectId: 'proj-only-id' })
+              );
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createDialogOpen).toBe(true);
+      expect((el as any).prefillDrops.length).toBeGreaterThanOrEqual(2);
+    });
+
+    expect((el as any).createProjectId).toBe('');
+    expect((el as any).createScopes.size).toBe(0);
+    const dropsText = el.shadowRoot!.querySelector(
+      '[data-testid="prefill-drops-notice"]'
+    )!.textContent!;
+    expect(dropsText).toContain('Project could not be preselected');
+    expect(dropsText).toContain(
+      'Dropped prefilled scopes because no project is selected to verify eligibility'
+    );
+  });
+});

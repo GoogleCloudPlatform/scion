@@ -680,6 +680,22 @@ func TestMergeEnvOverlay_Helper(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("CLAUDE_CODE_USE_BEDROCK overlay applies when absent and is shadowed if left as 0", func(t *testing.T) {
+		overlay := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1"}
+		// When ambient CLAUDE_CODE_USE_BEDROCK is stripped from runtime env, overlay enables Bedrock.
+		cleanEnv := []string{"PATH=/usr/bin"}
+		gotClean := mergeEnvOverlay(cleanEnv, overlay)
+		if v := getEnvVar(gotClean, "CLAUDE_CODE_USE_BEDROCK"); v != "1" {
+			t.Errorf("clean runtime env: CLAUDE_CODE_USE_BEDROCK = %q, want 1", v)
+		}
+		// Additive-only contract: an unstripped CLAUDE_CODE_USE_BEDROCK=0 in runtime env would win.
+		dirtyEnv := []string{"CLAUDE_CODE_USE_BEDROCK=0", "PATH=/usr/bin"}
+		gotDirty := mergeEnvOverlay(dirtyEnv, overlay)
+		if v := getEnvVar(gotDirty, "CLAUDE_CODE_USE_BEDROCK"); v != "0" {
+			t.Errorf("dirty runtime env: CLAUDE_CODE_USE_BEDROCK = %q, want 0", v)
+		}
+	})
 }
 
 // TestChownRecursive_ChownsUnconditionallyAndSurvivesSymlink is a thin

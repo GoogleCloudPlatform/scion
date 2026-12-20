@@ -526,6 +526,26 @@ func (_u *ScheduleUpdate) AddErrorCount(v int) *ScheduleUpdate {
 	return _u
 }
 
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (_u *ScheduleUpdate) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleUpdate {
+	_u.mutation.SetLastWakeFailureNotifiedAt(v)
+	return _u
+}
+
+// SetNillableLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field if the given value is not nil.
+func (_u *ScheduleUpdate) SetNillableLastWakeFailureNotifiedAt(v *time.Time) *ScheduleUpdate {
+	if v != nil {
+		_u.SetLastWakeFailureNotifiedAt(*v)
+	}
+	return _u
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (_u *ScheduleUpdate) ClearLastWakeFailureNotifiedAt() *ScheduleUpdate {
+	_u.mutation.ClearLastWakeFailureNotifiedAt()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *ScheduleUpdate) SetCreatedBy(v string) *ScheduleUpdate {
 	_u.mutation.SetCreatedBy(v)
@@ -768,6 +788,12 @@ func (_u *ScheduleUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedErrorCount(); ok {
 		_spec.AddField(schedule.FieldErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.LastWakeFailureNotifiedAt(); ok {
+		_spec.SetField(schedule.FieldLastWakeFailureNotifiedAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastWakeFailureNotifiedAtCleared() {
+		_spec.ClearField(schedule.FieldLastWakeFailureNotifiedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(schedule.FieldCreatedBy, field.TypeString, value)
@@ -1295,6 +1321,26 @@ func (_u *ScheduleUpdateOne) AddErrorCount(v int) *ScheduleUpdateOne {
 	return _u
 }
 
+// SetLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field.
+func (_u *ScheduleUpdateOne) SetLastWakeFailureNotifiedAt(v time.Time) *ScheduleUpdateOne {
+	_u.mutation.SetLastWakeFailureNotifiedAt(v)
+	return _u
+}
+
+// SetNillableLastWakeFailureNotifiedAt sets the "last_wake_failure_notified_at" field if the given value is not nil.
+func (_u *ScheduleUpdateOne) SetNillableLastWakeFailureNotifiedAt(v *time.Time) *ScheduleUpdateOne {
+	if v != nil {
+		_u.SetLastWakeFailureNotifiedAt(*v)
+	}
+	return _u
+}
+
+// ClearLastWakeFailureNotifiedAt clears the value of the "last_wake_failure_notified_at" field.
+func (_u *ScheduleUpdateOne) ClearLastWakeFailureNotifiedAt() *ScheduleUpdateOne {
+	_u.mutation.ClearLastWakeFailureNotifiedAt()
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *ScheduleUpdateOne) SetCreatedBy(v string) *ScheduleUpdateOne {
 	_u.mutation.SetCreatedBy(v)
@@ -1567,6 +1613,12 @@ func (_u *ScheduleUpdateOne) sqlSave(ctx context.Context) (_node *Schedule, err 
 	}
 	if value, ok := _u.mutation.AddedErrorCount(); ok {
 		_spec.AddField(schedule.FieldErrorCount, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.LastWakeFailureNotifiedAt(); ok {
+		_spec.SetField(schedule.FieldLastWakeFailureNotifiedAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastWakeFailureNotifiedAtCleared() {
+		_spec.ClearField(schedule.FieldLastWakeFailureNotifiedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(schedule.FieldCreatedBy, field.TypeString, value)

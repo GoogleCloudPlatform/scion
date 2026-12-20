@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "type": "session.close",
+  "epoch": 1,
+  "code": "idle_timeout",
+  "reason": "session idle timeout exceeded"
+}

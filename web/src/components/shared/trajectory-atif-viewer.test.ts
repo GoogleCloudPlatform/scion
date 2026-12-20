@@ -476,4 +476,175 @@ describe('scion-trajectory-atif-viewer', () => {
     });
     expect(el.shadowRoot!.querySelectorAll('[data-testid="atif-step"]').length).toBe(1);
   });
+
+  it('renders ATIF-v2.0 NDJSON with content blocks, colocated actions, compaction, tokens, attribution, and trajectory selector', async () => {
+    const ndjson = [
+      JSON.stringify({
+        type: 'meta',
+        meta: { schema_version: 'ATIF-v2.0', document_type: 'trajectories' },
+      }),
+      JSON.stringify({
+        type: 'trajectory',
+        session_id: 'sess-v2',
+        trajectory_id: 'traj-root',
+        trajectory: {
+          title: 'Primary Run',
+          agent: {
+            name: 'claude-code',
+            version: '2.1.50',
+            model: { name: 'claude-sonnet-4-5' },
+          },
+          final_metrics: {
+            total_steps: 2,
+            total_input_tokens: 2000,
+            total_cache_read_tokens: 800,
+            total_cache_write_tokens: 250,
+            total_output_tokens: 400,
+            total_reasoning_tokens: 120,
+            total_cost_usd: 0.05,
+          },
+          extensions: {
+            'io.scion.trajectory': {
+              run_id: 'run-v2',
+              parser_version: 'claude-2',
+              template: 'developer',
+            },
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'step',
+        session_id: 'sess-v2',
+        trajectory_id: 'traj-root',
+        step: {
+          step_id: 1,
+          source: 'agent',
+          start_time: '2026-12-01T00:00:02Z',
+          compaction: {
+            trigger: 'auto',
+            tokens_before: 90000,
+            tokens_after: 15000,
+            summary: 'Summarized earlier context',
+          },
+          content: [{ type: 'text', text: 'Inspecting repository' }],
+          actions: [
+            {
+              action_id: 'a1',
+              name: 'read_file',
+              executor: 'environment',
+              arguments: { path: 'README.md' },
+              errored: true,
+              error: { code: 'ENOENT', message: 'file not found' },
+              output: [{ type: 'text', text: 'not found' }],
+            },
+          ],
+          metrics: {
+            input_tokens: 2000,
+            cache_read_tokens: 800,
+            cache_write_tokens: 250,
+            output_tokens: 400,
+            reasoning_tokens: 120,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'trajectory',
+        session_id: 'sess-v2',
+        trajectory_id: 'traj-sub',
+        trajectory: {
+          parent_trajectory_id: 'traj-root',
+          parent_reason: 'subagent',
+          agent: { name: 'sub-worker' },
+        },
+      }),
+      JSON.stringify({
+        type: 'step',
+        session_id: 'sess-v2',
+        trajectory_id: 'traj-sub',
+        step: {
+          step_id: 1,
+          source: 'user',
+          content: [{ type: 'text', text: 'Subagent task prompt' }],
+        },
+      }),
+    ].join('\n');
+
+    const gz = gzipSync(Buffer.from(ndjson, 'utf-8'));
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            agent_id: 'agent-1',
+            run_id: 'run-v2',
+            session_id: 'sess-v2',
+            parser_version: 'claude-2',
+            inventory_seq: 1,
+            atif_schema_version: 'ATIF-v2.0',
+            file_format: 'jsonl',
+            content_encoding: 'gzip',
+            url: 'https://storage.example/signed-v2?sig=1',
+            method: 'GET',
+            expires_at: '2026-12-01T02:00:00Z',
+            content_type: 'application/gzip',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(gz, { status: 200, headers: { 'Content-Type': 'application/gzip' } })
+      );
+
+    const el = document.createElement('scion-trajectory-atif-viewer') as ScionTrajectoryAtifViewer;
+    container.appendChild(el);
+    await el.openSession(
+      'agent-1',
+      'run-v2',
+      makeSession({
+        session_id: 'sess-v2',
+        parser_version: 'claude-2',
+        atif_schema_version: 'ATIF-v2.0',
+        file_format: 'jsonl',
+      })
+    );
+    await el.updateComplete;
+
+    // Metadata strip: schema, cache_write_tokens, reasoning_tokens, and Scion attribution
+    expect(el.shadowRoot!.querySelector('[data-testid="atif-meta-strip"]')?.textContent).toContain(
+      'ATIF-v2.0'
+    );
+    const fmText = el.shadowRoot!.querySelector('[data-testid="atif-final-metrics"]')?.textContent;
+    expect(fmText).toContain('250');
+    expect(fmText).toContain('120');
+    const attrText = el.shadowRoot!.querySelector(
+      '[data-testid="atif-scion-attribution"]'
+    )?.textContent;
+    expect(attrText).toContain('run-v2');
+    expect(attrText).toContain('claude-2');
+
+    // Step card: compaction badge, colocated action + error, and metrics
+    expect(el.shadowRoot!.querySelector('[data-testid="atif-step-compaction"]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-testid="atif-step-actions"]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-testid="atif-action-error-badge"]')).not.toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="atif-action-error"]')?.textContent
+    ).toContain('ENOENT');
+    const stepMetrics = el.shadowRoot!.querySelector(
+      '[data-testid="atif-step-metrics"]'
+    )?.textContent;
+    expect(stepMetrics).toContain('250 cache write');
+    expect(stepMetrics).toContain('120 reasoning');
+
+    // Multi-trajectory selector switches active trajectory cleanly
+    const select = el.shadowRoot!.querySelector(
+      '[data-testid="atif-trajectory-select"]'
+    ) as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.options.length).toBe(2);
+    select.value = 'traj-sub';
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="atif-step-message"]')?.textContent
+    ).toContain('Subagent task prompt');
+  });
 });

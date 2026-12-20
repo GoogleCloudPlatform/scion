@@ -47,7 +47,7 @@ _EFFORT_SUFFIXES = ("-low", "-medium", "-high", "-xhigh", "-max")
 # effort-suffix-stripped model ID (exact family or `<family>-...`).
 _XHIGH_SUPPORTED_MODEL_FAMILIES = (
     "gemini-4-neon",
-    "gemini-4-hydrogen",
+    "gemini-helium",
 )
 _XHIGH_FALLBACK_TIER = "high"
 

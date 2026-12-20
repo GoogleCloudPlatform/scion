@@ -29,7 +29,9 @@ type stubConfig struct {
 	omitIP6Tables      bool
 	ip6TablesProbeFail bool
 	ipv6Ifaces         map[string]string // iface -> disable_ipv6 content ("0" or "1")
-	resolvConf         string
+	resolvConf         string            // resolv.conf content; defaultResolvConf when empty
+	resolvConfEmpty    bool              // write an empty resolv.conf instead of the default
+	resolvConfMissing  bool              // point SCION_FW_RESOLV_CONF at a file that does not exist
 	gatewayIP          string
 	hostAliases        map[string]string   // alias -> IP
 	domainIPs          map[string][]string // domain -> IPs (overrides default)
@@ -40,6 +42,13 @@ type stubConfig struct {
 	forceFallbackJQ    bool   // exercise the shell jq fallback even when host jq is installed
 	extraEnv           []string
 }
+
+// defaultResolvConf gives every test a valid nameserver so the script gets
+// past its resolv.conf check; init_firewall_test.go uses the same value. The
+// stubs only record rules: they do not model the upstream forwarding of
+// Docker's embedded resolver (127.0.0.11), which the firewall rejects on a
+// user-defined network. Scion agents use the default bridge.
+const defaultResolvConf = "nameserver 127.0.0.11\n"
 
 const defaultGitHubMetaJSON = `{"verifiable_password_authentication":true,"hooks":["192.30.252.0/22"],"web":["140.82.112.0/20","185.199.108.0/22"],"api":["140.82.112.0/20","20.201.28.148/32"],"git":["192.30.252.0/22","140.82.112.0/20"],"packages":["185.199.108.0/22"],"actions":["4.148.0.0/16"]}`
 
@@ -290,8 +299,14 @@ esac
 
 	// Fake resolv.conf
 	resolvPath := filepath.Join(tmp, "resolv.conf")
-	if err := os.WriteFile(resolvPath, []byte(cfg.resolvConf), 0o644); err != nil {
-		t.Fatalf("write resolv.conf: %v", err)
+	if !cfg.resolvConfMissing {
+		resolvBody := cfg.resolvConf
+		if resolvBody == "" && !cfg.resolvConfEmpty {
+			resolvBody = defaultResolvConf
+		}
+		if err := os.WriteFile(resolvPath, []byte(resolvBody), 0o644); err != nil {
+			t.Fatalf("write resolv.conf: %v", err)
+		}
 	}
 
 	cmd := exec.Command("bash", scriptPath(t))
@@ -530,9 +545,11 @@ func TestInitFirewall_IPv6ResolvConfNameservers(t *testing.T) {
 		"::1:2:3:4:5:6:7",
 		"fd00::10",
 	} {
-		want := "ip6tables -w -A OUTPUT -p udp -d " + valid + " --dport 53 -j ACCEPT"
-		if !hasCall(res.calls, want) {
-			t.Errorf("missing IPv6 nameserver rule for %s", valid)
+		// IPv6 nameservers get TCP/53 as well as UDP/53, matching IPv4.
+		for _, proto := range []string{"udp", "tcp"} {
+			if !hasCall(res.calls, ipv6DNSRule(proto, valid)) {
+				t.Errorf("missing IPv6 %s nameserver rule for %s", proto, valid)
+			}
 		}
 	}
 	for _, invalid := range []string{
@@ -543,11 +560,239 @@ func TestInitFirewall_IPv6ResolvConfNameservers(t *testing.T) {
 		":1:2:3:4:5:6:7",
 		"1:2:3:4:5:6:7:",
 		"1:2:3:4:5:6:7",
-		"bad;inject",
+		// ";" starts a comment, so "bad;inject" reaches the validator as "bad".
+		"bad",
 	} {
 		if hasCallContaining(res.calls, " -d "+invalid+" ") {
 			t.Errorf("invalid IPv6 nameserver %q leaked into ip6tables calls:\n%s", invalid, strings.Join(res.calls, "\n"))
 		}
+	}
+}
+
+// ipv4DNSRule is the iptables call that allows DNS over proto to ns.
+func ipv4DNSRule(proto, ns string) string {
+	return "iptables -A OUTPUT -p " + proto + " -d " + ns + " --dport 53 -j ACCEPT"
+}
+
+// ipv6DNSRule is the ip6tables call that allows DNS over proto to ns.
+func ipv6DNSRule(proto, ns string) string {
+	return "ip6tables -w -A OUTPUT -p " + proto + " -d " + ns + " --dport 53 -j ACCEPT"
+}
+
+// port53Calls returns the calls of tool ("iptables" or "ip6tables") that
+// mention port 53 as a destination or source port, in call order.
+func port53Calls(calls []string, tool string) []string {
+	var out []string
+	for _, c := range calls {
+		if !strings.HasPrefix(c, tool+" ") {
+			continue
+		}
+		if strings.Contains(c, "--dport 53") || strings.Contains(c, "--sport 53") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func countCall(calls []string, want string) int {
+	n := 0
+	for _, c := range calls {
+		if c == want {
+			n++
+		}
+	}
+	return n
+}
+
+// assertDNSRules checks that the port-53 calls of tool are exactly one UDP
+// and one TCP ACCEPT per nameserver in want, and nothing else.
+func assertDNSRules(t *testing.T, calls []string, tool string, rule func(proto, ns string) string, want []string) {
+	t.Helper()
+	allowed := make(map[string]bool, 2*len(want))
+	for _, ns := range want {
+		for _, proto := range []string{"udp", "tcp"} {
+			r := rule(proto, ns)
+			allowed[r] = true
+			if n := countCall(calls, r); n != 1 {
+				t.Errorf("%s DNS rule %q count = %d, want 1", tool, r, n)
+			}
+		}
+	}
+	for _, c := range port53Calls(calls, tool) {
+		if !allowed[c] {
+			t.Errorf("unexpected %s port-53 rule %q (want only UDP and TCP to %v)", tool, c, want)
+		}
+	}
+}
+
+func TestInitFirewall_DNSRestrictedToResolvConfNameservers(t *testing.T) {
+	tests := []struct {
+		name       string
+		resolvConf string
+		wantV4     []string
+		wantV6     []string
+	}{
+		{
+			name:       "remote IPv4 nameservers",
+			resolvConf: "nameserver 10.0.0.2\nnameserver 8.8.8.8\n",
+			wantV4:     []string{"10.0.0.2", "8.8.8.8"},
+		},
+		{
+			// Rule generation only: the stubs do not model the embedded
+			// resolver's upstream forwarding (see defaultResolvConf).
+			name:       "loopback resolver 127.0.0.11",
+			resolvConf: "nameserver 127.0.0.11\noptions ndots:0\n",
+			wantV4:     []string{"127.0.0.11"},
+		},
+		{
+			name:       "mixed IPv4 and IPv6",
+			resolvConf: "nameserver 2001:4860:4860::8888\nnameserver 10.96.0.10\nnameserver fd00::10\n",
+			wantV4:     []string{"10.96.0.10"},
+			wantV6:     []string{"2001:4860:4860::8888", "fd00::10"},
+		},
+		{
+			name:       "IPv6 nameserver only",
+			resolvConf: "nameserver fd00::53\n",
+			wantV6:     []string{"fd00::53"},
+		},
+		{
+			name: "comments garbage and invalid addresses ignored",
+			resolvConf: strings.Join([]string{
+				"# nameserver 6.6.6.6",
+				"; nameserver 7.7.7.7",
+				"search corp.example.com",
+				"options ndots:5 timeout:1",
+				"domain example.com",
+				"nameserver",
+				"nameserverx 5.5.5.5",
+				"NAMESERVER 4.4.4.4",
+				"nameserver 999.1.1.1",
+				"nameserver 010.0.0.1",
+				"nameserver 10.0.0",
+				"nameserver 1.2.3.4.5",
+				"nameserver 10.0.0.0/8",
+				"nameserver 1.1.1.1:53",
+				"nameserver bad;inject",
+				"nameserver $(id)",
+				"nameserver 9.9.9.9 # trailing comment",
+			}, "\n"),
+			wantV4: []string{"9.9.9.9"},
+		},
+		{
+			name: "duplicate nameservers deduped",
+			resolvConf: strings.Join([]string{
+				"nameserver 10.0.0.2",
+				"nameserver 10.0.0.2",
+				"nameserver\t10.0.0.2 # again",
+				"nameserver 2001:db8::53",
+				"nameserver 2001:db8::53",
+			}, "\n"),
+			wantV4: []string{"10.0.0.2"},
+			wantV6: []string{"2001:db8::53"},
+		},
+		// The cases below pin current parser behavior where it differs from
+		// glibc; matching glibc exactly is a follow-up.
+		{
+			// A CRLF line keeps its trailing "\r", so the address fails
+			// validation and is skipped (glibc skips it too).
+			name:       "CRLF line rejected",
+			resolvConf: "nameserver 10.0.0.3\r\nnameserver 9.9.9.9\n",
+			wantV4:     []string{"9.9.9.9"},
+		},
+		{
+			// The hex form of an IPv4-mapped address passes valid_ipv6 and
+			// gets ip6tables rules. They are dead but harmless: the kernel
+			// sends traffic for a mapped address as IPv4, which only the
+			// iptables rules decide, and no IPv4 rule is derived from it.
+			name:       "hex IPv4-mapped IPv6 accepted as IPv6",
+			resolvConf: "nameserver ::ffff:a00:2\nnameserver 9.9.9.9\n",
+			wantV4:     []string{"9.9.9.9"},
+			wantV6:     []string{"::ffff:a00:2"},
+		},
+		{
+			// glibc uses at most three nameservers; every listed one is
+			// allowed, a superset of what glibc queries.
+			name:       "more than three nameservers all accepted",
+			resolvConf: "nameserver 10.0.0.1\nnameserver 10.0.0.2\nnameserver 10.0.0.3\nnameserver 10.0.0.4\nnameserver 10.0.0.5\n",
+			wantV4:     []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"},
+		},
+		{
+			// "#" and ";" start a comment anywhere on a line, so an address
+			// followed by one without a space is kept (glibc would skip the
+			// whole line).
+			name:       "comment without space stripped",
+			resolvConf: "nameserver 10.0.0.2#x\nnameserver 10.0.0.4;x\n",
+			wantV4:     []string{"10.0.0.2", "10.0.0.4"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runInitFirewall(t, stubConfig{
+				ipv6Ifaces: map[string]string{"eth0": "0"},
+				resolvConf: tc.resolvConf,
+			})
+			if res.exitCode != 0 {
+				t.Fatalf("expected exit 0, got %d\noutput:\n%s", res.exitCode, res.output)
+			}
+			calls := strings.Join(res.calls, "\n")
+
+			// The former catch-all rule let any UDP service on port 53, at
+			// any address, bypass the egress allowlist.
+			if hasCall(res.calls, "iptables -A OUTPUT -p udp --dport 53 -j ACCEPT") {
+				t.Errorf("open UDP/53 rule without -d is still installed:\n%s", calls)
+			}
+			for _, c := range append(port53Calls(res.calls, "iptables"), port53Calls(res.calls, "ip6tables")...) {
+				if !strings.Contains(c, " -d ") {
+					t.Errorf("port-53 rule %q is not restricted to a destination", c)
+				}
+				// DNS replies are accepted by the ESTABLISHED,RELATED rule;
+				// an inbound source-port rule would accept unsolicited UDP.
+				if strings.Contains(c, "--sport 53") {
+					t.Errorf("unexpected inbound source-port-53 rule %q", c)
+				}
+			}
+			assertDNSRules(t, res.calls, "iptables", ipv4DNSRule, tc.wantV4)
+			// IPv6 nameservers get TCP/53 as well as UDP/53, matching IPv4.
+			assertDNSRules(t, res.calls, "ip6tables", ipv6DNSRule, tc.wantV6)
+
+			// Replies to the nameserver rules above rely on these rules.
+			for _, want := range []string{
+				"iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+				"ip6tables -w -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
+				"iptables -A OUTPUT -o lo -j ACCEPT",
+			} {
+				if !hasCall(res.calls, want) {
+					t.Errorf("missing expected call %q\ncalls:\n%s", want, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestInitFirewall_NoUsableNameserverFailsClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  stubConfig
+	}{
+		{name: "missing resolv.conf", cfg: stubConfig{resolvConfMissing: true}},
+		{name: "empty resolv.conf", cfg: stubConfig{resolvConfEmpty: true}},
+		{name: "comments and options only", cfg: stubConfig{resolvConf: "# generated\nsearch example.com\noptions ndots:5\n"}},
+		{name: "invalid addresses only", cfg: stubConfig{resolvConf: "nameserver 999.1.1.1\nnameserver 010.0.0.1\nnameserver fe80::1%eth0\nnameserver bad;inject\n"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.ipv6Ifaces = map[string]string{"eth0": "0"}
+			res := runInitFirewall(t, tc.cfg)
+			if res.exitCode != 1 {
+				t.Fatalf("expected exit 1, got %d\noutput:\n%s", res.exitCode, res.output)
+			}
+			if !strings.Contains(res.output, "ERROR: no valid IPv4 or IPv6 nameserver in ") {
+				t.Errorf("expected no-nameserver error, got:\n%s", res.output)
+			}
+			if len(res.calls) != 0 {
+				t.Errorf("expected refusal before any external tool call, got:\n%s", strings.Join(res.calls, "\n"))
+			}
+		})
 	}
 }
 

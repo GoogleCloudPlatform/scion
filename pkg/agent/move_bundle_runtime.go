@@ -151,9 +151,6 @@ func k8sMoveBundleConfigured() bool {
 	if ws == nil || ws.Backend != config.WorkspaceStorageBackendNFS {
 		return false
 	}
-	if gs.ResolveHomeStorage().Backend != config.HomeStorageBackendNFS {
-		return false
-	}
 	hl, err := homeShareLayout(gs, "")
 	if err != nil || hl.Share.PVName == "" {
 		return false
@@ -636,6 +633,11 @@ func (kubernetesMoveBundleRuntime) ProvisionTarget(ctx context.Context, opts api
 	if runtimeName == "" {
 		runtimeName = "kubernetes"
 	}
+	hubDefaultsForHome := api.HubAgentDefaultsFromContext(ctx)
+	var hubHomeOverride *api.HubHomeStorageOverride
+	if hubDefaultsForHome != nil {
+		hubHomeOverride = hubDefaultsForHome.HomeStorage
+	}
 	homePlan, err := resolveHomeStorage(homeStorageInput{
 		AgentDir:     agentDir,
 		AgentName:    opts.Name,
@@ -644,7 +646,8 @@ func (kubernetesMoveBundleRuntime) ProvisionTarget(ctx context.Context, opts api
 		Profile:      opts.Profile,
 		AgentID:      agentID,
 		ProjectID:    projectID,
-		ExperimentOn: api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.K8sNFSHome),
+		ExperimentOn: hubDefaultsForHome.ExperimentEnabled(experiments.K8sNFSHome),
+		HubOverride:  hubHomeOverride,
 		LoadSettings: func() (*config.VersionedSettings, error) {
 			return loadHomeStorageSettings(ctx)
 		},

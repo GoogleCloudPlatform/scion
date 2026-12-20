@@ -199,13 +199,13 @@ func TestFlatCreate_CheckPrecedence(t *testing.T) {
 		f.project.Labels = map[string]string{store.LabelWorkspaceMode: string(store.SharingModeEmptyPerAgent)}
 		require.NoError(t, f.s.UpdateProject(ctx, f.project))
 		rec := f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"})
+			"expectedRuntimeTargetId": "other"})
 		requireAPIError(t, rec, http.StatusPreconditionFailed, ErrCodeUnsupportedCapability)
 		// With the capability present, the flat refusal is runtime_target_mismatch.
 		f.flat.Capabilities.EmptyPerAgentWorkspace = true
 		require.NoError(t, f.s.UpdateRuntimeBroker(ctx, f.flat))
 		rec = f.create(t, map[string]interface{}{"name": "p1", "runtimeBrokerId": f.flat.ID, "task": "t",
-			"profile": "local", "expectedRuntimeTargetId": "other"})
+			"expectedRuntimeTargetId": "other"})
 		requireAPIError(t, rec, http.StatusConflict, ErrCodeRuntimeTargetMismatch)
 		f.noAgentWritten(t, "p1")
 	})
@@ -568,11 +568,11 @@ func TestFlatCreate_UnlinkedFlatRowNotReachedThroughDefaults(t *testing.T) {
 }
 
 func TestFlatCreate_AuthorizationBeforeFlatChecks(t *testing.T) {
-	// Fixture: a linked flat row, experiment off, with a profile and a
-	// mismatching expected target: every flat check would fail.
+	// Fixture: a linked flat row, experiment off, with a mismatching expected
+	// target: flat checks would fail.
 	f := newFlatHubFixture(t, flatHubOpts{experimentOn: false, linkFlat: true})
 	body := map[string]interface{}{"name": "authz-first", "runtimeBrokerId": f.flat.ID, "task": "t",
-		"profile": "local", "expectedRuntimeTargetId": "other"}
+		"expectedRuntimeTargetId": "other"}
 	member := flatMemberUser(t, f.s, f.project.ID, "flat-authz-member")
 	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/agents", body)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
@@ -1519,6 +1519,96 @@ func TestFlatReincarnate_ProfileNotRederived(t *testing.T) {
 	require.NotNil(t, req.Config)
 	assert.Empty(t, req.Config.Profile, "the reprovision request carries no profile")
 	assert.True(t, got.PinValid(), "the pin is kept")
+}
+
+func TestFlatReincarnate_InPlaceDropsStoredLegacyProfile(t *testing.T) {
+	ctx := context.Background()
+
+	reincarnateInPlace := func(t *testing.T, f *flatHubFixture, a *store.Agent) (ReincarnateAgentResponse, *store.Agent, *RemoteCreateAgentRequest) {
+		t.Helper()
+		f.client.createCalled = false
+		f.client.lastCreateReq = nil
+		rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{})
+		require.Truef(t, rec.Code == http.StatusOK || rec.Code == http.StatusAccepted, "reincarnate: %d %s", rec.Code, rec.Body.String())
+		var resp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		var got *store.Agent
+		require.Eventually(t, func() bool {
+			cur, err := f.s.GetAgent(ctx, a.ID)
+			if err != nil {
+				return false
+			}
+			got = cur
+			return cur.Generation > a.Generation && cur.ReincarnationState == store.ReincarnationStateNone
+		}, 10*time.Second, 20*time.Millisecond, "the reincarnation completes")
+		require.True(t, f.client.createCalled, "the worker reprovisions")
+		return resp, got, f.client.lastCreateReq
+	}
+
+	t.Run("flat broker drops stored legacy profile and warns", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+		a := f.pinnedAgentWith(t, "flat-legacy-profile", string(state.PhaseStopped), func(ag *store.Agent) {
+			reincarnationEligible(ag)
+			ag.AppliedConfig.Profile = "k8s"
+			ag.AppliedConfig.CreateInputs.Profile = "k8s"
+		})
+
+		dryRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+		var dryResp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryResp))
+		require.NotEmpty(t, dryResp.Plan.Warnings)
+		assert.Contains(t, dryResp.Plan.Warnings[0], `previous Runtime Broker Profile "k8s" was dropped`)
+		assert.Contains(t, dryResp.Plan.Warnings[0], `(docker)`)
+
+		liveResp, got, req := reincarnateInPlace(t, f, a)
+		require.NotEmpty(t, liveResp.Plan.Warnings)
+		assert.Contains(t, liveResp.Plan.Warnings[0], `previous Runtime Broker Profile "k8s" was dropped`)
+		require.NotNil(t, got.AppliedConfig)
+		assert.Empty(t, got.AppliedConfig.Profile, "stored legacy profile must be cleared on flat broker")
+		require.NotNil(t, got.AppliedConfig.CreateInputs)
+		assert.Empty(t, got.AppliedConfig.CreateInputs.Profile, "CreateInputs.Profile must be cleared on flat broker")
+		require.NotNil(t, req)
+		require.NotNil(t, req.Config)
+		assert.Empty(t, req.Config.Profile, "reprovision request to flat broker must carry no profile")
+		assert.True(t, got.PinValid(), "the pin is kept")
+	})
+
+	t.Run("flat broker without stored profile does not warn", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+		a := f.pinnedAgentWith(t, "flat-no-profile", string(state.PhaseStopped), reincarnationEligible)
+
+		dryRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+		var dryResp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryResp))
+		assert.Empty(t, dryResp.Plan.Warnings)
+	})
+
+	t.Run("legacy broker keeps stored profile without warning", func(t *testing.T) {
+		f := newFlatHubFixture(t, flatHubOpts{experimentOn: true, linkFlat: true})
+		a := f.unpinnedAgentOnWith(t, "legacy-keep-profile", f.legacy.ID, string(state.PhaseStopped), func(ag *store.Agent) {
+			reincarnationEligible(ag)
+			ag.AppliedConfig.Profile = "k8s"
+			ag.AppliedConfig.CreateInputs.Profile = "k8s"
+		})
+
+		dryRec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/reincarnate", ReincarnateAgentRequest{DryRun: true})
+		require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+		var dryResp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryResp))
+		assert.Empty(t, dryResp.Plan.Warnings)
+
+		liveResp, got, req := reincarnateInPlace(t, f, a)
+		assert.Empty(t, liveResp.Plan.Warnings)
+		require.NotNil(t, got.AppliedConfig)
+		assert.Equal(t, "k8s", got.AppliedConfig.Profile, "legacy broker must keep stored profile")
+		require.NotNil(t, got.AppliedConfig.CreateInputs)
+		assert.Equal(t, "k8s", got.AppliedConfig.CreateInputs.Profile)
+		require.NotNil(t, req)
+		require.NotNil(t, req.Config)
+		assert.Equal(t, "k8s", req.Config.Profile, "reprovision request to legacy broker must keep profile")
+	})
 }
 
 // --- scheduler -------------------------------------------------------------

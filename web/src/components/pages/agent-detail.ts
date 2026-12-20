@@ -59,6 +59,8 @@ import {
 import { agentParentTrail, current, type Named } from '../../client/crumbs.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { isZeroDurationLimit } from '../../shared/duration-limit.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 
 const IDLE_SUSPEND_ACTIVITIES = new Set<string>([
   'idle',
@@ -460,16 +462,15 @@ export class ScionPageAgentDetail extends LitElement {
       }
 
       /* ---- Header (layout in scion-detail-header) ---- */
+      scion-detail-header::part(info) {
+        flex-basis: 26rem;
+      }
       .header-labels {
-        display: inline-flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 0.35em;
-        min-width: 0;
-        max-width: 100%;
+        display: contents;
       }
       .header-labels sl-tag {
         max-width: 100%;
+        min-width: 0;
       }
       .header-labels sl-tag::part(base) {
         max-width: min(20rem, 100%);
@@ -2811,13 +2812,27 @@ export class ScionPageAgentDetail extends LitElement {
     // "error" with launch.resumePhase === "suspended", so offer Resume rather
     // than Resume (best effort).
     const restingPhase = effectiveRestingPhase(agent);
+    const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
     return html`
       <scion-detail-header heading=${agent.name}>
         <scion-breadcrumb
           slot="back"
           .crumbs=${[...agentParentTrail(this.projectNamed), current(agent.name)]}
         ></scion-breadcrumb>
-        <sl-icon slot="icon" name="cpu"></sl-icon>
+        ${resolvedAvatar
+          ? html`<scion-agent-avatar
+              slot="icon"
+              family=${resolvedAvatar.family}
+              version=${resolvedAvatar.version ?? ''}
+              body=${resolvedAvatar.body}
+              finish=${resolvedAvatar.finish}
+              .manifest=${resolvedAvatar.manifest ?? null}
+              placement="hero"
+              size="88"
+              state="static"
+              phase-seed=${agent.id}
+            ></scion-agent-avatar>`
+          : html`<sl-icon slot="icon" name="cpu"></sl-icon>`}
         ${agentStatusBadge(agent)} ${neverSuspendBadge(agent)}
         ${isShell && execContainersEnabled()
           ? html`
@@ -2838,7 +2853,7 @@ export class ScionPageAgentDetail extends LitElement {
           ? html`
               <scion-message-mode-badge
                 mode=${agent.messageMode || 'project'}
-                size="medium"
+                size="small"
               ></scion-message-mode-badge>
             `
           : nothing}

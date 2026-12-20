@@ -203,6 +203,9 @@ type fakeSnapshotConverter struct {
 
 func (f *fakeSnapshotConverter) Harness() string       { return f.harness }
 func (f *fakeSnapshotConverter) ParserVersion() string { return f.pv }
+func (f *fakeSnapshotConverter) ATIFSchemaVersion() string {
+	return telemetrycontract.ATIFSchemaVersionV18
+}
 
 func (f *fakeSnapshotConverter) Convert(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
 	if f.observedByRun == nil {
@@ -1563,6 +1566,9 @@ type quotaBusterConverter struct {
 
 func (c *quotaBusterConverter) Harness() string       { return c.harness }
 func (c *quotaBusterConverter) ParserVersion() string { return c.pv }
+func (c *quotaBusterConverter) ATIFSchemaVersion() string {
+	return telemetrycontract.ATIFSchemaVersionV18
+}
 func (c *quotaBusterConverter) Convert(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
 	// Write two 700 KiB files (each < 1 MiB RLIMIT_FSIZE, total 1.4 MiB > 1 MiB WorkDir cap).
 	chunk := bytes.Repeat([]byte("A"), 700*1024)

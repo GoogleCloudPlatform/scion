@@ -146,4 +146,61 @@ describe('scion-page-profile-tokens', () => {
     const link = sr.querySelector<HTMLElement>('[data-testid="profile-manage-secrets-link"]');
     expect(link?.getAttribute('href')).toBe('/profile/secrets');
   });
+
+  it('consumes URL prefill params on mount, strips them via replaceSearch, and opens create dialog without auto-submitting', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/profile/tokens?boundary=hub&name=ci-link&expiry=30&keep=yes'
+    );
+
+    const node = document.createElement('scion-page-profile-tokens') as ScionPageProfileTokens;
+    document.body.appendChild(node);
+    el = node;
+
+    // Consumed allow-listed params are stripped immediately on mount, keeping unrelated params.
+    expect(window.location.search).toBe('?keep=yes');
+
+    await vi.waitFor(async () => {
+      await node.updateComplete;
+      const list = node.shadowRoot?.querySelector('scion-token-list') as
+        | (HTMLElement & { updateComplete: Promise<boolean>; shadowRoot: ShadowRoot | null })
+        | null;
+      expect(list).not.toBeNull();
+      await list!.updateComplete;
+      expect(
+        list!.shadowRoot?.querySelector('[data-testid="prefill-untrusted-notice"]')
+      ).not.toBeNull();
+    });
+
+    // No POST /api/v1/auth/tokens auto-submit occurred.
+    const postCalls = fetchMock.mock.calls.filter(
+      ([u, init]) =>
+        String(u).includes('/api/v1/auth/tokens') &&
+        ((init as RequestInit | undefined)?.method ?? 'GET') === 'POST'
+    );
+    expect(postCalls).toHaveLength(0);
+
+    // Clean up URL for subsequent tests.
+    window.history.replaceState(null, '', '/profile/tokens');
+  });
+
+  it('leaves URL untouched and keeps create dialog closed when no allow-listed prefill param is present', async () => {
+    window.history.replaceState(null, '', '/profile/tokens?tab=all');
+
+    const node = document.createElement('scion-page-profile-tokens') as ScionPageProfileTokens;
+    document.body.appendChild(node);
+    el = node;
+    await node.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    await node.updateComplete;
+
+    expect(window.location.search).toBe('?tab=all');
+    const list = node.shadowRoot?.querySelector('scion-token-list') as
+      | (HTMLElement & { shadowRoot: ShadowRoot | null })
+      | null;
+    expect(list?.shadowRoot?.querySelector('[data-testid="prefill-untrusted-notice"]')).toBeNull();
+
+    window.history.replaceState(null, '', '/profile/tokens');
+  });
 });

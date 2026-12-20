@@ -80,6 +80,11 @@ const (
 	// AgentActionRevert reverts a Substrate actor to its last durable tagged or
 	// suspended checkpoint without tearing down the actor.
 	AgentActionRevert = "revert"
+
+	// AgentActionAppReference names the dedicated Hub -> Runtime Broker route
+	// for interactive artifact app reference delivery
+	// (POST /api/v1/agents/{id}/app-reference, ptone/scion#12159).
+	AgentActionAppReference = "app-reference"
 )
 
 // RuntimeBrokerAgentActionMethod returns the HTTP method for actions routed
@@ -89,7 +94,7 @@ func RuntimeBrokerAgentActionMethod(action string) (string, bool) {
 	switch action {
 	case AgentActionLogs, AgentActionStats, AgentActionHasPrompt:
 		return http.MethodGet, true
-	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts, AgentActionSnapshotTag, AgentActionRevert:
+	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts, AgentActionSnapshotTag, AgentActionRevert, AgentActionAppReference:
 		return http.MethodPost, true
 	default:
 		return "", false

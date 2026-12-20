@@ -1,0 +1,6 @@
+{
+  "description": "Invalid events file missing mandatory line-1 type='meta' record.",
+  "rules": [
+    "invalid-meta-header"
+  ]
+}

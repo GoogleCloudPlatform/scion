@@ -325,6 +325,33 @@ func TestPutServerConfigDB_AgentDefaultsThinkingLevel(t *testing.T) {
 	assert.Equal(t, "m0", row["default_model"])
 }
 
+func TestPutServerConfigDB_AgentDefaultsHarnessConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, fakeStore, ops := newTestDBServer(t)
+	fakeStore.seedWithOrigin("agent_defaults", json.RawMessage(storedAgentDefaults), "managed")
+
+	for _, bad := range []string{"../evil", "a/b", "a//b", ".."} {
+		rr := putServerConfigDB(t, srv, ops, `{"default_harness_config": "`+bad+`"}`)
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "bad %q: %s", bad, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "default_harness_config")
+		assert.Contains(t, rr.Body.String(), harnessConfigNameRefusal)
+		if len(bad) > 2 {
+			assert.NotContains(t, rr.Body.String(), bad)
+		}
+		assert.Equal(t, "claude-default", sectionRowRaw(t, fakeStore, "agent_defaults")["default_harness_config"])
+	}
+
+	rr := putServerConfigDB(t, srv, ops, `{"default_harness_config": "gemini-pro"}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, "gemini-pro", sectionRowRaw(t, fakeStore, "agent_defaults")["default_harness_config"])
+
+	rr = putServerConfigDB(t, srv, ops, `{"default_harness_config": ""}`)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	row := sectionRowRaw(t, fakeStore, "agent_defaults")
+	assert.NotContains(t, row, "default_harness_config")
+	assert.Equal(t, "m0", row["default_model"])
+}
+
 // The remaining read-only role key (default_installation_agent_role) is never
 // changed or cleared by a save, even when the body carries it, while the
 // writable role and harness-auth keys are updated and cleared normally.

@@ -2099,6 +2099,36 @@ const (
 // when the decision is peerDenied403 — the two denial causes need different
 // wording, which the decision enum alone does not carry.
 func (s *Server) crossProjectPeerAllowed(ctx context.Context, callerProjectID, peerKind, peerID string, stampedPeerProject *string) (peerDecision, string) {
+	if peerKind == "delegate" {
+		// Delegate peers are user-owned, not project-scoped agents. Historical
+		// read visibility for the participating agent aligns with human DM
+		// history visibility (requiring the experiment to be enabled and the
+		// owning user to be active), while outbound delegate replies and reply
+		// presentation independently enforce live owner project/agent access.
+		if !s.experimentEnabled(experiments.VoiceMode) {
+			return peerDenied403, "voice mode experiment is disabled"
+		}
+		del, err := s.store.GetPersonalDelegate(ctx, peerID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return peerDenied403, "delegate no longer exists"
+			}
+			slog.Error("crossProjectPeerAllowed: database error looking up delegate", "peer_id", peerID, "error", err)
+			return peerErr500, ""
+		}
+		owner, err := s.store.GetUser(ctx, del.OwnerUserID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return peerDenied403, "delegate owner no longer exists"
+			}
+			slog.Error("crossProjectPeerAllowed: database error looking up delegate owner", "owner_id", del.OwnerUserID, "error", err)
+			return peerErr500, ""
+		}
+		if owner.Status != store.UserStatusActive {
+			return peerDenied403, "delegate owner is not active"
+		}
+		return peerAllowed, ""
+	}
 	if peerKind != "agent" {
 		return peerAllowed, "" // human peer: always allowed.
 	}

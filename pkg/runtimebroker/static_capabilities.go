@@ -96,6 +96,9 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// broker-local cache bind mounts (mode M1) on supported container
 		// runtimes (ptone/scion#11027).
 		AppSnapshots: appSnapshotsSupported(rt),
+		// This broker implements POST /api/v1/agents/{agent}/app-reference and
+		// the Conduit-only deliver-app-reference callback (ptone/scion#12159).
+		ArtifactAppReferenceV1: true,
 		// This broker accepts ProvisionGitSSH over dispatch for SSH project
 		// remotes without host SSH fallback (ptone/scion#1421).
 		GitSSHKey: true,
@@ -214,6 +217,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	add(c.GitHubTokenInstallationOnly, "githubTokenInstallationOnly")
 	add(c.HubGHCredentialRef, "hubGhCredentialRef")
 	add(c.AppSnapshots, "appSnapshots")
+	add(c.ArtifactAppReferenceV1, "artifact_app_reference_v1")
 	add(c.GitSSHKey, "gitSshKey")
 	for _, p := range c.SCMSkillProviders {
 		names = append(names, SCMSkillProviderCapabilityPrefix+p)

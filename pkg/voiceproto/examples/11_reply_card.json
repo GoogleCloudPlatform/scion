@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "reply.card",
+  "epoch": 1,
+  "message_id": "msg_01JREPLY000000000000000001",
+  "sender": "build-red",
+  "project": "red",
+  "summary": "Build failed in pkg/hub/authz_test.go: expected 403, got 200.",
+  "link": "/projects/red/conversations/dm-build-red#msg_01JREPLY000000000000000001",
+  "arrival_seq": 1,
+  "playback_state": "pending"
+}

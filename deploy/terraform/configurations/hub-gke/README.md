@@ -533,7 +533,7 @@ in a **single `terraform apply`**:
   password in Terraform state or Secret Manager and are **not** members of
   `cloudsqlsuperuser`.
   1. **Shared-infra prerequisite:** apply `configurations/shared-infra` with
-     `enable_iam_authentication = true` so the shared Cloud SQL PostgreSQL 16
+     `sql_enable_iam_authentication = true` so the shared Cloud SQL PostgreSQL 16
      instance sets `cloudsql.iam_authentication = on` (a dynamic flag on
      PostgreSQL 16; confirm an in-place update with no instance restart on plan).
   2. **Hub and Relay wiring:** `modules/cloudsql-database` creates the

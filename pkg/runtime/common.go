@@ -2754,6 +2754,9 @@ var resolvedAuthPlainEnvNames = map[string]bool{
 	"ANTHROPIC_VERTEX_PROJECT_ID": true,
 	"CLOUD_ML_REGION":             true,
 	"CLAUDE_CODE_USE_VERTEX":      true,
+	"AWS_REGION":                  true,
+	"AWS_DEFAULT_REGION":          true,
+	"CLAUDE_CODE_USE_BEDROCK":     true,
 }
 
 // splitResolvedAuthEnv applies resolvedAuthEnvEntries (the Docker rules:

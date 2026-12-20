@@ -533,9 +533,13 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
     const submitBtn = page.locator('[data-create-project-submit]');
     await expect(submitBtn).toHaveAttribute('disabled', '');
 
-    // Selective import: uncheck harness-config/claude -> item stays visible in tree
-    // unchecked, its conflict drops out while template/default conflict stays editable,
-    // and re-checking it restores the conflict cleanly without 422 unknown-ID errors.
+    // Selective import: expand Contents to Import and Conflicts disclosures first, then
+    // uncheck harness-config/claude -> item stays visible in tree unchecked, its conflict
+    // drops out while template/default conflict stays editable, and re-checking it restores
+    // the conflict cleanly without 422 unknown-ID errors.
+    await page.locator('[data-import-contents-details] [part="header"]').first().click();
+    await page.locator('[data-import-conflicts-details] [part="header"]').first().click();
+
     const hcCheckbox = page.locator('[data-item-checkbox="harness-config/claude"]');
     await hcCheckbox.click();
     await expect(hcCheckbox).toBeVisible();
@@ -620,6 +624,7 @@ test.describe('P5 Project Template Bundles — User Persona E2E', () => {
 
     // Submit remains gated until executable content is acknowledged
     await expect(submitBtn).toHaveAttribute('disabled', '');
+    await page.locator('[data-import-conflicts-details] [part="header"]').first().click();
     await page.locator('[data-conflict-skip-btn="harness-config/claude"]').click();
     await page.locator('[data-ack-executable-checkbox]').click();
     await expect(submitBtn).not.toHaveAttribute('disabled', '');
@@ -1048,10 +1053,10 @@ test.describe('P6 Project Template Bundles — Admin Persona (Hub Templates View
     await expect.poll(() => capturedDryRun).not.toBeNull();
     expect(capturedDryRun).toMatchObject({ dryRun: true, asTemplate: true });
 
-    // Toggling nested sl-details (README) must NOT close the outer sl-dialog
-    const readmeDetails = dialog.locator('[data-readme-details]');
-    await expect(readmeDetails).toBeVisible();
-    await readmeDetails.locator('summary, [part="header"]').first().click();
+    // Toggling nested sl-details (Contents to Import) must NOT close the outer sl-dialog
+    const contentsDetails = dialog.locator('[data-import-contents-details]');
+    await expect(contentsDetails).toBeVisible();
+    await contentsDetails.locator('summary, [part="header"]').first().click();
     await expect(dialog).toBeVisible();
 
     // Submit still disabled before acknowledging executable content

@@ -191,6 +191,80 @@ func TestResolveVertexAIHost(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:        "auto-detect suppressed by Bedrock bearer token and AWS_REGION",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":     "my-proj",
+				"GOOGLE_CLOUD_LOCATION":    "us-east5",
+				"AWS_BEARER_TOKEN_BEDROCK": "bedrock-token",
+				"AWS_REGION":               "us-east-1",
+			},
+			wantOK: false,
+		},
+		{
+			name:        "auto-detect suppressed by truthy CLAUDE_CODE_USE_BEDROCK=1",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":    "my-proj",
+				"GOOGLE_CLOUD_LOCATION":   "us-east5",
+				"CLAUDE_CODE_USE_BEDROCK": "1",
+			},
+			wantOK: false,
+		},
+		{
+			name:        "auto-detect suppressed by truthy CLAUDE_CODE_USE_BEDROCK=true",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":    "my-proj",
+				"GOOGLE_CLOUD_LOCATION":   "us-east5",
+				"CLAUDE_CODE_USE_BEDROCK": "TRUE",
+			},
+			wantOK: false,
+		},
+		{
+			name:        "falsy CLAUDE_CODE_USE_BEDROCK=0 does not suppress vertex auto-detection",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":    "my-proj",
+				"GOOGLE_CLOUD_LOCATION":   "us-east5",
+				"CLAUDE_CODE_USE_BEDROCK": "0",
+			},
+			wantHost: "us-east5-aiplatform.googleapis.com",
+			wantOK:   true,
+		},
+		{
+			name:        "falsy CLAUDE_CODE_USE_BEDROCK=false does not suppress vertex auto-detection",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":    "my-proj",
+				"GOOGLE_CLOUD_LOCATION":   "us-east5",
+				"CLAUDE_CODE_USE_BEDROCK": "false",
+			},
+			wantHost: "us-east5-aiplatform.googleapis.com",
+			wantOK:   true,
+		},
+		{
+			name:        "Bedrock bearer token without region does not suppress vertex auto-detection",
+			harnessName: "claude",
+			env: map[string]string{
+				"GOOGLE_CLOUD_PROJECT":     "my-proj",
+				"GOOGLE_CLOUD_LOCATION":    "us-east5",
+				"AWS_BEARER_TOKEN_BEDROCK": "bedrock-token",
+			},
+			wantHost: "us-east5-aiplatform.googleapis.com",
+			wantOK:   true,
+		},
+		{
+			name:        "explicit bedrock suppresses vertex auto-detection",
+			harnessName: "claude",
+			env: map[string]string{
+				"SCION_HARNESS_SELECTED_AUTH": "bedrock",
+				"GOOGLE_CLOUD_PROJECT":        "my-proj",
+				"GOOGLE_CLOUD_LOCATION":       "us-east5",
+			},
+			wantOK: false,
+		},
+		{
 			name:        "auto-detect suppressed by Claude auth file",
 			harnessName: "claude",
 			env: map[string]string{
@@ -346,4 +420,52 @@ func TestResolveVertexAIHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveVertexAIHostWithStaged_BedrockStagedSecrets(t *testing.T) {
+	gcpEnv := map[string]string{
+		"GOOGLE_CLOUD_PROJECT":  "my-proj",
+		"GOOGLE_CLOUD_LOCATION": "us-east5",
+	}
+
+	t.Run("staged bearer token with plain AWS_REGION suppresses vertex auto-detection", func(t *testing.T) {
+		env := map[string]string{
+			"GOOGLE_CLOUD_PROJECT":  "my-proj",
+			"GOOGLE_CLOUD_LOCATION": "us-east5",
+			"AWS_REGION":            "us-east-1",
+		}
+		staged := map[string]struct{}{"AWS_BEARER_TOKEN_BEDROCK": {}}
+		host, ok, err := ResolveVertexAIHostWithStaged("claude", env, staged, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if ok || host != "" {
+			t.Errorf("got (%q, %v), want (\"\", false)", host, ok)
+		}
+	})
+
+	t.Run("staged bearer token and staged AWS_DEFAULT_REGION suppress vertex auto-detection", func(t *testing.T) {
+		staged := map[string]struct{}{
+			"AWS_BEARER_TOKEN_BEDROCK": {},
+			"AWS_DEFAULT_REGION":       {},
+		}
+		host, ok, err := ResolveVertexAIHostWithStaged("claude", gcpEnv, staged, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if ok || host != "" {
+			t.Errorf("got (%q, %v), want (\"\", false)", host, ok)
+		}
+	})
+
+	t.Run("staged bearer token without region does not suppress vertex auto-detection", func(t *testing.T) {
+		staged := map[string]struct{}{"AWS_BEARER_TOKEN_BEDROCK": {}}
+		host, ok, err := ResolveVertexAIHostWithStaged("claude", gcpEnv, staged, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !ok || host != "us-east5-aiplatform.googleapis.com" {
+			t.Errorf("got (%q, %v), want (us-east5-aiplatform.googleapis.com, true)", host, ok)
+		}
+	})
 }

@@ -226,7 +226,7 @@ describe('trajectory-atif utilities', () => {
       expect(isGzipBytes(new Uint8Array(gz))).toBe(true);
 
       const decoded = await decodeAtifPayload(new Uint8Array(gz), 'gzip');
-      expect(decoded.schema_version).toBe('ATIF-v1.8');
+      expect(decoded.schemaVersion).toBe('ATIF-v1.8');
       expect(decoded.steps).toHaveLength(3);
       expect(decoded.steps[2].message).toBe('Step message 3');
     });
@@ -472,6 +472,18 @@ describe('trajectory-atif utilities', () => {
       expect(
         buildAtifDownloadFilename('sess-01', { content_encoding: 'gzip', file_format: 'json' })
       ).toBe('sess-01.atif.json.gz');
+      expect(
+        buildAtifDownloadFilename('sess-02', { content_encoding: 'gzip', file_format: 'jsonl' })
+      ).toBe('sess-02.atif.jsonl.gz');
+      expect(
+        buildAtifDownloadFilename('sess-02', { content_encoding: 'identity', file_format: 'jsonl' })
+      ).toBe('sess-02.atif.jsonl');
+      expect(
+        buildAtifDownloadFilename('sess-03', {
+          content_encoding: 'gzip',
+          file_format: '../evil/ext',
+        })
+      ).toBe('sess-03.atif.json.gz');
       expect(
         buildAtifDownloadFilename('../evil/path?x=1', {
           content_encoding: 'identity',

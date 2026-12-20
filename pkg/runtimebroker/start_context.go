@@ -894,6 +894,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		api.EnvBrokerVersion,
 		"SCION_GIT_CLONE_URL",
 		"SCION_GIT_DEPTH",
+		api.EnvGitSparsePaths,
 	} {
 		delete(env, key)
 		delete(envCls, key)
@@ -1619,6 +1620,15 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		}
 		env["SCION_GIT_DEPTH"] = strconv.Itoa(depth)
 		classifyBrokerEnv("SCION_GIT_DEPTH", api.EnvKindPlain)
+		if len(gc.SparsePaths) > 0 {
+			encodedSparse, err := api.EncodeSparsePathsEnv(gc.SparsePaths)
+			if err != nil {
+				span.SetStatus(codes.Error, "invalid gitClone.sparsePaths")
+				return nil, &startContextError{Status: http.StatusBadRequest, Message: fmt.Sprintf("invalid gitClone.sparsePaths: %v", err)}
+			}
+			env[api.EnvGitSparsePaths] = encodedSparse
+			classifyBrokerEnv(api.EnvGitSparsePaths, api.EnvKindPlain)
+		}
 		// The project's recorded remote, as the hub sent it: sciontool init
 		// offers the git token to the clone only when the clone URL names it.
 		// Relayed unchanged; without it the clone gets no token.
@@ -2826,6 +2836,7 @@ func resolveWorktreeProvision(in worktreeProvisionInput) worktreeProvisionResult
 	fullCloneDepth := 0
 	gcCopy := *in.GitClone
 	gcCopy.Depth = &fullCloneDepth
+	gcCopy.SparsePaths = nil
 
 	return worktreeProvisionResult{
 		ShouldProvision: true,

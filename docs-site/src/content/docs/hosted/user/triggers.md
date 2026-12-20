@@ -20,7 +20,7 @@ A trigger pipeline moves through five resources (defined in the [Glossary](/scio
 1. **Source** — an origin that emits events into a project's inbox. For general webhooks, a source is a project-owned **webhook endpoint** (`source_kind: "webhook"`). Projects can also attach triggers to a GitHub App repository source (`source_kind: "github"`, gated on `hub.github_triggers`) or a Jira Cloud source (`source_kind: "jira"`, gated on `hub.jira_integration` and `hub.jira_triggers`).
 2. **Event** — an immutable inbox record (`trigger_events`) captured when a source delivers a verified request. Events are retained for 7 days and processed asynchronously through the Hub's durable queue (`trigger.event`).
 3. **Trigger** — a project-scoped rule attached to a source. It filters events by `types` and an optional ordered list of **rule elements** (`where`), optionally derives a concurrency **subject**, and executes one or more ordered **actions** under the authoring principal's recorded authority.
-4. **Action** — the operation performed when a trigger matches: `message` (deliver an event envelope to an agent), `dispatch_agent` (create and start an agent from a template), `exec` (run a command over Conduit), or `github.comment` (for GitHub App sources). A single trigger can run up to **8 ordered actions** per matched event.
+4. **Action** — the operation performed when a trigger matches: `message` (deliver an event envelope to an agent), `dispatch_agent` (create and start an agent from a template), `exec` (run a command over Conduit), `github.comment` (for GitHub App sources), or `react` (add an emoji reaction on a chat message for `--chat` sources). A single trigger can run up to **8 ordered actions** per matched event.
 5. **Fire** — one execution attempt of one action of a trigger for a specific event (`trigger_fires`, unique per `(event_id, trigger_id, action_index)`). A fire moves from a non-terminal status (`coalescing`, `deferred`, `firing`, or `waiting` when queued offline) to a terminal status: `fired`, `skipped`, `failed`, `refused`, or `expired`.
 
 ## Webhook Endpoints
@@ -189,7 +189,7 @@ CEL expressions are compiled at authoring time against:
 | `event.lists` | `map<string, list<string>>` (used by GitHub App and Jira Cloud triggers, e.g. `event.lists.labels`, `event.lists.mentions`) |
 | `event.payload` | dynamic JSON map/value (**inline bodies ≤ 64 KiB only**; `has(event.payload)` is `false` for overflow bodies) |
 | `event.actor`, `event.target` | typed objects (`trigger_chat.End`), present on `chat` source events (`has(event.actor)` / `has(event.target)` are `false` otherwise) |
-| `event.message` | typed object (`trigger_chat.Message`, including `event.message.context.{conversation,mentions,delivery}` and `event.message.reaction`), present on `chat` source events |
+| `event.message` | typed object (`trigger_chat.Message`, including `event.message.context.{conversation,mentions,delivery}`, `event.message.addressee.{agent_ids,basis}`, and `event.message.reaction`), present on `chat` source events |
 | `trigger.id`, `trigger.name`, `trigger.project_id` | strings (`map<string, dyn>`) |
 
 Guard optional fields with `has(...)` (for example `has(event.payload) && has(event.payload.env) && event.payload.env == "prod"`) so absent keys evaluate cleanly instead of skipping as `missing_input`. `matches()` accepts literal RE2 patterns only; run it on `event.attributes.<k>` or a single `event.payload.<field>`, not the entire payload.
@@ -410,6 +410,30 @@ Runs a command (`argv`, executed directly via `execve` with no shell) inside a r
 - **Context via `SCION_TRIGGER_CONTEXT`:** the Hub passes fixed JSON (`event_id`, `trigger_id`, `fire_id`, plus opt-in `subject` and allow-listed `attributes` via `contextAttributes`, ≤ 16 KiB total) in the `SCION_TRIGGER_CONTEXT` environment variable. Requires a `sciontool` advertising `exec_context.v1`.
 - **Argv redaction:** `command` is revealed in API/CLI responses only to callers holding live `agent.attach` on the target; other readers see `commandRedacted: true`, `argc`, and `commandSha256`. Command output is never stored.
 
+### `react` action
+
+Adds an emoji reaction to the triggering chat message on behalf of each resolved addressee agent (requires a `--chat` source and `trigger.react_as_agent`, granted by default to project owners, project admins, and hub admins; agents cannot author `react` triggers).
+
+```bash
+scion trigger create --name ack-chat --chat <conversation-id> \
+  --where 'event.attributes.origin == "user" && event.attributes.addressee_basis != "none"' \
+  --action react --emoji 👍
+```
+
+When the rule ends with a System One `choice` classification question, map each non-abstain answer ID to an emoji with repeatable `--by-answer <answer>=<emoji>` flags (or the `by_answer` map in the API):
+
+```bash
+scion trigger create --name auto-react-chat --chat <conversation-id> \
+  --where 'event.attributes.origin == "user" && event.attributes.addressee_basis != "none"' \
+  --where-file ./choice-rule.json \
+  --action react --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+```
+
+- **Emoji (`--emoji`) and answer mapping (`--by-answer`):** at least one of `--emoji` or `--by-answer` is required. Each emoji must be a supported glyph or shortcode (for example `👍` or `+1`); templating is not permitted. `--by-answer` accepts up to 12 entries whose keys are lowercase option IDs (`[a-z0-9][a-z0-9_-]{0,63}`).
+- **Answer resolution and fallback semantics:** when `by_answer` is set, the Hub looks up the classifier's chosen answer ID in `by_answer` and reacts with that emoji. If the classifier answer is not in `by_answer`, the action falls back to `emoji` when set, or refuses the fire (`unmapped_answer`) when omitted. If no classifier answer is available (for example, a non-classifier rule or non-success classification), the action falls back to `emoji` on the first attempt when set, or refuses (`no_match_answer`). On a delivery retry where match provenance is unavailable, a `by_answer` action always refuses (`no_match_answer`) without falling back so retries never add a second, different emoji.
+- **Addressee resolution & bounds:** resolves addressee agents from `event.message.addressee.agent_ids` (all active mentioned agents in first-mention order, deduplicated, or the conversation's active default agent when no agent was mentioned). At most **8** agents react per fire; any extra mentioned agents beyond that limit are skipped without failing earlier agents. Each applied reaction performs one idempotent reaction write, records one conversation history entry, and sends rate-limited reaction notices to the usual authorized recipients, with each acting agent's live participation and message-mode standing re-checked at fire time. When a rule uses a classifier, evaluation runs at most **one classifier call per message per matching trigger** regardless of how many agents are addressed. One trigger produces at most one emoji per message per addressee; a separate trigger with a different map may add another emoji, bounded by the supported reaction set and conversation rate limits.
+- **No self-triggering loops:** `react` acts only on user-origin text-message events (`chat.message.text`); reaction events and non-user events are refused, so a trigger-applied reaction cannot re-trigger `react`.
+
 ### `github.comment` action
 
 Posts a comment on the triggering GitHub issue, pull request, or review comment thread (requires a `--github` source and `hub.github_triggers`). Pass `--comment <template>` (and optionally `--reply-in-thread` to reply inside a pull request review thread).
@@ -524,6 +548,8 @@ Trigger presets compile validated event types, CEL match rules, and subject poli
 | `scion trigger preset list [--source github\|jira\|chat\|agent_lifecycle]` | List available server-defined trigger presets. |
 | `scion trigger preset show <id>` | Inspect a preset's description, supported action kinds, and field schema (types, defaults, enums). |
 | `scion trigger preset apply <id>` | Compile a preset on the Hub and create a trigger (or preview with `--dry-run`). |
+
+When using a scoped user access token, `scion trigger preset apply` (and `POST /api/v1/trigger-presets/compile` with `project_id`) requires `project:read` in addition to `trigger:create` (and any action-specific trigger scope).
 
 Built-in GitHub presets:
 

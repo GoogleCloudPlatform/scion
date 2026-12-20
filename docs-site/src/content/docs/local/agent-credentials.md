@@ -63,10 +63,13 @@ map — determines which credential wins when several are present.
 
 When Scion picks the auth type before provisioning (at agent start, and in
 the broker's preflight check, which use the same auto-detect), a file
-credential normally wins over an environment variable. One exception: for harnesses whose
-default auth type is `api-key` (Claude, Gemini CLI, Grok Build, Hermes), an API
-key in the environment wins over a `gcloud-adc` file credential, matching their
-`provision.py` order. Every other file credential still wins.
+credential normally wins over an environment variable. Two exceptions match
+the harness `provision.py` order: for harnesses whose default auth type is
+`api-key` (Claude, Gemini CLI, Grok Build, Hermes), an API key in the
+environment wins over a `gcloud-adc` file credential; and for Claude, an
+`AWS_BEARER_TOKEN_BEDROCK` token in the environment wins over both
+`~/.claude/.credentials.json` (`auth-file`) and `gcloud-adc` (`vertex-ai`).
+Every other file credential still wins.
 
 ### Source precedence
 
@@ -87,7 +90,7 @@ served by Scion's in-container GCP metadata server.
 Each harness declares its own precedence among *methods*. For example, Hermes selects the first
 present of `ANTHROPIC_API_KEY` > `OPENAI_API_KEY` > `GOOGLE_API_KEY`; Copilot uses
 `COPILOT_GITHUB_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN`; Claude uses `ANTHROPIC_API_KEY` >
-`CLAUDE_CODE_OAUTH_TOKEN` > auth-file > `vertex-ai`. See the per-harness sections in
+`AWS_BEARER_TOKEN_BEDROCK` > `CLAUDE_CODE_OAUTH_TOKEN` > auth-file > `vertex-ai`. See the per-harness sections in
 [Supported Agent Harnesses](/scion/supported-harnesses/).
 :::
 
@@ -159,13 +162,14 @@ The available explicit authentication types are:
 - **Provider API Key** (`api-key`): Direct API key authentication.
 - **OAuth Token** (`oauth-token`): A raw OAuth token injected via an environment variable (e.g. Claude's `CLAUDE_CODE_OAUTH_TOKEN`).
 - **Vertex Model Garden** (`vertex-ai`): Google Cloud Vertex AI using Application Default Credentials (ADC).
+- **AWS Bedrock** (`bedrock`): Amazon Bedrock API token authentication (`AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`).
 - **Harness specific credential file** (`auth-file`): A credential file native to the harness, such as an OAuth credentials file.
 
 Not every harness supports every type — see the
 [auth capability matrix](/scion/supported-harnesses/#feature-capability-matrix).
 
 :::note
-Scion translates these universal explicit auth types to harness-native values internally. You should always use the universal values (`api-key`, `oauth-token`, `vertex-ai`, `auth-file`) in your Scion configuration.
+Scion translates these universal explicit auth types to harness-native values internally. You should always use the universal values (`api-key`, `oauth-token`, `vertex-ai`, `bedrock`, `auth-file`) in your Scion configuration.
 :::
 
 ---
@@ -282,6 +286,32 @@ In addition to Vertex AI and OAuth refresh tokens, the Antigravity harness suppo
 
 :::caution[Defensive Auth Protection]
 To prevent auth state corruption across container restarts, Scion implements a strict defensive guard rejecting known harness implementation names (e.g., `container-script`) from being stored or written as authentication types into `opts.HarnessAuth` or `scion-agent.json`. This ensures that previous backfill scripts or configurations cannot accidentally pollute the agent's authentication setup and cause self-perpetuating "not logged in" errors on subsequent runs.
+:::
+
+### AWS Bedrock (`bedrock`)
+
+Uses Amazon Bedrock API token authentication for the Claude harness, matching Claude Code's native Bedrock environment behavior.
+
+**Required Sources:**
+- `AWS_BEARER_TOKEN_BEDROCK`: Your Amazon Bedrock API key / bearer token (handled as a secret and never logged or emitted into plain runtime environment variables).
+- `AWS_REGION`: The AWS region (for example `us-east-1`). `AWS_DEFAULT_REGION` is accepted as an alternative (`AWS_REGION` wins when both are set, with a warning if they differ).
+
+**Workstation Setup:**
+```bash
+export AWS_BEARER_TOKEN_BEDROCK="ABSK..."
+export AWS_REGION="us-east-1"
+scion start --harness claude my-agent
+```
+
+**Hub Setup:**
+```bash
+scion hub secret set AWS_BEARER_TOKEN_BEDROCK "ABSK..."
+scion hub env set AWS_REGION "us-east-1"
+scion start --harness claude --harness-auth bedrock my-agent
+```
+
+:::tip[Claude Bedrock Environment Translation]
+For the Claude harness in `bedrock` mode, the container-side provisioner sets `CLAUDE_CODE_USE_BEDROCK=1`, injects `AWS_BEARER_TOKEN_BEDROCK` from its staged secret file, and exports the resolved region as `AWS_REGION` (including when sourced from `AWS_DEFAULT_REGION`). Setting `AWS_BEARER_TOKEN_BEDROCK` auto-detects `bedrock` mode during preflight (`AWS_REGION` and `CLAUDE_CODE_USE_BEDROCK` alone do not trigger Bedrock auto-detection; any ambient `CLAUDE_CODE_USE_BEDROCK` in the launch environment is stripped so the container provisioner owns the flag cleanly across all auth modes).
 :::
 
 ### Harness specific credential file (`auth-file`)

@@ -1,0 +1,6 @@
+{
+  "description": "Action.output must exclude 'action' ContentPart references (OutputContentPart).",
+  "rules": [
+    "invalid-content-part"
+  ]
+}

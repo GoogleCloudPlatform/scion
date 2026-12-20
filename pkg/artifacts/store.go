@@ -902,7 +902,7 @@ type Store interface {
 	ListHTMLPending(ctx context.Context, artifactID, authorKind, authorRef string, viewedSeq *int, now time.Time) ([]HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, in HTMLSubmitInput) (HTMLSubmitResult, error)
 	GetHTMLSubmitReceipt(ctx context.Context, artifactID, actorKind, actorRef, operationID, requestDigest string) (HTMLSubmitResult, bool, error)
-	SetHTMLThreadState(ctx context.Context, artifactID, threadID, state string, expectedRev int, actorKind, actorRef string, canPublish bool, now time.Time) (HTMLThread, int64, bool, error)
+	SetHTMLThreadState(ctx context.Context, in SetHTMLThreadStateInput) (SetHTMLThreadStateResult, error)
 	GetHTMLDiscussionRevision(ctx context.Context, artifactID string) (int64, int, error)
 	ListHTMLThreads(ctx context.Context, q HTMLThreadQuery) ([]HTMLThreadSummary, *HTMLThreadCursor, error)
 	GetHTMLThread(ctx context.Context, artifactID, threadID string, afterOrdinal, limit int) (HTMLThread, []HTMLComment, bool, error)
@@ -915,6 +915,29 @@ type Store interface {
 	DeleteHTMLPresence(ctx context.Context, artifactID, principalKind, principalRef, tabID string) error
 	ListHTMLPresence(ctx context.Context, artifactID string, now time.Time) ([]HTMLPresenceRow, error)
 	ReapExpiredHTMLDiscussion(ctx context.Context, now time.Time) (int, error)
+
+	// Interactive artifact apps (ptone/scion#12159).
+	FinalizeVersionWithApp(ctx context.Context, artifactID string, seq int, claim time.Time, extra []File, base int, appDecl *AppVersionDecl) (*Artifact, FinalizeEffects, error)
+	GetAppVersion(ctx context.Context, artifactID string, seq int) (*AppVersion, error)
+	GetAppVersionByID(ctx context.Context, versionID string) (*AppVersion, error)
+	AdmitAppRequest(ctx context.Context, in AdmitAppRequestInput) (*AppRequest, bool, error)
+	GetAppRequest(ctx context.Context, artifactID, requestID string) (*AppRequest, error)
+	GetAppRequestByOperation(ctx context.Context, artifactID, viewerID, operationID string) (*AppRequest, error)
+	ListViewerAppRequests(ctx context.Context, artifactID, versionID, viewerID string, limit int, beforeCreatedAt *time.Time, beforeID string) ([]AppRequest, bool, error)
+	ListEligibleAppTargets(ctx context.Context, now time.Time, limit int) ([]string, error)
+	ClaimNextAppRequest(ctx context.Context, targetAgentID, runID, brokerID string, leaseTTL time.Duration, now time.Time) (*AppRequest, error)
+	MarkAppRequestSent(ctx context.Context, requestID, leaseID string, expectedRevision int, now time.Time) (bool, error)
+	DeferAppRequestClaim(ctx context.Context, requestID, leaseID string, nextAttemptAt time.Time) (bool, error)
+	RecordAppRequestAmbiguousAttempt(ctx context.Context, requestID, leaseID string, maxAttempts int, nextAttemptAt, now time.Time) (failed bool, updated bool, err error)
+	FailClaimedAppRequest(ctx context.Context, requestID, leaseID, errorCode string, now time.Time) (bool, error)
+	FailOrCancelAppRequest(ctx context.Context, requestID string, expectedRevision int, state, errorCode string, now time.Time) (bool, error)
+	ReserveAppRequestRelay(ctx context.Context, requestID, deliveryID, leaseID, brokerID, runID string, now time.Time) (alreadySent bool, newRev int, err error)
+	FetchAppRequestForOwner(ctx context.Context, artifactID, requestID, ownerAgentID string, now time.Time) (*AppRequest, error)
+	RespondAppRequest(ctx context.Context, artifactID, requestID, ownerAgentID, canonicalResultJSON, errorCode, responseDigest string, now time.Time) (*AppRequest, bool, error)
+	RecoverExpiredAppLeases(ctx context.Context, now time.Time, maxAttempts int, limit int) (int, error)
+	SweepExpiredAppRequests(ctx context.Context, now time.Time, limit int) (int, error)
+	ScrubCompletedAppRequests(ctx context.Context, cutoff, now time.Time, limit int) (int, error)
+	DeleteOldAppReceipts(ctx context.Context, cutoff time.Time, limit int) (int, error)
 }
 
 // FinalizeEffects reports review-request and draft side effects committed

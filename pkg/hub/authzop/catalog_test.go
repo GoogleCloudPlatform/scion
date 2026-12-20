@@ -351,6 +351,10 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// trigger action at rule save/update and fire time (Stage 3 G3-action,
 		// ptone/scion#8090), NonRouteUse only.
 		"github_trigger.comment": "Checked by the github.comment trigger action at rule save/update and fire time (Stage 3 G3-action, ptone/scion#8090), NonRouteUse only",
+		// Chat trigger react-as-agent permission — checked by the react
+		// trigger action at rule save/update and fire time (ptone/scion#12066),
+		// NonRouteUse only.
+		"trigger.react_as_agent": "Checked by the react chat trigger action at rule save/update and fire time (ptone/scion#12066), NonRouteUse only",
 		// Direct rule authoring permission for agent principals across triggers
 		// and message policies (ptone/scion#10464, enforced for triggers in #10466).
 		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464/#10466), NonRouteUse only; checked inline by agentAuthoringFlip, D2/re-attribution hooks, and M1 fire-time authority gates",
@@ -360,6 +364,7 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// hold applies or the agent is held, not as a route base permission
 		// (Tokenomics P6.2, ptone/scion#9254).
 		"project.trajectory.force_delete": "Checked inline within agent.lifecycle.delete when force=true overrides trajectory capture custody hold, not a route base permission (ptone/scion#9254)",
+		"artifact.app.publish":            "Checked inline within artifact.version.finalize when explicit {\"app\":true} opt-in is requested by the owning agent, not a separate route base permission (ptone/scion#12159)",
 	}
 
 	var unconsumed []string
@@ -1394,6 +1399,7 @@ var domainResourceCompatibility = map[string][]string{
 	"trigger":             {"ResourceTrigger"},
 	"webhookendpoint":     {"ResourceWebhookEndpoint"},
 	"chat":                {"ResourceProject", "ResourceInbox", "ResourceAgent"},
+	"delegate":            {"ResourceAgent", "ResourceInbox"},
 	"env":                 {"ResourceProject", "ResourceHub"},
 	"artifact":            {"ResourceArtifact"},
 	"inbox":               {"ResourceInbox"},

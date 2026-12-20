@@ -1,0 +1,3 @@
+{
+  "description": "Valid events stream carrying explicit null values inside opaque Action.arguments and extensions JSON objects."
+}

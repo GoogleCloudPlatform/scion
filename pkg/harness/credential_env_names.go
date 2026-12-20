@@ -44,6 +44,8 @@ var nonSecretAuthEnvNames = [...]string{
 	"VERTEXAI_PROJECT",
 	"VERTEX_LOCATION",
 	"SCION_METADATA_PROJECT_ID",
+	"AWS_REGION",
+	"AWS_DEFAULT_REGION",
 }
 
 func isNonSecretAuthEnvName(name string) bool {

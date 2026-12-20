@@ -25,6 +25,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 
 import {
   createHTMLPending,
@@ -58,7 +59,7 @@ import type {
 } from '../../client/artifacts-html.js';
 import { checkArtifactMentions } from '../../client/artifacts.js';
 import type { MentionPrincipalRef, MentionsCheckResponse } from '../../client/artifacts.js';
-import { findQuoteInBlockText } from './html-review-bridge.js';
+import { cleanFrameDisplayText, findQuoteInBlockText } from './html-review-bridge.js';
 import type {
   HTMLBlockTextEvent,
   HTMLGeometryEvent,
@@ -67,6 +68,8 @@ import type {
   HTMLSelectionEvent,
   HTMLTextSelectionEvent,
 } from './html-review-bridge.js';
+import type { HTMLTargetScope } from './html-review-loader.js';
+import { formatHTMLAuthorLabel, formatHTMLOpeningExcerpt } from './html-review-overlay.js';
 import type { Agent } from '../../shared/types.js';
 import type { MentionMember } from '../shared/chat/mention-autocomplete.js';
 import { formatInstant } from '../../utils/time.js';
@@ -81,6 +84,8 @@ const MAX_SUBMIT_MENTIONS = 10;
 interface UnsavedDraft {
   kind: 'root' | 'reply';
   targetLabel: string;
+  targetBadge?: string | undefined;
+  quote?: string | undefined;
   body: string;
   mentions?: HTMLMention[] | undefined;
   error: string;
@@ -97,6 +102,7 @@ interface PendingAck {
 interface PendingTargetChoice {
   heading: string;
   description: string;
+  disclosureQuote?: string | undefined;
   options: Array<{
     label: string;
     badge: string;
@@ -164,8 +170,12 @@ export class ScionHtmlReviewPanel extends LitElement {
   @property({ type: String }) ownerLabel = 'the artifact owner';
   @property({ type: Boolean }) armed = false;
   @property({ type: Boolean }) helperReady = false;
+  @property({ type: Boolean }) hasVisibleLayout = false;
+  @property({ type: Boolean, reflect: true }) expanded = false;
+  @property({ type: String }) initialThreadId = '';
   @property({ type: String }) themeChoice: HTMLReviewThemeChoice = 'system';
   @property({ type: Boolean }) mentionsEnabled = false;
+  @property({ type: Boolean }) appVersion = false;
   @property({ attribute: false }) activeTextSelection: HTMLTextSelectionEvent | null = null;
   @property({ attribute: false }) agents: Agent[] = [];
   @property({ attribute: false }) members: MentionMember[] = [];
@@ -174,6 +184,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private error = '';
   @state() private reconnecting = false;
   @state() private discussion: HTMLDiscussionResponse | null = null;
+  @state() private openThreadsCache: HTMLThreadSummaryDTO[] = [];
   @state() private pendingItems: HTMLPendingItem[] = [];
   @state() private pendingCurrentSeq = 0;
   @state() private activeThread: HTMLThreadDetailResponse | null = null;
@@ -198,6 +209,16 @@ export class ScionHtmlReviewPanel extends LitElement {
   @state() private leavePromptReason: 'collapse' | 'version' | 'navigate' = 'collapse';
   @state() private leaveConfirmDiscard = false;
 
+  @state() private targetScope: HTMLTargetScope | null = null;
+  @state() private scopedExtraThreads: Record<string, HTMLThreadSummaryDTO> = {};
+  private preScopeSnapshot: {
+    stateFilter: 'open' | 'closed';
+    mineFilter: boolean;
+    scrollTop: number;
+  } | null = null;
+  private scopedListScrollTop = 0;
+  private scopedLastFocusedThreadId: string | null = null;
+
   @query('scion-review-note-dialog') private noteDialog?: ScionReviewNoteDialog;
   @query('scion-review-submit-dialog') private submitDialog?: ScionReviewSubmitDialog;
 
@@ -208,6 +229,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   private presenceArtifactId = '';
   private loadGen = 0;
   private initialLoadDone = false;
+  private initialThreadConsumed = false;
   private leaveResolve: ((allow: boolean) => void) | null = null;
 
   static override styles = css`
@@ -216,6 +238,44 @@ export class ScionHtmlReviewPanel extends LitElement {
       flex-direction: column;
       gap: 0.75rem;
       min-width: 0;
+    }
+    :host([expanded]) {
+      height: 100%;
+      min-height: 0;
+      gap: 0;
+    }
+    :host([expanded]) .gutter {
+      max-height: none;
+      flex: 1;
+      min-height: 0;
+      border-radius: 0;
+      border-top: none;
+      border-right: none;
+    }
+    :host([expanded]) .toolbar {
+      border-radius: 0;
+      border-right: none;
+      border-bottom: none;
+    }
+    .pending-target-btn {
+      all: unset;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      width: 100%;
+      text-align: left;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+    .pending-target-btn:hover .card-target {
+      color: var(--scion-primary);
+    }
+    .pending-target-btn:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
     }
     .sr-only {
       position: absolute;
@@ -231,7 +291,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     .gutter {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
-      background: var(--scion-surface);
+      background: var(--scion-bg);
       padding: 0.75rem;
       display: flex;
       flex-direction: column;
@@ -312,6 +372,73 @@ export class ScionHtmlReviewPanel extends LitElement {
       flex-direction: column;
       gap: 0.35rem;
     }
+    .card.thread-card:hover {
+      border-color: var(--scion-border-hover);
+    }
+    .card-footer {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      margin-top: 0.25rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+    .card-reply-count {
+      font-weight: 500;
+    }
+    .thread-detail {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .thread-detail-header {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--scion-border);
+    }
+    .thread-message {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      padding-top: 0.5rem;
+    }
+    .thread-message + .thread-message {
+      border-top: 1px solid var(--scion-border);
+    }
+    .detail-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-top: 0.25rem;
+    }
+    .reopen-hint {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      margin: 0.15rem 0 0 0;
+    }
+    .target-scope-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      padding-bottom: 0.35rem;
+      border-bottom: 1px solid var(--scion-border);
+    }
+    .target-scope-heading {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      margin: 0;
+    }
+    .target-scope-heading:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
+    }
     .card.pending {
       border-style: dashed;
     }
@@ -342,6 +469,11 @@ export class ScionHtmlReviewPanel extends LitElement {
     .card-meta {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
+    }
+    .card-author {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text-secondary);
     }
     .anchor-badge {
       display: inline-flex;
@@ -525,6 +657,11 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-text-muted);
       margin: 0;
     }
+    .notice-msg[data-selection-notice]:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
+    }
     .presence-disclosure {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
@@ -593,15 +730,27 @@ export class ScionHtmlReviewPanel extends LitElement {
       color: var(--scion-primary);
       font-weight: 500;
     }
-    @media (max-width: 768px) {
+    @media (max-width: 960px) {
+      :host {
+        height: 100%;
+        min-height: 0;
+        gap: 0;
+      }
       .gutter {
-        max-height: 45vh;
-        border-radius: var(--scion-radius) var(--scion-radius) 0 0;
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        border-radius: 0;
+        border-top: none;
+        border-right: none;
+        border-left: none;
       }
       .toolbar {
-        position: sticky;
-        bottom: 0;
-        z-index: 10;
+        flex-shrink: 0;
+        border-radius: 0;
+        border-right: none;
+        border-left: none;
+        border-bottom: none;
       }
     }
   `;
@@ -661,9 +810,11 @@ export class ScionHtmlReviewPanel extends LitElement {
     ) {
       const artifactChanged = changed.has('artifactId');
       this.discussion = null;
+      this.openThreadsCache = [];
       this.activeThread = null;
       this.quoteChanged = false;
       this.targetChoice = null;
+      this.clearTargetScope(false);
       this.initialLoadDone = false;
       this.teardownLive();
       void this.refreshAll(true);
@@ -675,6 +826,15 @@ export class ScionHtmlReviewPanel extends LitElement {
       } else {
         this.startPresence();
       }
+    }
+    if (
+      changed.has('discussion') ||
+      changed.has('openThreadsCache') ||
+      changed.has('pendingItems') ||
+      changed.has('activeThread') ||
+      changed.has('busy')
+    ) {
+      this.emitStateSnapshot();
     }
   }
 
@@ -774,6 +934,22 @@ export class ScionHtmlReviewPanel extends LitElement {
     resolve?.(allow);
   }
 
+  /**
+   * Resolves the visible target label for an anchor. On interactive app
+   * versions, restricts shared labels strictly to verified public labels from
+   * `scion-review.json` and file names (never live DOM excerpts).
+   */
+  private publicAnchorLabel(anchor: HTMLAnchor, fallbackKindLabel?: string): string {
+    if (this.appVersion) {
+      if (anchor.tag) {
+        const verified = this.findTarget(anchor.tag, anchor.file);
+        if (verified) return verified.label || verified.file;
+      }
+      return anchor.file || this.entryPath;
+    }
+    return anchor.label || anchor.tag || fallbackKindLabel || anchor.file;
+  }
+
   /** Called by artifact-detail when the sandboxed iframe reports an element selection. */
   async handleFrameSelection(sel: HTMLSelectionEvent): Promise<void> {
     if (!this.discussion?.allowedActions.canComment) return;
@@ -788,10 +964,10 @@ export class ScionHtmlReviewPanel extends LitElement {
             file: target.file,
             tag: target.tag,
             label: target.label,
-            excerpt: sel.excerpt,
+            excerpt: this.appVersion ? undefined : sel.excerpt,
           },
           `Follows this element · ${target.label}`,
-          sel.excerpt
+          this.appVersion ? undefined : sel.excerpt
         );
         return;
       }
@@ -803,8 +979,12 @@ export class ScionHtmlReviewPanel extends LitElement {
       file: sel.file,
       elementPath: sel.elementPath,
       point: sel.point,
-      label: sel.elementPath && sel.elementPath.length > 0 ? 'Untagged element' : 'Page area',
-      excerpt: sel.excerpt,
+      label: this.appVersion
+        ? sel.file
+        : sel.elementPath && sel.elementPath.length > 0
+          ? 'Untagged element'
+          : 'Page area',
+      excerpt: this.appVersion ? undefined : sel.excerpt,
     };
     const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
     if (nearest) {
@@ -821,7 +1001,7 @@ export class ScionHtmlReviewPanel extends LitElement {
               file: nearest.file,
               tag: nearest.tag,
               label: nearest.label,
-              excerpt: sel.nearestTagExcerpt || sel.excerpt,
+              excerpt: this.appVersion ? undefined : sel.nearestTagExcerpt || sel.excerpt,
             },
           },
           {
@@ -834,14 +1014,32 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Choose whether to follow the nearest tagged container or comment on the untagged element.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
     await this.composeNewRoot(
       untaggedAnchor,
       'Not following · No durable tag (stays open in Detached after a republish)',
-      sel.excerpt
+      this.appVersion ? undefined : sel.excerpt
     );
+  }
+
+  private async focusTargetChoice(): Promise<void> {
+    await this.updateComplete;
+    const choiceCard = this.shadowRoot?.querySelector('.card.choice') as HTMLElement | null;
+    choiceCard?.scrollIntoView({ block: 'nearest' });
+    const firstBtn = choiceCard?.querySelector('sl-button, button') as HTMLElement | null;
+    firstBtn?.focus();
+  }
+
+  private async focusSelectionNotice(): Promise<void> {
+    await this.updateComplete;
+    const noticeEl = this.shadowRoot?.querySelector(
+      '[data-selection-notice]'
+    ) as HTMLElement | null;
+    noticeEl?.scrollIntoView({ block: 'nearest' });
+    noticeEl?.focus();
   }
 
   /**
@@ -854,6 +1052,7 @@ export class ScionHtmlReviewPanel extends LitElement {
     if (sel.tooLong) {
       this.notice = `Selection is too long (${sel.scalarLength ?? '>1024'} characters). Please select up to 1,024 characters.`;
       this.announce(this.notice);
+      await this.focusSelectionNotice();
       return;
     }
     if (sel.multiBlock && sel.file) {
@@ -868,7 +1067,7 @@ export class ScionHtmlReviewPanel extends LitElement {
             file: nearest.file,
             tag: nearest.tag,
             label: nearest.label,
-            excerpt: sel.excerpt,
+            excerpt: this.appVersion ? undefined : sel.excerpt,
           },
         });
       }
@@ -879,8 +1078,8 @@ export class ScionHtmlReviewPanel extends LitElement {
           kind: 'element',
           file: sel.file,
           elementPath: sel.elementPath,
-          label: 'Enclosing element',
-          excerpt: sel.excerpt,
+          label: this.appVersion ? sel.file : 'Enclosing element',
+          excerpt: this.appVersion ? undefined : sel.excerpt,
         },
       });
       this.targetChoice = {
@@ -892,12 +1091,73 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Selection spans multiple blocks. Choose the enclosing element or select within one block.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
     if (!sel.file || !sel.quote || sel.startOffset === undefined || sel.endOffset === undefined) {
       return;
     }
+    const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
+
+    // On interactive app versions, never save a selected text quote — even
+    // privately — without showing the exact proposed disclosure outside the
+    // frame and getting explicit affirmative consent. If declined, fall back to
+    // a public tag or page anchor only (no quote, no live excerpt).
+    if (this.appVersion) {
+      const approvedTextAnchor: HTMLAnchor = {
+        kind: 'text',
+        file: sel.file,
+        elementPath: sel.elementPath,
+        quote: sel.quote,
+        prefix: sel.prefix ?? '',
+        suffix: sel.suffix ?? '',
+        startOffset: sel.startOffset,
+        endOffset: sel.endOffset,
+        tag: nearest?.tag,
+        label: nearest ? nearest.label : sel.file,
+        quoteConsent: true,
+      };
+      const publicFallbackAnchor: HTMLAnchor = nearest
+        ? {
+            kind: 'element',
+            file: nearest.file,
+            tag: nearest.tag,
+            label: nearest.label,
+          }
+        : {
+            kind: 'page',
+            file: sel.file,
+            label: sel.file,
+          };
+      this.targetChoice = {
+        heading: 'Confirm text quote disclosure',
+        description:
+          'This artifact is an interactive app. Selected text may contain private output and will be saved with your comment if you approve it below. Decline to comment on the public anchor only.',
+        disclosureQuote: sel.quote,
+        options: [
+          {
+            label: 'Include quote (confirm disclosure)',
+            badge: nearest ? `Follows ${nearest.label}` : `Only on v${this.viewedSeq}`,
+            anchor: approvedTextAnchor,
+            quote: sel.quote,
+          },
+          {
+            label: nearest
+              ? `Decline quote · use ${nearest.label}`
+              : 'Decline quote · use page anchor',
+            badge: nearest ? 'Follows this element' : 'Page comment',
+            anchor: publicFallbackAnchor,
+          },
+        ],
+      };
+      this.announce(
+        'Confirm whether to disclose the selected text quote in a comment, or decline to use a public anchor only.'
+      );
+      await this.focusTargetChoice();
+      return;
+    }
+
     const localTextAnchor: HTMLAnchor = {
       kind: 'text',
       file: sel.file,
@@ -909,7 +1169,6 @@ export class ScionHtmlReviewPanel extends LitElement {
       endOffset: sel.endOffset,
       excerpt: sel.quote.slice(0, 240),
     };
-    const nearest = sel.nearestTag ? this.findTarget(sel.nearestTag, sel.file) : undefined;
     if (nearest) {
       this.targetChoice = {
         heading: 'Comment on selected text',
@@ -948,6 +1207,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.announce(
         'Choose whether to follow the tagged container or keep the text comment on this version.'
       );
+      await this.focusTargetChoice();
       return;
     }
 
@@ -1043,6 +1303,22 @@ export class ScionHtmlReviewPanel extends LitElement {
       });
       if (gen !== this.loadGen) return;
       this.discussion = disc;
+      if (this.stateFilter === 'open' && !this.mineFilter) {
+        this.openThreadsCache = disc.threads;
+      } else {
+        // Keep openThreadsCache synced so persistent inline marks stay accurate
+        // even while the user browses Closed or Mine in the gutter.
+        try {
+          const openDisc = await getHTMLDiscussion(this.artifactId, this.viewedSeq, {
+            state: 'open',
+            mine: false,
+          });
+          if (gen !== this.loadGen) return;
+          this.openThreadsCache = openDisc.threads;
+        } catch {
+          // Retain previous openThreadsCache if background open-list fetch fails.
+        }
+      }
       if (disc.allowedActions.canComment) {
         // Load all caller pending items across versions so earlier drafts
         // surface with warnings on newer publications.
@@ -1067,13 +1343,32 @@ export class ScionHtmlReviewPanel extends LitElement {
         );
         if (gen !== this.loadGen) return;
         this.activeThread = updatedThread;
+      } else if (this.initialThreadId && !this.initialThreadConsumed) {
+        this.initialThreadConsumed = true;
+        const targetSummary =
+          disc.threads.find((t) => t.id === this.initialThreadId) ??
+          this.openThreadsCache.find((t) => t.id === this.initialThreadId);
+        if (targetSummary) {
+          void this.openThread(targetSummary);
+        }
+        // Unknown or inaccessible thread IDs are silently ignored (INV-8).
       }
       if (connectLive) {
         this.connectLive(disc.revision);
       }
+      if (this.targetScope) {
+        void this.reconcileScopedThreads();
+      }
+      this.emitStateSnapshot();
     } catch (err) {
       if (gen !== this.loadGen) return;
+      this.discussion = null;
+      this.openThreadsCache = [];
+      this.pendingItems = [];
+      this.activeThread = null;
+      this.clearTargetScope(false);
       this.error = err instanceof Error ? err.message : 'Failed to load HTML discussion';
+      this.emitStateSnapshot();
     } finally {
       if (gen === this.loadGen) {
         this.loading = false;
@@ -1103,9 +1398,12 @@ export class ScionHtmlReviewPanel extends LitElement {
         if (ev.type === 'revoked') {
           this.teardownLive();
           this.discussion = null;
+          this.openThreadsCache = [];
           this.pendingItems = [];
           this.activeThread = null;
+          this.clearTargetScope(false);
           this.error = 'Access to this discussion ended.';
+          this.emitStateSnapshot();
         }
       },
       () => {
@@ -1134,7 +1432,11 @@ export class ScionHtmlReviewPanel extends LitElement {
   }
 
   private async setStateFilter(next: 'open' | 'closed'): Promise<void> {
-    if (this.stateFilter === next) return;
+    const hadScope = this.targetScope !== null;
+    if (hadScope) {
+      this.clearTargetScope(false);
+    }
+    if (this.stateFilter === next && !hadScope) return;
     this.stateFilter = next;
     this.activeThread = null;
     this.quoteChanged = false;
@@ -1142,6 +1444,9 @@ export class ScionHtmlReviewPanel extends LitElement {
   }
 
   private async toggleMineFilter(): Promise<void> {
+    if (this.targetScope) {
+      this.clearTargetScope(false);
+    }
     this.mineFilter = !this.mineFilter;
     this.activeThread = null;
     this.quoteChanged = false;
@@ -1164,7 +1469,9 @@ export class ScionHtmlReviewPanel extends LitElement {
   private async composeNewRoot(
     anchor: HTMLAnchor,
     targetBadge: string,
-    quote?: string
+    quote?: string,
+    initialNote = '',
+    initialMentions?: HTMLMention[]
   ): Promise<void> {
     if (!this.noteDialog) return;
     const res = await this.noteDialog.askHTML({
@@ -1172,7 +1479,20 @@ export class ScionHtmlReviewPanel extends LitElement {
       targetBadge,
       quote: quote || undefined,
       context: anchor.file,
-      note: '',
+      note: initialNote,
+      mentions: initialMentions,
+      onDismiss: (draft) => {
+        this.unsavedDraft = {
+          kind: 'root',
+          targetLabel: anchor.label || anchor.tag || anchor.file,
+          targetBadge,
+          quote,
+          body: draft.body,
+          mentions: draft.mentions,
+          error: '',
+          anchor,
+        };
+      },
     });
     if (!res || !res.body.trim()) return;
     await this.saveNewRoot(anchor, res.body, res.mentions);
@@ -1219,25 +1539,35 @@ export class ScionHtmlReviewPanel extends LitElement {
     replyToComment?: HTMLCommentDTO
   ): Promise<void> {
     if (!this.noteDialog || !this.discussion?.allowedActions.canComment) return;
-    if (thread.state === 'closed') {
-      this.notice = 'Reopen this thread before adding a reply.';
-      return;
-    }
     const targetComment = replyToComment ?? thread.comments[thread.comments.length - 1];
+    const targetLabel = cleanFrameDisplayText(
+      thread.anchor.label || thread.anchor.tag || thread.anchor.file,
+      80
+    );
+    const targetBadge = `Reply on ${targetLabel}`;
+    const quote = targetComment ? shortQuote(targetComment.body) : undefined;
     const res = await this.noteDialog.askHTML({
       title: 'Add reply',
-      targetBadge: `Reply on ${thread.anchor.label || thread.anchor.tag || thread.anchor.file}`,
-      quote: targetComment ? shortQuote(targetComment.body) : undefined,
+      targetBadge,
+      quote,
+      context: thread.state === 'closed' ? 'Submitting a reply reopens this thread' : undefined,
       note: '',
+      onDismiss: (draft) => {
+        this.unsavedDraft = {
+          kind: 'reply',
+          targetLabel,
+          targetBadge,
+          quote,
+          body: draft.body,
+          mentions: draft.mentions,
+          error: '',
+          threadId: thread.id,
+          replyToId: targetComment?.id,
+        };
+      },
     });
     if (!res || !res.body.trim()) return;
-    await this.saveNewReply(
-      thread.id,
-      targetComment?.id,
-      thread.anchor.label || thread.anchor.tag || thread.anchor.file,
-      res.body,
-      res.mentions
-    );
+    await this.saveNewReply(thread.id, targetComment?.id, targetLabel, res.body, res.mentions);
   }
 
   private async saveNewReply(
@@ -1276,6 +1606,45 @@ export class ScionHtmlReviewPanel extends LitElement {
       };
     } finally {
       this.busy = false;
+    }
+  }
+
+  private async resumeUnsavedDraft(): Promise<void> {
+    const draft = this.unsavedDraft;
+    if (!draft || !this.noteDialog) return;
+    if (draft.kind === 'root' && draft.anchor) {
+      await this.composeNewRoot(
+        draft.anchor,
+        draft.targetBadge ||
+          anchorContinuityBadge(draft.anchor, this.viewedSeq, draft.anchor.tag).label,
+        draft.quote,
+        draft.body,
+        draft.mentions
+      );
+    } else if (draft.kind === 'reply' && draft.threadId) {
+      const res = await this.noteDialog.askHTML({
+        title: 'Add reply',
+        targetBadge: draft.targetBadge || `Reply on ${draft.targetLabel}`,
+        quote: draft.quote,
+        note: draft.body,
+        mentions: draft.mentions,
+        onDismiss: (nextDraft) => {
+          this.unsavedDraft = {
+            ...draft,
+            body: nextDraft.body,
+            mentions: nextDraft.mentions,
+            error: '',
+          };
+        },
+      });
+      if (!res || !res.body.trim()) return;
+      await this.saveNewReply(
+        draft.threadId,
+        draft.replyToId,
+        draft.targetLabel,
+        res.body,
+        res.mentions
+      );
     }
   }
 
@@ -1420,6 +1789,7 @@ export class ScionHtmlReviewPanel extends LitElement {
         ...threadBase,
         state: updated.state,
         rev: updated.rev,
+        ...(updated.canClose !== undefined ? { canClose: updated.canClose } : {}),
         ...(updated.closedByKind !== undefined ? { closedByKind: updated.closedByKind } : {}),
         ...(updated.closedByRef !== undefined ? { closedByRef: updated.closedByRef } : {}),
         ...(updated.closedAt !== undefined ? { closedAt: updated.closedAt } : {}),
@@ -1671,11 +2041,19 @@ export class ScionHtmlReviewPanel extends LitElement {
   }
 
   private async openThread(summary: HTMLThreadSummaryDTO): Promise<void> {
+    if (this.targetScope && !this.activeThread) {
+      const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+      this.scopedListScrollTop = gutter?.scrollTop ?? 0;
+      this.scopedLastFocusedThreadId = summary.id;
+    }
     this.quoteChanged = false;
+    this.emitHover(null, null);
+    this.emitSelect(summary.id, null);
     this.locateSummary(summary, true);
     try {
       const detail = await getHTMLThread(this.artifactId, summary.id, this.viewedSeq);
       this.activeThread = detail;
+      this.emitStateSnapshot();
       if (
         detail.attachment === 'attached' &&
         detail.anchor.kind === 'text' &&
@@ -1685,8 +2063,313 @@ export class ScionHtmlReviewPanel extends LitElement {
         this.emitRequestBlockText(detail.followingTag || detail.anchor.tag || '');
       }
     } catch (err) {
+      if (err instanceof HTMLDiscussionAPIError && (err.status === 403 || err.status === 404)) {
+        this.clearTargetScope(false);
+      }
       this.error = err instanceof Error ? err.message : 'Could not open thread';
     }
+  }
+
+  private locatePending(p: HTMLPendingItem, scrollIntoView: boolean): void {
+    if (p.threadId) {
+      const parent =
+        this.openThreadsCache.find((t) => t.id === p.threadId) ??
+        this.discussion?.threads.find((t) => t.id === p.threadId);
+      if (parent) {
+        this.locateSummary(parent, scrollIntoView);
+        return;
+      }
+    }
+    const anchor = p.anchor;
+    if (!anchor || p.matchStatus === 'detached') {
+      if (!this.hasVisibleLayout) this.emitLocate({});
+      return;
+    }
+    if (anchor.kind === 'text') {
+      if (p.viewedSeq === this.viewedSeq && anchor.elementPath?.length) {
+        this.emitLocate({
+          tag: anchor.tag || undefined,
+          elementPath: anchor.elementPath,
+          startOffset: anchor.startOffset,
+          endOffset: anchor.endOffset,
+          scrollIntoView,
+        });
+      } else if (anchor.tag) {
+        this.emitLocate({ tag: anchor.tag, scrollIntoView });
+      }
+      return;
+    }
+    if (anchor.tag) {
+      this.emitLocate({ tag: anchor.tag, scrollIntoView });
+      return;
+    }
+    if (p.viewedSeq === this.viewedSeq && anchor.elementPath?.length) {
+      this.emitLocate({ elementPath: anchor.elementPath, scrollIntoView });
+    }
+  }
+
+  public async selectThreadById(threadId: string): Promise<void> {
+    const summary =
+      this.discussion?.threads.find((t) => t.id === threadId) ??
+      this.openThreadsCache.find((t) => t.id === threadId);
+    if (summary) {
+      await this.openThread(summary);
+    } else {
+      try {
+        const detail = await getHTMLThread(this.artifactId, threadId, this.viewedSeq);
+        this.activeThread = detail;
+        this.emitSelect(detail.id, null);
+        this.emitStateSnapshot();
+      } catch {
+        return;
+      }
+    }
+    await this.updateComplete;
+    const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+    if (gutter) gutter.scrollTop = 0;
+    const backBtn = this.shadowRoot?.querySelector('[data-active-thread]') as HTMLElement | null;
+    backBtn?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  public focusPendingItem(pendingId: string): void {
+    const item = this.pendingItems.find((p) => p.id === pendingId);
+    if (!item) return;
+    if (item.threadId && this.activeThread?.id !== item.threadId) {
+      void this.selectThreadById(item.threadId);
+      return;
+    }
+    if (!item.threadId && this.activeThread) {
+      this.activeThread = null;
+      this.emitStateSnapshot();
+    }
+    this.emitSelect(item.threadId ?? null, item.id);
+    void this.updateComplete.then(() => {
+      const card = this.shadowRoot?.querySelector(
+        `[data-pending-id="${CSS.escape(pendingId)}"]`
+      ) as HTMLElement | null;
+      card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const editBtn = card?.querySelector('sl-button') as HTMLElement | null;
+      editBtn?.focus();
+    });
+  }
+
+  public async openTargetScope(scope: HTMLTargetScope): Promise<void> {
+    const targetLabel = cleanFrameDisplayText(scope.targetLabel, 80) || 'Selected target';
+    const threadIds = Array.from(new Set(scope.threadIds.filter(Boolean)));
+    const pendingIds = Array.from(new Set(scope.pendingIds.filter(Boolean)));
+    if (!this.targetScope) {
+      const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+      this.preScopeSnapshot = {
+        stateFilter: this.stateFilter,
+        mineFilter: this.mineFilter,
+        scrollTop: gutter?.scrollTop ?? 0,
+      };
+    }
+    this.activeThread = null;
+    this.quoteChanged = false;
+    this.scopedListScrollTop = 0;
+    this.scopedLastFocusedThreadId = null;
+    this.targetScope = {
+      groupKey: scope.groupKey,
+      targetLabel,
+      threadIds,
+      pendingIds,
+    };
+    this.emitSelect(null, null);
+    this.emitStateSnapshot();
+    await this.reconcileScopedThreads();
+    await this.updateComplete;
+    const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+    if (gutter) gutter.scrollTop = 0;
+    const heading = this.shadowRoot?.querySelector(
+      '[data-target-scope-heading]'
+    ) as HTMLElement | null;
+    heading?.focus();
+    const sharedCount = this.getScopedSharedThreads().length;
+    this.announce(`${targetLabel}, ${sharedCount} ${sharedCount === 1 ? 'thread' : 'threads'}.`);
+  }
+
+  public clearTargetScope(restorePrior = false): void {
+    const snapshot = this.preScopeSnapshot;
+    this.targetScope = null;
+    this.scopedExtraThreads = {};
+    this.scopedListScrollTop = 0;
+    this.scopedLastFocusedThreadId = null;
+    this.preScopeSnapshot = null;
+    if (restorePrior && snapshot) {
+      const filtersChanged =
+        this.stateFilter !== snapshot.stateFilter || this.mineFilter !== snapshot.mineFilter;
+      this.stateFilter = snapshot.stateFilter;
+      this.mineFilter = snapshot.mineFilter;
+      if (filtersChanged) {
+        void this.refreshAll(false).then(() => {
+          void this.updateComplete.then(() => {
+            const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+            if (gutter) gutter.scrollTop = snapshot.scrollTop;
+          });
+        });
+      } else {
+        void this.updateComplete.then(() => {
+          const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+          if (gutter) gutter.scrollTop = snapshot.scrollTop;
+        });
+      }
+    }
+  }
+
+  private async reconcileScopedThreads(): Promise<void> {
+    const scope = this.targetScope;
+    if (!scope || !this.artifactId || this.viewedSeq <= 0) return;
+    const known = new Map<string, HTMLThreadSummaryDTO>();
+    for (const t of this.openThreadsCache) known.set(t.id, t);
+    for (const t of this.discussion?.threads ?? []) {
+      if (!known.has(t.id)) known.set(t.id, t);
+    }
+    const missing = scope.threadIds.filter((id) => !known.has(id));
+    if (missing.length === 0) {
+      if (Object.keys(this.scopedExtraThreads).length > 0) {
+        this.scopedExtraThreads = {};
+      }
+      return;
+    }
+    const nextExtra: Record<string, HTMLThreadSummaryDTO> = {};
+    await Promise.all(
+      missing.map(async (tid) => {
+        try {
+          const detail = await getHTMLThread(this.artifactId, tid, this.viewedSeq);
+          const root = detail.comments[0];
+          if (!root) return;
+          nextExtra[tid] = {
+            id: detail.id,
+            originalSeq: detail.originalSeq,
+            anchor: detail.anchor,
+            ...(detail.followingTag !== undefined ? { followingTag: detail.followingTag } : {}),
+            ...(detail.followingFromSeq !== undefined
+              ? { followingFromSeq: detail.followingFromSeq }
+              : {}),
+            state: detail.state,
+            attachment: detail.attachment,
+            ...(detail.detachReason !== undefined ? { detachReason: detail.detachReason } : {}),
+            rev: detail.rev,
+            lastActivityAt: detail.lastActivityAt,
+            ...(detail.closedByKind !== undefined ? { closedByKind: detail.closedByKind } : {}),
+            ...(detail.closedByRef !== undefined ? { closedByRef: detail.closedByRef } : {}),
+            ...(detail.closedAt !== undefined ? { closedAt: detail.closedAt } : {}),
+            ...(detail.canClose !== undefined ? { canClose: detail.canClose } : {}),
+            replyCount: Math.max(0, detail.comments.length - 1),
+            root,
+          };
+        } catch {
+          // Silently ignore 404 or unauthorized off-page IDs (INV-12164-8).
+        }
+      })
+    );
+    if (this.targetScope?.groupKey === scope.groupKey) {
+      this.scopedExtraThreads = nextExtra;
+    }
+  }
+
+  private getScopedSharedThreads(): HTMLThreadSummaryDTO[] {
+    const scope = this.targetScope;
+    if (!scope) return [];
+    const byId = new Map<string, HTMLThreadSummaryDTO>();
+    for (const t of this.openThreadsCache) byId.set(t.id, t);
+    for (const t of this.discussion?.threads ?? []) {
+      if (!byId.has(t.id)) byId.set(t.id, t);
+    }
+    for (const [id, t] of Object.entries(this.scopedExtraThreads)) {
+      if (!byId.has(id)) byId.set(id, t);
+    }
+    const out: HTMLThreadSummaryDTO[] = [];
+    for (const id of scope.threadIds) {
+      const found = byId.get(id);
+      if (found && found.state === 'open') {
+        out.push(found);
+      }
+    }
+    return out;
+  }
+
+  private backFromDetail(): void {
+    const returnToScope = this.targetScope !== null;
+    const restoreScroll = this.scopedListScrollTop;
+    const restoreThreadId = this.scopedLastFocusedThreadId;
+    this.activeThread = null;
+    this.quoteChanged = false;
+    this.emitSelect(null, null);
+    this.emitLocate({});
+    this.emitStateSnapshot();
+    if (returnToScope) {
+      void this.updateComplete.then(() => {
+        const gutter = this.shadowRoot?.querySelector('.gutter') as HTMLElement | null;
+        if (gutter) gutter.scrollTop = restoreScroll;
+        const cardBtn = restoreThreadId
+          ? (this.shadowRoot?.querySelector(
+              `[data-thread-id="${CSS.escape(restoreThreadId)}"] .thread-btn`
+            ) as HTMLElement | null)
+          : null;
+        if (cardBtn) {
+          cardBtn.focus();
+        } else {
+          const heading = this.shadowRoot?.querySelector(
+            '[data-target-scope-heading]'
+          ) as HTMLElement | null;
+          heading?.focus();
+        }
+      });
+    }
+  }
+
+  public async openSubmitDialog(): Promise<void> {
+    await this.submitPending();
+  }
+
+  public async openPageComment(): Promise<void> {
+    await this.composePageComment();
+  }
+
+  public clearActiveThread(): void {
+    this.activeThread = null;
+    this.quoteChanged = false;
+    this.emitSelect(null, null);
+    this.emitStateSnapshot();
+  }
+
+  private emitStateSnapshot(): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-state', {
+        detail: {
+          canComment: Boolean(this.discussion?.allowedActions.canComment),
+          busy: this.busy,
+          openThreads: this.openThreadsCache,
+          validTargets: this.discussion?.targets ?? [],
+          pendingItems: this.pendingItems,
+          activeThreadId: this.activeThread?.id ?? null,
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private emitHover(threadId: string | null, pendingId: string | null): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-hover', {
+        detail: { threadId, pendingId },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private emitSelect(threadId: string | null, pendingId: string | null): void {
+    this.dispatchEvent(
+      new CustomEvent('html-review-select', {
+        detail: { threadId, pendingId },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private jumpToComment(commentId: string): void {
@@ -1756,6 +2439,11 @@ export class ScionHtmlReviewPanel extends LitElement {
           <span class="card-target">${choice.heading}</span>
         </div>
         <p class="notice-msg">${choice.description}</p>
+        ${choice.disclosureQuote
+          ? html`<blockquote class="quote-block" data-quote-disclosure-preview>
+              ${choice.disclosureQuote}
+            </blockquote>`
+          : nothing}
         <div class="card-actions">
           ${choice.options.map(
             (opt) => html`
@@ -1896,10 +2584,23 @@ export class ScionHtmlReviewPanel extends LitElement {
   private renderLeavePrompt(): TemplateResult | typeof nothing {
     if (!this.leavePromptOpen) return nothing;
     if (this.unsavedDraft) {
+      const failedSave = Boolean(this.unsavedDraft.error);
       return html`
-        <div class="banner danger" role="dialog" aria-label="Unsaved comment">
-          <strong>You have unsaved comment text that failed to save.</strong>
-          <span>Retry saving it or discard the unsaved text before leaving.</span>
+        <div
+          class="banner ${failedSave ? 'danger' : 'warning'}"
+          role="dialog"
+          aria-label="Unsaved comment"
+        >
+          <strong>
+            ${failedSave
+              ? 'You have unsaved comment text that failed to save.'
+              : 'You have unsaved comment text.'}
+          </strong>
+          <span>
+            ${failedSave
+              ? 'Retry saving it or discard the unsaved text before leaving.'
+              : 'Save it privately or discard the unsaved text before leaving.'}
+          </span>
           <div class="card-actions">
             <sl-button
               size="small"
@@ -1912,7 +2613,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                 }
               }}
             >
-              Retry save
+              ${failedSave ? 'Retry save' : 'Save privately'}
             </sl-button>
             <sl-button
               size="small"
@@ -2087,22 +2788,33 @@ export class ScionHtmlReviewPanel extends LitElement {
   private renderUnsavedDraft(): TemplateResult | typeof nothing {
     if (!this.unsavedDraft) return nothing;
     const d = this.unsavedDraft;
+    const failedSave = Boolean(d.error);
     return html`
-      <div class="card conflict" data-unsaved-draft="true">
+      <div class="card ${failedSave ? 'conflict' : 'pending'}" data-unsaved-draft="true">
         <div class="card-head">
           <span class="card-target">${d.targetLabel}</span>
-          <span>Unsaved · save failed</span>
+          <span>${failedSave ? 'Unsaved · save failed' : 'Unsaved draft · only you'}</span>
         </div>
         <div class="card-body">${d.body}</div>
-        <p class="error-msg">${d.error}</p>
+        ${failedSave ? html`<p class="error-msg">${d.error}</p>` : nothing}
         <div class="card-actions">
+          ${!failedSave
+            ? html`<sl-button
+                size="small"
+                variant="default"
+                ?disabled=${this.busy}
+                @click=${() => void this.resumeUnsavedDraft()}
+              >
+                Resume editing
+              </sl-button>`
+            : nothing}
           <sl-button
             size="small"
             variant="primary"
             ?disabled=${this.busy}
             @click=${() => void this.retryUnsavedDraft()}
           >
-            Retry save
+            ${failedSave ? 'Retry save' : 'Save privately'}
           </sl-button>
           <sl-button
             size="small"
@@ -2125,15 +2837,35 @@ export class ScionHtmlReviewPanel extends LitElement {
     const acked = this.isAcknowledged(p);
     const conflictMsg = this.itemConflicts[p.id];
     const badge = p.anchor ? anchorContinuityBadge(p.anchor, p.startedSeq, p.anchor.tag) : null;
-    const canAdvanceToCurrent =
-      earlier &&
-      p.viewedSeq < cur &&
-      p.matchStatus !== 'detached' &&
-      p.matchStatus !== 'thread_closed';
+    const canAdvanceToCurrent = earlier && p.viewedSeq < cur && p.matchStatus !== 'detached';
 
     return html`
-      <div class="card pending ${conflictMsg ? 'conflict' : ''}" data-pending-id=${p.id}>
-        <div class="card-head">
+      <div
+        class="card pending ${conflictMsg ? 'conflict' : ''}"
+        data-pending-id=${p.id}
+        @mouseenter=${() => {
+          this.emitHover(p.threadId ?? null, p.id);
+          if (!this.hasVisibleLayout) this.locatePending(p, false);
+        }}
+        @focusin=${() => {
+          this.emitHover(p.threadId ?? null, p.id);
+          if (!this.hasVisibleLayout) this.locatePending(p, false);
+        }}
+        @mouseleave=${() => {
+          this.emitHover(null, null);
+        }}
+        @focusout=${() => {
+          this.emitHover(null, null);
+        }}
+      >
+        <button
+          type="button"
+          class="pending-target-btn"
+          @click=${() => {
+            this.emitSelect(p.threadId ?? null, p.id);
+            this.locatePending(p, true);
+          }}
+        >
           <span class="card-target">
             ${p.threadId
               ? 'Pending reply'
@@ -2142,7 +2874,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                 (p.anchor?.kind === 'text' ? 'Selected text' : 'Element')}
           </span>
           <span>Pending · only you · v${p.viewedSeq}</span>
-        </div>
+        </button>
         ${badge
           ? html`<span class="anchor-badge ${badge.styleClass}">${badge.label}</span>`
           : nothing}
@@ -2172,7 +2904,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                     ${p.matchStatus === 'detached'
                       ? 'Detached · tag missing on current version'
                       : p.matchStatus === 'thread_closed'
-                        ? 'Target thread is closed'
+                        ? 'Target thread is closed · submitting a reply reopens it'
                         : p.currentTargetLabel || p.anchor?.label || 'Matched target'}
                   </span>
                   <span>${p.currentTargetFile || p.anchor?.file || ''}</span>
@@ -2233,10 +2965,18 @@ export class ScionHtmlReviewPanel extends LitElement {
 
   private renderPendingSection(): TemplateResult | typeof nothing {
     // When viewing a specific thread, its pending replies are rendered in context
-    // beneath that thread; show remaining pending items here.
-    const visible = this.activeThread
+    // beneath that thread; when target-scoped, show only matching private pending
+    // items in this separate private section (excluded from shared counts, INV-12164-9).
+    let visible = this.activeThread
       ? this.pendingItems.filter((p) => p.threadId !== this.activeThread!.id)
       : this.pendingItems;
+    if (!this.activeThread && this.targetScope) {
+      const pidSet = new Set(this.targetScope.pendingIds);
+      const tidSet = new Set(this.targetScope.threadIds);
+      visible = visible.filter(
+        (p) => pidSet.has(p.id) || (p.threadId != null && tidSet.has(p.threadId))
+      );
+    }
     if (visible.length === 0) return nothing;
     return html`
       <p class="section-label">Pending · only you (${visible.length})</p>
@@ -2252,80 +2992,71 @@ export class ScionHtmlReviewPanel extends LitElement {
       byId.set(c.id, c);
     }
     const threadPending = this.pendingItems.filter((p) => p.threadId === t.id);
+    const canComment = Boolean(this.discussion?.allowedActions.canComment);
+    const targetDisplay = cleanFrameDisplayText(
+      this.publicAnchorLabel(t.anchor, t.anchor.kind === 'text' ? 'Selected text' : undefined),
+      80
+    );
+    const quoteDisplay = t.anchor.quote ? cleanFrameDisplayText(t.anchor.quote, 300) : '';
+    const excerptDisplay =
+      !this.appVersion && t.anchor.excerpt ? cleanFrameDisplayText(t.anchor.excerpt, 300) : '';
 
     return html`
       <div class="card-actions">
         <sl-button
           size="small"
           variant="text"
-          @click=${() => {
-            this.activeThread = null;
-            this.quoteChanged = false;
-            this.emitLocate({});
-          }}
+          data-action="back-from-detail"
+          @click=${() => this.backFromDetail()}
         >
-          ← All threads
+          ${this.targetScope ? `← ${this.targetScope.targetLabel}` : '← All threads'}
         </sl-button>
-        ${t.canClose
-          ? html`
-              <sl-button
-                size="small"
-                variant="default"
-                ?disabled=${this.busy}
-                @click=${() => void this.toggleThreadState(t)}
-              >
-                ${t.state === 'open' ? 'Close thread' : 'Reopen thread'}
-              </sl-button>
-            `
-          : nothing}
       </div>
-      <div class="card ${t.attachment === 'detached' ? 'detached' : ''}" data-active-thread=${t.id}>
-        <div class="card-head">
-          <span class="card-target">
-            ${t.anchor.label ||
-            t.anchor.tag ||
-            (t.anchor.kind === 'text' ? 'Selected text' : t.anchor.file)}
-          </span>
-          <span class="anchor-badge ${badge.styleClass}">
-            ${t.state === 'closed' ? 'Closed · ' : ''}${badge.label}
-          </span>
+      <div class="thread-detail" data-active-thread=${t.id}>
+        <div class="thread-detail-header">
+          <div class="card-head">
+            <span class="card-target">${targetDisplay}</span>
+            <span class="anchor-badge ${badge.styleClass}">
+              ${t.state === 'closed' ? 'Closed · ' : ''}${badge.label}
+            </span>
+          </div>
+          <div class="detach-meta">
+            <span>Origin: ${t.anchor.file} · v${t.originalSeq}</span>
+            ${upgraded
+              ? html`<span>Following ${t.followingTag} since v${t.followingFromSeq}</span>`
+              : nothing}
+            ${t.attachment === 'detached'
+              ? html`<span>Detached: ${formatDetachReason(t.detachReason)}</span>`
+              : nothing}
+          </div>
+          ${this.quoteChanged
+            ? html`<div class="quote-changed-badge" role="status">
+                Original text changed — showing saved quote without highlighting new words
+              </div>`
+            : nothing}
+          ${quoteDisplay
+            ? html`<blockquote class="quote-block">“${quoteDisplay}”</blockquote>`
+            : excerptDisplay
+              ? html`<blockquote class="quote-block">${excerptDisplay}</blockquote>`
+              : nothing}
+          ${t.originalSeq !== this.viewedSeq
+            ? html`<div class="card-actions">
+                <sl-button
+                  size="small"
+                  variant="text"
+                  @click=${() => this.emitNavigateVersion(t.originalSeq)}
+                >
+                  View origin v${t.originalSeq}
+                </sl-button>
+              </div>`
+            : nothing}
         </div>
-        <div class="detach-meta">
-          <span>Origin: ${t.anchor.file} · v${t.originalSeq}</span>
-          ${upgraded
-            ? html`<span>Following ${t.followingTag} since v${t.followingFromSeq}</span>`
-            : nothing}
-          ${t.attachment === 'detached'
-            ? html`<span>Detached: ${formatDetachReason(t.detachReason)}</span>`
-            : nothing}
-        </div>
-        ${this.quoteChanged
-          ? html`<div class="quote-changed-badge" role="status">
-              Original text changed — showing saved quote without highlighting new words
-            </div>`
-          : nothing}
-        ${t.anchor.quote
-          ? html`<blockquote class="quote-block">“${t.anchor.quote}”</blockquote>`
-          : t.anchor.excerpt
-            ? html`<blockquote class="quote-block">${t.anchor.excerpt}</blockquote>`
-            : nothing}
-        ${t.originalSeq !== this.viewedSeq
-          ? html`<div class="card-actions">
-              <sl-button
-                size="small"
-                variant="text"
-                @click=${() => this.emitNavigateVersion(t.originalSeq)}
-              >
-                View origin v${t.originalSeq}
-              </sl-button>
-            </div>`
-          : nothing}
         ${t.comments.map((c) => {
           const repliedTo = c.replyToId ? byId.get(c.replyToId) : undefined;
           return html`
-            <div class="card" data-comment-id=${c.id}>
+            <div class="thread-message" data-comment-id=${c.id}>
               <div class="card-head">
-                <strong>${c.authorDisplayName || `${c.authorKind}:${c.authorRef}`}</strong>
+                <strong>${formatHTMLAuthorLabel(c.authorDisplayName, c.authorKind)}</strong>
                 <span>
                   ${c.startedSeq !== c.viewedSeq
                     ? `Started on v${c.startedSeq} · v${c.viewedSeq}`
@@ -2347,7 +3078,7 @@ export class ScionHtmlReviewPanel extends LitElement {
                   `
                 : nothing}
               <div class="card-body">${this.renderCommentBody(c.body, c.mentions)}</div>
-              ${this.discussion?.allowedActions.canComment && t.state === 'open'
+              ${canComment
                 ? html`
                     <div class="card-actions">
                       <sl-button
@@ -2370,50 +3101,124 @@ export class ScionHtmlReviewPanel extends LitElement {
               ${threadPending.map((p) => this.renderPendingCard(p))}
             `
           : nothing}
-        ${this.discussion?.allowedActions.canComment && t.state === 'open'
-          ? html`<div class="card-actions">
-              <sl-button
-                size="small"
-                ?disabled=${this.busy}
-                @click=${() => void this.composeReply(t)}
-              >
-                Reply
-              </sl-button>
+        ${t.state === 'closed' && canComment
+          ? html`<p class="reopen-hint" data-reopen-hint>Submitting a reply reopens this thread</p>`
+          : nothing}
+        ${canComment || t.canClose
+          ? html`<div class="detail-footer-actions" data-detail-footer-actions>
+              ${canComment
+                ? html`<sl-button
+                    size="small"
+                    ?disabled=${this.busy}
+                    @click=${() => void this.composeReply(t)}
+                  >
+                    Reply
+                  </sl-button>`
+                : nothing}
+              ${t.canClose
+                ? html`<sl-button
+                    size="small"
+                    variant="default"
+                    ?disabled=${this.busy}
+                    @click=${() => void this.toggleThreadState(t)}
+                  >
+                    ${t.state === 'open' ? 'Close thread' : 'Reopen thread'}
+                  </sl-button>`
+                : nothing}
             </div>`
           : nothing}
       </div>
     `;
   }
 
-  private renderThreadCard(ts: HTMLThreadSummaryDTO): TemplateResult {
+  private threadTargetGroupKey(ts: HTMLThreadSummaryDTO): string {
+    const tag = (ts.followingTag || ts.anchor.tag || '').trim();
+    if (tag) return `tag:${tag}`;
+    const path = ts.anchor.elementPath?.join('.') ?? '';
+    if (ts.anchor.kind === 'text') {
+      return `text:${ts.anchor.file}:${path}:${ts.anchor.startOffset ?? ''}:${ts.anchor.endOffset ?? ''}`;
+    }
+    if (path) return `el:${ts.anchor.file}:${path}`;
+    return `page:${ts.anchor.file}`;
+  }
+
+  private computeThreadAuthorLabels(threads: readonly HTMLThreadSummaryDTO[]): Map<string, string> {
+    const labels = new Map<string, string>();
+    const countsByKey = new Map<string, number>();
+    const meta = threads.map((ts) => {
+      const targetKey = this.threadTargetGroupKey(ts);
+      const author = formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind);
+      const excerpt = formatHTMLOpeningExcerpt(ts.root?.body, 80);
+      const collisionKey = `${targetKey}\0${author}\0${excerpt}`;
+      countsByKey.set(collisionKey, (countsByKey.get(collisionKey) ?? 0) + 1);
+      return { id: ts.id, author, collisionKey };
+    });
+    const seen = new Map<string, number>();
+    for (const m of meta) {
+      if ((countsByKey.get(m.collisionKey) ?? 0) >= 2) {
+        const ordinal = (seen.get(m.collisionKey) ?? 0) + 1;
+        seen.set(m.collisionKey, ordinal);
+        labels.set(m.id, `${m.author} (#${ordinal})`);
+      } else {
+        labels.set(m.id, m.author);
+      }
+    }
+    return labels;
+  }
+
+  private renderThreadCard(
+    ts: HTMLThreadSummaryDTO,
+    authorLabels: ReadonlyMap<string, string>
+  ): TemplateResult {
     const badge = anchorContinuityBadge(ts.anchor, ts.originalSeq, ts.followingTag);
     const isDetached = ts.attachment === 'detached';
+    const authorLabel =
+      authorLabels.get(ts.id) ??
+      formatHTMLAuthorLabel(ts.root?.authorDisplayName, ts.root?.authorKind);
+    const targetDisplay = cleanFrameDisplayText(
+      this.publicAnchorLabel(ts.anchor, ts.anchor.kind === 'text' ? 'Selected text' : undefined),
+      80
+    );
+    const quoteDisplay = ts.anchor.quote ? cleanFrameDisplayText(ts.anchor.quote, 300) : '';
+    const excerptDisplay =
+      !this.appVersion && ts.anchor.excerpt ? cleanFrameDisplayText(ts.anchor.excerpt, 300) : '';
+
     return html`
       <div
-        class="card ${isDetached ? 'detached' : ''}"
+        class="card thread-card ${isDetached ? 'detached' : ''}"
         data-thread-id=${ts.id}
         data-attachment=${ts.attachment}
-        @mouseenter=${() => this.locateSummary(ts, false)}
-        @focusin=${() => this.locateSummary(ts, false)}
-        @mouseleave=${() => this.emitLocate({})}
+        @mouseenter=${() => {
+          this.emitHover(ts.id, null);
+          if (!this.hasVisibleLayout) this.locateSummary(ts, false);
+        }}
+        @focusin=${() => {
+          this.emitHover(ts.id, null);
+          if (!this.hasVisibleLayout) this.locateSummary(ts, false);
+        }}
+        @mouseleave=${() => {
+          this.emitHover(null, null);
+          if (!this.hasVisibleLayout) this.emitLocate({});
+        }}
+        @focusout=${() => {
+          this.emitHover(null, null);
+        }}
       >
         <button type="button" class="thread-btn" @click=${() => void this.openThread(ts)}>
           <div class="card-head">
-            <span class="card-target">
-              ${ts.anchor.label ||
-              ts.anchor.tag ||
-              (ts.anchor.kind === 'text' ? 'Selected text' : ts.anchor.file)}
-            </span>
-            <span>${ts.replyCount} ${ts.replyCount === 1 ? 'reply' : 'replies'}</span>
+            <span class="card-target">${targetDisplay}</span>
+          </div>
+          <div class="card-head">
+            <span class="card-author">${authorLabel}</span>
+            <span>${ts.anchor.file} · v${ts.originalSeq}</span>
           </div>
           <div class="card-head">
             <span class="anchor-badge ${badge.styleClass}">${badge.label}</span>
-            <span>${ts.anchor.file} · v${ts.originalSeq}</span>
           </div>
-          ${ts.anchor.quote
-            ? html`<blockquote class="quote-block">“${ts.anchor.quote}”</blockquote>`
-            : ts.anchor.excerpt
-              ? html`<blockquote class="quote-block">${ts.anchor.excerpt}</blockquote>`
+          ${quoteDisplay
+            ? html`<blockquote class="quote-block">“${quoteDisplay}”</blockquote>`
+            : excerptDisplay
+              ? html`<blockquote class="quote-block">${excerptDisplay}</blockquote>`
               : nothing}
           ${isDetached
             ? html`<div class="detach-meta">
@@ -2424,6 +3229,13 @@ export class ScionHtmlReviewPanel extends LitElement {
               </div>`
             : nothing}
           <div class="card-body">${this.renderCommentBody(ts.root.body, ts.root.mentions)}</div>
+          ${ts.replyCount > 0
+            ? html`<div class="card-footer">
+                <span class="card-reply-count" data-reply-count=${String(ts.replyCount)}>
+                  ${ts.replyCount} ${ts.replyCount === 1 ? 'reply' : 'replies'}
+                </span>
+              </div>`
+            : nothing}
         </button>
         ${isDetached && ts.originalSeq !== this.viewedSeq
           ? html`<div class="card-actions">
@@ -2440,12 +3252,64 @@ export class ScionHtmlReviewPanel extends LitElement {
     `;
   }
 
+  private renderScopedList(): TemplateResult {
+    const scope = this.targetScope!;
+    const scopedThreads = this.getScopedSharedThreads();
+    const authorLabels = this.computeThreadAuthorLabels(scopedThreads);
+    const sharedLabel = `${scopedThreads.length} ${scopedThreads.length === 1 ? 'thread' : 'threads'}`;
+
+    return html`
+      <div class="target-scope-bar" data-target-scope-bar>
+        <h4 class="target-scope-heading" data-target-scope-heading tabindex="-1">
+          ${scope.targetLabel} · ${sharedLabel}
+        </h4>
+        <sl-button
+          size="small"
+          variant="text"
+          data-action="all-threads"
+          @click=${() => this.clearTargetScope(true)}
+        >
+          All threads
+        </sl-button>
+      </div>
+      ${scopedThreads.length === 0
+        ? html`
+            <p class="empty" data-scoped-empty>No open threads on ${scope.targetLabel}.</p>
+            <div class="card-actions">
+              <sl-button
+                size="small"
+                variant="default"
+                data-action="scoped-empty-all"
+                @click=${() => this.clearTargetScope(true)}
+              >
+                All threads
+              </sl-button>
+              <sl-button
+                size="small"
+                variant="default"
+                data-action="scoped-empty-closed"
+                @click=${() => void this.setStateFilter('closed')}
+              >
+                Closed
+              </sl-button>
+            </div>
+          `
+        : repeat(
+            scopedThreads,
+            (ts) => ts.id,
+            (ts) => this.renderThreadCard(ts, authorLabels)
+          )}
+    `;
+  }
+
   override render(): TemplateResult {
     const canComment = Boolean(this.discussion?.allowedActions.canComment);
     const pendingCount = this.pendingItems.length;
     const allThreads = this.discussion?.threads ?? [];
     const attachedThreads = allThreads.filter((t) => t.attachment !== 'detached');
     const detachedThreads = allThreads.filter((t) => t.attachment === 'detached');
+    const attachedAuthorLabels = this.computeThreadAuthorLabels(attachedThreads);
+    const detachedAuthorLabels = this.computeThreadAuthorLabels(detachedThreads);
 
     return html`
       <div class="sr-only" aria-live="polite">${this.srAnnouncement}</div>
@@ -2493,38 +3357,50 @@ export class ScionHtmlReviewPanel extends LitElement {
         </div>
 
         ${this.error ? html`<p class="error-msg" role="alert">${this.error}</p>` : nothing}
-        ${this.notice ? html`<p class="notice-msg">${this.notice}</p>` : nothing}
+        ${this.notice
+          ? html`<p class="notice-msg" data-selection-notice tabindex="-1">${this.notice}</p>`
+          : nothing}
         ${this.renderTargetChoice()} ${this.renderLeavePrompt()} ${this.renderRecoveryBanner()}
         ${this.renderUnsavedDraft()} ${this.renderPendingSection()}
         ${this.loading
           ? html`<sl-spinner></sl-spinner>`
           : this.activeThread
             ? this.renderThreadDetail(this.activeThread)
-            : html`
-                <p class="section-label">
-                  ${`${this.stateFilter === 'closed' ? 'Closed' : 'Open'} threads (${attachedThreads.length})`}
-                </p>
-                ${attachedThreads.length === 0
-                  ? html`<p class="empty">
-                      ${this.stateFilter === 'closed'
-                        ? 'No closed threads.'
-                        : 'No attached comments on this version.'}
-                      ${this.stateFilter === 'open' && canComment
-                        ? this.helperReady
-                          ? ' Right-click an element, select text, or click Add comment.'
-                          : ' Use Add page comment to start a page-level thread.'
-                        : ''}
-                    </p>`
-                  : attachedThreads.map((ts) => this.renderThreadCard(ts))}
-                ${detachedThreads.length > 0
-                  ? html`
-                      <p class="section-label" data-section="detached">
-                        Detached (${detachedThreads.length})
-                      </p>
-                      ${detachedThreads.map((ts) => this.renderThreadCard(ts))}
-                    `
-                  : nothing}
-              `}
+            : this.targetScope
+              ? this.renderScopedList()
+              : html`
+                  <p class="section-label">
+                    ${`${this.stateFilter === 'closed' ? 'Closed' : 'Open'} threads (${attachedThreads.length})`}
+                  </p>
+                  ${attachedThreads.length === 0
+                    ? html`<p class="empty">
+                        ${this.stateFilter === 'closed'
+                          ? 'No closed threads.'
+                          : 'No attached comments on this version.'}
+                        ${this.stateFilter === 'open' && canComment
+                          ? this.helperReady
+                            ? ' Right-click an element, select text, or click Add comment.'
+                            : ' Use Add page comment to start a page-level thread.'
+                          : ''}
+                      </p>`
+                    : repeat(
+                        attachedThreads,
+                        (ts) => ts.id,
+                        (ts) => this.renderThreadCard(ts, attachedAuthorLabels)
+                      )}
+                  ${detachedThreads.length > 0
+                    ? html`
+                        <p class="section-label" data-section="detached">
+                          Detached (${detachedThreads.length})
+                        </p>
+                        ${repeat(
+                          detachedThreads,
+                          (ts) => ts.id,
+                          (ts) => this.renderThreadCard(ts, detachedAuthorLabels)
+                        )}
+                      `
+                    : nothing}
+                `}
       </div>
 
       <div class="toolbar" role="toolbar" aria-label="HTML review toolbar">

@@ -585,7 +585,8 @@ func (s *Service) handleGetHTMLDiscussion(w http.ResponseWriter, r *http.Request
 	dtos := make([]htmlThreadSummaryDTO, 0, len(matched))
 	for _, ts := range matched {
 		att, detachReason := htmlThreadAttachment(ts.Thread, v.Seq, idx)
-		canCloseThread := canComment && (canPublish || (ts.Root.AuthorKind == callerKind && ts.Root.AuthorRef == callerRef))
+		isRootAuthor := ts.Root.AuthorKind == callerKind && ts.Root.AuthorRef == callerRef
+		canCloseThread := htmlThreadCanClose(ts.Thread.State, canComment, canPublish, isRootAuthor)
 		dtos = append(dtos, htmlThreadSummaryDTO{
 			ID:               ts.Thread.ID,
 			OriginalSeq:      ts.Thread.OriginalSeq,
@@ -694,22 +695,21 @@ func (s *Service) handleGetHTMLThread(w http.ResponseWriter, r *http.Request, id
 		writeGrantsReadFailed(w, r, err)
 		return
 	}
-	canCloseThread := false
-	if access.allowsKind(VersionKindReview) {
-		if access.canPublish() {
-			canCloseThread = true
-		} else {
-			callerKind, callerRef, _, _ := s.host.Principal(ctx)
-			if len(comments) > 0 && comments[0].Ordinal == 1 {
-				canCloseThread = comments[0].AuthorKind == callerKind && comments[0].AuthorRef == callerRef
-			} else if afterOrdinal > 0 {
-				_, rootComments, _, rerr := b.store.GetHTMLThread(ctx, a.ID, threadID, 0, 1)
-				if rerr == nil && len(rootComments) > 0 && rootComments[0].Ordinal == 1 {
-					canCloseThread = rootComments[0].AuthorKind == callerKind && rootComments[0].AuthorRef == callerRef
-				}
+	canComment := access.allowsKind(VersionKindReview)
+	canPublish := access.canPublish()
+	isRootAuthor := false
+	if canComment && t.State != HTMLThreadStateOpen && !canPublish {
+		callerKind, callerRef, _, _ := s.host.Principal(ctx)
+		if len(comments) > 0 && comments[0].Ordinal == 1 {
+			isRootAuthor = comments[0].AuthorKind == callerKind && comments[0].AuthorRef == callerRef
+		} else if afterOrdinal > 0 {
+			_, rootComments, _, rerr := b.store.GetHTMLThread(ctx, a.ID, threadID, 0, 1)
+			if rerr == nil && len(rootComments) > 0 && rootComments[0].Ordinal == 1 {
+				isRootAuthor = rootComments[0].AuthorKind == callerKind && rootComments[0].AuthorRef == callerRef
 			}
 		}
 	}
+	canCloseThread := htmlThreadCanClose(t.State, canComment, canPublish, isRootAuthor)
 
 	names := s.resolveHTMLCommentAuthorNames(ctx, comments)
 	commentDTOs := make([]htmlCommentDTO, 0, len(comments))
@@ -944,19 +944,36 @@ func (s *Service) handlePatchHTMLThread(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	t, newRev, changed, err := b.store.SetHTMLThreadState(ctx, a.ID, threadID, req.State, req.ExpectedRev, kind, ref, access.canPublish(), s.now())
+	validateActorInTx, ok := s.prepareHTMLActorWriteValidator(w, r, b, a, kind, ref)
+	if !ok {
+		return
+	}
+
+	res, err := b.store.SetHTMLThreadState(ctx, SetHTMLThreadStateInput{
+		ArtifactID:        a.ID,
+		ThreadID:          threadID,
+		State:             req.State,
+		ExpectedRev:       req.ExpectedRev,
+		ActorKind:         kind,
+		ActorRef:          ref,
+		CanComment:        access.allowsKind(VersionKindReview),
+		CanPublish:        access.canPublish(),
+		Now:               s.now(),
+		ValidateActorInTx: validateActorInTx,
+	})
 	if err != nil {
 		writeHTMLDiscussionStoreErr(w, r, err)
 		return
 	}
-	if changed {
+	t := res.Thread
+	if res.Changed {
 		s.mu.RLock()
 		hook := s.htmlDiscussionCommitHook
 		s.mu.RUnlock()
 		if hook != nil {
 			hook(ctx, HTMLDiscussionCommitEvent{
 				ArtifactID:   a.ID,
-				Revision:     newRev,
+				Revision:     res.Revision,
 				ViewedSeq:    a.CurrentSeq,
 				CurrentSeq:   a.CurrentSeq,
 				ThreadIDs:    []string{t.ID},
@@ -967,7 +984,7 @@ func (s *Service) handlePatchHTMLThread(w http.ResponseWriter, r *http.Request, 
 
 	writeJSON(w, http.StatusOK, patchHTMLThreadResponse{
 		ArtifactID:       a.ID,
-		Revision:         newRev,
+		Revision:         res.Revision,
 		ID:               t.ID,
 		OriginalSeq:      t.OriginalSeq,
 		Anchor:           t.Anchor,
@@ -979,7 +996,7 @@ func (s *Service) handlePatchHTMLThread(w http.ResponseWriter, r *http.Request, 
 		ClosedByKind:     t.ClosedByKind,
 		ClosedByRef:      t.ClosedByRef,
 		ClosedAt:         t.ClosedAt,
-		CanClose:         true,
+		CanClose:         htmlThreadCanClose(t.State, res.CanComment, res.CanPublish, res.IsRootAuthor),
 	})
 }
 
@@ -1243,7 +1260,15 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "internal", "could not validate target")
 			return
 		}
-		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx)
+		isAppVersion := false
+		if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
+			isAppVersion = true
+		} else if !errors.Is(aerr, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+			return
+		}
+		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx, isAppVersion)
 		if errCode != "" {
 			writeError(w, http.StatusBadRequest, errCode, errMsg)
 			return
@@ -1378,11 +1403,25 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 				writeError(w, http.StatusConflict, "anchor_mismatch", "target element tag does not exist in the requested version")
 				return
 			}
+			isAppVersion := false
+			if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
+				isAppVersion = true
+			} else if !errors.Is(aerr, ErrNotFound) {
+				slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+				return
+			}
 			excerpt := existing.InitialAnchor.Excerpt
 			if existing.Anchor != nil {
 				excerpt = existing.Anchor.Excerpt
 			}
-			if req.Excerpt != nil {
+			if isAppVersion {
+				if req.Excerpt != nil && strings.TrimSpace(*req.Excerpt) != "" {
+					writeError(w, http.StatusBadRequest, "invalid_anchor", "live excerpts are not allowed on app versions")
+					return
+				}
+				excerpt = ""
+			} else if req.Excerpt != nil {
 				if !utf8.ValidString(*req.Excerpt) || strings.ContainsRune(*req.Excerpt, 0) || utf8.RuneCountInString(*req.Excerpt) > maxHTMLAnchorExcerptRunes {
 					writeError(w, http.StatusBadRequest, "invalid_anchor", "anchor excerpt is invalid or too long")
 					return
@@ -1599,6 +1638,15 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Pre-transaction actor write/review validation: freeze all DB-backed
+	// policy and credential checks before entering SubmitHTMLDiscussion's
+	// transaction so grants are revalidated under lockLiveArtifact with zero
+	// Host calls inside tx.
+	validateActorInTx, ok := s.prepareHTMLActorWriteValidator(w, r, b, a, kind, ref)
+	if !ok {
+		return
+	}
+
 	// Pre-transaction mention validation: collect distinct non-self mentions
 	// across the requested pending items, verify eligibility via
 	// artifactmentions.Check (CallerCanGrant: false) and resolve
@@ -1619,6 +1667,7 @@ func (s *Service) handleSubmitHTMLDiscussion(w http.ResponseWriter, r *http.Requ
 		ExpectedCurrentSeq:   req.ExpectedCurrentSeq,
 		Items:                req.Items,
 		Now:                  s.now(),
+		ValidateActorInTx:    validateActorInTx,
 		ValidateMentionsInTx: validateInTx,
 	})
 	if err != nil {
@@ -1973,7 +2022,7 @@ func htmlThreadAttachment(t HTMLThread, viewedSeq int, idx *ValidatedHTMLIndex) 
 	return "detached", "local_anchor"
 }
 
-func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HTMLAnchor, string, string) {
+func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex, isAppVersion bool) (HTMLAnchor, string, string) {
 	htmlFiles := make(map[string]bool, len(files))
 	for _, f := range files {
 		if f.MediaType == "text/html" {
@@ -1989,8 +2038,15 @@ func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HT
 	if !utf8.ValidString(a.Label) || strings.ContainsRune(a.Label, 0) || utf8.RuneCountInString(a.Label) > MaxHTMLReviewLabelRunes {
 		return HTMLAnchor{}, "invalid_anchor", "anchor label is invalid or too long"
 	}
+	if isAppVersion && strings.TrimSpace(a.Excerpt) != "" {
+		return HTMLAnchor{}, "invalid_anchor", "live excerpts are not allowed on app versions"
+	}
 	cleanExcerpt := plaintext.Clean(a.Excerpt, maxHTMLAnchorExcerptRunes)
 	cleanLabel := plaintext.Clean(a.Label, MaxHTMLReviewLabelRunes)
+	if isAppVersion {
+		cleanExcerpt = ""
+		cleanLabel = ""
+	}
 
 	validateElementPath := func(path []int) (bool, []int) {
 		if len(path) > MaxHTMLAnchorElementPathDepth {
@@ -2050,6 +2106,9 @@ func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HT
 		}, "", ""
 
 	case "text":
+		if isAppVersion && !a.QuoteConsent {
+			return HTMLAnchor{}, "quote_consent_required", "text quote anchors on app versions require explicit quoteConsent"
+		}
 		okPath, cleanPath := validateElementPath(a.ElementPath)
 		if !okPath {
 			return HTMLAnchor{}, "invalid_anchor", "elementPath must have at most 64 non-negative child indices"
@@ -2487,6 +2546,166 @@ func (s *Service) prepareHTMLSubmitMentions(
 	return validateInTx, true
 }
 
+// htmlThreadCanClose reports whether the caller may toggle a thread's state
+// via PATCH /threads/{id}. Open threads may be closed by any current
+// commenter; closed threads may only be manually reopened by the root author
+// or a publisher with write authority (ptone/scion#12164).
+func htmlThreadCanClose(state string, canComment, canPublish, isRootAuthor bool) bool {
+	if !canComment {
+		return false
+	}
+	if state == HTMLThreadStateOpen {
+		return true
+	}
+	return canPublish || isRootAuthor
+}
+
+// precomputedActorWrite freezes all DB-backed policy and credential checks
+// for the authenticated caller before entering SetHTMLThreadState or
+// SubmitHTMLDiscussion's database transaction. Binding the facts to
+// (artifactID, scopeKind, scopeRef, kind, ref) lets the store re-evaluate
+// live txArt and txGrants under lockLiveArtifact purely in memory with zero
+// Host calls inside tx, preventing single-connection SQLite pool deadlocks.
+type precomputedActorWrite struct {
+	kind                  string
+	ref                   string
+	artifactID            string
+	scopeKind             string
+	scopeRef              string
+	permitsHomeCreate     bool
+	permitsHomeRead       bool
+	authzHomeRead         bool
+	authzGrantScopeCreate map[string]bool
+	authzGrantScopeRead   map[string]bool
+}
+
+func (s *Service) prepareHTMLActorWriteValidator(
+	w http.ResponseWriter, r *http.Request, b backend, a *Artifact,
+	actorKind, actorRef string,
+) (func(txArt *Artifact, txGrants []Grant, now time.Time) (canComment, canPublish bool), bool) {
+	ctx := r.Context()
+	if a == nil || a.ScopeKind != ScopeKindProject {
+		writeError(w, http.StatusForbidden, "forbidden", "not allowed to modify this artifact discussion")
+		return nil, false
+	}
+	preGrants, err := b.store.ListGrants(ctx, a.ID)
+	if err != nil {
+		writeGrantsReadFailed(w, r, err)
+		return nil, false
+	}
+	permitsHomeCreate := s.host.Permits(ctx, a.ScopeRef, PermissionCreate)
+	permitsHomeRead := s.host.Permits(ctx, a.ScopeRef, PermissionRead)
+	authzHomeRead := s.host.Authorize(ctx, a.ScopeRef, PermissionRead)
+
+	authzScopeCreate := make(map[string]bool)
+	authzScopeRead := make(map[string]bool)
+	for _, g := range preGrants {
+		if g.SubjectKind != SubjectScope || g.SubjectRef == "" {
+			continue
+		}
+		if _, seen := authzScopeCreate[g.SubjectRef]; !seen {
+			authzScopeCreate[g.SubjectRef] = s.host.Authorize(ctx, g.SubjectRef, PermissionCreate)
+		}
+		if g.SubjectRef != a.ScopeRef {
+			if _, seen := authzScopeRead[g.SubjectRef]; !seen {
+				authzScopeRead[g.SubjectRef] = s.host.Authorize(ctx, g.SubjectRef, PermissionRead)
+			}
+		}
+	}
+
+	fact := precomputedActorWrite{
+		kind:                  actorKind,
+		ref:                   actorRef,
+		artifactID:            a.ID,
+		scopeKind:             a.ScopeKind,
+		scopeRef:              a.ScopeRef,
+		permitsHomeCreate:     permitsHomeCreate,
+		permitsHomeRead:       permitsHomeRead,
+		authzHomeRead:         authzHomeRead,
+		authzGrantScopeCreate: authzScopeCreate,
+		authzGrantScopeRead:   authzScopeRead,
+	}
+	return func(txArt *Artifact, txGrants []Grant, now time.Time) (bool, bool) {
+		access := writeAccessFromPrecomputed(fact, txArt, txGrants, now)
+		return access.allowsKind(VersionKindReview), access.canPublish()
+	}, true
+}
+
+func writeAccessFromPrecomputed(fact precomputedActorWrite, txArt *Artifact, txGrants []Grant, now time.Time) writeAccess {
+	if txArt == nil {
+		return accessNone
+	}
+	if txArt.ID != fact.artifactID || txArt.ScopeKind != ScopeKindProject || txArt.ScopeKind != fact.scopeKind || txArt.ScopeRef != fact.scopeRef {
+		return accessNone
+	}
+	if txArt.ExpiresAt != nil && !now.Before(*txArt.ExpiresAt) {
+		return accessNone
+	}
+	if !fact.permitsHomeCreate {
+		return accessNone
+	}
+	if fact.kind == txArt.OwnerKind && fact.ref == txArt.OwnerRef {
+		return accessOwner
+	}
+	if grantAllowsPrecomputed(fact, txArt, txGrants, now, grantsForWrite, fact.authzGrantScopeCreate, false) {
+		return accessWriteGrant
+	}
+	if grantAllowsPrecomputed(fact, txArt, txGrants, now, grantsForReview, fact.authzGrantScopeCreate, false) &&
+		canReadActorFromPrecomputed(fact, txArt, txGrants, now) {
+		return accessReviewGrant
+	}
+	return accessNone
+}
+
+func canReadActorFromPrecomputed(fact precomputedActorWrite, txArt *Artifact, txGrants []Grant, now time.Time) bool {
+	if !fact.permitsHomeRead {
+		return false
+	}
+	if fact.kind == txArt.OwnerKind && fact.ref == txArt.OwnerRef {
+		return true
+	}
+	if txArt.CurrentSeq == 0 {
+		return false
+	}
+	if fact.authzHomeRead {
+		return true
+	}
+	return grantAllowsPrecomputed(fact, txArt, txGrants, now, grantsForRead, fact.authzGrantScopeRead, true)
+}
+
+func grantAllowsPrecomputed(
+	fact precomputedActorWrite, txArt *Artifact, txGrants []Grant, now time.Time,
+	perms []string, scopeAuth map[string]bool, excludeHome bool,
+) bool {
+	principalKey := PrincipalRef(fact.kind, fact.ref)
+	for _, g := range txGrants {
+		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
+			continue
+		}
+		if !slices.Contains(perms, g.Permission) {
+			continue
+		}
+		switch g.SubjectKind {
+		case SubjectPrincipal:
+			if g.SubjectRef != principalKey {
+				continue
+			}
+			if isRoleGated(g) && !fact.authzHomeRead {
+				continue
+			}
+			return true
+		case SubjectScope:
+			if g.SubjectRef == "" || (excludeHome && g.SubjectRef == txArt.ScopeRef) {
+				continue
+			}
+			if scopeAuth[g.SubjectRef] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // precomputedRecipientRead freezes all DB-backed policy and credential checks
 // for one typed recipient before SubmitHTMLDiscussion opens its database
 // transaction. Binding the facts to (artifactID, scopeKind, scopeRef) lets
@@ -2614,7 +2833,7 @@ func writeHTMLDiscussionStoreErr(w http.ResponseWriter, r *http.Request, err err
 	case errors.Is(err, ErrNotFound):
 		writeNotFound(w)
 	case errors.Is(err, ErrHTMLForbidden):
-		writeError(w, http.StatusForbidden, "forbidden", "only the thread author or a publisher may change thread state")
+		writeError(w, http.StatusForbidden, "forbidden", "not allowed to perform this discussion action")
 	case errors.Is(err, ErrHTMLOperationConflict):
 		writeError(w, http.StatusConflict, "operation_conflict", "operationId was already used with a different request")
 	case errors.As(err, &staleErr):

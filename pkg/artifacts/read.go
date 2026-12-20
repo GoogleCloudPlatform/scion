@@ -89,7 +89,7 @@ const fileCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inl
 // working read might not give.
 func (s *Service) canReadErr(ctx context.Context, b backend, a *Artifact) (bool, error) {
 	var loadErr error
-	ok := canReadWith(ctx, s.host, a, func() ([]Grant, error) {
+	ok := canReadWithAt(ctx, s.host, a, s.now(), func() ([]Grant, error) {
 		gs, err := b.store.ListGrants(ctx, a.ID)
 		loadErr = err
 		return gs, err
@@ -100,17 +100,11 @@ func (s *Service) canReadErr(ctx context.Context, b backend, a *Artifact) (bool,
 	return ok, nil
 }
 
-// canReadWith is canReadErr asking host, with grants loading a's grants (all
-// of them, expired ones included) only if step 3 is reached. The list
-// endpoint passes a host that memoizes answers for the length of one
+// canReadWithAt is canReadErr asking host at now, with grants loading a's
+// grants (all of them, expired ones included) only if step 3 is reached. The
+// list endpoint passes a host that memoizes answers for the length of one
 // request, and a loader that reads the grants of a window of candidates at
 // a time (grantsWindow).
-func canReadWith(ctx context.Context, host Host, a *Artifact, grants func() ([]Grant, error)) bool {
-	return canReadWithAt(ctx, host, a, time.Now(), grants)
-}
-
-// canReadWithAt is canReadWith evaluated at now, used by background passes
-// that supply an explicit clock.
 func canReadWithAt(ctx context.Context, host Host, a *Artifact, now time.Time, grants func() ([]Grant, error)) bool {
 	kind, ref, _, ok := host.Principal(ctx)
 	if !ok {
@@ -441,6 +435,7 @@ func serveResolved(w http.ResponseWriter, r *http.Request, b backend, f *File, m
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("Content-Security-Policy", fileCSP)
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	etag := `"sha256:` + f.SHA256 + `;` + name + `"`
 	h.Set("ETag", etag)
 	h.Set(HeaderResolve, name)
@@ -557,6 +552,7 @@ func serveFileTTL(w http.ResponseWriter, r *http.Request, b backend, f *File, ho
 		h.Set("Cache-Control", "private, no-cache")
 	}
 	h.Set("Content-Security-Policy", fileCSP)
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	if match := r.Header.Get("If-None-Match"); match != "" && match == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return

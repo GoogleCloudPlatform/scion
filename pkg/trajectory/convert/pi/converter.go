@@ -123,21 +123,25 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "pi-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // --- Native Pi JSONL wire types (type-tolerant via kit.Flex*) ---
 
 type rawEntry struct {
-	Type          kit.FlexString  `json:"type"`
-	ID            kit.FlexString  `json:"id"`
-	ParentID      kit.FlexString  `json:"parentId"`
-	Timestamp     json.RawMessage `json:"timestamp"`
-	Provider      kit.FlexString  `json:"provider"`
-	ModelID       kit.FlexString  `json:"modelId"`
-	Model         kit.FlexString  `json:"model"`
-	ResponseModel kit.FlexString  `json:"responseModel"`
-	Summary       kit.FlexString  `json:"summary"`
-	Content       json.RawMessage `json:"content"`
-	Message       json.RawMessage `json:"message"`
-	Usage         json.RawMessage `json:"usage"`
+	Type          kit.FlexString   `json:"type"`
+	ID            kit.FlexString   `json:"id"`
+	ParentID      kit.FlexString   `json:"parentId"`
+	Timestamp     json.RawMessage  `json:"timestamp"`
+	Provider      kit.FlexString   `json:"provider"`
+	ModelID       kit.FlexString   `json:"modelId"`
+	Model         kit.FlexString   `json:"model"`
+	ResponseModel kit.FlexString   `json:"responseModel"`
+	Summary       kit.FlexString   `json:"summary"`
+	TokensBefore  kit.FlexInt64Ptr `json:"tokensBefore"`
+	Content       json.RawMessage  `json:"content"`
+	Message       json.RawMessage  `json:"message"`
+	Usage         json.RawMessage  `json:"usage"`
 }
 
 type rawMessage struct {
@@ -146,10 +150,12 @@ type rawMessage struct {
 	Provider      kit.FlexString  `json:"provider"`
 	Model         kit.FlexString  `json:"model"`
 	ResponseModel kit.FlexString  `json:"responseModel"`
+	ResponseID    kit.FlexString  `json:"responseId"`
 	StopReason    kit.FlexString  `json:"stopReason"`
 	ErrorMessage  kit.FlexString  `json:"errorMessage"`
 	Timestamp     json.RawMessage `json:"timestamp"`
 	ToolCallID    kit.FlexString  `json:"toolCallId"`
+	IsError       json.RawMessage `json:"isError"`
 	Usage         json.RawMessage `json:"usage"`
 }
 
@@ -176,6 +182,22 @@ type rawContentBlock struct {
 	Input     json.RawMessage `json:"input"`
 }
 
+type usageEmitter interface {
+	Sessions() *kit.SessionTracker
+	EmitUsage(telemetrycontract.UsageRecordInput) error
+}
+
+type pass2Runner func(
+	ctx context.Context,
+	relPath string,
+	r io.Reader,
+	sess *kit.Session,
+	active *lineBitset,
+	forceUnverified bool,
+	replay *replayIDTracker,
+	fileSeq int32,
+) error
+
 // Convert transforms one run's Pi session JSONL files into canonical Track 2
 // usage_record, atif_step, and session_meta records.
 func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
@@ -197,7 +219,25 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		return err
 	}
 
-	files := kit.SortFiles(in.Files)
+	pass2 := func(ctx context.Context, relPath string, r io.Reader, sess *kit.Session, active *lineBitset, forceUnverified bool, replay *replayIDTracker, fileSeq int32) error {
+		return runPass2ATIF(ctx, relPath, r, em, sess, active, forceUnverified, replay, fileSeq)
+	}
+	if err := runConvertFiles(ctx, in.Files, sessions, em, forceUnverified, pass2); err != nil {
+		return err
+	}
+
+	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
+}
+
+func runConvertFiles(
+	ctx context.Context,
+	inFiles []convert.File,
+	sessions *kit.SessionTracker,
+	em usageEmitter,
+	forceUnverified bool,
+	pass2 pass2Runner,
+) error {
+	files := kit.SortFiles(inFiles)
 
 	// Pre-scan only the first line of each file to count how many distinct
 	// NativeRelativePaths map to each normalized session_id. Single-path
@@ -251,13 +291,12 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		for j < len(files) && files[j].NativeRelativePath == relPath {
 			j++
 		}
-		if err := convertPathGroup(ctx, files[i:j], em, forceUnverified, replay, pathsBySess, &fileSeq); err != nil {
+		if err := convertPathGroup(ctx, files[i:j], em, forceUnverified, replay, pathsBySess, &fileSeq, pass2); err != nil {
 			return err
 		}
 		i = j
 	}
-
-	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
+	return nil
 }
 
 // peekFileSessionID inspects the first non-blank line of f using the exact
@@ -354,11 +393,12 @@ type genCandidate struct {
 func convertPathGroup(
 	ctx context.Context,
 	group []convert.File,
-	em *kit.Emitter,
+	em usageEmitter,
 	forceUnverified bool,
 	replay *replayIDTracker,
 	pathsBySess map[string]map[string]struct{},
 	fileSeq *int32,
+	pass2 pass2Runner,
 ) error {
 	cands := make([]genCandidate, 0, len(group))
 	for _, f := range group {
@@ -447,7 +487,7 @@ func convertPathGroup(
 		if len(pathsBySess[c.p1.sess.SessionID]) > 1 || nonSupersededBySess[c.p1.sess.SessionID] > 1 {
 			sessReplay = replay
 		}
-		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, sessReplay, *fileSeq)
+		err := pass2(ctx, c.relPath, c.rs, c.p1.sess, active, forceUnverified, sessReplay, *fileSeq)
 		if errors.Is(err, errReplayCapExceeded) {
 			c.p1.sess.RecordParseError(fmt.Sprintf("cross-file ATIF replay dedupe exceeds %d entry cap; remaining ATIF skipped to stay within memory budget", maxReplayIDs))
 			continue
@@ -459,7 +499,7 @@ func convertPathGroup(
 	return nil
 }
 
-func prepareSeekableForFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool) (io.ReadSeeker, int64, bool, error) {
+func prepareSeekableForFile(ctx context.Context, f convert.File, em usageEmitter, forceUnverified bool) (io.ReadSeeker, int64, bool, error) {
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
 		startPos, err := rs.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -493,7 +533,7 @@ func prepareSeekableForFile(ctx context.Context, f convert.File, em *kit.Emitter
 // maxNonSeekableBufferBytes: it scans all lines to emit accurate Tier A
 // usage_records and records a counted parse error rather than emitting
 // potentially abandoned branches into ATIF.
-func convertNonSeekableUsageOnly(ctx context.Context, relPath string, r io.Reader, em *kit.Emitter, forceUnverified bool) error {
+func convertNonSeekableUsageOnly(ctx context.Context, relPath string, r io.Reader, em usageEmitter, forceUnverified bool) error {
 	p1, err := runPass1UsageAndDetectBranch(ctx, relPath, r, em, forceUnverified)
 	if err != nil {
 		return err
@@ -516,7 +556,7 @@ func runPass1UsageAndDetectBranch(
 	ctx context.Context,
 	relPath string,
 	r io.Reader,
-	em *kit.Emitter,
+	em usageEmitter,
 	forceUnverified bool,
 ) (pass1Result, error) {
 	var res pass1Result
@@ -1009,7 +1049,7 @@ func checkedSum3(a, b, c *int64) (int64, bool, bool) {
 }
 
 func maybeEmitMessageUsage(
-	em *kit.Emitter,
+	em usageEmitter,
 	sess *kit.Session,
 	entry *rawEntry,
 	msg *rawMessage,
@@ -1097,7 +1137,7 @@ func maybeEmitMessageUsage(
 }
 
 func maybeEmitEntryUsage(
-	em *kit.Emitter,
+	em usageEmitter,
 	sess *kit.Session,
 	entry *rawEntry,
 	lineIdx int,

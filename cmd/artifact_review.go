@@ -49,6 +49,9 @@ func publishVersionOf(ctx context.Context, svc hubclient.ArtifactService, out, e
 // defaults to the current version's. A ref naming a version (@<seq>) must
 // name the current one.
 func publishToArtifact(ctx context.Context, svc hubclient.ArtifactService, out, errOut io.Writer, hubEndpoint, root, ref, kind string, opts bundlePublishOptions) error {
+	if opts.App && kind == artifacts.VersionKindReview {
+		return errors.New("--app cannot be used with --review")
+	}
 	flag, verb := "--version-of", "publish"
 	if kind == artifacts.VersionKindReview {
 		flag, verb = "--review", "review"
@@ -126,6 +129,8 @@ func publishToArtifact(ctx context.Context, svc hubclient.ArtifactService, out, 
 		// The review was made against current: the hub checks it against
 		// that version only, and refuses it if another became current.
 		resp, err = svc.FinalizeReview(ctx, id, pend.Version.Seq, current.Seq)
+	} else if opts.App {
+		resp, err = svc.FinalizeAppVersion(ctx, id, pend.Version.Seq)
 	} else {
 		resp, err = svc.FinalizeVersion(ctx, id, pend.Version.Seq)
 	}

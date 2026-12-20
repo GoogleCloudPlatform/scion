@@ -323,6 +323,79 @@ func cloneTelemetryConfig(src *api.TelemetryConfig) *api.TelemetryConfig {
 	return &t
 }
 
+func cloneAvatarPrimitives(src []api.AvatarPrimitive) []api.AvatarPrimitive {
+	if src == nil {
+		return nil
+	}
+	out := make([]api.AvatarPrimitive, len(src))
+	for i, p := range src {
+		cp := p
+		cp.X = cloneFloat64Ptr(p.X)
+		cp.Y = cloneFloat64Ptr(p.Y)
+		cp.Width = cloneFloat64Ptr(p.Width)
+		cp.Height = cloneFloat64Ptr(p.Height)
+		cp.RX = cloneFloat64Ptr(p.RX)
+		cp.CX = cloneFloat64Ptr(p.CX)
+		cp.CY = cloneFloat64Ptr(p.CY)
+		cp.R = cloneFloat64Ptr(p.R)
+		cp.StrokeWidth = cloneFloat64Ptr(p.StrokeWidth)
+		cp.Opacity = cloneFloat64Ptr(p.Opacity)
+		cp.Primitives = cloneAvatarPrimitives(p.Primitives)
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneTemplateAvatarConfig(src *api.TemplateAvatarConfig) *api.TemplateAvatarConfig {
+	if src == nil {
+		return nil
+	}
+	out := *src
+	if src.Portrait != nil {
+		p := *src.Portrait
+		if src.Portrait.Palettes != nil {
+			p.Palettes = make([]api.AvatarPalette, len(src.Portrait.Palettes))
+			for i, pal := range src.Portrait.Palettes {
+				palCopy := pal
+				if pal.Gradients != nil {
+					palCopy.Gradients = make(map[string][]api.AvatarGradientStop, len(pal.Gradients))
+					for k, stops := range pal.Gradients {
+						if stops == nil {
+							palCopy.Gradients[k] = nil
+							continue
+						}
+						stopsCopy := make([]api.AvatarGradientStop, len(stops))
+						for j, st := range stops {
+							stCopy := st
+							stCopy.Opacity = cloneFloat64Ptr(st.Opacity)
+							stopsCopy[j] = stCopy
+						}
+						palCopy.Gradients[k] = stopsCopy
+					}
+				}
+				p.Palettes[i] = palCopy
+			}
+		}
+		if src.Portrait.Bodies != nil {
+			p.Bodies = make([]api.AvatarBody, len(src.Portrait.Bodies))
+			for i, body := range src.Portrait.Bodies {
+				bodyCopy := body
+				bodyCopy.Shell = cloneAvatarPrimitives(body.Shell)
+				bodyCopy.BackAccessories = cloneAvatarPrimitives(body.BackAccessories)
+				bodyCopy.FrontAccessories = cloneAvatarPrimitives(body.FrontAccessories)
+				bodyCopy.HeroLayers = cloneAvatarPrimitives(body.HeroLayers)
+				if body.Gesture != nil {
+					g := *body.Gesture
+					bodyCopy.Gesture = &g
+				}
+				p.Bodies[i] = bodyCopy
+			}
+		}
+		out.Portrait = &p
+	}
+	return &out
+}
+
 func deepCloneReflect(v reflect.Value) reflect.Value {
 	if !v.IsValid() {
 		return v
@@ -386,6 +459,9 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 	out.Detached = cloneBoolPtr(src.Detached)
 	if src.CommandArgs != nil {
 		out.CommandArgs = slices.Clone(src.CommandArgs)
+	}
+	if src.SparsePaths != nil {
+		out.SparsePaths = slices.Clone(src.SparsePaths)
 	}
 	out.ThinkingLevel = cloneIntPtr(src.ThinkingLevel)
 	if src.Kubernetes != nil {
@@ -479,6 +555,7 @@ func cloneInlineConfig(src *api.ScionConfig) *api.ScionConfig {
 	if src.ChangedFields != nil {
 		out.ChangedFields = slices.Clone(src.ChangedFields)
 	}
+	out.Avatar = cloneTemplateAvatarConfig(src.Avatar)
 	if src.Info != nil {
 		out.Info = deepCloneReflect(reflect.ValueOf(src.Info)).Interface().(*api.AgentInfo)
 	}

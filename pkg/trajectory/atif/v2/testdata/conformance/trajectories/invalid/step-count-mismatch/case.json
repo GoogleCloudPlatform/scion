@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document where declared step_count (2) does not match serialized step rows (1).",
+  "rules": [
+    "step-count-mismatch"
+  ]
+}

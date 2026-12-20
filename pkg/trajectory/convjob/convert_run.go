@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
@@ -47,8 +48,10 @@ const (
 	// rows per chunk file (contract-v3 §C: <= 50k rows).
 	DefaultMaxUsageRecordsPerChunk = 50_000
 
-	// normalizerInterfaceVersion is the stdin/stdout protocol version (v1 §2).
-	normalizerInterfaceVersion = 1
+	// normalizerInterfaceVersionV1 is the v1.8 stdin/stdout protocol version (v1 §2).
+	normalizerInterfaceVersionV1 = 1
+	// normalizerInterfaceVersionV2 is the v2.0 stdin/stdout protocol version.
+	normalizerInterfaceVersionV2 = 2
 
 	// maxATIFAccumulationBytes caps per-session spooled ATIF steps (64 MiB).
 	// Exceeding this cap degrades only that session to an index-only entry
@@ -172,17 +175,19 @@ func buildAndValidateATIFToFile(sa *sessionAccum, attr l1.RunAttribution, parser
 	return stream.BuildAndValidateATIFToFile(sa, attr, parserVersion, outPath)
 }
 
-// converterRequest matches contract v1 §2 stdin JSON protocol.
+// converterRequest matches contract v1 §2 (interface_version 1) and ATIF-v2.0
+// (interface_version 2) stdin JSON protocol.
 type converterRequest struct {
-	InterfaceVersion int                 `json:"interface_version"`
-	Harness          string              `json:"harness"`
-	HarnessVersion   string              `json:"harness_version"`
-	ParserVersion    string              `json:"parser_version"`
-	Mode             string              `json:"mode"`
-	Run              converterRunInfo    `json:"run"`
-	Artifacts        []converterArtifact `json:"artifacts"`
-	WorkDir          string              `json:"work_dir,omitempty"`
-	State            map[string]any      `json:"state"`
+	InterfaceVersion  int                 `json:"interface_version"`
+	ATIFSchemaVersion string              `json:"atif_schema_version,omitempty"`
+	Harness           string              `json:"harness"`
+	HarnessVersion    string              `json:"harness_version"`
+	ParserVersion     string              `json:"parser_version"`
+	Mode              string              `json:"mode"`
+	Run               converterRunInfo    `json:"run"`
+	Artifacts         []converterArtifact `json:"artifacts"`
+	WorkDir           string              `json:"work_dir,omitempty"`
+	State             map[string]any      `json:"state"`
 }
 
 type converterRunInfo struct {
@@ -368,12 +373,27 @@ func convertRunIsolated(
 		maxWorkDirBytes = int64(execLimits.MaxFileSizeMiB) << 20
 	}
 
+	atifSchemaVersion := cfg.atifVersion
+	if c, ok := convert.Lookup(snap.Harness, parserVersion); ok && c.ATIFSchemaVersion() != "" {
+		atifSchemaVersion = c.ATIFSchemaVersion()
+	}
+	if atifSchemaVersion == "" {
+		atifSchemaVersion = telemetrycontract.ATIFSchemaVersionV18
+	}
+	fileFormat := telemetrycontract.ATIFFileFormatJSON
+	ifaceVer := normalizerInterfaceVersionV1
+	if atifSchemaVersion == telemetrycontract.ATIFSchemaVersionV20 {
+		fileFormat = telemetrycontract.ATIFFileFormatJSONL
+		ifaceVer = normalizerInterfaceVersionV2
+	}
+
 	req := converterRequest{
-		InterfaceVersion: normalizerInterfaceVersion,
-		Harness:          snap.Harness,
-		HarnessVersion:   attr.HarnessVersion,
-		ParserVersion:    parserVersion,
-		Mode:             telemetrycontract.TrajectoryCapturePolicyFull,
+		InterfaceVersion:  ifaceVer,
+		ATIFSchemaVersion: atifSchemaVersion,
+		Harness:           snap.Harness,
+		HarnessVersion:    attr.HarnessVersion,
+		ParserVersion:     parserVersion,
+		Mode:              telemetrycontract.TrajectoryCapturePolicyFull,
 		Run: converterRunInfo{
 			RunID:   snap.Key.RunID,
 			AgentID: snap.Key.AgentID,
@@ -413,6 +433,7 @@ func convertRunIsolated(
 		return outcome, FailureKindTransient, "", nil
 	}
 	defer func() { _ = streamParser.Close() }()
+	streamParser.SetATIFSchemaVersion(atifSchemaVersion)
 	outcome.SpoolMode = streamParser.SpoolMode()
 	log.Printf("convjob: run=%s spool_mode=%s", snap.Key.RunID, outcome.SpoolMode)
 	streamParser.SetOnLineHook(cfg.onStdoutLineHook)
@@ -667,7 +688,7 @@ func convertRunIsolated(
 	// native_relative_path keeps sha256(path)[:16]; colliding sessions use
 	// sha256(path + "\x00" + session_id)[:16] so no ATIF is dropped).
 	orderedSessions := orderSessions(parsed.Sessions, snap.Harness, attr.HarnessVersion)
-	atifPathByID := stream.AssignATIFObjects(
+	atifPathByID := stream.AssignATIFObjectsWithFormat(
 		orderedSessions,
 		cfg.hubID,
 		snap.Key.ProjectID,
@@ -675,6 +696,7 @@ func convertRunIsolated(
 		snap.Key.RunID,
 		parserVersion,
 		snap.InventorySeq,
+		fileFormat,
 	)
 	sessionURIByID := make(map[string]string, len(atifPathByID))
 	for sid, objPath := range atifPathByID {
@@ -723,14 +745,22 @@ func convertRunIsolated(
 			gzSHA256 string
 			buildErr error
 		)
+		buildATIFToHandle := stream.BuildAndValidateATIFToHandle
+		atifFilePattern := fmt.Sprintf("atif-%04d-*.json.gz", i)
+		atifNamedFile := fmt.Sprintf("%04d.atif.json.gz", i)
+		if atifSchemaVersion == telemetrycontract.ATIFSchemaVersionV20 {
+			buildATIFToHandle = stream.BuildAndValidateATIFV2ToHandle
+			atifFilePattern = fmt.Sprintf("atif-%04d-*.jsonl.gz", i)
+			atifNamedFile = fmt.Sprintf("%04d.atif.jsonl.gz", i)
+		}
 		if unlinkedATIFCount < maxUnlinkedOutputFDs {
-			f, namedPath, oErr := stream.OpenUnlinkedSpoolFile(atifOutDir, fmt.Sprintf("atif-%04d-*.json.gz", i))
+			f, namedPath, oErr := stream.OpenUnlinkedSpoolFile(atifOutDir, atifFilePattern)
 			if oErr != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("create ATIF output spool for session %s: %v", sa.Meta.SessionID, oErr)
 				return outcome, FailureKindTransient, "", nil
 			}
-			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
+			gzSize, gzSHA256, buildErr = buildATIFToHandle(sa, attr, parserVersion, f)
 			if buildErr != nil {
 				_ = f.Close()
 				if namedPath != "" {
@@ -742,14 +772,14 @@ func convertRunIsolated(
 				unlinkedATIFCount++
 			}
 		} else {
-			outFile := filepath.Join(atifOutDir, fmt.Sprintf("%04d.atif.json.gz", i))
+			outFile := filepath.Join(atifOutDir, atifNamedFile)
 			f, oErr := os.OpenFile(outFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if oErr != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("create ATIF output file for session %s: %v", sa.Meta.SessionID, oErr)
 				return outcome, FailureKindTransient, "", nil
 			}
-			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
+			gzSize, gzSHA256, buildErr = buildATIFToHandle(sa, attr, parserVersion, f)
 			cErr := f.Close()
 			if buildErr == nil && cErr != nil {
 				buildErr = fmt.Errorf("close ATIF file: %w", cErr)
@@ -843,7 +873,7 @@ func convertRunIsolated(
 	}()
 	markerHW := &outputHashingWriter{w: markerFile, h: sha256.New()}
 	markerBuf := bufio.NewWriterSize(markerHW, 64*1024)
-	if err := writeSessionIndexHeader(markerBuf, snap.Key.RunID, parserVersion, snap.InventorySeq); err != nil {
+	if err := writeSessionIndexHeader(markerBuf, snap.Key.RunID, parserVersion, snap.InventorySeq, atifSchemaVersion, fileFormat); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("write session index header: %v", err)
 		return outcome, FailureKindTransient, "", nil
@@ -979,7 +1009,11 @@ func convertRunIsolated(
 	return outcome, "", "", nil
 }
 
-func writeSessionIndexHeader(w *bufio.Writer, runID, parserVersion string, inventorySeq int) error {
+func writeSessionIndexHeader(w *bufio.Writer, runID, parserVersion string, inventorySeq int, atifSchemaVersion, fileFormat string) error {
+	if atifSchemaVersion == "" {
+		atifSchemaVersion = telemetrycontract.ATIFSchemaVersionV18
+	}
+	fileFormat = telemetrycontract.NormalizeATIFFileFormat(fileFormat)
 	runIDJSON, err := json.Marshal(runID)
 	if err != nil {
 		return err
@@ -988,11 +1022,11 @@ func writeSessionIndexHeader(w *bufio.Writer, runID, parserVersion string, inven
 	if err != nil {
 		return err
 	}
-	atifVerJSON, err := json.Marshal(telemetrycontract.ATIFSchemaVersionV18)
+	atifVerJSON, err := json.Marshal(atifSchemaVersion)
 	if err != nil {
 		return err
 	}
-	fileFmtJSON, err := json.Marshal(telemetrycontract.ATIFFileFormatJSON)
+	fileFmtJSON, err := json.Marshal(fileFormat)
 	if err != nil {
 		return err
 	}

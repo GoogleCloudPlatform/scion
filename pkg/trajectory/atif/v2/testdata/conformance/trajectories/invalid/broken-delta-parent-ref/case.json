@@ -1,0 +1,6 @@
+{
+  "description": "Invalid Delta Mode trajectory with parent_steps_excluded=true referencing a missing parent_trajectory_id.",
+  "rules": [
+    "missing-delta-parent"
+  ]
+}

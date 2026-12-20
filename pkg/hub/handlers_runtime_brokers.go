@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/convertadopt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacesync"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -342,6 +343,20 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 			s.handleBrokerAgentDeliver(w, r, brokerID, agentID)
 			return
 		}
+		// The broker's interactive artifact app reference Conduit callback
+		// (ptone/scion#12159), POST .../agents/{agentId}/deliver-app-reference.
+		if agentID, ok := strings.CutSuffix(agentPath, "/deliver-app-reference"); ok {
+			if agentID == "" || strings.Contains(agentID, "/") {
+				NotFound(w, "Agent")
+				return
+			}
+			if r.Method != http.MethodPost {
+				MethodNotAllowed(w, http.MethodPost)
+				return
+			}
+			handleBrokerAgentDeliverAppReference(s, w, r, brokerID, agentID)
+			return
+		}
 		// The broker-self signed workspace download, POST
 		// .../agents/{agentId}/workspace-download, with the same segment
 		// rules as the launch report.
@@ -355,6 +370,36 @@ func (s *Server) handleRuntimeBrokerRoutes(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			s.handleWorkspaceDownload(w, r, brokerID, agentID)
+			return
+		}
+		// The broker-self signed workspace upload, POST
+		// .../agents/{agentId}/workspace-upload.
+		if agentID, ok := strings.CutSuffix(agentPath, "/workspace-upload"); ok {
+			if agentID == "" || strings.Contains(agentID, "/") {
+				NotFound(w, "Agent")
+				return
+			}
+			if r.Method != http.MethodPost {
+				MethodNotAllowed(w, http.MethodPost)
+				return
+			}
+			workspacesync.HandleUpload(w, r, workspacesync.Deps{
+				Store:           s.store,
+				Storage:         s.GetStorage(),
+				HubID:           s.HubID(),
+				SignedURLExpiry: SignedURLExpiry,
+				Log:             s.workspaceLog,
+				CallerBrokerID: func(ctx context.Context) (string, bool) {
+					ident := GetBrokerIdentityFromContext(ctx)
+					if ident == nil {
+						return "", false
+					}
+					return ident.BrokerID(), true
+				},
+				LogAuthzDenial: func(req *http.Request, targetBrokerID, reason string) {
+					logAuthzDenial(req, GetIdentityFromContext(req.Context()), Resource{Type: permissions.ResourceBroker, ID: targetBrokerID}, ActionWrite, reason)
+				},
+			}, brokerID, agentID)
 			return
 		}
 		// Broker-self move-bundle signed-URL endpoints (design §3.5):

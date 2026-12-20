@@ -212,6 +212,11 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 		{"action_github_comment.go", "Server.authorizeGitHubCommentAuthoringPermission"},
 		{"action_github_comment.go", "Server.authorizeGitHubCommentFire"},
 	},
+	"trigger.react_as_agent": {
+		{"action_react.go", "reactAction.Validate"},
+		{"action_react.go", "reactAction.authorizeAuthoring"},
+		{"action_react.go", "reactAction.Authorize"},
+	},
 }
 
 // routeGuardPermissionIDs returns the permissions the RouteHubAdmin guard

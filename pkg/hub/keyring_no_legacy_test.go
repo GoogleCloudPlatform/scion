@@ -190,6 +190,7 @@ func TestKeyringLegacyGeneration_ByteIdenticalPerPurpose(t *testing.T) {
 		{"web session block", webSessionBlockPurpose, nil},
 		{"skill file URLs", sharedSecretPurpose(SecretKeyDownloadSigningKey), deriveSharedSigningKey(krLegacySecret, SecretKeyDownloadSigningKey)},
 		{"artifact views", sharedSecretPurpose(SecretKeyArtifactViewKey), deriveSharedSigningKey(krLegacySecret, SecretKeyArtifactViewKey)},
+		{"artifact app bindings", sharedSecretPurpose(SecretKeyArtifactAppBindingKey), deriveSharedSigningKey(krLegacySecret, SecretKeyArtifactAppBindingKey)},
 		{"list cursors", sharedSecretPurpose(SecretKeyListCursorKey), deriveSharedSigningKey(krLegacySecret, SecretKeyListCursorKey)},
 		{"attachment delivery", sharedSecretPurpose(SecretKeyAttachmentDeliveryKey), deriveSharedSigningKey(krLegacySecret, SecretKeyAttachmentDeliveryKey)},
 		{"port views", sharedSecretPurpose(SecretKeyPortViewKey), deriveSharedSigningKey(krLegacySecret, SecretKeyPortViewKey)},

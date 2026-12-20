@@ -16,6 +16,7 @@ pkg/hub/action_github_comment.go | 8
 pkg/hub/action_inbox.go | 10
 pkg/hub/action_message.go | 3
 pkg/hub/action_provider_fire.go | 1
+pkg/hub/action_react.go | 0
 pkg/hub/admin_allow_list.go | 6
 pkg/hub/admin_chat_retention.go | 5
 pkg/hub/admin_decision_retention.go | 5
@@ -430,7 +431,7 @@ pkg/hub/handlers_chat_send.go | 15
 pkg/hub/handlers_chat_starred_conversations.go | 5
 pkg/hub/handlers_chat_starred_history.go | 4
 pkg/hub/handlers_chat_stars.go | 17
-pkg/hub/handlers_chat_trigger_bindings.go | 6
+pkg/hub/handlers_chat_trigger_sources.go | 5
 pkg/hub/handlers_chat_unread_count.go | 3
 pkg/hub/handlers_chat_v2.go | 65
 pkg/hub/handlers_command_request_output.go | 1

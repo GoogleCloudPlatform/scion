@@ -703,6 +703,8 @@ func TestAgentWithheldScopes_HTTPAndResolver(t *testing.T) {
 	wantWithheld := []string{
 		string(ScopeProjectSkillWrite),
 		string(ScopeProjectArtifactRequestReview),
+		string(ScopeProjectArtifactAppPublish),
+		string(ScopeProjectArtifactAppRespond),
 	}
 
 	// User single-agent GET (global and project routes).

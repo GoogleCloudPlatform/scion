@@ -1,0 +1,6 @@
+{
+  "description": "Invalid ATIF-v2.0 trajectories document carrying an unknown property on Trajectory.",
+  "rules": [
+    "unknown-field"
+  ]
+}

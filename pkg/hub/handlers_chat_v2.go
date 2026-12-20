@@ -2189,12 +2189,16 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		opts.OnPersisted(storeMsg.ID)
 	}
 	recordedRefs := s.recordMessageArtifacts(ctx, storeMsg.ID, artifactRefs)
-	if !strings.HasPrefix(key, "dm:") && projectID != "" && storeMsg.ConversationID != "" {
+	if projectID != "" && storeMsg.ConversationID != "" {
 		mentionAgentIDs := make([]string, 0, len(agents))
 		for _, ag := range agents {
 			if ag != nil {
 				mentionAgentIDs = append(mentionAgentIDs, ag.ID)
 			}
+		}
+		var dmRecipientAgent *store.Agent
+		if strings.HasPrefix(key, "dm:") {
+			dmRecipientAgent = primaryAgent
 		}
 		s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 			ProjectID:       projectID,
@@ -2212,6 +2216,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			SenderProjectID: projectID,
 			RecipientKind:   "agent",
 			RecipientID:     primaryAgent.ID,
+			RecipientAgent:  dmRecipientAgent,
 			DeliverySurface: "web_chat",
 			DeliveryVia:     "explicit",
 			MentionAgentIDs: mentionAgentIDs,
@@ -5833,7 +5838,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			ID:          u.ID,
 			DisplayName: u.DisplayName,
 			Email:       u.Email,
-			AvatarURL:   u.AvatarURL,
+			AvatarURL:   sanitizeAvatarURL(u.AvatarURL),
 			Role:        m.role,
 		}
 		if pm != nil {
@@ -5889,6 +5894,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 	attachCtx := withAuthzInputMemo(ctx)
 	now := time.Now()
 	seesDeletionDetail := callerSeesDeletionDetail(ctx)
+	avatarsByID := resolveAvatarsForStoreAgents(ctx, s, projectAgents)
 	agents := make([]chatAgentMemberEntry, 0, len(projectAgents))
 	for i := range projectAgents {
 		a := &projectAgents[i]
@@ -5906,6 +5912,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			SuspendReason: a.SuspendReason,
 			Message:       truncatePreview(a.Message, spaceMembersMessageRunes),
 			Deletion:      s.agentDeletionViewForCaller(ctx, a, now, seesDeletionDetail),
+			Avatar:        avatarsByID[a.ID],
 		}
 		// Whether this viewer may open a terminal on this agent. The PTY
 		// route gates on authorizeAgentLifecycle, which decides
@@ -7535,6 +7542,9 @@ type chatAgentMemberEntry struct {
 	// cannot distinguish "not allowed" from "field absent", and the control it
 	// gates stays visible — which is the exact case this field exists for.
 	CanAttach bool `json:"canAttach"`
+	// Avatar is the resolved Hub-managed agent avatar assignment when Hub agent
+	// avatars are enabled; omitted when avatars are off or the pack is missing.
+	Avatar *store.ResolvedAgentAvatar `json:"avatar,omitempty"`
 }
 
 type chatSearchResponse struct {
@@ -7569,6 +7579,9 @@ type chatMemberEntry struct {
 	// cannot distinguish "not allowed" from "field absent", and the control it
 	// gates stays visible — which is the exact case this field exists for.
 	CanAttach bool `json:"canAttach"`
+	// Avatar is the resolved Hub-managed agent avatar assignment when Hub agent
+	// avatars are enabled; omitted when avatars are off or the pack is missing.
+	Avatar *store.ResolvedAgentAvatar `json:"avatar,omitempty"`
 	// Message is the agent's freeform status detail — the text the agent
 	// detail page shows under "Detail" (e.g. "Waiting for user decision").
 	// Named to match store.Agent so /api/v1/agents and this endpoint can be

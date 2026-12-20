@@ -20,11 +20,21 @@
 // import pkg/hub.
 package authctx
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // sessionGenerationKey is the context key for the session generation.
 // It is unexported so that only this package can set or read the value.
 type sessionGenerationKey struct{}
+
+// cookieBridgedKey marks a request whose Authorization header was injected
+// from a web session cookie by WebServer.sessionToBearerMiddleware.
+type cookieBridgedKey struct{}
+
+// tokenExpiryKey carries the verified Hub JWT expiration timestamp.
+type tokenExpiryKey struct{}
 
 // WithSessionGeneration returns a copy of ctx carrying gen as the session
 // generation of the authenticated user.
@@ -45,4 +55,35 @@ func SessionGeneration(ctx context.Context) (gen int64, ok bool) {
 	}
 	gen, ok = ctx.Value(sessionGenerationKey{}).(int64)
 	return gen, ok
+}
+
+// WithCookieBridged returns a copy of ctx marked as having had its Bearer
+// Authorization header bridged from a web session cookie.
+func WithCookieBridged(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cookieBridgedKey{}, true)
+}
+
+// IsCookieBridged reports whether ctx was tagged by WithCookieBridged.
+func IsCookieBridged(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(cookieBridgedKey{}).(bool)
+	return v
+}
+
+// WithTokenExpiry returns a copy of ctx carrying exp as the authenticated
+// Hub JWT's expiration timestamp.
+func WithTokenExpiry(ctx context.Context, exp time.Time) context.Context {
+	return context.WithValue(ctx, tokenExpiryKey{}, exp)
+}
+
+// TokenExpiry returns the Hub JWT expiration timestamp recorded by
+// WithTokenExpiry, if present.
+func TokenExpiry(ctx context.Context) (time.Time, bool) {
+	if ctx == nil {
+		return time.Time{}, false
+	}
+	exp, ok := ctx.Value(tokenExpiryKey{}).(time.Time)
+	return exp, ok
 }

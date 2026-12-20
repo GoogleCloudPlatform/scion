@@ -63,6 +63,9 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/admin/pricing/aliases/
 	{prefix: "/api/v1/admin/pricing/aliases/", pattern: "/api/v1/admin/pricing/aliases/{id}", methods: []string{http.MethodGet, http.MethodPut, http.MethodDelete}},
 
+	// /api/v1/delegate/replies/
+	{prefix: "/api/v1/delegate/replies/", pattern: "/api/v1/delegate/replies/{id}/ack", methods: []string{http.MethodPost}},
+
 	// /api/v1/admin/federated-workloads/
 	{prefix: "/api/v1/admin/federated-workloads/", pattern: "/api/v1/admin/federated-workloads/{id}", methods: []string{http.MethodGet}},
 
@@ -257,7 +260,9 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/conversion-adoption/rollback", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/launch", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/deliver", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/deliver-app-reference", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-download", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/move-bundle/{rid}/upload-url", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/agents/{agentId}/move-bundle/{rid}/download-urls", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/runtime-brokers/", pattern: "/api/v1/runtime-brokers/{id}/heartbeat", methods: []string{http.MethodPost}},

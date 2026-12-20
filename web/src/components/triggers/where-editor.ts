@@ -47,6 +47,7 @@ import {
   type StepListAttrNames,
   type StepRowSlotRenderers,
 } from '../shared/step-list-editor.js';
+import { autoResizeTextareaStyles } from '../shared/styles.js';
 import '../shared/system-one/index.js';
 import type { InstancesLoadedDetail, SystemOneSpecError } from '../shared/system-one/index.js';
 import {
@@ -644,6 +645,7 @@ export class ScionTriggerWhereEditor extends LitElement {
 
   static override styles = [
     stepListEditorStyles,
+    autoResizeTextareaStyles,
     css`
       .expr-input {
         width: 100%;

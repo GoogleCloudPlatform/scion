@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "session.cancel",
+  "epoch": 1,
+  "generation": 1,
+  "playback_id": "pb_01JREPLY000000000000000001",
+  "reason": "user_selected_other_card"
+}

@@ -422,6 +422,32 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	if !pointer {
 		t.Errorf("scion-messaging/SKILL.md does not point to the scion-artifacts skill")
 	}
+
+	// Interactive artifact apps section must be gated on hub.artifacts_apps
+	// and cover explicit --app publishing plus untrusted-input / respond rules.
+	var appGatedLines []string
+	for _, l := range skill.lines {
+		if l.gate == "hub.artifacts_apps" {
+			appGatedLines = append(appGatedLines, l.text)
+		}
+	}
+	if len(appGatedLines) == 0 {
+		t.Fatalf("scion-artifacts/SKILL.md has no lines gated on hub.artifacts_apps")
+	}
+	appSection := strings.Join(strings.Fields(strings.Join(appGatedLines, "\n")), " ")
+	for _, want := range []string{
+		"--app",
+		"scion-app.json",
+		"scion artifact app get <artifact-id> <request-id>",
+		"untrusted data",
+		"scion artifact app respond <artifact-id> <request-id>",
+		"cannot_answer",
+		"Do NOT",
+	} {
+		if !strings.Contains(appSection, want) {
+			t.Errorf("hub.artifacts_apps section in scion-artifacts/SKILL.md does not contain %q", want)
+		}
+	}
 }
 
 // TestPlatformSkillsFS_ScionMessagingMessagePolicies pins that the

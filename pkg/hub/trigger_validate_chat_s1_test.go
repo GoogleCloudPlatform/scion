@@ -202,13 +202,7 @@ func TestTriggerValidate_ChatSystemOneEnv(t *testing.T) {
 			Role:           "member",
 			JoinedAt:       now,
 		}))
-		require.NoError(t, f.store.CreateChatTriggerBinding(t.Context(), &store.ChatTriggerBinding{
-			ID:             uuid.NewString(),
-			ProjectID:      f.projectID,
-			ConversationID: conv.ID,
-			BoundBy:        f.owner.ID,
-			CreatedAt:      now,
-		}))
+		require.NoError(t, f.store.UpsertChatTriggerProjectSource(t.Context(), &store.ChatTriggerProjectSource{ProjectID: f.projectID, GroupEnabled: true, UpdatedBy: f.owner.ID}))
 
 		createRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
 			Name: "chat-default-type-create",

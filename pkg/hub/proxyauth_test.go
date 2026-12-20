@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,21 +511,29 @@ func TestJWKSCache_TransientFailure(t *testing.T) {
 	kp := newTestKeyPair(t, "test-key-1")
 
 	// Start a failing server
-	failCount := 0
+	var failCount atomic.Int32
+	secondFetchDone := make(chan struct{})
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		failCount++
-		if failCount <= 1 {
+		n := failCount.Add(1)
+		if n <= 1 {
 			// First call succeeds
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(kp.jwksJSON(t))
 		} else {
 			// Subsequent calls fail
 			w.WriteHeader(http.StatusInternalServerError)
+			if n == 2 {
+				close(secondFetchDone)
+			}
 		}
 	}))
 	t.Cleanup(jwksSrv.Close)
 
-	cache := &jwksCache{url: jwksSrv.URL, client: http.DefaultClient}
+	cache := &jwksCache{
+		url:              jwksSrv.URL,
+		client:           jwksSrv.Client(),
+		debounceInterval: time.Hour,
+	}
 
 	// First fetch succeeds
 	key, err := cache.GetKey(kp.kid)
@@ -549,15 +558,38 @@ func TestJWKSCache_TransientFailure(t *testing.T) {
 	if key2 == nil {
 		t.Fatal("second GetKey returned nil key")
 	}
+
+	// Wait for the proactive background refresh spawned by GetKey to finish
+	// before jwksSrv.Close() releases the loopback port; otherwise the orphaned
+	// request can hit a subsequent test's httptest.Server on the same reclaimed
+	// ephemeral port.
+	select {
+	case <-secondFetchDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for background JWKS refresh attempt")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cache.mu.RLock()
+		stillRefreshing := cache.refreshing
+		cache.mu.RUnlock()
+		if !stillRefreshing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for background JWKS refresh to finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestJWKSCache_StampedePreventionDuringOutage(t *testing.T) {
 	kp := newTestKeyPair(t, "test-key-1")
 
-	fetchCount := 0
+	var fetchCount atomic.Int32
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fetchCount++
-		if fetchCount <= 1 {
+		n := fetchCount.Add(1)
+		if n <= 1 {
 			// First call succeeds — populate the cache
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(kp.jwksJSON(t))
@@ -568,7 +600,11 @@ func TestJWKSCache_StampedePreventionDuringOutage(t *testing.T) {
 	}))
 	t.Cleanup(jwksSrv.Close)
 
-	cache := &jwksCache{url: jwksSrv.URL, client: jwksSrv.Client()}
+	cache := &jwksCache{
+		url:              jwksSrv.URL,
+		client:           jwksSrv.Client(),
+		debounceInterval: time.Hour,
+	}
 
 	// Populate cache with a successful fetch
 	key, err := cache.GetKey(kp.kid)
@@ -578,8 +614,8 @@ func TestJWKSCache_StampedePreventionDuringOutage(t *testing.T) {
 	if key == nil {
 		t.Fatal("initial GetKey returned nil key")
 	}
-	if fetchCount != 1 {
-		t.Fatalf("expected 1 fetch after initial GetKey, got %d", fetchCount)
+	if got := fetchCount.Load(); got != 1 {
+		t.Fatalf("expected 1 fetch after initial GetKey, got %d", got)
 	}
 
 	// Reset lastAttempted to allow the next refresh attempt, but keep lastFetched
@@ -599,8 +635,8 @@ func TestJWKSCache_StampedePreventionDuringOutage(t *testing.T) {
 
 	// Expect exactly 2 fetches total: 1 initial success + 1 failed attempt
 	// within the debounce window. The remaining 4 calls should be debounced.
-	if fetchCount != 2 {
-		t.Errorf("expected 2 total fetches (1 initial + 1 debounced attempt), got %d", fetchCount)
+	if got := fetchCount.Load(); got != 2 {
+		t.Errorf("expected 2 total fetches (1 initial + 1 debounced attempt), got %d", got)
 	}
 
 	// Verify the cache still serves the last-good key

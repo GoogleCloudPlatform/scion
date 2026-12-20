@@ -110,6 +110,8 @@ capabilities:
     auth_file: { support: "yes" }
     oauth_token: { support: "yes" }
     vertex_ai: { support: "yes" }
+    # bedrock support ("yes") is inferred from auth.types.bedrock on decode so
+    # this bundled config.yaml stays compatible with pre-#3698 schema validation.
   mcp:
     stdio: { support: "yes" }
     sse: { support: "yes" }
@@ -137,6 +139,10 @@ auth:
           type: file
           target_suffix: "/.claude/.credentials.json"
           field: ClaudeAuthFile
+    bedrock:
+      required_env:
+        - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+        - any_of: ["AWS_REGION", "AWS_DEFAULT_REGION"]
     vertex-ai:
       required_env:
         - any_of: ["GOOGLE_CLOUD_PROJECT"]
@@ -152,6 +158,8 @@ auth:
   autodetect:
     env:
       CLAUDE_CODE_OAUTH_TOKEN: oauth-token
+      # AWS_BEARER_TOKEN_BEDROCK -> bedrock is inferred from auth.types.bedrock
+      # on decode for pre-#3698 schema compatibility.
       GOOGLE_APPLICATION_CREDENTIALS: vertex-ai
       GOOGLE_CLOUD_PROJECT: vertex-ai
       ANTHROPIC_API_KEY: api-key

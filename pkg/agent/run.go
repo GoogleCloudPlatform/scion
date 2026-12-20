@@ -950,6 +950,22 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			slog.Debug("Start: resolved clone_depth", "agent", opts.Name, "depth", *gc.Depth)
 		}
 		opts.GitClone = gc
+
+		var spIn sparsePathsInput
+		if finalScionCfg != nil {
+			spIn.Template = finalScionCfg.SparsePaths
+		}
+		spIn.Profile, spIn.ProfileSource = settings.ResolveSparsePathsWithSource(cdProfile)
+		gc, err = applySparsePaths(opts.GitClone, opts.Env, spIn)
+		if err != nil {
+			return nil, err
+		}
+		if gc != opts.GitClone && len(gc.SparsePaths) > 0 {
+			slog.Debug("Start: resolved sparse_paths", "agent", opts.Name, "sparse_paths", gc.SparsePaths)
+		}
+		opts.GitClone = gc
+	} else if opts.Env != nil {
+		delete(opts.Env, api.EnvGitSparsePaths)
 	}
 
 	warnings := templateEnvWarns.Warnings()
@@ -1763,6 +1779,15 @@ authDone:
 		}
 	}
 
+	// For harnesses declaring Bedrock auth (Claude), the container-side
+	// provisioner owns CLAUDE_CODE_USE_BEDROCK via outputs/env.json. Strip any
+	// ambient value from opts.Env and env-type ResolvedSecrets across all auth
+	// modes (including bedrock and --no-auth) so CLAUDE_CODE_USE_BEDROCK=1
+	// cannot leak into non-Bedrock / no-auth containers and an ambient
+	// CLAUDE_CODE_USE_BEDROCK=0 cannot block supervisor.mergeEnvOverlay from
+	// applying provision.py's CLAUDE_CODE_USE_BEDROCK=1.
+	stripProvisionerOwnedBedrockToggle(&opts, authMeta)
+
 	// Unconditionally clear corrupted opts.HarnessAuth. This runs even when
 	// NoAuth is true (the auth block is skipped) to prevent re-persisting
 	// a corrupted value from a prior run's scion-agent.json.
@@ -2121,7 +2146,11 @@ authDone:
 	// type, is suppressed for the template env fallback
 	// (RunConfig.SuppressedFallbackKeys), so a template never takes part in
 	// auth; a demoted key among them is reported, never dropped silently.
-	suppressedSet := templateFallbackSuppressedKeys(authMeta)
+	// Non-Bedrock starts preserve template AWS_REGION / AWS_DEFAULT_REGION so
+	// templates using those vars for AWS CLI, Terraform, or AWS Federation keep
+	// working untouched.
+	bedrockActive := isBedrockAuthActiveForStart(opts.NoAuth, opts.HarnessAuth, finalScionCfg, authMeta, resolvedAuth, h)
+	suppressedSet := templateFallbackSuppressedKeysForStart(authMeta, bedrockActive)
 	if opts.GitHubTokenInstallationOnly {
 		blocked := api.BlockedInstallationGitHubEnvKeys()
 		if suppressedSet == nil {
@@ -2149,6 +2178,7 @@ authDone:
 		api.HubAgentDefaultsFromContext(ctx).DefaultEnv(),
 		opts.GitHubTokenInstallationOnly,
 	)
+	stripProvisionerOwnedBedrockToggleTracked(agentEnv, authMeta)
 	if hcDirUnresolved && finalScionCfg != nil && len(finalScionCfg.Env) > 0 {
 		warnings = append(warnings, fmt.Sprintf("Warning: harness-config %q could not be resolved at start; persisted env provenance cannot be verified.", harnessConfigName))
 	}
@@ -2534,6 +2564,11 @@ authDone:
 	// server.shared_dir_storage. Chosen at the agent's first start
 	// and recorded, before any pod exists; later starts use the record.
 	homeStorageProfile := startProfile
+	hubDefaultsForHome := api.HubAgentDefaultsFromContext(ctx)
+	var hubHomeOverride *api.HubHomeStorageOverride
+	if hubDefaultsForHome != nil {
+		hubHomeOverride = hubDefaultsForHome.HomeStorage
+	}
 	homePlan, err := resolveHomeStorage(homeStorageInput{
 		AgentDir:     agentDir,
 		AgentName:    opts.Name,
@@ -2542,7 +2577,8 @@ authDone:
 		Profile:      homeStorageProfile,
 		AgentID:      hubDispatchedAgentID,
 		ProjectID:    hubDispatchedProjectID,
-		ExperimentOn: api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.K8sNFSHome),
+		ExperimentOn: hubDefaultsForHome.ExperimentEnabled(experiments.K8sNFSHome),
+		HubOverride:  hubHomeOverride,
 		LoadSettings: func() (*config.VersionedSettings, error) {
 			if startGlobalSettings != nil {
 				return checkHomeStorageLoaded(startGlobalSettings)
@@ -3013,6 +3049,7 @@ authDone:
 	noAuthActive := noAuthModeActive(opts.NoAuth, noAuthConfig)
 	noAuthEnvWarnings := applyNoAuthEnvTracked(agentEnv, noAuthConfig, noAuthActive, opts.Name)
 	warnings = append(warnings, noAuthEnvWarnings...)
+	stripProvisionerOwnedBedrockToggleTracked(agentEnv, authMeta)
 
 	// The template env layer is never part of agentEnv: it travels as
 	// RunConfig.FallbackEnv, which every runtime applies as the LAST step
@@ -5492,9 +5529,10 @@ func autoDetectAuthSelectedType(auth *api.AuthConfig, authMeta *config.HarnessAu
 	// AutoDetectAuthType runs the file -> env -> identity precedence as a
 	// single call so a present default-type credential (e.g. antigravity's
 	// AGY_TOKEN, claude's ANTHROPIC_API_KEY) always wins over the identity leg.
-	// One exception to file-first: for an api-key default harness, an API key
-	// beats a gcloud-adc (vertex-ai) file credential (ptone/scion#4559). The
-	// runtimebroker preflight calls the same function, so both agree.
+	// Two exceptions to file-first: for an api-key default harness, an API key
+	// beats a gcloud-adc (vertex-ai) file credential (ptone/scion#4559), and
+	// bedrock (AWS_BEARER_TOKEN_BEDROCK) beats both auth-file and gcloud-adc.
+	// The runtimebroker preflight calls the same function, so both agree.
 	if detected := harness.AutoDetectAuthType(authMeta, fileSecretNames, envKeys, gcpSAAssigned); detected != "" {
 		auth.SelectedType = detected
 	}
@@ -5833,6 +5871,111 @@ func configAuthEnvKeySet(authMeta *config.HarnessAuthMetadata) map[string]struct
 // auth-env filtering and must not change with it.
 func templateFallbackSuppressedKeys(authMeta *config.HarnessAuthMetadata) map[string]struct{} {
 	return harness.DeclaredAuthEnvKeys(authMeta)
+}
+
+// templateFallbackSuppressedKeysForStart adjusts templateFallbackSuppressedKeys
+// for the active start's Bedrock auth state:
+//   - When authMeta declares a bedrock auth type, CLAUDE_CODE_USE_BEDROCK is
+//     always suppressed so templates cannot inject the provisioner-owned toggle.
+//   - When bedrockActive is false (non-Bedrock or --no-auth starts), AWS_REGION
+//     and AWS_DEFAULT_REGION are kept unsuppressed so templates using them for
+//     AWS CLI, Terraform, or AWS Federation continue working untouched. Neither
+//     var triggers Bedrock auto-detection on its own, and
+//     AWS_BEARER_TOKEN_BEDROCK remains suppressed.
+func templateFallbackSuppressedKeysForStart(authMeta *config.HarnessAuthMetadata, bedrockActive bool) map[string]struct{} {
+	keys := templateFallbackSuppressedKeys(authMeta)
+	if authMeta == nil {
+		return keys
+	}
+	if _, hasBedrock := authMeta.Types["bedrock"]; hasBedrock {
+		if keys == nil {
+			keys = make(map[string]struct{})
+		}
+		keys["CLAUDE_CODE_USE_BEDROCK"] = struct{}{}
+		if !bedrockActive {
+			delete(keys, "AWS_REGION")
+			delete(keys, "AWS_DEFAULT_REGION")
+		}
+	}
+	return keys
+}
+
+// isBedrockAuthActiveForStart reports whether the start is using (or could
+// still auto-detect from staged credentials) Bedrock auth.
+func isBedrockAuthActiveForStart(noAuth bool, harnessAuth string, cfg *api.ScionConfig, authMeta *config.HarnessAuthMetadata, resolvedAuth *api.ResolvedAuth, h api.Harness) bool {
+	if noAuth || authMeta == nil {
+		return false
+	}
+	if _, hasBedrock := authMeta.Types["bedrock"]; !hasBedrock {
+		return false
+	}
+	selected := ""
+	if resolvedAuth != nil {
+		selected = resolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]
+	}
+	if selected == "" && harnessAuth != "" && !harness.IsHarnessImplementationName(harnessAuth) {
+		selected = harnessAuth
+	}
+	if selected == "" && cfg != nil && !harness.IsHarnessImplementationName(cfg.AuthSelectedType) {
+		selected = cfg.AuthSelectedType
+	}
+	switch selected {
+	case "bedrock":
+		return true
+	case "":
+		if resolvedAuth != nil && resolvedAuth.EnvVars["AWS_BEARER_TOKEN_BEDROCK"] != "" {
+			return true
+		}
+		if cs, ok := h.(*harness.ContainerScriptHarness); ok && slices.Contains(cs.StagedSecretNames(), "AWS_BEARER_TOKEN_BEDROCK") {
+			return true
+		}
+	}
+	return false
+}
+
+// stripProvisionerOwnedBedrockToggle removes CLAUDE_CODE_USE_BEDROCK from
+// opts.Env and env-type opts.ResolvedSecrets when authMeta declares bedrock
+// auth. The container-side provisioner owns CLAUDE_CODE_USE_BEDROCK via its
+// env overlay; stripping ambient values prevents CLAUDE_CODE_USE_BEDROCK=1 from
+// leaking into non-Bedrock or --no-auth starts, and prevents an ambient
+// CLAUDE_CODE_USE_BEDROCK=0 from shadowing provision.py's
+// CLAUDE_CODE_USE_BEDROCK=1 under supervisor.mergeEnvOverlay (additive-only).
+func stripProvisionerOwnedBedrockToggle(opts *api.StartOptions, authMeta *config.HarnessAuthMetadata) {
+	if opts == nil || authMeta == nil {
+		return
+	}
+	if _, hasBedrock := authMeta.Types["bedrock"]; !hasBedrock {
+		return
+	}
+	delete(opts.Env, "CLAUDE_CODE_USE_BEDROCK")
+	if len(opts.ResolvedSecrets) == 0 {
+		return
+	}
+	filtered := opts.ResolvedSecrets[:0]
+	changed := false
+	for _, s := range opts.ResolvedSecrets {
+		if (s.Type == "environment" || s.Type == "") && secretEnvTarget(s) == "CLAUDE_CODE_USE_BEDROCK" {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	if changed {
+		opts.ResolvedSecrets = filtered
+	}
+}
+
+// stripProvisionerOwnedBedrockToggleTracked removes CLAUDE_CODE_USE_BEDROCK
+// from the assembled container env when authMeta declares bedrock auth,
+// catching values that entered through persisted scion-agent.json config.env,
+// custom harness-config bundle env, Hub defaults, or no-auth-env.yaml.
+func stripProvisionerOwnedBedrockToggleTracked(agentEnv *trackedAgentEnv, authMeta *config.HarnessAuthMetadata) {
+	if agentEnv == nil || authMeta == nil {
+		return
+	}
+	if _, hasBedrock := authMeta.Types["bedrock"]; hasBedrock {
+		agentEnv.Delete("CLAUDE_CODE_USE_BEDROCK")
+	}
 }
 
 func authFileKind(name, target string) string {

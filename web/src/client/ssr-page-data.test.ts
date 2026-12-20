@@ -222,6 +222,27 @@ describe('readInitialPageData with the hub shell layout', () => {
     expect(readInitialPageData(parse('<html><head></head><body></body></html>'))).toBeNull();
   });
 
+  it('maps hub user.avatarUrl to user.avatar during SSR hydration', () => {
+    const doc = parse(
+      shell(
+        '{"path":"/","title":"Scion","user":{"id":"u-1","email":"p@example.com","name":"Preston",' +
+          '"avatarUrl":"https://lh3.googleusercontent.com/a/example-photo"}}'
+      )
+    );
+    const read = readInitialPageData(doc);
+    expect(read?.user?.avatar).toBe('https://lh3.googleusercontent.com/a/example-photo');
+  });
+
+  it('leaves user.avatar undefined when neither avatar nor avatarUrl is present', () => {
+    const doc = parse(
+      shell(
+        '{"path":"/","title":"Scion","user":{"id":"u-1","email":"p@example.com","name":"Preston"}}'
+      )
+    );
+    const read = readInitialPageData(doc);
+    expect(read?.user?.avatar).toBeUndefined();
+  });
+
   it('returns null, without throwing, for a payload that does not parse', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(readInitialPageData(parse(shell('{"path":')))).toBeNull();

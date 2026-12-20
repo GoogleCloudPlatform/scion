@@ -580,7 +580,13 @@ func TestWorkspaceLocks_WorkspaceApplyWaitsForTheWorkspace(t *testing.T) {
 		GetWorkspacePathFunc: func(context.Context, string) (string, error) { return worktreePath, nil }}
 	srv := New(cfg, mgr, rt, config.RuntimeBuildRecord{})
 	var downloads atomic.Int32
-	srv.SetWorkspaceDownloader(func(context.Context, string, string, string) error { downloads.Add(1); return nil })
+	srv.signedDownload = signedDownloadSettings{
+		fetchPage: func(context.Context, CreateAgentRequest, string) (*api.WorkspaceDownloadResponse, error) {
+			downloads.Add(1)
+			return &api.WorkspaceDownloadResponse{ExpiresInSeconds: 900}, nil
+		},
+		sleep: noSleep,
+	}
 
 	other := &Server{workspaceLocks: locks}
 	unlock, err := other.locks().Lock(context.Background(), worktreePath)

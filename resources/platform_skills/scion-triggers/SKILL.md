@@ -138,9 +138,7 @@ When a `dispatch_agent` trigger creates you:
   silent non-match; `Uncertain`, `Failed`, or budget exhaustion records
   `skipped` with `matched_through` (`n/N`) and `decided_dialect` in
   `scion trigger history`.
-- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions) and group
-  each action's flags after it. The Hub matches once per event and runs each
-  action independently with its own `action_index` in history.
+- **Ordered `--action` list:** repeat `--action <type>` (1–8 actions: `message`, `dispatch-agent`, `github.comment`, or `react`) and group each action's flags after it. The Hub matches once per event and runs each action independently with its own `action_index` in history. For `--chat` triggers, `--action react` with `--emoji <emoji>` and/or repeatable `--by-answer <answer>=<emoji>` adds a reaction on behalf of each resolved addressee agent (up to 8 per fire; user-only). When `by_answer` is set, the classifier's choice answer selects the emoji (falling back to `--emoji` if set, or refusing fail-closed; retries without match provenance always refuse without falling back).
 - **Templates:** use `${<path>}` (required) or `${<path>?}` (optional); escape
   literal `${` as `$${`. For payload arrays, always use the canonical bracket
   form `event.payload.items[0]` (not `event.payload.items.[0]`) so `--allow`
@@ -187,6 +185,7 @@ When a `dispatch_agent` trigger creates you:
 | `webhook update`, `disable`, `enable`, `rotate-secret`, `delete` | Allowed on endpoints you own (binding changes are user-only; `readonly`/`none` may still read, `disable`, and `delete` their own endpoints, while widening/enabling requires `baseline`) |
 | Create a `message` trigger | Allowed at `baseline` and above (`readonly` and `none` receive `403`; agent-authored triggers whose author later drops below `baseline` are refused at fire time; `pause`/`delete` of own triggers stay allowed). On webhook sources you may target any agent you are allowed to message; on `github` sources you may target only yourself. `--wake` permission (`agent.lifecycle`) is checked at **fire time** (not authoring), so a missing permission refuses the wake when the trigger fires |
 | Create a `dispatch-agent` trigger | Requires `full` role within your delegation ceiling and a replay-protected source (`scion_v1`, `stripe_v1`, `hub_token`, or `github`). Senders on `scion_v1`/`stripe_v1` endpoints must always send a unique `X-Scion-Delivery` (or `--dedup-path` value) or the fire is refused (`missing delivery id`) |
+| Create a `react` trigger | Not allowed (user-only: requires `trigger.react_as_agent`, held by project owners, project admins, and hub admins; agent authoring is refused) |
 | `scion trigger update` (`PATCH`) | User-only (not available in agent mode) |
 | Visibility (`list` / `get` / `event`) | You see only triggers you own, endpoints you own or are bound to, and events for those endpoints, events that fired a trigger you hold, or events that dispatched you |
 
@@ -304,9 +303,9 @@ scion trigger create --name triage-chat --chat <conversation-id> \
 <!-- chat-triggers -->
 ## Chat triggers (`--chat`)
 
-When `hub.chat_triggers` is enabled, triggers can watch a bound group/topic conversation for new messages (`--chat <conversation-id>` or `conv:<uuid>`; default `--type` is `chat.message.text`, or pass `--type chat.message.*` for text, events, and reactions).
+When `hub.chat_triggers` is enabled, triggers can watch group/topic conversations for new messages (`--chat <conversation-id>` or `conv:<uuid>`; default `--type` is `chat.message.text`, or pass `--type chat.message.*` for text, events, and reactions).
 
-- **Human-only binding prerequisite:** a human project participant with `trigger.create` must bind the conversation first with `scion trigger chat bind <conversation-id>` (group/topic conversations only; 1:1 DMs cannot be bound; `--chat` never binds implicitly). Agents can only list existing bindings with `scion trigger chat bindings` (alias `list`). When handing `scion trigger chat bind <conversation-id>` to a human via `--command-request`, pass `--project <slug>` and `--share-output`.
+- **Project-level chat source prerequisite:** a project administrator holding `trigger.chat_manage` must enable chat trigger sources for the project first via `scion trigger chat enable [--group] [--direct]` (human-only partial update; `--chat` never enables chat trigger sources implicitly). Enabling `--direct` (or bare `enable`) also requires the server-only `hub.chat_triggers_direct` experiment on the Hub. Check current status with `scion trigger chat status` (available in agent mode; shows stored flags plus `DIRECT ACTIVE` / `directActive` in `--json`). Direct (1:1 DM) events match only admin-authored `react` triggers; `disable --direct` and bare `disable` (`DELETE`) are always honoured and purge direct-conversation trigger events and fires when direct was enabled.
 - **`--chat` flags:**
   - `--history <1..50>` and `--history-since <duration>` (`> 0` and `<= 24h`, e.g. `30m`, `2h`): chat-source `message` actions only; attach preceding conversation messages in `external_payload.history`.
   - `--include-agent-messages`: default `false` (agent-sent messages are ignored unless you opt in; guard on `event.actor.slug` or `event.actor.id` to avoid feedback loops).
@@ -320,6 +319,7 @@ When `hub.chat_triggers` is enabled, triggers can watch a bound group/topic conv
     --agent "$(scion whoami)" --message 'Matched chat message in ${event.subject}' --wake
   ```
 
+- **`chat.auto_react` preset (user-only):** compiles a CEL prefilter plus a System One `choice` rule (`reactions`: `core` (`ack`→`👍`, `agree`→`❤️`, `humor`→`😄`), `core_celebrate`, `core_looking`, or `all`; `none` abstain always appended; optional `conversation_kind` `any`/`group`/`direct` defaulting to `any`; optional `strict_direct_address` `"false"`/`"true"`—note that `strict_direct_address` is not a no-op in DMs because `mention_user_count` counts human `@mentions` in the message body) bound to a project-configured `instance` or `pool`, with a fail-closed `react` `by_answer` map and no fallback emoji. In enabled direct conversations, every user text message (2–4000 bytes) resolves to `dm_peer` and reaches the classifier (bounded by per-conversation, per-agent, and project rate limits).
 - **Typed CEL fields (`trigger_chat` scope):**
   - `event.message.body`, `event.message.kind` (`"text"`, `"event"`, `"reaction"`), `event.message.origin`, `event.message.id`, `event.message.type`, `event.message.urgent`, `event.message.bytes`
   - `event.message.context.conversation.{id,kind,thread_id,surface,ref,agent_count,user_count}`

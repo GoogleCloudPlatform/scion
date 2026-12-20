@@ -522,6 +522,7 @@ func isHubInfrastructureSecretKey(key string) bool {
 		SecretKeyUserSigningKey,
 		SecretKeyDownloadSigningKey,
 		SecretKeyArtifactViewKey,
+		SecretKeyArtifactAppBindingKey,
 		SecretKeyAttachmentDeliveryKey,
 		SecretKeyPortViewKey,
 		SecretKeyListCursorKey,

@@ -115,4 +115,37 @@ describe('atif-parse-worker wire protocol', () => {
       expect(res.message).toMatch(/Failed to parse ATIF JSON/);
     }
   });
+
+  it('parses ATIF-v2.0 NDJSON payloads and maps line_size errors in worker', async () => {
+    const ndjson = [
+      JSON.stringify({
+        type: 'meta',
+        meta: { schema_version: 'ATIF-v2.0', document_type: 'trajectories' },
+      }),
+      JSON.stringify({
+        type: 'trajectory',
+        trajectory_id: 't1',
+        trajectory: { agent: { name: 'claude-code' } },
+      }),
+      JSON.stringify({
+        type: 'step',
+        trajectory_id: 't1',
+        step: { step_id: 1, source: 'user', content: [{ type: 'text', text: 'hello v2' }] },
+      }),
+    ].join('\n');
+
+    const okRes = await sendToWorker(ndjson);
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.trajectory.schemaVersion).toBe('ATIF-v2.0');
+      expect(okRes.trajectory.steps).toHaveLength(1);
+    }
+
+    posted = [];
+    const tooLong = await sendToWorker(ndjson, { maxLineBytes: 32 });
+    expect(tooLong).toMatchObject({
+      ok: false,
+      tooLargeReason: 'line_size',
+    });
+  });
 });

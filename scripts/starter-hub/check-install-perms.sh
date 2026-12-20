@@ -22,6 +22,9 @@
 # Checks that:
 #   - /usr/local/bin/scion (or --scion-bin) is a regular file owned by root:root
 #     with mode 0755.
+#   - Any installed broker plugin binaries (scion-plugin-*) in the same
+#     directory as --scion-bin (/usr/local/bin/scion-plugin-* by default) are
+#     regular files owned by root:root with mode 0755.
 #   - /etc/systemd/system/scion-hub.service is a regular file owned by root:root
 #     with mode 0644 (plus any drop-ins under scion-hub.service.d/ if present).
 #   - /etc/sudoers.d/scion-rebuild-server (required with --require-sudoers,
@@ -50,9 +53,10 @@ usage() {
     cat <<'EOF'
 Usage: check-install-perms.sh [--require-sudoers] [--scion-bin <path>]
 
-Verifies that the installed scion binary, systemd unit file, sudoers drop-in,
-every command and destination path in the sudoers rules, and all of their
-parent directories are root-owned and neither group- nor world-writable.
+Verifies that the installed scion binary, any installed broker plugin binaries
+(scion-plugin-*), systemd unit file, sudoers drop-in, every command and
+destination path in the sudoers rules, and all of their parent directories are
+root-owned and neither group- nor world-writable.
 
 Options:
   --require-sudoers    Fail if /etc/sudoers.d/scion-rebuild-server is missing.
@@ -339,6 +343,39 @@ check_sudoers_path() {
 
 # 1. Installed scion binary (root:root, 0755) and its parent directories.
 check_installed_file "${SCION_BIN}" "0755"
+
+# Also check any installed broker plugin binaries (scion-plugin-*) alongside
+# the scion binary (regular files, root:root, 0755).
+PLUGIN_BIN_DIR="$(dirname "${SCION_BIN}")"
+PLUGIN_BIN_DIR_HOST="$(host_path "${PLUGIN_BIN_DIR}")"
+if [[ -d "${PLUGIN_BIN_DIR_HOST}" ]]; then
+    if [[ ! -r "${PLUGIN_BIN_DIR_HOST}" || ! -x "${PLUGIN_BIN_DIR_HOST}" ]]; then
+        record_error "${PLUGIN_BIN_DIR}: cannot list directory to verify plugin binaries"
+    else
+        plugin_find_out="$(mktemp)"
+        plugin_find_err="$(mktemp)"
+        trap 'rm -f "${plugin_find_out:-}" "${plugin_find_err:-}"' EXIT
+        if ! find -H "${PLUGIN_BIN_DIR_HOST}" -maxdepth 1 -mindepth 1 -name 'scion-plugin-*' -print0 >"${plugin_find_out}" 2>"${plugin_find_err}"; then
+            find_err_msg="$(tr '\n' ' ' < "${plugin_find_err}")"
+            record_error "${PLUGIN_BIN_DIR}: failed to scan for plugin binaries (${find_err_msg:-find exited non-zero})"
+        else
+            while IFS= read -r -d '' plugin_bin; do
+                plugin_name="${plugin_bin##*/}"
+                if [[ "${plugin_name}" == *$'\n'* ]]; then
+                    record_error "${PLUGIN_BIN_DIR}: plugin filename contains newline and cannot be verified safely"
+                    continue
+                fi
+                if [[ "${PLUGIN_BIN_DIR}" == "/" ]]; then
+                    check_installed_file "/${plugin_name}" "0755"
+                else
+                    check_installed_file "${PLUGIN_BIN_DIR}/${plugin_name}" "0755"
+                fi
+            done < "${plugin_find_out}"
+        fi
+        rm -f "${plugin_find_out}" "${plugin_find_err}"
+        trap - EXIT
+    fi
+fi
 
 # 2. Installed systemd unit file (root:root, 0644) and its parent directories.
 check_installed_file "${UNIT_PATH}" "0644"

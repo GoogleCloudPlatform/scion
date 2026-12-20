@@ -318,6 +318,25 @@ func (h *CallbackHandler) handleAskCallback(s *discordgo.Session, i *discordgo.I
 	}
 }
 
+// checkAskUserBinding verifies that an ask-user interaction comes from the
+// originating channel and, for DM-targeted prompts, from the intended
+// Discord recipient.
+func checkAskUserBinding(i *discordgo.InteractionCreate, pending *PendingAskUser) (string, bool) {
+	if pending.ChannelID != "" && i.ChannelID != pending.ChannelID {
+		return "This prompt belongs to another channel.", false
+	}
+	if pending.RecipientDiscordID != "" && interactionUserID(i) != pending.RecipientDiscordID {
+		return "This prompt is addressed to another user.", false
+	}
+	return "", true
+}
+
+// isAskUserDMInteraction reports whether an ask-user interaction belongs to a
+// Discord DM rather than a guild channel.
+func isAskUserDMInteraction(i *discordgo.InteractionCreate, pending *PendingAskUser) bool {
+	return pending.IsDM || (i.GuildID == "" && i.Member == nil && i.User != nil)
+}
+
 // handleAskOption handles a choice button click for an ask-user request.
 func (h *CallbackHandler) handleAskOption(s *discordgo.Session, i *discordgo.InteractionCreate, requestID string, index int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -338,6 +357,10 @@ func (h *CallbackHandler) handleAskOption(s *discordgo.Session, i *discordgo.Int
 	}
 	if pending == nil {
 		h.respondUpdate(s, i, "This request has expired or was not found.", nil)
+		return
+	}
+	if reason, ok := checkAskUserBinding(i, pending); !ok {
+		respondEphemeral(s, i, reason)
 		return
 	}
 	if pending.Responded {
@@ -403,6 +426,10 @@ func (h *CallbackHandler) handleAskReply(s *discordgo.Session, i *discordgo.Inte
 		respondImmediateEphemeral(s, i, "This request has expired or was not found.")
 		return
 	}
+	if reason, ok := checkAskUserBinding(i, pending); !ok {
+		respondImmediateEphemeral(s, i, reason)
+		return
+	}
 	if pending.Responded {
 		respondImmediateEphemeral(s, i, "This request has already been answered.")
 		return
@@ -445,6 +472,10 @@ func (h *CallbackHandler) handleAskDismiss(s *discordgo.Session, i *discordgo.In
 		h.respondUpdate(s, i, "This request has expired or was not found.", nil)
 		return
 	}
+	if reason, ok := checkAskUserBinding(i, pending); !ok {
+		respondEphemeral(s, i, reason)
+		return
+	}
 	if pending.Responded {
 		h.respondUpdate(s, i, "This request has already been answered.", nil)
 		return
@@ -485,6 +516,16 @@ func (h *CallbackHandler) deliverAskUserResponse(ctx context.Context, i *discord
 	discordUserID := interactionUserID(i)
 	topic := projectkeys.AgentTopic(pending.ProjectID, pending.AgentSlug)
 	recipient := "agent:" + pending.AgentSlug
+	isDM := isAskUserDMInteraction(i, pending)
+
+	metadata := map[string]string{
+		"discord_channel_id": pending.ChannelID,
+		"project_id":         pending.ProjectID,
+		"ask_request_id":     pending.RequestID,
+	}
+	if isDM {
+		metadata["discord_is_dm"] = "true"
+	}
 
 	msg := &messages.StructuredMessage{
 		Version:   messages.Version,
@@ -495,17 +536,25 @@ func (h *CallbackHandler) deliverAskUserResponse(ctx context.Context, i *discord
 		Recipient: recipient,
 		Msg:       responseText,
 		Type:      messages.TypeInstruction,
-		Metadata: map[string]string{
-			"discord_channel_id": pending.ChannelID,
-			"project_id":         pending.ProjectID,
-			"ask_request_id":     pending.RequestID,
-		},
+		Metadata:  metadata,
 	}
 
 	if he := h.deliverInbound(topic, msg); he != nil {
 		h.log.Error("Failed to deliver ask-user response",
 			"request_id", pending.RequestID, "error", he)
 		return he
+	}
+	if isDM && h.store != nil && discordUserID != "" && pending.ChannelID != "" {
+		if err := h.store.SetConversationContext(ctx, &ConversationContext{
+			DiscordUserID: discordUserID,
+			ProjectID:     pending.ProjectID,
+			AgentSlug:     pending.AgentSlug,
+			LastChannelID: pending.ChannelID,
+			LastMessageAt: time.Now(),
+		}); err != nil {
+			h.log.Warn("Failed to update conversation context after DM ask-user reply",
+				"request_id", pending.RequestID, "error", err)
+		}
 	}
 	return nil
 }

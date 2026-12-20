@@ -218,7 +218,7 @@ func TestReincarnate_PlanReasons(t *testing.T) {
 			Config: &store.HarnessConfigData{
 				Image: "scion-antigravity:latest",
 				ModelAliases: map[string]string{
-					"medium": "gemini-4-hydrogen-medium",
+					"medium": "gemini-helium-medium",
 				},
 			},
 		}

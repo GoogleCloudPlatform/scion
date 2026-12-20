@@ -50,6 +50,9 @@ var expectedSelectorRegistry = map[string][]string{
 	"agent:message":                   {"agent.message"},
 	"agent:port_access":               {"agent.port_access"},
 	"agent:read":                      {"agent.read"},
+	"artifact_app:invoke":             {"artifact.app.invoke"},
+	"artifact_app:publish":            {"artifact.app.publish"},
+	"artifact_app:respond":            {"artifact.app.respond"},
 	"artifact:create":                 {"artifact.create"},
 	"artifact:delete":                 {"artifact.delete"},
 	"artifact:manage":                 {"artifact.manage"},
@@ -169,6 +172,8 @@ var expectedSelectorRegistry = map[string][]string{
 
 	// github_trigger selectors (App comment action and project source settings).
 	"github_trigger:comment":   {"github_trigger.comment"},
+	"trigger:react_as_agent":   {"trigger.react_as_agent"},
+	"trigger:chat_manage":      {"trigger.chat_manage"},
 	"github_trigger:configure": {"github_trigger.configure"},
 
 	// trigger and webhook_endpoint selectors (ptone/scion#7961).

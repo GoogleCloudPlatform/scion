@@ -259,6 +259,18 @@ func projectMessage(m MessageFacts, scope Scope, visibleEnd *End) map[string]any
 			"category": m.System.Category,
 		}
 	}
+	if scope == ScopeTriggerChat {
+		var agentIDs []string
+		basis := AddresseeBasisNone
+		if m.Addressee != nil && validAddresseeBases[m.Addressee.Basis] {
+			agentIDs = m.Addressee.AgentIDs
+			basis = m.Addressee.Basis
+		}
+		out["addressee"] = map[string]any{
+			"agent_ids": cloneStringsNonNil(agentIDs),
+			"basis":     basis,
+		}
+	}
 	return out
 }
 
@@ -431,6 +443,9 @@ func projectConversation(c ConversationFacts, scope Scope) map[string]any {
 		out["thread_id"] = c.ThreadID
 		out["agent_participant_ids"] = cloneStringsNonNil(c.AgentParticipantIDs)
 		out["user_participant_ids"] = cloneStringsNonNil(c.UserParticipantIDs)
+	}
+	if scope == ScopeTriggerChat && c.DefaultAgentID != "" {
+		out["default_agent_id"] = c.DefaultAgentID
 	}
 
 	return out

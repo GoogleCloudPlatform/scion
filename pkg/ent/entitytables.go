@@ -7,6 +7,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -24,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -33,7 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -45,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -92,6 +95,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -190,6 +194,12 @@ var EntityTables = []EntityTable{
 		Table:   agent.Table,
 		PK:      agent.FieldID,
 		Columns: agent.Columns,
+	},
+	{
+		Client:  "AgentAvatar",
+		Table:   agentavatar.Table,
+		PK:      agentavatar.FieldID,
+		Columns: agentavatar.Columns,
 	},
 	{
 		Client:  "AgentCredential",
@@ -294,6 +304,12 @@ var EntityTables = []EntityTable{
 		Columns: appsnapshot.Columns,
 	},
 	{
+		Client:  "AvatarPack",
+		Table:   avatarpack.Table,
+		PK:      avatarpack.FieldID,
+		Columns: avatarpack.Columns,
+	},
+	{
 		Client:  "BrokerDispatch",
 		Table:   brokerdispatch.Table,
 		PK:      brokerdispatch.FieldID,
@@ -348,10 +364,10 @@ var EntityTables = []EntityTable{
 		Columns: chatretentionrun.Columns,
 	},
 	{
-		Client:  "ChatTriggerBinding",
-		Table:   chattriggerbinding.Table,
-		PK:      chattriggerbinding.FieldID,
-		Columns: chattriggerbinding.Columns,
+		Client:  "ChatTriggerProjectSource",
+		Table:   chattriggerprojectsource.Table,
+		PK:      chattriggerprojectsource.FieldID,
+		Columns: chattriggerprojectsource.Columns,
 	},
 	{
 		Client:  "CommandRequest",
@@ -418,6 +434,12 @@ var EntityTables = []EntityTable{
 		Table:   decisionretentionrun.Table,
 		PK:      decisionretentionrun.FieldID,
 		Columns: decisionretentionrun.Columns,
+	},
+	{
+		Client:  "DelegatePendingReply",
+		Table:   delegatependingreply.Table,
+		PK:      delegatependingreply.FieldID,
+		Columns: delegatependingreply.Columns,
 	},
 	{
 		Client:  "DelegationAdoption",
@@ -700,6 +722,12 @@ var EntityTables = []EntityTable{
 		Table:   pendingsecret.Table,
 		PK:      pendingsecret.FieldID,
 		Columns: pendingsecret.Columns,
+	},
+	{
+		Client:  "PersonalDelegate",
+		Table:   personaldelegate.Table,
+		PK:      personaldelegate.FieldID,
+		Columns: personaldelegate.Columns,
 	},
 	{
 		Client:  "PolicyBinding",

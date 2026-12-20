@@ -559,7 +559,7 @@ func (s *Service) handlePatchArtifact(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 	ctx := r.Context()
-	now := time.Now()
+	now := s.now()
 	if req.ExpiresAt.Set && req.ExpiresAt.Value != nil && !req.ExpiresAt.Value.After(now) {
 		writeError(w, http.StatusBadRequest, "bad_request", "expiresAt must be in the future")
 		return

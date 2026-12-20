@@ -30,6 +30,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
+import { autoResizeTextareaStyles } from './styles.js';
 
 import { can, type AssignableProjectRole } from '../../shared/types.js';
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
@@ -161,6 +162,7 @@ export class ScionInviteUsersDialog extends LitElement {
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
+    ${autoResizeTextareaStyles}
 
     :host {
       display: block;

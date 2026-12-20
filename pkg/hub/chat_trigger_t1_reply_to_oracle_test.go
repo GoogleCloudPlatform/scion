@@ -129,13 +129,7 @@ func TestT1Oracle_ChatTriggerFiredCarriesReplyToFromSnapshot(t *testing.T) {
 			PrincipalID:    owner.ID,
 			JoinedAt:       now,
 		}))
-		require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-			ID:             uuid.NewString(),
-			ProjectID:      projA.ID,
-			ConversationID: conv.ID,
-			BoundBy:        owner.ID,
-			CreatedAt:      now,
-		}))
+		require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 		createTrPath := "/api/v1/projects/" + projA.ID + "/triggers"
 		createTrResp := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, createTrPath, map[string]any{

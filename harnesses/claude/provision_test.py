@@ -790,6 +790,208 @@ class VertexAuthSelectionTest(unittest.TestCase):
                 })
 
 
+def _bedrock_env(**values: str | None) -> dict[str, str | None]:
+    """env_vars() arguments: every Bedrock discovery name unset unless given."""
+    base: dict[str, str | None] = {
+        "AWS_REGION": None,
+        "AWS_DEFAULT_REGION": None,
+        "AWS_BEARER_TOKEN_BEDROCK": None,
+        "CLAUDE_CODE_USE_BEDROCK": None,
+    }
+    base.update(values)
+    return base
+
+
+class BedrockAuthSelectionTest(unittest.TestCase):
+    def test_explicit_bedrock_with_staged_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            paths = _write_secrets(tmp, {
+                "AWS_BEARER_TOKEN_BEDROCK": "test-bedrock-bearer-token",
+                "AWS_REGION": "us-east-1",
+            })
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": list(paths),
+                "env_secret_files": paths,
+            })
+            self.assertEqual(resolved.method, "bedrock")
+            self.assertEqual(resolved.env_key, "AWS_REGION")
+            env = provision._build_env_overlay(ctx, resolved)
+            self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")
+            self.assertEqual(env["AWS_BEARER_TOKEN_BEDROCK"], "test-bedrock-bearer-token")
+            self.assertEqual(env["AWS_REGION"], "us-east-1")
+
+            del ctx.info
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                provision.provision(ctx)
+            self.assertNotIn("test-bedrock-bearer-token", buf.getvalue())
+            resolved_auth_path = os.path.join(tmp, ".scion", "harness", "outputs", "resolved-auth.json")
+            with open(resolved_auth_path, "r", encoding="utf-8") as f:
+                resolved_auth = json.load(f)
+            self.assertEqual(resolved_auth["method"], "bedrock")
+            self.assertTrue(resolved_auth["bedrock"])
+            self.assertNotIn("env_var", resolved_auth)
+            self.assertNotIn("test-bedrock-bearer-token", json.dumps(resolved_auth))
+
+    def test_explicit_bedrock_accepts_aws_default_region(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(
+            **_bedrock_env(AWS_DEFAULT_REGION="us-west-2"),
+        ):
+            paths = _write_secrets(tmp, {"AWS_BEARER_TOKEN_BEDROCK": "test-bedrock-token"})
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_DEFAULT_REGION"],
+                "env_secret_files": paths,
+            })
+            self.assertEqual(resolved.method, "bedrock")
+            self.assertEqual(resolved.env_key, "AWS_DEFAULT_REGION")
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")
+        self.assertEqual(env["AWS_BEARER_TOKEN_BEDROCK"], "test-bedrock-token")
+        self.assertEqual(env["AWS_REGION"], "us-west-2")
+
+    def test_aws_region_wins_over_aws_default_region_with_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            paths = _write_secrets(tmp, {
+                "AWS_BEARER_TOKEN_BEDROCK": "tok",
+                "AWS_REGION": "us-east-1",
+                "AWS_DEFAULT_REGION": "eu-west-1",
+            })
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": list(paths),
+                "env_secret_files": paths,
+            })
+            warnings: list[str] = []
+            ctx.warn = warnings.append
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(resolved.env_key, "AWS_REGION")
+        self.assertEqual(env["AWS_REGION"], "us-east-1")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("AWS_DEFAULT_REGION", warnings[0])
+
+    def test_equal_regions_no_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(
+            **_bedrock_env(AWS_REGION="us-east-1", AWS_DEFAULT_REGION="us-east-1"),
+        ):
+            paths = _write_secrets(tmp, {"AWS_BEARER_TOKEN_BEDROCK": "tok"})
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION"],
+                "env_secret_files": paths,
+            })
+            warnings: list[str] = []
+            ctx.warn = warnings.append
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(env["AWS_REGION"], "us-east-1")
+        self.assertEqual(warnings, [])
+
+    def test_non_candidate_region_env_not_read_or_warned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(
+            **_bedrock_env(AWS_REGION="us-east-1", AWS_DEFAULT_REGION="ap-south-1"),
+        ):
+            paths = _write_secrets(tmp, {"AWS_BEARER_TOKEN_BEDROCK": "tok"})
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_DEFAULT_REGION"],
+                "env_secret_files": paths,
+            })
+            warnings: list[str] = []
+            ctx.warn = warnings.append
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(env["AWS_REGION"], "ap-south-1")
+        self.assertEqual(warnings, [])
+
+    def test_unset_region_candidate_omits_aws_region_no_placeholder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            paths = _write_secrets(tmp, {"AWS_BEARER_TOKEN_BEDROCK": "tok"})
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"],
+                "env_secret_files": paths,
+            })
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")
+        self.assertNotIn("AWS_REGION", env)
+        self.assertFalse([v for v in env.values() if "${" in v], env)
+
+    def test_staged_region_wins_over_process_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(
+            **_bedrock_env(AWS_REGION="env-region"),
+        ):
+            paths = _write_secrets(tmp, {
+                "AWS_BEARER_TOKEN_BEDROCK": "tok",
+                "AWS_REGION": "staged-region",
+            })
+            ctx, resolved = _select_with_candidates(tmp, {
+                "explicit_type": "bedrock",
+                "env_vars": list(paths),
+                "env_secret_files": paths,
+            })
+            env = provision._build_env_overlay(ctx, resolved)
+        self.assertEqual(env["AWS_REGION"], "staged-region")
+
+    def test_read_bedrock_rejects_credential_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            ctx = make_ctx(tmp)
+            for name in (
+                "AWS_BEARER_TOKEN_BEDROCK",
+                "AWS_SECRET_ACCESS_KEY",
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    provision._read_bedrock(ctx, name)
+
+    def test_explicit_bedrock_missing_region_rejected_even_with_aws_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            aws_dir = os.path.join(tmp, ".aws")
+            os.makedirs(aws_dir)
+            with open(os.path.join(aws_dir, "config"), "w", encoding="utf-8") as f:
+                f.write("[default]\nregion = us-east-2\n")
+            with self.assertRaises(scion_harness.ProvisionError):
+                _select_with_candidates(tmp, {
+                    "explicit_type": "bedrock",
+                    "env_vars": ["AWS_BEARER_TOKEN_BEDROCK"],
+                })
+
+    def test_explicit_bedrock_missing_token_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            with self.assertRaises(scion_harness.ProvisionError):
+                _select_with_candidates(tmp, {
+                    "explicit_type": "bedrock",
+                    "env_vars": ["AWS_REGION"],
+                })
+
+    def test_autodetect_precedence_with_bedrock(self) -> None:
+        # Precedence: api-key > bedrock > oauth-token > auth-file > vertex-ai
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp), env_vars(**_bedrock_env()):
+            # api-key beats bedrock
+            _, resolved = _select_with_candidates(tmp, {
+                "env_vars": ["ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"],
+            })
+            self.assertEqual(resolved.method, "api-key")
+
+            # bedrock beats oauth-token and vertex-ai
+            _, resolved = _select_with_candidates(tmp, {
+                "env_vars": [
+                    "AWS_BEARER_TOKEN_BEDROCK",
+                    "AWS_REGION",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "GOOGLE_CLOUD_PROJECT",
+                    "GOOGLE_CLOUD_REGION",
+                ],
+            })
+            self.assertEqual(resolved.method, "bedrock")
+
+            # AWS_REGION alone does not satisfy bedrock; vertex-ai wins
+            _, resolved = _select_with_candidates(tmp, {
+                "env_vars": ["AWS_REGION", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
+            })
+            self.assertEqual(resolved.method, "vertex-ai")
+
+
 class CredentialEnvFallbackTest(unittest.TestCase):
     """A credential present only in the process env is never written out.
 
@@ -799,22 +1001,24 @@ class CredentialEnvFallbackTest(unittest.TestCase):
 
     CANARY = "canary-not-a-real-credential-7290"
     CASES = (
-        ("api-key", "ANTHROPIC_API_KEY"),
-        ("oauth-token", "CLAUDE_CODE_OAUTH_TOKEN"),
+        ("api-key", "ANTHROPIC_API_KEY", ()),
+        ("oauth-token", "CLAUDE_CODE_OAUTH_TOKEN", ()),
+        ("bedrock", "AWS_BEARER_TOKEN_BEDROCK", ("AWS_REGION",)),
     )
 
-    def _candidates(self, method: str, key: str) -> dict[str, Any]:
-        return {"explicit_type": method, "env_vars": [key]}
+    def _candidates(self, method: str, key: str, extra_keys: tuple[str, ...]) -> dict[str, Any]:
+        return {"explicit_type": method, "env_vars": [key, *extra_keys]}
 
-    def _env(self, key: str) -> dict[str, str | None]:
-        cleared = {k: None for _, k in self.CASES}
-        return {**cleared, key: self.CANARY, "SCION_MODEL": None, "ANTHROPIC_MODEL": None}
+    def _env(self, key: str, extra_keys: tuple[str, ...]) -> dict[str, str | None]:
+        cleared = {k: None for _, k, _ in self.CASES}
+        extra = {k: "us-east-1" for k in extra_keys}
+        return {**cleared, **extra, key: self.CANARY, "SCION_MODEL": None, "ANTHROPIC_MODEL": None}
 
     def test_overlay_keeps_placeholder_for_env_only_credential(self) -> None:
-        for method, key in self.CASES:
+        for method, key, extra_keys in self.CASES:
             with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp, \
-                    temporary_home(tmp), env_vars(**self._env(key)):
-                ctx, resolved = _select_with_candidates(tmp, self._candidates(method, key))
+                    temporary_home(tmp), env_vars(**self._env(key, extra_keys)):
+                ctx, resolved = _select_with_candidates(tmp, self._candidates(method, key, extra_keys))
                 self.assertEqual(resolved.method, method)
                 env = provision._build_env_overlay(ctx, resolved)
                 # Boolean checks: a failure must not print the credential value.
@@ -824,10 +1028,10 @@ class CredentialEnvFallbackTest(unittest.TestCase):
     def test_provision_writes_no_env_only_credential(self) -> None:
         # Drives provision() and scans every file it can write under HOME
         # (outputs/, .claude.json, settings) for the canary.
-        for method, key in self.CASES:
+        for method, key, extra_keys in self.CASES:
             with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp, \
-                    temporary_home(tmp), env_vars(**self._env(key)):
-                ctx, _ = _select_with_candidates(tmp, self._candidates(method, key))
+                    temporary_home(tmp), env_vars(**self._env(key, extra_keys)):
+                ctx, _ = _select_with_candidates(tmp, self._candidates(method, key, extra_keys))
                 del ctx.info  # restore the real info() so its stderr output is checked too
                 buf = io.StringIO()
                 with redirect_stderr(buf):

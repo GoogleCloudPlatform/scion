@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document placing a session record after a trajectory record for that session_id.",
+  "rules": [
+    "session-after-trajectory"
+  ]
+}

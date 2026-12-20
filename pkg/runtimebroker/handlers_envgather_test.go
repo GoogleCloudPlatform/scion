@@ -3498,6 +3498,84 @@ profiles:
 	}
 }
 
+// TestEnvGather_AutoDetect_BedrockBeatsAuthFileAndVertexFile verifies the
+// broker preflight twin of ADV-02: with AWS_BEARER_TOKEN_BEDROCK + AWS_REGION
+// alongside gcloud-adc (or CLAUDE_AUTH), auto-detect picks bedrock without
+// demanding Vertex AI project/region keys.
+func TestEnvGather_AutoDetect_BedrockBeatsAuthFileAndVertexFile(t *testing.T) {
+	claudeBedrockConfig := `harness: claude
+image: test-image
+user: scion
+auth:
+  default_type: api-key
+  types:
+    api-key:
+      required_env:
+        - any_of: ["ANTHROPIC_API_KEY"]
+    auth-file:
+      required_files:
+        - name: CLAUDE_AUTH
+          type: file
+          target_suffix: "/.claude/.credentials.json"
+          field: ClaudeAuthFile
+    bedrock:
+      required_env:
+        - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+        - any_of: ["AWS_REGION", "AWS_DEFAULT_REGION"]
+    vertex-ai:
+      required_env:
+        - any_of: ["GOOGLE_CLOUD_PROJECT"]
+        - any_of: ["GOOGLE_CLOUD_REGION", "CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"]
+      required_files:
+        - name: gcloud-adc
+          type: file
+          description: "ADC"
+          field: GoogleAppCredentials
+          alternative_env_keys: ["GOOGLE_APPLICATION_CREDENTIALS"]
+          skipped_when_gcp_service_account_assigned: true
+          required: true
+  autodetect:
+    env:
+      GOOGLE_APPLICATION_CREDENTIALS: vertex-ai
+      GOOGLE_CLOUD_PROJECT: vertex-ai
+      ANTHROPIC_API_KEY: api-key
+    files:
+      CLAUDE_AUTH: auth-file
+      gcloud-adc: vertex-ai
+`
+	srv, _, projectDir := newTestServerWithHarnessConfig(t, "claude", claudeBedrockConfig, `
+schema_version: "1"
+harness_configs:
+  claude:
+    harness: claude
+profiles:
+  default:
+    runtime: mock
+`)
+
+	body := `{
+		"name": "test-agent-autodetect-bedrock-vs-adc",
+		"id": "agent-uuid-autodetect-bedrock-vs-adc",
+		"gatherEnv": true,
+		"projectPath": "` + projectDir + `",
+		"resolvedEnv": {"AWS_BEARER_TOKEN_BEDROCK": "tok", "AWS_REGION": "us-east-1"},
+		"resolvedSecrets": [
+			{"name": "gcloud-adc", "type": "file", "target": "/home/scion/.config/gcloud/application_default_credentials.json", "value": "{\"type\":\"authorized_user\"}", "source": "user"},
+			{"name": "CLAUDE_AUTH", "type": "file", "target": "/home/scion/.claude/.credentials.json", "value": "{}", "source": "user"}
+		],
+		"config": {"template": "claude", "profile": "default"}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 (auto-detect should pick bedrock over gcloud-adc and CLAUDE_AUTH, needing no Vertex keys), got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // TestEnvGather_OuterCheck_SettingsEnvSatisfiesNonAuthRequiredKey exercises
 // the outer needs/hubHas fold-in directly: a key that Phase 2 marks
 // required because some OTHER harness_configs entry declares it with

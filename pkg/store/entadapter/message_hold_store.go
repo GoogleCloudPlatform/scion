@@ -139,6 +139,8 @@ func lockAgentForHold(ctx context.Context, c *ent.Client, agentUID uuid.UUID) (*
 	}
 	row, err := q.Select(
 		agent.FieldID,
+		agent.FieldProjectID,
+		agent.FieldRuntimeBrokerID,
 		agent.FieldPhase,
 		agent.FieldSuspendReason,
 		agent.FieldIdleSuspendClaimUntil,
@@ -530,6 +532,132 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 	})
 	if err != nil {
 		return store.PrepareOrHoldResult{}, err
+	}
+	return out, nil
+}
+
+// PrepareAppDispatch implements store.MessageHoldStore. It runs under
+// withHoldTx with the exact lockAgentForHold -> lockHoldMarker lock order,
+// checking governance AgentHold, active delivery holds, redrive drains,
+// earlier held chat messages, idle suspension, exact project, running ready
+// target, and live run. It never mutates messages or clears chat markers.
+func (s *BrokerDispatchStore) PrepareAppDispatch(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error) {
+	agentUID, err := parseUUID(agentID)
+	if err != nil {
+		return store.PrepareAppDispatchResult{}, err
+	}
+	var out store.PrepareAppDispatchResult
+	err = s.withHoldTx(ctx, func(c *ent.Client, now time.Time) error {
+		agentRow, err := lockAgentForHold(ctx, c, agentUID)
+		if err != nil {
+			return err
+		}
+		if agentRow == nil || agentRow.DeletedAt != nil {
+			return store.ErrNotFound
+		}
+		marker, err := lockHoldMarker(ctx, c, agentID)
+		if err != nil {
+			return err
+		}
+
+		out.AgentID = agentID
+		out.ProjectID = agentRow.ProjectID.String()
+		out.RuntimeBrokerID = agentRow.RuntimeBrokerID
+		out.RunID = agentRow.RunID
+		out.Phase = agentRow.Phase
+
+		if projectID != "" && out.ProjectID != projectID {
+			return store.ErrNotFound
+		}
+		if store.DeletionHoldsRow(agentRow.DeletionState, agentRow.DeletionLeaseAt, now) {
+			out.Running = false
+			out.Ready = false
+			out.HoldReason = "deleting"
+			return nil
+		}
+		idleClaimActive := agentRow.IdleSuspendClaimUntil != nil && claimTime(now).Before(*agentRow.IdleSuspendClaimUntil)
+		if idleClaimActive {
+			out.Running = false
+			out.Ready = false
+			out.HoldReason = "idle_suspending"
+			return nil
+		}
+		if store.ReincarnationInFlight(agentRow.ReincarnationState) {
+			out.Running = agentRow.Phase == string(state.PhaseRunning)
+			out.Held = true
+			out.HoldReason = "reincarnation_in_flight"
+			return nil
+		}
+
+		switch agentRow.Phase {
+		case string(state.PhaseRunning):
+			out.Running = true
+		case "provisioning", "cloning", string(state.PhaseStarting):
+			out.Running = true
+			out.Held = true
+			out.HoldReason = "starting"
+			return nil
+		default:
+			out.Running = false
+			out.Ready = false
+			out.HoldReason = "not_running"
+			return nil
+		}
+
+		govHeld, err := c.AgentHold.Query().
+			Where(agenthold.AgentIDEQ(agentRow.ID), agenthold.ClearedAtIsNil()).
+			Exist(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if govHeld {
+			out.Held = true
+			out.HoldReason = "governance_hold"
+			return nil
+		}
+
+		// Give held chat messages and active delivery holds/drains priority
+		// over app dispatch without mutating messages or clearing markers.
+		heldCount, err := countHeldMessages(ctx, c, agentID)
+		if err != nil {
+			return err
+		}
+		if heldCount > 0 {
+			out.Held = true
+			out.HoldReason = "held_chat_messages"
+			if marker != nil && marker.HoldUntil.After(now) {
+				hu := marker.HoldUntil.UTC()
+				out.HoldUntil = &hu
+			}
+			return nil
+		}
+		if marker != nil && markerLeaseActive(marker, now) {
+			out.Held = true
+			out.HoldReason = "delivery_drain_active"
+			if marker.ClaimUntil != nil {
+				cu := marker.ClaimUntil.UTC()
+				out.HoldUntil = &cu
+			}
+			return nil
+		}
+		if marker != nil && marker.HoldUntil.After(now) {
+			out.Held = true
+			out.HoldReason = "delivery_hold_active"
+			hu := marker.HoldUntil.UTC()
+			out.HoldUntil = &hu
+			return nil
+		}
+
+		if out.RunID == "" || out.RuntimeBrokerID == "" {
+			out.Held = true
+			out.HoldReason = "no_live_run"
+			return nil
+		}
+		out.Ready = true
+		return nil
+	})
+	if err != nil {
+		return store.PrepareAppDispatchResult{}, err
 	}
 	return out, nil
 }

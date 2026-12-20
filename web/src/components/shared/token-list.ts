@@ -36,6 +36,7 @@ import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from './confirm-dialog.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
+import { resolvePrefillProject, type TokenPrefill } from './token-prefill.js';
 
 /** A boundary a token is issued under, or that scopes are listed for. */
 export type TokenBoundaryKind = 'project' | 'hub';
@@ -369,6 +370,27 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     label: 'artifact:steward',
     description:
       'Share and delete artifacts owned by agents in the project (no admin grants, no moves)',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
+    value: 'artifact_app:invoke',
+    label: 'artifact_app:invoke',
+    description: 'Load bindings and invoke interactive artifact app actions',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
+    value: 'artifact_app:publish',
+    label: 'artifact_app:publish',
+    description: 'Publish interactive app declarations on HTML artifacts',
+    resource: 'artifact',
+    isAlias: false,
+  },
+  {
+    value: 'artifact_app:respond',
+    label: 'artifact_app:respond',
+    description: 'Fetch and respond to interactive artifact app requests',
     resource: 'artifact',
     isAlias: false,
   },
@@ -1168,6 +1190,20 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'trigger:react_as_agent',
+    label: 'trigger:react_as_agent',
+    description: 'React to conversation messages as the addressed agent through project triggers',
+    resource: 'trigger',
+    isAlias: false,
+  },
+  {
+    value: 'trigger:chat_manage',
+    label: 'trigger:chat_manage',
+    description: 'Enable or disable project-level chat trigger sources',
+    resource: 'trigger',
+    isAlias: false,
+  },
+  {
     value: 'trigger:read',
     label: 'trigger:read',
     description: 'Read triggers, trigger history and trigger events',
@@ -1325,6 +1361,14 @@ export class ScionTokenList extends LitElement {
   @property({ type: Boolean })
   viewAsMember = false;
 
+  /** Optional URL prefill payload passed from the profile-tokens page. */
+  @property({ attribute: false })
+  prefill: TokenPrefill | null = null;
+
+  private appliedPrefill: TokenPrefill | null = null;
+  private dataLoaded = false;
+  private prefillApplySeq = 0;
+
   @state() private loading = true;
   @state() private tokens: AccessToken[] = [];
   @state() private projects: Project[] = [];
@@ -1366,6 +1410,9 @@ export class ScionTokenList extends LitElement {
   @state() private createLabels: LabelRow[] = [];
   @state() private createLoading = false;
   @state() private createError: string | null = null;
+  @state() private prefilledFromLink = false;
+  @state() private prefillDrops: string[] = [];
+  @state() private prefillScopesLoading = false;
 
   /** Search filter for the scope selector. */
   @state() private scopeFilter = '';
@@ -1676,6 +1723,99 @@ export class ScionTokenList extends LitElement {
         align-items: center;
         margin-bottom: 0.375rem;
       }
+
+      .prefill-review-summary {
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+        padding: 0.875rem 1rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+      }
+
+      .prefill-review-summary:focus {
+        outline: 2px solid var(--sl-color-primary-500);
+        outline-offset: 2px;
+      }
+
+      .prefill-review-title {
+        font-size: 0.8125rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--scion-text);
+      }
+
+      .prefill-review-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .prefill-review-label {
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--scion-text-muted);
+      }
+
+      .prefill-review-value {
+        font-size: 0.875rem;
+        color: var(--scion-text);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.375rem;
+      }
+
+      .prefill-summary-hub-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.1875rem 0.625rem;
+        border-radius: var(--scion-radius-sm);
+        font-size: 0.8125rem;
+        font-weight: 600;
+        background: var(--sl-color-warning-100);
+        color: var(--sl-color-warning-800);
+        border: 1px solid var(--sl-color-warning-300);
+      }
+
+      .prefill-summary-expiry-callout {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.125rem 0.5rem;
+        border-radius: var(--scion-radius-sm);
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: var(--sl-color-warning-100);
+        color: var(--sl-color-warning-800);
+      }
+
+      .prefill-summary-scopes {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .prefill-summary-scope-item {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.375rem;
+      }
+
+      .prefill-alias-expansion {
+        font-size: 0.75rem;
+        font-family: var(--scion-font-mono);
+        color: var(--scion-text-muted);
+      }
+
+      .prefill-drops-list {
+        margin: 0.375rem 0 0 0;
+        padding-left: 1.25rem;
+        font-size: 0.8125rem;
+      }
     `,
   ];
 
@@ -1683,6 +1823,19 @@ export class ScionTokenList extends LitElement {
     super.connectedCallback();
     void this.loadScopes({ kind: 'project' });
     void this.loadData();
+  }
+
+  override updated(changedProperties: Map<string, unknown>): void {
+    super.updated(changedProperties);
+    if (
+      changedProperties.has('prefill') &&
+      this.prefill &&
+      this.prefill !== this.appliedPrefill &&
+      this.dataLoaded &&
+      !this.error
+    ) {
+      void this.applyPrefill(this.prefill);
+    }
   }
 
   /** The target the create dialog currently lists scopes for. */
@@ -1715,7 +1868,10 @@ export class ScionTokenList extends LitElement {
    * Scopes are enriched with `resource` (for grouping) and `isAlias` fields.
    * Aliases are listed first within their resource group for visual separation.
    */
-  private async loadScopes(target: ScopesTarget): Promise<void> {
+  private async loadScopes(target: ScopesTarget): Promise<{
+    status: 'ok' | 'superseded' | 'forbidden' | 'unsupported' | 'error';
+    scopes?: ScopeOption[];
+  }> {
     const seq = ++this.scopesRequestSeq;
     const cacheKey = scopesCacheKey(target);
     const cached = this.scopesCache.get(cacheKey);
@@ -1723,7 +1879,7 @@ export class ScionTokenList extends LitElement {
       this.availableScopes = cached;
       this.scopesErrorKey = null;
       this.scopesUnsupportedKey = null;
-      return;
+      return { status: 'ok', scopes: cached };
     }
     try {
       let url = '/api/v1/auth/scopes';
@@ -1733,17 +1889,17 @@ export class ScionTokenList extends LitElement {
         url = `/api/v1/auth/scopes?projectId=${encodeURIComponent(target.projectId)}`;
       }
       const res = await apiFetch(url);
-      if (seq !== this.scopesRequestSeq) return; // superseded by a newer request
+      if (seq !== this.scopesRequestSeq) return { status: 'superseded' }; // superseded by a newer request
       if (!res.ok) {
         const catalog = this.scopesCache.get('') ?? [...FALLBACK_SCOPES];
         if (target.kind === 'hub' && res.status === 400) {
           const info = await parseApiError(res, '');
-          if (seq !== this.scopesRequestSeq) return; // superseded while parsing
+          if (seq !== this.scopesRequestSeq) return { status: 'superseded' }; // superseded while parsing
           if (info.code === 'unsupported_boundary') {
             this.availableScopes = filterScopesForBoundary(catalog, 'hub');
             this.scopesErrorKey = null;
             this.scopesUnsupportedKey = cacheKey;
-            return;
+            return { status: 'unsupported' };
           }
         }
         // Never keep a different target's eligibility on screen: fall
@@ -1756,7 +1912,7 @@ export class ScionTokenList extends LitElement {
         this.availableScopes = filterScopesForBoundary(catalog, target.kind);
         this.scopesUnsupportedKey = null;
         if (cacheKey) this.scopesErrorKey = cacheKey;
-        return;
+        return { status: res.status === 403 ? 'forbidden' : 'error' };
       }
       const data = (await res.json()) as {
         scopes?: Array<{
@@ -1775,7 +1931,7 @@ export class ScionTokenList extends LitElement {
           eligibility?: { eligible: boolean; ineligibleMembers?: string[] };
         }>;
       };
-      if (seq !== this.scopesRequestSeq) return; // superseded while parsing
+      if (seq !== this.scopesRequestSeq) return { status: 'superseded' }; // superseded while parsing
       const scopes: ScopeOption[] = [];
       for (const s of data.scopes || []) {
         scopes.push({
@@ -1818,13 +1974,15 @@ export class ScionTokenList extends LitElement {
       this.availableScopes = scopes;
       this.scopesErrorKey = null;
       this.scopesUnsupportedKey = null;
+      return { status: 'ok', scopes };
     } catch {
-      if (seq !== this.scopesRequestSeq) return; // superseded before the catch
+      if (seq !== this.scopesRequestSeq) return { status: 'superseded' }; // superseded before the catch
       const catalog = this.scopesCache.get('') ?? [...FALLBACK_SCOPES];
       this.availableScopes = filterScopesForBoundary(catalog, target.kind);
       this.scopesUnsupportedKey = null;
       if (cacheKey) this.scopesErrorKey = cacheKey;
       console.warn('Failed to fetch scopes from /api/v1/auth/scopes');
+      return { status: 'error' };
     }
   }
 
@@ -1850,6 +2008,10 @@ export class ScionTokenList extends LitElement {
 
       this.tokens = tokensData.items || [];
       this.projects = projectsData.projects || [];
+      this.dataLoaded = true;
+      if (this.prefill && this.prefill !== this.appliedPrefill) {
+        void this.applyPrefill(this.prefill);
+      }
     } catch (err) {
       console.error('Failed to load token data:', err);
       this.error = err instanceof Error ? err.message : 'Failed to load data';
@@ -1886,7 +2048,125 @@ export class ScionTokenList extends LitElement {
 
   // ── Create dialog ──────────────────────────────────────────────────
 
+  private async applyPrefill(prefill: TokenPrefill): Promise<void> {
+    this.appliedPrefill = prefill;
+    const applySeq = ++this.prefillApplySeq;
+    const drops = [...prefill.drops];
+
+    const boundaryKind: TokenBoundaryKind = prefill.boundary;
+    let projectId = '';
+    if (boundaryKind === 'project') {
+      if (prefill.project) {
+        const matched = resolvePrefillProject(prefill.project, this.projects);
+        if (matched) {
+          projectId = matched.id;
+        } else {
+          drops.push('Project could not be preselected');
+        }
+      } else if (!prefill.projectSpecified && this.projects.length === 1) {
+        projectId = this.projects[0].id;
+      }
+    }
+
+    this.createName = prefill.name ?? '';
+    this.createBoundaryKind = boundaryKind;
+    this.createProjectId = projectId;
+    this.createScopes = new Set();
+    this.createExpiry = prefill.expiry;
+    this.createPurpose = prefill.purpose ?? '';
+    this.createLabels = prefill.labels.map((l) => ({ key: l.key, value: l.value }));
+    this.createError = null;
+    this.scopeFilter = '';
+    this.collapsedGroups = new Set();
+    this.prefilledFromLink = true;
+    this.prefillDrops = drops;
+    this.createDialogOpen = true;
+
+    const target: ScopesTarget =
+      boundaryKind === 'hub' ? { kind: 'hub' } : { kind: 'project', projectId };
+
+    if (boundaryKind === 'project' && !projectId) {
+      if (prefill.scopes.length > 0) {
+        this.prefillDrops = [
+          ...this.prefillDrops,
+          'Dropped prefilled scopes because no project is selected to verify eligibility',
+        ];
+      }
+      await this.loadScopes(target);
+      return;
+    }
+
+    this.prefillScopesLoading = prefill.scopes.length > 0;
+    const scopeResult = await this.loadScopes(target);
+    this.prefillScopesLoading = false;
+
+    if (applySeq !== this.prefillApplySeq || !this.createDialogOpen || !this.prefilledFromLink) {
+      return;
+    }
+    if (scopeResult.status === 'superseded') {
+      return;
+    }
+    if (scopeResult.status === 'forbidden') {
+      const nextDrops = [...this.prefillDrops];
+      if (boundaryKind === 'project' && projectId) {
+        this.createProjectId = '';
+        nextDrops.push('Project could not be preselected');
+      }
+      if (prefill.scopes.length > 0) {
+        nextDrops.push('Dropped prefilled scopes because eligibility could not be verified');
+      }
+      this.prefillDrops = nextDrops;
+      return;
+    }
+    if (scopeResult.status !== 'ok') {
+      if (prefill.scopes.length > 0) {
+        this.prefillDrops = [
+          ...this.prefillDrops,
+          'Dropped prefilled scopes because eligibility could not be verified',
+        ];
+      }
+      return;
+    }
+
+    if (prefill.scopes.length === 0) {
+      return;
+    }
+
+    const loadedScopes = scopeResult.scopes ?? [];
+    const hasEligibility = loadedScopes.some((s) => typeof s.eligible === 'boolean');
+    if (!hasEligibility) {
+      this.prefillDrops = [
+        ...this.prefillDrops,
+        'Dropped prefilled scopes because eligibility could not be verified',
+      ];
+      return;
+    }
+
+    const optionMap = new Map(loadedScopes.map((s) => [s.value, s]));
+    const selected = new Set<string>();
+    const droppedScopes: string[] = [];
+    for (const scopeId of prefill.scopes) {
+      const option = optionMap.get(scopeId);
+      if (option && option.eligible === true) {
+        selected.add(scopeId);
+      } else {
+        droppedScopes.push(scopeId);
+      }
+    }
+    this.createScopes = selected;
+    if (droppedScopes.length > 0) {
+      this.prefillDrops = [
+        ...this.prefillDrops,
+        `Dropped unavailable or ineligible scopes: ${droppedScopes.join(', ')}`,
+      ];
+    }
+  }
+
   private openCreateDialog(): void {
+    this.prefillApplySeq++;
+    this.prefilledFromLink = false;
+    this.prefillDrops = [];
+    this.prefillScopesLoading = false;
     this.createName = '';
     this.createBoundaryKind = 'project';
     this.createProjectId = this.projects.length === 1 ? this.projects[0].id : '';
@@ -1903,6 +2183,8 @@ export class ScionTokenList extends LitElement {
 
   private handleBoundaryChange(kind: TokenBoundaryKind): void {
     if (kind === this.createBoundaryKind) return;
+    this.prefillApplySeq++;
+    this.prefillScopesLoading = false;
     this.createBoundaryKind = kind;
     // Eligibility differs per boundary; clear the selection rather than
     // silently submitting scopes chosen for the other boundary.
@@ -1911,6 +2193,8 @@ export class ScionTokenList extends LitElement {
   }
 
   private handleProjectChange(projectId: string): void {
+    this.prefillApplySeq++;
+    this.prefillScopesLoading = false;
     this.createProjectId = projectId;
     // Selected scopes may no longer be eligible under the new project;
     // clear them rather than silently submitting a stale selection.
@@ -1934,7 +2218,11 @@ export class ScionTokenList extends LitElement {
   }
 
   private closeCreateDialog(): void {
+    this.prefillApplySeq++;
     this.createDialogOpen = false;
+    this.prefilledFromLink = false;
+    this.prefillDrops = [];
+    this.prefillScopesLoading = false;
   }
 
   private toggleGroup(resource: string): void {
@@ -2294,6 +2582,83 @@ export class ScionTokenList extends LitElement {
     );
   }
 
+  private renderPrefillReviewSummary() {
+    const isHub = this.createBoundaryKind === 'hub';
+    const selectedProject = this.createProjectId
+      ? this.projects.find((p) => p.id === this.createProjectId)
+      : undefined;
+    const optionMap = new Map(this.availableScopes.map((s) => [s.value, s]));
+    const selectedScopeIds = Array.from(this.createScopes).sort((a, b) => a.localeCompare(b));
+    const isLongExpiry = this.createExpiry === '180' || this.createExpiry === '365';
+
+    let projectDisplay = 'None selected';
+    if (selectedProject) {
+      if (selectedProject.name && selectedProject.slug) {
+        projectDisplay = `${selectedProject.name} (${selectedProject.slug})`;
+      } else {
+        projectDisplay = selectedProject.name || selectedProject.slug || selectedProject.id;
+      }
+    }
+
+    return html`
+      <div
+        class="prefill-review-summary"
+        data-testid="prefill-review-summary"
+        role="region"
+        tabindex="-1"
+        aria-label="Pre-filled token summary"
+      >
+        <div class="prefill-review-title">Effective Token Access Summary</div>
+
+        <div class="prefill-review-row">
+          <div class="prefill-review-label">Target Boundary</div>
+          <div class="prefill-review-value" data-testid="prefill-summary-boundary">
+            ${isHub
+              ? html`<span class="prefill-summary-hub-badge">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  Hub — all accessible projects
+                </span>`
+              : html`<span>Project: ${projectDisplay}</span>`}
+          </div>
+        </div>
+
+        <div class="prefill-review-row">
+          <div class="prefill-review-label">Selected Scopes (${selectedScopeIds.length})</div>
+          <div class="prefill-summary-scopes" data-testid="prefill-summary-scopes">
+            ${this.prefillScopesLoading
+              ? html`<span class="meta-text">Checking scope eligibility...</span>`
+              : selectedScopeIds.length === 0
+                ? html`<span class="meta-text">No scopes selected</span>`
+                : selectedScopeIds.map((scopeId) => {
+                    const opt = optionMap.get(scopeId);
+                    const expandsTo = opt?.isAlias ? opt.expandsTo : undefined;
+                    return html`
+                      <div class="prefill-summary-scope-item" data-testid="prefill-summary-scope">
+                        <span class="scope-badge">${scopeId}</span>
+                        ${expandsTo && expandsTo.length > 0
+                          ? html`<span class="prefill-alias-expansion">
+                              expands to: ${expandsTo.join(', ')}
+                            </span>`
+                          : nothing}
+                      </div>
+                    `;
+                  })}
+          </div>
+        </div>
+
+        <div class="prefill-review-row">
+          <div class="prefill-review-label">Expiry</div>
+          <div class="prefill-review-value" data-testid="prefill-summary-expiry">
+            <span>${this.createExpiry} days</span>
+            ${isLongExpiry
+              ? html`<span class="prefill-summary-expiry-callout">Long lifetime</span>`
+              : nothing}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderCreateDialog() {
     const filteredScopes = this.getFilteredScopes();
     const groups = groupScopesByResource(filteredScopes);
@@ -2304,9 +2669,30 @@ export class ScionTokenList extends LitElement {
       <sl-dialog
         label="Create Access Token"
         ?open=${this.createDialogOpen}
-        @sl-request-close=${this.closeCreateDialog}
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeCreateDialog();
+        }}
+        @sl-initial-focus=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (!this.prefilledFromLink) return;
+          e.preventDefault();
+          const summary = this.shadowRoot?.querySelector<HTMLElement>(
+            '[data-testid="prefill-review-summary"]'
+          );
+          summary?.focus();
+        }}
       >
         <form class="dialog-form" @submit=${this.handleCreate}>
+          ${this.prefilledFromLink
+            ? html`
+                <sl-alert variant="warning" open data-testid="prefill-untrusted-notice">
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  Pre-filled from a link. Treat link values as untrusted — review every permission
+                  below and edit any field before creating.
+                </sl-alert>
+              `
+            : nothing}
           ${this.viewAsMember
             ? html`
                 <sl-alert
@@ -2318,6 +2704,20 @@ export class ScionTokenList extends LitElement {
                   <sl-icon slot="icon" name="info-circle"></sl-icon>
                   Viewing as member: tokens created in this mode are frozen at member permissions
                   for their lifetime.
+                </sl-alert>
+              `
+            : nothing}
+          ${this.prefilledFromLink ? this.renderPrefillReviewSummary() : nothing}
+          ${this.prefilledFromLink && this.prefillDrops.length > 0
+            ? html`
+                <sl-alert variant="neutral" open data-testid="prefill-drops-notice">
+                  <sl-icon slot="icon" name="info-circle"></sl-icon>
+                  <div>
+                    <strong>Some link parameters were dropped or adjusted:</strong>
+                    <ul class="prefill-drops-list">
+                      ${this.prefillDrops.map((drop) => html`<li>${drop}</li>`)}
+                    </ul>
+                  </div>
                 </sl-alert>
               `
             : nothing}

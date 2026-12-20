@@ -898,7 +898,7 @@ func testIdentityWebSessionUser(row *store.User) *webSessionUser {
 		UserID:    row.ID,
 		Email:     row.Email,
 		Name:      row.DisplayName,
-		AvatarURL: row.AvatarURL,
+		AvatarURL: sanitizeAvatarURL(row.AvatarURL),
 		Role:      row.Role,
 	}
 }

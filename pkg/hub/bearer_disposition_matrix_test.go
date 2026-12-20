@@ -636,6 +636,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.command_requests experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestUserMeCommandRequests_AuthorizationAndScope enables the experiment and drives GET with a user access token, agent token, visitor, federated identity, and session users",
 		Pin:    "TestUserMeCommandRequests_AuthorizationAndScope",
 	},
+	{OperationID: "voice.session.connect", Method: "GET", Pattern: "/api/v1/voice/ws"}: {
+		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDeps_AdmitAndRecheckStanding enables hub.voice_mode and verifies human session admission, scoped UAT refusal, session_generation capture, and live standing recheck",
+		Pin:    "TestVoiceDeps_AdmitAndRecheckStanding",
+	},
 	{OperationID: "chat.commandrequest.read", Method: "GET", Pattern: "/api/v1/command-requests/{id}"}: {
 		Reason: "the route answers 404 while the hub.command_requests experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestCommandRequests_EndToEnd enables the experiment and drives GET with a real CLI session token, real PAT through Handler(), real agent JWT through Handler(), visitor identity, federated identity, and non-recipient",
 		Pin:    "TestCommandRequests_EndToEnd",
@@ -695,6 +699,22 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 	{OperationID: "agent.screen.read", Method: "GET", Pattern: "/api/v1/agents/{id}/screen"}: {
 		Reason: "the route answers 404 while the hub.suspend_screen experiment is off, as in this fixture, so the admitting token gets 404 before authz; the dedicated test enables the experiment and drives RBAC on GET",
 		Pin:    "TestSuspendScreen_ManualSuspendAndRBACAndLook",
+	},
+	{OperationID: "delegate.get", Method: "GET", Pattern: "/api/v1/delegate"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "delegate.message.send", Method: "POST", Pattern: "/api/v1/delegate/messages"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "delegate.replies.list", Method: "GET", Pattern: "/api/v1/delegate/replies"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "delegate.replies.ack", Method: "POST", Pattern: "/api/v1/delegate/replies/{id}/ack"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
 	},
 	{OperationID: "agent.screen.read", Method: "GET", Pattern: "/api/v1/projects/{projectId}/agents/{id}/screen"}: {
 		Reason: "the route answers 404 while the hub.suspend_screen experiment is off, as in this fixture, so the admitting token gets 404 before authz; the dedicated test enables the experiment and drives RBAC on GET",
@@ -894,6 +914,26 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}: {
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or the thread does not exist; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT thread reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
+	},
+	{OperationID: "artifact.app.load", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/load"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.invoke", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/requests"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact or does not own the request",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
+	},
+	{OperationID: "artifact.app.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/app/requests/{requestId}/wait"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact or does not own the request",
+		Pin:    "TestArtifactApp_HubWiringAndSigningKey",
 	},
 	{OperationID: "artifact.htmldiscussion.read", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/comments"}: {
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT comment reads",
@@ -1446,10 +1486,8 @@ var bearerMatrixPositiveServerErrors = map[liveInventoryKey]bearerMatrixPositive
 		http.StatusNotImplemented, "the test server configures no log query service"},
 	{"project.messagelogs.read", http.MethodGet, "/api/v1/projects/{id}/message-logs/stream"}: {
 		http.StatusNotImplemented, "the test server configures no log query service"},
-	{"agent.workspace.sync", http.MethodPost, "/api/v1/agents/{id}/workspace/sync-from"}: {
-		http.StatusBadGateway, "the fixture agent's runtime broker is not connected through the control channel"},
-	{"agent.workspace.sync", http.MethodPost, "/api/v1/agents/{id}/workspace/sync-to/finalize"}: {
-		http.StatusBadGateway, "the fixture agent's runtime broker is not connected through the control channel"},
+	// sync-from and sync-to/finalize are not listed: past authorization they
+	// return 409 workspace_download_unsupported on local storage, not a 5xx.
 	{"agent.lifecycle.keys", http.MethodPost, "/api/v1/agents/{id}/keys"}: {
 		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
 	{"agent.lifecycle.keys", http.MethodPost, "/api/v1/projects/{projectId}/agents/{id}/keys"}: {
@@ -1658,6 +1696,9 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.review.draft.list", http.MethodGet, "/api/v1/artifacts/review-drafts"}:                                       "gated per row by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.draft.read", http.MethodGet, "/api/v1/artifacts/{id}/review-draft"}:                                   "gated by project:artifact:read/create scope rather than project:read",
 	{"artifact.review.request.list", http.MethodGet, "/api/v1/artifacts/{id}/review-requests"}:                              "gated by project:artifact:read scope rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests"}:                                            "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests/{requestId}"}:                                "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
+	{"artifact.app.read", http.MethodGet, "/api/v1/artifacts/{id}/app/requests/{requestId}/wait"}:                           "gated by project:artifact:read/app scope (and default-off hub.artifacts_apps) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion"}:                              "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/threads/{threadId}"}:           "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/comments"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",

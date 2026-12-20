@@ -237,6 +237,7 @@ var testAdminSettingsSectionPolicy = map[string]testAdminPolicy{
 	"decision_retention":                testAdminPolicyDeny,
 	opsettings.AgentLimitsSectionName:   testAdminPolicyDeny,
 	opsettings.RuleProposalsSectionName: testAdminPolicyDeny,
+	opsettings.HomeStorageSectionName:   testAdminPolicyDeny,
 }
 
 // testAdminSettingsKeyPolicy classifies every operational settings key
@@ -289,6 +290,8 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.hub.branding.attribution":                  testAdminPolicyDeny,
 	"server.hub.branding.corners":                      testAdminPolicyDeny,
 	"server.hub.branding.font_sans":                    testAdminPolicyDeny,
+	"server.hub.branding.agent_avatars":                testAdminPolicyDeny,
+	"server.hub.branding.agent_avatar_motion":          testAdminPolicyDeny,
 	"server.hub.branding.logo":                         testAdminPolicyDeny,
 	"server.hub.branding.logo.light":                   testAdminPolicyDeny,
 	"server.hub.branding.logo.dark":                    testAdminPolicyDeny,
@@ -471,7 +474,6 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.AgentBadges:                          testAdminPolicyDeny,
 	experiments.ProfileDisplayName:                   testAdminPolicyDeny,
 	experiments.TerminalKeyBar:                       testAdminPolicyDeny,
-	experiments.AgentsColumnPicker:                   testAdminPolicyDeny,
 	experiments.SecretRotation:                       testAdminPolicyDeny,
 	experiments.ContentHashV2:                        testAdminPolicyDeny,
 	experiments.LifecycleEvents:                      testAdminPolicyDeny,
@@ -494,12 +496,14 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ArtifactsReviewRequests:              testAdminPolicyDeny,
 	experiments.ArtifactsReviewMentions:              testAdminPolicyDeny,
 	experiments.ArtifactsHTMLReviews:                 testAdminPolicyDeny,
+	experiments.ArtifactsApps:                        testAdminPolicyDeny,
 	experiments.ProjectSelfLeave:                     testAdminPolicyDeny,
 	experiments.WelcomeProject:                       testAdminPolicyDeny,
 	experiments.SystemOne:                            testAdminPolicyDeny,
 	experiments.SystemOneEvaluate:                    testAdminPolicyDeny,
 	experiments.SystemOneBatching:                    testAdminPolicyDeny,
 	experiments.ChatTriggers:                         testAdminPolicyDeny,
+	experiments.ChatTriggersDirect:                   testAdminPolicyDeny,
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
 	experiments.HubPublicIngress:                     testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
@@ -552,6 +556,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.WorkspaceMigration:         testAdminPolicyDeny,
 	experiments.UATSecretReadSelector:      testAdminPolicyDeny,
 	experiments.AgentVersionSkewVisibility: testAdminPolicyDeny,
+	experiments.VoiceMode:                  testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.

@@ -436,11 +436,13 @@ func ValidateAuth(resolved *api.ResolvedAuth, brokerMode bool) error {
 //      to via authMeta.Autodetect.{Env|Files}.
 //   2. If the harness's default_type appears in the candidate set, return
 //      "" — the caller is already on the default and no override is needed.
-//   3. Otherwise return the alphabetically-smallest candidate. For the
-//      built-in harness set this matches the operational preference order:
-//      "auth-file" < "oauth-token" < "vertex-ai". Future harnesses with
-//      non-monotonic preferences should pick auth type names that sort in
-//      their preferred order.
+//   3. Otherwise return the alphabetically-smallest candidate within the leg.
+//      Within a single leg this matches "auth-file" < "bedrock" < "oauth-token"
+//      < "vertex-ai". Across legs, AutoDetectAuthType ranks env-detected
+//      "bedrock" above both file-detected "auth-file" and "vertex-ai" to match
+//      Claude's provision.py (api-key > bedrock > oauth-token > auth-file >
+//      vertex-ai). Future harnesses with non-monotonic preferences should pick
+//      auth type names that sort in their preferred order.
 
 // AuthMetadataAvailable reports whether a HarnessConfigEntry carries the
 // declarative auth block needed by the auth preflight functions.
@@ -585,14 +587,18 @@ func DetectAuthTypeFromGCPIdentityFromConfig(authMeta *config.HarnessAuthMetadat
 // stops resolution there. The GCP-identity leg only runs when neither leg
 // found any autodetect-relevant key at all.
 //
-// The file leg normally wins over the env leg, with one exception
-// (ptone/scion#4559): when the harness's default_type is api-key, the file
-// leg resolves to vertex-ai (a gcloud-adc file credential) and the env leg
-// resolves to api-key, the API key wins. This matches the provisioners of
-// the harnesses it applies to (claude, gemini-cli, grok-build, hermes),
-// which all rank api-key above vertex-ai. Every other file-vs-env pair keeps
-// the file result; antigravity (default_type oauth-token, whose provisioner
-// ranks vertex-ai first) is unaffected.
+// The file leg normally wins over the env leg, with two exceptions:
+//   - (ptone/scion#4559) when the harness's default_type is api-key, the file
+//     leg resolves to vertex-ai (a gcloud-adc file credential) and the env leg
+//     resolves to api-key, the API key wins. This matches the provisioners of
+//     the harnesses it applies to (claude, gemini-cli, grok-build, hermes),
+//     which all rank api-key above vertex-ai; antigravity (default_type
+//     oauth-token, whose provisioner ranks vertex-ai first) is unaffected.
+//   - when the env leg resolves to bedrock (AWS_BEARER_TOKEN_BEDROCK) and the
+//     file leg resolves to auth-file or vertex-ai, bedrock wins. This matches
+//     Claude's provision.py (api-key > bedrock > oauth-token > auth-file >
+//     vertex-ai) so workstations with ~/.claude/.credentials.json or gcloud
+//     ADC do not shadow an explicit Bedrock token in the environment.
 //
 // Returns "" only when no file secret, env var, or GCP identity signal
 // resolves anything — callers should apply their own default-type fallback
@@ -608,6 +614,9 @@ func AutoDetectAuthType(authMeta *config.HarnessAuthMetadata, fileSecretNames, e
 
 	if fileType != "" {
 		if fileType == "vertex-ai" && envType == "api-key" && authMeta.DefaultType == "api-key" {
+			return envType
+		}
+		if envType == "bedrock" && (fileType == "vertex-ai" || fileType == "auth-file") {
 			return envType
 		}
 		return fileType

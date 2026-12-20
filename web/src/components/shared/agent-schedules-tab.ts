@@ -181,7 +181,8 @@ export class ScionAgentSchedulesTab extends LitElement {
         color: var(--sl-color-success-700);
       }
 
-      .outcome-skipped {
+      .outcome-skipped,
+      .outcome-waiting {
         color: var(--sl-color-warning-700);
       }
 
@@ -262,6 +263,8 @@ export class ScionAgentSchedulesTab extends LitElement {
     switch (status) {
       case 'active':
         return 'variable';
+      case 'waiting':
+        return 'sensitive';
       case 'paused':
         return 'inject-as-needed';
       default:
@@ -312,7 +315,9 @@ export class ScionAgentSchedulesTab extends LitElement {
           ? 'outcome-success'
           : status === 'skipped'
             ? 'outcome-skipped'
-            : '';
+            : status === 'waiting'
+              ? 'outcome-waiting'
+              : '';
     return html`
       <div class=${cls} title=${sched.lastRunError || ''}>${status}</div>
       ${sched.lastRunAt

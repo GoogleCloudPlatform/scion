@@ -539,7 +539,7 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		// explicitly.
 		buildCtx = withNoAuthFallbackForbidden(buildCtx)
 	}
-	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, nil)
+	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, broker)
 	if err != nil {
 		if writeHarnessConfigNotActive(w, err) {
 			return

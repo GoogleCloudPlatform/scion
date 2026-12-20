@@ -626,6 +626,14 @@ type ScionConfig struct {
 	// shallow clone of depth 1.
 	CloneDepth CloneDepth `json:"clone_depth,omitempty" yaml:"clone_depth,omitempty"`
 
+	// SparsePaths restricts a clone-per-agent workspace to a cone-mode sparse
+	// checkout of the listed repository-relative directory paths (plus root
+	// files per git sparse-checkout cone mode). Overrides a profile's
+	// sparse_paths. Empty keeps the profile value, else a full working tree.
+	// Note: sparse-checkout is a working-tree/performance/scope-focus feature,
+	// not an access-control boundary for agents with git remote access.
+	SparsePaths []string `json:"sparse_paths,omitempty" yaml:"sparse_paths,omitempty"`
+
 	Secrets []RequiredSecret `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 
 	// Skills declares skill references to resolve at provision time.
@@ -635,6 +643,12 @@ type ScionConfig struct {
 	// harness (experiment hub.agent_plugins). Phase 1 resolves only
 	// template-relative paths.
 	AgentPlugins []AgentPluginReference `json:"agent_plugins,omitempty" yaml:"agent_plugins,omitempty" koanf:"agent_plugins"`
+
+	// Avatar declares an optional template-level agent avatar: either a pinned
+	// installed pack entry or a bundled single-portrait manifest. Resolved by
+	// the Hub at agent creation when Hub agent avatars are enabled (Off wins
+	// globally).
+	Avatar *TemplateAvatarConfig `json:"avatar,omitempty" yaml:"avatar,omitempty"`
 
 	// Agnostic template fields
 	AgentInstructions    string `json:"agent_instructions,omitempty" yaml:"agent_instructions,omitempty"`
@@ -819,7 +833,7 @@ type AgentInfo struct {
 	// template-bundled, broker-local, builtin, unresolved). Provenance only;
 	// Start always sets it, so empty means an older broker (ptone/scion#620).
 	HarnessConfigSource string `json:"harnessConfigSource,omitempty"`
-	HarnessAuth         string `json:"harnessAuth,omitempty"` // Resolved harness auth method (api-key, oauth-token, auth-file, vertex-ai)
+	HarnessAuth         string `json:"harnessAuth,omitempty"` // Resolved harness auth method (api-key, oauth-token, auth-file, vertex-ai, bedrock)
 	// Harness and Model are the resolved harness name and effective model
 	// (set by Start and populated in Hub list responses from the stored
 	// agent config).
@@ -1184,9 +1198,10 @@ func ClassifyEnvKey(classifications map[string]EnvKind, key string) (EnvKind, bo
 // When present, the runtime skips local worktree creation and workspace
 // mounting — sciontool clones the repo inside the container at startup.
 type GitCloneConfig struct {
-	URL    string `json:"url"`              // HTTPS clone URL (without credentials)
-	Branch string `json:"branch,omitempty"` // Branch to clone (default: main)
-	Depth  *int   `json:"depth,omitempty"`  // Clone depth (nil/omitted = shallow depth 1, 0 = full clone, >0 = that depth)
+	URL         string   `json:"url"`                   // HTTPS clone URL (without credentials)
+	Branch      string   `json:"branch,omitempty"`      // Branch to clone (default: main)
+	Depth       *int     `json:"depth,omitempty"`       // Clone depth (nil/omitted = shallow depth 1, 0 = full clone, >0 = that depth)
+	SparsePaths []string `json:"sparsePaths,omitempty"` // Cone-mode sparse-checkout directory paths for clone-per-agent workspaces
 
 	// TokenRemote is the project's recorded git remote (the hub's
 	// project.GitRemote, host/owner/repo), set by the hub on every dispatch
@@ -1726,6 +1741,35 @@ type HubAgentDefaults struct {
 	// runtime_target.kubernetes_service_account_mappings entry for the same
 	// GSA on this dispatch.
 	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
+	// HomeStorage carries the Hub's live operational home_storage override
+	// (ptone/scion#12085). Applied per start on Kubernetes Runtime Brokers:
+	// for pending agents (first start) it overrides the broker's
+	// server.project_storage.homes and homes_options (while the broker still
+	// validates its own Layer-0 NFS share and pv_name); for already-recorded
+	// NFS agents it keeps the recorded share/claim/subpath/leaf and applies
+	// only operational timing/skeleton knobs on next start. Older brokers
+	// ignore the unknown JSON field.
+	HomeStorage *HubHomeStorageOverride `json:"homeStorage,omitempty"`
+}
+
+// HubHomeStorageOverride carries the Hub's live operational home_storage
+// setting to a Runtime Broker per dispatch. Zero/empty fields inherit the
+// broker's configured value or built-in default.
+type HubHomeStorageOverride struct {
+	Homes                  string `json:"homes,omitempty"`
+	Leaf                   string `json:"leaf,omitempty"`
+	StopGraceSeconds       int    `json:"stopGraceSeconds,omitempty"`
+	TerminationWaitSeconds int    `json:"terminationWaitSeconds,omitempty"`
+	SkeletonMaxBytes       int64  `json:"skeletonMaxBytes,omitempty"`
+}
+
+// IsEmpty reports whether no home storage override field is set.
+func (h *HubHomeStorageOverride) IsEmpty() bool {
+	if h == nil {
+		return true
+	}
+	return h.Homes == "" && h.Leaf == "" &&
+		h.StopGraceSeconds == 0 && h.TerminationWaitSeconds == 0 && h.SkeletonMaxBytes == 0
 }
 
 // ResolvedImageTag returns the hub-resolved image tag, or "" when the hub
@@ -1777,7 +1821,8 @@ func (d *HubAgentDefaults) IsEmpty() bool {
 	}
 	return d.MaxTurns == 0 && d.MaxModelCalls == 0 && d.MaxDuration == "" && d.Resources == nil &&
 		d.AutoExposePorts == nil && len(d.Experiments) == 0 && d.Telemetry == nil && d.ImageTag == "" &&
-		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == ""
+		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == "" &&
+		d.HomeStorage.IsEmpty()
 }
 
 // EnvAutoExposePorts is the env key that enables in-container port
@@ -1843,7 +1888,7 @@ type StartOptions struct {
 	HarnessConfigPath        string // Resolved local dir for the harness-config (set when hydrated from the Hub); bypasses on-disk FindHarnessConfigDir lookup
 	HarnessConfigID          string // Hub harness-config record ID of the hydrated HarnessConfigPath (set with it by the broker); empty otherwise
 	HarnessConfigContentHash string // Hub-level harness-config content hash applied to this agent (for agent-info.json)
-	HarnessAuth              string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai)
+	HarnessAuth              string // Late-binding override for auth_selected_type (api-key, oauth-token, auth-file, vertex-ai, bedrock)
 	Image                    string
 	SourceTag                string // Explicit Substrate Tag ref override ("<tag>" or "<atespace>/<tag>") for fresh actor launch
 	ProjectPath              string

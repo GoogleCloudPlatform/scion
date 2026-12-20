@@ -17,7 +17,7 @@
 import type { Agent } from '../types.js';
 import { canonical, serverSubset } from './canonical.js';
 import { match } from './match.js';
-import type { ValueSuggestionProvider } from './suggest.js';
+import type { ValueSuggestion, ValueSuggestionProvider } from './suggest.js';
 import type { FilterRow, Query, Term, ViewSchema } from './types.js';
 
 export interface AgentFilterContext {
@@ -310,7 +310,7 @@ export function buildAgentValueSuggestions(
   getAgents: () => readonly Agent[],
   getCtx?: () => AgentFilterContext
 ): ValueSuggestionProvider {
-  return (key: string): string[] => {
+  return (key: string): ValueSuggestion[] => {
     const agents = getAgents();
     const seen = new Set<string>();
     switch (key.toLowerCase()) {
@@ -349,12 +349,15 @@ export function buildAgentValueSuggestions(
       case 'owner': {
         const ctx = getCtx?.();
         if (ctx?.currentUserId) {
-          seen.add('me');
+          return [
+            {
+              value: 'me',
+              help: ctx.currentUserEmail ? `You · ${ctx.currentUserEmail}` : 'You',
+              pinned: true,
+            },
+          ];
         }
-        for (const a of agents) {
-          if (a.ownerId) seen.add(a.ownerId);
-        }
-        break;
+        return [];
       }
       default:
         break;

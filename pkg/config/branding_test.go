@@ -1790,3 +1790,97 @@ func TestResolveBranding_DerivedOverridePrecedenceAndWCAGActivation(t *testing.T
 		t.Error("expected WCAG error for low-contrast neutral.800 in derived mode")
 	}
 }
+
+func TestBrandingAgentAvatars_DefaultsValidationAndPublic(t *testing.T) {
+	// 1. Default stock branding has avatars off and motion enabled, not customized.
+	def := DefaultResolvedBranding()
+	if def.AgentAvatars != AgentAvatarsOff {
+		t.Errorf("default AgentAvatars = %q, want %q", def.AgentAvatars, AgentAvatarsOff)
+	}
+	if def.AgentAvatarMotion != AgentAvatarMotionEnabled {
+		t.Errorf("default AgentAvatarMotion = %q, want %q", def.AgentAvatarMotion, AgentAvatarMotionEnabled)
+	}
+	if def.AgentAvatarsEnabled() {
+		t.Error("default AgentAvatarsEnabled() = true, want false")
+	}
+	if def.AgentAvatarMotionEnabled() {
+		t.Error("default AgentAvatarMotionEnabled() = true, want false when avatars are off")
+	}
+	if def.IsCustomized() {
+		t.Error("default branding must not be customized")
+	}
+	if pub := def.Public(); pub != nil {
+		t.Errorf("default Public() = %+v, want nil", pub)
+	}
+
+	// 2. Enabling pocket-bots with default motion customizes PublicBranding.
+	pb, errs := ResolveBranding(&BrandingConfig{AgentAvatars: AgentAvatarsPocketBots})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(pocket-bots) errors: %v", errs)
+	}
+	if !pb.AgentAvatarsEnabled() || !pb.AgentAvatarMotionEnabled() {
+		t.Errorf("expected avatars and motion enabled: avatars=%v motion=%v", pb.AgentAvatarsEnabled(), pb.AgentAvatarMotionEnabled())
+	}
+	pub := pb.Public()
+	if pub == nil || pub.AgentAvatars != AgentAvatarsPocketBots || pub.AgentAvatarMotion != AgentAvatarMotionEnabled {
+		t.Fatalf("unexpected PublicBranding for pocket-bots: %+v", pub)
+	}
+
+	// 3. Motion preference is stored independently of avatar selection.
+	motionOnly, errs := ResolveBranding(&BrandingConfig{
+		AgentAvatars:      AgentAvatarsOff,
+		AgentAvatarMotion: AgentAvatarMotionDisabled,
+	})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(off + motion disabled) errors: %v", errs)
+	}
+	if motionOnly.AgentAvatarsEnabled() || motionOnly.AgentAvatarMotionEnabled() {
+		t.Errorf("expected both disabled when off + motion disabled")
+	}
+	if !motionOnly.IsCustomized() {
+		t.Error("expected IsCustomized() true when motion is explicitly disabled")
+	}
+	pubMotionOnly := motionOnly.Public()
+	if pubMotionOnly == nil || pubMotionOnly.AgentAvatars != "" || pubMotionOnly.AgentAvatarMotion != AgentAvatarMotionDisabled {
+		t.Fatalf("unexpected PublicBranding for off + motion disabled: %+v", pubMotionOnly)
+	}
+
+	// 4. Mix mode with motion disabled.
+	mixDisabled, errs := ResolveBranding(&BrandingConfig{
+		AgentAvatars:      AgentAvatarsMix,
+		AgentAvatarMotion: AgentAvatarMotionDisabled,
+	})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(mix + motion disabled) errors: %v", errs)
+	}
+	if !mixDisabled.AgentAvatarsEnabled() || mixDisabled.AgentAvatarMotionEnabled() {
+		t.Errorf("expected avatars enabled and motion disabled: avatars=%v motion=%v", mixDisabled.AgentAvatarsEnabled(), mixDisabled.AgentAvatarMotionEnabled())
+	}
+	pubMix := mixDisabled.Public()
+	if pubMix == nil || pubMix.AgentAvatars != AgentAvatarsMix || pubMix.AgentAvatarMotion != AgentAvatarMotionDisabled {
+		t.Fatalf("unexpected PublicBranding for mix + motion disabled: %+v", pubMix)
+	}
+
+	// 5. Custom installed pack slug is accepted as a valid pack identifier.
+	customPack, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "field-notes"})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(field-notes) errors = %v", errs)
+	}
+	if !customPack.AgentAvatarsEnabled() || customPack.AgentAvatars != "field-notes" {
+		t.Errorf("unexpected resolved custom pack branding: %+v", customPack)
+	}
+	if pubCustom := customPack.Public(); pubCustom == nil || pubCustom.AgentAvatars != "field-notes" {
+		t.Fatalf("unexpected PublicBranding for custom pack: %+v", pubCustom)
+	}
+
+	// 6. Invalid values fail closed with malformed fallback.
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "INVALID PACK!"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for invalid agent_avatars, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "../escape"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for path-like agent_avatars, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatarMotion: "fast"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for invalid agent_avatar_motion, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+}

@@ -173,6 +173,9 @@ type homeStorageInput struct {
 	// ExperimentOn reports whether the hub sent experiments.K8sNFSHome as
 	// enabled with this dispatch.
 	ExperimentOn bool
+	// HubOverride is the live Hub home_storage override from HubAgentDefaults,
+	// or nil when the Hub sent none.
+	HubOverride *api.HubHomeStorageOverride
 	// LoadSettings returns the global settings with the hub overlay, as the
 	// request's view (config.LoadGlobalSettingsWithOverlayFor). It is called
 	// only for Kubernetes starts that need the settings.
@@ -218,6 +221,9 @@ func resolveHomeStorage(in homeStorageInput) (*homeStoragePlan, error) {
 	// Pending: the agent's first start.
 	gs, err := in.LoadSettings()
 	if errors.Is(err, errHomeStorageNotConfigured) {
+		if in.HubOverride != nil && in.HubOverride.Homes == config.HomeStorageBackendNFS {
+			return nil, homeStorageUnavailable("global settings could not be loaded for Hub home_storage override")
+		}
 		// The settings cannot be read but do not mention home storage: the
 		// agent gets, and records, a local home, so the choice is made once.
 		slog.Warn("Start: global settings could not be loaded; home storage is not mentioned in them, so the agent gets a local home",
@@ -231,6 +237,16 @@ func resolveHomeStorage(in homeStorageInput) (*homeStoragePlan, error) {
 		return nil, fmt.Errorf("loading global settings for home storage: %w", err)
 	}
 	resolved := gs.ResolveHomeStorage()
+	if in.HubOverride != nil {
+		if in.HubOverride.Homes != "" {
+			resolved.Backend = in.HubOverride.Homes
+			resolved.BackendSource = "hub.home_storage.homes"
+		}
+		if in.HubOverride.Leaf != "" {
+			resolved.Leaf = in.HubOverride.Leaf
+			resolved.LeafSource = "hub.home_storage.homes_options.leaf"
+		}
+	}
 	// Values are checked where they are used: an unknown value (a typo or
 	// the wrong case) fails the start and is never recorded.
 	if err := checkResolvedHomeStorage(resolved); err != nil {
@@ -324,6 +340,41 @@ func homeStorageGlobal(gs *config.VersionedSettings) *config.V1HomeStorageConfig
 	return gs.Server.EffectiveHomeStorage()
 }
 
+// mergeHubHomeStorageSettings overlays operational timing and skeleton options
+// from a Hub override onto base (returning a copy so base is never mutated).
+// Negative numeric fields are rejected.
+func mergeHubHomeStorageSettings(base *config.V1HomeStorageConfig, ov *api.HubHomeStorageOverride) (*config.V1HomeStorageConfig, error) {
+	if ov == nil {
+		return base, nil
+	}
+	if ov.StopGraceSeconds < 0 {
+		return nil, fmt.Errorf("hub.home_storage.homes_options.stop_grace_seconds must not be negative (got %d)", ov.StopGraceSeconds)
+	}
+	if ov.TerminationWaitSeconds < 0 {
+		return nil, fmt.Errorf("hub.home_storage.homes_options.termination_wait_seconds must not be negative (got %d)", ov.TerminationWaitSeconds)
+	}
+	if ov.SkeletonMaxBytes < 0 {
+		return nil, fmt.Errorf("hub.home_storage.homes_options.skeleton_max_bytes must not be negative (got %d)", ov.SkeletonMaxBytes)
+	}
+	if ov.StopGraceSeconds == 0 && ov.TerminationWaitSeconds == 0 && ov.SkeletonMaxBytes == 0 {
+		return base, nil
+	}
+	var out config.V1HomeStorageConfig
+	if base != nil {
+		out = *base
+	}
+	if ov.StopGraceSeconds > 0 {
+		out.StopGraceSeconds = ov.StopGraceSeconds
+	}
+	if ov.TerminationWaitSeconds > 0 {
+		out.TerminationWaitSeconds = ov.TerminationWaitSeconds
+	}
+	if ov.SkeletonMaxBytes > 0 {
+		out.SkeletonMaxBytes = ov.SkeletonMaxBytes
+	}
+	return &out, nil
+}
+
 // homeShareLayout returns the Layout agent homes on nfs resolve on: the
 // shared-dir Layout of the project storage Layout built from the global
 // settings (config.ResolveProjectStorage and config.ProjectStorageLayout,
@@ -354,7 +405,10 @@ func homeShareLayout(gs *config.VersionedSettings, profile string) (projectfs.La
 // NFS home, on the project storage share (homeShareLayout): the share and
 // claim the agent's shared dirs use.
 func newNFSHomeStoragePlan(in homeStorageInput, gs *config.VersionedSettings, leaf string) (*homeStoragePlan, error) {
-	hs := homeStorageGlobal(gs)
+	hs, err := mergeHubHomeStorageSettings(homeStorageGlobal(gs), in.HubOverride)
+	if err != nil {
+		return nil, err
+	}
 	if err := gs.Server.ValidateEffectiveHomeStorage(); err != nil {
 		return nil, err
 	}
@@ -389,7 +443,10 @@ func recordedNFSHomeStorage(in homeStorageInput, rec *homeStorageRecord) (*homeS
 	if err != nil {
 		return nil, fmt.Errorf("loading global settings for home storage: %w", err)
 	}
-	hs := homeStorageGlobal(gs)
+	hs, err := mergeHubHomeStorageSettings(homeStorageGlobal(gs), in.HubOverride)
+	if err != nil {
+		return nil, err
+	}
 	if err := gs.Server.ValidateEffectiveHomeStorage(); err != nil {
 		return nil, err
 	}

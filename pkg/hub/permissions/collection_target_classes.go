@@ -108,6 +108,9 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"artifact.create":         {TargetClassKindProjectScoped},
 	"artifact.read":           {TargetClassKindProjectScoped},
 	"artifact.request_review": {TargetClassKindProjectScoped},
+	"artifact.app.publish":    {TargetClassKindProjectScoped},
+	"artifact.app.invoke":     {},
+	"artifact.app.respond":    {},
 	"artifact.update":         {}, "artifact.delete": {}, "artifact.manage": {}, "artifact.steward": {},
 
 	// skill.* — create/create_global/list/register are CapabilityScope;
@@ -269,6 +272,8 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	// github.comment trigger action within a project); configure authorizes
 	// against the existing project's github_trigger settings instance.
 	"github_trigger.comment": {TargetClassKindProjectScoped}, "github_trigger.configure": {},
+	"trigger.react_as_agent": {TargetClassKindProjectScoped},
+	"trigger.chat_manage":    {TargetClassKindProjectScoped},
 
 	// trigger.* and webhook_endpoint.* — list/create are CapabilityScope;
 	// read/delete/update target an existing trigger or webhook endpoint.

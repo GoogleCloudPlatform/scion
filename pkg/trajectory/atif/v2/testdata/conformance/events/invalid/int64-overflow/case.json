@@ -1,0 +1,6 @@
+{
+  "description": "Invalid StepMetrics with input_tokens = 2^63 exceeding signed int64 wire range.",
+  "rules": [
+    "integer-out-of-range"
+  ]
+}

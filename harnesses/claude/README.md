@@ -22,6 +22,7 @@ scion harness-config install https://github.com/GoogleCloudPlatform/scion/harnes
 | Mode | Env / File | Notes |
 |------|-----------|-------|
 | `api-key` (default) | `ANTHROPIC_API_KEY` | Direct API access |
+| `bedrock` | `AWS_BEARER_TOKEN_BEDROCK` + `AWS_REGION` | AWS Bedrock API token (`AWS_DEFAULT_REGION` also accepted; sets `CLAUDE_CODE_USE_BEDROCK=1`) |
 | `oauth-token` | `CLAUDE_CODE_OAUTH_TOKEN` | Generate with `claude setup-token` |
 | `auth-file` | `~/.claude/.credentials.json` | Claude native credentials file |
 | `vertex-ai` | `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_REGION` | Vertex AI with ADC or service account |
@@ -100,6 +101,25 @@ Key rules enforced by `init-firewall.sh`:
   clients fall back to IPv4 immediately. If IPv6 is enabled on any non-loopback
   interface and `ip6tables` is unavailable, the script fails closed and refuses
   startup.
+- **DNS only to the configured nameservers:** DNS (`udp/53` and `tcp/53`) is
+  allowed only to the `nameserver` addresses in the container's
+  `/etc/resolv.conf`, IPv4 and IPv6, not to port 53 on any host, so other
+  services on port 53 (such as a VPN) cannot bypass the allowlist. IPv6
+  nameservers get `tcp/53` as well as `udp/53`, matching IPv4, so truncated
+  answers can fall back to TCP. DNS replies are accepted as established
+  traffic; there is no inbound source-port-53 rule. Scion agents run on
+  Docker's default bridge network, where `/etc/resolv.conf` lists the host's
+  upstream nameservers. On a user-defined Docker network, `/etc/resolv.conf`
+  lists only Docker's embedded resolver (`127.0.0.11`), which forwards queries
+  to non-loopback upstream servers from inside the container; those queries
+  are not allowed, so the firewall install fails closed. If `/etc/resolv.conf`
+  lists no valid nameserver, the script also fails closed and the agent does
+  not start.
+- **DNS residual risk:** The configured resolver is recursive, so data can
+  still leave the container encoded in DNS queries for names the sender
+  controls. Filtering egress by name rather than by the IPs resolved at start
+  is future work, tracked in
+  [GoogleCloudPlatform/scion#4955](https://github.com/GoogleCloudPlatform/scion/issues/4955).
 - **Gateway `/32` only:** Only the default gateway's `/32` address (and any
   distinct `/32` address resolved for `host.docker.internal` or
   `host.containers.internal`) is permitted. Sibling containers on the same

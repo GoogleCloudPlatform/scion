@@ -58,7 +58,7 @@ export const AGENT_COLUMNS: readonly AgentColumnDef[] = [
   { id: 'status', label: 'Status', defaultVisible: true },
   { id: 'traits', label: 'Traits', hideMobile: true, defaultVisible: true },
   { id: 'updated', label: 'Updated', hideMobile: true, defaultVisible: true },
-  { id: 'task', label: 'Task', hideMobile: true, defaultVisible: true },
+  { id: 'task', label: 'Task', hideMobile: true, defaultVisible: false },
   { id: 'actions', label: 'Actions', pinned: true, defaultVisible: true },
 ] as const;
 
@@ -82,10 +82,10 @@ export type ProjectAgentColumnDef = ColumnDef<ProjectAgentColumnId>;
 export const PROJECT_AGENT_COLUMNS: readonly ProjectAgentColumnDef[] = [
   { id: 'name', label: 'Name', pinned: true, defaultVisible: true },
   { id: 'template', label: 'Template', hideMobile: true, defaultVisible: true },
-  { id: 'broker', label: 'Broker', hideMobile: true, defaultVisible: true },
+  { id: 'broker', label: 'Broker', hideMobile: true, defaultVisible: false },
   { id: 'status', label: 'Status', defaultVisible: true },
   { id: 'updated', label: 'Updated', hideMobile: true, defaultVisible: true },
-  { id: 'task', label: 'Task', hideMobile: true, defaultVisible: true },
+  { id: 'task', label: 'Task', hideMobile: true, defaultVisible: false },
   { id: 'actions', label: 'Actions', pinned: true, defaultVisible: true },
 ] as const;
 
@@ -118,24 +118,24 @@ function createColumnVisibilityHelpers<T extends string>(
     new Set(columns.filter((col) => col.defaultVisible).map((col) => col.id));
 
   const parse = (raw: string | null): Set<T> => {
-    const visible = defaultVisible();
-    if (!raw) return visible;
+    if (!raw) return defaultVisible();
 
     try {
       const parsed = JSON.parse(raw) as { hidden?: unknown } | null;
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.hidden)) {
-        return visible;
+        return defaultVisible();
       }
+      const visible = new Set<T>(columns.map((col) => col.id));
       for (const entry of parsed.hidden) {
         if (typeof entry === 'string' && toggleableIdSet.has(entry)) {
           visible.delete(entry as T);
         }
       }
+      return visible;
     } catch {
       // Ignore invalid JSON and fall back to defaults.
+      return defaultVisible();
     }
-
-    return visible;
   };
 
   const load = (
@@ -151,6 +151,9 @@ function createColumnVisibilityHelpers<T extends string>(
     }
   };
 
+  const isDefault = (visible: ReadonlySet<T>): boolean =>
+    toggleable.every((col) => visible.has(col.id) === col.defaultVisible);
+
   const save = (
     visible: ReadonlySet<T>,
     storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined = typeof localStorage !==
@@ -159,11 +162,11 @@ function createColumnVisibilityHelpers<T extends string>(
       : null
   ): void => {
     if (!storage) return;
-    const hidden = toggleable.filter((col) => !visible.has(col.id)).map((col) => col.id);
     try {
-      if (hidden.length === 0) {
+      if (isDefault(visible)) {
         storage.removeItem(storageKey);
       } else {
+        const hidden = toggleable.filter((col) => !visible.has(col.id)).map((col) => col.id);
         storage.setItem(storageKey, JSON.stringify({ hidden }));
       }
     } catch {
@@ -185,9 +188,6 @@ function createColumnVisibilityHelpers<T extends string>(
     }
     return next;
   };
-
-  const isDefault = (visible: ReadonlySet<T>): boolean =>
-    toggleable.every((col) => visible.has(col.id));
 
   return { defaultVisible, parse, load, save, toggle, isDefault };
 }

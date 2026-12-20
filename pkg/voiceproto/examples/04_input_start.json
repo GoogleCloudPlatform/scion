@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "input.start",
+  "epoch": 1,
+  "utterance_id": "utt_01JUTT00000000000000000001",
+  "stream_id": 1,
+  "trigger": "ptt",
+  "audio": {
+    "encoding": "pcm16",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_duration_ms": 20
+  }
+}

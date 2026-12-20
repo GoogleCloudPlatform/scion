@@ -222,4 +222,39 @@ describe('scion-agent-schedules-tab', () => {
       'Access denied to schedules'
     );
   });
+
+  it('applies waiting outcome styling when lastRunStatus is waiting', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        const items = url.includes('targetAgentId=agent-1')
+          ? [
+              makeSchedule({
+                id: 'sched-wait',
+                name: 'waiting-wake',
+                lastRunStatus: 'waiting',
+              }),
+            ]
+          : [];
+        return Promise.resolve(
+          new Response(JSON.stringify({ schedules: items, totalCount: items.length }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement('scion-agent-schedules-tab') as ScionAgentSchedulesTab;
+    el.projectId = 'proj-1';
+    el.agentId = 'agent-1';
+    document.body.appendChild(el);
+    await el.loadSchedules();
+    await settle(el);
+
+    const root = el.shadowRoot as ShadowRoot;
+    const outcome = root.querySelector('.outcome-waiting');
+    expect(outcome?.textContent?.trim()).toBe('waiting');
+  });
 });

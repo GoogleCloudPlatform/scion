@@ -1,0 +1,610 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * WebSocket transport client for GET /api/v1/voice/ws (ptone/scion#12199).
+ *
+ * Handles same-origin URL construction (zero query parameters), subprotocol
+ * negotiation ('scion.voice.v1'), v1 handshake (session.hello -> session.ready),
+ * epoch/generation fencing, credit-window playback.ack pacing, and close-code
+ * classification. Never silently reconnects or restarts microphone capture.
+ */
+
+import { browserPath } from './navigation.js';
+import {
+  DEFAULT_CREDIT_WINDOW_FRAMES,
+  FrameFlags,
+  FrameKind,
+  VOICE_PROTOCOL_VERSION,
+  VOICE_WS_SUBPROTOCOL,
+  decodeAudioFrame,
+  decodeServerMessage,
+  defaultAudioFormat,
+  encodeAudioFrame,
+  encodeClientMessage,
+  type AudioFormat,
+  type AudioFrame,
+  type CardActionKind,
+  type ClientVoiceMessage,
+  type InputDisposition,
+  type InputEndReason,
+  type PlaybackAckStatus,
+  type PlaybackCursor,
+  type PresenceState,
+  type ServerVoiceMessage,
+  type SessionCloseCode,
+  type SessionReadyMessage,
+} from './voice-protocol.js';
+import type { VoiceMicState } from './voice-events.js';
+
+export type VoiceConnectionState = 'disconnected' | 'connecting' | 'connected';
+
+export interface VoiceCloseInfo {
+  readonly code: number;
+  readonly reason: string;
+  readonly protocolCode?: SessionCloseCode | undefined;
+  readonly terminal: boolean;
+  readonly userMessage: string;
+}
+
+export interface VoiceWSClientCallbacks {
+  onStateChange?: (state: VoiceConnectionState) => void;
+  onReady?: (ready: SessionReadyMessage) => void;
+  onControlMessage?: (msg: ServerVoiceMessage) => void;
+  onPlaybackFrame?: (frame: AudioFrame) => void;
+  onClose?: (info: VoiceCloseInfo) => void;
+  onProtocolError?: (error: Error) => void;
+}
+
+export type WebSocketFactory = (url: string, protocols: string[]) => WebSocket;
+
+export interface VoiceWSClientOptions {
+  readonly wsFactory?: WebSocketFactory;
+  readonly url?: string;
+  readonly requestedCreditWindow?: number;
+  readonly preferredAudio?: AudioFormat;
+}
+
+/** Builds the same-origin WebSocket URL for GET /api/v1/voice/ws with zero query params. */
+export function buildVoiceWebSocketUrl(origin?: string): string {
+  const baseOrigin =
+    origin ?? (typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+  const url = new URL(browserPath('/api/v1/voice/ws'), baseOrigin);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.search = '';
+  url.hash = '';
+  return url.toString();
+}
+
+/** Classifies a WebSocket close code and optional protocol close code. */
+export function classifyVoiceClose(
+  code: number,
+  reason: string,
+  protocolCode?: SessionCloseCode
+): VoiceCloseInfo {
+  switch (code) {
+    case 4401:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Your session expired or was revoked. Sign in again to use Voice Mode.',
+      };
+    case 4403:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Voice Mode is unavailable for this account.',
+      };
+    case 4404:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Voice Mode is currently disabled by your administrator.',
+      };
+    case 1002:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Voice connection closed due to a protocol error.',
+      };
+    case 1008:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Voice connection closed by server policy.',
+      };
+    case 1009:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: true,
+        userMessage: 'Voice connection closed because a message exceeded the size limit.',
+      };
+    case 1000:
+      if (protocolCode === 'superseded') {
+        return {
+          code,
+          reason,
+          protocolCode,
+          terminal: true,
+          userMessage: 'Voice session was taken over by another tab or device.',
+        };
+      }
+      if (protocolCode === 'client_exit' || protocolCode === 'normal') {
+        return {
+          code,
+          reason,
+          protocolCode,
+          terminal: true,
+          userMessage: 'Voice session disconnected.',
+        };
+      }
+      if (protocolCode === 'idle_timeout') {
+        return {
+          code,
+          reason,
+          protocolCode,
+          terminal: false,
+          userMessage: 'Voice session timed out while idle. Press Reconnect or hold to talk.',
+        };
+      }
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: false,
+        userMessage: 'Voice session closed. Press Reconnect or hold to talk.',
+      };
+    default:
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: false,
+        userMessage:
+          'Voice connection lost. Pending outbound audio was discarded. Press Reconnect or hold to talk.',
+      };
+  }
+}
+
+const CREDIT_BATCH_THRESHOLD = 4;
+
+export class VoiceWSClient {
+  private readonly callbacks: VoiceWSClientCallbacks;
+  private readonly wsFactory: WebSocketFactory;
+  private readonly explicitUrl?: string | undefined;
+  private readonly requestedCreditWindow: number;
+  private readonly preferredAudio: AudioFormat;
+
+  private ws: WebSocket | null = null;
+  private state: VoiceConnectionState = 'disconnected';
+  private sessionId: string | null = null;
+  private epoch = 0;
+  private negotiatedAudio: AudioFormat = defaultAudioFormat();
+  private creditWindowFrames = DEFAULT_CREDIT_WINDOW_FRAMES;
+
+  private activePlaybackId: string | null = null;
+  private activePlaybackGeneration = 0;
+  private pendingCreditGrant = 0;
+  private lastCloseProtocolCode: SessionCloseCode | undefined;
+
+  private readyPromise: Promise<SessionReadyMessage> | null = null;
+  private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
+  private rejectReady: ((err: Error) => void) | null = null;
+
+  constructor(callbacks: VoiceWSClientCallbacks, options: VoiceWSClientOptions = {}) {
+    this.callbacks = callbacks;
+    this.wsFactory = options.wsFactory ?? ((url, protocols) => new WebSocket(url, protocols));
+    this.explicitUrl = options.url;
+    this.requestedCreditWindow = options.requestedCreditWindow ?? DEFAULT_CREDIT_WINDOW_FRAMES;
+    this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
+  }
+
+  get connectionState(): VoiceConnectionState {
+    return this.state;
+  }
+
+  get currentSessionId(): string | null {
+    return this.sessionId;
+  }
+
+  get currentEpoch(): number {
+    return this.epoch;
+  }
+
+  get audioFormat(): AudioFormat {
+    return this.negotiatedAudio;
+  }
+
+  get creditWindow(): number {
+    return this.creditWindowFrames;
+  }
+
+  /**
+   * Opens the WebSocket and completes the v1 session.hello -> session.ready handshake.
+   * Reuses an in-flight connection or already-ready session.
+   */
+  connect(cursor?: PlaybackCursor): Promise<SessionReadyMessage> {
+    if (this.state === 'connected' && this.ws?.readyState === WebSocket.OPEN && this.epoch >= 1) {
+      return Promise.resolve({
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'session.ready',
+        session_id: this.sessionId ?? '',
+        epoch: this.epoch,
+        audio: this.negotiatedAudio,
+        credit_window_frames: this.creditWindowFrames,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      });
+    }
+    if (this.readyPromise) {
+      return this.readyPromise;
+    }
+
+    this.lastCloseProtocolCode = undefined;
+    this.setState('connecting');
+
+    const readyPromise = new Promise<SessionReadyMessage>((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.readyPromise = readyPromise;
+
+    const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
+    let socket: WebSocket;
+    try {
+      socket = this.wsFactory(url, [VOICE_WS_SUBPROTOCOL]);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.failPendingReady(error);
+      this.setState('disconnected');
+      return readyPromise;
+    }
+
+    socket.binaryType = 'arraybuffer';
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      const hello: ClientVoiceMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: this.preferredAudio,
+        requested_credit_window: this.requestedCreditWindow,
+        ...(this.sessionId ? { session_id: this.sessionId } : {}),
+        ...(cursor ? { cursor } : {}),
+      };
+      this.sendRawControl(hello);
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      if (this.ws !== socket) return;
+      this.handleMessage(event.data);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
+      this.failPendingReady(new Error('Voice WebSocket connection error'));
+    };
+
+    socket.onclose = (event: CloseEvent) => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      const info = classifyVoiceClose(event.code, event.reason ?? '', this.lastCloseProtocolCode);
+      this.lastCloseProtocolCode = undefined;
+      this.pendingCreditGrant = 0;
+      this.setState('disconnected');
+      this.failPendingReady(new Error(info.userMessage));
+      this.callbacks.onClose?.(info);
+    };
+
+    return this.readyPromise;
+  }
+
+  /** Cleanly closes the WebSocket with session.close(code). */
+  close(code: SessionCloseCode = 'client_exit', reason?: string): void {
+    const socket = this.ws;
+    if (!socket) {
+      this.setState('disconnected');
+      return;
+    }
+    this.lastCloseProtocolCode = code;
+    if (socket.readyState === WebSocket.OPEN) {
+      try {
+        this.sendRawControl({
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'session.close',
+          ...(this.epoch >= 1 ? { epoch: this.epoch } : {}),
+          code,
+          ...(reason ? { reason } : {}),
+        });
+      } catch {
+        // Best-effort close envelope before closing transport.
+      }
+    }
+    this.ws = null;
+    this.pendingCreditGrant = 0;
+    this.setState('disconnected');
+    this.failPendingReady(new Error('Voice session closed'));
+    try {
+      socket.close(1000, code);
+    } catch {
+      // Ignore already-closed sockets.
+    }
+  }
+
+  /** Resets session identity (used on account teardown). */
+  resetSession(): void {
+    this.close('client_exit', 'account_teardown');
+    this.sessionId = null;
+    this.epoch = 0;
+    this.activePlaybackId = null;
+    this.activePlaybackGeneration = 0;
+  }
+
+  sendInputStart(utteranceId: string, streamId: number): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'input.start',
+      epoch: this.epoch,
+      utterance_id: utteranceId,
+      stream_id: streamId,
+      trigger: 'ptt',
+      audio: this.negotiatedAudio,
+    });
+  }
+
+  sendInputFrame(
+    streamId: number,
+    sequence: number,
+    pcmPayload: Uint8Array,
+    endOfStream = false
+  ): boolean {
+    if (!this.isReady() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    const encoded = encodeAudioFrame({
+      version: VOICE_PROTOCOL_VERSION,
+      kind: FrameKind.Input,
+      flags: endOfStream ? FrameFlags.EndOfStream : FrameFlags.None,
+      streamId,
+      epoch: this.epoch,
+      generation: 0,
+      sequence,
+      payload: pcmPayload,
+    });
+    this.ws.send(encoded);
+    return true;
+  }
+
+  sendInputEnd(
+    utteranceId: string,
+    streamId: number,
+    disposition: InputDisposition,
+    reason: InputEndReason
+  ): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'input.end',
+      epoch: this.epoch,
+      utterance_id: utteranceId,
+      stream_id: streamId,
+      disposition,
+      reason,
+    });
+  }
+
+  sendActivityUpdate(
+    presence: PresenceState,
+    micState: VoiceMicState,
+    activeView?: string
+  ): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'activity.update',
+      epoch: this.epoch,
+      presence,
+      mic_state: micState,
+      ...(activeView ? { active_view: activeView } : {}),
+    });
+  }
+
+  sendCardAction(messageId: string, action: CardActionKind): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      message_id: messageId,
+      action,
+    });
+  }
+
+  sendSessionCancel(generation: number, reason: string, playbackId?: string): boolean {
+    if (!this.isReady() || generation < 1) return false;
+    if (generation >= this.activePlaybackGeneration) {
+      this.activePlaybackGeneration = generation;
+      this.pendingCreditGrant = 0;
+    }
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'session.cancel',
+      epoch: this.epoch,
+      generation,
+      reason,
+      ...(playbackId ? { playback_id: playbackId } : {}),
+    });
+  }
+
+  /**
+   * Records a rendered playback frame and sends batched playback.ack progress
+   * messages (or immediate completion/interruption acks) to pace the Hub's
+   * bounded credit window.
+   */
+  ackPlayback(
+    playbackId: string,
+    generation: number,
+    seq: number,
+    status: PlaybackAckStatus,
+    creditDelta = 1
+  ): boolean {
+    if (!this.isReady()) return false;
+    if (generation < this.activePlaybackGeneration) return false;
+
+    this.pendingCreditGrant += Math.max(0, creditDelta);
+
+    if (status === 'progress' && this.pendingCreditGrant < CREDIT_BATCH_THRESHOLD) {
+      return true;
+    }
+
+    const grant = Math.min(this.creditWindowFrames, this.pendingCreditGrant);
+    this.pendingCreditGrant = 0;
+
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'playback.ack',
+      epoch: this.epoch,
+      playback_id: playbackId,
+      generation,
+      seq,
+      status,
+      ...(grant > 0 ? { credit_grant: grant } : {}),
+    });
+  }
+
+  /** Advances the local playback generation floor so stale frames are dropped silently. */
+  fencePlaybackGeneration(minGeneration: number): void {
+    if (minGeneration > this.activePlaybackGeneration) {
+      this.activePlaybackGeneration = minGeneration;
+      this.pendingCreditGrant = 0;
+    }
+  }
+
+  private isReady(): boolean {
+    return this.state === 'connected' && this.ws?.readyState === WebSocket.OPEN && this.epoch >= 1;
+  }
+
+  private sendRawControl(msg: ClientVoiceMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    const payload = encodeClientMessage(msg);
+    this.ws.send(payload);
+    return true;
+  }
+
+  private handleMessage(data: unknown): void {
+    if (typeof data === 'string') {
+      let msg: ServerVoiceMessage;
+      try {
+        msg = decodeServerMessage(data);
+      } catch (err) {
+        this.callbacks.onProtocolError?.(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      this.handleControlMessage(msg);
+      return;
+    }
+
+    if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
+      let frame: AudioFrame;
+      try {
+        frame = decodeAudioFrame(data);
+      } catch (err) {
+        this.callbacks.onProtocolError?.(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      // Epoch and generation fencing: silently drop stale playback frames.
+      if (frame.kind !== FrameKind.Playback) return;
+      if (frame.epoch !== this.epoch) return;
+      if (frame.generation < this.activePlaybackGeneration) return;
+      this.callbacks.onPlaybackFrame?.(frame);
+    }
+  }
+
+  private handleControlMessage(msg: ServerVoiceMessage): void {
+    if (msg.type === 'session.ready') {
+      this.sessionId = msg.session_id;
+      this.epoch = msg.epoch;
+      this.negotiatedAudio = msg.audio;
+      this.creditWindowFrames = msg.credit_window_frames;
+      this.setState('connected');
+      const resolve = this.resolveReady;
+      this.readyPromise = null;
+      this.resolveReady = null;
+      this.rejectReady = null;
+      resolve?.(msg);
+      this.callbacks.onReady?.(msg);
+      this.callbacks.onControlMessage?.(msg);
+      return;
+    }
+
+    if (msg.type === 'session.close') {
+      this.lastCloseProtocolCode = msg.code;
+      this.callbacks.onControlMessage?.(msg);
+      return;
+    }
+
+    // Drop stale-epoch messages once ready.
+    if (msg.epoch !== undefined && this.epoch >= 1 && msg.epoch !== this.epoch) {
+      return;
+    }
+
+    if (msg.type === 'playback.start') {
+      if (msg.generation < this.activePlaybackGeneration) {
+        return;
+      }
+      this.activePlaybackId = msg.playback_id;
+      this.activePlaybackGeneration = msg.generation;
+      this.pendingCreditGrant = 0;
+    } else if (msg.type === 'playback.end') {
+      if (msg.generation < this.activePlaybackGeneration) {
+        return;
+      }
+      if (this.activePlaybackId === msg.playback_id && msg.reason !== 'generated') {
+        this.pendingCreditGrant = 0;
+      }
+    }
+
+    this.callbacks.onControlMessage?.(msg);
+  }
+
+  private setState(next: VoiceConnectionState): void {
+    if (this.state === next) return;
+    this.state = next;
+    this.callbacks.onStateChange?.(next);
+  }
+
+  private failPendingReady(err: Error): void {
+    const reject = this.rejectReady;
+    this.readyPromise = null;
+    this.resolveReady = null;
+    this.rejectReady = null;
+    reject?.(err);
+  }
+}

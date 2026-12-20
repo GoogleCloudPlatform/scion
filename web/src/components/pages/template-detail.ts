@@ -43,6 +43,8 @@ import { addLeaveGuard } from '../../client/navigation.js';
 import { projectLabelNow, resolveProjectLabel } from '../../client/project-label.js';
 import type { Crumb } from '../shared/breadcrumb.js';
 import '../shared/detail-header.js';
+import '../shared/avatars/agent-avatar.js';
+import type { AvatarPackManifest } from '../shared/avatars/manifest.js';
 import '../shared/file-browser.js';
 import '../shared/file-editor.js';
 import { TemplateFileBrowserDataSource } from '../shared/file-browser.js';
@@ -130,6 +132,33 @@ export class ScionPageTemplateDetail extends LitElement {
       color: var(--sl-color-neutral-600);
       font-size: 0.875rem;
       margin: 0;
+    }
+    .template-avatar-preview {
+      display: flex;
+      align-items: center;
+      gap: 0.875rem;
+      margin: 0 0 1.25rem;
+      padding: 0.75rem 1rem;
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+    }
+    .template-avatar-preview-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.875rem;
+    }
+    .template-avatar-preview-title {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+    .template-avatar-preview-note {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+    .template-avatar-warning {
+      margin: 0 0 1.25rem;
     }
     .template-meta-row {
       display: flex;
@@ -378,7 +407,64 @@ export class ScionPageTemplateDetail extends LitElement {
     }
     if (!this.template) return nothing;
 
-    return html`${this.renderHeader()} ${this.renderFilesSection()}`;
+    return html`${this.renderHeader()} ${this.renderAvatarPreview()} ${this.renderFilesSection()}`;
+  }
+
+  private renderAvatarPreview() {
+    const preview = this.template?.avatarPreview;
+    if (!preview) return nothing;
+
+    const warnings = preview.warnings ?? [];
+    const resolved = preview.resolved;
+    const manifest = (preview.manifest as AvatarPackManifest | undefined) ?? null;
+
+    return html`
+      ${warnings.length > 0
+        ? html`
+            <sl-alert
+              class="template-avatar-warning"
+              variant="warning"
+              open
+              data-testid="template-avatar-warning"
+            >
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              <strong>Template avatar warning</strong>
+              ${warnings.map((w) => html`<div>${w}</div>`)}
+            </sl-alert>
+          `
+        : nothing}
+      ${resolved
+        ? html`
+            <div class="template-avatar-preview" data-testid="template-avatar-preview">
+              <scion-agent-avatar
+                family=${resolved.family}
+                version=${resolved.version}
+                body=${resolved.body}
+                finish=${resolved.palette}
+                .manifest=${manifest}
+                placement="conversation"
+                size="56"
+                state="static"
+              ></scion-agent-avatar>
+              <div class="template-avatar-preview-meta">
+                <span class="template-avatar-preview-title">
+                  Template Avatar
+                  (${preview.mode === 'portrait' ? 'Bundled Portrait' : 'Pinned Pack Entry'})
+                </span>
+                <span class="template-avatar-preview-note">
+                  ${resolved.family}@${resolved.version} · ${resolved.body} (${resolved.palette})
+                </span>
+                ${preview.hubOff
+                  ? html`<span class="template-avatar-preview-note">
+                      Hub agent avatars are currently Off — this reference is preserved and will
+                      render when avatars are enabled in Appearance settings.
+                    </span>`
+                  : nothing}
+              </div>
+            </div>
+          `
+        : nothing}
+    `;
   }
 
   private selfPath(t: Template): string {

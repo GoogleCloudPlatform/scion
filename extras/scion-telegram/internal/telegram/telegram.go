@@ -873,6 +873,12 @@ func (b *TelegramBroker) handleIncomingMessage(tgMsg *TGMessage) {
 	// Determine recipient from topic
 	recipient := recipientFromTopic(topic)
 
+	replyContext := formatReplyContext(tgMsg, botInfo)
+	msgType := messages.TypeInstruction
+	if replyContext != "" {
+		msgType = messages.TypeReply
+	}
+
 	// Build StructuredMessage
 	msg := &messages.StructuredMessage{
 		Version:   messages.Version,
@@ -881,11 +887,14 @@ func (b *TelegramBroker) handleIncomingMessage(tgMsg *TGMessage) {
 		SenderID:  senderID,
 		Recipient: recipient,
 		Msg:       tgMsg.Text,
-		Type:      messages.TypeInstruction,
+		Type:      msgType,
 		Metadata: map[string]string{
 			"telegram_chat_id":    strconv.FormatInt(tgMsg.Chat.ID, 10),
 			"telegram_message_id": strconv.FormatInt(tgMsg.MessageID, 10),
 		},
+	}
+	if replyContext != "" {
+		msg.Metadata["RE-to"] = replyContext
 	}
 
 	// Check for echo via origin marker (same as refbroker)

@@ -70,6 +70,7 @@ describe('scion-detail-header wrapping rules', () => {
   it('moves the badges onto the next line under a long name', () => {
     const text = rules.get('.header-title-text') ?? '';
     expect(text).toMatch(/display:\s*flex/);
+    expect(text).toMatch(/flex:\s*1 1 0/);
     expect(text).toMatch(/flex-wrap:\s*wrap/);
     expect(text).toMatch(/(^|;)\s*min-width:\s*0/);
   });
@@ -120,6 +121,7 @@ describe('scion-detail-header structure', () => {
     const el = await mount();
     const meta = slot(el, 'meta');
     expect(meta.parentElement!.className).toBe('header-info');
+    expect(meta.parentElement!.getAttribute('part')).toBe('info');
     expect(assigned(meta)).toEqual(['meta']);
     const actions = slot(el, 'actions');
     expect(actions.parentElement!.className).toBe('header');

@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	atifv2 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v2"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 )
@@ -96,6 +97,9 @@ func (*Converter) Harness() string { return HarnessName }
 
 // ParserVersion returns "muse-code-1".
 func (*Converter) ParserVersion() string { return ParserVersionName }
+
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
 
 // pathSessionInfo holds session metadata derived from a native_relative_path.
 type pathSessionInfo struct {
@@ -251,6 +255,7 @@ type pendingStep struct {
 	runID         string
 	responseID    string
 	timestamp     string
+	endTimestamp  string
 	modelName     string
 	message       strings.Builder
 	reasoning     strings.Builder
@@ -258,7 +263,9 @@ type pendingStep struct {
 	toolCallIndex map[string]bool
 	observations  []atifv18.ObservationResult
 	obsByCallID   map[string]int
+	obsTimestamps map[string]string
 	metrics       *atifv18.Metrics
+	metricsV2     *atifv2.StepMetrics
 	hasUsage      bool
 }
 
@@ -267,7 +274,8 @@ func (p *pendingStep) hasContent() bool {
 		p.reasoning.Len() > 0 ||
 		len(p.toolCalls) > 0 ||
 		len(p.observations) > 0 ||
-		p.metrics != nil
+		p.metrics != nil ||
+		p.metricsV2 != nil
 }
 
 func (p *pendingStep) allToolCallsResolved() bool {
@@ -285,10 +293,45 @@ func (p *pendingStep) allToolCallsResolved() bool {
 // runState holds per-run shared converter state across all sorted files.
 type runState struct {
 	em                *kit.Emitter
+	emV2              *kit.EmitterV2
 	explicitVersion   string
 	seenEnvelopeIDs   *kit.BoundedSet
 	seenRunRecordIDs  *kit.BoundedSet
 	systemStepEmitted map[string]bool
+	seenActionIDs     map[string]map[string]int
+}
+
+func (rs *runState) isV2() bool { return rs.emV2 != nil }
+
+func (rs *runState) sessions() *kit.SessionTracker {
+	if rs.emV2 != nil {
+		return rs.emV2.Sessions()
+	}
+	return rs.em.Sessions()
+}
+
+func (rs *runState) emitUsage(rec telemetrycontract.UsageRecordInput) error {
+	if rs.emV2 != nil {
+		return rs.emV2.EmitUsage(rec)
+	}
+	return rs.em.EmitUsage(rec)
+}
+
+func (rs *runState) uniqueActionID(sessionID, baseID string) string {
+	if rs.seenActionIDs == nil {
+		rs.seenActionIDs = make(map[string]map[string]int)
+	}
+	perSess := rs.seenActionIDs[sessionID]
+	if perSess == nil {
+		perSess = make(map[string]int)
+		rs.seenActionIDs[sessionID] = perSess
+	}
+	n := perSess[baseID]
+	perSess[baseID] = n + 1
+	if n == 0 {
+		return baseID
+	}
+	return kit.CapIdentifier(fmt.Sprintf("%s#%d", baseID, n+1), kit.DefaultMaxIdentifierBytes)
 }
 
 // fileState holds bounded per-file streaming state.
@@ -352,7 +395,7 @@ func (rs *runState) convertFile(ctx context.Context, f convert.File) error {
 	var normParentID string
 	var subagentID string
 	if pinfo.isSubagent {
-		normParentID = rs.em.Sessions().NormalizeID(pinfo.rawParentSessionID)
+		normParentID = rs.sessions().NormalizeID(pinfo.rawParentSessionID)
 		subagentID = kit.CapIdentifier(pinfo.rawSubagentID, kit.DefaultMaxIdentifierBytes)
 	}
 
@@ -416,7 +459,7 @@ func (fs *fileState) ensureSession(rawSID string) *kit.Session {
 	if fs.pathInfo.isSubagent && subID == "" {
 		subID = kit.CapIdentifier(rawSID, kit.DefaultMaxIdentifierBytes)
 	}
-	sess := fs.rs.em.Sessions().Ensure(rawSID, fs.relPath, fs.pathInfo.isSubagent, fs.normParentID, subID)
+	sess := fs.rs.sessions().Ensure(rawSID, fs.relPath, fs.pathInfo.isSubagent, fs.normParentID, subID)
 	if fs.curSession != nil && fs.curSession.SessionID != sess.SessionID {
 		// Session switched mid-file; flush any open steps belonging to the
 		// previous session before switching.
@@ -639,6 +682,9 @@ func (fs *fileState) handleRunPayload(sess *kit.Session, env *rawEnvelope, paylo
 		if err := fs.flushAllOpenSteps(); err != nil {
 			return err
 		}
+		if fs.rs.isV2() {
+			return fs.emitCompactionStepV2(sess, ts)
+		}
 		return fs.emitSimpleStep(sess, "system", "Context compacted", ts, "")
 
 	case "terminal":
@@ -673,12 +719,18 @@ func (fs *fileState) handleModelCompleted(
 	}
 
 	dedupeKey := buildMuseDedupeKey(sourceRecID, envID, sess.SessionID, fs.lineNo)
-	usageRec, metrics, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
+	usageRec, metrics, metricsV2, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
 	if malformedErr != nil {
 		sess.RecordParseError(malformedErr.Error())
 	}
+	if ts != "" {
+		ps.endTimestamp = ts
+	}
 	if metrics != nil {
 		ps.metrics = metrics
+	}
+	if metricsV2 != nil {
+		ps.metricsV2 = metricsV2
 	}
 	ps.hasUsage = true
 
@@ -686,7 +738,7 @@ func (fs *fileState) handleModelCompleted(
 		if ts == "" {
 			sess.RecordParseError("model_completed missing valid recorded_at timestamp")
 		} else {
-			if err := fs.rs.em.EmitUsage(*usageRec); err != nil {
+			if err := fs.rs.emitUsage(*usageRec); err != nil {
 				return err
 			}
 		}
@@ -715,7 +767,7 @@ func (fs *fileState) handleAutomatedReviewCompleted(
 	}
 
 	dedupeKey := buildMuseDedupeKey(sourceRecID, envID, sess.SessionID, fs.lineNo)
-	usageRec, metrics, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
+	usageRec, metrics, metricsV2, malformedErr := fs.decodeUsage(sess, dedupeKey, ts, evModel, ev, payloadSchemaVer)
 	if malformedErr != nil {
 		sess.RecordParseError(malformedErr.Error())
 	}
@@ -724,16 +776,19 @@ func (fs *fileState) handleAutomatedReviewCompleted(
 		if ts == "" {
 			sess.RecordParseError("automated_review_completed missing valid recorded_at timestamp")
 		} else {
-			if err := fs.rs.em.EmitUsage(*usageRec); err != nil {
+			if err := fs.rs.emitUsage(*usageRec); err != nil {
 				return err
 			}
 		}
 	}
 
 	msgText := kit.FirstNonEmpty(strings.TrimSpace(string(ev.Summary)), strings.TrimSpace(string(ev.Text)))
-	msgText, _ = kit.TruncateText(msgText, maxStepTextBytes)
 	modelName := kit.FirstNonEmpty(evModel, fs.currentModel, sess.DefaultModel)
+	if fs.rs.isV2() {
+		return fs.emitAutomatedReviewStepV2(sess, ts, modelName, msgText, metricsV2)
+	}
 
+	msgText, _ = kit.TruncateText(msgText, maxStepTextBytes)
 	stepID := fs.rs.em.Sessions().NextStepID(sess.SessionID)
 	step := &atifv18.Step{
 		StepID:    stepID,
@@ -785,6 +840,13 @@ func (fs *fileState) handleToolResults(sess *kit.Session, runID, ts string, resu
 				target.obsByCallID[cid] = len(target.observations)
 				target.observations = append(target.observations, obsRes)
 			}
+			if ts != "" {
+				if target.obsTimestamps == nil {
+					target.obsTimestamps = make(map[string]string)
+				}
+				target.obsTimestamps[cid] = ts
+				target.endTimestamp = ts
+			}
 			// Only auto-flush on a durable batch so a later batch can supersede
 			// earlier individual tool_result events for the same call_id.
 			if isBatch && target.hasUsage && target.allToolCallsResolved() {
@@ -797,6 +859,12 @@ func (fs *fileState) handleToolResults(sess *kit.Session, runID, ts string, resu
 
 		// Orphan tool result (no matching open tool call): emit standalone agent
 		// observation step (Harbor muse_code.py:844).
+		if fs.rs.isV2() {
+			if err := fs.emitOrphanToolResultV2(sess, ts, text); err != nil {
+				return err
+			}
+			continue
+		}
 		stepID := fs.rs.em.Sessions().NextStepID(sess.SessionID)
 		step := &atifv18.Step{
 			StepID:    stepID,
@@ -894,6 +962,9 @@ func (fs *fileState) emitPendingStep(ps *pendingStep) error {
 	if !ps.hasContent() {
 		return nil
 	}
+	if fs.rs.isV2() {
+		return fs.emitPendingStepV2(ps)
+	}
 	stepID := fs.rs.em.Sessions().NextStepID(ps.sessionID)
 	step := &atifv18.Step{
 		StepID:           stepID,
@@ -912,6 +983,9 @@ func (fs *fileState) emitPendingStep(ps *pendingStep) error {
 }
 
 func (fs *fileState) emitSimpleStep(sess *kit.Session, source, message, ts, modelName string) error {
+	if fs.rs.isV2() {
+		return fs.emitSimpleStepV2(sess, source, message, ts, modelName)
+	}
 	stepID := fs.rs.em.Sessions().NextStepID(sess.SessionID)
 	step := &atifv18.Step{
 		StepID:    stepID,
@@ -940,7 +1014,7 @@ func (fs *fileState) decodeUsage(
 	dedupeKey, ts, evModel string,
 	ev *rawRunEvent,
 	payloadSchemaVer int64,
-) (*telemetrycontract.UsageRecordInput, *atifv18.Metrics, error) {
+) (*telemetrycontract.UsageRecordInput, *atifv18.Metrics, *atifv2.StepMetrics, error) {
 	status := telemetrycontract.UsageRecordStatusOK
 	evStatus := strings.ToLower(strings.TrimSpace(string(ev.Status)))
 	if strings.TrimSpace(string(ev.Error)) != "" || evStatus == "failed" || evStatus == "error" {
@@ -951,7 +1025,7 @@ func (fs *fileState) decodeUsage(
 	hasUsageObj := kit.DecodeJSONObjectIfObject(ev.Usage, &u)
 	if !hasUsageObj && status == telemetrycontract.UsageRecordStatusOK {
 		// No usage object and not an error call: nothing to emit as usage_record.
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	var model, modelSource string
@@ -1015,7 +1089,7 @@ func (fs *fileState) decodeUsage(
 
 	if malformedErr != nil {
 		rec.TokenStatus = telemetrycontract.TokenStatusMalformed
-		return &rec, nil, malformedErr
+		return &rec, nil, nil, malformedErr
 	}
 
 	// Version gate: degrade to token_status=unverified when muse version is
@@ -1059,8 +1133,11 @@ func (fs *fileState) decodeUsage(
 		rec.TokenStatus = telemetrycontract.TokenStatusNotReported
 	}
 
+	if fs.rs.isV2() {
+		return &rec, nil, buildATIFMetricsV2(&rec, u.CostUSD.Val), nil
+	}
 	metrics := buildATIFMetrics(&rec, u.CostUSD.Val)
-	return &rec, metrics, nil
+	return &rec, metrics, nil, nil
 }
 
 func buildATIFMetrics(rec *telemetrycontract.UsageRecordInput, costUSD *float64) *atifv18.Metrics {

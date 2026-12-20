@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
@@ -297,12 +298,62 @@ const (
 // must stop immediately.
 var errCreateAgentScanAborted = errors.New("create agent scan aborted")
 
+const maxAgentCreateUnknownFieldReportBytes = 64
+
 type createAgentJSONScanner struct {
-	dec              *json.Decoder
-	totalValues      int
-	onProjectID      func(projectID string) error
-	seenProjectIDKey bool
-	seenProjectID    bool
+	dec               *json.Decoder
+	totalValues       int
+	onProjectID       func(projectID string) error
+	seenProjectIDKey  bool
+	seenProjectID     bool
+	hasUnknownField   bool
+	firstUnknownField string
+}
+
+func formatCreateAgentUnknownFieldName(key string) string {
+	if len(key) <= maxAgentCreateUnknownFieldReportBytes {
+		return key
+	}
+	return truncateUTF8Bytes(key, maxAgentCreateUnknownFieldReportBytes) + "..."
+}
+
+var (
+	createAgentKnownFieldsExact map[string]struct{}
+	createAgentKnownFieldNames  []string
+)
+
+func init() {
+	t := reflect.TypeOf(CreateAgentRequest{})
+	createAgentKnownFieldsExact = make(map[string]struct{}, t.NumField())
+	createAgentKnownFieldNames = make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		createAgentKnownFieldsExact[name] = struct{}{}
+		createAgentKnownFieldNames = append(createAgentKnownFieldNames, name)
+	}
+}
+
+func isKnownCreateAgentField(key string) bool {
+	if _, ok := createAgentKnownFieldsExact[key]; ok {
+		return true
+	}
+	for _, known := range createAgentKnownFieldNames {
+		if strings.EqualFold(key, known) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sc *createAgentJSONScanner) countValue() error {
@@ -365,6 +416,10 @@ func (sc *createAgentJSONScanner) scanValueAfterToken(tok json.Token, depth int,
 			key, ok := keyTok.(string)
 			if !ok {
 				return fmt.Errorf("expected JSON object key")
+			}
+			if depth == 0 && !sc.hasUnknownField && !isKnownCreateAgentField(key) {
+				sc.hasUnknownField = true
+				sc.firstUnknownField = formatCreateAgentUnknownFieldName(key)
 			}
 			if depth == 0 && strings.EqualFold(key, "projectId") && sc.onProjectID != nil {
 				if sc.seenProjectIDKey {
@@ -469,8 +524,22 @@ func readBoundedCreateAgentRequest(
 		return false
 	}
 
+	if _, err := sc.dec.Token(); err != io.EOF {
+		if isMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", agentCreateBodyTooLargeMsg, nil)
+			return false
+		}
+		BadRequest(w, "Invalid request body: unexpected trailing data")
+		return false
+	}
+
 	if onProjectID != nil && !sc.seenProjectID {
 		ValidationError(w, "projectId is required", nil)
+		return false
+	}
+
+	if sc.hasUnknownField {
+		BadRequest(w, fmt.Sprintf("Invalid request body: unknown field %q", sc.firstUnknownField))
 		return false
 	}
 
@@ -632,6 +701,10 @@ type CreateAgentRequest struct {
 	// and before dispatch; never copied into AppliedConfig, CreateInputs, logs
 	// or audit payloads.
 	Secrets []AgentSecretInput `json:"secrets,omitempty"`
+	// Avatar specifies an optional explicit avatar assignment (family, body,
+	// palette) validated against the Hub's installed avatar catalog. When
+	// omitted, automatic project-wide unique assignment applies.
+	Avatar *avatars.ExplicitRequest `json:"avatar,omitempty"`
 }
 
 // GCPIdentityAssignment specifies GCP identity configuration for agent creation.
@@ -1555,7 +1628,7 @@ func (s *Server) releaseAgentQuotas(ctx context.Context, resourceID, runtimeBrok
 	ctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
 	defer cancel()
 	if runtimeBrokerID != "" {
-		s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, resourceID)
+		releaseBrokerQuotaByID(ctx, s, resourceID, runtimeBrokerID)
 	}
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerProject, resourceID)
 }
@@ -2290,6 +2363,14 @@ func (s *Server) createAgentInProject(
 		return
 	}
 
+	// Validate optional explicit avatar selection before any persistence.
+	if req.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.ValidateExplicit(*req.Avatar); err != nil {
+			ValidationError(w, err.Error(), map[string]interface{}{"field": "avatar"})
+			return
+		}
+	}
+
 	// Validate create-time agent secrets before any persistence or existing-agent
 	// mutation (design §4.5 step 1). Both create routes reach it here.
 	validatedSecrets, secErr := s.validateCreateAgentSecrets(req.Secrets)
@@ -2964,6 +3045,12 @@ func (s *Server) createAgentInProject(
 				return
 			}
 		}
+		if err := api.ValidateSparsePaths(req.Config.SparsePaths); err != nil {
+			ValidationError(w, "Config contains invalid sparse_paths", map[string]interface{}{
+				"fields": map[string]interface{}{"sparse_paths": err.Error()},
+			})
+			return
+		}
 		if ceilings := s.agentLimitCeilings(); !ceilings.IsEmpty() {
 			if v := validateScionConfigAgainstCeilings(req.Config, ceilings); v != nil {
 				writeLimitCeilingRefusal(w, v)
@@ -3629,6 +3716,21 @@ func (s *Server) createAgentInProject(
 		}
 		writeCreateFailure(w, corrID, writeOriginal)
 	}
+
+	if req.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *req.Avatar); err != nil {
+			failCreate(createRollback{Stage: createStageStorage, Cause: err}, func() {
+				writeErrorFromErr(w, err, "")
+			})
+			return
+		}
+	} else if resolvedTemplate != nil && resolvedTemplate.AgentConfig != nil && resolvedTemplate.AgentConfig.Avatar != nil && s.avatarService != nil {
+		if _, _, err := s.avatarService.ApplyTemplateAvatar(ctx, agent.ProjectID, agent.ID, createdBy, resolvedTemplate.AgentConfig.Avatar); err != nil {
+			slog.WarnContext(ctx, "agent create: template avatar application failed; falling back to Hub assignment",
+				"agent_id", agent.ID, "template", resolvedTemplate.Slug, "error", err)
+		}
+	}
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 
 	// Carry over any agent-scoped secrets from an env-gather recreated agent
 	// onto the new agent ID before dispatch. On failure, restoreCarriedAgentSecrets
@@ -5558,6 +5660,7 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	// Enrich agent with project and broker names
 	s.enrichAgent(ctx, agent, nil, nil)
 	s.setDeletionBlocksStart(ctx, agent)
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	var activitySince *time.Time
 	if agent.ActivitySince != nil {
@@ -5826,6 +5929,9 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		// ("auto" or "never"). Tier-T0 immediate metadata, gated by the
 		// lifecycle.never_suspend experiment.
 		SuspendPolicy *string `json:"suspendPolicy,omitempty"`
+		// Avatar specifies an optional explicit avatar assignment (family,
+		// body, palette) validated against the Hub's installed catalog.
+		Avatar *avatars.ExplicitRequest `json:"avatar,omitempty"`
 	}
 
 	// The body is read into a buffer, rather than decoded straight off
@@ -5960,6 +6066,13 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		}
 	}
 
+	if updates.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.ValidateExplicit(*updates.Avatar); err != nil {
+			ValidationError(w, err.Error(), map[string]interface{}{"field": "avatar"})
+			return
+		}
+	}
+
 	// Refuse, before anything is written, a request that names a key the
 	// mutability table locks for this agent (agent_config_mutability.go):
 	// the same rule GET editability reports.
@@ -5968,7 +6081,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		resolvedHarness, _ := s.resolveAgentHarnessCapabilities(ctx, agent)
 		appliedFixed = appliedFixedValues(agent, resolvedHarness)
 	}
-	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil), rawFields, updates.Config, appliedFixed); ref != nil {
+	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil, updates.Avatar != nil), rawFields, updates.Config, appliedFixed); ref != nil {
 		writePatchRefusal(w, agent, ref, updates.Config != nil)
 		return
 	}
@@ -6523,7 +6636,19 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		s.auditPendingConfig(ctx, agent.ID, mutationTypeAgentPendingConfigDiscarded, pendingExperimentOff, pendingDiscardTriggerExperimentOff)
 	}
 
+	if updates.Avatar != nil && s.avatarService != nil {
+		if _, err := s.avatarService.SetExplicit(ctx, agent.ProjectID, agent.ID, *updates.Avatar); err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+	}
+	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
+
 	disposition := agentUpdateDisposition(before, agent, configApplied, configHeldForReincarnate, timezoneChanged, saWrite != nil && saWrite.Assignment != nil)
+	if updates.Avatar != nil {
+		disposition.Applied = append(disposition.Applied, "avatar")
+		sort.Strings(disposition.Applied)
+	}
 	if len(configHeld) > 0 {
 		disposition.Held = configHeld
 	}
@@ -6552,7 +6677,7 @@ func isAutoSuspendInFlight(a *store.Agent) bool {
 
 // presentAgentPatchKeys lists the top-level wire keys an agent PATCH names,
 // by the same presence rules applyAgentUpdate writes them with.
-func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasGCPIdentity, hasTimezone, hasSuspendPolicy bool) []string {
+func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasGCPIdentity, hasTimezone, hasSuspendPolicy, hasAvatar bool) []string {
 	var keys []string
 	if name != "" {
 		keys = append(keys, "name")
@@ -6574,6 +6699,9 @@ func presentAgentPatchKeys(name string, lbls, annotations map[string]string, tas
 	}
 	if hasSuspendPolicy {
 		keys = append(keys, "suspendPolicy")
+	}
+	if hasAvatar {
+		keys = append(keys, "avatar")
 	}
 	return keys
 }

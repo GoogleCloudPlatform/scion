@@ -68,9 +68,19 @@ import type {
   CapabilityField,
   HarnessAdvancedCapabilities,
   MessageMode,
+  ResolvedAgentAvatar,
   SecretType,
   TelemetryConfig,
 } from '../../shared/types.js';
+import './avatars/agent-avatar.js';
+import { getBranding } from '../../client/branding.js';
+import {
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  getInstalledFamilyPacks,
+  subscribeAvatarCatalog,
+} from './avatars/manifest.js';
+import { resolveRenderableAvatar } from './avatars/resolve.js';
 import {
   emptyAgentSecretRow,
   isAgentSecretRowEmpty,
@@ -98,6 +108,7 @@ import {
   renderAssignStatusHelp,
   renderServiceAccountOption,
 } from './gcp-sa-picker-options.js';
+import { autoResizeTextareaStyles } from './styles.js';
 import type { EnvEntry } from './env-editor.js';
 import type { MCPServersChangeDetail } from './mcp-servers-editor.js';
 import type { ScionSecretValueField, SecretValueChangeDetail } from './secret-value-field.js';
@@ -273,6 +284,8 @@ export interface AgentConfigTopLevel {
   explicitTimezone?: string;
   /** Edit mode only (when lifecycle.never_suspend is on): "auto" or "never". */
   suspendPolicy?: AgentSuspendPolicy;
+  /** Optional explicit avatar assignment (family, body, palette). Omitted for Auto. */
+  avatar?: { family: string; body: string; palette: string };
 }
 
 /**
@@ -313,6 +326,8 @@ export interface AgentConfigEditValues {
   fixed?: Record<string, string> | undefined;
   /** The agent's detail page, linked from read-only fields. */
   detailHref?: string | undefined;
+  /** The agent's current resolved avatar (when Hub avatars are enabled). */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 /** A choice of a select control. */
@@ -380,6 +395,7 @@ export type AgentConfigFieldDef = AgentConfigFieldBase &
           | 'name'
           | 'timezone'
           | 'suspend-policy'
+          | 'avatar'
           | 'fixed';
       }
   );
@@ -414,6 +430,7 @@ const HARNESS_AUTH_OPTIONS: ReadonlyArray<AgentConfigOption> = [
   { value: 'api-key', label: 'Provider API Key' },
   { value: 'oauth-token', label: 'OAuth Token (env var)' },
   { value: 'vertex-ai', label: 'Vertex Model Garden' },
+  { value: 'bedrock', label: 'AWS Bedrock' },
   { value: 'auth-file', label: 'Harness credential file' },
   { value: 'none', label: 'No Authentication' },
 ];
@@ -523,6 +540,15 @@ export const AGENT_CONFIG_FIELDS: ReadonlyArray<AgentConfigFieldDef> = [
     label: 'Branch',
     tier: 'TX',
     help: "Git branch for this agent's workspace; defaults to the agent name.",
+  },
+  {
+    key: 'avatar',
+    control: 'avatar',
+    editabilityKey: 'name',
+    tab: 'general',
+    label: 'Avatar',
+    tier: 'T0',
+    help: 'Auto lets the Hub assign a unique Pocket Bot for this project, or choose a specific character and finish.',
   },
   {
     key: 'config.model',
@@ -989,6 +1015,13 @@ export class ScionAgentConfigForm extends LitElement {
   @state() private autoExpose: AutoExposeDraft | null = null;
   @state() private envEntries: EnvEntry[] | null = null;
   @state() private labelEntries: Array<{ key: string; value: string }> | null = null;
+  @state() private avatarDraft: {
+    family: string;
+    version?: string;
+    body: string;
+    palette: string;
+  } | null = null;
+  private unsubscribeAvatarCatalog: (() => void) | null = null;
   @state() private mcpServersDraft: Record<string, AgentMCPServerConfig> | null = null;
   @state() private mcpServersErrors: string[] = [];
   @state() private skillRows: Array<{ uri: string; error?: string | undefined }> = [];
@@ -1104,6 +1137,8 @@ export class ScionAgentConfigForm extends LitElement {
         return this.envEntries !== null;
       case 'labels':
         return this.labelEntries !== null;
+      case 'avatar':
+        return this.avatarDraft !== null;
       case 'mcp-servers':
         return this.mcpServersDraft !== null;
       case 'fixed':
@@ -1288,6 +1323,19 @@ export class ScionAgentConfigForm extends LitElement {
           }
           break;
         }
+        case 'avatar': {
+          if (this.avatarDraft) {
+            out.avatar = {
+              family: this.avatarDraft.family,
+              ...(this.avatarDraft.version && this.avatarDraft.family !== 'pocket-bots'
+                ? { version: this.avatarDraft.version }
+                : {}),
+              body: this.avatarDraft.body,
+              palette: this.avatarDraft.palette,
+            };
+          }
+          break;
+        }
         case 'gcp-identity': {
           const v = this.gcpIdentity?.toRequest();
           if (v) out.gcp_identity = v;
@@ -1393,6 +1441,7 @@ export class ScionAgentConfigForm extends LitElement {
     this.autoExpose = null;
     this.envEntries = null;
     this.labelEntries = null;
+    this.avatarDraft = null;
     this.mcpServersDraft = null;
     this.mcpServersErrors = [];
     this.skillRows = [];
@@ -1457,6 +1506,8 @@ export class ScionAgentConfigForm extends LitElement {
     super.disconnectedCallback();
     this.unsubscribeGcp?.();
     this.unsubscribeGcp = null;
+    this.unsubscribeAvatarCatalog?.();
+    this.unsubscribeAvatarCatalog = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
       window.removeEventListener('pagehide', this.boundOnPageHide);
@@ -1861,6 +1912,9 @@ export class ScionAgentConfigForm extends LitElement {
       case 'suspend-policy':
         control = this.renderSuspendPolicy(f, off, d, id);
         break;
+      case 'avatar':
+        control = this.renderAvatar(off, id);
+        break;
       case 'resources':
         control = this.renderResources(off, st.disposition === 'held');
         break;
@@ -1982,6 +2036,192 @@ export class ScionAgentConfigForm extends LitElement {
    * Never suspend toggle: switches between "never" and "auto" (T0 metadata,
    * immediate in any phase).
    */
+  private selectAvatarFamily(familyId: string): void {
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || pack.bodyIds.length === 0) return;
+    const firstBody = pack.bodies[pack.bodyIds[0]];
+    const palette = firstBody.defaultFinish || pack.paletteIds[0] || '';
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === firstBody.id &&
+      existing.finish === palette
+    ) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body: firstBody.id,
+        palette,
+      };
+    }
+    this.emitChange();
+  }
+
+  private selectAvatarBody(body: string): void {
+    if (!body) {
+      this.avatarDraft = null;
+      this.emitChange();
+      return;
+    }
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const familyId = this.avatarDraft?.family ?? existing?.family ?? 'pocket-bots';
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || !pack.bodies[body]) return;
+    const bodyDef = pack.bodies[body];
+    const currentPal = this.avatarDraft?.palette ?? existing?.finish ?? '';
+    const palette = currentPal && pack.palettes[currentPal] ? currentPal : bodyDef.defaultFinish;
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === body &&
+      existing.finish === palette
+    ) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body,
+        palette,
+      };
+    }
+    this.emitChange();
+  }
+
+  private selectAvatarFinish(palette: string): void {
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const familyId = this.avatarDraft?.family ?? existing?.family ?? 'pocket-bots';
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || !pack.palettes[palette]) return;
+    const body = this.avatarDraft?.body ?? existing?.body ?? pack.bodyIds[0] ?? 'pip';
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === body &&
+      existing.finish === palette
+    ) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body,
+        palette,
+      };
+    }
+    this.emitChange();
+  }
+
+  private renderAvatar(off: boolean, id: string): TemplateResult {
+    if (!this.unsubscribeAvatarCatalog) {
+      this.unsubscribeAvatarCatalog = subscribeAvatarCatalog(() => this.requestUpdate());
+      void ensureAvatarCatalogLoaded();
+    }
+    const branding = getBranding();
+    const hubAvatarsOff = !branding?.agentAvatars || branding.agentAvatars === 'off';
+    const families = getInstalledFamilyPacks();
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    const activeFamily =
+      this.avatarDraft?.family ??
+      existing?.family ??
+      (branding?.agentAvatars &&
+      branding.agentAvatars !== 'off' &&
+      branding.agentAvatars !== 'mix' &&
+      getCompiledAvatarPack(branding.agentAvatars)
+        ? branding.agentAvatars
+        : 'pocket-bots');
+    const pack = getCompiledAvatarPack(activeFamily) ?? getCompiledAvatarPack('pocket-bots')!;
+    const activeBody = this.avatarDraft?.body ?? existing?.body ?? '';
+    const activeFinish = this.avatarDraft?.palette ?? existing?.finish ?? '';
+    const autoLabel = this.mode === 'edit' && existing ? 'Keep current' : 'Auto (assigned by Hub)';
+    const activeBodyDef = activeBody ? pack.bodies[activeBody] : undefined;
+
+    return html`
+      <div class="avatar-picker" data-testid="avatar-picker">
+        <div
+          class="avatar-preview ${activeBody ? 'has-avatar' : ''}"
+          title=${activeBodyDef ? activeBodyDef.name : autoLabel}
+        >
+          ${activeBody && activeFinish
+            ? html`<scion-agent-avatar
+                family=${pack.packId}
+                version=${pack.contentVersion}
+                body=${activeBody}
+                finish=${activeFinish}
+                .manifest=${!this.avatarDraft && existing?.manifest ? existing.manifest : null}
+                placement="conversation"
+                size="56"
+                state="static"
+              ></scion-agent-avatar>`
+            : html`<sl-icon name="cpu" aria-hidden="true"></sl-icon>`}
+        </div>
+        <div class="avatar-picker-controls">
+          ${families.length > 1
+            ? html`
+                <sl-select
+                  label="Family"
+                  size="small"
+                  hoist
+                  .value=${pack.packId}
+                  ?disabled=${off}
+                  @sl-change=${(e: Event) =>
+                    this.selectAvatarFamily((e.target as HTMLElement & { value: string }).value)}
+                >
+                  ${families.map(
+                    (fam) => html`<sl-option value=${fam.packId}>${fam.displayName}</sl-option>`
+                  )}
+                </sl-select>
+              `
+            : nothing}
+          <sl-select
+            id=${id}
+            label="Character"
+            size="small"
+            hoist
+            .value=${activeBody}
+            ?disabled=${off}
+            @sl-change=${(e: Event) =>
+              this.selectAvatarBody((e.target as HTMLElement & { value: string }).value)}
+          >
+            <sl-option value="">${autoLabel}</sl-option>
+            ${pack.bodyIds.map(
+              (bodyId) => html`<sl-option value=${bodyId}>${pack.bodies[bodyId].name}</sl-option>`
+            )}
+          </sl-select>
+          <div class="avatar-finish-row" role="group" aria-label="Avatar finish">
+            ${pack.paletteIds.map(
+              (finishId) => html`
+                <button
+                  type="button"
+                  class="avatar-finish-btn ${activeFinish === finishId ? 'selected' : ''}"
+                  aria-pressed=${activeFinish === finishId ? 'true' : 'false'}
+                  ?disabled=${off}
+                  @click=${() => this.selectAvatarFinish(finishId)}
+                >
+                  <span
+                    class="avatar-finish-dot"
+                    style="background:${pack.palettes[finishId].enamel}"
+                    aria-hidden="true"
+                  ></span>
+                  <span>${pack.palettes[finishId].label}</span>
+                </button>
+              `
+            )}
+          </div>
+          ${hubAvatarsOff
+            ? html`<span class="hint" data-testid="avatar-picker-hub-off">
+                Hub agent avatars are currently Off in Appearance settings. Selections are saved and
+                will appear once avatars are enabled.
+              </span>`
+            : nothing}
+        </div>
+      </div>
+    `;
+  }
+
   private renderSuspendPolicy(
     f: AgentConfigFieldDef,
     off: boolean,
@@ -2863,308 +3103,397 @@ export class ScionAgentConfigForm extends LitElement {
       : nothing}`;
   }
 
-  static override styles = css`
-    ${assignStatusStyles}
-    :host {
-      display: block;
-    }
-    sl-tab-group {
-      --indicator-color: var(--scion-primary, #3b82f6);
-    }
-    sl-tab::part(base) {
-      padding-inline: var(--sl-spacing-x-small, 0.5rem);
-    }
-    sl-tab-group::part(body) {
-      padding-top: 1.25rem;
-    }
-    .summary {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin-bottom: 1rem;
-    }
-    .chip {
-      font-size: var(--sl-font-size-small);
-      padding: 0.125rem 0.625rem;
-      border-radius: var(--sl-border-radius-pill);
-      border: 1px solid var(--sl-color-neutral-300);
-      background: var(--sl-color-neutral-50);
-    }
-    .chip-now,
-    .chip-immediate {
-      border-color: var(--sl-color-success-300);
-      background: var(--sl-color-success-50);
-    }
-    .chip-held,
-    .chip-reincarnate {
-      border-color: var(--sl-color-warning-300);
-      background: var(--sl-color-warning-50);
-    }
-    .group {
-      margin-bottom: 1.25rem;
-    }
-    .group h3 {
-      font-size: var(--sl-font-size-medium);
-      margin: 0 0 0.75rem;
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-    }
-    .field {
-      margin-bottom: 1rem;
-    }
-    .label {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-weight: var(--sl-font-weight-semibold);
-      margin-bottom: 0.25rem;
-    }
-    .edited {
-      font-size: var(--sl-font-size-x-small);
-      font-weight: normal;
-      color: var(--sl-color-primary-600);
-    }
-    .row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-    .row sl-input,
-    .row sl-select:not(.alias),
-    .row sl-textarea,
-    .row sl-range {
-      flex: 1 1 auto;
-      max-width: 28rem;
-    }
-    .row sl-select.alias {
-      width: 9rem;
-    }
-    .range-value {
-      min-width: 2rem;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 0.5rem 1rem;
-      max-width: 36rem;
-    }
-    .sub {
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    .sub-label {
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-neutral-700);
-    }
-    .auto-expose-sub {
-      margin-top: 0.5rem;
-    }
-    .label-row {
-      display: flex;
-      gap: 0.5rem;
-      margin-bottom: 0.5rem;
-      align-items: center;
-    }
-    .label-row sl-input {
-      flex: 1;
-    }
-    .skills-help {
-      margin: 0 0 0.75rem;
-    }
-    .skill-row-group {
-      margin-bottom: 0.75rem;
-    }
-    .skill-row {
-      display: flex;
-      gap: 0.5rem;
-      align-items: flex-end;
-    }
-    .skill-row sl-input {
-      flex: 1;
-    }
-    .skill-row-error {
-      margin-top: 0.25rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-danger-600);
-    }
-    .status,
-    .hint,
-    .inherited,
-    .override-note {
-      margin-top: 0.25rem;
-      font-size: var(--sl-font-size-small);
-      color: var(--sl-color-neutral-600);
-    }
-    .status {
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    .status.locked {
-      flex-direction: row;
-      align-items: center;
-      gap: 0.375rem;
-    }
-    .clear-note,
-    .unlimited-note,
-    .override-note,
-    .not-saveable {
-      color: var(--sl-color-warning-700, #b45309);
-    }
-    .subhead {
-      font-size: var(--sl-font-size-small);
-      font-weight: var(--sl-font-weight-semibold);
-      color: var(--sl-color-neutral-700);
-      margin: 0.5rem 0 0.75rem;
-    }
-    .env-readonly {
-      font-size: var(--sl-font-size-small);
-      display: flex;
-      flex-direction: column;
-      gap: 0.125rem;
-    }
-    scion-timezone-picker {
-      flex: 1 1 auto;
-      max-width: 28rem;
-    }
-    .secrets-editor {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
-    .secrets-intro {
-      margin-top: 0;
-    }
-    .secret-row {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-      padding: 0.75rem;
-      border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
-      border-radius: var(--scion-radius, var(--sl-border-radius-medium));
-      background: var(--scion-bg-subtle, var(--sl-color-neutral-50));
-    }
-    .secret-row-top {
-      display: grid;
-      grid-template-columns: 1fr 9.5rem auto;
-      gap: 0.5rem;
-      align-items: end;
-    }
-    .type-label-with-help {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-    }
-    .type-help-icon {
-      font-size: 0.875rem;
-      color: var(--scion-text-muted);
-      cursor: help;
-      vertical-align: middle;
-    }
-    .secret-type-tooltip {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      text-align: left;
-      max-width: 24rem;
-      line-height: 1.4;
-    }
-    .secret-type-tooltip code {
-      font-family: var(--scion-font-mono);
-      font-size: 0.9em;
-    }
-    .secret-row-value {
-      display: flex;
-      align-items: flex-start;
-    }
-    .secret-row-value scion-secret-value-field {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .secret-remove-btn {
-      flex-shrink: 0;
-    }
-    .secrets-footer {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-    }
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      ${assignStatusStyles}
+      :host {
+        display: block;
+      }
+      sl-tab-group {
+        --indicator-color: var(--scion-primary, #3b82f6);
+      }
+      sl-tab::part(base) {
+        padding-inline: var(--sl-spacing-x-small, 0.5rem);
+      }
+      sl-tab-group::part(body) {
+        padding-top: 1.25rem;
+      }
+      .summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+      }
+      .chip {
+        font-size: var(--sl-font-size-small);
+        padding: 0.125rem 0.625rem;
+        border-radius: var(--sl-border-radius-pill);
+        border: 1px solid var(--sl-color-neutral-300);
+        background: var(--sl-color-neutral-50);
+      }
+      .chip-now,
+      .chip-immediate {
+        border-color: var(--sl-color-success-300);
+        background: var(--sl-color-success-50);
+      }
+      .chip-held,
+      .chip-reincarnate {
+        border-color: var(--sl-color-warning-300);
+        background: var(--sl-color-warning-50);
+      }
+      .group {
+        margin-bottom: 1.25rem;
+      }
+      .group h3 {
+        font-size: var(--sl-font-size-medium);
+        margin: 0 0 0.75rem;
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+      }
+      .field {
+        margin-bottom: 1rem;
+      }
+      .label {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-weight: var(--sl-font-weight-semibold);
+        margin-bottom: 0.25rem;
+      }
+      .edited {
+        font-size: var(--sl-font-size-x-small);
+        font-weight: normal;
+        color: var(--sl-color-primary-600);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .row sl-input,
+      .row sl-select:not(.alias),
+      .row sl-textarea,
+      .row sl-range {
+        flex: 1 1 auto;
+        max-width: 28rem;
+      }
+      .row sl-select.alias {
+        width: 9rem;
+      }
+      .range-value {
+        min-width: 2rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.5rem 1rem;
+        max-width: 36rem;
+      }
+      .sub {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      .sub-label {
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-neutral-700);
+      }
+      .auto-expose-sub {
+        margin-top: 0.5rem;
+      }
+      .label-row {
+        display: flex;
+        gap: 0.5rem;
+        margin-bottom: 0.5rem;
+        align-items: center;
+      }
+      .label-row sl-input {
+        flex: 1;
+      }
+      .skills-help {
+        margin: 0 0 0.75rem;
+      }
+      .skill-row-group {
+        margin-bottom: 0.75rem;
+      }
+      .skill-row {
+        display: flex;
+        gap: 0.5rem;
+        align-items: flex-end;
+      }
+      .skill-row sl-input {
+        flex: 1;
+      }
+      .skill-row-error {
+        margin-top: 0.25rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-danger-600);
+      }
+      .status,
+      .hint,
+      .inherited,
+      .override-note {
+        margin-top: 0.25rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--sl-color-neutral-600);
+      }
+      .status {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      .status.locked {
+        flex-direction: row;
+        align-items: center;
+        gap: 0.375rem;
+      }
+      .clear-note,
+      .unlimited-note,
+      .override-note,
+      .not-saveable {
+        color: var(--sl-color-warning-700, #b45309);
+      }
+      .subhead {
+        font-size: var(--sl-font-size-small);
+        font-weight: var(--sl-font-weight-semibold);
+        color: var(--sl-color-neutral-700);
+        margin: 0.5rem 0 0.75rem;
+      }
+      .env-readonly {
+        font-size: var(--sl-font-size-small);
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+      scion-timezone-picker {
+        flex: 1 1 auto;
+        max-width: 28rem;
+      }
+      .secrets-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .secrets-intro {
+        margin-top: 0;
+      }
+      .secret-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.75rem;
+        border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
+        border-radius: var(--scion-radius, var(--sl-border-radius-medium));
+        background: var(--scion-bg-subtle, var(--sl-color-neutral-50));
+      }
+      .secret-row-top {
+        display: grid;
+        grid-template-columns: 1fr 9.5rem auto;
+        gap: 0.5rem;
+        align-items: end;
+      }
+      .type-label-with-help {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+      }
+      .type-help-icon {
+        font-size: 0.875rem;
+        color: var(--scion-text-muted);
+        cursor: help;
+        vertical-align: middle;
+      }
+      .secret-type-tooltip {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        text-align: left;
+        max-width: 24rem;
+        line-height: 1.4;
+      }
+      .secret-type-tooltip code {
+        font-family: var(--scion-font-mono);
+        font-size: 0.9em;
+      }
+      .secret-row-value {
+        display: flex;
+        align-items: flex-start;
+      }
+      .secret-row-value scion-secret-value-field {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .secret-remove-btn {
+        flex-shrink: 0;
+      }
+      .secrets-footer {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+      }
 
-    /* ---- Edit mode: card sections, as on the agent and project settings pages ---- */
-    .group.card {
-      background: var(--scion-surface, #ffffff);
-      border: 1px solid var(--scion-border, #e2e8f0);
-      border-radius: var(--scion-radius-lg, 0.75rem);
-      padding: 1.5rem;
-      margin-bottom: 1.5rem;
-    }
-    .group.card h3 {
-      font-size: 1.125rem;
-      font-weight: 600;
-      color: var(--scion-text, #1e293b);
-      margin: 0 0 1.25rem;
-      padding-bottom: 0.75rem;
-      border-bottom: 1px solid var(--scion-border, #e2e8f0);
-    }
-    /* Short fields pair up on wide screens; long ones take the full row;
+      /* ---- Edit mode: card sections, as on the agent and project settings pages ---- */
+      .group.card {
+        background: var(--scion-surface, #ffffff);
+        border: 1px solid var(--scion-border, #e2e8f0);
+        border-radius: var(--scion-radius-lg, 0.75rem);
+        padding: 1.5rem;
+        margin-bottom: 1.5rem;
+      }
+      .group.card h3 {
+        font-size: 1.125rem;
+        font-weight: 600;
+        color: var(--scion-text, #1e293b);
+        margin: 0 0 1.25rem;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--scion-border, #e2e8f0);
+      }
+      /* Short fields pair up on wide screens; long ones take the full row;
        narrow screens get one column. Each column's minimum is half the row
        less 1.5rem: with the 2rem gap, three columns can never fit, and the
        0.5rem left over keeps two columns from dropping to one when the
        width rounds by a subpixel (fractional widths, 125%/150% scaling). */
-    .group.card .fields {
-      display: grid;
-      grid-template-columns: repeat(
-        auto-fit,
-        minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
-      );
-      gap: 1.25rem 2rem;
-      align-items: start;
-    }
-    .group.card .field {
-      margin-bottom: 0;
-      min-width: 0;
-    }
-    .group.card .field[data-control='textarea'],
-    .group.card .field[data-control='env'],
-    .group.card .field[data-control='labels'],
-    .group.card .field[data-control='resources'],
-    .group.card .field[data-control='suspend-policy'],
-    .group.card .field[data-key^='gcp_identity'],
-    .group.card .subhead {
-      grid-column: 1 / -1;
-    }
-    .group.card .subhead {
-      margin: 0.25rem 0 0;
-    }
-    .group.card .label {
-      font-size: 0.875rem;
-      color: var(--scion-text, #1e293b);
-    }
-    .group.card .row sl-input,
-    .group.card .row sl-select:not(.alias),
-    .group.card .row sl-textarea,
-    .group.card .row sl-range,
-    .group.card scion-timezone-picker {
-      max-width: none;
-    }
-    .group.card .field[data-control='textarea'] .row {
-      align-items: flex-start;
-    }
-    .group.card .grid {
-      max-width: none;
-    }
-    .group.card .status,
-    .group.card .hint,
-    .group.card .inherited,
-    .group.card .sub-label,
-    .group.card .env-readonly {
-      color: var(--scion-text-muted, #64748b);
-    }
-  `;
+      .group.card .fields {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(max(min(100%, 22rem), calc(50% - 1.5rem)), 1fr)
+        );
+        gap: 1.25rem 2rem;
+        align-items: start;
+      }
+      .group.card .field {
+        margin-bottom: 0;
+        min-width: 0;
+      }
+      .group.card .field[data-control='textarea'],
+      .group.card .field[data-control='env'],
+      .group.card .field[data-control='labels'],
+      .group.card .field[data-control='resources'],
+      .group.card .field[data-control='suspend-policy'],
+      .group.card .field[data-key^='gcp_identity'],
+      .group.card .subhead {
+        grid-column: 1 / -1;
+      }
+      .group.card .subhead {
+        margin: 0.25rem 0 0;
+      }
+      .group.card .label {
+        font-size: 0.875rem;
+        color: var(--scion-text, #1e293b);
+      }
+      .group.card .row sl-input,
+      .group.card .row sl-select:not(.alias),
+      .group.card .row sl-textarea,
+      .group.card .row sl-range,
+      .group.card scion-timezone-picker {
+        max-width: none;
+      }
+      .group.card .field[data-control='textarea'] .row {
+        align-items: flex-start;
+      }
+      .group.card .grid {
+        max-width: none;
+      }
+      .group.card .status,
+      .group.card .hint,
+      .group.card .inherited,
+      .group.card .sub-label,
+      .group.card .env-readonly {
+        color: var(--scion-text-muted, #64748b);
+      }
+
+      .avatar-picker {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.875rem;
+        flex-wrap: wrap;
+      }
+
+      .avatar-preview {
+        width: 64px;
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px dashed var(--scion-border, #cbd5e1);
+        border-radius: var(--scion-radius, 6px);
+        background: var(--scion-bg-subtle, #f8fafc);
+        color: var(--scion-text-muted, #64748b);
+        flex-shrink: 0;
+      }
+
+      .avatar-preview.has-avatar {
+        border-style: solid;
+      }
+
+      .avatar-preview sl-icon {
+        font-size: 1.5rem;
+      }
+
+      .avatar-picker-controls {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        flex: 1 1 14rem;
+        min-width: 0;
+      }
+
+      .avatar-finish-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+
+      .avatar-finish-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.25rem 0.5rem;
+        border: 1px solid var(--scion-border, #cbd5e1);
+        border-radius: var(--scion-radius-sm, 4px);
+        background: var(--scion-surface, #ffffff);
+        color: var(--scion-text, #1e293b);
+        font-size: 0.8125rem;
+        font-family: inherit;
+        cursor: pointer;
+        transition:
+          border-color 0.15s ease,
+          background 0.15s ease;
+      }
+
+      .avatar-finish-btn:hover:not(:disabled) {
+        background: var(--scion-bg-subtle, #f1f5f9);
+      }
+
+      .avatar-finish-btn.selected {
+        border-color: var(--scion-primary, #3b82f6);
+        background: var(--scion-primary-tint, #eff6ff);
+        font-weight: 600;
+      }
+
+      .avatar-finish-btn:focus-visible {
+        outline: 2px solid var(--scion-primary, #3b82f6);
+        outline-offset: 1px;
+      }
+
+      .avatar-finish-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .avatar-finish-dot {
+        width: 0.625rem;
+        height: 0.625rem;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+    `,
+  ];
 }
 
 /** The value of a touched count limit: null clears, 0 is Unlimited. */

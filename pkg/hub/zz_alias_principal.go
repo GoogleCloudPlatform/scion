@@ -82,6 +82,8 @@ const (
 	ScopeIdentityToken                = principal.ScopeIdentityToken
 	ScopeProjectArtifactRead          = principal.ScopeProjectArtifactRead
 	ScopeProjectArtifactRequestReview = principal.ScopeProjectArtifactRequestReview
+	ScopeProjectArtifactAppPublish    = principal.ScopeProjectArtifactAppPublish
+	ScopeProjectArtifactAppRespond    = principal.ScopeProjectArtifactAppRespond
 	ScopeProjectArtifactWrite         = principal.ScopeProjectArtifactWrite
 	ScopeProjectRead                  = principal.ScopeProjectRead
 	ScopeProjectSecretRead            = principal.ScopeProjectSecretRead

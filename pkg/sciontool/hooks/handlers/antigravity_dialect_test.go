@@ -452,7 +452,7 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 		event, err := md.Parse(map[string]interface{}{
 			"hookEventName":  "SessionStart",
 			"conversationId": "conv-sess-1",
-			"modelName":      "gemini-4-hydrogen-medium",
+			"modelName":      "gemini-helium-medium",
 		})
 		if err != nil {
 			t.Fatalf("Parse(SessionStart): %v", err)
@@ -463,8 +463,8 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 		if event.Data.SessionID != "conv-sess-1" {
 			t.Errorf("SessionID = %q, want conv-sess-1", event.Data.SessionID)
 		}
-		if event.Data.Model != "gemini-4-hydrogen-medium" {
-			t.Errorf("Model = %q, want gemini-4-hydrogen-medium", event.Data.Model)
+		if event.Data.Model != "gemini-helium-medium" {
+			t.Errorf("Model = %q, want gemini-helium-medium", event.Data.Model)
 		}
 		resp := md.Response("SessionStart")
 		if resp == nil || len(resp) != 0 {
@@ -519,7 +519,7 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 			event, err := md.Parse(map[string]interface{}{
 				"hookEventName":  "PreInvocation",
 				"conversationId": "conv-prompt-1",
-				"modelName":      "gemini-4-hydrogen-medium",
+				"modelName":      "gemini-helium-medium",
 				"invocationNum":  invNum,
 				"lastUserInput":  "Read hello.txt",
 			})
@@ -593,7 +593,7 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 		event, err := md.Parse(map[string]interface{}{
 			"hookEventName":  "SessionStart",
 			"conversationId": "conv-span-1",
-			"modelName":      "gemini-4-hydrogen-medium",
+			"modelName":      "gemini-helium-medium",
 		})
 		if err != nil {
 			t.Fatalf("Parse(SessionStart): %v", err)
@@ -616,8 +616,8 @@ func TestAntigravityDialect_SessionStartAndRichFields(t *testing.T) {
 		if attrs["session_id"] != "conv-span-1" {
 			t.Errorf("span session_id = %q, want conv-span-1", attrs["session_id"])
 		}
-		if attrs["model"] != "gemini-4-hydrogen-medium" {
-			t.Errorf("span model = %q, want gemini-4-hydrogen-medium", attrs["model"])
+		if attrs["model"] != "gemini-helium-medium" {
+			t.Errorf("span model = %q, want gemini-helium-medium", attrs["model"])
 		}
 	})
 }

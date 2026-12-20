@@ -1,0 +1,287 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gemini
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+const sendAgentMessageToolName = "send_agent_message"
+
+// --- Client -> Gemini Live BidiGenerateContent wire envelopes (unexported) ---
+
+type setupEnvelope struct {
+	Setup setupPayload `json:"setup"`
+}
+
+type setupPayload struct {
+	Model                    string                   `json:"model"`
+	SystemInstruction        *wireContent             `json:"systemInstruction,omitempty"`
+	Tools                    []wireTool               `json:"tools,omitempty"`
+	GenerationConfig         *wireGenerationConfig    `json:"generationConfig,omitempty"`
+	RealtimeInputConfig      *wireRealtimeInputConfig `json:"realtimeInputConfig,omitempty"`
+	OutputAudioTranscription *wireEmptyObject         `json:"outputAudioTranscription,omitempty"`
+}
+
+type wireEmptyObject struct{}
+
+type wireGenerationConfig struct {
+	ResponseModalities []string            `json:"responseModalities,omitempty"`
+	ThinkingConfig     *wireThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+type wireThinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+}
+
+type wireRealtimeInputConfig struct {
+	AutomaticActivityDetection *wireAutomaticActivityDetection `json:"automaticActivityDetection,omitempty"`
+}
+
+type wireAutomaticActivityDetection struct {
+	Disabled bool `json:"disabled"`
+}
+
+type wireTool struct {
+	FunctionDeclarations []wireFunctionDeclaration `json:"functionDeclarations,omitempty"`
+}
+
+type wireFunctionDeclaration struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+type clientContentEnvelope struct {
+	ClientContent clientContentPayload `json:"clientContent"`
+}
+
+type clientContentPayload struct {
+	Turns        []wireContent `json:"turns"`
+	TurnComplete bool          `json:"turnComplete"`
+}
+
+type toolResponseEnvelope struct {
+	ToolResponse toolResponsePayload `json:"toolResponse"`
+}
+
+type toolResponsePayload struct {
+	FunctionResponses []wireFunctionResponse `json:"functionResponses"`
+}
+
+type wireFunctionResponse struct {
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Response map[string]any `json:"response"`
+}
+
+type wireContent struct {
+	Role  string     `json:"role,omitempty"`
+	Parts []wirePart `json:"parts,omitempty"`
+}
+
+type wirePart struct {
+	Text       string      `json:"text,omitempty"`
+	InlineData *wireBlob   `json:"inlineData,omitempty"`
+	FileData   interface{} `json:"fileData,omitempty"`
+}
+
+type wireBlob struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// --- Gemini Live -> Client wire envelopes (unexported) ---
+
+type serverEnvelope struct {
+	SetupComplete *json.RawMessage      `json:"setupComplete,omitempty"`
+	ServerContent *serverContentPayload `json:"serverContent,omitempty"`
+	ToolCall      *toolCallPayload      `json:"toolCall,omitempty"`
+	GoAway        *goAwayPayload        `json:"goAway,omitempty"`
+}
+
+type serverContentPayload struct {
+	ModelTurn           *wireContent       `json:"modelTurn,omitempty"`
+	TurnComplete        bool               `json:"turnComplete,omitempty"`
+	Interrupted         bool               `json:"interrupted,omitempty"`
+	OutputTranscription *wireTranscription `json:"outputTranscription,omitempty"`
+}
+
+type wireTranscription struct {
+	Text string `json:"text,omitempty"`
+}
+
+type toolCallPayload struct {
+	FunctionCalls []wireFunctionCall `json:"functionCalls,omitempty"`
+}
+
+type wireFunctionCall struct {
+	ID   string         `json:"id"`
+	Name string         `json:"name"`
+	Args map[string]any `json:"args,omitempty"`
+}
+
+type goAwayPayload struct {
+	TimeLeft string `json:"timeLeft,omitempty"`
+}
+
+// directoryEntry is the sanitized agent projection shared with the model.
+// It deliberately omits authorization flags so the Hub remains the sole
+// enforcement authority.
+type directoryEntry struct {
+	AgentID     string `json:"agent_id"`
+	Project     string `json:"project"`
+	DisplayName string `json:"display_name,omitempty"`
+	Role        string `json:"role,omitempty"`
+}
+
+func buildSetupEnvelope(cfg Config) setupEnvelope {
+	modelName := cfg.Model
+	if !strings.HasPrefix(modelName, "models/") {
+		modelName = "models/" + modelName
+	}
+
+	return setupEnvelope{
+		Setup: setupPayload{
+			Model: modelName,
+			SystemInstruction: &wireContent{
+				Parts: []wirePart{{Text: buildSystemInstruction(cfg)}},
+			},
+			Tools: []wireTool{
+				{
+					FunctionDeclarations: []wireFunctionDeclaration{
+						{
+							Name:        sendAgentMessageToolName,
+							Description: "Route a message to a Scion project agent through the Hub. The Hub is authoritative for resolution, authorization, and delivery receipts.",
+							Parameters: map[string]any{
+								"type": "OBJECT",
+								"properties": map[string]any{
+									"target_hint": map[string]any{
+										"type":        "STRING",
+										"description": "Target agent identifier or role hint from the user's request.",
+									},
+									"project_hint": map[string]any{
+										"type":        "STRING",
+										"description": "Optional project identifier if the user specified or disambiguated a project.",
+									},
+									"body": map[string]any{
+										"type":        "STRING",
+										"description": "The message body to send to the agent.",
+									},
+								},
+								"required": []string{"target_hint", "body"},
+							},
+						},
+					},
+				},
+			},
+			GenerationConfig: &wireGenerationConfig{
+				ResponseModalities: []string{"AUDIO"},
+				ThinkingConfig: &wireThinkingConfig{
+					ThinkingLevel: cfg.ThinkingLevel,
+				},
+			},
+			RealtimeInputConfig: &wireRealtimeInputConfig{
+				AutomaticActivityDetection: &wireAutomaticActivityDetection{
+					Disabled: true,
+				},
+			},
+			OutputAudioTranscription: &wireEmptyObject{},
+		},
+	}
+}
+
+func buildSystemInstruction(cfg Config) string {
+	var b strings.Builder
+	b.WriteString("You are the Scion Voice Mode live assistant operating in turn-based mode.\n")
+	b.WriteString("Hard behavioral rules:\n")
+	b.WriteString("1. Quiet routing: when calling send_agent_message, do NOT speak a preamble claiming the message was sent or the agent was contacted before the Hub returns a toolResponse receipt.\n")
+	b.WriteString("2. Ambiguous clarification: when multiple agents could match and no unambiguous project context resolves it, ask a concise clarification question immediately without calling send_agent_message.\n")
+	b.WriteString("3. Receipt semantics: NEVER state or imply a send succeeded before an accepted Hub receipt. An accepted receipt permits saying 'sent', NEVER that the recipient 'read' or 'saw' it. A denied receipt must state the refusal without claiming success. An unknown receipt must state that delivery status is unknown while being reconciled.\n")
+	b.WriteString("4. Delayed replies: when asked to speak an incoming agent reply summary, speak the attributed summary clearly and NEVER invoke any tools.\n")
+
+	if len(cfg.Directory) > 0 {
+		entries := make([]directoryEntry, 0, len(cfg.Directory))
+		for _, a := range cfg.Directory {
+			entries = append(entries, directoryEntry{
+				AgentID:     a.AgentID,
+				Project:     a.Project,
+				DisplayName: a.DisplayName,
+				Role:        a.Role,
+			})
+		}
+		if raw, err := json.Marshal(entries); err == nil {
+			b.WriteString("Directory: ")
+			b.Write(raw)
+			b.WriteByte('\n')
+		}
+	}
+	if p := strings.TrimSpace(cfg.DefaultProject); p != "" {
+		fmt.Fprintf(&b, "ActiveProjectContext: %s\n", p)
+	}
+	return b.String()
+}
+
+func buildToolResponseMap(receipt voiceproto.ToolResultMessage) map[string]any {
+	resp := map[string]any{
+		"request_id": receipt.RequestID,
+		"outcome":    string(receipt.Outcome),
+	}
+	if receipt.MessageID != "" {
+		resp["message_id"] = receipt.MessageID
+	}
+	if receipt.Recipient != "" {
+		resp["recipient"] = receipt.Recipient
+	}
+	if receipt.Project != "" {
+		resp["project"] = receipt.Project
+	}
+	if receipt.Reason != "" {
+		resp["reason"] = receipt.Reason
+	}
+	if len(receipt.Candidates) > 0 {
+		cands := make([]map[string]any, 0, len(receipt.Candidates))
+		for _, c := range receipt.Candidates {
+			entry := map[string]any{
+				"agent_id": c.AgentID,
+				"project":  c.Project,
+			}
+			if c.DisplayName != "" {
+				entry["display_name"] = c.DisplayName
+			}
+			cands = append(cands, entry)
+		}
+		resp["candidates"] = cands
+	}
+	return resp
+}
+
+func stringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
+}

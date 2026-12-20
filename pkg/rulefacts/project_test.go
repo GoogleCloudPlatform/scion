@@ -1782,3 +1782,76 @@ func TestActivation_MapDeepCopyImmutable(t *testing.T) {
 	assert.Equal(t, "v", m2["sender"].(map[string]any)["attributes"].(map[string]any)["labels"].(map[string]string)["k"])
 	assert.Equal(t, "a-2", m2["mentions"].(map[string]any)["agent_ids"].([]string)[0])
 }
+
+func TestFromMessage_ReplyIntentPreservesRequestForAgentRecipient(t *testing.T) {
+	sender := rulefacts.EndFromUser(rulefacts.UserInput{
+		ID: "user-1", Slug: "alice@example.com", DisplayName: "Alice", ProjectID: "proj-1",
+	})
+	recipAgent := rulefacts.EndFromAgentWithLookup(
+		rulefacts.AgentInput{ID: "agent-1", Slug: "reviewer", Name: "Reviewer", ProjectID: "proj-1"},
+		nil,
+		func() (string, rulefacts.TemplateLookupStatus) { return "default", rulefacts.TemplateLookupOK },
+	)
+	recipUser := rulefacts.EndFromUser(rulefacts.UserInput{
+		ID: "user-2", Slug: "bob@example.com", DisplayName: "Bob", ProjectID: "proj-1",
+	})
+	conv := &rulefacts.ConversationInfo{
+		Ref: "conv:conv-1", ID: "conv-1", Kind: "group", Surface: "telegram", ProjectID: "proj-1", AgentCount: 1, UserCount: 2,
+	}
+
+	tests := []struct {
+		name         string
+		recipient    string
+		recipientEnd *rulefacts.End
+		wantIntent   rulefacts.TextIntent
+	}{
+		{
+			name:         "agent RecipientEnd with empty Recipient preserves request",
+			recipient:    "",
+			recipientEnd: &recipAgent,
+			wantIntent:   rulefacts.IntentRequest,
+		},
+		{
+			name:         "agent-prefixed Recipient with agent RecipientEnd preserves request",
+			recipient:    "agent:agent-1",
+			recipientEnd: &recipAgent,
+			wantIntent:   rulefacts.IntentRequest,
+		},
+		{
+			name:         "agent-prefixed Recipient with nil RecipientEnd preserves request",
+			recipient:    "agent:reviewer",
+			recipientEnd: nil,
+			wantIntent:   rulefacts.IntentRequest,
+		},
+		{
+			name:         "user Recipient and user RecipientEnd maps to inform",
+			recipient:    "user:user-2",
+			recipientEnd: &recipUser,
+			wantIntent:   rulefacts.IntentInform,
+		},
+		{
+			name:         "empty Recipient and nil RecipientEnd maps to inform",
+			recipient:    "",
+			recipientEnd: nil,
+			wantIntent:   rulefacts.IntentInform,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
+				ID:           "msg-reply-1",
+				Type:         messages.TypeReply,
+				Sender:       "user:user-1",
+				SenderID:     "user-1",
+				Recipient:    tt.recipient,
+				Body:         "yes, deploy it",
+				BodySource:   rulefacts.BodySourcePersisted,
+				SenderEnd:    &sender,
+				RecipientEnd: tt.recipientEnd,
+			}, conv, rulefacts.DeliveryInfo{Surface: "group_post", Via: "explicit"})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantIntent, facts.Message.Intent)
+		})
+	}
+}

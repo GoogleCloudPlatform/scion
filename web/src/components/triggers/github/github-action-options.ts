@@ -25,6 +25,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { autoResizeTextareaStyles } from '../../shared/styles.js';
 import type { ProjectAgentOption, TriggerActionSpec } from '../types.js';
 import { createDefaultDispatchAction } from '../action-editor.js';
 import '../action-editor.js';
@@ -59,39 +60,42 @@ export class ScionGithubActionOptions extends LitElement {
   @property({ type: String })
   suggestedAckBody = '';
 
-  static override styles = css`
-    :host {
-      display: block;
-    }
+  static override styles = [
+    autoResizeTextareaStyles,
+    css`
+      :host {
+        display: block;
+      }
 
-    .extras-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-      margin-top: 0.75rem;
-    }
+      .extras-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        margin-top: 0.75rem;
+      }
 
-    .dispatch-extras-card {
-      padding: 0.75rem;
-      background: var(--scion-bg-subtle);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius);
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
+      .dispatch-extras-card {
+        padding: 0.75rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
 
-    .extras-title {
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--scion-text);
-    }
+      .extras-title {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--scion-text);
+      }
 
-    .field-error {
-      font-size: 0.75rem;
-      color: var(--sl-color-danger-700);
-    }
-  `;
+      .field-error {
+        font-size: 0.75rem;
+        color: var(--sl-color-danger-700);
+      }
+    `,
+  ];
 
   private emitActions(next: TriggerActionSpec[]): void {
     this.actions = next;

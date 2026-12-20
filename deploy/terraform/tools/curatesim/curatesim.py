@@ -135,15 +135,15 @@ def extract_temp_tables(sql: str) -> dict[str, str]:
     return tables
 
 
-def extract_in_tx_changed_run_ids_query(sql: str) -> str:
-    """Extract the in-transaction SET changed_run_ids = ARRAY(<SELECT>); query verbatim."""
+def extract_curated_delete_where(sql: str) -> str:
+    """Extract the WHERE predicate of the transactional DELETE FROM curated_usage_records."""
     clean = strip_comments(sql)
     m = re.search(
-        r"SET\s+changed_run_ids\s*=\s*ARRAY\s*\((.*?)\)\s*;",
+        r"DELETE\s+FROM\s+`[^`]+\.curated_usage_records`\s+AS\s+T\s+WHERE\s+(.*?);",
         clean,
         re.IGNORECASE | re.DOTALL,
     )
-    assert m is not None, "Could not extract in-transaction SET changed_run_ids = ARRAY(...) query"
+    assert m is not None, "Could not extract transactional DELETE FROM curated_usage_records WHERE clause"
     return m.group(1).strip()
 
 
@@ -307,7 +307,7 @@ class CurateSimulator:
         self.opts = AnalyzerOptions(language_options=self.lang)
         self.funcs = extract_temp_functions(rendered_sql)
         self.temp_queries = extract_temp_tables(rendered_sql)
-        self.in_tx_changed_query = extract_in_tx_changed_run_ids_query(rendered_sql)
+        self.curated_delete_where = extract_curated_delete_where(rendered_sql)
         self.watermark_using_query = extract_watermark_using_query(rendered_sql)
         self.schemas: dict[str, list[tuple[str, Any]]] = {}
         for p in SCHEMAS_DIR.glob("*.json"):
@@ -391,9 +391,6 @@ class CurateSimulator:
             "max_le_pt": ts,
             "min_ue_event_ts": ts,
             "min_le_event_ts": ts,
-            "candidate_run_ids": "['run-1']",
-            "eligible_run_ids": "['run-1']",
-            "changed_run_ids": "['run-1']",
             "min_eligible_inv_pt": ts,
         }
 
@@ -434,7 +431,16 @@ class CurateSimulator:
             Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
             if_count += 1
 
-        # 4. Analyze every DML MERGE statement (all 7 targets inside BEGIN TRANSACTION).
+        # 4. Analyze every DML DELETE statement (inside BEGIN TRANSACTION).
+        delete_targets: list[str] = []
+        for m in re.finditer(r"(DELETE\s+FROM\s+`.*?);", clean, re.S):
+            q = prep(m.group(1))
+            tgt_m = re.search(r"DELETE\s+FROM\s+`([a-z0-9_]+)`", q)
+            assert tgt_m is not None
+            Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
+            delete_targets.append(tgt_m.group(1))
+
+        # 5. Analyze every DML MERGE statement (all 7 targets inside BEGIN TRANSACTION).
         merge_targets: list[str] = []
         for m in re.finditer(r"(MERGE\s+`.*?);", clean, re.S):
             q = prep(m.group(1))
@@ -443,13 +449,17 @@ class CurateSimulator:
             Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
             merge_targets.append(tgt_m.group(1))
 
-        assert temp_count == 14, f"Expected 14 temp tables, analyzed {temp_count}"
-        assert set_count == 14, f"Expected 14 SET statements, analyzed {set_count}"
+        assert temp_count == 16, f"Expected 16 temp tables, analyzed {temp_count}"
+        assert set_count == 11, f"Expected 11 SET statements, analyzed {set_count}"
         assert if_count >= 5, f"Expected >= 5 IF guards, analyzed {if_count}"
+        assert delete_targets == ["curated_usage_records"], (
+            f"Expected 1 DELETE target (curated_usage_records), analyzed {delete_targets}"
+        )
         assert len(merge_targets) == 7, f"Expected 7 MERGE statements, analyzed {len(merge_targets)}"
         print(
             f"[PASS] Full per-statement ZetaSQL analysis: {temp_count} temp tables, "
-            f"{set_count} SETs, {if_count} IF guards, {len(merge_targets)} DML MERGEs "
+            f"{set_count} SETs, {if_count} IF guards, {len(delete_targets)} DML DELETE "
+            f"({', '.join(delete_targets)}), {len(merge_targets)} DML MERGEs "
             f"({', '.join(merge_targets)})"
         )
 
@@ -492,8 +502,6 @@ class CurateSimulator:
             "inv_watermark": ts_literal(inv_watermark),
             "rec_watermark": ts_literal(rec_watermark),
             "max_inv_pt": ts_literal(None),
-            "candidate_run_ids": sql_literal([]),
-            "eligible_run_ids": sql_literal([]),
             "min_eligible_inv_pt": ts_literal(None),
         }
 
@@ -509,7 +517,7 @@ class CurateSimulator:
             tables[name] = (cols, tc)
             return rows
 
-        # Execute the exact 12 release-swap temp-table queries extracted from curate.sql.tftpl.
+        # Execute the exact 13 release-swap temp-table queries extracted from curate.sql.tftpl.
         recent_inv = exec_temp("recent_inventory_runs")
         exec_temp("recent_record_runs")
 
@@ -517,11 +525,10 @@ class CurateSimulator:
         if inv_pts:
             vars_map["max_inv_pt"] = ts_literal(max(inv_pts))
 
-        cand_rows = exec_temp("candidate_runs")
-        vars_map["candidate_run_ids"] = sql_literal([r["run_id"] for r in cand_rows])
+        exec_temp("candidate_run_ids")
 
         elig_rows = exec_temp("eligible_inventories")
-        vars_map["eligible_run_ids"] = sql_literal(sorted({r["run_id"] for r in elig_rows}))
+        exec_temp("eligible_run_ids")
         elig_pts = [r["inv_pt"] for r in elig_rows if r["inv_pt"] is not None]
         if elig_pts:
             vars_map["min_eligible_inv_pt"] = ts_literal(min(elig_pts))
@@ -537,16 +544,16 @@ class CurateSimulator:
 
         # O2: Simulate concurrent commit to run_release_active between staging
         # and transaction start, then execute the verbatim in-transaction
-        # changed_run_ids strictly-newer recheck query in ZetaSQL.
+        # CREATE TEMP TABLE changed_run_ids strictly-newer recheck query in ZetaSQL.
         live_active = concurrent_active_override if concurrent_active_override is not None else active
         tables["run_release_active"] = (
             self.schemas["run_release_active"],
             self._rows_to_tc(self.schemas["run_release_active"], live_active),
         )
-        _, _, changed_rows = self._run_select(subst_vars(self.in_tx_changed_query), tables)
+        changed_rows = exec_temp("changed_run_ids")
         changed_run_ids = {r["run_id"] for r in changed_rows}
 
-        # Driver-applied MERGE state transitions (matching Part 4a & 4b of curate.sql.tftpl).
+        # Driver-applied DML state transitions (matching Part 4a & 4b of curate.sql.tftpl).
         new_quarantine = list(quarantine)
         existing_q = {
             (q["hub_id"], q["run_id"], q["parser_version"], q["inventory_seq"])
@@ -561,12 +568,33 @@ class CurateSimulator:
         new_curated = list(curated_records)
         new_active = list(live_active)
         if changed_run_ids:
+            # Execute the verbatim transactional DELETE WHERE predicate in ZetaSQL
+            # against live curated_usage_records, changed_run_ids, and staged_valid_usage_records.
+            tables["curated_usage_records"] = (
+                self.schemas["curated_usage_records"],
+                self._rows_to_tc(self.schemas["curated_usage_records"], new_curated),
+            )
+            del_select = (
+                "SELECT T.hub_id, T.run_id, T.dedupe_key "
+                "FROM curated_usage_records AS T "
+                f"WHERE {subst_vars(self.curated_delete_where)}"
+            )
+            _, _, del_rows = self._run_select(del_select, tables)
+            deleted_keys = {(r["hub_id"], r["run_id"], r["dedupe_key"]) for r in del_rows}
             new_curated = [
                 r
                 for r in new_curated
-                if not (r["hub_id"] == HUB_ID and r["run_id"] in changed_run_ids)
+                if (r["hub_id"], r["run_id"], r["dedupe_key"]) not in deleted_keys
             ]
-            new_curated.extend(r for r in staged_rows if r["run_id"] in changed_run_ids)
+
+            # Apply MERGE WHEN MATCHED (update) and WHEN NOT MATCHED BY TARGET (insert).
+            curated_by_key = {
+                (r["hub_id"], r["run_id"], r["dedupe_key"]): r for r in new_curated
+            }
+            for r in staged_rows:
+                if r["run_id"] in changed_run_ids:
+                    curated_by_key[(r["hub_id"], r["run_id"], r["dedupe_key"])] = r
+            new_curated = list(curated_by_key.values())
 
             active_by_key = {(a["hub_id"], a["run_id"]): a for a in new_active}
             for v in valid_rows:
@@ -1154,6 +1182,70 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
     print("[PASS] Scenario 15 (O3b): idempotent re-run with active == best candidate yields empty changed_run_ids")
 
+    # Scenario 16: Empty candidate_run_ids temp table (no recent inventories or records)
+    s16 = sim.run_pass(
+        raw_inventories=[],
+        raw_records=[],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert s16["changed_run_ids"] == set()
+    assert s16["valid_releases"] == []
+    assert s16["quarantined_releases"] == []
+    assert len(s16["curated_usage_records"]) == 3
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s16["run_release_active"]] == [
+        ("run-1", "claude-1", 1)
+    ]
+    print("[PASS] Scenario 16: empty candidate_run_ids temp table is a clean no-op preserving active state")
+
+    # Scenario 17: Transactional DELETE removes stale target rows dropped in newer release,
+    # updates matching dedupe_key, inserts new dedupe_key, and leaves untouched runs intact.
+    s17_other = sim.run_pass(
+        raw_inventories=[make_inv("run-other", "claude-1", 1, [("ch-o", 1)])],
+        raw_records=[make_rec("run-other", "claude-1", 1, "ch-o", 0, "dk-other")],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert len(s17_other["curated_usage_records"]) == 4
+
+    updated_dk1 = make_rec("run-1", "claude-2", 1, "ch-v2", 0, "dk-1")
+    updated_dk1["input"] = 999
+    s17 = sim.run_pass(
+        raw_inventories=[make_inv("run-1", "claude-2", 1, [("ch-v2", 2)])],
+        raw_records=[
+            updated_dk1,
+            make_rec("run-1", "claude-2", 1, "ch-v2", 1, "dk-4"),
+        ],
+        active=s17_other["run_release_active"],
+        quarantine=[],
+        curated_records=s17_other["curated_usage_records"],
+    )
+    assert s17["changed_run_ids"] == {"run-1"}
+    by_key = {(r["run_id"], r["dedupe_key"]): r for r in s17["curated_usage_records"]}
+    assert set(by_key.keys()) == {("run-1", "dk-1"), ("run-1", "dk-4"), ("run-other", "dk-other")}
+    assert by_key[("run-1", "dk-1")]["input"] == 999
+    assert by_key[("run-1", "dk-1")]["parser_version"] == "claude-2"
+    assert by_key[("run-other", "dk-other")]["parser_version"] == "claude-1"
+    print("[PASS] Scenario 17: transactional DELETE drops stale target rows, updates matched, inserts new, preserves untouched runs")
+
+    # Scenario 18: Large changed_run_ids set (250 runs in one pass) through all 3 temp tables.
+    n_large = 250
+    large_invs = [make_inv(f"run-bulk-{i:04d}", "claude-1", 1, [("ch-0", 1)]) for i in range(n_large)]
+    large_recs = [make_rec(f"run-bulk-{i:04d}", "claude-1", 1, "ch-0", 0, f"dk-{i:04d}") for i in range(n_large)]
+    s18 = sim.run_pass(
+        raw_inventories=large_invs,
+        raw_records=large_recs,
+        active=[],
+        quarantine=[],
+        curated_records=[],
+    )
+    assert len(s18["changed_run_ids"]) == n_large
+    assert len(s18["curated_usage_records"]) == n_large
+    assert len(s18["run_release_active"]) == n_large
+    print(f"[PASS] Scenario 18: large changed_run_ids temp table ({n_large} runs) curated cleanly")
+
 
 def main() -> int:
     ver = getattr(zetasql, "__version__", "unknown")
@@ -1167,7 +1259,7 @@ def main() -> int:
     sim = CurateSimulator(rendered)
     sim.verify_all_statements_analyze()
     run_scenarios(sim)
-    print("\nALL PER-STATEMENT ANALYSES AND 15 ZETASQL SCENARIOS PASSED.")
+    print("\nALL PER-STATEMENT ANALYSES AND 18 ZETASQL SCENARIOS PASSED.")
     return 0
 
 

@@ -148,6 +148,14 @@ By default, git projects use a shallow clone with `depth=1` for fast startup.
   git fetch --unshallow               # fetch complete history
   ```
 
+#### Sparse (Partial) Checkouts
+
+For large monorepos in `clone-per-agent` mode, set `sparse_paths` (a list of repository-relative directory paths) on the agent's template, inline config, or [profile](/scion/reference/orchestrator-settings/#profiles-profiles) (see [Agent Configuration](/scion/reference/agent-config/)). When `sparse_paths` is non-empty, `sciontool init` configures cone-mode sparse checkout (`git sparse-checkout set --cone -- <paths...>`) and fetches with `--filter=blob:none`, checking out only root-level files and the listed directory subtrees. The agent's branch (`scion/<agent-name>`) and pushes work unchanged.
+
+:::note[Not an Access-Control Boundary]
+`sparse_paths` is a working-tree, performance, and scope-focus feature, **not** a security or access-control boundary. Any agent with git remote access can expand its sparse checkout or fetch other paths from the repository.
+:::
+
 #### Environment Variables
 
 | Variable | Description | Default |
@@ -155,6 +163,7 @@ By default, git projects use a shallow clone with `depth=1` for fast startup.
 | `SCION_GIT_CLONE_URL` | URL of the repository to clone. Set by the broker from the project's clone settings only; a value in agent, settings or harness-config env is ignored | *(set by the broker)* |
 | `SCION_GIT_BRANCH` | Branch to clone | `main` |
 | `SCION_GIT_DEPTH` | Clone depth (set to `0` for full clone, omission defaults to shallow depth `1`) | `1` |
+| `SCION_GIT_SPARSE_PATHS` | JSON array of validated cone-mode sparse-checkout directory paths for `clone-per-agent` workspaces. Set by the broker from `sparse_paths` / `GitCloneConfig.sparsePaths` only; a value in agent, settings or harness-config env is ignored | *(unset — full tree)* |
 | `SCION_GIT_CHECKOUT_WORKERS` | Parallel worker count passed to `git -c checkout.workers=<N>` by commands that write a work tree. The `sciontool init` workspace checkout reads it from the agent environment. The broker's host-side shared-workspace clone and `git worktree add` read it from the broker process's own environment. The Kubernetes NFS provisioning init container is not passed it and always uses the default `16`. Values: `0` uses the CPU count `git` detects, which in containers may be the host's rather than the container's limit; `1` forces sequential checkout; `2`–`64` sets an explicit worker count | `16` |
 | `SCION_GIT_TOKEN_REMOTE` | The project's git remote, as the Hub recorded it. Set by the broker only | *(none)* |
 

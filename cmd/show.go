@@ -93,9 +93,6 @@ func showAgentViaHub(ctx context.Context, out io.Writer, hubCtx *HubContext, age
 	}
 
 	info := hubAgentToAgentInfo(*agent)
-	if info.Profile == "" && agent.AppliedConfig != nil {
-		info.Profile = agent.AppliedConfig.Profile
-	}
 	info.Template = config.FriendlyTemplateName(info.Template)
 
 	showAuthority := cliShowsAgentAuthority(resolveMode())

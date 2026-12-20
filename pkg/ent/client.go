@@ -20,6 +20,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -37,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -46,7 +48,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -58,6 +60,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -105,6 +108,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -181,6 +185,8 @@ type Client struct {
 	AccessPolicy *AccessPolicyClient
 	// Agent is the client for interacting with the Agent builders.
 	Agent *AgentClient
+	// AgentAvatar is the client for interacting with the AgentAvatar builders.
+	AgentAvatar *AgentAvatarClient
 	// AgentCredential is the client for interacting with the AgentCredential builders.
 	AgentCredential *AgentCredentialClient
 	// AgentDelegatedCredential is the client for interacting with the AgentDelegatedCredential builders.
@@ -215,6 +221,8 @@ type Client struct {
 	ApiKey *ApiKeyClient
 	// AppSnapshot is the client for interacting with the AppSnapshot builders.
 	AppSnapshot *AppSnapshotClient
+	// AvatarPack is the client for interacting with the AvatarPack builders.
+	AvatarPack *AvatarPackClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -233,8 +241,8 @@ type Client struct {
 	ChatRetentionCursor *ChatRetentionCursorClient
 	// ChatRetentionRun is the client for interacting with the ChatRetentionRun builders.
 	ChatRetentionRun *ChatRetentionRunClient
-	// ChatTriggerBinding is the client for interacting with the ChatTriggerBinding builders.
-	ChatTriggerBinding *ChatTriggerBindingClient
+	// ChatTriggerProjectSource is the client for interacting with the ChatTriggerProjectSource builders.
+	ChatTriggerProjectSource *ChatTriggerProjectSourceClient
 	// CommandRequest is the client for interacting with the CommandRequest builders.
 	CommandRequest *CommandRequestClient
 	// CommandRun is the client for interacting with the CommandRun builders.
@@ -257,6 +265,8 @@ type Client struct {
 	DecisionKeyCounter *DecisionKeyCounterClient
 	// DecisionRetentionRun is the client for interacting with the DecisionRetentionRun builders.
 	DecisionRetentionRun *DecisionRetentionRunClient
+	// DelegatePendingReply is the client for interacting with the DelegatePendingReply builders.
+	DelegatePendingReply *DelegatePendingReplyClient
 	// DelegationAdoption is the client for interacting with the DelegationAdoption builders.
 	DelegationAdoption *DelegationAdoptionClient
 	// DelegationEdge is the client for interacting with the DelegationEdge builders.
@@ -351,6 +361,8 @@ type Client struct {
 	NotificationSubscription *NotificationSubscriptionClient
 	// PendingSecret is the client for interacting with the PendingSecret builders.
 	PendingSecret *PendingSecretClient
+	// PersonalDelegate is the client for interacting with the PersonalDelegate builders.
+	PersonalDelegate *PersonalDelegateClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
 	PolicyBinding *PolicyBindingClient
 	// PricingAlias is the client for interacting with the PricingAlias builders.
@@ -488,6 +500,7 @@ func (c *Client) init() {
 	c.AccessConstraintHistory = NewAccessConstraintHistoryClient(c.config)
 	c.AccessPolicy = NewAccessPolicyClient(c.config)
 	c.Agent = NewAgentClient(c.config)
+	c.AgentAvatar = NewAgentAvatarClient(c.config)
 	c.AgentCredential = NewAgentCredentialClient(c.config)
 	c.AgentDelegatedCredential = NewAgentDelegatedCredentialClient(c.config)
 	c.AgentDelegationGrant = NewAgentDelegationGrantClient(c.config)
@@ -505,6 +518,7 @@ func (c *Client) init() {
 	c.AllowListEntry = NewAllowListEntryClient(c.config)
 	c.ApiKey = NewApiKeyClient(c.config)
 	c.AppSnapshot = NewAppSnapshotClient(c.config)
+	c.AvatarPack = NewAvatarPackClient(c.config)
 	c.BrokerDispatch = NewBrokerDispatchClient(c.config)
 	c.BrokerJoinToken = NewBrokerJoinTokenClient(c.config)
 	c.BrokerReportedRun = NewBrokerReportedRunClient(c.config)
@@ -514,7 +528,7 @@ func (c *Client) init() {
 	c.ChatLinkCode = NewChatLinkCodeClient(c.config)
 	c.ChatRetentionCursor = NewChatRetentionCursorClient(c.config)
 	c.ChatRetentionRun = NewChatRetentionRunClient(c.config)
-	c.ChatTriggerBinding = NewChatTriggerBindingClient(c.config)
+	c.ChatTriggerProjectSource = NewChatTriggerProjectSourceClient(c.config)
 	c.CommandRequest = NewCommandRequestClient(c.config)
 	c.CommandRun = NewCommandRunClient(c.config)
 	c.ConduitPrincipalEpoch = NewConduitPrincipalEpochClient(c.config)
@@ -526,6 +540,7 @@ func (c *Client) init() {
 	c.DecisionFacetEntry = NewDecisionFacetEntryClient(c.config)
 	c.DecisionKeyCounter = NewDecisionKeyCounterClient(c.config)
 	c.DecisionRetentionRun = NewDecisionRetentionRunClient(c.config)
+	c.DelegatePendingReply = NewDelegatePendingReplyClient(c.config)
 	c.DelegationAdoption = NewDelegationAdoptionClient(c.config)
 	c.DelegationEdge = NewDelegationEdgeClient(c.config)
 	c.DurableQueueItem = NewDurableQueueItemClient(c.config)
@@ -573,6 +588,7 @@ func (c *Client) init() {
 	c.Notification = NewNotificationClient(c.config)
 	c.NotificationSubscription = NewNotificationSubscriptionClient(c.config)
 	c.PendingSecret = NewPendingSecretClient(c.config)
+	c.PersonalDelegate = NewPersonalDelegateClient(c.config)
 	c.PolicyBinding = NewPolicyBindingClient(c.config)
 	c.PricingAlias = NewPricingAliasClient(c.config)
 	c.PricingConfigRevision = NewPricingConfigRevisionClient(c.config)
@@ -730,6 +746,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AccessConstraintHistory:       NewAccessConstraintHistoryClient(cfg),
 		AccessPolicy:                  NewAccessPolicyClient(cfg),
 		Agent:                         NewAgentClient(cfg),
+		AgentAvatar:                   NewAgentAvatarClient(cfg),
 		AgentCredential:               NewAgentCredentialClient(cfg),
 		AgentDelegatedCredential:      NewAgentDelegatedCredentialClient(cfg),
 		AgentDelegationGrant:          NewAgentDelegationGrantClient(cfg),
@@ -747,6 +764,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -756,7 +774,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
-		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
+		ChatTriggerProjectSource:      NewChatTriggerProjectSourceClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -768,6 +786,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		DecisionFacetEntry:            NewDecisionFacetEntryClient(cfg),
 		DecisionKeyCounter:            NewDecisionKeyCounterClient(cfg),
 		DecisionRetentionRun:          NewDecisionRetentionRunClient(cfg),
+		DelegatePendingReply:          NewDelegatePendingReplyClient(cfg),
 		DelegationAdoption:            NewDelegationAdoptionClient(cfg),
 		DelegationEdge:                NewDelegationEdgeClient(cfg),
 		DurableQueueItem:              NewDurableQueueItemClient(cfg),
@@ -815,6 +834,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Notification:                  NewNotificationClient(cfg),
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
+		PersonalDelegate:              NewPersonalDelegateClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		PricingAlias:                  NewPricingAliasClient(cfg),
 		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
@@ -899,6 +919,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AccessConstraintHistory:       NewAccessConstraintHistoryClient(cfg),
 		AccessPolicy:                  NewAccessPolicyClient(cfg),
 		Agent:                         NewAgentClient(cfg),
+		AgentAvatar:                   NewAgentAvatarClient(cfg),
 		AgentCredential:               NewAgentCredentialClient(cfg),
 		AgentDelegatedCredential:      NewAgentDelegatedCredentialClient(cfg),
 		AgentDelegationGrant:          NewAgentDelegationGrantClient(cfg),
@@ -916,6 +937,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -925,7 +947,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
-		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
+		ChatTriggerProjectSource:      NewChatTriggerProjectSourceClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -937,6 +959,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		DecisionFacetEntry:            NewDecisionFacetEntryClient(cfg),
 		DecisionKeyCounter:            NewDecisionKeyCounterClient(cfg),
 		DecisionRetentionRun:          NewDecisionRetentionRunClient(cfg),
+		DelegatePendingReply:          NewDelegatePendingReplyClient(cfg),
 		DelegationAdoption:            NewDelegationAdoptionClient(cfg),
 		DelegationEdge:                NewDelegationEdgeClient(cfg),
 		DurableQueueItem:              NewDurableQueueItemClient(cfg),
@@ -984,6 +1007,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Notification:                  NewNotificationClient(cfg),
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
+		PersonalDelegate:              NewPersonalDelegateClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		PricingAlias:                  NewPricingAliasClient(cfg),
 		PricingConfigRevision:         NewPricingConfigRevisionClient(cfg),
@@ -1075,17 +1099,18 @@ func (c *Client) Close() error {
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
-		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
-		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
-		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
-		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
-		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
-		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
-		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
-		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
-		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
+		c.AgentAvatar, c.AgentCredential, c.AgentDelegatedCredential,
+		c.AgentDelegationGrant, c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey,
+		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
+		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
+		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
+		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
+		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
+		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
+		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
 		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
 		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
 		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
@@ -1099,22 +1124,23 @@ func (c *Client) Use(hooks ...Hook) {
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PolicyBinding, c.PricingAlias,
-		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
-		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.NotificationSubscription, c.PendingSecret, c.PersonalDelegate,
+		c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision, c.PricingOverride,
+		c.Project, c.ProjectAppBinding, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1126,17 +1152,18 @@ func (c *Client) Use(hooks ...Hook) {
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AccessConstraint, c.AccessConstraintHistory, c.AccessPolicy, c.Agent,
-		c.AgentCredential, c.AgentDelegatedCredential, c.AgentDelegationGrant,
-		c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey, c.AgentLifecycleCursor,
-		c.AgentLifecycleOutbox, c.AgentReadinessStreak, c.AgentRecovery,
-		c.AgentReincarnation, c.AgentServiceAccountAssignment, c.AgentSessionMetrics,
-		c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey, c.AppSnapshot,
-		c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret,
-		c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
-		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
-		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
-		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
+		c.AgentAvatar, c.AgentCredential, c.AgentDelegatedCredential,
+		c.AgentDelegationGrant, c.AgentDeliveryHold, c.AgentHold, c.AgentIdentityKey,
+		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
+		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
+		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
+		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
+		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
+		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
+		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
 		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
 		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
 		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
@@ -1150,22 +1177,23 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PolicyBinding, c.PricingAlias,
-		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
-		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
-		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
-		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.NotificationSubscription, c.PendingSecret, c.PersonalDelegate,
+		c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision, c.PricingOverride,
+		c.Project, c.ProjectAppBinding, c.ProjectContributor, c.ProjectGitSSHKey,
+		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
+		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1183,6 +1211,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AccessPolicy.mutate(ctx, m)
 	case *AgentMutation:
 		return c.Agent.mutate(ctx, m)
+	case *AgentAvatarMutation:
+		return c.AgentAvatar.mutate(ctx, m)
 	case *AgentCredentialMutation:
 		return c.AgentCredential.mutate(ctx, m)
 	case *AgentDelegatedCredentialMutation:
@@ -1217,6 +1247,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ApiKey.mutate(ctx, m)
 	case *AppSnapshotMutation:
 		return c.AppSnapshot.mutate(ctx, m)
+	case *AvatarPackMutation:
+		return c.AvatarPack.mutate(ctx, m)
 	case *BrokerDispatchMutation:
 		return c.BrokerDispatch.mutate(ctx, m)
 	case *BrokerJoinTokenMutation:
@@ -1235,8 +1267,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ChatRetentionCursor.mutate(ctx, m)
 	case *ChatRetentionRunMutation:
 		return c.ChatRetentionRun.mutate(ctx, m)
-	case *ChatTriggerBindingMutation:
-		return c.ChatTriggerBinding.mutate(ctx, m)
+	case *ChatTriggerProjectSourceMutation:
+		return c.ChatTriggerProjectSource.mutate(ctx, m)
 	case *CommandRequestMutation:
 		return c.CommandRequest.mutate(ctx, m)
 	case *CommandRunMutation:
@@ -1259,6 +1291,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.DecisionKeyCounter.mutate(ctx, m)
 	case *DecisionRetentionRunMutation:
 		return c.DecisionRetentionRun.mutate(ctx, m)
+	case *DelegatePendingReplyMutation:
+		return c.DelegatePendingReply.mutate(ctx, m)
 	case *DelegationAdoptionMutation:
 		return c.DelegationAdoption.mutate(ctx, m)
 	case *DelegationEdgeMutation:
@@ -1353,6 +1387,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.NotificationSubscription.mutate(ctx, m)
 	case *PendingSecretMutation:
 		return c.PendingSecret.mutate(ctx, m)
+	case *PersonalDelegateMutation:
+		return c.PersonalDelegate.mutate(ctx, m)
 	case *PolicyBindingMutation:
 		return c.PolicyBinding.mutate(ctx, m)
 	case *PricingAliasMutation:
@@ -2153,6 +2189,139 @@ func (c *AgentClient) mutate(ctx context.Context, m *AgentMutation) (Value, erro
 		return (&AgentDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Agent mutation op: %q", m.Op())
+	}
+}
+
+// AgentAvatarClient is a client for the AgentAvatar schema.
+type AgentAvatarClient struct {
+	config
+}
+
+// NewAgentAvatarClient returns a client for the AgentAvatar from the given config.
+func NewAgentAvatarClient(c config) *AgentAvatarClient {
+	return &AgentAvatarClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `agentavatar.Hooks(f(g(h())))`.
+func (c *AgentAvatarClient) Use(hooks ...Hook) {
+	c.hooks.AgentAvatar = append(c.hooks.AgentAvatar, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `agentavatar.Intercept(f(g(h())))`.
+func (c *AgentAvatarClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AgentAvatar = append(c.inters.AgentAvatar, interceptors...)
+}
+
+// Create returns a builder for creating a AgentAvatar entity.
+func (c *AgentAvatarClient) Create() *AgentAvatarCreate {
+	mutation := newAgentAvatarMutation(c.config, OpCreate)
+	return &AgentAvatarCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AgentAvatar entities.
+func (c *AgentAvatarClient) CreateBulk(builders ...*AgentAvatarCreate) *AgentAvatarCreateBulk {
+	return &AgentAvatarCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AgentAvatarClient) MapCreateBulk(slice any, setFunc func(*AgentAvatarCreate, int)) *AgentAvatarCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AgentAvatarCreateBulk{err: fmt.Errorf("calling to AgentAvatarClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AgentAvatarCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AgentAvatarCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AgentAvatar.
+func (c *AgentAvatarClient) Update() *AgentAvatarUpdate {
+	mutation := newAgentAvatarMutation(c.config, OpUpdate)
+	return &AgentAvatarUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AgentAvatarClient) UpdateOne(_m *AgentAvatar) *AgentAvatarUpdateOne {
+	mutation := newAgentAvatarMutation(c.config, OpUpdateOne, withAgentAvatar(_m))
+	return &AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AgentAvatarClient) UpdateOneID(id uuid.UUID) *AgentAvatarUpdateOne {
+	mutation := newAgentAvatarMutation(c.config, OpUpdateOne, withAgentAvatarID(id))
+	return &AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AgentAvatar.
+func (c *AgentAvatarClient) Delete() *AgentAvatarDelete {
+	mutation := newAgentAvatarMutation(c.config, OpDelete)
+	return &AgentAvatarDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AgentAvatarClient) DeleteOne(_m *AgentAvatar) *AgentAvatarDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AgentAvatarClient) DeleteOneID(id uuid.UUID) *AgentAvatarDeleteOne {
+	builder := c.Delete().Where(agentavatar.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AgentAvatarDeleteOne{builder}
+}
+
+// Query returns a query builder for AgentAvatar.
+func (c *AgentAvatarClient) Query() *AgentAvatarQuery {
+	return &AgentAvatarQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAgentAvatar},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AgentAvatar entity by its id.
+func (c *AgentAvatarClient) Get(ctx context.Context, id uuid.UUID) (*AgentAvatar, error) {
+	return c.Query().Where(agentavatar.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AgentAvatarClient) GetX(ctx context.Context, id uuid.UUID) *AgentAvatar {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AgentAvatarClient) Hooks() []Hook {
+	return c.hooks.AgentAvatar
+}
+
+// Interceptors returns the client interceptors.
+func (c *AgentAvatarClient) Interceptors() []Interceptor {
+	return c.inters.AgentAvatar
+}
+
+func (c *AgentAvatarClient) mutate(ctx context.Context, m *AgentAvatarMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AgentAvatarCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AgentAvatarUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AgentAvatarUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AgentAvatarDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AgentAvatar mutation op: %q", m.Op())
 	}
 }
 
@@ -4449,6 +4618,139 @@ func (c *AppSnapshotClient) mutate(ctx context.Context, m *AppSnapshotMutation) 
 	}
 }
 
+// AvatarPackClient is a client for the AvatarPack schema.
+type AvatarPackClient struct {
+	config
+}
+
+// NewAvatarPackClient returns a client for the AvatarPack from the given config.
+func NewAvatarPackClient(c config) *AvatarPackClient {
+	return &AvatarPackClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `avatarpack.Hooks(f(g(h())))`.
+func (c *AvatarPackClient) Use(hooks ...Hook) {
+	c.hooks.AvatarPack = append(c.hooks.AvatarPack, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `avatarpack.Intercept(f(g(h())))`.
+func (c *AvatarPackClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AvatarPack = append(c.inters.AvatarPack, interceptors...)
+}
+
+// Create returns a builder for creating a AvatarPack entity.
+func (c *AvatarPackClient) Create() *AvatarPackCreate {
+	mutation := newAvatarPackMutation(c.config, OpCreate)
+	return &AvatarPackCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AvatarPack entities.
+func (c *AvatarPackClient) CreateBulk(builders ...*AvatarPackCreate) *AvatarPackCreateBulk {
+	return &AvatarPackCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AvatarPackClient) MapCreateBulk(slice any, setFunc func(*AvatarPackCreate, int)) *AvatarPackCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AvatarPackCreateBulk{err: fmt.Errorf("calling to AvatarPackClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AvatarPackCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AvatarPackCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AvatarPack.
+func (c *AvatarPackClient) Update() *AvatarPackUpdate {
+	mutation := newAvatarPackMutation(c.config, OpUpdate)
+	return &AvatarPackUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AvatarPackClient) UpdateOne(_m *AvatarPack) *AvatarPackUpdateOne {
+	mutation := newAvatarPackMutation(c.config, OpUpdateOne, withAvatarPack(_m))
+	return &AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AvatarPackClient) UpdateOneID(id uuid.UUID) *AvatarPackUpdateOne {
+	mutation := newAvatarPackMutation(c.config, OpUpdateOne, withAvatarPackID(id))
+	return &AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AvatarPack.
+func (c *AvatarPackClient) Delete() *AvatarPackDelete {
+	mutation := newAvatarPackMutation(c.config, OpDelete)
+	return &AvatarPackDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AvatarPackClient) DeleteOne(_m *AvatarPack) *AvatarPackDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AvatarPackClient) DeleteOneID(id uuid.UUID) *AvatarPackDeleteOne {
+	builder := c.Delete().Where(avatarpack.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AvatarPackDeleteOne{builder}
+}
+
+// Query returns a query builder for AvatarPack.
+func (c *AvatarPackClient) Query() *AvatarPackQuery {
+	return &AvatarPackQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAvatarPack},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AvatarPack entity by its id.
+func (c *AvatarPackClient) Get(ctx context.Context, id uuid.UUID) (*AvatarPack, error) {
+	return c.Query().Where(avatarpack.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AvatarPackClient) GetX(ctx context.Context, id uuid.UUID) *AvatarPack {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AvatarPackClient) Hooks() []Hook {
+	return c.hooks.AvatarPack
+}
+
+// Interceptors returns the client interceptors.
+func (c *AvatarPackClient) Interceptors() []Interceptor {
+	return c.inters.AvatarPack
+}
+
+func (c *AvatarPackClient) mutate(ctx context.Context, m *AvatarPackMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AvatarPackCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AvatarPackUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AvatarPackDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AvatarPack mutation op: %q", m.Op())
+	}
+}
+
 // BrokerDispatchClient is a client for the BrokerDispatch schema.
 type BrokerDispatchClient struct {
 	config
@@ -5662,107 +5964,107 @@ func (c *ChatRetentionRunClient) mutate(ctx context.Context, m *ChatRetentionRun
 	}
 }
 
-// ChatTriggerBindingClient is a client for the ChatTriggerBinding schema.
-type ChatTriggerBindingClient struct {
+// ChatTriggerProjectSourceClient is a client for the ChatTriggerProjectSource schema.
+type ChatTriggerProjectSourceClient struct {
 	config
 }
 
-// NewChatTriggerBindingClient returns a client for the ChatTriggerBinding from the given config.
-func NewChatTriggerBindingClient(c config) *ChatTriggerBindingClient {
-	return &ChatTriggerBindingClient{config: c}
+// NewChatTriggerProjectSourceClient returns a client for the ChatTriggerProjectSource from the given config.
+func NewChatTriggerProjectSourceClient(c config) *ChatTriggerProjectSourceClient {
+	return &ChatTriggerProjectSourceClient{config: c}
 }
 
 // Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `chattriggerbinding.Hooks(f(g(h())))`.
-func (c *ChatTriggerBindingClient) Use(hooks ...Hook) {
-	c.hooks.ChatTriggerBinding = append(c.hooks.ChatTriggerBinding, hooks...)
+// A call to `Use(f, g, h)` equals to `chattriggerprojectsource.Hooks(f(g(h())))`.
+func (c *ChatTriggerProjectSourceClient) Use(hooks ...Hook) {
+	c.hooks.ChatTriggerProjectSource = append(c.hooks.ChatTriggerProjectSource, hooks...)
 }
 
 // Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `chattriggerbinding.Intercept(f(g(h())))`.
-func (c *ChatTriggerBindingClient) Intercept(interceptors ...Interceptor) {
-	c.inters.ChatTriggerBinding = append(c.inters.ChatTriggerBinding, interceptors...)
+// A call to `Intercept(f, g, h)` equals to `chattriggerprojectsource.Intercept(f(g(h())))`.
+func (c *ChatTriggerProjectSourceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ChatTriggerProjectSource = append(c.inters.ChatTriggerProjectSource, interceptors...)
 }
 
-// Create returns a builder for creating a ChatTriggerBinding entity.
-func (c *ChatTriggerBindingClient) Create() *ChatTriggerBindingCreate {
-	mutation := newChatTriggerBindingMutation(c.config, OpCreate)
-	return &ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Create returns a builder for creating a ChatTriggerProjectSource entity.
+func (c *ChatTriggerProjectSourceClient) Create() *ChatTriggerProjectSourceCreate {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpCreate)
+	return &ChatTriggerProjectSourceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
-// CreateBulk returns a builder for creating a bulk of ChatTriggerBinding entities.
-func (c *ChatTriggerBindingClient) CreateBulk(builders ...*ChatTriggerBindingCreate) *ChatTriggerBindingCreateBulk {
-	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+// CreateBulk returns a builder for creating a bulk of ChatTriggerProjectSource entities.
+func (c *ChatTriggerProjectSourceClient) CreateBulk(builders ...*ChatTriggerProjectSourceCreate) *ChatTriggerProjectSourceCreateBulk {
+	return &ChatTriggerProjectSourceCreateBulk{config: c.config, builders: builders}
 }
 
 // MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
 // a builder and applies setFunc on it.
-func (c *ChatTriggerBindingClient) MapCreateBulk(slice any, setFunc func(*ChatTriggerBindingCreate, int)) *ChatTriggerBindingCreateBulk {
+func (c *ChatTriggerProjectSourceClient) MapCreateBulk(slice any, setFunc func(*ChatTriggerProjectSourceCreate, int)) *ChatTriggerProjectSourceCreateBulk {
 	rv := reflect.ValueOf(slice)
 	if rv.Kind() != reflect.Slice {
-		return &ChatTriggerBindingCreateBulk{err: fmt.Errorf("calling to ChatTriggerBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+		return &ChatTriggerProjectSourceCreateBulk{err: fmt.Errorf("calling to ChatTriggerProjectSourceClient.MapCreateBulk with wrong type %T, need slice", slice)}
 	}
-	builders := make([]*ChatTriggerBindingCreate, rv.Len())
+	builders := make([]*ChatTriggerProjectSourceCreate, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
 		builders[i] = c.Create()
 		setFunc(builders[i], i)
 	}
-	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+	return &ChatTriggerProjectSourceCreateBulk{config: c.config, builders: builders}
 }
 
-// Update returns an update builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Update() *ChatTriggerBindingUpdate {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdate)
-	return &ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Update returns an update builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Update() *ChatTriggerProjectSourceUpdate {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdate)
+	return &ChatTriggerProjectSourceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // UpdateOne returns an update builder for the given entity.
-func (c *ChatTriggerBindingClient) UpdateOne(_m *ChatTriggerBinding) *ChatTriggerBindingUpdateOne {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBinding(_m))
-	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+func (c *ChatTriggerProjectSourceClient) UpdateOne(_m *ChatTriggerProjectSource) *ChatTriggerProjectSourceUpdateOne {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdateOne, withChatTriggerProjectSource(_m))
+	return &ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // UpdateOneID returns an update builder for the given id.
-func (c *ChatTriggerBindingClient) UpdateOneID(id uuid.UUID) *ChatTriggerBindingUpdateOne {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBindingID(id))
-	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+func (c *ChatTriggerProjectSourceClient) UpdateOneID(id uuid.UUID) *ChatTriggerProjectSourceUpdateOne {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdateOne, withChatTriggerProjectSourceID(id))
+	return &ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
-// Delete returns a delete builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Delete() *ChatTriggerBindingDelete {
-	mutation := newChatTriggerBindingMutation(c.config, OpDelete)
-	return &ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Delete returns a delete builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Delete() *ChatTriggerProjectSourceDelete {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpDelete)
+	return &ChatTriggerProjectSourceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // DeleteOne returns a builder for deleting the given entity.
-func (c *ChatTriggerBindingClient) DeleteOne(_m *ChatTriggerBinding) *ChatTriggerBindingDeleteOne {
+func (c *ChatTriggerProjectSourceClient) DeleteOne(_m *ChatTriggerProjectSource) *ChatTriggerProjectSourceDeleteOne {
 	return c.DeleteOneID(_m.ID)
 }
 
 // DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *ChatTriggerBindingClient) DeleteOneID(id uuid.UUID) *ChatTriggerBindingDeleteOne {
-	builder := c.Delete().Where(chattriggerbinding.ID(id))
+func (c *ChatTriggerProjectSourceClient) DeleteOneID(id uuid.UUID) *ChatTriggerProjectSourceDeleteOne {
+	builder := c.Delete().Where(chattriggerprojectsource.ID(id))
 	builder.mutation.id = &id
 	builder.mutation.op = OpDeleteOne
-	return &ChatTriggerBindingDeleteOne{builder}
+	return &ChatTriggerProjectSourceDeleteOne{builder}
 }
 
-// Query returns a query builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Query() *ChatTriggerBindingQuery {
-	return &ChatTriggerBindingQuery{
+// Query returns a query builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Query() *ChatTriggerProjectSourceQuery {
+	return &ChatTriggerProjectSourceQuery{
 		config: c.config,
-		ctx:    &QueryContext{Type: TypeChatTriggerBinding},
+		ctx:    &QueryContext{Type: TypeChatTriggerProjectSource},
 		inters: c.Interceptors(),
 	}
 }
 
-// Get returns a ChatTriggerBinding entity by its id.
-func (c *ChatTriggerBindingClient) Get(ctx context.Context, id uuid.UUID) (*ChatTriggerBinding, error) {
-	return c.Query().Where(chattriggerbinding.ID(id)).Only(ctx)
+// Get returns a ChatTriggerProjectSource entity by its id.
+func (c *ChatTriggerProjectSourceClient) Get(ctx context.Context, id uuid.UUID) (*ChatTriggerProjectSource, error) {
+	return c.Query().Where(chattriggerprojectsource.ID(id)).Only(ctx)
 }
 
 // GetX is like Get, but panics if an error occurs.
-func (c *ChatTriggerBindingClient) GetX(ctx context.Context, id uuid.UUID) *ChatTriggerBinding {
+func (c *ChatTriggerProjectSourceClient) GetX(ctx context.Context, id uuid.UUID) *ChatTriggerProjectSource {
 	obj, err := c.Get(ctx, id)
 	if err != nil {
 		panic(err)
@@ -5771,27 +6073,27 @@ func (c *ChatTriggerBindingClient) GetX(ctx context.Context, id uuid.UUID) *Chat
 }
 
 // Hooks returns the client hooks.
-func (c *ChatTriggerBindingClient) Hooks() []Hook {
-	return c.hooks.ChatTriggerBinding
+func (c *ChatTriggerProjectSourceClient) Hooks() []Hook {
+	return c.hooks.ChatTriggerProjectSource
 }
 
 // Interceptors returns the client interceptors.
-func (c *ChatTriggerBindingClient) Interceptors() []Interceptor {
-	return c.inters.ChatTriggerBinding
+func (c *ChatTriggerProjectSourceClient) Interceptors() []Interceptor {
+	return c.inters.ChatTriggerProjectSource
 }
 
-func (c *ChatTriggerBindingClient) mutate(ctx context.Context, m *ChatTriggerBindingMutation) (Value, error) {
+func (c *ChatTriggerProjectSourceClient) mutate(ctx context.Context, m *ChatTriggerProjectSourceMutation) (Value, error) {
 	switch m.Op() {
 	case OpCreate:
-		return (&ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpUpdate:
-		return (&ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpUpdateOne:
-		return (&ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpDelete, OpDeleteOne:
-		return (&ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+		return (&ChatTriggerProjectSourceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
-		return nil, fmt.Errorf("ent: unknown ChatTriggerBinding mutation op: %q", m.Op())
+		return nil, fmt.Errorf("ent: unknown ChatTriggerProjectSource mutation op: %q", m.Op())
 	}
 }
 
@@ -7271,6 +7573,139 @@ func (c *DecisionRetentionRunClient) mutate(ctx context.Context, m *DecisionRete
 		return (&DecisionRetentionRunDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown DecisionRetentionRun mutation op: %q", m.Op())
+	}
+}
+
+// DelegatePendingReplyClient is a client for the DelegatePendingReply schema.
+type DelegatePendingReplyClient struct {
+	config
+}
+
+// NewDelegatePendingReplyClient returns a client for the DelegatePendingReply from the given config.
+func NewDelegatePendingReplyClient(c config) *DelegatePendingReplyClient {
+	return &DelegatePendingReplyClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `delegatependingreply.Hooks(f(g(h())))`.
+func (c *DelegatePendingReplyClient) Use(hooks ...Hook) {
+	c.hooks.DelegatePendingReply = append(c.hooks.DelegatePendingReply, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `delegatependingreply.Intercept(f(g(h())))`.
+func (c *DelegatePendingReplyClient) Intercept(interceptors ...Interceptor) {
+	c.inters.DelegatePendingReply = append(c.inters.DelegatePendingReply, interceptors...)
+}
+
+// Create returns a builder for creating a DelegatePendingReply entity.
+func (c *DelegatePendingReplyClient) Create() *DelegatePendingReplyCreate {
+	mutation := newDelegatePendingReplyMutation(c.config, OpCreate)
+	return &DelegatePendingReplyCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of DelegatePendingReply entities.
+func (c *DelegatePendingReplyClient) CreateBulk(builders ...*DelegatePendingReplyCreate) *DelegatePendingReplyCreateBulk {
+	return &DelegatePendingReplyCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *DelegatePendingReplyClient) MapCreateBulk(slice any, setFunc func(*DelegatePendingReplyCreate, int)) *DelegatePendingReplyCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &DelegatePendingReplyCreateBulk{err: fmt.Errorf("calling to DelegatePendingReplyClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*DelegatePendingReplyCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &DelegatePendingReplyCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for DelegatePendingReply.
+func (c *DelegatePendingReplyClient) Update() *DelegatePendingReplyUpdate {
+	mutation := newDelegatePendingReplyMutation(c.config, OpUpdate)
+	return &DelegatePendingReplyUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *DelegatePendingReplyClient) UpdateOne(_m *DelegatePendingReply) *DelegatePendingReplyUpdateOne {
+	mutation := newDelegatePendingReplyMutation(c.config, OpUpdateOne, withDelegatePendingReply(_m))
+	return &DelegatePendingReplyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *DelegatePendingReplyClient) UpdateOneID(id uuid.UUID) *DelegatePendingReplyUpdateOne {
+	mutation := newDelegatePendingReplyMutation(c.config, OpUpdateOne, withDelegatePendingReplyID(id))
+	return &DelegatePendingReplyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for DelegatePendingReply.
+func (c *DelegatePendingReplyClient) Delete() *DelegatePendingReplyDelete {
+	mutation := newDelegatePendingReplyMutation(c.config, OpDelete)
+	return &DelegatePendingReplyDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *DelegatePendingReplyClient) DeleteOne(_m *DelegatePendingReply) *DelegatePendingReplyDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *DelegatePendingReplyClient) DeleteOneID(id uuid.UUID) *DelegatePendingReplyDeleteOne {
+	builder := c.Delete().Where(delegatependingreply.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &DelegatePendingReplyDeleteOne{builder}
+}
+
+// Query returns a query builder for DelegatePendingReply.
+func (c *DelegatePendingReplyClient) Query() *DelegatePendingReplyQuery {
+	return &DelegatePendingReplyQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeDelegatePendingReply},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a DelegatePendingReply entity by its id.
+func (c *DelegatePendingReplyClient) Get(ctx context.Context, id uuid.UUID) (*DelegatePendingReply, error) {
+	return c.Query().Where(delegatependingreply.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *DelegatePendingReplyClient) GetX(ctx context.Context, id uuid.UUID) *DelegatePendingReply {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *DelegatePendingReplyClient) Hooks() []Hook {
+	return c.hooks.DelegatePendingReply
+}
+
+// Interceptors returns the client interceptors.
+func (c *DelegatePendingReplyClient) Interceptors() []Interceptor {
+	return c.inters.DelegatePendingReply
+}
+
+func (c *DelegatePendingReplyClient) mutate(ctx context.Context, m *DelegatePendingReplyMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&DelegatePendingReplyCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&DelegatePendingReplyUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&DelegatePendingReplyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&DelegatePendingReplyDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown DelegatePendingReply mutation op: %q", m.Op())
 	}
 }
 
@@ -13794,6 +14229,139 @@ func (c *PendingSecretClient) mutate(ctx context.Context, m *PendingSecretMutati
 		return (&PendingSecretDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown PendingSecret mutation op: %q", m.Op())
+	}
+}
+
+// PersonalDelegateClient is a client for the PersonalDelegate schema.
+type PersonalDelegateClient struct {
+	config
+}
+
+// NewPersonalDelegateClient returns a client for the PersonalDelegate from the given config.
+func NewPersonalDelegateClient(c config) *PersonalDelegateClient {
+	return &PersonalDelegateClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `personaldelegate.Hooks(f(g(h())))`.
+func (c *PersonalDelegateClient) Use(hooks ...Hook) {
+	c.hooks.PersonalDelegate = append(c.hooks.PersonalDelegate, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `personaldelegate.Intercept(f(g(h())))`.
+func (c *PersonalDelegateClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PersonalDelegate = append(c.inters.PersonalDelegate, interceptors...)
+}
+
+// Create returns a builder for creating a PersonalDelegate entity.
+func (c *PersonalDelegateClient) Create() *PersonalDelegateCreate {
+	mutation := newPersonalDelegateMutation(c.config, OpCreate)
+	return &PersonalDelegateCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PersonalDelegate entities.
+func (c *PersonalDelegateClient) CreateBulk(builders ...*PersonalDelegateCreate) *PersonalDelegateCreateBulk {
+	return &PersonalDelegateCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PersonalDelegateClient) MapCreateBulk(slice any, setFunc func(*PersonalDelegateCreate, int)) *PersonalDelegateCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PersonalDelegateCreateBulk{err: fmt.Errorf("calling to PersonalDelegateClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PersonalDelegateCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PersonalDelegateCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PersonalDelegate.
+func (c *PersonalDelegateClient) Update() *PersonalDelegateUpdate {
+	mutation := newPersonalDelegateMutation(c.config, OpUpdate)
+	return &PersonalDelegateUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PersonalDelegateClient) UpdateOne(_m *PersonalDelegate) *PersonalDelegateUpdateOne {
+	mutation := newPersonalDelegateMutation(c.config, OpUpdateOne, withPersonalDelegate(_m))
+	return &PersonalDelegateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PersonalDelegateClient) UpdateOneID(id uuid.UUID) *PersonalDelegateUpdateOne {
+	mutation := newPersonalDelegateMutation(c.config, OpUpdateOne, withPersonalDelegateID(id))
+	return &PersonalDelegateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PersonalDelegate.
+func (c *PersonalDelegateClient) Delete() *PersonalDelegateDelete {
+	mutation := newPersonalDelegateMutation(c.config, OpDelete)
+	return &PersonalDelegateDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PersonalDelegateClient) DeleteOne(_m *PersonalDelegate) *PersonalDelegateDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PersonalDelegateClient) DeleteOneID(id uuid.UUID) *PersonalDelegateDeleteOne {
+	builder := c.Delete().Where(personaldelegate.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PersonalDelegateDeleteOne{builder}
+}
+
+// Query returns a query builder for PersonalDelegate.
+func (c *PersonalDelegateClient) Query() *PersonalDelegateQuery {
+	return &PersonalDelegateQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePersonalDelegate},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PersonalDelegate entity by its id.
+func (c *PersonalDelegateClient) Get(ctx context.Context, id uuid.UUID) (*PersonalDelegate, error) {
+	return c.Query().Where(personaldelegate.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PersonalDelegateClient) GetX(ctx context.Context, id uuid.UUID) *PersonalDelegate {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PersonalDelegateClient) Hooks() []Hook {
+	return c.hooks.PersonalDelegate
+}
+
+// Interceptors returns the client interceptors.
+func (c *PersonalDelegateClient) Interceptors() []Interceptor {
+	return c.inters.PersonalDelegate
+}
+
+func (c *PersonalDelegateClient) mutate(ctx context.Context, m *PersonalDelegateMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PersonalDelegateCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PersonalDelegateUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PersonalDelegateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PersonalDelegateDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PersonalDelegate mutation op: %q", m.Op())
 	}
 }
 
@@ -22425,19 +22993,19 @@ func (c *WebhookEndpointClient) mutate(ctx context.Context, m *WebhookEndpointMu
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
-		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
-		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
+		AgentCredential, AgentDelegatedCredential, AgentDelegationGrant,
+		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
+		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
-		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
+		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
+		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
@@ -22447,8 +23015,8 @@ type (
 		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
-		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		Notification, NotificationSubscription, PendingSecret, PersonalDelegate,
+		PolicyBinding, PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
 		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
 		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
@@ -22465,19 +23033,19 @@ type (
 		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
-		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
-		AgentDelegatedCredential, AgentDelegationGrant, AgentDeliveryHold, AgentHold,
-		AgentIdentityKey, AgentLifecycleCursor, AgentLifecycleOutbox,
-		AgentReadinessStreak, AgentRecovery, AgentReincarnation,
+		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
+		AgentCredential, AgentDelegatedCredential, AgentDelegationGrant,
+		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
+		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegationAdoption, DelegationEdge, DurableQueueItem, EntitlementBinding,
-		EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
+		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
+		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
 		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
@@ -22487,8 +23055,8 @@ type (
 		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PolicyBinding,
-		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		Notification, NotificationSubscription, PendingSecret, PersonalDelegate,
+		PolicyBinding, PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
 		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
 		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,

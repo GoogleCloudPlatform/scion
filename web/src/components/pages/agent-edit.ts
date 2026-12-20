@@ -204,6 +204,7 @@ export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentCo
       : applied?.inlineConfig?.env,
     autoExposeHubDefault: hubAutoExpose,
     detailHref: `/agents/${encodeURIComponent(agent.id)}`,
+    avatar: agent.avatar,
     fixed: {
       projectId: agent.project || agent.projectSlug || agent.projectId,
       template: agent.template,

@@ -26,6 +26,13 @@ const MAX_PATH_DEPTH = 64;
 const MAX_QUOTE_SCALARS = 1024;
 const MAX_CONTEXT_SCALARS = 32;
 const MAX_MESSAGES_PER_SEC = 30;
+const MAX_CAPABILITIES = 32;
+const MAX_LAYOUT_TAGS = 64;
+const MAX_LAYOUT_BLOCKS = 48;
+const MAX_LAYOUT_AMBIGUOUS = 32;
+const MAX_LAYOUT_TEXT_CHARS = 12288;
+const CAPABILITY_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const REVIEW_TAG_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export type HTMLReviewThemeChoice = 'system' | 'light' | 'dark';
 export type HTMLHighlightStyle = 'durable' | 'local' | 'untagged';
@@ -99,12 +106,44 @@ export interface HTMLLocateRequest {
   scrollIntoView?: boolean | undefined;
 }
 
+export interface HTMLVisibleLayoutLine {
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface HTMLVisibleLayoutTag {
+  tag: string;
+  rect: HTMLHighlightRect;
+  elementPath?: number[] | undefined;
+}
+
+export interface HTMLVisibleLayoutBlock {
+  elementPath: number[];
+  rect: HTMLHighlightRect;
+  tag?: string | undefined;
+  nearestTag?: string | undefined;
+  text?: string | undefined;
+  lines?: HTMLVisibleLayoutLine[] | undefined;
+}
+
+export interface HTMLVisibleLayoutEvent {
+  file: string;
+  tags: HTMLVisibleLayoutTag[];
+  blocks: HTMLVisibleLayoutBlock[];
+  ambiguousTags: string[];
+}
+
 export interface HTMLReviewBridgeCallbacks {
   onReady?: (file: string, capabilities: string[]) => void;
   onSelection?: (sel: HTMLSelectionEvent) => void;
   onTextSelection?: (sel: HTMLTextSelectionEvent) => void;
   onGeometry?: (geom: HTMLGeometryEvent) => void;
   onBlockText?: (ev: HTMLBlockTextEvent) => void;
+  onVisibleLayout?: (ev: HTMLVisibleLayoutEvent) => void;
   onCancelled?: () => void;
 }
 
@@ -447,8 +486,36 @@ const ALLOWED_FIELDS: ReadonlyMap<string, ReadonlySet<string>> = new Map<
       'ambiguous',
     ]),
   ],
+  [
+    'visibleLayout',
+    new Set([
+      'protocol',
+      'mountId',
+      'generation',
+      'type',
+      'file',
+      'tags',
+      'blocks',
+      'ambiguousTags',
+    ]),
+  ],
   ['cancelled', new Set(['protocol', 'mountId', 'generation', 'type'])],
 ]);
+
+const LAYOUT_TAG_FIELDS = new Set(['tag', 'rect', 'elementPath']);
+const LAYOUT_BLOCK_FIELDS = new Set(['elementPath', 'rect', 'tag', 'nearestTag', 'text', 'lines']);
+const LAYOUT_LINE_FIELDS = new Set(['start', 'end', 'x', 'y', 'width', 'height']);
+
+function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const k of Object.keys(obj)) {
+    if (FORBIDDEN_KEYS.has(k) || !allowed.has(k)) return false;
+  }
+  return true;
+}
+
+function isValidReviewTag(raw: unknown): raw is string {
+  return typeof raw === 'string' && !hasControlOrFormat(raw) && REVIEW_TAG_RE.test(raw);
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (typeof v !== 'object' || v === null) return false;
@@ -467,7 +534,7 @@ function measureAllowedPayload(
   seen: Set<object>,
   budget: { remaining: number }
 ): boolean {
-  if (depth > 4 || budget.remaining < 0) return false;
+  if (depth > 5 || budget.remaining < 0) return false;
   if (val === null || val === undefined || typeof val === 'boolean') {
     budget.remaining -= 8;
     return budget.remaining >= 0;
@@ -485,22 +552,42 @@ function measureAllowedPayload(
     seen.add(val);
     budget.remaining -= 8;
     for (let i = 0; i < val.length; i++) {
-      if (!(i in val)) return false;
-      if (!measureAllowedPayload(val[i], depth + 1, seen, budget)) return false;
+      if (!(i in val)) {
+        seen.delete(val);
+        return false;
+      }
+      if (!measureAllowedPayload(val[i], depth + 1, seen, budget)) {
+        seen.delete(val);
+        return false;
+      }
     }
+    seen.delete(val);
     return true;
   }
   if (isPlainObject(val)) {
     if (seen.has(val)) return false;
     seen.add(val);
     const keys = Object.keys(val);
-    if (keys.length > 20) return false;
-    for (const k of keys) {
-      if (FORBIDDEN_KEYS.has(k)) return false;
-      budget.remaining -= k.length * 2 + 8;
-      if (budget.remaining < 0) return false;
-      if (!measureAllowedPayload(val[k], depth + 1, seen, budget)) return false;
+    if (keys.length > 20) {
+      seen.delete(val);
+      return false;
     }
+    for (const k of keys) {
+      if (FORBIDDEN_KEYS.has(k)) {
+        seen.delete(val);
+        return false;
+      }
+      budget.remaining -= k.length * 2 + 8;
+      if (budget.remaining < 0) {
+        seen.delete(val);
+        return false;
+      }
+      if (!measureAllowedPayload(val[k], depth + 1, seen, budget)) {
+        seen.delete(val);
+        return false;
+      }
+    }
+    seen.delete(val);
     return true;
   }
   return false;
@@ -508,6 +595,7 @@ function measureAllowedPayload(
 
 export class HTMLReviewBridge {
   private port: MessagePort | null = null;
+  private ownsPort = true;
   private mountId = '';
   private generation = 0;
   private allowedFiles = new Set<string>();
@@ -539,6 +627,7 @@ export class HTMLReviewBridge {
     this.generation += 1;
 
     const channel = new MessageChannel();
+    this.ownsPort = true;
     this.port = channel.port1;
     this.port.onmessage = (e: MessageEvent): void => this.handleMessage(e);
     this.port.start();
@@ -561,6 +650,31 @@ export class HTMLReviewBridge {
     );
     this.observeHostTheme();
     return true;
+  }
+
+  /**
+   * Binds the review parser to a MessagePort owned by an outer scion.app.v1
+   * bridge without replacing bootstrap or adding fields to flat scion.review.v1
+   * envelopes. Destroying this bridge sends disable without closing the shared port.
+   */
+  attachSharedPort(
+    port: MessagePort,
+    mountId: string,
+    generation: number,
+    themeChoice: HTMLReviewThemeChoice = 'system'
+  ): void {
+    this.detachPort();
+    this.ownsPort = false;
+    this.port = port;
+    this.mountId = mountId;
+    this.generation = generation;
+    this.themeChoice = themeChoice;
+  }
+
+  /** Processes a flat scion.review.v1 MessageEvent forwarded from a shared port. */
+  handleSharedMessage(e: MessageEvent): void {
+    if (!this.port || this.ownsPort) return;
+    this.handleMessage(e);
   }
 
   setTheme(choice: HTMLReviewThemeChoice): void {
@@ -605,6 +719,10 @@ export class HTMLReviewBridge {
     this.post({ type: 'requestBlockText', tag });
   }
 
+  requestVisibleLayout(): void {
+    this.post({ type: 'requestVisibleLayout' });
+  }
+
   /** Unconditionally tears down the bridge, listeners, and observers. */
   destroy(): void {
     this.post({ type: 'disable' });
@@ -628,14 +746,17 @@ export class HTMLReviewBridge {
 
   private detachPort(): void {
     if (this.port) {
-      this.port.onmessage = null;
-      try {
-        this.port.close();
-      } catch {
-        // ignore
+      if (this.ownsPort) {
+        this.port.onmessage = null;
+        try {
+          this.port.close();
+        } catch {
+          // ignore
+        }
       }
       this.port = null;
     }
+    this.ownsPort = true;
     this.mountId = '';
   }
 
@@ -711,9 +832,16 @@ export class HTMLReviewBridge {
         const file = typeof msg.file === 'string' ? msg.file : '';
         if (file && hasControlOrFormat(file)) return;
         if (this.allowedFiles.size > 0 && file && !this.allowedFiles.has(file)) return;
-        const caps = Array.isArray(msg.capabilities)
-          ? msg.capabilities.filter((c): c is string => typeof c === 'string')
-          : [];
+        const caps: string[] = [];
+        if (Array.isArray(msg.capabilities)) {
+          if (msg.capabilities.length > MAX_CAPABILITIES) return;
+          for (const c of msg.capabilities) {
+            if (typeof c !== 'string' || hasControlOrFormat(c) || !CAPABILITY_TOKEN_RE.test(c)) {
+              return;
+            }
+            caps.push(c);
+          }
+        }
         this.callbacks.onReady?.(file, caps);
         break;
       }
@@ -872,6 +1000,112 @@ export class HTMLReviewBridge {
           missing: msg.missing === true,
           ambiguous: msg.ambiguous === true,
         });
+        break;
+      }
+      case 'visibleLayout': {
+        const file = typeof msg.file === 'string' ? msg.file : '';
+        if (!file || hasControlOrFormat(file)) return;
+        if (this.allowedFiles.size > 0 && !this.allowedFiles.has(file)) return;
+        const rawTags = msg.tags === undefined ? [] : msg.tags;
+        const rawBlocks = msg.blocks === undefined ? [] : msg.blocks;
+        const rawAmbiguous = msg.ambiguousTags === undefined ? [] : msg.ambiguousTags;
+        if (!Array.isArray(rawTags) || !Array.isArray(rawBlocks) || !Array.isArray(rawAmbiguous)) {
+          return;
+        }
+        if (
+          rawTags.length > MAX_LAYOUT_TAGS ||
+          rawBlocks.length > MAX_LAYOUT_BLOCKS ||
+          rawAmbiguous.length > MAX_LAYOUT_AMBIGUOUS
+        ) {
+          return;
+        }
+
+        let totalRects = 0;
+        let totalTextChars = 0;
+        const tags: HTMLVisibleLayoutTag[] = [];
+        for (const item of rawTags) {
+          if (!isPlainObject(item) || !hasOnlyAllowedKeys(item, LAYOUT_TAG_FIELDS)) return;
+          if (!isValidReviewTag(item.tag)) return;
+          const rect = sanitizeRect(item.rect);
+          if (!rect) return;
+          totalRects += 1;
+          if (totalRects > MAX_RECTS) return;
+          const elementPath =
+            item.elementPath !== undefined ? sanitizeElementPath(item.elementPath) : undefined;
+          if (item.elementPath !== undefined && elementPath === undefined) return;
+          const entry: HTMLVisibleLayoutTag = { tag: item.tag, rect };
+          if (elementPath !== undefined) entry.elementPath = elementPath;
+          tags.push(entry);
+        }
+
+        const blocks: HTMLVisibleLayoutBlock[] = [];
+        for (const item of rawBlocks) {
+          if (!isPlainObject(item) || !hasOnlyAllowedKeys(item, LAYOUT_BLOCK_FIELDS)) return;
+          const elementPath = sanitizeElementPath(item.elementPath);
+          if (!elementPath || elementPath.length === 0) return;
+          const rect = sanitizeRect(item.rect);
+          if (!rect) return;
+          totalRects += 1;
+          if (totalRects > MAX_RECTS) return;
+          let tag: string | undefined;
+          if (item.tag !== undefined) {
+            if (!isValidReviewTag(item.tag)) return;
+            tag = item.tag;
+          }
+          let nearestTag: string | undefined;
+          if (item.nearestTag !== undefined) {
+            if (!isValidReviewTag(item.nearestTag)) return;
+            nearestTag = item.nearestTag;
+          }
+          let text: string | undefined;
+          if (item.text !== undefined) {
+            if (typeof item.text !== 'string' || item.text.includes('\0')) return;
+            totalTextChars += item.text.length;
+            if (totalTextChars > MAX_LAYOUT_TEXT_CHARS) return;
+            text = item.text;
+          }
+          let lines: HTMLVisibleLayoutLine[] | undefined;
+          if (item.lines !== undefined) {
+            if (!Array.isArray(item.lines)) return;
+            lines = [];
+            for (const rawLine of item.lines) {
+              if (!isPlainObject(rawLine) || !hasOnlyAllowedKeys(rawLine, LAYOUT_LINE_FIELDS)) {
+                return;
+              }
+              const start = rawLine.start;
+              const end = rawLine.end;
+              if (
+                typeof start !== 'number' ||
+                typeof end !== 'number' ||
+                !Number.isInteger(start) ||
+                !Number.isInteger(end) ||
+                start < 0 ||
+                end <= start
+              ) {
+                return;
+              }
+              const lr = sanitizeRect(rawLine);
+              if (!lr) return;
+              totalRects += 1;
+              if (totalRects > MAX_RECTS) return;
+              lines.push({ start, end, ...lr });
+            }
+          }
+          const block: HTMLVisibleLayoutBlock = { elementPath, rect };
+          if (tag !== undefined) block.tag = tag;
+          if (nearestTag !== undefined) block.nearestTag = nearestTag;
+          if (text !== undefined) block.text = text;
+          if (lines !== undefined && lines.length > 0) block.lines = lines;
+          blocks.push(block);
+        }
+
+        const ambiguousTags: string[] = [];
+        for (const a of rawAmbiguous) {
+          if (!isValidReviewTag(a)) return;
+          ambiguousTags.push(a);
+        }
+
+        this.callbacks.onVisibleLayout?.({ file, tags, blocks, ambiguousTags });
         break;
       }
       case 'cancelled':

@@ -127,11 +127,18 @@ package version
 //     hub-managed projects solely via regular-file .scion markers, so
 //     binary-only downgrade without manual marker reversal breaks resolution.
 //
-// Current floor (nightly-20261214):
+// Earlier guarded migrations (nightly-20261214):
 //   - Notification channel secrets moved out of hub_settings["notifications"]
 //     into the Hub secret store (ptone/scion#387): hub_settings["notifications"]
 //     now persists stripped channel params plus DB-only secret_versions metadata
 //     referencing Hub-scoped internal secrets (notif_channel__<id>__<param>).
 //     Older binaries read hub_settings["notifications"] directly without
 //     resolving secret_versions and fail Validate() on every migrated channel.
-const DowngradeFloor = "nightly-20261214"
+//
+// Current floor (nightly-20261221):
+//   - Destructive drop of chat_trigger_bindings via dropChatTriggerBindingsTable
+//     in AutoMigrate, replaced by project-level chat_trigger_project_sources
+//     (ptone/scion#12066 Phase 3 Rev 4). Older binaries define ChatTriggerBinding
+//     and query chat_trigger_bindings, so downgrading below this floor would
+//     recreate an empty bindings table and break chat trigger source resolution.
+const DowngradeFloor = "nightly-20261221"

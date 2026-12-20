@@ -37,6 +37,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	atifv2 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v2"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 )
@@ -100,6 +101,9 @@ func (*Converter) Harness() string { return HarnessName }
 
 // ParserVersion returns "codex-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
+
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
 
 // --- Native Codex JSONL wire types (type-tolerant via kit.Flex*) ---
 
@@ -189,27 +193,43 @@ type responseItemPayload struct {
 	Input     json.RawMessage `json:"input"`
 	Output    json.RawMessage `json:"output"`
 	Action    json.RawMessage `json:"action"`
+	Status    kit.FlexString  `json:"status"`
+	IsError   kit.FlexBool    `json:"is_error"`
 }
 
 // --- Converter state ---
 
+type pendingToolCallMeta struct {
+	startTS  string
+	executor string
+}
+
+type pendingObsMeta struct {
+	endTS   string
+	isError bool
+}
+
 type pendingAgentStep struct {
 	timestamp     string
+	endTimestamp  string
 	model         string
 	texts         []string
 	reasoning     []string
 	textBytes     int
 	toolCalls     []atifv18.ToolCall
+	toolCallMeta  []pendingToolCallMeta
 	toolCallIDs   map[string]bool
 	observations  []atifv18.ObservationResult
+	obsMeta       []pendingObsMeta
 	metrics       *atifv18.Metrics
+	metricsV2     *atifv2.StepMetrics
 	llmCalls      int
 	hasUsage      bool
 	hasModelItems bool
 }
 
 func (p *pendingAgentStep) isEmpty() bool {
-	return len(p.texts) == 0 && len(p.reasoning) == 0 && len(p.toolCalls) == 0 && len(p.observations) == 0 && p.metrics == nil
+	return len(p.texts) == 0 && len(p.reasoning) == 0 && len(p.toolCalls) == 0 && len(p.observations) == 0 && p.metrics == nil && p.metricsV2 == nil
 }
 
 type usageSignature struct {
@@ -233,12 +253,14 @@ func makeUsageSignature(u *codexTokenUsage) usageSignature {
 type pendingTokenCount struct {
 	rec                 telemetrycontract.UsageRecordInput
 	metrics             *atifv18.Metrics
+	metricsV2           *atifv2.StepMetrics
 	sig                 usageSignature
 	sawModelOutputAfter bool
 }
 
 type fileState struct {
 	em                  *kit.Emitter
+	emV2                *kit.EmitterV2
 	file                convert.File
 	explicitVersion     string
 	sess                *kit.Session
@@ -280,6 +302,10 @@ type fileState struct {
 	// Open ATIF agent step for pairing assistant messages, reasoning,
 	// tool calls, matching tool outputs, and per-call metrics.
 	pendingAgent *pendingAgentStep
+
+	// Buffered compaction event for deduplicating paired top-level "compacted"
+	// and "event_msg/context_compacted" records emitted for a single compaction.
+	pendingCompaction *pendingCompactionV2
 }
 
 // Convert streams all Codex rollout files in deterministic order and emits
@@ -306,7 +332,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, em, f, explicitVer); err != nil {
+		if err := c.convertFile(ctx, em, nil, f, explicitVer); err != nil {
 			return err
 		}
 	}
@@ -314,10 +340,11 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
 }
 
-func (c *Converter) convertFile(ctx context.Context, em *kit.Emitter, f convert.File, explicitVer string) error {
+func (c *Converter) convertFile(ctx context.Context, em *kit.Emitter, emV2 *kit.EmitterV2, f convert.File, explicitVer string) error {
 	fallbackSID := deriveSessionIDFromPath(f.NativeRelativePath)
 	st := &fileState{
 		em:              em,
+		emV2:            emV2,
 		file:            f,
 		explicitVersion: explicitVer,
 		currentVer:      explicitVer,
@@ -375,8 +402,11 @@ func (c *Converter) convertFile(ctx context.Context, em *kit.Emitter, f convert.
 		}
 	}
 
-	// Flush any remaining open agent step and buffered token_count usage.
+	// Flush any remaining open agent step, buffered compaction, and buffered token_count usage.
 	if err := st.flushPendingAgent(); err != nil {
+		return err
+	}
+	if err := st.flushPendingCompactionV2(); err != nil {
 		return err
 	}
 	if err := st.flushPendingTokenCount(); err != nil {
@@ -416,7 +446,7 @@ func (st *fileState) bindSession(rawSID string, isSub bool, parentSID, subID str
 	if isSub && strings.TrimSpace(subID) != "" {
 		normSubID = kit.CapIdentifier(strings.TrimSpace(subID), kit.DefaultMaxIdentifierBytes)
 	}
-	sess := st.em.Sessions().Ensure(sid, st.file.NativeRelativePath, isSub, normParent, normSubID)
+	sess := st.sessions().Ensure(sid, st.file.NativeRelativePath, isSub, normParent, normSubID)
 	if isSub {
 		sess.IsSubagent = true
 		if normParent != "" && sess.ParentSessionID == "" {
@@ -496,6 +526,11 @@ func (st *fileState) processLine(ev *rawLine) error {
 		return st.handleEventMsg(ev, lineTS)
 	case "response_item":
 		return st.handleResponseItem(ev, lineTS)
+	case "compacted":
+		if st.emV2 != nil {
+			return st.handleCompactionV2(ev.Payload, lineTS, false)
+		}
+		return nil
 	default:
 		// world_state, unknown/future event types: ignore gracefully.
 		return nil
@@ -646,6 +681,9 @@ func (st *fileState) handleSessionMeta(ev *rawLine, lineTS string) error {
 		if err := st.flushPendingAgent(); err != nil {
 			return err
 		}
+		if err := st.flushPendingCompactionV2(); err != nil {
+			return err
+		}
 		if err := st.flushPendingTokenCount(); err != nil {
 			return err
 		}
@@ -750,8 +788,12 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 	if malformedErr != nil {
 		sess.RecordParseError(fmt.Sprintf("line %d: %v", st.lineNo, malformedErr))
 	}
+	var stepMetricsV2 *atifv2.StepMetrics
+	if st.emV2 != nil && malformedErr == nil {
+		stepMetricsV2 = buildATIFV2Metrics(&usageRec, rawRespID)
+	}
 
-	if err := st.em.EmitUsage(usageRec); err != nil {
+	if err := st.emitUsage(usageRec); err != nil {
 		return err
 	}
 
@@ -763,11 +805,12 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 		} else {
 			st.unmatchedRecordSigs = append(st.unmatchedRecordSigs, recSig)
 		}
-		st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
-	} else if st.pendingAgent != nil && stepMetrics != nil {
+		st.attachMetricsToPendingAgent(stepMetrics, stepMetricsV2, lineTS, rawModel)
+	} else if st.pendingAgent != nil && (stepMetrics != nil || stepMetricsV2 != nil) {
 		// The preceding token_count already incremented llmCalls for this call;
 		// refresh the attached metrics without double-counting llm_call_count.
 		st.pendingAgent.metrics = stepMetrics
+		st.pendingAgent.metricsV2 = stepMetricsV2
 	}
 	st.sawModelOutput = false
 	return nil
@@ -781,7 +824,15 @@ func (st *fileState) handleEventMsg(ev *rawLine, lineTS string) error {
 
 	switch string(msg.Type) {
 	case "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted":
-		return st.flushPendingAgent()
+		if err := st.flushPendingAgent(); err != nil {
+			return err
+		}
+		return st.flushPendingCompactionV2()
+	case "context_compacted":
+		if st.emV2 != nil {
+			return st.handleCompactionV2(ev.Payload, lineTS, true)
+		}
+		return nil
 	case "token_usage_record":
 		return st.handleTokenUsageRecord(ev.Payload, lineTS, ev.Ordinal.Val)
 	case "token_count":
@@ -891,13 +942,18 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 	if malformedErr != nil {
 		sess.RecordParseError(fmt.Sprintf("line %d: %v", st.lineNo, malformedErr))
 	}
+	var stepMetricsV2 *atifv2.StepMetrics
+	if st.emV2 != nil && malformedErr == nil {
+		stepMetricsV2 = buildATIFV2Metrics(&usageRec, "")
+	}
 
 	st.pendingTC = &pendingTokenCount{
-		rec:     usageRec,
-		metrics: stepMetrics,
-		sig:     tcSig,
+		rec:       usageRec,
+		metrics:   stepMetrics,
+		metricsV2: stepMetricsV2,
+		sig:       tcSig,
 	}
-	st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
+	st.attachMetricsToPendingAgent(stepMetrics, stepMetricsV2, lineTS, rawModel)
 	st.sawModelOutput = false
 	return nil
 }
@@ -917,7 +973,7 @@ func (st *fileState) flushPendingTokenCount() error {
 	}
 	ptc := st.pendingTC
 	st.pendingTC = nil
-	return st.em.EmitUsage(ptc.rec)
+	return st.emitUsage(ptc.rec)
 }
 
 func (st *fileState) buildUsageAndMetrics(
@@ -1073,6 +1129,9 @@ func buildATIFMetrics(rec *telemetrycontract.UsageRecordInput) *atifv18.Metrics 
 }
 
 func (st *fileState) handleResponseItem(ev *rawLine, lineTS string) error {
+	if err := st.flushPendingCompactionV2(); err != nil {
+		return err
+	}
 	var item responseItemPayload
 	if !kit.DecodeJSONObjectIfObject(ev.Payload, &item) {
 		return nil
@@ -1105,6 +1164,9 @@ func (st *fileState) handleMessageItem(item *responseItemPayload, lineTS string)
 			return nil
 		}
 		sess := st.ensureSession()
+		if st.emV2 != nil {
+			return st.emitSimpleStepV2(sess.SessionID, "system", lineTS, text)
+		}
 		step := &atifv18.Step{
 			StepID:    st.em.Sessions().NextStepID(sess.SessionID),
 			Timestamp: kit.OptStrPtr(lineTS),
@@ -1121,6 +1183,9 @@ func (st *fileState) handleMessageItem(item *responseItemPayload, lineTS string)
 			return nil
 		}
 		sess := st.ensureSession()
+		if st.emV2 != nil {
+			return st.emitSimpleStepV2(sess.SessionID, "user", lineTS, text)
+		}
 		step := &atifv18.Step{
 			StepID:    st.em.Sessions().NextStepID(sess.SessionID),
 			Timestamp: kit.OptStrPtr(lineTS),
@@ -1132,6 +1197,9 @@ func (st *fileState) handleMessageItem(item *responseItemPayload, lineTS string)
 	case "assistant":
 		if err := st.prepareForModelOutput(lineTS); err != nil {
 			return err
+		}
+		if lineTS != "" {
+			st.pendingAgent.endTimestamp = lineTS
 		}
 		if text != "" {
 			st.pendingAgent.texts = append(st.pendingAgent.texts, text)
@@ -1153,6 +1221,9 @@ func (st *fileState) handleReasoningItem(item *responseItemPayload, lineTS strin
 	if err := st.prepareForModelOutput(lineTS); err != nil {
 		return err
 	}
+	if lineTS != "" {
+		st.pendingAgent.endTimestamp = lineTS
+	}
 	summary := extractReasoningSummary(item.Summary)
 	if summary != "" {
 		st.pendingAgent.reasoning = append(st.pendingAgent.reasoning, summary)
@@ -1170,6 +1241,9 @@ func (st *fileState) handleToolCallItem(item *responseItemPayload, lineTS string
 	if err := st.prepareForModelOutput(lineTS); err != nil {
 		return err
 	}
+	if lineTS != "" {
+		st.pendingAgent.endTimestamp = lineTS
+	}
 
 	callID := kit.CapIdentifier(kit.FirstNonEmpty(strings.TrimSpace(string(item.CallID)), strings.TrimSpace(string(item.ID))), kit.DefaultMaxIdentifierBytes)
 	if callID == "" {
@@ -1182,6 +1256,11 @@ func (st *fileState) handleToolCallItem(item *responseItemPayload, lineTS string
 		} else {
 			fnName = string(item.Type)
 		}
+	}
+
+	executor := "environment"
+	if string(item.Type) == "web_search_call" {
+		executor = "provider"
 	}
 
 	var args map[string]any
@@ -1202,6 +1281,10 @@ func (st *fileState) handleToolCallItem(item *responseItemPayload, lineTS string
 		FunctionName: fnName,
 		Arguments:    args,
 	})
+	st.pendingAgent.toolCallMeta = append(st.pendingAgent.toolCallMeta, pendingToolCallMeta{
+		startTS:  lineTS,
+		executor: executor,
+	})
 	if st.pendingAgent.toolCallIDs == nil {
 		st.pendingAgent.toolCallIDs = make(map[string]bool)
 	}
@@ -1218,6 +1301,7 @@ func (st *fileState) handleToolCallItem(item *responseItemPayload, lineTS string
 func (st *fileState) handleToolOutputItem(item *responseItemPayload, lineTS string) error {
 	callID := kit.CapIdentifier(strings.TrimSpace(string(item.CallID)), kit.DefaultMaxIdentifierBytes)
 	outText := extractContentText(item.Output)
+	isErr := bool(item.IsError) || isToolErrorStatus(string(item.Status)) || hasNonZeroExitCode(outText)
 
 	res := atifv18.ObservationResult{
 		SourceCallID: kit.OptStrPtr(callID),
@@ -1232,6 +1316,13 @@ func (st *fileState) handleToolOutputItem(item *responseItemPayload, lineTS stri
 	// standalone observation step.
 	if st.pendingAgent != nil && (st.pendingAgent.toolCallIDs[callID] || len(st.pendingAgent.toolCalls) > 0) && len(st.pendingAgent.observations) < maxPendingObservations {
 		st.pendingAgent.observations = append(st.pendingAgent.observations, res)
+		st.pendingAgent.obsMeta = append(st.pendingAgent.obsMeta, pendingObsMeta{
+			endTS:   lineTS,
+			isError: isErr,
+		})
+		if lineTS != "" {
+			st.pendingAgent.endTimestamp = lineTS
+		}
 		if len(st.pendingAgent.observations) >= maxPendingObservations {
 			return st.flushPendingAgent()
 		}
@@ -1242,6 +1333,9 @@ func (st *fileState) handleToolOutputItem(item *responseItemPayload, lineTS stri
 		return err
 	}
 	sess := st.ensureSession()
+	if st.emV2 != nil {
+		return st.emitStandaloneToolOutputV2(sess.SessionID, callID, outText, lineTS, isErr)
+	}
 	step := &atifv18.Step{
 		StepID:      st.em.Sessions().NextStepID(sess.SessionID),
 		Timestamp:   kit.OptStrPtr(lineTS),
@@ -1280,9 +1374,9 @@ func (st *fileState) prepareForModelOutput(lineTS string) error {
 	return nil
 }
 
-func (st *fileState) attachMetricsToPendingAgent(metrics *atifv18.Metrics, lineTS, rawModel string) {
+func (st *fileState) attachMetricsToPendingAgent(metrics *atifv18.Metrics, metricsV2 *atifv2.StepMetrics, lineTS, rawModel string) {
 	if st.pendingAgent == nil {
-		if metrics == nil {
+		if metrics == nil && metricsV2 == nil {
 			return
 		}
 		st.pendingAgent = &pendingAgentStep{
@@ -1293,11 +1387,17 @@ func (st *fileState) attachMetricsToPendingAgent(metrics *atifv18.Metrics, lineT
 	if st.pendingAgent.timestamp == "" && lineTS != "" {
 		st.pendingAgent.timestamp = lineTS
 	}
+	if lineTS != "" {
+		st.pendingAgent.endTimestamp = lineTS
+	}
 	if st.pendingAgent.model == "" && rawModel != "" {
 		st.pendingAgent.model = rawModel
 	}
 	if metrics != nil {
 		st.pendingAgent.metrics = metrics
+	}
+	if metricsV2 != nil {
+		st.pendingAgent.metricsV2 = metricsV2
 	}
 	st.pendingAgent.llmCalls++
 	st.pendingAgent.hasUsage = true
@@ -1310,6 +1410,9 @@ func (st *fileState) flushPendingAgent() error {
 		return nil
 	}
 	sess := st.ensureSession()
+	if st.emV2 != nil {
+		return st.flushPendingAgentV2(sess, p)
+	}
 
 	step := &atifv18.Step{
 		StepID:    st.em.Sessions().NextStepID(sess.SessionID),

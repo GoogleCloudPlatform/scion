@@ -27,6 +27,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	atifv2 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v2"
 )
 
 // Track 2 L1 normalization constants and limits (P7 contract).
@@ -42,8 +44,15 @@ const (
 	// ATIFSchemaVersionV18 is the Harbor ATIF schema version targeted by P7.1.
 	ATIFSchemaVersionV18 = "ATIF-v1.8"
 
+	// ATIFSchemaVersionV20 is the Harbor ATIF v2.0 schema version.
+	ATIFSchemaVersionV20 = "ATIF-v2.0"
+
 	// ATIFFileFormatJSON is the file_format value for ATIF-v1.8 JSON objects.
 	ATIFFileFormatJSON = "json"
+
+	// ATIFFileFormatJSONL is the file_format value for ATIF-v2.0 consolidated
+	// trajectories NDJSON objects.
+	ATIFFileFormatJSONL = "jsonl"
 
 	// MaxNormalizerLineBytes caps the maximum byte length of a single JSONL
 	// output line emitted by a converter process (1 MiB).
@@ -82,6 +91,18 @@ var (
 	// Bedrock (req_bdrk_<alnum{16+}>).
 	claudeRequestIDPattern = regexp.MustCompile(`^req_(?:(?:vrtx|bdrk)_)?[A-Za-z0-9]{16,}$`)
 )
+
+// NormalizeATIFFileFormat enforces a closed allowlist of safe ATIF file_format
+// values ("json", "jsonl"). Unknown or empty values fall back to "json" so
+// untrusted metadata can never inject path traversal or arbitrary extensions.
+func NormalizeATIFFileFormat(raw string) string {
+	switch raw {
+	case ATIFFileFormatJSONL:
+		return ATIFFileFormatJSONL
+	default:
+		return ATIFFileFormatJSON
+	}
+}
 
 // IsTrustedClaudeRequestID reports whether raw matches the trusted Claude
 // request ID shape across first-party, Vertex AI, and AWS Bedrock responses
@@ -470,6 +491,32 @@ type SessionMeta struct {
 	StepCount          int                `json:"step_count,omitempty"`
 }
 
+// SessionMetaV2 describes per-session metadata emitted by an ATIF-v2.0
+// converter (interface_version 2) and augmented with parse error counts and
+// status.
+type SessionMetaV2 struct {
+	SessionID          string                         `json:"session_id"`
+	TrajectoryID       string                         `json:"trajectory_id"`
+	NativeRelativePath string                         `json:"native_relative_path"`
+	Agent              atifv2.AgentMetadata           `json:"agent"`
+	Environments       []atifv2.EnvironmentDefinition `json:"environments,omitempty"`
+	IsSubagent         bool                           `json:"is_subagent"`
+	ParentSessionID    *string                        `json:"parent_session_id,omitempty"`
+	Stats              map[string]any                 `json:"stats,omitempty"`
+	ParseError         *ParseErrorSummary             `json:"parse_error,omitempty"`
+	NormalizeStatus    string                         `json:"normalize_status,omitempty"`
+	StepCount          int                            `json:"step_count,omitempty"`
+}
+
+// ATIFV2StepLine is the validated form of a converter "atif_v2_step" stdout
+// JSONL envelope line (interface_version 2).
+type ATIFV2StepLine struct {
+	SessionID    string          `json:"session_id"`
+	TrajectoryID string          `json:"trajectory_id"`
+	Step         *atifv2.Step    `json:"step"`
+	RawStep      json.RawMessage `json:"-"`
+}
+
 // ATIFStepMetrics is the minimal typed view of ATIF-v1.8 Step.metrics checked
 // by the Go trust-boundary validator (contract §3).
 type ATIFStepMetrics struct {
@@ -591,6 +638,33 @@ var sessionMetaAllowedFields = map[string]struct{}{
 	"parent_session_id":    {},
 	"stats":                {},
 }
+
+// sessionMetaV2AllowedFields is the closed allowlist of top-level fields on an
+// ATIF-v2.0 converter session_meta line.
+var sessionMetaV2AllowedFields = map[string]struct{}{
+	"type":                 {},
+	"session_id":           {},
+	"trajectory_id":        {},
+	"native_relative_path": {},
+	"agent":                {},
+	"environments":         {},
+	"is_subagent":          {},
+	"parent_session_id":    {},
+	"stats":                {},
+}
+
+// atifV2StepEnvelopeAllowedFields is the closed allowlist of fields on an
+// atif_v2_step stdout JSONL envelope line.
+var atifV2StepEnvelopeAllowedFields = map[string]struct{}{
+	"type":          {},
+	"session_id":    {},
+	"trajectory_id": {},
+	"step":          {},
+}
+
+// atifV2ScionExtensionNamespace is the reserved reverse-DNS extension
+// namespace owned by the Hub/L1 stamper on ATIF-v2.0 trajectories.
+const atifV2ScionExtensionNamespace = "io.scion.trajectory"
 
 // atifAgentAllowedFields is the closed allowlist of fields on ATIFAgent.
 var atifAgentAllowedFields = map[string]struct{}{
@@ -940,6 +1014,218 @@ func ValidateATIFStepLine(line []byte, prevStepID int) (string, ATIFStep, error)
 		return "", ATIFStep{}, err
 	}
 	return sessionID, step, nil
+}
+
+// ValidateATIFV2StepLine validates one full JSONL atif_v2_step envelope line
+// (`{"type":"atif_v2_step","session_id":"...","trajectory_id":"...","step":{...}}`),
+// enforcing the 1 MiB line size cap on the whole line, strict envelope fields,
+// ATIF-v2.0 schema & semantic validation via pkg/trajectory/atif/v2, and
+// strictly increasing step_id > prevStepID.
+func ValidateATIFV2StepLine(line []byte, prevStepID int) (ATIFV2StepLine, error) {
+	if len(line) > MaxNormalizerLineBytes {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line exceeds maximum size of %d bytes", MaxNormalizerLineBytes)
+	}
+	obj, err := decodeJSONObjectStrict(line)
+	if err != nil {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: %w", err)
+	}
+	for _, k := range sortedRawMapKeys(obj) {
+		if _, allowed := atifV2StepEnvelopeAllowedFields[k]; !allowed {
+			return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: disallowed envelope field %q", k)
+		}
+	}
+	typ, err := parseRequiredString(obj, "type")
+	if err != nil || typ != "atif_v2_step" {
+		return ATIFV2StepLine{}, errors.New("atif_v2_step line: type must be \"atif_v2_step\"")
+	}
+	sessionID, err := parseRequiredString(obj, "session_id")
+	if err != nil {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: %w", err)
+	}
+	trajectoryID, err := parseRequiredString(obj, "trajectory_id")
+	if err != nil {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: %w", err)
+	}
+	stepRaw, ok := obj["step"]
+	if !ok || isJSONNull(stepRaw) {
+		return ATIFV2StepLine{}, errors.New("atif_v2_step line: step is required")
+	}
+	if err := atifv2.ValidateStepJSON(stepRaw); err != nil {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: %w", err)
+	}
+	step, err := atifv2.ParseStep(stepRaw)
+	if err != nil {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: %w", err)
+	}
+	if step.StepID <= prevStepID {
+		return ATIFV2StepLine{}, fmt.Errorf("atif_v2_step line: step_id %d must be strictly greater than previous step_id %d", step.StepID, prevStepID)
+	}
+	return ATIFV2StepLine{
+		SessionID:    sessionID,
+		TrajectoryID: trajectoryID,
+		Step:         step,
+		RawStep:      append(json.RawMessage(nil), bytes.TrimSpace(stepRaw)...),
+	}, nil
+}
+
+// ValidateSessionMetaV2Line validates one JSONL session_meta line emitted by an
+// ATIF-v2.0 converter (interface_version 2):
+//   - line length <= MaxNormalizerLineBytes (1 MiB)
+//   - closed top-level field allowlist (type, session_id, trajectory_id,
+//     native_relative_path, agent, environments, is_subagent,
+//     parent_session_id, stats)
+//   - validates agent (and optional environments) against pkg/trajectory/atif/v2
+//     Draft 2020-12 JSON Schemas and semantic invariants
+//   - strips and counts any keys under agent.extensions["io.scion.trajectory"]
+//     (case-insensitive namespace match; Hub/L1 stamper owns attribution)
+//   - caps serialized stats object size at MaxSessionMetaStatsBytes (64 KiB)
+//   - validates native_relative_path against the harness registry
+//
+// Returns 0 for strippedScionKeys on any error.
+func ValidateSessionMetaV2Line(line []byte, harness string) (SessionMetaV2, int, error) {
+	if len(line) > MaxNormalizerLineBytes {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2 line exceeds maximum size of %d bytes", MaxNormalizerLineBytes)
+	}
+	if harness == "" {
+		return SessionMetaV2{}, 0, errors.New("harness is required")
+	}
+
+	rawObj, err := decodeJSONObjectStrict(line)
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+
+	for _, k := range sortedRawMapKeys(rawObj) {
+		v := rawObj[k]
+		if _, allowed := sessionMetaV2AllowedFields[k]; !allowed {
+			return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: disallowed field %q", k)
+		}
+		if k == "type" {
+			var typ string
+			if err := json.Unmarshal(v, &typ); err != nil || typ != "session_meta" {
+				return SessionMetaV2{}, 0, errors.New("session_meta_v2: invalid type field")
+			}
+		}
+	}
+
+	sessionID, err := parseRequiredString(rawObj, "session_id")
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+	trajectoryID, err := parseRequiredString(rawObj, "trajectory_id")
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+	relPath, err := parseRequiredString(rawObj, "native_relative_path")
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+	if err := ValidateTrajectoryRelativePath(harness, relPath); err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+
+	agentRaw, ok := rawObj["agent"]
+	if !ok || isJSONNull(agentRaw) {
+		return SessionMetaV2{}, 0, errors.New("session_meta_v2: agent is required")
+	}
+	if _, err := decodeJSONObjectStrict(agentRaw); err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: agent: %w", err)
+	}
+
+	// Validate agent and optional environments via ATIF-v2.0's normative
+	// Trajectory record schema and semantic rules.
+	trajPayload := map[string]json.RawMessage{
+		"agent": agentRaw,
+	}
+	if envRaw, hasEnv := rawObj["environments"]; hasEnv && !isJSONNull(envRaw) {
+		trajPayload["environments"] = envRaw
+	}
+	trajBytes, err := json.Marshal(trajPayload)
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: encode trajectory check: %w", err)
+	}
+	syntheticRecord, err := json.Marshal(struct {
+		Type         string          `json:"type"`
+		SessionID    string          `json:"session_id"`
+		TrajectoryID string          `json:"trajectory_id"`
+		Trajectory   json.RawMessage `json:"trajectory"`
+	}{
+		Type:         atifv2.RecordTypeTrajectory,
+		SessionID:    sessionID,
+		TrajectoryID: trajectoryID,
+		Trajectory:   trajBytes,
+	})
+	if err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: encode record check: %w", err)
+	}
+	if err := atifv2.ValidateRecordJSON(syntheticRecord); err != nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: %w", err)
+	}
+	rec, err := atifv2.ParseRecord(syntheticRecord)
+	if err != nil || rec.Trajectory == nil {
+		return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: parse validated trajectory: %w", err)
+	}
+
+	agent := rec.Trajectory.Agent
+	var strippedScion int
+	if len(agent.Extensions) > 0 {
+		for k, v := range agent.Extensions {
+			if strings.EqualFold(k, atifV2ScionExtensionNamespace) {
+				strippedScion += len(v)
+				delete(agent.Extensions, k)
+			}
+		}
+		if len(agent.Extensions) == 0 {
+			agent.Extensions = nil
+		}
+	}
+
+	var isSubagent bool
+	if subRaw, has := rawObj["is_subagent"]; has && !isJSONNull(subRaw) {
+		if err := json.Unmarshal(subRaw, &isSubagent); err != nil {
+			return SessionMetaV2{}, 0, errors.New("session_meta_v2: is_subagent must be a boolean")
+		}
+	}
+
+	var parentSessionID *string
+	if pRaw, has := rawObj["parent_session_id"]; has && !isJSONNull(pRaw) {
+		var p string
+		if err := json.Unmarshal(pRaw, &p); err != nil {
+			return SessionMetaV2{}, 0, errors.New("session_meta_v2: parent_session_id must be a string or null")
+		}
+		parentSessionID = &p
+	}
+	if !isSubagent && parentSessionID != nil {
+		return SessionMetaV2{}, 0, errors.New("session_meta_v2: parent_session_id must be null when is_subagent is false")
+	}
+	if isSubagent && (parentSessionID == nil || *parentSessionID == "") {
+		return SessionMetaV2{}, 0, errors.New("session_meta_v2: parent_session_id is required when is_subagent is true")
+	}
+
+	var stats map[string]any
+	if statsRaw, has := rawObj["stats"]; has && !isJSONNull(statsRaw) {
+		trimmed := bytes.TrimSpace(statsRaw)
+		if len(trimmed) > MaxSessionMetaStatsBytes {
+			return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: stats exceeds maximum size of %d bytes", MaxSessionMetaStatsBytes)
+		}
+		if _, err := decodeJSONObjectStrict(trimmed); err != nil {
+			return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: stats: %w", err)
+		}
+		if err := json.Unmarshal(trimmed, &stats); err != nil {
+			return SessionMetaV2{}, 0, fmt.Errorf("session_meta_v2: stats decode: %w", err)
+		}
+	}
+
+	return SessionMetaV2{
+		SessionID:          sessionID,
+		TrajectoryID:       trajectoryID,
+		NativeRelativePath: relPath,
+		Agent:              agent,
+		Environments:       rec.Trajectory.Environments,
+		IsSubagent:         isSubagent,
+		ParentSessionID:    parentSessionID,
+		Stats:              stats,
+	}, strippedScion, nil
 }
 
 // ValidTokenStatus reports whether v is one of the canonical TokenStatus* values.

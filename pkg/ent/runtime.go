@@ -10,6 +10,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -27,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -36,7 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -48,6 +50,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -94,6 +97,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -419,6 +423,46 @@ func init() {
 	agentDescID := agentFields[0].Descriptor()
 	// agent.DefaultID holds the default value on creation for the id field.
 	agent.DefaultID = agentDescID.Default.(func() uuid.UUID)
+	agentavatarFields := schema.AgentAvatar{}.Fields()
+	_ = agentavatarFields
+	// agentavatarDescFamily is the schema descriptor for family field.
+	agentavatarDescFamily := agentavatarFields[3].Descriptor()
+	// agentavatar.FamilyValidator is a validator for the "family" field. It is called by the builders before save.
+	agentavatar.FamilyValidator = agentavatarDescFamily.Validators[0].(func(string) error)
+	// agentavatarDescVersion is the schema descriptor for version field.
+	agentavatarDescVersion := agentavatarFields[4].Descriptor()
+	// agentavatar.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	agentavatar.VersionValidator = agentavatarDescVersion.Validators[0].(func(string) error)
+	// agentavatarDescBody is the schema descriptor for body field.
+	agentavatarDescBody := agentavatarFields[5].Descriptor()
+	// agentavatar.BodyValidator is a validator for the "body" field. It is called by the builders before save.
+	agentavatar.BodyValidator = agentavatarDescBody.Validators[0].(func(string) error)
+	// agentavatarDescPalette is the schema descriptor for palette field.
+	agentavatarDescPalette := agentavatarFields[6].Descriptor()
+	// agentavatar.PaletteValidator is a validator for the "palette" field. It is called by the builders before save.
+	agentavatar.PaletteValidator = agentavatarDescPalette.Validators[0].(func(string) error)
+	// agentavatarDescSource is the schema descriptor for source field.
+	agentavatarDescSource := agentavatarFields[7].Descriptor()
+	// agentavatar.DefaultSource holds the default value on creation for the source field.
+	agentavatar.DefaultSource = agentavatarDescSource.Default.(string)
+	// agentavatarDescSlotRank is the schema descriptor for slot_rank field.
+	agentavatarDescSlotRank := agentavatarFields[8].Descriptor()
+	// agentavatar.DefaultSlotRank holds the default value on creation for the slot_rank field.
+	agentavatar.DefaultSlotRank = agentavatarDescSlotRank.Default.(int)
+	// agentavatarDescCreatedAt is the schema descriptor for created_at field.
+	agentavatarDescCreatedAt := agentavatarFields[10].Descriptor()
+	// agentavatar.DefaultCreatedAt holds the default value on creation for the created_at field.
+	agentavatar.DefaultCreatedAt = agentavatarDescCreatedAt.Default.(func() time.Time)
+	// agentavatarDescUpdatedAt is the schema descriptor for updated_at field.
+	agentavatarDescUpdatedAt := agentavatarFields[11].Descriptor()
+	// agentavatar.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	agentavatar.DefaultUpdatedAt = agentavatarDescUpdatedAt.Default.(func() time.Time)
+	// agentavatar.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	agentavatar.UpdateDefaultUpdatedAt = agentavatarDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// agentavatarDescID is the schema descriptor for id field.
+	agentavatarDescID := agentavatarFields[0].Descriptor()
+	// agentavatar.DefaultID holds the default value on creation for the id field.
+	agentavatar.DefaultID = agentavatarDescID.Default.(func() uuid.UUID)
 	agentcredentialFields := schema.AgentCredential{}.Fields()
 	_ = agentcredentialFields
 	// agentcredentialDescAgentID is the schema descriptor for agent_id field.
@@ -1070,6 +1114,50 @@ func init() {
 	appsnapshotDescID := appsnapshotFields[0].Descriptor()
 	// appsnapshot.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	appsnapshot.IDValidator = appsnapshotDescID.Validators[0].(func(string) error)
+	avatarpackFields := schema.AvatarPack{}.Fields()
+	_ = avatarpackFields
+	// avatarpackDescPackID is the schema descriptor for pack_id field.
+	avatarpackDescPackID := avatarpackFields[1].Descriptor()
+	// avatarpack.PackIDValidator is a validator for the "pack_id" field. It is called by the builders before save.
+	avatarpack.PackIDValidator = avatarpackDescPackID.Validators[0].(func(string) error)
+	// avatarpackDescContentVersion is the schema descriptor for content_version field.
+	avatarpackDescContentVersion := avatarpackFields[2].Descriptor()
+	// avatarpack.ContentVersionValidator is a validator for the "content_version" field. It is called by the builders before save.
+	avatarpack.ContentVersionValidator = avatarpackDescContentVersion.Validators[0].(func(string) error)
+	// avatarpackDescFormatVersion is the schema descriptor for format_version field.
+	avatarpackDescFormatVersion := avatarpackFields[3].Descriptor()
+	// avatarpack.DefaultFormatVersion holds the default value on creation for the format_version field.
+	avatarpack.DefaultFormatVersion = avatarpackDescFormatVersion.Default.(int)
+	// avatarpackDescKind is the schema descriptor for kind field.
+	avatarpackDescKind := avatarpackFields[4].Descriptor()
+	// avatarpack.DefaultKind holds the default value on creation for the kind field.
+	avatarpack.DefaultKind = avatarpackDescKind.Default.(string)
+	// avatarpackDescDisplayName is the schema descriptor for display_name field.
+	avatarpackDescDisplayName := avatarpackFields[5].Descriptor()
+	// avatarpack.DisplayNameValidator is a validator for the "display_name" field. It is called by the builders before save.
+	avatarpack.DisplayNameValidator = avatarpackDescDisplayName.Validators[0].(func(string) error)
+	// avatarpackDescContentHash is the schema descriptor for content_hash field.
+	avatarpackDescContentHash := avatarpackFields[9].Descriptor()
+	// avatarpack.ContentHashValidator is a validator for the "content_hash" field. It is called by the builders before save.
+	avatarpack.ContentHashValidator = avatarpackDescContentHash.Validators[0].(func(string) error)
+	// avatarpackDescManifestJSON is the schema descriptor for manifest_json field.
+	avatarpackDescManifestJSON := avatarpackFields[10].Descriptor()
+	// avatarpack.ManifestJSONValidator is a validator for the "manifest_json" field. It is called by the builders before save.
+	avatarpack.ManifestJSONValidator = avatarpackDescManifestJSON.Validators[0].(func(string) error)
+	// avatarpackDescCreatedAt is the schema descriptor for created_at field.
+	avatarpackDescCreatedAt := avatarpackFields[12].Descriptor()
+	// avatarpack.DefaultCreatedAt holds the default value on creation for the created_at field.
+	avatarpack.DefaultCreatedAt = avatarpackDescCreatedAt.Default.(func() time.Time)
+	// avatarpackDescUpdatedAt is the schema descriptor for updated_at field.
+	avatarpackDescUpdatedAt := avatarpackFields[13].Descriptor()
+	// avatarpack.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	avatarpack.DefaultUpdatedAt = avatarpackDescUpdatedAt.Default.(func() time.Time)
+	// avatarpack.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	avatarpack.UpdateDefaultUpdatedAt = avatarpackDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// avatarpackDescID is the schema descriptor for id field.
+	avatarpackDescID := avatarpackFields[0].Descriptor()
+	// avatarpack.DefaultID holds the default value on creation for the id field.
+	avatarpack.DefaultID = avatarpackDescID.Default.(func() uuid.UUID)
 	brokerdispatchFields := schema.BrokerDispatch{}.Fields()
 	_ = brokerdispatchFields
 	// brokerdispatchDescOp is the schema descriptor for op field.
@@ -1220,20 +1308,30 @@ func init() {
 	chatretentionrunDescID := chatretentionrunFields[0].Descriptor()
 	// chatretentionrun.DefaultID holds the default value on creation for the id field.
 	chatretentionrun.DefaultID = chatretentionrunDescID.Default.(func() uuid.UUID)
-	chattriggerbindingFields := schema.ChatTriggerBinding{}.Fields()
-	_ = chattriggerbindingFields
-	// chattriggerbindingDescBoundBy is the schema descriptor for bound_by field.
-	chattriggerbindingDescBoundBy := chattriggerbindingFields[3].Descriptor()
-	// chattriggerbinding.BoundByValidator is a validator for the "bound_by" field. It is called by the builders before save.
-	chattriggerbinding.BoundByValidator = chattriggerbindingDescBoundBy.Validators[0].(func(string) error)
-	// chattriggerbindingDescCreatedAt is the schema descriptor for created_at field.
-	chattriggerbindingDescCreatedAt := chattriggerbindingFields[4].Descriptor()
-	// chattriggerbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
-	chattriggerbinding.DefaultCreatedAt = chattriggerbindingDescCreatedAt.Default.(func() time.Time)
-	// chattriggerbindingDescID is the schema descriptor for id field.
-	chattriggerbindingDescID := chattriggerbindingFields[0].Descriptor()
-	// chattriggerbinding.DefaultID holds the default value on creation for the id field.
-	chattriggerbinding.DefaultID = chattriggerbindingDescID.Default.(func() uuid.UUID)
+	chattriggerprojectsourceFields := schema.ChatTriggerProjectSource{}.Fields()
+	_ = chattriggerprojectsourceFields
+	// chattriggerprojectsourceDescGroupEnabled is the schema descriptor for group_enabled field.
+	chattriggerprojectsourceDescGroupEnabled := chattriggerprojectsourceFields[2].Descriptor()
+	// chattriggerprojectsource.DefaultGroupEnabled holds the default value on creation for the group_enabled field.
+	chattriggerprojectsource.DefaultGroupEnabled = chattriggerprojectsourceDescGroupEnabled.Default.(bool)
+	// chattriggerprojectsourceDescDirectEnabled is the schema descriptor for direct_enabled field.
+	chattriggerprojectsourceDescDirectEnabled := chattriggerprojectsourceFields[3].Descriptor()
+	// chattriggerprojectsource.DefaultDirectEnabled holds the default value on creation for the direct_enabled field.
+	chattriggerprojectsource.DefaultDirectEnabled = chattriggerprojectsourceDescDirectEnabled.Default.(bool)
+	// chattriggerprojectsourceDescUpdatedBy is the schema descriptor for updated_by field.
+	chattriggerprojectsourceDescUpdatedBy := chattriggerprojectsourceFields[4].Descriptor()
+	// chattriggerprojectsource.UpdatedByValidator is a validator for the "updated_by" field. It is called by the builders before save.
+	chattriggerprojectsource.UpdatedByValidator = chattriggerprojectsourceDescUpdatedBy.Validators[0].(func(string) error)
+	// chattriggerprojectsourceDescUpdatedAt is the schema descriptor for updated_at field.
+	chattriggerprojectsourceDescUpdatedAt := chattriggerprojectsourceFields[5].Descriptor()
+	// chattriggerprojectsource.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	chattriggerprojectsource.DefaultUpdatedAt = chattriggerprojectsourceDescUpdatedAt.Default.(func() time.Time)
+	// chattriggerprojectsource.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	chattriggerprojectsource.UpdateDefaultUpdatedAt = chattriggerprojectsourceDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// chattriggerprojectsourceDescID is the schema descriptor for id field.
+	chattriggerprojectsourceDescID := chattriggerprojectsourceFields[0].Descriptor()
+	// chattriggerprojectsource.DefaultID holds the default value on creation for the id field.
+	chattriggerprojectsource.DefaultID = chattriggerprojectsourceDescID.Default.(func() uuid.UUID)
 	commandrequestFields := schema.CommandRequest{}.Fields()
 	_ = commandrequestFields
 	// commandrequestDescKey is the schema descriptor for key field.
@@ -1772,6 +1870,20 @@ func init() {
 	decisionretentionrunDescID := decisionretentionrunFields[0].Descriptor()
 	// decisionretentionrun.DefaultID holds the default value on creation for the id field.
 	decisionretentionrun.DefaultID = decisionretentionrunDescID.Default.(func() uuid.UUID)
+	delegatependingreplyFields := schema.DelegatePendingReply{}.Fields()
+	_ = delegatependingreplyFields
+	// delegatependingreplyDescSenderAgentSlug is the schema descriptor for sender_agent_slug field.
+	delegatependingreplyDescSenderAgentSlug := delegatependingreplyFields[6].Descriptor()
+	// delegatependingreply.DefaultSenderAgentSlug holds the default value on creation for the sender_agent_slug field.
+	delegatependingreply.DefaultSenderAgentSlug = delegatependingreplyDescSenderAgentSlug.Default.(string)
+	// delegatependingreplyDescCreatedAt is the schema descriptor for created_at field.
+	delegatependingreplyDescCreatedAt := delegatependingreplyFields[9].Descriptor()
+	// delegatependingreply.DefaultCreatedAt holds the default value on creation for the created_at field.
+	delegatependingreply.DefaultCreatedAt = delegatependingreplyDescCreatedAt.Default.(func() time.Time)
+	// delegatependingreplyDescID is the schema descriptor for id field.
+	delegatependingreplyDescID := delegatependingreplyFields[0].Descriptor()
+	// delegatependingreply.DefaultID holds the default value on creation for the id field.
+	delegatependingreply.DefaultID = delegatependingreplyDescID.Default.(func() uuid.UUID)
 	delegationadoptionFields := schema.DelegationAdoption{}.Fields()
 	_ = delegationadoptionFields
 	// delegationadoptionDescCohortID is the schema descriptor for cohort_id field.
@@ -3561,6 +3673,26 @@ func init() {
 	pendingsecretDescID := pendingsecretFields[0].Descriptor()
 	// pendingsecret.DefaultID holds the default value on creation for the id field.
 	pendingsecret.DefaultID = pendingsecretDescID.Default.(func() uuid.UUID)
+	personaldelegateFields := schema.PersonalDelegate{}.Fields()
+	_ = personaldelegateFields
+	// personaldelegateDescDisplayName is the schema descriptor for display_name field.
+	personaldelegateDescDisplayName := personaldelegateFields[3].Descriptor()
+	// personaldelegate.DefaultDisplayName holds the default value on creation for the display_name field.
+	personaldelegate.DefaultDisplayName = personaldelegateDescDisplayName.Default.(string)
+	// personaldelegateDescCreatedAt is the schema descriptor for created_at field.
+	personaldelegateDescCreatedAt := personaldelegateFields[5].Descriptor()
+	// personaldelegate.DefaultCreatedAt holds the default value on creation for the created_at field.
+	personaldelegate.DefaultCreatedAt = personaldelegateDescCreatedAt.Default.(func() time.Time)
+	// personaldelegateDescUpdatedAt is the schema descriptor for updated_at field.
+	personaldelegateDescUpdatedAt := personaldelegateFields[6].Descriptor()
+	// personaldelegate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	personaldelegate.DefaultUpdatedAt = personaldelegateDescUpdatedAt.Default.(func() time.Time)
+	// personaldelegate.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	personaldelegate.UpdateDefaultUpdatedAt = personaldelegateDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// personaldelegateDescID is the schema descriptor for id field.
+	personaldelegateDescID := personaldelegateFields[0].Descriptor()
+	// personaldelegate.DefaultID holds the default value on creation for the id field.
+	personaldelegate.DefaultID = personaldelegateDescID.Default.(func() uuid.UUID)
 	policybindingFields := schema.PolicyBinding{}.Fields()
 	_ = policybindingFields
 	// policybindingDescCreated is the schema descriptor for created field.
@@ -4421,11 +4553,11 @@ func init() {
 	// schedule.DefaultErrorCount holds the default value on creation for the error_count field.
 	schedule.DefaultErrorCount = scheduleDescErrorCount.Default.(int)
 	// scheduleDescCreated is the schema descriptor for created field.
-	scheduleDescCreated := scheduleFields[16].Descriptor()
+	scheduleDescCreated := scheduleFields[17].Descriptor()
 	// schedule.DefaultCreated holds the default value on creation for the created field.
 	schedule.DefaultCreated = scheduleDescCreated.Default.(func() time.Time)
 	// scheduleDescUpdated is the schema descriptor for updated field.
-	scheduleDescUpdated := scheduleFields[17].Descriptor()
+	scheduleDescUpdated := scheduleFields[18].Descriptor()
 	// schedule.DefaultUpdated holds the default value on creation for the updated field.
 	schedule.DefaultUpdated = scheduleDescUpdated.Default.(func() time.Time)
 	// schedule.UpdateDefaultUpdated holds the default value on update for the updated field.
@@ -4471,8 +4603,20 @@ func init() {
 	scheduledeventDescManual := scheduledeventFields[11].Descriptor()
 	// scheduledevent.DefaultManual holds the default value on creation for the manual field.
 	scheduledevent.DefaultManual = scheduledeventDescManual.Default.(bool)
+	// scheduledeventDescRetryCount is the schema descriptor for retry_count field.
+	scheduledeventDescRetryCount := scheduledeventFields[12].Descriptor()
+	// scheduledevent.DefaultRetryCount holds the default value on creation for the retry_count field.
+	scheduledevent.DefaultRetryCount = scheduledeventDescRetryCount.Default.(int)
+	// scheduledeventDescFailureReason is the schema descriptor for failure_reason field.
+	scheduledeventDescFailureReason := scheduledeventFields[15].Descriptor()
+	// scheduledevent.DefaultFailureReason holds the default value on creation for the failure_reason field.
+	scheduledevent.DefaultFailureReason = scheduledeventDescFailureReason.Default.(string)
+	// scheduledeventDescWaitingBrokerID is the schema descriptor for waiting_broker_id field.
+	scheduledeventDescWaitingBrokerID := scheduledeventFields[16].Descriptor()
+	// scheduledevent.DefaultWaitingBrokerID holds the default value on creation for the waiting_broker_id field.
+	scheduledevent.DefaultWaitingBrokerID = scheduledeventDescWaitingBrokerID.Default.(string)
 	// scheduledeventDescCreated is the schema descriptor for created field.
-	scheduledeventDescCreated := scheduledeventFields[12].Descriptor()
+	scheduledeventDescCreated := scheduledeventFields[17].Descriptor()
 	// scheduledevent.DefaultCreated holds the default value on creation for the created field.
 	scheduledevent.DefaultCreated = scheduledeventDescCreated.Default.(func() time.Time)
 	// scheduledeventDescID is the schema descriptor for id field.

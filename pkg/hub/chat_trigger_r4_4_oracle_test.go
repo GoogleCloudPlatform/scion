@@ -149,13 +149,7 @@ func TestR44Oracle_EnvelopeFactsFromStoredSnapshotAndMutatedDB(t *testing.T) {
 		PrincipalID:    owner.ID,
 		JoinedAt:       now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        owner.ID,
-		CreatedAt:      now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// Author an active chat trigger via HTTP so recorded authority is stamped.
 	createTrPath := "/api/v1/projects/" + projA.ID + "/triggers"
@@ -628,7 +622,7 @@ func collectChatEventMetricCounts(t *testing.T, reader *metric.ManualReader) map
 // chat trigger event row is persisted, and NOT on dedup/ErrAlreadyExists or
 // prefilter skips (kills mutant c).
 func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
-	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	srv, s, projA, projB, owner, _, _ := newChatTriggerOracleServer(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -647,18 +641,15 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	}
 	unboundConv := &store.Conversation{
 		ID: uuid.NewString(), Kind: "group", Surface: "native",
-		ExternalRef: "thread:" + projA.ID + ":unbound-metrics",
-		ProjectID:   &projA.ID, DriftState: "active", CreatedAt: now,
+		ExternalRef: "thread:" + projB.ID + ":unbound-metrics",
+		ProjectID:   &projB.ID, DriftState: "active", CreatedAt: now,
 	}
 	require.NoError(t, s.CreateConversation(ctx, boundConv))
 	require.NoError(t, s.CreateConversation(ctx, unboundConv))
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: boundConv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: boundConv.ID,
-		BoundBy: owner.ID, CreatedAt: now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// 1. Emit a user text message -> counter increments by 1.
 	msg1 := uuid.NewString()
@@ -683,9 +674,9 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	counts = collectChatEventMetricCounts(t, reader)
 	assert.Equal(t, int64(1), counts["user|text"], "dedup/ErrAlreadyExists must NOT increment trigger_chat_events_total")
 
-	// 3. Prefilter skip: unbound conversation -> MUST NOT increment!
+	// 3. Prefilter skip: disabled project conversation -> MUST NOT increment!
 	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
-		ProjectID:      projA.ID,
+		ProjectID:      projB.ID,
 		ConversationID: unboundConv.ID,
 		MessageID:      uuid.NewString(),
 		CreatedAt:      now,
@@ -742,10 +733,7 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: bridgeConv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: bridgeConv.ID,
-		BoundBy: owner.ID, CreatedAt: now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 	bridgeIn := chatTriggerEmitInput{
 		ProjectID:       projA.ID,
 		ConversationID:  bridgeConv.ID,
@@ -1322,10 +1310,7 @@ func TestR44Oracle_ChatEventMetricQueueNilPath(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID,
-		BoundBy: owner.ID, CreatedAt: now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	in := chatTriggerEmitInput{
 		ProjectID:      projA.ID,

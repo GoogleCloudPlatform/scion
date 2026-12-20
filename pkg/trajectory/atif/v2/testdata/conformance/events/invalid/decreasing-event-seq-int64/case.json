@@ -1,0 +1,4 @@
+{
+  "description": "Invalid events stream whose explicit int64 event.seq decreases from 9007199254740993 to 9007199254740992 (both valid int64s above 2^53 where IEEE-754 float64 loses precision).",
+  "rules": ["schema-violation"]
+}

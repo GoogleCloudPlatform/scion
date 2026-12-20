@@ -1,0 +1,6 @@
+{
+  "description": "Invalid events document whose line 1 is a JSON array rather than an object record.",
+  "rules": [
+    "invalid-document-framing"
+  ]
+}

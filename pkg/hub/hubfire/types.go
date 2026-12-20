@@ -122,6 +122,16 @@ type FireEvent struct {
 	Schedule       *FireScheduleRef // populated when fired by a schedule (§8.4)
 }
 
+// MatchProvenance is the content-free summary of the rule element that decided the match.
+// nil when the rule had no deciding dialect element (e.g. CEL-only) or provenance was absent.
+type MatchProvenance struct {
+	Dialect      string   // deciding dialect, e.g. "system_one" (== candidate DecidedDialect)
+	ElementIndex int      // RuleTraceElement.Index of the deciding element
+	Class        string   // "success" | "uncertain" | "failed" (from provenance "class")
+	Answer       string   // choice option id, or "true"/"false" for binary; "" if absent
+	PTop         *float64 // provenance "p_top" when present (already rounded to 4 dp)
+}
+
 // FireRequest carries everything a fire-core Action needs from an adapter
 // (scheduler or trigger dispatcher).
 type FireRequest struct {
@@ -153,6 +163,10 @@ type FireRequest struct {
 	// irreversible delivery effect (ptone/scion#10607). Returning an error
 	// aborts delivery with FireStatusLeaseLost and zero side effects.
 	BeforeDelivery func(ctx context.Context) error
+	// Match carries the content-free provenance summary of the deciding rule
+	// element when a trigger matched with dialect provenance, or nil otherwise
+	// (for example, CEL-only rules, schedules, or when provenance was absent).
+	Match *MatchProvenance
 }
 
 // ErrFireLeaseLost is returned by BeforeDelivery when the pre-delivery marker
@@ -177,6 +191,15 @@ func (s FireStatus) String() string {
 	return string(s)
 }
 
+// WakeDeferral carries structured metadata when a scheduled message fire
+// defers because the target's Runtime Broker is at max_agents_per_broker
+// capacity.
+type WakeDeferral struct {
+	RuntimeBrokerID string
+	Reason          string // e.g., store.ScheduledEventFailureReasonBrokerCapacity ("broker_capacity")
+	Error           string
+}
+
 // FireOutcome is the result returned by the fire core for a single FireRequest.
 type FireOutcome struct {
 	Status        FireStatus
@@ -184,6 +207,9 @@ type FireOutcome struct {
 	ResultRef     string // message id, created agent id, or exec run id
 	DeliveredVia  string // optional delivery mechanism ("message" | "dispatch_agent")
 	TargetAgentID string // optional created/targeted agent UUID (trigger_fires.target_agent_id)
+	// Deferral is populated when Status == FireStatusWaiting for a scheduled
+	// message fire blocked at max_agents_per_broker capacity.
+	Deferral *WakeDeferral
 	// Content-free chat history window metrics recorded on trigger_fires (ptone/scion#10794, H1).
 	HistoryIncluded  int
 	HistoryBytes     int

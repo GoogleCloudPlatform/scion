@@ -26,6 +26,7 @@ import (
 
 	"entgo.io/ent/dialect"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -124,6 +125,22 @@ func (s *Server) wakeFireTarget(ctx context.Context, fireID, scheduleID string, 
 		slog.Warn("Scheduler: scheduled message wake failed",
 			"eventID", fireID, "scheduleID", scheduleID, "agent_id", agent.ID,
 			"code", dmErr.Code, "error", dmErr.Message)
+		if dmErr.Code == ErrCodeQuotaExceeded && dmErr.Details != nil && dmErr.Details["limitName"] == store.LimitMaxAgentsPerBroker {
+			brokerID, _ := dmErr.Details["runtimeBrokerId"].(string)
+			if brokerID == "" {
+				brokerID = agent.RuntimeBrokerID
+			}
+			count, _ := dmErr.Details["count"].(int)
+			limit, _ := dmErr.Details["limit"].(int)
+			return false, &scheduler.WakeCapacityError{
+				AgentSlug:       agent.Slug,
+				RuntimeBrokerID: brokerID,
+				Count:           count,
+				Limit:           limit,
+				Code:            dmErr.Code,
+				Message:         dmErr.Message,
+			}
+		}
 		return false, fmt.Errorf("failed to wake agent %s: %s: %s", agent.Slug, dmErr.Code, dmErr.Message)
 	}
 	if awaitErr != nil {

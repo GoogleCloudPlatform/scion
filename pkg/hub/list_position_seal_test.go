@@ -33,14 +33,22 @@ import (
 // conversation key), sealed with the list-cursor key under their own AAD
 // domain and prefix.
 
-const positionSealTestPosition = `{"value":"mia","key":"dm:user:a:user:b"}`
+const (
+	positionSealTestValue    = "position-plaintext-marker-0123456789"
+	positionSealTestPosition = `{"value":"` + positionSealTestValue + `","key":"dm:user:a:user:b"}`
+)
 
 func TestListCursorSealer_PositionRoundTrip(t *testing.T) {
 	sealer := mustNewListCursorSealer(t)
 	sealed, err := sealer.SealPosition(positionSealTestPosition, "binding-x")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(sealed, listPositionPrefix))
-	assert.NotContains(t, sealed, "mia", "the sealed form carries no plaintext")
+	assert.NotContains(t, sealed, positionSealTestPosition, "the sealed form carries no plaintext")
+	assert.NotContains(t, sealed, positionSealTestValue, "the sealed form carries no plaintext value")
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(sealed, listPositionPrefix))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), positionSealTestPosition, "the decoded sealed bytes carry no plaintext")
+	assert.NotContains(t, string(raw), positionSealTestValue, "the decoded sealed bytes carry no plaintext value")
 
 	opened, err := sealer.OpenPosition(sealed, "binding-x")
 	require.NoError(t, err)

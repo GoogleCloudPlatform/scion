@@ -115,15 +115,15 @@
 - [trigger.render](#triggerrender) — Dry-run compile and render a trigger's template slots against a stored trigger event without firing or exercising recorded authority. Requires trigger.read on the trigger and read visibility on the event (agents without visibility on the event receive 404)
 - [trigger.simulate](#triggersimulate) — Dry-run evaluate a project's triggers against a stored trigger event without firing, claiming, or enqueuing. Requires trigger.read on the project and read visibility on the event (agents without visibility on the event receive 404); includeValues defaults to true for users and false for agents
 - [trigger.validate](#triggervalidate) — Dry-run validate trigger match rules (syntax, bounds, CEL compile, System One spec shape and static declared-field check) without creating a trigger, proposal, or decision card, and without authority, D1/D2, or provider I/O. Requires trigger.read on the project and shares the per-project dry-run rate limiter with trigger.simulate
-- [trigger.create](#triggercreate) — Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
-- [trigger.update](#triggerupdate) — Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
+- [trigger.create](#triggercreate) — Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); a react action (chat source only, requires web.chat_reactions) requires trigger.react_as_agent (project-admin/owner/hub-admin/super-admin users only; agents cannot author react triggers); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
+- [trigger.update](#triggerupdate) — Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3; a react action requires trigger.react_as_agent, users only) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
 - [trigger.pause](#triggerpause) — Pause an event trigger. Pausing only stops future fires, so a user access token with trigger:update is admitted. When hub.rule_proposals is enabled, agent pauses outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
 - [trigger.delete](#triggerdelete) — Delete an event trigger in a project. When hub.rule_proposals is enabled, agent deletes outside keep_direct on readable targets return 202 Accepted with a pending rule proposal
 - [trigger.proposals.read](#triggerproposalsread) — List or inspect rule proposals in a project (gated by hub.rule_proposals). Users need trigger.create (readers without trigger.create cannot view proposed content); proposing agents see only their own proposals. Exec action argv is redacted unless the caller holds live agent.attach on the target
 - [trigger.proposals.approve](#triggerproposalsapprove) — Approve a pending rule proposal in a project (gated by hub.rule_proposals). Users only, holding trigger.create (plus verb permission); atomically verifies digest, base revision and projection digest, re-validates and re-attributes via the shared trigger authoring cores (keeping prior principal on metadata-only edits), applies the stored bytes, and transitions pending to approved. A supplied digest mismatch marks the proposal stale (equivalent to rejecting)
 - [trigger.proposals.reject](#triggerproposalsreject) — Reject a pending rule proposal in a project without mutating any trigger (gated by hub.rule_proposals). Users only, holding trigger.create
 - [trigger.proposals.withdraw](#triggerproposalswithdraw) — Withdraw a pending rule proposal submitted by the calling agent (gated by hub.rule_proposals)
-- [trigger.fire](#triggerfire) — Fire a matched event trigger's message, dispatch_agent, or github.comment action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal
+- [trigger.fire](#triggerfire) — Fire a matched event trigger's message, dispatch_agent, github.comment, or react action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal; a react fire re-checks trigger.react_as_agent (user principal, frozen ceiling, live Decide), web.chat_reactions, and live conversation/addressee-agent standing before writing a hub-minted reaction attributed to the addressee agent with trigger provenance
 - [artifact.read](#artifactread) — Read an artifact's metadata or file bytes, one by one or as a zip of a version (owner, home-project readers via the scope grant, or principal grants); unreadable artifacts answer 404
 - [artifact.list](#artifactlist) — List the artifacts the caller owns, holds a grant on, or that are shared to a project it is a member of (?mine=1); each row passes the artifact.read check, so an artifact the caller cannot read is omitted, never denied
 - [artifact.create](#artifactcreate) — Create an artifact homed in a project (the caller's own, or ?scope=): a single file published at once (?name=), or a manifest that starts a pending first version (JSON body), whose files are then uploaded and finalized through the artifact.version.upload and artifact.version.finalize routes
@@ -150,6 +150,10 @@
 - [artifact.review.request.withdraw](#artifactreviewrequestwithdraw) — Withdraw an open review request on an artifact (ptone/scion#9296, ptone/scion#9307); 404 while the hub.artifacts_review_requests experiment is off, when the caller cannot read the artifact, or when the request does not exist; allowed for the request's requester when their credential permits artifact.request_review in the artifact's home scope (agents may withdraw only requests they made, subject to the same check), or for the artifact owner, admin grantee, or steward via adminAuthorityWith (which requires artifact.manage in the home scope); 409 request_closed if the request is no longer open; raised grants are left in place
 - [artifact.review.request.dismiss](#artifactreviewrequestdismiss) — Dismiss the caller's own open review request on an artifact with an optional note (ptone/scion#9296, ptone/scion#9306); 404 while the hub.artifacts_review_requests experiment is off, when the caller's credential does not permit artifact.read in the artifact's home scope, or when no open request exists for the caller; session callers who lost read access via role or grant removal can still dismiss and receive only the request row; rate limited per user (LimitReviewRequestDismiss)
 - [artifact.review.mentions.check](#artifactreviewmentionscheck) — Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)
+- [artifact.app.load](#artifactappload) — Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission
+- [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
+- [artifact.app.read](#artifactappread) — Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
+- [artifact.app.respond](#artifactapprespond) — Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
 - [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
 - [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
@@ -207,9 +211,9 @@
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
 - [project.triggersources.jira.read](#projecttriggersourcesjiraread) — Read a project's Jira trigger source settings (triggers_enabled and link presence); requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
 - [project.triggersources.jira.update](#projecttriggersourcesjiraupdate) — Toggle triggers_enabled on a project's Jira link; requires hub.jira_triggers, hub.jira_integration, and hub.triggers; refuses agent identities
-- [trigger.chat.bindings.read](#triggerchatbindingsread) — List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
-- [trigger.chat.bindings.create](#triggerchatbindingscreate) — Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
-- [trigger.chat.bindings.delete](#triggerchatbindingsdelete) — Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
+- [project.triggersources.chat.read](#projecttriggersourceschatread) — Read the project-level chat trigger source switch (group and direct flags) for a project (gated by hub.triggers and hub.chat_triggers)
+- [trigger.chat.sources.update](#triggerchatsourcesupdate) — Replace the project-level chat trigger source flags (group and direct) for a project (gated by hub.triggers and hub.chat_triggers; direct=true requires hub.chat_triggers_direct; admin users holding trigger.chat_manage only; direct true->false atomically purges direct chat trigger events/fires)
+- [trigger.chat.sources.delete](#triggerchatsourcesdelete) — Disable all project-level chat trigger sources (group=false, direct=false) for a project (gated by hub.triggers and hub.chat_triggers; admin users holding trigger.chat_manage only; purges direct chat trigger events/fires when direct was enabled)
 - [agent.message.send](#agentmessagesend) — Send a message to an agent
 - [inbox.summary.read](#inboxsummaryread) — Read the caller's aggregated inbox summary across categories (pending_secrets, waiting agents, artifact reviews, chat, decisions). Interactive web sessions and dev credentials receive the full view; user access tokens with inbox:read receive the token view (pending_secrets marked unavailable, excluded from total). Agents, visitors, federated users, and UATs without inbox:read get 403; unsupported methods get 405; 404 while web.inbox_dashboard is off
 - [inbox.messages.stream](#inboxmessagesstream) — Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, user access tokens with inbox:read (each delivered message is additionally checked against the token's REST conversation read rules — agent:read for agent DMs, project:read for project topics, hub boundary for user-to-user DMs and projectless groups, project-boundary containment — every token strips session-only metadata, and streams terminate on token revocation or lost project membership), and project visitors while both federation.project_visitors and hub.mcp_server are enabled (delivering only messages in the visitor's own DMs with agents in projects where the visitor holds an active grant, and terminating on grant revocation or user suspension). Refuses agents, non-visitor federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off
@@ -246,6 +250,10 @@
 - [inbox.notification.template.delete](#inboxnotificationtemplatedelete) — Delete a subscription template the caller created. A token needs inbox:write for the template's project
 - [project.conversation.gcsobject.read](#projectconversationgcsobjectread) — Fetch a gs:// object named in a message of a project group conversation, through the sending agent's assigned service account. Needs project:read on the conversation's project; a token needs it inside its boundary
 - [web.events.stream](#webeventsstream) — Stream hub events to the web client. The web server admits only a signed-in web session; a token never opens the stream
+- [delegate.get](#delegateget) — Get or lazily provision the caller's own stable personal live-agent delegate principal (behind hub.voice_mode)
+- [delegate.message.send](#delegatemessagesend) — Send an outbound message from the caller's personal live-agent delegate to an authorized project agent via live AuthorizeUserToAgent (behind hub.voice_mode)
+- [delegate.replies.list](#delegatereplieslist) — List pending containerless replies for the caller's personal delegate, rechecking live owner standing and target access per reply (behind hub.voice_mode)
+- [delegate.replies.ack](#delegaterepliesack) — Mark a pending containerless delegate reply as presented or acknowledged after rechecking ownership and live target access (behind hub.voice_mode)
 - [chat.prefs.read](#chatprefsread) — Read the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:read for the agent's project
 - [chat.prefs.update](#chatprefsupdate) — Write the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:write for the agent's project
 - [chat.space.list](#chatspacelist) — List the chat spaces: the projects the caller can read. A project token lists only its boundary project; the caller's rail preferences need inbox:read on a hub boundary
@@ -395,6 +403,7 @@
 - [hub.authreset.reissueall](#hubauthresetreissueall) — Re-issue every agent's role scopes from its delegator's current authority (dispatched from POST /api/v1/admin/agents/reset-auth-all when reissue_scopes is set; dry run by default; hub super-admin only)
 - [hub.config.read](#hubconfigread) — Read server configuration, schema, and pricing catalog/overrides/aliases
 - [hub.config.update](#hubconfigupdate) — Update server configuration sections. The route guard checks hub.config.read, so a token needs hub_config:read and hub_config:update, and writes configuration keys only
+- [hub.avatars.catalog](#hubavatarscatalog) — Read installed portable avatar pack catalog metadata and export portable avatar pack manifests for rendering and reuse
 - [hub.federatedworkloads.list](#hubfederatedworkloadslist) — List registered federated workloads or read one by ID. Gated by federation.project_visitors. Requires hub.config.read on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read
 - [hub.federatedworkloads.register](#hubfederatedworkloadsregister) — Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required
 - [hub.messaging.update](#hubmessagingupdate) — Read and update messaging configuration switches
@@ -532,7 +541,9 @@
 - [broker.heartbeat](#brokerheartbeat) — Record a broker heartbeat: broker liveness and the state of the agents it runs. The broker sends its own; a user needs an interactive session and broker.update on the broker from a role binding (the owner relationship does not apply)
 - [broker.agent.launchreport](#brokeragentlaunchreport) — Record a broker's launch report for an agent it runs
 - [broker.agent.deliver](#brokeragentdeliver) — Relay one deliver-message flush from a broker to an agent it runs, over the agent's conduit session (design v2.22 deliver-message)
+- [broker.agent.deliverappreference](#brokeragentdeliverappreference) — Relay one opaque interactive artifact app reference from a broker to an agent it runs, over the agent's Conduit session (ptone/scion#12159)
 - [broker.agent.workspacedownload](#brokeragentworkspacedownload) — Issue signed download URLs for the uploaded workspace files of an agent the broker runs
+- [broker.agent.workspaceupload](#brokeragentworkspaceupload) — Issue signed PUT URLs for uploading workspace files of a running agent the broker runs
 - [broker.agent.movebundle.uploadurl](#brokeragentmovebundleuploadurl) — Issue a signed PUT URL for one compressed part of an agent's move bundle
 - [broker.agent.movebundle.downloadurls](#brokeragentmovebundledownloadurls) — Issue signed GET URLs for the manifest parts of an agent's move bundle
 - [broker.messagefailures.report](#brokermessagefailuresreport) — Record buffered message delivery failures reported by a broker
@@ -587,6 +598,7 @@
 - [agent.delegation.list](#agentdelegationlist) — List agent delegation grants: those bound to one agent, or those the caller issued; grants outside the caller's authority are left out
 - [agent.delegation.read](#agentdelegationread) — Read one agent delegation grant; a grant outside the caller's authority answers as missing
 - [agent.delegation.revokeall](#agentdelegationrevokeall) — Revoke every unrevoked agent delegation grant the caller issued, or every one bound to an agent, with the credentials exchanged from them; grants outside the caller's authority are skipped and reported
+- [voice.session.connect](#voicesessionconnect) — Connect to the shared Hub Voice Mode WebSocket endpoint for interactive human voice sessions (v1 voiceproto). Enforces human-only session authentication, strict same-origin browser upgrade checks, per-user session ownership, and live standing/experiment rechecks; returns 404 before upgrade while hub.voice_mode is off
 
 ---
 
@@ -5044,7 +5056,7 @@
 
 **Domain:** trigger
 
-**Description:** Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
+**Description:** Create an event trigger in a project. Webhook triggers resolve source.id through webhookEndpointAccessDecision(read); GitHub triggers (source.kind=github, source.id="") require hub.github_triggers and an authorized GitHub App association on the project; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents cannot author github.comment triggers or ackComment because github_trigger.comment has no agent scope); a react action (chat source only, requires web.chat_reactions) requires trigger.react_as_agent (project-admin/owner/hub-admin/super-admin users only; agents cannot author react triggers); all actions pass their target checks. When hub.rule_proposals is enabled, agent creates outside the keep_direct carve-out return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -5067,7 +5079,7 @@
 ### Delegation
 
 - **Kind:** `non_amplification`
-- Authoring a trigger records the author's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) on the trigger row. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope)
+- Authoring a trigger records the author's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) on the trigger row. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope); a react action requires trigger.react_as_agent (users only; agents are refused because trigger.react_as_agent has no agent scope) and fires hub-minted reactions attributed to the hub-resolved addressee agent with trigger provenance
 
 ### Audit
 
@@ -5089,7 +5101,7 @@
 
 **Domain:** trigger
 
-**Description:** Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
+**Description:** Update or resume a trigger in a project. Agents cannot directly PATCH triggers; resume and dispatch-affecting updates re-validate the source (webhook endpoint read access or authorized GitHub App association) and action target (a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment, users only in Stage 3; a react action requires trigger.react_as_agent, users only) and record the caller's attribution and frozen ceiling. When hub.rule_proposals is enabled, agent PATCHes (and agent resumes outside keep_direct) on readable targets return 202 Accepted with a pending rule proposal
 
 ### Entry Points
 
@@ -5113,7 +5125,7 @@
 ### Delegation
 
 - **Kind:** `non_amplification`
-- A resume, and an update that changes the source, match rules, action, subject rules or status, records the caller's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) in place of the stored ones; a metadata-only update changes neither. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents have no github_trigger.comment scope)
+- A resume, and an update that changes the source, match rules, action, subject rules or status, records the caller's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) in place of the stored ones; a metadata-only update changes neither. A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents have no github_trigger.comment scope); a react action requires trigger.react_as_agent (users only; agents have no trigger.react_as_agent scope) and fires hub-minted reactions attributed to the hub-resolved addressee agent with trigger provenance
 
 ### Audit
 
@@ -5370,7 +5382,7 @@
 
 **Domain:** trigger
 
-**Description:** Fire a matched event trigger's message, dispatch_agent, or github.comment action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal
+**Description:** Fire a matched event trigger's message, dispatch_agent, github.comment, or react action through the shared fire core under the authority recorded by the trigger's current revision; a dispatch_agent fire re-checks agent.create, CanDelegate, the frozen ceiling and standing, and creates the agent under the recorded principal; a react fire re-checks trigger.react_as_agent (user principal, frozen ceiling, live Decide), web.chat_reactions, and live conversation/addressee-agent standing before writing a hub-minted reaction attributed to the addressee agent with trigger provenance
 
 ### Entry Points
 
@@ -5382,6 +5394,7 @@
 | scheduler_job | — | `triggerDrainer:dispatch_agent` |
 | scheduler_job | — | `triggerDrainer:exec` |
 | scheduler_job | — | `triggerDrainer:github.comment` |
+| scheduler_job | — | `triggerDrainer:react` |
 
 **Principals:** `system`
 
@@ -6417,6 +6430,150 @@
 ### Tests
 
 - `pkg/hub:TestArtifactReviewMentions_CheckEndpoint`
+
+---
+
+## artifact.app.load
+
+**Domain:** artifact
+
+**Description:** Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/app/load` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.app.invoke`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`
+
+### Tests
+
+- `pkg/artifacts:TestAppHTTP_DisabledAndUnauthenticated`
+
+---
+
+## artifact.app.invoke
+
+**Domain:** artifact
+
+**Description:** Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/app/requests` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.app.invoke`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `artifact_app_request (viewer-private typed request with non-secret authority snapshot)`
+- **Context Fields:** artifact_id, version_id, viewer_id, target_agent_id, operation_id
+- **After Fields:** request_id, action, state, revision
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `binding_expired`, `invalid_binding`, `policy_denied`, `quota_exceeded`, `stale_version`, `agent_temporarily_unavailable`
+
+### Tests
+
+- `pkg/artifacts:TestAppStore_LifecycleQuotasClaimsAndPurge`
+
+---
+
+## artifact.app.read
+
+**Domain:** artifact
+
+**Description:** Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/artifacts/{id}/app/requests` |
+| http_route | GET | `/api/v1/artifacts/{id}/app/requests/{requestId}` |
+| http_route | GET | `/api/v1/artifacts/{id}/app/requests/{requestId}/wait` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `record_expired`
+
+### Tests
+
+- `pkg/artifacts:TestAppStore_LifecycleQuotasClaimsAndPurge`
+
+---
+
+## artifact.app.respond
+
+**Domain:** artifact
+
+**Description:** Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/{id}/app/requests/{requestId}/response` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user` (pinned by `TestArtifactApp_HubWiringAndSigningKey`)
+
+**Base Permission:** `artifact.app.respond`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `artifact_app_response (terminal typed result or bounded cannot_answer error)`
+- **Context Fields:** artifact_id, request_id, target_agent_id
+- **After Fields:** state, revision, response_digest
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `authority_revoked`, `request_expired`
+
+### Tests
+
+- `pkg/artifacts:TestAppStore_LifecycleQuotasClaimsAndPurge`
 
 ---
 
@@ -8462,17 +8619,17 @@
 
 ---
 
-## trigger.chat.bindings.read
+## project.triggersources.chat.read
 
-**Domain:** trigger
+**Domain:** project
 
-**Description:** List conversation bindings for the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers)
+**Description:** Read the project-level chat trigger source switch (group and direct flags) for a project (gated by hub.triggers and hub.chat_triggers)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | GET | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+| http_route | GET | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`, `agent`
 
@@ -8480,31 +8637,31 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.read`
+**Base Permission:** `project.read`
 
 **Resource Resolver:** project-from-url
 
-**Effects:** `list-scoped`
+**Effects:** `read-one`
 
 **Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 
-## trigger.chat.bindings.create
+## trigger.chat.sources.update
 
 **Domain:** trigger
 
-**Description:** Bind a group/topic conversation as a chat trigger source in its project (gated by hub.triggers and hub.chat_triggers; user participants holding trigger.create only; direct conversations refused 409)
+**Description:** Replace the project-level chat trigger source flags (group and direct) for a project (gated by hub.triggers and hub.chat_triggers; direct=true requires hub.chat_triggers_direct; admin users holding trigger.chat_manage only; direct true->false atomically purges direct chat trigger events/fires)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | POST | `/api/v1/projects/{id}/trigger-sources/chat/bindings` |
+| http_route | PUT | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`
 
@@ -8512,39 +8669,40 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.create`
+**Base Permission:** `trigger.chat_manage`
 
 **Resource Resolver:** project-from-url
 
-**Effects:** `create-resource`
+**Effects:** `update-resource`
 
 ### Audit
 
-- **Event Type:** `trigger.chat.binding.created`
-- **Context Fields:** project_id, conversation_id, binding_id, bound_by
-- **After Fields:** binding_id, conversation_id, bound_by
+- **Event Type:** `trigger.chat.sources.updated`
+- **Context Fields:** project_id, actor_id
+- **Before Fields:** group_before, direct_before
+- **After Fields:** group_after, direct_after
 - **Atomic:** No
-- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row commit; binding row itself durably records bound_by and created_at.
+- **Non-Atomic Justification:** Durable MutationAuditRecord emitted synchronously via emitMutationAuditSync immediately after transaction commit.
 
-**Denial Codes:** `forbidden`, `conflict`
+**Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 
-## trigger.chat.bindings.delete
+## trigger.chat.sources.delete
 
 **Domain:** trigger
 
-**Description:** Unbind a group/topic conversation from the chat trigger source in a project (gated by hub.triggers and hub.chat_triggers; user participant with trigger.create OR project trigger.delete)
+**Description:** Disable all project-level chat trigger sources (group=false, direct=false) for a project (gated by hub.triggers and hub.chat_triggers; admin users holding trigger.chat_manage only; purges direct chat trigger events/fires when direct was enabled)
 
 ### Entry Points
 
 | Kind | Method | Pattern |
 |------|--------|---------|
-| http_route | DELETE | `/api/v1/projects/{id}/trigger-sources/chat/bindings/{bindingId}` |
+| http_route | DELETE | `/api/v1/projects/{id}/trigger-sources/chat` |
 
 **Principals:** `user`
 
@@ -8552,7 +8710,7 @@
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`)
 
-**Base Permission:** `trigger.delete`
+**Base Permission:** `trigger.chat_manage`
 
 **Resource Resolver:** project-from-url
 
@@ -8560,17 +8718,18 @@
 
 ### Audit
 
-- **Event Type:** `trigger.chat.binding.deleted`
-- **Context Fields:** project_id, conversation_id, binding_id, bound_by
-- **Before Fields:** binding_id, conversation_id
+- **Event Type:** `trigger.chat.sources.deleted`
+- **Context Fields:** project_id, actor_id
+- **Before Fields:** group_before, direct_before
+- **After Fields:** group_after, direct_after
 - **Atomic:** No
-- **Non-Atomic Justification:** Structured slog audit emitted immediately after binding row deletion succeeds.
+- **Non-Atomic Justification:** Durable MutationAuditRecord emitted synchronously via emitMutationAuditSync immediately after transaction commit.
 
-**Denial Codes:** `forbidden`, `not_found`
+**Denial Codes:** `forbidden`
 
 ### Tests
 
-- `pkg/hub:TestChatTriggerBinding_AuthzMatrix`
+- `pkg/hub:TestChatTriggerSources_AuthzMatrix`
 
 ---
 
@@ -9819,6 +9978,163 @@
 ### Exemptions
 
 - **authentication_only:** Each requested subject is authorized for the session user when the stream opens; no single resource permission applies (scope: web event stream) — waives: `base_permission`
+
+---
+
+## delegate.get
+
+**Domain:** delegate
+
+**Description:** Get or lazily provision the caller's own stable personal live-agent delegate principal (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; the subject is always the authenticated caller's own personal delegate (scope: caller's personal delegate) — waives: `base_permission`
+
+---
+
+## delegate.message.send
+
+**Domain:** delegate
+
+**Description:** Send an outbound message from the caller's personal live-agent delegate to an authorized project agent via live AuthorizeUserToAgent (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/delegate/messages` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `self_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `agent.message`
+
+**Resource Resolver:** self-principal
+
+**Effects:** `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `delegate.message.send`
+- **Context Fields:** actor_id, executor_id
+- **After Fields:** message_id, conversation_id
+- **Atomic:** No
+- **Non-Atomic Justification:** The message is persisted before fire-and-forget agent dispatch; audit records both owning user and delegate executor
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** message ID
+- **Retry:** no retry for delegate-sent messages
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+---
+
+## delegate.replies.list
+
+**Domain:** delegate
+
+**Description:** List pending containerless replies for the caller's personal delegate, rechecking live owner standing and target access per reply (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate/replies` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; each returned reply is live-rechecked against AuthorizeUserToAgent for its replying agent (scope: caller's pending delegate replies) — waives: `base_permission`
+
+---
+
+## delegate.replies.ack
+
+**Domain:** delegate
+
+**Description:** Mark a pending containerless delegate reply as presented or acknowledged after rechecking ownership and live target access (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/delegate/replies/{id}/ack` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `delegate.replies.ack`
+- **Context Fields:** actor_id
+- **After Fields:** state
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names only the caller's own pending reply; cross-user IDs return 404 and live target access is rechecked (scope: caller's pending delegate reply state) — waives: `base_permission`
 
 ---
 
@@ -15265,6 +15581,7 @@
 | http_route | GET | `/api/v1/admin/pricing/catalog` |
 | http_route | POST | `/api/v1/admin/pricing/quote` |
 | http_route | GET | `/api/v1/admin/pricing/export` |
+| http_route | GET | `/api/v1/admin/avatar-packs` |
 
 **Principals:** `user`
 
@@ -15307,6 +15624,9 @@
 | http_route | PUT | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | DELETE | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | POST | `/api/v1/admin/pricing/import` |
+| http_route | POST | `/api/v1/admin/avatar-packs/stage` |
+| http_route | POST | `/api/v1/admin/avatar-packs/install` |
+| http_route | DELETE | `/api/v1/admin/avatar-packs/{id}` |
 
 **Principals:** `user`
 
@@ -15325,6 +15645,41 @@
 ### Tests
 
 - `pkg/hub:TestServerConfigUpdate_AuthorityKeysRefuseTokens`
+
+---
+
+## hub.avatars.catalog
+
+**Domain:** hub
+
+**Description:** Read installed portable avatar pack catalog metadata and export portable avatar pack manifests for rendering and reuse
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/avatars/catalog` |
+| http_route | GET | `/api/v1/avatars/packs/{id}/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit_self` (self filter `none`; pinned by `TestAvatarPacks_TwoHubRoundTripAndPermissions`)
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAvatarPacks_TwoHubRoundTripAndPermissions`
+
+### Exemptions
+
+- **authentication_only:** Reads Hub-installed non-secret declarative avatar pack catalog and portable exports needed by authenticated UI surfaces (scope: installed declarative avatar pack catalog and exports only) — waives: `base_permission`
 
 ---
 
@@ -20182,6 +20537,40 @@
 
 ---
 
+## broker.agent.deliverappreference
+
+**Domain:** broker
+
+**Description:** Relay one opaque interactive artifact app reference from a broker to an agent it runs, over the agent's Conduit session (ptone/scion#12159)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/runtime-brokers/{id}/agents/{agentId}/deliver-app-reference` |
+
+**Principals:** `broker`
+
+**Credentials:** `broker_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** broker-self
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestBearerDisposition_EveryRoutePatternCovered`
+
+### Exemptions
+
+- **internal_only:** The broker authenticates with its own HMAC credential for an agent assigned to it; viewer authority, owner identity, and request claim are revalidated from storage before relaying (scope: broker self access, agent assigned to the broker) — waives: `base_permission`
+
+---
+
 ## broker.agent.workspacedownload
 
 **Domain:** broker
@@ -20213,6 +20602,41 @@
 ### Exemptions
 
 - **internal_only:** The broker authenticates with its own HMAC credential for an agent assigned to it in a project it still provides for; no user permission applies (scope: broker self access) — waives: `base_permission`
+
+---
+
+## broker.agent.workspaceupload
+
+**Domain:** broker
+
+**Description:** Issue signed PUT URLs for uploading workspace files of a running agent the broker runs
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/runtime-brokers/{id}/agents/{agentId}/workspace-upload` |
+
+**Principals:** `broker`
+
+**Credentials:** `broker_token`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** broker-self
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDisposition_EveryRoutePatternCovered`
+- `pkg/hub/workspacesync:TestHandleUpload_AuthzMatrix`
+
+### Exemptions
+
+- **internal_only:** The broker authenticates with its own HMAC credential for a running agent assigned to it in a project it still provides for; no user permission applies (scope: broker self access) — waives: `base_permission`
 
 ---
 
@@ -22431,6 +22855,40 @@
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestAgentDelegationRevokeAll_CallerGrants`
 - `pkg/hub:TestAgentDelegationRevokeAll_AgentGrantsSkipsOutsideAuthority`
+
+---
+
+## voice.session.connect
+
+**Domain:** voice
+
+**Description:** Connect to the shared Hub Voice Mode WebSocket endpoint for interactive human voice sessions (v1 voiceproto). Enforces human-only session authentication, strict same-origin browser upgrade checks, per-user session ownership, and live standing/experiment rechecks; returns 404 before upgrade while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| websocket | GET | `/api/v1/voice/ws` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/voice:TestVoiceWS_PrincipalAdmission`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode connects an interactive human caller to their own user-bound in-memory voice session; no project or agent permission applies at WebSocket connect time (scope: caller's own interactive voice session) — waives: `base_permission`
 
 ---
 

@@ -457,6 +457,10 @@ func (s *Server) dispatchRoutedRecipient(
 	// --- Build structured message ---
 	var msg *messages.StructuredMessage
 	if params.isPrimary {
+		primaryType := messages.TypeInstruction
+		if params.req.Message.Type == messages.TypeReply {
+			primaryType = messages.TypeReply
+		}
 		msg = &messages.StructuredMessage{
 			Version:     messages.Version,
 			Timestamp:   params.now.UTC().Format(time.RFC3339),
@@ -465,7 +469,7 @@ func (s *Server) dispatchRoutedRecipient(
 			Recipient:   "agent:" + agent.Slug,
 			RecipientID: agent.ID,
 			Msg:         params.req.Message.Msg,
-			Type:        messages.TypeInstruction,
+			Type:        primaryType,
 			Urgent:      params.req.Message.Urgent,
 			Channel:     params.req.Message.Channel,
 		}
@@ -590,6 +594,7 @@ func (s *Server) dispatchRoutedRecipient(
 		Msg:           msg,
 		CreatedAt:     params.now,
 		IsMention:     !params.isPrimary,
+		IsReply:       params.isPrimary && msg.Type == messages.TypeReply && strings.TrimSpace(msg.Metadata["RE-to"]) != "",
 		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, agent, msgID),
 	}
 	if len(params.coAddressees) > 0 {

@@ -14,11 +14,82 @@
 
 package api
 
+import (
+	"encoding/json"
+
+	"gopkg.in/yaml.v3"
+)
+
 // HarnessAuthMetadata contains declarative auth preflight metadata.
 type HarnessAuthMetadata struct {
 	DefaultType string                             `json:"default_type,omitempty" yaml:"default_type,omitempty" koanf:"default_type"`
 	Types       map[string]HarnessAuthTypeMetadata `json:"types,omitempty" yaml:"types,omitempty" koanf:"types"`
 	Autodetect  HarnessAuthAutodetect              `json:"autodetect,omitempty" yaml:"autodetect,omitempty" koanf:"autodetect"`
+}
+
+// UnmarshalYAML decodes HarnessAuthMetadata and fills in built-in autodetect
+// defaults that cannot be written into bundled config.yaml without breaking
+// pre-#3698 schema validation (TestHarnessConfigs_ValidateAgainstPre3698Schema).
+// Defined on HarnessAuthMetadata (never embedded with yaml:",inline") rather
+// than HarnessConfigEntry so inline embeds of HarnessConfigEntry preserve all
+// outer struct fields.
+func (a *HarnessAuthMetadata) UnmarshalYAML(value *yaml.Node) error {
+	type plain HarnessAuthMetadata
+	if err := value.Decode((*plain)(a)); err != nil {
+		return err
+	}
+	ApplyHarnessAuthMetadataDefaults(a)
+	return nil
+}
+
+// UnmarshalJSON mirrors UnmarshalYAML for JSON-decoded settings and overlays.
+func (a *HarnessAuthMetadata) UnmarshalJSON(data []byte) error {
+	type plain HarnessAuthMetadata
+	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
+		return err
+	}
+	ApplyHarnessAuthMetadataDefaults(a)
+	return nil
+}
+
+// ApplyHarnessAuthMetadataDefaults fills in auth.autodetect.env entries implied
+// by auth.types that cannot live in bundled config.yaml without failing
+// pre-#3698 schema validation.
+//
+// When auth.types declares "bedrock" requiring AWS_BEARER_TOKEN_BEDROCK,
+// auth.autodetect.env maps AWS_BEARER_TOKEN_BEDROCK -> "bedrock" unless that
+// key is already mapped. CLAUDE_CODE_USE_BEDROCK is intentionally excluded
+// (matching CLAUDE_CODE_USE_VERTEX) so falsy values like "0" or "false" never
+// falsely trigger Bedrock auto-detection or get classified as secrets.
+func ApplyHarnessAuthMetadataDefaults(a *HarnessAuthMetadata) {
+	if a == nil {
+		return
+	}
+	bedrockType, hasBedrock := a.Types["bedrock"]
+	if !hasBedrock {
+		return
+	}
+	hasBearerToken := false
+	for _, req := range bedrockType.RequiredEnv {
+		for _, k := range req.AnyOf {
+			if k == "AWS_BEARER_TOKEN_BEDROCK" {
+				hasBearerToken = true
+				break
+			}
+		}
+		if hasBearerToken {
+			break
+		}
+	}
+	if !hasBearerToken {
+		return
+	}
+	if a.Autodetect.Env == nil {
+		a.Autodetect.Env = make(map[string]string)
+	}
+	if _, exists := a.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"]; !exists {
+		a.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"] = "bedrock"
+	}
 }
 
 type HarnessAuthTypeMetadata struct {

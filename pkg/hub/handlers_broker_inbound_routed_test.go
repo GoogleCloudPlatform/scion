@@ -39,11 +39,14 @@ import (
 // routedEnvelope is the parsed DeliveryText envelope for assertion.
 // Reuses the existing extractEnvelopeJSON helper from def171.
 type routedEnvelope struct {
-	Type         string          `json:"type"`
-	To           []string        `json:"to,omitempty"`
-	From         string          `json:"from"`
-	Msg          string          `json:"msg"`
-	Conversation *routedConvInfo `json:"conversation,omitempty"`
+	Type         string            `json:"type"`
+	To           []string          `json:"to,omitempty"`
+	From         string            `json:"from"`
+	Msg          string            `json:"msg"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	ReplyTo      *string           `json:"reply_to,omitempty"`
+	ReplyContext string            `json:"reply_context,omitempty"`
+	Conversation *routedConvInfo   `json:"conversation,omitempty"`
 }
 
 type routedConvInfo struct {
@@ -968,4 +971,69 @@ func TestHandleBrokerInboundRouted_LegacyRefReusesPreP4Row(t *testing.T) {
 	allConvs, err := env.store.ListConversations(ctx, store.ConversationFilter{Surface: "slack"}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, allConvs.Items, 1, "must not create a duplicate conversation row")
+}
+
+func TestHandleBrokerInboundRouted_PreservesReplyContext(t *testing.T) {
+	t.Parallel()
+	env := setupRoutedTestEnv(t)
+
+	const replyCtx = "@bob (2026-05-13T14:30:00Z): Can you check the staging logs?"
+	rec := env.doRoutedRequest(t, routedInboundRequest{
+		ProjectID:    env.project.ID,
+		DefaultAgent: "alpha",
+		Surface:      "telegram",
+		ExternalRef:  "42",
+		ParentRef:    "-100123456",
+		Message: &messages.StructuredMessage{
+			Version: messages.Version,
+			Channel: "telegram",
+			Sender:  "user:" + env.user.Email,
+			Msg:     "@alpha check this, cc @beta",
+			Type:    messages.TypeReply,
+			Metadata: map[string]string{
+				"RE-to": replyCtx,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	calls := env.dispatcher.getCalls()
+	require.Len(t, calls, 2)
+
+	primaryEnv := parseRoutedEnvelope(t, calls[0].StructuredMessage.DeliveryText)
+	assert.Equal(t, "reply", primaryEnv.Type)
+	assert.Equal(t, replyCtx, primaryEnv.ReplyContext)
+	assert.Nil(t, primaryEnv.ReplyTo)
+	_, hasREToPrimary := primaryEnv.Metadata["RE-to"]
+	assert.False(t, hasREToPrimary)
+
+	secondaryEnv := parseRoutedEnvelope(t, calls[1].StructuredMessage.DeliveryText)
+	assert.Equal(t, "mention", secondaryEnv.Type)
+	assert.Equal(t, replyCtx, secondaryEnv.ReplyContext)
+	assert.Nil(t, secondaryEnv.ReplyTo)
+	_, hasREToSecondary := secondaryEnv.Metadata["RE-to"]
+	assert.False(t, hasREToSecondary)
+
+	// TypeReply without RE-to metadata must not emit type "reply" with empty reply_context.
+	recNoCtx := env.doRoutedRequest(t, routedInboundRequest{
+		ProjectID:    env.project.ID,
+		DefaultAgent: "alpha",
+		Surface:      "telegram",
+		ExternalRef:  "42",
+		ParentRef:    "-100123456",
+		Message: &messages.StructuredMessage{
+			Version: messages.Version,
+			Channel: "telegram",
+			Sender:  "user:" + env.user.Email,
+			Msg:     "@alpha check without reply context",
+			Type:    messages.TypeReply,
+		},
+	})
+	require.Equal(t, http.StatusOK, recNoCtx.Code, "body: %s", recNoCtx.Body.String())
+
+	callsAfter := env.dispatcher.getCalls()
+	require.Len(t, callsAfter, 3)
+	noCtxEnv := parseRoutedEnvelope(t, callsAfter[2].StructuredMessage.DeliveryText)
+	assert.Equal(t, "message", noCtxEnv.Type)
+	assert.Empty(t, noCtxEnv.ReplyContext)
 }

@@ -61,10 +61,13 @@ leaf        versionskew
 
 area        analyticsexport
 area        appbinding projecttransfer
+area        artifactapps
 area        artifacthtml
 area        artifactmentions
+area        avatars
 area        authz/accessconstraint
 area        convertadopt
+area        delegate
 area        gcp internal/authz
 area        internal/authorize internal/authz
 area        internal/authz authz/accessconstraint
@@ -80,8 +83,10 @@ area        scimserver
 area        substratesnapshots
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        triggerhandlers internal/authz trigger
+area        voice
 area        webchat
 area        workspacemigrate
+area        workspacesync
 
 testsupport internal/authz/authztest internal/authz
 testsupport internal/hubstorefakes

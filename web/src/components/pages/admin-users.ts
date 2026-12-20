@@ -2276,6 +2276,7 @@ export class ScionPageAdminUsers extends LitElement {
           ? html`<img
               src="${avatarUrl}"
               alt="${user.displayName}"
+              referrerpolicy="no-referrer"
               @error=${(): void => this.handleAvatarError(avatarUrl)}
             />`
           : this.getInitials(user.displayName || user.email)}

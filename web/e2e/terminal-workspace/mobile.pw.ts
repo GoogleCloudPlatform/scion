@@ -226,7 +226,7 @@ test('the pane actions are in the More menu', async ({ page }) => {
   await expect(page).toHaveURL(`/agents/${agent}`);
 });
 
-test('picking a terminal from the header Terminals dropdown closes the drawer and focuses the pane', async ({
+test('the header mode switcher omits Open terminals in Terminals mode while rail selection closes the drawer and focuses the pane', async ({
   page,
 }) => {
   await open(page);
@@ -235,8 +235,16 @@ test('picking a terminal from the header Terminals dropdown closes the drawer an
 
   const header = rail(page).locator('scion-header');
   const modeTrigger = header.locator('.mode-trigger');
+  const modeMenu = header.locator('.compact-mode-dropdown sl-menu');
   await modeTrigger.click();
-  await header.locator('sl-menu-item', { hasText: 'second-agent' }).first().click();
+  await expect(modeMenu.locator('sl-menu-item[value="dashboard"]')).toBeVisible();
+  await expect(modeMenu.locator('sl-menu-item[value="terminals"]')).toBeVisible();
+  await expect(modeMenu.locator('sl-menu-label')).toHaveCount(0);
+  await expect(modeMenu.locator('sl-menu-item[value^="terminal:"]')).toHaveCount(0);
+
+  // Close the mode dropdown, then pick a terminal from the drawer's rail list.
+  await modeTrigger.click();
+  await rail(page).getByText('second-agent').click();
 
   await expect(page.locator('#terminal-workspace')).toHaveAttribute('data-phone-drawer', 'closed');
   await expect(page.locator('.terminal-pane-area')).toHaveJSProperty('inert', false);
@@ -245,11 +253,10 @@ test('picking a terminal from the header Terminals dropdown closes the drawer an
     .poll(() => page.evaluate(() => document.activeElement?.tagName === 'SCION-TERMINAL-PANE'))
     .toBe(true);
 
-  // Picking the already-shown terminal from the header dropdown also closes the drawer.
+  // Picking the already-shown terminal from the rail also closes the drawer and focuses the pane.
   await menuButton(page).click();
   await expect(page.locator('#terminal-workspace')).toHaveAttribute('data-phone-drawer', 'open');
-  await modeTrigger.click();
-  await header.locator('sl-menu-item', { hasText: 'second-agent' }).first().click();
+  await rail(page).getByText('second-agent').click();
 
   await expect(page.locator('#terminal-workspace')).toHaveAttribute('data-phone-drawer', 'closed');
   await expect(page.locator('.terminal-pane-area')).toHaveJSProperty('inert', false);

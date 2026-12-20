@@ -75,6 +75,10 @@ type MessageInput struct {
 	// Reaction carries structured reaction metadata for Type == "reaction"
 	// (and "reaction-notice" when P4 lands; Amendment A4 §1.1, §1.3).
 	Reaction *ReactionInput
+
+	// Addressee carries the hub-resolved addressee for a chat trigger message.
+	// Resolution lives in the hub emitter; rulefacts validates Basis and carries the struct.
+	Addressee *AddresseeFacts
 }
 
 // ReactionInput carries structured reaction metadata extracted by the caller
@@ -107,6 +111,7 @@ type ConversationInfo struct {
 	Surface               string // closed enum: "native" | "discord" | "slack" | "telegram" | "gchat" | "teams"
 	ProjectID             string
 	ThreadID              string
+	DefaultAgentID        string
 	AgentCount            int
 	UserCount             int
 	AgentParticipantIDs   []string
@@ -251,6 +256,13 @@ var (
 		ReactionTypeAdded:   true,
 		ReactionTypeRemoved: true,
 		ReactionTypeNotice:  true,
+	}
+
+	validAddresseeBases = map[string]bool{
+		AddresseeBasisDMPeer:       true,
+		AddresseeBasisMention:      true,
+		AddresseeBasisDefaultAgent: true,
+		AddresseeBasisNone:         true,
 	}
 
 	validMessageTypes = map[string]bool{
@@ -416,6 +428,17 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	if err := validateEnd("RecipientEnd", in.RecipientEnd); err != nil {
 		return Facts{}, err
 	}
+	var addressee *AddresseeFacts
+	if in.Addressee != nil {
+		if !validAddresseeBases[in.Addressee.Basis] {
+			return Facts{}, fmt.Errorf("rulefacts: MessageInput.Addressee.Basis %q is not a recognised addressee basis", in.Addressee.Basis)
+		}
+		cp := AddresseeFacts{
+			AgentIDs: slices.Clone(in.Addressee.AgentIDs),
+			Basis:    in.Addressee.Basis,
+		}
+		addressee = &cp
+	}
 
 	hasAddressee := in.Recipient != "" && !in.Broadcasted
 	isHubTrigger := isHubMintedTriggerSender(in)
@@ -440,7 +463,8 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 	kind, intent, ev := mapLegacyType(in.Type, systemCategory, hasAddressee)
 
 	// Human-to-human replies are inform, not request (envelope_compat.go:246-249).
-	if in.Type == "reply" && !strings.HasPrefix(in.Recipient, "agent:") {
+	if in.Type == "reply" && !strings.HasPrefix(in.Recipient, "agent:") &&
+		(in.RecipientEnd == nil || in.RecipientEnd.Kind != EndKindAgent) {
 		intent = IntentInform
 	}
 
@@ -544,6 +568,7 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 			Surface:               conv.Surface,
 			ProjectID:             conv.ProjectID,
 			ThreadID:              conv.ThreadID,
+			DefaultAgentID:        conv.DefaultAgentID,
 			AgentCount:            agentCount,
 			UserCount:             userCount,
 			AgentParticipantIDs:   slices.Clone(conv.AgentParticipantIDs),
@@ -588,6 +613,7 @@ func FromMessage(in MessageInput, conv *ConversationInfo, deliv DeliveryInfo) (F
 			Interaction:     interaction,
 			System:          sysFacts,
 			Reaction:        rxFacts,
+			Addressee:       addressee,
 		},
 		Sender:       cloneEnd(in.SenderEnd),
 		Recipient:    cloneEnd(in.RecipientEnd),

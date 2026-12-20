@@ -173,6 +173,28 @@ test('display-mode: standalone opens HTML and raw artifact views in-app with fix
     await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
     await expect(iframe).toHaveAttribute('src', /\/api\/v1\/artifacts\/view\//);
 
+    const standaloneBody = page.locator('scion-artifact-standalone-view .standalone-body');
+    const untrustedBar = page.locator('scion-artifact-standalone-view .untrusted-bar');
+    const frameWrap = page.locator('scion-artifact-standalone-view .untrusted-frame-wrap');
+    await expect(frameWrap).toBeVisible();
+    await expect(iframe).toBeVisible();
+
+    const [bodyBox, barBox, wrapBox, iframeBox] = await Promise.all([
+      standaloneBody.boundingBox(),
+      untrustedBar.boundingBox(),
+      frameWrap.boundingBox(),
+      iframe.boundingBox(),
+    ]);
+    expect(bodyBox).not.toBeNull();
+    expect(barBox).not.toBeNull();
+    expect(wrapBox).not.toBeNull();
+    expect(iframeBox).not.toBeNull();
+
+    const expectedMinHeight = bodyBox!.height - barBox!.height - 8;
+    expect(wrapBox!.height).toBeGreaterThanOrEqual(expectedMinHeight);
+    expect(iframeBox!.height).toBeGreaterThanOrEqual(expectedMinHeight);
+    expect(iframeBox!.height).toBeGreaterThan(bodyBox!.height * 0.85);
+
     await backBtn.click();
     await expect(shell).toBeHidden();
 
@@ -312,6 +334,55 @@ test('iOS navigator.standalone opens raw artifact view in-app with Back to Scion
 
     await backBtn.click();
     await expect(page.locator('scion-artifact-standalone-view .standalone-shell')).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});
+
+test('desktop standalone HTML artifact view fills the standalone body height', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  await emulateDisplayModeStandalone(context);
+  const page = await context.newPage();
+
+  try {
+    await openArtifact(page, project, htmlArtifactId);
+
+    const openFullView = page.locator('scion-page-artifact-detail .standalone-open-view');
+    await expect(openFullView).toBeVisible();
+    await openFullView.click();
+
+    const shell = page.locator('scion-artifact-standalone-view .standalone-shell');
+    await expect(shell).toBeVisible();
+
+    const standaloneBody = page.locator('scion-artifact-standalone-view .standalone-body');
+    const untrustedBar = page.locator('scion-artifact-standalone-view .untrusted-bar');
+    const frameWrap = page.locator('scion-artifact-standalone-view .untrusted-frame-wrap');
+    const iframe = page.locator('scion-artifact-standalone-view .untrusted iframe');
+
+    await expect(frameWrap).toBeVisible();
+    await expect(iframe).toBeVisible();
+
+    const [bodyBox, barBox, wrapBox, iframeBox] = await Promise.all([
+      standaloneBody.boundingBox(),
+      untrustedBar.boundingBox(),
+      frameWrap.boundingBox(),
+      iframe.boundingBox(),
+    ]);
+    expect(bodyBox).not.toBeNull();
+    expect(barBox).not.toBeNull();
+    expect(wrapBox).not.toBeNull();
+    expect(iframeBox).not.toBeNull();
+
+    // Wrapper and iframe must fill the standalone body below the untrusted bar
+    // (not collapse to the default 150px replaced-element height).
+    const expectedMinHeight = bodyBox!.height - barBox!.height - 8;
+    expect(wrapBox!.height).toBeGreaterThanOrEqual(expectedMinHeight);
+    expect(iframeBox!.height).toBeGreaterThanOrEqual(expectedMinHeight);
+    expect(iframeBox!.height).toBeGreaterThan(bodyBox!.height * 0.85);
   } finally {
     await context.close();
   }

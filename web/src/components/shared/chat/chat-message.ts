@@ -41,6 +41,9 @@ import { formatInstant, formatInstantWithZone } from '../../../utils/time.js';
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
 import { getLanguageFromPath } from '../code-editor.js';
 import { hashColor, getInitials } from './chat-avatar.js';
+import '../avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../avatars/resolve.js';
+import type { ResolvedAgentAvatar } from '../../../shared/types.js';
 import {
   CONTAINER_PATH_PATTERN,
   extensionOf,
@@ -1663,6 +1666,14 @@ export class ScionChatMessage extends LitElement {
   @property()
   senderName = '';
 
+  /** Resolved agent avatar from cached member data (when Hub avatars are enabled). */
+  @property({ attribute: false })
+  senderAvatar?: ResolvedAgentAvatar;
+
+  /** Profile image URL for human senders from the thread's members list. */
+  @property()
+  senderAvatarUrl = '';
+
   /** True when this message was authored by an agent that has since been deleted. */
   @property({ type: Boolean })
   senderDeleted = false;
@@ -1993,6 +2004,21 @@ export class ScionChatMessage extends LitElement {
       flex-shrink: 0;
       text-transform: uppercase;
       margin-top: 0.125rem;
+    }
+
+    .avatar-portrait {
+      width: 35px;
+      height: 35px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: transparent;
+    }
+
+    .avatar-portrait.deleted {
+      opacity: 0.55;
+      filter: grayscale(1);
     }
 
     /* Bubble */
@@ -4810,32 +4836,61 @@ export class ScionChatMessage extends LitElement {
           : ''}"
       >
         ${this.showHeader && this.fromAgent
-          ? html`
-              <div class="agent-header-row">
-                <div
-                  class="avatar${this.senderDeleted ? ' deleted' : ''}"
-                  style="background: ${this.getAvatarColor()}"
-                >
-                  ${this.getInitials()}
+          ? (() => {
+              const resolvedAvatar = this.senderIsAgent
+                ? resolveRenderableAvatar(this.senderAvatar)
+                : null;
+              return html`
+                <div class="agent-header-row">
+                  ${resolvedAvatar
+                    ? html`<div class="avatar-portrait${this.senderDeleted ? ' deleted' : ''}">
+                        <scion-agent-avatar
+                          family=${resolvedAvatar.family}
+                          version=${resolvedAvatar.version ?? ''}
+                          body=${resolvedAvatar.body}
+                          finish=${resolvedAvatar.finish}
+                          .manifest=${resolvedAvatar.manifest ?? null}
+                          placement="message"
+                          size="35"
+                          state="static"
+                          phase-seed=${this.senderId || this.sender}
+                        ></scion-agent-avatar>
+                      </div>`
+                    : !this.senderIsAgent
+                      ? html`<scion-chat-avatar
+                          class="avatar${this.senderDeleted ? ' deleted' : ''}"
+                          name=${this.senderName || this.agentSlug || this.sender || ''}
+                          color-seed=${this.senderId || ''}
+                          avatar-url=${this.senderDeleted ? '' : this.senderAvatarUrl || ''}
+                          size="32"
+                        ></scion-chat-avatar>`
+                      : html`<div
+                          class="avatar${this.senderDeleted ? ' deleted' : ''}"
+                          style="background: ${this.getAvatarColor()}"
+                        >
+                          ${this.getInitials()}
+                        </div>`}
+                  <div class="bubble-header">
+                    <span
+                      class="sender-name${this.senderDeleted ? ' deleted' : ''}"
+                      title=${this.senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
+                      >${this.senderName || this.sender}</span
+                    >
+                    ${this.senderProjectSlug
+                      ? html`<span class="cross-project-label">${this.senderProjectSlug}</span>`
+                      : nothing}
+                    ${this.routedTo
+                      ? html`<span class="routed-to"> &rarr; ${this.routedTo}</span>`
+                      : nothing}
+                    <span class="msg-time" title=${this.formatTimeTitle()}
+                      >${this.formatTime()}</span
+                    >
+                    ${this.editedAt ? html`<span class="edited-label">(edited)</span>` : nothing}
+                    ${this.renderStarIndicator()}
+                  </div>
                 </div>
-                <div class="bubble-header">
-                  <span
-                    class="sender-name${this.senderDeleted ? ' deleted' : ''}"
-                    title=${this.senderDeleted ? DELETED_SENDER_TOOLTIP : nothing}
-                    >${this.senderName || this.sender}</span
-                  >
-                  ${this.senderProjectSlug
-                    ? html`<span class="cross-project-label">${this.senderProjectSlug}</span>`
-                    : nothing}
-                  ${this.routedTo
-                    ? html`<span class="routed-to"> &rarr; ${this.routedTo}</span>`
-                    : nothing}
-                  <span class="msg-time" title=${this.formatTimeTitle()}>${this.formatTime()}</span>
-                  ${this.editedAt ? html`<span class="edited-label">(edited)</span>` : nothing}
-                  ${this.renderStarIndicator()}
-                </div>
-              </div>
-            `
+              `;
+            })()
           : nothing}
         <div
           class="bubble${attachmentOnly && !isDeleted && this.actionsEnabled

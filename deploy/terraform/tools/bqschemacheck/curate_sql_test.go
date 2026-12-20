@@ -421,10 +421,6 @@ func TestCurateSQLForbiddenPatterns(t *testing.T) {
 			pattern: regexp.MustCompile(`(?i)\bTRUNCATE\s+TABLE\b`),
 		},
 		{
-			name:    "standalone_DELETE_FROM",
-			pattern: regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`),
-		},
-		{
 			name:    "subquery_in_WHEN_NOT_MATCHED_BY_SOURCE",
 			pattern: regexp.MustCompile(`(?is)WHEN\s+NOT\s+MATCHED\s+BY\s+SOURCE[^;]*\(\s*SELECT\b`),
 		},
@@ -434,6 +430,19 @@ func TestCurateSQLForbiddenPatterns(t *testing.T) {
 		if loc := f.pattern.FindString(execSQL); loc != "" {
 			t.Errorf("forbidden SQL pattern %s found: %q", f.name, loc)
 		}
+	}
+
+	// Any DELETE FROM must execute inside BEGIN TRANSACTION ... COMMIT TRANSACTION
+	// (no non-transactional standalone DELETE FROM).
+	beginIdx := strings.Index(execSQL, "BEGIN TRANSACTION;")
+	commitIdx := strings.LastIndex(execSQL, "COMMIT TRANSACTION;")
+	if beginIdx < 0 || commitIdx < 0 || commitIdx <= beginIdx {
+		t.Fatal("could not locate BEGIN TRANSACTION; ... COMMIT TRANSACTION; bounds")
+	}
+	deleteRe := regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
+	outsideTx := execSQL[:beginIdx] + "\n" + execSQL[commitIdx+len("COMMIT TRANSACTION;"):]
+	if loc := deleteRe.FindString(outsideTx); loc != "" {
+		t.Errorf("non-transactional DELETE FROM found outside BEGIN TRANSACTION ... COMMIT TRANSACTION: %q", loc)
 	}
 
 	// Ensure every TIMESTAMP(...) function call is either SAFE.TIMESTAMP(...) or
@@ -473,8 +482,10 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 		{
 			name: "bounded_clustered_raw_reads",
 			required: []string{
-				"WHERE run_id IN UNNEST(candidate_run_ids)",
-				"WHERE run_id IN UNNEST(eligible_run_ids)",
+				"CREATE TEMP TABLE candidate_run_ids AS",
+				"WHERE run_id IN (SELECT run_id FROM candidate_run_ids)",
+				"CREATE TEMP TABLE eligible_run_ids AS",
+				"WHERE run_id IN (SELECT run_id FROM eligible_run_ids)",
 				"INTERVAL chunk_lookback_days DAY",
 			},
 		},
@@ -526,9 +537,12 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 		{
 			name: "atomic_delete_of_dropped_facts_and_zero_row_releases",
 			required: []string{
-				"WHEN NOT MATCHED BY SOURCE",
-				"AND T.run_id IN UNNEST(changed_run_ids)",
-				"THEN DELETE;",
+				"CREATE TEMP TABLE changed_run_ids AS",
+				"IF EXISTS (SELECT 1 FROM changed_run_ids) THEN",
+				"DELETE FROM `example-project.example_dataset.curated_usage_records` AS T",
+				"AND T.run_id IN (SELECT run_id FROM changed_run_ids)",
+				"AND NOT EXISTS (",
+				"FROM staged_valid_usage_records AS S",
 			},
 		},
 		{
@@ -592,6 +606,117 @@ func TestCurateSQLDeclareOrdering(t *testing.T) {
 	}
 	if declareCount == 0 {
 		t.Fatal("expected at least one top-level DECLARE statement in curate.sql.tftpl")
+	}
+}
+
+// TestCurateSQLCandidateRunIDsTempTable ensures candidate_run_ids,
+// eligible_run_ids, and changed_run_ids are materialized as TEMP TABLEs rather
+// than DECLARE ARRAY script variables (which hit BigQuery's 1 MiB script
+// variable size limit), and that no unbounded DECLARE ... ARRAY variable
+// remains in the script.
+func TestCurateSQLCandidateRunIDsTempTable(t *testing.T) {
+	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "24", "30")
+	stripComments := regexp.MustCompile(`(?m)--.*$`)
+	execSQL := stripComments.ReplaceAllString(rendered, "")
+
+	forbidden := []struct {
+		name    string
+		pattern *regexp.Regexp
+	}{
+		{
+			name:    "any_DECLARE_ARRAY_variable",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+[a-z0-9_]+\s+ARRAY\b`),
+		},
+		{
+			name:    "DECLARE_candidate_run_ids_ARRAY",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+candidate_run_ids\b`),
+		},
+		{
+			name:    "SET_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bSET\s+candidate_run_ids\s*=`),
+		},
+		{
+			name:    "UNNEST_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bUNNEST\s*\(\s*candidate_run_ids\s*\)`),
+		},
+		{
+			name:    "DECLARE_eligible_run_ids_ARRAY",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+eligible_run_ids\b`),
+		},
+		{
+			name:    "SET_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bSET\s+eligible_run_ids\s*=`),
+		},
+		{
+			name:    "UNNEST_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bUNNEST\s*\(\s*eligible_run_ids\s*\)`),
+		},
+		{
+			name:    "DECLARE_changed_run_ids_ARRAY",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+changed_run_ids\b`),
+		},
+		{
+			name:    "SET_changed_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bSET\s+changed_run_ids\s*=`),
+		},
+		{
+			name:    "UNNEST_changed_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bUNNEST\s*\(\s*changed_run_ids\s*\)`),
+		},
+		{
+			name:    "ARRAY_LENGTH_changed_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bARRAY_LENGTH\s*\(\s*changed_run_ids\s*\)`),
+		},
+	}
+
+	for _, f := range forbidden {
+		if loc := f.pattern.FindString(execSQL); loc != "" {
+			t.Errorf("forbidden script-variable pattern %s found: %q", f.name, loc)
+		}
+	}
+
+	required := []struct {
+		name    string
+		pattern *regexp.Regexp
+	}{
+		{
+			name:    "CREATE_TEMP_TABLE_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bCREATE\s+TEMP\s+TABLE\s+candidate_run_ids\s+AS\b`),
+		},
+		{
+			name:    "SELECT_FROM_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bIN\s*\(\s*SELECT\s+run_id\s+FROM\s+candidate_run_ids\s*\)`),
+		},
+		{
+			name:    "CREATE_TEMP_TABLE_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bCREATE\s+TEMP\s+TABLE\s+eligible_run_ids\s+AS\b`),
+		},
+		{
+			name:    "SELECT_FROM_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bIN\s*\(\s*SELECT\s+run_id\s+FROM\s+eligible_run_ids\s*\)`),
+		},
+		{
+			name:    "CREATE_TEMP_TABLE_changed_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bCREATE\s+TEMP\s+TABLE\s+changed_run_ids\s+AS\b`),
+		},
+		{
+			name:    "IF_EXISTS_changed_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bIF\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+changed_run_ids\s*\)\s+THEN\b`),
+		},
+		{
+			name:    "transactional_DELETE_curated_usage_records",
+			pattern: regexp.MustCompile(`(?is)\bDELETE\s+FROM\s+` + "`" + `example-project\.example_dataset\.curated_usage_records` + "`" + `\s+AS\s+T\s+WHERE\s+T\.hub_id\s*=\s*target_hub_id\s+AND\s+T\.run_id\s+IN\s*\(\s*SELECT\s+run_id\s+FROM\s+changed_run_ids\s*\)\s+AND\s+NOT\s+EXISTS\s*\(`),
+		},
+		{
+			name:    "SELECT_FROM_changed_run_ids_in_MERGE",
+			pattern: regexp.MustCompile(`(?is)\bMERGE\s+` + "`" + `example-project\.example_dataset\.curated_usage_records` + "`" + `.*?WHERE\s+run_id\s+IN\s*\(\s*SELECT\s+run_id\s+FROM\s+changed_run_ids\s*\)`),
+		},
+	}
+
+	for _, r := range required {
+		if !r.pattern.MatchString(execSQL) {
+			t.Errorf("required temp-table pattern %s not found in rendered curate.sql.tftpl", r.name)
+		}
 	}
 }
 

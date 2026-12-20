@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -1189,6 +1191,16 @@ func (s *OAuthService) getOIDCUserInfoChecked(ctx context.Context, accessToken, 
 	}, nil
 }
 
+var avatarHostDotReplacer = strings.NewReplacer(
+	"\u3002", ".",
+	"\uff0e", ".",
+	"\uff61", ".",
+)
+
+func normalizeAvatarHostname(host string) string {
+	return strings.TrimRight(avatarHostDotReplacer.Replace(strings.ToLower(host)), ".")
+}
+
 // isUnauthenticatedAvatarURL reports whether rawURL points to an avatar
 // endpoint that requires bearer authentication and therefore cannot be loaded
 // directly by a browser <img> element (for example, Microsoft Entra ID's OIDC
@@ -1202,17 +1214,50 @@ func isUnauthenticatedAvatarURL(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	host := normalizeAvatarHostname(u.Hostname())
 	return host == "graph.microsoft.com" || strings.HasSuffix(host, ".graph.microsoft.com")
 }
 
-// sanitizeAvatarURL returns rawURL unchanged unless it points to a known
-// authentication-gated avatar endpoint, in which case it returns "".
+// sanitizeAvatarURL returns a trimmed HTTPS avatar URL, or "" if rawURL is
+// empty, malformed, contains invalid UTF-8, control or format characters,
+// quotes, angle brackets, internal whitespace, or userinfo, does not use the
+// https scheme with a non-empty host, or points to a known authentication-gated
+// avatar endpoint.
 func sanitizeAvatarURL(rawURL string) string {
-	if isUnauthenticatedAvatarURL(rawURL) {
+	if !utf8.ValidString(rawURL) {
 		return ""
 	}
-	return rawURL
+	for _, r := range rawURL {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ""
+		}
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || r == '"' || r == '\'' || r == '<' || r == '>' {
+			return ""
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "https") || normalizeAvatarHostname(u.Hostname()) == "" || u.User != nil {
+		return ""
+	}
+	if isUnauthenticatedAvatarURL(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
+// isInvalidStoredAvatarURL reports whether an existing non-empty stored avatar
+// URL fails sanitizeAvatarURL and should be cleared or replaced on sign-in.
+func isInvalidStoredAvatarURL(rawURL string) bool {
+	return rawURL != "" && sanitizeAvatarURL(rawURL) == ""
 }
 
 // validateOIDCLoginConfig validates the OIDC login configuration at startup.

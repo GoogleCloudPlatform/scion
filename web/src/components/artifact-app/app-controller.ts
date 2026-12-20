@@ -1,0 +1,679 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Trusted interaction state machine for interactive HTML artifact apps
+ * (ptone/scion#12159, design §Viewer and message contract).
+ *
+ * Coordinates:
+ * - One negotiated `scion.app.v1` port per document mount
+ * - `POST /load` binding resolution & expiry invalidation (binding stays in trusted memory only)
+ * - Single-dialog proposal confirmation, cancellation on review gestures/mode changes
+ * - `POST /requests` admission + `503 agent_temporarily_unavailable` manual Retry (never auto-replay)
+ * - `GET /requests/{id}/wait?after=R` long-polling (stopped on panel close; accepted work survives mode switches)
+ * - Strict mount/generation/version fencing so stale callbacks are always rejected
+ */
+
+import {
+  AppApiError,
+  createArtifactAppRequest,
+  generateOperationId,
+  isTerminalAppRequestState,
+  loadArtifactApp,
+  safeAppErrorMessage,
+  validateAndNormalizeAppInput,
+  waitArtifactAppRequest,
+  type AppActionContract,
+  type AppLoadResponse,
+  type AppViewerRequestProjection,
+} from '../../client/artifacts-app.js';
+import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
+import type { HTMLReviewBridgeLike } from '../artifact-review/html-review-loader.js';
+import {
+  ArtifactAppBridge,
+  type AppOfferedChannel,
+  type AppProposalEvent,
+  type AppReadyEvent,
+} from './app-bridge.js';
+import type { AppPendingProposal } from './app-confirm-dialog.js';
+
+export interface ArtifactAppStateSnapshot {
+  mounted: boolean;
+  artifactId: string;
+  seq: number;
+  isCurrentVersion: boolean;
+  appVersionDetected: boolean;
+  appEnabled: boolean;
+  ownerDisplayName: string;
+  actions: AppActionContract[];
+  bridgeReady: boolean;
+  bridgeTimedOut: boolean;
+  bindingExpired: boolean;
+  pendingProposal: AppPendingProposal | null;
+  submitting: boolean;
+  unavailableRetry: boolean;
+  dialogError: string;
+  activeRequest: AppViewerRequestProjection | null;
+  polling: boolean;
+  statusError: string;
+  panelOpen: boolean;
+}
+
+export interface ArtifactAppMountOptions {
+  artifactId: string;
+  seq: number;
+  isCurrentVersion: boolean;
+  allowedFiles: Iterable<string>;
+  themeChoice?: HTMLReviewThemeChoice | undefined;
+  reviewBridge?: HTMLReviewBridgeLike | null | undefined;
+  reviewEnabled?: boolean | undefined;
+  readyTimeoutMs?: number | undefined;
+}
+
+export class ArtifactAppController {
+  private readonly bridge: ArtifactAppBridge;
+  private readonly onStateChange: (snapshot: ArtifactAppStateSnapshot) => void;
+
+  private artifactId = '';
+  private seq = 0;
+  private isCurrentVersion = true;
+  private mountId = '';
+  private generation = 0;
+
+  private appVersionDetected = false;
+  private appEnabled = false;
+  private ownerDisplayName = '';
+  private actions: AppActionContract[] = [];
+  // Kept strictly in trusted memory; never sent to frame JS, URLs, or logs.
+  private binding = '';
+  private bindingExpiresAtMs = 0;
+  private bindingExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private bridgeReady = false;
+  private bridgeTimedOut = false;
+  private bindingExpired = false;
+
+  private reviewGestureBlocking = false;
+  private pendingProposal: AppPendingProposal | null = null;
+  private submitting = false;
+  private unavailableRetry = false;
+  private dialogError = '';
+
+  private activeRequest: AppViewerRequestProjection | null = null;
+  private activeCorrelationId = '';
+  private activeMountId = '';
+  private activeGeneration = 0;
+  private polling = false;
+  private pollAbort: AbortController | null = null;
+  private loadAbort: AbortController | null = null;
+  private statusError = '';
+  private panelOpen = false;
+
+  constructor(onStateChange: (snapshot: ArtifactAppStateSnapshot) => void) {
+    this.onStateChange = onStateChange;
+    this.bridge = new ArtifactAppBridge({
+      onReady: (ev) => this.handleBridgeReady(ev),
+      onReadyTimeout: (mountId, gen) => this.handleBridgeTimeout(mountId, gen),
+      onPropose: (ev) => this.handleBridgePropose(ev),
+      onInvalidated: () => this.clearPendingProposalOnly(),
+    });
+  }
+
+  getSnapshot(): ArtifactAppStateSnapshot {
+    return {
+      mounted: this.mountId !== '',
+      artifactId: this.artifactId,
+      seq: this.seq,
+      isCurrentVersion: this.isCurrentVersion,
+      appVersionDetected: this.appVersionDetected,
+      appEnabled: this.appEnabled,
+      ownerDisplayName: this.ownerDisplayName,
+      actions: this.actions,
+      bridgeReady: this.bridgeReady,
+      bridgeTimedOut: this.bridgeTimedOut,
+      bindingExpired: this.bindingExpired,
+      pendingProposal: this.pendingProposal,
+      submitting: this.submitting,
+      unavailableRetry: this.unavailableRetry,
+      dialogError: this.dialogError,
+      activeRequest: this.activeRequest,
+      polling: this.polling,
+      statusError: this.statusError,
+      panelOpen: this.panelOpen,
+    };
+  }
+
+  setReviewBridge(bridge: HTMLReviewBridgeLike | null, enabled: boolean): void {
+    this.bridge.setReviewBridge(bridge, enabled);
+  }
+
+  setTheme(choice: HTMLReviewThemeChoice): void {
+    this.bridge.setTheme(choice);
+  }
+
+  /**
+   * Marks whether an active review selection/arm/draft gesture is blocking
+   * app proposals. Cancels any unconfirmed proposal immediately.
+   * Reading a review thread alone does not set this flag.
+   */
+  setReviewGestureBlocking(blocking: boolean, reason = 'review_gesture'): void {
+    this.reviewGestureBlocking = blocking;
+    if (blocking && this.pendingProposal) {
+      this.cancelPendingProposal(reason);
+    }
+  }
+
+  /**
+   * Cancels an unconfirmed proposal (e.g., on selection, context menu, review
+   * pick, drafting, or mode change). Never cancels already-accepted work.
+   */
+  cancelPendingProposal(reason = 'user_declined'): void {
+    const p = this.pendingProposal;
+    if (!p) return;
+    this.pendingProposal = null;
+    this.submitting = false;
+    this.unavailableRetry = false;
+    this.dialogError = '';
+    if (p.mountId === this.mountId && p.generation === this.generation) {
+      this.bridge.sendDeclined(p.correlationId, reason);
+    }
+    this.emit();
+  }
+
+  /**
+   * Closes the app panel and stops long-polling without canceling accepted
+   * work on the Hub.
+   */
+  closePanel(): void {
+    this.panelOpen = false;
+    this.stopPolling();
+    this.emit();
+  }
+
+  openPanel(): void {
+    this.panelOpen = true;
+    this.emit();
+    if (
+      this.activeRequest &&
+      !isTerminalAppRequestState(this.activeRequest.state) &&
+      !this.polling
+    ) {
+      void this.pollActiveRequest();
+    }
+  }
+
+  /**
+   * Mounts a fresh `scion.app.v1` session for an iframe load / version mount.
+   * Invalidates any previous mount, stops polling, and clears unconfirmed proposals.
+   * Remount clears active in-memory result view so viewer history must be reopened explicitly.
+   */
+  async mount(iframe: HTMLIFrameElement, opts: ArtifactAppMountOptions): Promise<void> {
+    this.invalidate('remount');
+
+    this.artifactId = opts.artifactId;
+    this.seq = opts.seq;
+    this.isCurrentVersion = opts.isCurrentVersion;
+    this.bridge.setAllowedFiles(opts.allowedFiles);
+    this.bridge.setReviewBridge(opts.reviewBridge ?? null, Boolean(opts.reviewEnabled));
+
+    const channels: AppOfferedChannel[] = opts.reviewEnabled ? ['app', 'review'] : ['app'];
+    const mountId = this.bridge.attach(iframe, {
+      themeChoice: opts.themeChoice,
+      offeredChannels: channels,
+      readyTimeoutMs: opts.readyTimeoutMs,
+    });
+    if (!mountId) {
+      return;
+    }
+
+    const gen = this.bridge.currentGeneration;
+    this.mountId = mountId;
+    this.generation = gen;
+    this.emit();
+
+    const loadCtrl = new AbortController();
+    this.loadAbort = loadCtrl;
+
+    try {
+      const res = await loadArtifactApp(
+        opts.artifactId,
+        { seq: opts.seq, mountId, surface: 'web' },
+        loadCtrl.signal
+      );
+      if (loadCtrl.signal.aborted || this.mountId !== mountId || this.generation !== gen) {
+        return;
+      }
+      this.applyLoadResponse(res, mountId, gen);
+    } catch (err) {
+      if (loadCtrl.signal.aborted || this.mountId !== mountId || this.generation !== gen) {
+        return;
+      }
+      // 404 (experiment disabled or inert version) or 403 (no invoke permission)
+      // leaves ordinary viewing and authorized review intact without app actions.
+      if (err instanceof AppApiError && (err.status === 404 || err.status === 403)) {
+        this.appEnabled = false;
+        this.binding = '';
+        this.actions = [];
+        this.emit();
+        return;
+      }
+      this.statusError =
+        err instanceof AppApiError ? safeAppErrorMessage(err.code) : 'Could not load app actions.';
+      this.emit();
+    } finally {
+      if (this.loadAbort === loadCtrl) {
+        this.loadAbort = null;
+      }
+    }
+  }
+
+  /**
+   * Submits the currently confirmed proposal to `POST /requests`.
+   * Never auto-called; must only be invoked from an explicit trusted user gesture.
+   */
+  async confirmProposal(): Promise<void> {
+    const p = this.pendingProposal;
+    if (!p || this.submitting) return;
+    if (p.mountId !== this.mountId || p.generation !== this.generation) {
+      this.cancelPendingProposal('stale_mount');
+      return;
+    }
+    if (!this.appEnabled || !this.binding || this.isBindingExpiredNow()) {
+      this.bindingExpired = true;
+      this.dialogError = safeAppErrorMessage('binding_expired');
+      this.emit();
+      return;
+    }
+
+    this.submitting = true;
+    this.unavailableRetry = false;
+    this.dialogError = '';
+    this.emit();
+
+    await this.submitProposalRequest(p);
+  }
+
+  /**
+   * Manual Retry after `503 agent_temporarily_unavailable` before admission.
+   * Performs a fresh `POST /load` check before re-submitting with a fresh
+   * operation UUID. Never wakes and never auto-replays.
+   */
+  async manualRetryProposal(): Promise<void> {
+    const p = this.pendingProposal;
+    if (!p || this.submitting || !this.unavailableRetry) return;
+    if (p.mountId !== this.mountId || p.generation !== this.generation) {
+      this.cancelPendingProposal('stale_mount');
+      return;
+    }
+
+    this.submitting = true;
+    this.dialogError = '';
+    this.emit();
+
+    const expectedMount = p.mountId;
+    const expectedGen = p.generation;
+
+    try {
+      const freshLoad = await loadArtifactApp(this.artifactId, {
+        seq: this.seq,
+        mountId: expectedMount,
+        surface: 'web',
+      });
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return;
+      }
+      this.applyLoadResponse(freshLoad, expectedMount, expectedGen);
+      if (!this.appEnabled || !this.binding) {
+        this.submitting = false;
+        this.unavailableRetry = false;
+        this.dialogError = safeAppErrorMessage('app_disabled');
+        this.bridge.sendFailed(p.correlationId, 'app_disabled');
+        this.emit();
+        return;
+      }
+    } catch (err) {
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return;
+      }
+      this.submitting = false;
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      this.unavailableRetry = false;
+      this.dialogError = safeAppErrorMessage(code);
+      this.bridge.sendFailed(p.correlationId, code);
+      this.emit();
+      return;
+    }
+
+    await this.submitProposalRequest(p);
+  }
+
+  /**
+   * Invalidates the active mount, closes the port, clears the binding from
+   * trusted memory, stops polling, and clears pending proposals.
+   */
+  invalidate(reason: string): void {
+    this.clearBindingTimer();
+    if (this.loadAbort) {
+      this.loadAbort.abort();
+      this.loadAbort = null;
+    }
+    this.stopPolling();
+    this.bridge.invalidate(reason);
+
+    this.mountId = '';
+    this.appVersionDetected = false;
+    this.appEnabled = false;
+    this.ownerDisplayName = '';
+    this.actions = [];
+    this.binding = '';
+    this.bindingExpiresAtMs = 0;
+    this.bridgeReady = false;
+    this.bridgeTimedOut = false;
+    this.bindingExpired = false;
+    this.pendingProposal = null;
+    this.submitting = false;
+    this.unavailableRetry = false;
+    this.dialogError = '';
+    this.activeRequest = null;
+    this.activeCorrelationId = '';
+    this.activeMountId = '';
+    this.activeGeneration = 0;
+    this.statusError = '';
+    this.emit();
+  }
+
+  destroy(): void {
+    this.invalidate('destroy');
+    this.bridge.destroy();
+  }
+
+  private async submitProposalRequest(p: AppPendingProposal): Promise<void> {
+    const expectedMount = p.mountId;
+    const expectedGen = p.generation;
+    const operationId = generateOperationId();
+
+    try {
+      const receipt = await createArtifactAppRequest(this.artifactId, {
+        binding: this.binding,
+        mountId: expectedMount,
+        operationId,
+        action: p.action.name,
+        input: p.normalizedInput,
+      });
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return;
+      }
+
+      this.pendingProposal = null;
+      this.submitting = false;
+      this.unavailableRetry = false;
+      this.dialogError = '';
+      this.panelOpen = true;
+      this.statusError = '';
+
+      this.activeCorrelationId = p.correlationId;
+      this.activeMountId = expectedMount;
+      this.activeGeneration = expectedGen;
+      this.activeRequest = {
+        id: receipt.id,
+        seq: receipt.seq,
+        action: p.action.name,
+        state: receipt.state,
+        revision: receipt.revision,
+        createdAt: new Date().toISOString(),
+        deadline: receipt.deadline,
+      };
+
+      // Never send binding, requestId, credentials, or review data to the frame.
+      this.bridge.sendAccepted(p.correlationId);
+      this.emit();
+
+      if (!isTerminalAppRequestState(receipt.state)) {
+        void this.pollActiveRequest();
+      }
+    } catch (err) {
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return;
+      }
+      this.submitting = false;
+      if (
+        err instanceof AppApiError &&
+        err.status === 503 &&
+        err.code === 'agent_temporarily_unavailable'
+      ) {
+        this.unavailableRetry = true;
+        this.dialogError = safeAppErrorMessage(err.code);
+        this.emit();
+        return;
+      }
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      this.unavailableRetry = false;
+      this.dialogError = safeAppErrorMessage(code);
+      if (code === 'binding_expired') {
+        this.bindingExpired = true;
+        this.binding = '';
+      }
+      this.bridge.sendFailed(p.correlationId, code);
+      this.emit();
+    }
+  }
+
+  private async pollActiveRequest(): Promise<void> {
+    this.stopPolling();
+    const req = this.activeRequest;
+    if (!req || isTerminalAppRequestState(req.state) || !this.panelOpen) {
+      return;
+    }
+
+    const ctrl = new AbortController();
+    this.pollAbort = ctrl;
+    this.polling = true;
+    this.emit();
+
+    const expectedArtifact = this.artifactId;
+    const expectedReqId = req.id;
+    const expectedMount = this.activeMountId;
+    const expectedGen = this.activeGeneration;
+    const corrId = this.activeCorrelationId;
+
+    try {
+      while (!ctrl.signal.aborted && this.panelOpen) {
+        const current = this.activeRequest;
+        if (!current || current.id !== expectedReqId || isTerminalAppRequestState(current.state)) {
+          break;
+        }
+        const next = await waitArtifactAppRequest(
+          expectedArtifact,
+          expectedReqId,
+          current.revision,
+          ctrl.signal
+        );
+        if (ctrl.signal.aborted || !this.panelOpen) {
+          break;
+        }
+        if (next === null) {
+          // 204 timeout with no change; continue polling while panel remains open.
+          continue;
+        }
+        if (this.activeRequest?.id !== expectedReqId) {
+          break;
+        }
+        this.activeRequest = next;
+        this.emit();
+
+        if (isTerminalAppRequestState(next.state)) {
+          // Notify frame ONLY if the exact originating mount & generation is still live.
+          if (this.mountId === expectedMount && this.generation === expectedGen && corrId) {
+            if (next.state === 'completed') {
+              // Phase 1: plain-text answer stays in trusted chrome only.
+              this.bridge.sendCompleted(corrId);
+            } else {
+              this.bridge.sendFailed(corrId, next.error || next.state);
+            }
+          }
+          break;
+        }
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      this.statusError = safeAppErrorMessage(code);
+      if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
+        // Permissions loss invalidates active session.
+        this.appEnabled = false;
+        this.binding = '';
+      }
+      this.emit();
+    } finally {
+      if (this.pollAbort === ctrl) {
+        this.pollAbort = null;
+      }
+      this.polling = false;
+      this.emit();
+    }
+  }
+
+  private stopPolling(): void {
+    if (this.pollAbort) {
+      this.pollAbort.abort();
+      this.pollAbort = null;
+    }
+    this.polling = false;
+  }
+
+  private applyLoadResponse(res: AppLoadResponse, mountId: string, gen: number): void {
+    if (this.mountId !== mountId || this.generation !== gen) return;
+    this.ownerDisplayName = res.ownerDisplayName ?? '';
+    this.actions = Array.isArray(res.actions) ? res.actions : [];
+    this.appEnabled = Boolean(res.enabled && res.binding && this.isCurrentVersion);
+    this.appVersionDetected = this.appEnabled || this.ownerDisplayName !== '';
+    this.binding = this.appEnabled && res.binding ? res.binding : '';
+    this.bindingExpired = false;
+    this.clearBindingTimer();
+
+    if (this.binding && res.expiresAt) {
+      const expMs = Date.parse(res.expiresAt);
+      if (Number.isFinite(expMs)) {
+        this.bindingExpiresAtMs = expMs;
+        const delay = Math.max(0, expMs - Date.now());
+        this.bindingExpiryTimer = setTimeout(() => {
+          this.bindingExpiryTimer = null;
+          if (this.mountId !== mountId || this.generation !== gen) return;
+          this.binding = '';
+          this.bindingExpired = true;
+          this.appEnabled = false;
+          if (this.pendingProposal) {
+            this.cancelPendingProposal('binding_expired');
+          } else {
+            this.emit();
+          }
+        }, delay);
+      }
+    }
+
+    if (this.appEnabled || !this.isCurrentVersion) {
+      this.panelOpen = true;
+    }
+    this.emit();
+  }
+
+  private isBindingExpiredNow(): boolean {
+    return this.bindingExpiresAtMs > 0 && Date.now() >= this.bindingExpiresAtMs;
+  }
+
+  private clearBindingTimer(): void {
+    if (this.bindingExpiryTimer !== null) {
+      clearTimeout(this.bindingExpiryTimer);
+      this.bindingExpiryTimer = null;
+    }
+  }
+
+  private handleBridgeReady(ev: AppReadyEvent): void {
+    if (ev.mountId !== this.mountId || ev.generation !== this.generation) return;
+    this.bridgeReady = true;
+    this.bridgeTimedOut = false;
+    if (!ev.appSupported) {
+      this.appEnabled = false;
+    }
+    this.emit();
+  }
+
+  private handleBridgeTimeout(mountId: string, gen: number): void {
+    if (mountId !== this.mountId || gen !== this.generation) return;
+    this.bridgeReady = false;
+    this.bridgeTimedOut = true;
+    this.appEnabled = false;
+    if (this.pendingProposal) {
+      this.cancelPendingProposal('ready_timeout');
+    } else {
+      this.emit();
+    }
+  }
+
+  private handleBridgePropose(ev: AppProposalEvent): void {
+    if (ev.mountId !== this.mountId || ev.generation !== this.generation) {
+      return;
+    }
+    if (!this.isCurrentVersion || !this.appEnabled || !this.binding || this.isBindingExpiredNow()) {
+      this.bridge.sendFailed(ev.correlationId, 'app_disabled');
+      return;
+    }
+    if (this.reviewGestureBlocking) {
+      this.bridge.sendDeclined(ev.correlationId, 'review_active');
+      return;
+    }
+    // Hold at most one confirmation dialog at a time.
+    if (this.pendingProposal !== null) {
+      this.bridge.sendDeclined(ev.correlationId, 'busy');
+      return;
+    }
+    const action = this.actions.find((a) => a.name === ev.action);
+    if (!action) {
+      this.bridge.sendFailed(ev.correlationId, 'unknown_action');
+      return;
+    }
+    const validated = validateAndNormalizeAppInput(action, ev.input);
+    if (!validated.ok) {
+      this.bridge.sendFailed(ev.correlationId, validated.reason);
+      return;
+    }
+
+    this.pendingProposal = {
+      mountId: ev.mountId,
+      generation: ev.generation,
+      correlationId: ev.correlationId,
+      ownerDisplayName: this.ownerDisplayName,
+      action,
+      normalizedInput: validated.normalized,
+    };
+    this.submitting = false;
+    this.unavailableRetry = false;
+    this.dialogError = '';
+    this.panelOpen = true;
+    this.emit();
+  }
+
+  private clearPendingProposalOnly(): void {
+    this.pendingProposal = null;
+    this.submitting = false;
+    this.unavailableRetry = false;
+    this.dialogError = '';
+  }
+
+  private emit(): void {
+    this.onStateChange(this.getSnapshot());
+  }
+}

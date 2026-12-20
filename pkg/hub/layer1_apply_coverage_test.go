@@ -216,6 +216,8 @@ var brandingProbeDocs = map[string]string{
 	"server.hub.branding.attribution":                  `{"attribution":"hidden"}`,
 	"server.hub.branding.corners":                      `{"corners":"square"}`,
 	"server.hub.branding.font_sans":                    `{"font_sans":"ibm-plex-sans"}`,
+	"server.hub.branding.agent_avatars":                `{"agent_avatars":"pocket-bots"}`,
+	"server.hub.branding.agent_avatar_motion":          `{"agent_avatar_motion":"disabled"}`,
 	"server.hub.branding.logo":                         `{"logo":{"light":"https://cdn.example.com/logo.svg"}}`,
 	"server.hub.branding.logo.light":                   `{"logo":{"light":"https://cdn.example.com/logo-light.svg"}}`,
 	"server.hub.branding.logo.dark":                    `{"logo":{"dark":"https://cdn.example.com/logo-dark.svg"}}`,
@@ -428,6 +430,10 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		"agent_limits": {section: opsettings.AgentLimitsSectionName, doc: `{"max_turns":50}`,
 			observe: func(_ *Server, o *OperationalSettings) any {
 				return o.AgentLimits()
+			}},
+		"home_storage": {section: opsettings.HomeStorageSectionName, doc: `{"homes":"nfs"}`,
+			observe: func(_ *Server, o *OperationalSettings) any {
+				return o.HomeStorage()
 			}},
 		"server.hub.uploads.max_attachment_size": {section: opsettings.UploadsSectionName, doc: `{"max_attachment_size":20971520}`,
 			observe: func(s *Server, _ *OperationalSettings) any {

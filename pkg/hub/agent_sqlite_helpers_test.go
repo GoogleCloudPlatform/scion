@@ -1993,7 +1993,7 @@ func decodeReissueSummary(t *testing.T, rec *store.MutationAuditRecord) reissueA
 }
 
 func artifactScopeStrings() []string {
-	return []string{string(ScopeProjectArtifactRead), string(ScopeProjectArtifactRequestReview), string(ScopeProjectArtifactWrite), string(ScopeProjectSkillWrite), string(ScopeSystemOneEvaluate)}
+	return []string{string(ScopeProjectArtifactAppPublish), string(ScopeProjectArtifactAppRespond), string(ScopeProjectArtifactRead), string(ScopeProjectArtifactRequestReview), string(ScopeProjectArtifactWrite), string(ScopeProjectSkillWrite), string(ScopeSystemOneEvaluate)}
 }
 
 func reissueSorted(in []string) []string {
@@ -3780,7 +3780,7 @@ var compactItemAllowlist = []string{
 	"id", "slug", "name", "template", "projectId", "project", "projectSlug", "labels",
 	"phase", "activity", "suspendReason", "suspendPolicy", "containerStatus", "message", "messageMode", "ancestry",
 	"createdBy", "creatorName", "created", "updated", "lastActivityEvent",
-	"_capabilities", "_messageability", "deletion", "harnessConfig", "harnessVendor", "modelSize",
+	"_capabilities", "_messageability", "deletion", "harnessConfig", "harnessVendor", "modelSize", "avatar",
 }
 
 func rawKeys[V any](m map[string]V) []string {

@@ -1,0 +1,6 @@
+{
+  "description": "Invalid StepMetrics with cache_read_tokens set while enclosing input_tokens is omitted.",
+  "rules": [
+    "non-inclusive-tokens"
+  ]
+}

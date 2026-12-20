@@ -22,10 +22,16 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // errNilSchedulerServer is returned by fail-closed error-returning
@@ -459,4 +465,114 @@ func (s *Server) pauseScheduleIfTargetGone(ctx context.Context, sched store.Sche
 
 func (s *Server) pauseZonePrefixedSchedules(ctx context.Context) {
 	s.schedSvc().PauseZonePrefixedSchedules(ctx)
+}
+
+// initWakeRetryManager constructs the hub's schedule.wake_retry manager over
+// Server.durableQueue and Server.fireAction.
+func initWakeRetryManager(s *Server, dqs store.DurableQueueStore) *scheduler.WakeRetryManager {
+	if s == nil || s.store == nil || s.durableQueue == nil || dqs == nil {
+		return nil
+	}
+	log := logging.Subsystem("hub.scheduler")
+	notifier := scheduler.NewWakeRetryNotifier(scheduler.WakeRetryNotifyDeps{
+		Store: s.store,
+		ResolveCreatorUser: func(ctx context.Context, createdBy string) *store.User {
+			return s.fireNotificationRecipientUser(ctx, createdBy, "schedule")
+		},
+		WriteUserNotification: func(ctx context.Context, n scheduler.WakeFailureUserNotice) error {
+			return s.writeUserNotification(ctx, userNotice{
+				Kind:             n.Kind,
+				ResourceType:     n.ResourceType,
+				ResourceID:       n.ResourceID,
+				Status:           n.Status,
+				ProjectID:        n.ProjectID,
+				SubscriberUserID: n.SubscriberUserID,
+				AgentID:          n.AgentID,
+				Message:          n.Message,
+			})
+		},
+		DispatchAgentNotification: func(ctx context.Context, creatorAgent *store.Agent, targetAgent *store.Agent, targetSlug string, evt store.ScheduledEvent, message string) {
+			dispatchWakeFailureToCreatorAgent(ctx, s, creatorAgent, targetAgent, targetSlug, evt, message)
+		},
+		Logger: log,
+	})
+	return scheduler.NewWakeRetryManager(scheduler.WakeRetryConfig{
+		Store:      s.store,
+		Queue:      s.durableQueue,
+		QueueStore: dqs,
+		ExecuteRetry: func(ctx context.Context, evt store.ScheduledEvent, sched *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
+			return fireScheduledWakeRetry(ctx, s, evt, sched, exec)
+		},
+		CancelIfCreatorGone: func(ctx context.Context, evt store.ScheduledEvent) bool {
+			gone, err := s.eventAuthorityAgentGone(ctx, evt)
+			if err != nil {
+				log.Warn("Scheduler: creating agent lookup failed during wake retry; proceeding",
+					"eventID", evt.ID, "type", evt.EventType, "error", err)
+				return false
+			}
+			if !gone {
+				return false
+			}
+			if err := s.store.CancelScheduledEventWithReason(ctx, evt.ID, scheduledEventReasonCreatorDeleted); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return true
+				}
+				log.Warn("Scheduler: failed to cancel waiting event whose creating agent was deleted",
+					"eventID", evt.ID, "error", err)
+				return false
+			}
+			log.Warn("Scheduler: cancelled waiting scheduled event because its creating agent was deleted",
+				"eventID", evt.ID, "reason", scheduledEventReasonCreatorDeleted)
+			return true
+		},
+		OnCapacityExhausted: notifier.Notify,
+		Logger:              log,
+	})
+}
+
+func dispatchWakeFailureToCreatorAgent(
+	ctx context.Context,
+	s *Server,
+	creatorAgent *store.Agent,
+	targetAgent *store.Agent,
+	targetSlug string,
+	evt store.ScheduledEvent,
+	message string,
+) {
+	if s == nil || creatorAgent == nil {
+		return
+	}
+	s.mu.RLock()
+	nd := s.notificationDispatcher
+	s.mu.RUnlock()
+	if nd == nil {
+		return
+	}
+	targetID := uuid.Nil.String()
+	watched := &store.Agent{
+		ID:        "",
+		Slug:      targetSlug,
+		ProjectID: evt.ProjectID,
+	}
+	if targetAgent != nil {
+		targetID = uuidOrNil(targetAgent.ID)
+		watched = targetAgent
+	}
+	sub := &store.NotificationSubscription{
+		ID:                store.CreatorFallbackSubscriptionID,
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           targetID,
+		ProjectID:         evt.ProjectID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      creatorAgent.Slug,
+		TriggerActivities: []string{store.NotificationStatusScheduleWakeFailed},
+	}
+	statusEvt := AgentStatusEvent{
+		AgentID:   targetID,
+		ProjectID: evt.ProjectID,
+		Activity:  store.NotificationStatusScheduleWakeFailed,
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	nd.storeAndDispatchMessage(dctx, sub, statusEvt, watched, message)
 }

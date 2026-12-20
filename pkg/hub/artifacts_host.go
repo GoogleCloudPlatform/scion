@@ -104,13 +104,27 @@ func (h *artifactHost) Principal(ctx context.Context) (kind, ref, homeScope stri
 
 // artifactsServeAgent reports whether the artifact service serves the agent
 // identity id: it is token-backed (a validated agent token carries a token
-// id) and its token carries project:artifact:read. It is the agent predicate
-// of both Principal and the hub's attachment write gate
-// (attachmentWriterKind), so the hub never admits an agent upload the
-// artifact service would then refuse (ptone/scion#7362).
+// id) and its token carries project:artifact:read.
 func artifactsServeAgent(id *agentIdentityWrapper) bool {
 	return id != nil && id.ID() != "" && id.TokenID() != "" &&
 		agentHasAnyScope(id, []string{string(ScopeProjectArtifactRead)})
+}
+
+// agentCanCreateAttachment reports whether the artifact service admits the
+// calling agent to create a chat attachment: Principal must serve it
+// (token-backed with project:artifact:read) and Permits must allow
+// artifact.create (project:artifact:write and live delegation chain) in its
+// home project. It is the shared agent-permission predicate between the hub's
+// attachment write gate (attachmentWriterKind) and the artifact store's
+// attachment creation (CreateAttachment / CreateAttachmentFromStaged), so the
+// hub never admits an agent upload the artifact service would refuse
+// (ptone/scion#7362, ptone/scion#7366).
+func (h *artifactHost) agentCanCreateAttachment(ctx context.Context) bool {
+	kind, _, homeScope, ok := h.Principal(ctx)
+	if !ok || kind != artifacts.PrincipalKindAgent {
+		return false
+	}
+	return h.Permits(ctx, homeScope, artifacts.PermissionCreate)
 }
 
 // Permits reports whether the caller's credential allows permission on

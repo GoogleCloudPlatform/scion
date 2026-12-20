@@ -72,8 +72,8 @@ def env_vars(**values: str | None):
 # Mirrors harnesses/antigravity/config.yaml's model_aliases exactly (G4/am-dev
 # scope rule: tests exercise the real pins, they do not restate or alter them).
 ANTIGRAVITY_MODEL_ALIASES = {
-    "small": "gemini-4-hydrogen",
-    "medium": "gemini-4-hydrogen",
+    "small": "gemini-helium",
+    "medium": "gemini-helium",
     "large": "gemini-4-neon",
     "extra-large": "gemini-4-neon",
 }
@@ -331,7 +331,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp)
             with env_vars(SCION_MODEL="medium"):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual(model, "gemini-helium")
 
     def test_scion_model_concrete_id_case_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -416,7 +416,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp, model="large")
             with env_vars(SCION_MODEL="medium"):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual(model, "gemini-helium")
 
     def test_blank_scion_model_falls_through_to_harness_config_model(self) -> None:
         # Whitespace-only SCION_MODEL must be treated as unset, not as a
@@ -425,7 +425,7 @@ class ModelResolutionTest(unittest.TestCase):
             ctx = make_ctx(tmp, model="small")
             with env_vars(SCION_MODEL="  "):
                 model = provision._resolve_model(ctx)
-        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual(model, "gemini-helium")
 
     def test_harness_config_model_concrete_id_case_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -460,7 +460,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
 
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -485,7 +485,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
 
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -510,7 +510,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
 
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -526,7 +526,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=workspace,
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
             settings_path = os.path.join(
                 tmp, ".gemini", "antigravity-cli", "settings.json"
@@ -557,7 +557,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
 
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -585,7 +585,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
             )
 
             with open(settings_path, "r", encoding="utf-8") as f:
@@ -610,7 +610,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
                 )
 
             workspace = os.path.join(tmp, "workspace")
-            provision._prestage_onboarding(tmp, workspace=workspace, model="gemini-4-hydrogen-medium")
+            provision._prestage_onboarding(tmp, workspace=workspace, model="gemini-helium-medium")
 
             with open(settings_path, "r", encoding="utf-8") as f:
                 settings = json.load(f)
@@ -631,7 +631,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
                 auth_method="api-key",
             )
 
@@ -656,7 +656,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
                 auth_method="vertex-ai",
             )
 
@@ -680,7 +680,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=os.path.join(tmp, "workspace"),
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
                 auth_method="vertex-ai",
             )
 
@@ -707,7 +707,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=workspace,
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
                 auth_method="vertex-ai",
             )
 
@@ -738,7 +738,7 @@ class SettingsJsonReprovisionTest(unittest.TestCase):
             provision._prestage_onboarding(
                 tmp,
                 workspace=workspace,
-                model="gemini-4-hydrogen-medium",
+                model="gemini-helium-medium",
                 auth_method="api-key",
             )
 
@@ -1141,8 +1141,8 @@ class ProvisionModelWiringTest(unittest.TestCase):
 
     def test_model_with_spaces_is_shell_quoted_as_single_argv_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            argv, _ = self._run_wrapper(tmp, [], scion_model="Gemini 4 Hydrogen (Medium)")
-        self.assertEqual(argv[1:3], ["--model", "Gemini 4 Hydrogen (Medium)"])
+            argv, _ = self._run_wrapper(tmp, [], scion_model="Gemini Helium (Medium)")
+        self.assertEqual(argv[1:3], ["--model", "Gemini Helium (Medium)"])
 
     def test_gcp_wrapper_does_not_write_enable_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1384,7 +1384,7 @@ class ProvisionModelEffortConflictTest(unittest.TestCase):
             (["--model=gemini-4-neon-medium", "-prompt-interactive", "hi"], ["--model=gemini-4-neon", "-prompt-interactive", "hi"]),
             (["-model", "gemini-4-neon-high", "-prompt-interactive", "hi"], ["-model", "gemini-4-neon", "-prompt-interactive", "hi"]),
             (["-model=gemini-4-neon-xhigh", "-prompt-interactive", "hi"], ["-model=gemini-4-neon", "-prompt-interactive", "hi"]),
-            (["--model", "gemini-4-hydrogen-low", "-prompt-interactive", "hi"], ["--model", "gemini-4-hydrogen", "-prompt-interactive", "hi"]),
+            (["--model", "gemini-helium-low", "-prompt-interactive", "hi"], ["--model", "gemini-helium", "-prompt-interactive", "hi"]),
             (["--model=custom-model-max", "-prompt-interactive", "hi"], ["--model=custom-model", "-prompt-interactive", "hi"]),
         )
         for wrapper_args, want_tail in cases:
@@ -1442,7 +1442,7 @@ class ProvisionModelEffortConflictTest(unittest.TestCase):
 
     def test_unset_thinking_level_preserves_suffixed_models(self) -> None:
         # Broker-supplied suffixed model preserved intact when SCION_THINKING_LEVEL is unset.
-        for model_id in ("gemini-4-neon-medium", "gemini-4-hydrogen-low", "gemini-4-neon-high"):
+        for model_id in ("gemini-4-neon-medium", "gemini-helium-low", "gemini-4-neon-high"):
             with self.subTest(path="broker", model_id=model_id), tempfile.TemporaryDirectory() as tmp:
                 argv = self._run_wrapper_with_thinking(
                     tmp,
@@ -1590,7 +1590,7 @@ class ProvisionModelEffortConflictTest(unittest.TestCase):
 
 class ProvisionXhighModelSupportTest(unittest.TestCase):
     """Covers ptone/scion#10713: `agy --effort xhigh` is only sent for model
-    families that accept it (gemini-4-neon, gemini-4-hydrogen); unsupported
+    families that accept it (gemini-4-neon, gemini-helium); unsupported
     and unknown models fall back to `high`, while other effort levels are
     unchanged."""
 
@@ -1661,15 +1661,16 @@ class ProvisionXhighModelSupportTest(unittest.TestCase):
     def test_supports_xhigh_table(self) -> None:
         cases = (
             ("gemini-4-neon", True),
-            ("gemini-4-hydrogen", True),
+            ("gemini-helium", True),
             ("gemini-4-neon-medium", True),
             ("gemini-4-neon-xhigh", True),
-            ("gemini-4-hydrogen-low", True),
+            ("gemini-helium-low", True),
             ("gemini-4-neon-preview", True),
-            ("gemini-4-hydrogen-001", True),
+            ("gemini-helium-001", True),
             ("Gemini-4-Neon", True),
-            ("GEMINI-4-HYDROGEN", True),
+            ("GEMINI-HELIUM", True),
             ("  gemini-4-neon  ", True),
+            ("gemini-4-hydrogen", False),
             ("gemini-4-carbon", False),
             ("gemini-3.1-pro", False),
             ("gemini-3.8-flash", False),
@@ -1677,7 +1678,7 @@ class ProvisionXhighModelSupportTest(unittest.TestCase):
             ("claude-sonnet-4", False),
             ("unknown-model", False),
             ("gemini-4-neon2", False),
-            ("gemini-4-hydrogen2", False),
+            ("gemini-helium2", False),
             ("my-gemini-4-neon", False),
             ("", False),
             ("   ", False),
@@ -1689,8 +1690,9 @@ class ProvisionXhighModelSupportTest(unittest.TestCase):
     def test_resolve_effort_for_model_table(self) -> None:
         cases = (
             ("xhigh", "gemini-4-neon", "xhigh"),
-            ("xhigh", "gemini-4-hydrogen", "xhigh"),
+            ("xhigh", "gemini-helium", "xhigh"),
             ("xhigh", "gemini-4-neon-preview", "xhigh"),
+            ("xhigh", "gemini-4-hydrogen", "high"),
             ("xhigh", "gemini-3.1-pro", "high"),
             ("xhigh", "gemini-4-carbon", "high"),
             ("xhigh", "unknown-model", "high"),
@@ -1709,13 +1711,13 @@ class ProvisionXhighModelSupportTest(unittest.TestCase):
     def test_provision_and_wrapper_effort_by_model_and_level(self) -> None:
         cases = (
             # Supported models via aliases and concrete IDs -> xhigh at 76/100/150
-            ("alias_small_100", "small", "100", "xhigh", "gemini-4-hydrogen"),
-            ("alias_medium_100", "medium", "100", "xhigh", "gemini-4-hydrogen"),
+            ("alias_small_100", "small", "100", "xhigh", "gemini-helium"),
+            ("alias_medium_100", "medium", "100", "xhigh", "gemini-helium"),
             ("alias_large_100", "large", "100", "xhigh", "gemini-4-neon"),
             ("alias_xl_76", "extra-large", "76", "xhigh", "gemini-4-neon"),
             ("alias_xl_150", "extra-large", "150", "xhigh", "gemini-4-neon"),
             ("concrete_neon_100", "gemini-4-neon", "100", "xhigh", "gemini-4-neon"),
-            ("concrete_hydrogen_100", "gemini-4-hydrogen", "100", "xhigh", "gemini-4-hydrogen"),
+            ("concrete_helium_100", "gemini-helium", "100", "xhigh", "gemini-helium"),
             ("concrete_neon_preview_100", "gemini-4-neon-preview", "100", "xhigh", "gemini-4-neon-preview"),
             ("concrete_neon_mixed_case_100", "Gemini-4-Neon", "100", "xhigh", "Gemini-4-Neon"),
             ("concrete_neon_suffixed_100", "gemini-4-neon-medium", "100", "xhigh", "gemini-4-neon"),
@@ -1760,7 +1762,7 @@ class ProvisionXhighModelSupportTest(unittest.TestCase):
             ("override_unsupported_short_eq", "large", ["-model=unknown-model", "-prompt-interactive", "hi"], "high", ["-model=unknown-model", "-prompt-interactive", "hi"]),
             # Unsupported model provisioned, caller overrides with supported model
             ("override_supported_from_unsupported", "gemini-3.1-pro", ["--model", "gemini-4-neon", "-prompt-interactive", "hi"], "xhigh", ["--model", "gemini-4-neon", "-prompt-interactive", "hi"]),
-            ("override_supported_suffixed", "gemini-3.1-pro", ["--model=gemini-4-hydrogen-medium", "-prompt-interactive", "hi"], "xhigh", ["--model=gemini-4-hydrogen", "-prompt-interactive", "hi"]),
+            ("override_supported_suffixed", "gemini-3.1-pro", ["--model=gemini-helium-medium", "-prompt-interactive", "hi"], "xhigh", ["--model=gemini-helium", "-prompt-interactive", "hi"]),
             ("override_supported_mixed_case", "gemini-3.1-pro", ["--model", "Gemini-4-Neon", "-prompt-interactive", "hi"], "xhigh", ["--model", "Gemini-4-Neon", "-prompt-interactive", "hi"]),
             ("override_lookalike_unsupported", "large", ["--model", "gemini-4-neon2", "-prompt-interactive", "hi"], "high", ["--model", "gemini-4-neon2", "-prompt-interactive", "hi"]),
         )

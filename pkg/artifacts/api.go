@@ -278,6 +278,10 @@ type FinalizeRequest struct {
 	SuppressMentionNotifications bool `json:"suppress_mention_notifications,omitempty"`
 	// SkipMentionNotifications is an alias for SuppressMentionNotifications.
 	SkipMentionNotifications bool `json:"skipMentionNotifications,omitempty"`
+	// App explicitly opts this HTML publication into interactive artifact app
+	// mode (ptone/scion#12159). Defaults to false; never inferred from
+	// filenames. Only when true does finalize read and validate scion-app.json.
+	App bool `json:"app,omitempty"`
 }
 
 func (r FinalizeRequest) suppressesMentionNotifications() bool {

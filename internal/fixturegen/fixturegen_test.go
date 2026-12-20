@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 151
+const expectedTableCount = 155
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -45,6 +45,7 @@ func TestFixtureCoverage(t *testing.T) {
 	t.Logf("fixture covers %d domain tables", report.TotalTables())
 	for _, c := range report.Counts {
 		assert.NotEqual(t, "decision_audits", c.Table, "retired decision audit table must be absent")
+		assert.NotEqual(t, "chat_trigger_bindings", c.Table, "retired chat_trigger_bindings table must be absent")
 		t.Logf("  %-32s %d row(s)", c.Table, c.Count)
 	}
 
@@ -98,6 +99,19 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "agent_identity_keys fixture row must be readable via AgentIdentityKeyStore")
 	require.Len(t, keys, 1)
 	assert.Equal(t, "worker", keys[0].Key)
+
+	avatars, err := entadapter.NewAgentAvatarStore(client).ListAgentAvatarsByAgentIDs(ctx, []string{agentID})
+	require.NoError(t, err, "agent_avatars fixture row must be readable via AgentAvatarStore")
+	require.Len(t, avatars, 1)
+	assert.Equal(t, "pocket-bots", avatars[0].Family)
+	assert.Equal(t, "pip", avatars[0].Body)
+	assert.Equal(t, "jade", avatars[0].Palette)
+
+	packs, err := entadapter.NewAvatarPackStore(client).ListAvatarPacks(ctx)
+	require.NoError(t, err, "avatar_packs fixture row must be readable via AvatarPackStore")
+	require.Len(t, packs, 1)
+	assert.Equal(t, "fixture-pack", packs[0].PackID)
+	assert.Equal(t, "1.0.0", packs[0].ContentVersion)
 
 	identity, err := entadapter.NewExternalIdentityStore(client).GetExternalIdentity(
 		ctx, "fixture-provider", "https://issuer.fixture.example", "fixture-subject-001")
@@ -351,12 +365,15 @@ func TestFixtureLoadable(t *testing.T) {
 	require.NoError(t, err, "usage_group_rollups_daily fixture row must be readable via UsageBudgetStore")
 	assert.Equal(t, int64(185), groupRollupSum.TokensSummable)
 
-	// The chat_trigger_bindings row must be readable through the real store
-	// adapter (field.UUID id, project_id, and conversation_id columns).
-	chatBinding, err := entadapter.NewTriggerStore(client).GetChatTriggerBinding(ctx, projectID, chatTriggerBindingID)
-	require.NoError(t, err, "chat_trigger_bindings fixture row must be readable via TriggerStore")
-	assert.Equal(t, groupConversationID, chatBinding.ConversationID)
-	assert.Equal(t, userID, chatBinding.BoundBy)
+	// The chat_trigger_project_sources row must be readable through the real store
+	// adapter (field.UUID id and project_id columns).
+	chatSource, err := entadapter.NewTriggerStore(client).GetChatTriggerProjectSource(ctx, projectID)
+	require.NoError(t, err, "chat_trigger_project_sources fixture row must be readable via TriggerStore")
+	assert.Equal(t, chatTriggerProjectSourceID, chatSource.ID)
+	assert.Equal(t, projectID, chatSource.ProjectID)
+	assert.True(t, chatSource.GroupEnabled)
+	assert.False(t, chatSource.DirectEnabled)
+	assert.Equal(t, userID, chatSource.UpdatedBy)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

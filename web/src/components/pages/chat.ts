@@ -42,7 +42,16 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state, query } from 'lit/decorators.js';
 
-import type { PageData, Agent, Project, DeletionInfo } from '../../shared/types.js';
+import type {
+  PageData,
+  Agent,
+  Project,
+  DeletionInfo,
+  ResolvedAgentAvatar,
+} from '../../shared/types.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import type { AgentAvatarAssignment } from '../shared/avatars/types.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
@@ -171,6 +180,7 @@ import {
   takeChatScrollAnchor,
   type ChatScrollAnchor,
 } from '../shared/chat/chat-scroll-anchor.js';
+import { loadChatMembersPref, saveChatMembersPref } from '../../client/chat-members-pref.js';
 import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 
 /**
@@ -562,6 +572,10 @@ interface V2ConversationState {
    */
   peerProjectId?: string;
   /**
+   * Resolved avatar of the DM peer agent when populated via `peer-agent-resolved`.
+   */
+  peerAvatar?: ResolvedAgentAvatar;
+  /**
    * Muted state of this conversation for the current user. Resolved from the
    * DM list; a DM that does not exist yet is unmuted.
    */
@@ -588,6 +602,8 @@ interface SpaceMember {
   kind: 'user' | 'agent';
   /** Agent slug, so a thread default stored by slug can be matched. */
   slug?: string;
+  /** Resolved agent avatar metadata from the Hub API, when present. */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 type PromoteToastVariant = 'success' | 'warning' | 'danger';
@@ -696,6 +712,17 @@ export class ScionPageChat extends LitElement {
   private mentionAgentsSource: SpaceMember[] | null = null;
   private mentionAgentsProjectId = '';
   private mentionAgents: import('../../shared/types.js').Agent[] = [];
+  private filteredMentionAgentsSource: import('../../shared/types.js').Agent[] | null = null;
+  private filteredMentionAgentsFilter: ReadonlySet<string> | null = null;
+  private filteredMentionAgents: import('../../shared/types.js').Agent[] = [];
+  private filteredMentionMembersSource: SpaceMember[] | null = null;
+  private filteredMentionMembersFilter: ReadonlySet<string> | null = null;
+  private filteredMentionMembers: SpaceMember[] = [];
+  @state() private v2ShowOnlyParticipants = false;
+  @state() private v2ParticipantAgentIds: ReadonlySet<string> | null = null;
+  private _participantsLoadSeq = 0;
+  private _participantsLoadedForKey = '';
+  private _participantsFilterLoadedUser: string | null = null;
   @state() private v2MembersExpanded = true;
 
   /** Width of the members panel in px. Persisted per browser. */
@@ -1672,6 +1699,10 @@ export class ScionPageChat extends LitElement {
       max-width: 100%;
     }
 
+    .conv-hero-avatar {
+      flex-shrink: 0;
+    }
+
     /* Right-hand agent context (agent status badge + project/agent breadcrumb),
        rendered immediately left of the terminal icon for both agent DMs and
        group conversations with a default agent. Shrinks well before the
@@ -1758,7 +1789,7 @@ export class ScionPageChat extends LitElement {
     }
 
     .header-more {
-      display: none;
+      display: inline-flex;
     }
 
     .v2-thread-header.compact {
@@ -1768,10 +1799,6 @@ export class ScionPageChat extends LitElement {
 
     .v2-thread-header.compact .header-secondary {
       display: none;
-    }
-
-    .v2-thread-header.compact .header-more {
-      display: inline-flex;
     }
 
     .v2-thread-header.compact .conv-title {
@@ -2325,10 +2352,29 @@ export class ScionPageChat extends LitElement {
         ?.conversationKey !== this.v2Conversation?.conversationKey
     ) {
       this.dismissPromotedThreadLinkToast();
+      // Drop any participant set from the previous conversation immediately so
+      // a switch never filters the new conversation against stale IDs.
+      this.v2ParticipantAgentIds = null;
+      this._participantsLoadedForKey = '';
+      this._participantsLoadSeq++;
       // Another conversation opened in place (the rail, a DM, a search
       // result): its URL decides the filter, so none is carried over.
       const filter = this.urlMessageFilter();
       if (this.centerMessageFilter !== filter) this.centerMessageFilter = filter;
+    }
+    // Restore the per-user, chat-mode-level "Show only participants" toggle
+    // before render so hydrating or switching user data never flashes the
+    // wrong state.
+    const filterUserId = this.pageData?.user?.id || '';
+    if (filterUserId !== this._participantsFilterLoadedUser) {
+      this._participantsFilterLoadedUser = filterUserId;
+      const restored = loadChatMembersPref(filterUserId).showOnlyParticipants;
+      if (this.v2ShowOnlyParticipants !== restored) {
+        this.v2ShowOnlyParticipants = restored;
+        if (!restored) {
+          this._participantsLoadSeq++;
+        }
+      }
     }
     if (changedProperties.has('v2Conversation') && this.v2Conversation) {
       this.v2ExpandedSpaceId = '';
@@ -2395,6 +2441,15 @@ export class ScionPageChat extends LitElement {
         this._resetHubSearch({ keepQuery: true });
       }
     }
+    if (changedProperties.has('v2Conversation') || changedProperties.has('pageData')) {
+      if (
+        this.v2ShowOnlyParticipants &&
+        this.v2Conversation &&
+        this._participantsLoadedForKey !== this.v2Conversation.conversationKey
+      ) {
+        void this.loadConversationParticipants(this.v2Conversation);
+      }
+    }
     if (changedProperties.has('v2Conversation') || changedProperties.has('v2AgentMembers')) {
       this.syncHeaderCurrentAgent();
     }
@@ -2431,13 +2486,6 @@ export class ScionPageChat extends LitElement {
     } else {
       setChatCurrentAgent(null);
     }
-  }
-
-  /** Handle selections from the rail header's options menu (currently: chime toggle). */
-  private handleRailMenuSelect(e: Event): void {
-    const detail = (e as CustomEvent<{ item?: HTMLElement }>).detail;
-    const value = detail?.item?.getAttribute('value');
-    if (value === 'toggle-chime') this.toggleProjectChime();
   }
 
   private toggleProjectChime(): void {
@@ -3278,6 +3326,7 @@ export class ScionPageChat extends LitElement {
         // members endpoint decided; rebuilding without it restores the
         // terminal control on every status tick.
         canAttach: existing?.canAttach,
+        avatar: agent.avatar ?? existing?.avatar,
       };
       if (!existing) {
         hasNewAgent = true;
@@ -3302,6 +3351,18 @@ export class ScionPageChat extends LitElement {
     // changes without replacing the array reference on status-only ticks.
     const hasDeletedInRoster =
       deletedIds.size > 0 && this.v2Members.some((m) => m.kind === 'agent' && deletedIds.has(m.id));
+    const hasAvatarUpdate = this.v2Members.some((m) => {
+      if (m.kind !== 'agent' || deletedIds.has(m.id)) return false;
+      const latest = byId.get(m.id);
+      if (!latest) return false;
+      return (
+        latest.avatar?.family !== m.avatar?.family ||
+        latest.avatar?.version !== m.avatar?.version ||
+        latest.avatar?.body !== m.avatar?.body ||
+        latest.avatar?.palette !== m.avatar?.palette ||
+        latest.avatar?.manifest !== m.avatar?.manifest
+      );
+    });
     const existingRosterIds =
       addedMembers.length > 0 ? new Set(this.v2Members.map((m) => m.id)) : null;
     const newRosterEntries = existingRosterIds
@@ -3313,13 +3374,22 @@ export class ScionPageChat extends LitElement {
             email: '',
             slug: a.slug || '',
             kind: 'agent' as const,
+            avatar: a.avatar,
           }))
       : [];
-    if (hasDeletedInRoster || newRosterEntries.length > 0) {
-      const pruned = hasDeletedInRoster
+    if (hasDeletedInRoster || hasAvatarUpdate || newRosterEntries.length > 0) {
+      let nextRoster = hasDeletedInRoster
         ? this.v2Members.filter((m) => m.kind !== 'agent' || !deletedIds.has(m.id))
         : this.v2Members;
-      this.v2Members = newRosterEntries.length > 0 ? [...pruned, ...newRosterEntries] : pruned;
+      if (hasAvatarUpdate) {
+        nextRoster = nextRoster.map((m) => {
+          if (m.kind !== 'agent') return m;
+          const latest = byId.get(m.id);
+          return latest && latest.avatar !== m.avatar ? { ...m, avatar: latest.avatar } : m;
+        });
+      }
+      this.v2Members =
+        newRosterEntries.length > 0 ? [...nextRoster, ...newRosterEntries] : nextRoster;
     }
 
     // When a brand-new agent appears via SSE, its `canAttach` is unknown
@@ -3945,6 +4015,13 @@ export class ScionPageChat extends LitElement {
   private handleThreadMessageSent = (e: CustomEvent<{ conversationKey?: string }>): void => {
     const key = e.detail?.conversationKey;
     if (!key) return;
+    if (
+      this.v2ShowOnlyParticipants &&
+      this.v2Conversation?.conversationKey === key &&
+      !this.v2Conversation.isDM
+    ) {
+      void this.loadConversationParticipants(this.v2Conversation);
+    }
     if (this.v2Conversation?.conversationKey === key && this.v2Conversation.archivedAt) {
       const { archivedAt: _dropped, ...rest } = this.v2Conversation;
       this.v2Conversation = rest;
@@ -4771,6 +4848,7 @@ export class ScionPageChat extends LitElement {
         email: '',
         slug: a.slug || '',
         kind: 'agent' as const,
+        avatar: a.avatar,
       })),
     ];
   }
@@ -5052,6 +5130,7 @@ export class ScionPageChat extends LitElement {
             lastActivityEvent?: string;
             deletion?: DeletionInfo | null;
             canAttach?: boolean;
+            avatar?: import('../../shared/types.js').ResolvedAgentAvatar;
           }>;
           members?: SpaceMember[];
         };
@@ -5102,6 +5181,7 @@ export class ScionPageChat extends LitElement {
           // member objects field by field, so anything not named here is
           // dropped before the sidebar sees it.
           canAttach: a.canAttach,
+          avatar: a.avatar,
         }));
         // Reconcile stateManager: remove agents the server no longer returns
         // for this project. This handles agents deleted while the client was
@@ -5148,6 +5228,7 @@ export class ScionPageChat extends LitElement {
             email: '',
             slug: a.slug || '',
             kind: 'agent' as const,
+            avatar: a.avatar,
           })),
           ...(data.members || []).filter((m) => m.kind !== 'agent' || !deletedIds.has(m.id)),
         ];
@@ -5851,13 +5932,22 @@ export class ScionPageChat extends LitElement {
     const nextPeerProjectId = detail.projectId || conv.peerProjectId || '';
     const peerProjectChanged =
       !!nextPeerProjectId && nextPeerProjectId !== (conv.peerProjectId || '');
-    if (peerName === conv.peerName && !takeProject && !peerProjectChanged) return;
+    const peerAvatarChanged =
+      Boolean(detail.avatar) &&
+      (detail.avatar?.family !== conv.peerAvatar?.family ||
+        detail.avatar?.version !== conv.peerAvatar?.version ||
+        detail.avatar?.body !== conv.peerAvatar?.body ||
+        detail.avatar?.palette !== conv.peerAvatar?.palette);
+    if (peerName === conv.peerName && !takeProject && !peerProjectChanged && !peerAvatarChanged) {
+      return;
+    }
     this.v2Conversation = {
       ...conv,
       peerName,
       peerId: conv.peerId || detail.agentId,
       peerKind: 'agent',
       ...(nextPeerProjectId ? { peerProjectId: nextPeerProjectId } : {}),
+      ...(detail.avatar ? { peerAvatar: detail.avatar } : {}),
       ...(takeProject ? { projectId: detail.projectId, takesPeerProject: false } : {}),
     };
     if (peerName !== conv.peerName) dispatchPageTitle(this, peerName, 'Chat');
@@ -7364,6 +7454,8 @@ export class ScionPageChat extends LitElement {
             .humansTruncated=${this.v2HumansTruncated}
             .searching=${this.v2HumanSearchPending}
             .agents=${this.v2AgentMembers}
+            .showOnlyParticipants=${this.v2ShowOnlyParticipants}
+            .participantAgentIds=${this.v2ParticipantAgentIds}
             .typingUserIds=${this.v2TypingUserIds}
             .unreadFromIds=${this.v2UnreadFromIds}
             .dmInfoByPeerId=${this.v2DMInfoByPeerId}
@@ -7375,6 +7467,7 @@ export class ScionPageChat extends LitElement {
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
             @member-search=${this._handleMemberSearch}
+            @participants-filter-change=${this.handleParticipantsFilterChange}
           >
             ${this.renderMobileBackButton('center', 'header-prefix')}
           </scion-chat-members>
@@ -7514,30 +7607,6 @@ export class ScionPageChat extends LitElement {
             </sl-tooltip>
           `
         : nothing}
-      ${this.renderMcpAuthButton(agentId)}
-    `;
-  }
-
-  private renderMcpAuthButton(agentId: string): TemplateResult | typeof nothing {
-    if (!mcpClientAuthEnabled()) return nothing;
-    const href = mcpAuthHref(agentId, {
-      returnTo: stripBasePath(window.location.pathname),
-      conversationKey: this.v2Conversation?.conversationKey ?? null,
-    });
-    return html`
-      <sl-tooltip content="MCP Authorization">
-        <sl-icon-button
-          name="shield-lock"
-          label="MCP Authorization"
-          data-testid="chat-agent-mcp-auth-btn"
-          href=${href}
-          @click=${(e: MouseEvent) => {
-            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            e.preventDefault();
-            navigateTo(href);
-          }}
-        ></sl-icon-button>
-      </sl-tooltip>
     `;
   }
 
@@ -7715,28 +7784,9 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Mute toggle for a DM. Threads carry theirs in the rail's context menu;
-   * a DM has no rail row, so the conversation header is the only place a
-   * user can silence one.
-   */
-  private renderDMMuteButton(conv: V2ConversationState): TemplateResult {
-    const muted = conv.muted === true;
-    return html`
-      <sl-tooltip content=${muted ? 'Unmute conversation' : 'Mute conversation'}>
-        <sl-icon-button
-          class="dm-mute"
-          name=${muted ? 'bell-slash' : 'bell'}
-          label=${muted ? 'Unmute conversation' : 'Mute conversation'}
-          @click=${(): void => void this.toggleDMMute()}
-        ></sl-icon-button>
-      </sl-tooltip>
-    `;
-  }
-
-  /**
    * Flip the open DM's muted state. Applied locally first and rolled back if
-   * the server refuses, so the bell never claims a state the server does not
-   * have.
+   * the server refuses, so the menu item never claims a state the server does
+   * not have.
    */
   private async toggleDMMute(): Promise<void> {
     const conv = this.v2Conversation;
@@ -7774,12 +7824,44 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
+   * Resolve the conversation hero portrait for an agent DM peer or a group's
+   * visible default agent. Returns null for human DMs, groups without a
+   * default agent, or when the target agent is deleted, invisible, or has no
+   * renderable avatar.
+   */
+  private resolveConversationHero(
+    conv: V2ConversationState
+  ): { avatar: AgentAvatarAssignment; seed: string } | null {
+    if (conv.isDM) {
+      if (conv.peerKind !== 'agent') return null;
+      const peerId = conv.peerId || '';
+      if (peerId && stateManager.getDeletedAgentIds?.().has(peerId)) return null;
+      const member = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
+      const raw =
+        member?.avatar ??
+        (peerId ? stateManager.getAgent?.(peerId)?.avatar : undefined) ??
+        conv.peerAvatar;
+      const resolved = resolveRenderableAvatar(raw);
+      return resolved ? { avatar: resolved, seed: peerId || conv.peerName } : null;
+    }
+    if (!conv.defaultAgent) return null;
+    const member = this.findDefaultAgentMember(conv.defaultAgent);
+    if (!member || stateManager.getDeletedAgentIds?.().has(member.id)) return null;
+    const resolved = resolveRenderableAvatar(member.avatar);
+    return resolved ? { avatar: resolved, seed: member.id } : null;
+  }
+
+  /**
    * Render the right-hand agent context cluster (agent status badge +
    * project/agent breadcrumb links) immediately left of the terminal icon.
    * Shared by agent DMs and group conversations with a default agent; omitted
    * for user DMs and group conversations without a default agent.
    */
-  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
+  private renderHeaderAgentContext(
+    conv: V2ConversationState,
+    contextHero: { avatar: AgentAvatarAssignment; seed: string } | null,
+    heroSize: number
+  ): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
     let agentId: string;
     let agentName: string;
@@ -7844,11 +7926,37 @@ export class ScionPageChat extends LitElement {
           ${agentName
             ? agentHref
               ? html`<a class="conv-agent-crumb" href=${agentHref} title=${agentName}>
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                  ${contextHero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${contextHero.avatar.family}
+                        version=${contextHero.avatar.version ?? ''}
+                        body=${contextHero.avatar.body}
+                        finish=${contextHero.avatar.finish}
+                        .manifest=${contextHero.avatar.manifest ?? null}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${contextHero.seed}
+                      ></scion-agent-avatar>`
+                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
                 </a>`
               : html`<span class="conv-agent-crumb" title=${agentName}>
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                  ${contextHero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${contextHero.avatar.family}
+                        version=${contextHero.avatar.version ?? ''}
+                        body=${contextHero.avatar.body}
+                        finish=${contextHero.avatar.finish}
+                        .manifest=${contextHero.avatar.manifest ?? null}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${contextHero.seed}
+                      ></scion-agent-avatar>`
+                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
                 </span>`
             : nothing}
@@ -7860,13 +7968,26 @@ export class ScionPageChat extends LitElement {
   private renderV2Conversation() {
     if (!this.v2Conversation) return nothing;
     const conv = this.v2Conversation;
+    const compact = this.isHeaderCompact(conv);
+    const heroSize = compact ? 40 : 56;
+    const groupHeroSize = compact ? 24 : 28;
+    const hero = this.resolveConversationHero(conv);
+    // On desktop DMs, render the 56 px hero beside the DM title; in compact
+    // DM headers (mobile/narrow center), place the 40 px hero in the wrapped
+    // agent-context row so Row 1 keeps room for the title and toolbar icons.
+    // For group conversations with a dedicated agent, render a smaller static
+    // portrait immediately to the right of the `# conversation-name` title
+    // and keep the agent breadcrumb icon-only.
+    const dmTitleHero = conv.isDM && !compact ? hero : null;
+    const groupTitleHero = !conv.isDM ? hero : null;
+    const contextHero = conv.isDM && compact ? hero : null;
 
     // The header renders for every open conversation, not only once the name
     // has resolved: on a deep link or reload the name arrives from the topic
     // endpoint a moment later, and until then the back / search / members
     // controls are the only way out of the conversation on mobile.
     return html`
-      <div class="v2-thread-header ${this.isHeaderCompact(conv) ? 'compact' : ''}">
+      <div class="v2-thread-header ${compact ? 'compact' : ''}">
         ${this.renderMobileBackButton()}
         ${conv.isDM
           ? html`<div class="conv-title">
@@ -7876,7 +7997,20 @@ export class ScionPageChat extends LitElement {
                       name="person"
                       style="font-size: var(--chat-fs-lg); color: var(--scion-text-muted)"
                     ></sl-icon>`
-                  : nothing}
+                  : dmTitleHero
+                    ? html`<scion-agent-avatar
+                        class="conv-hero-avatar"
+                        family=${dmTitleHero.avatar.family}
+                        version=${dmTitleHero.avatar.version ?? ''}
+                        body=${dmTitleHero.avatar.body}
+                        finish=${dmTitleHero.avatar.finish}
+                        .manifest=${dmTitleHero.avatar.manifest ?? null}
+                        placement="conversation"
+                        size=${heroSize}
+                        state="static"
+                        phase-seed=${dmTitleHero.seed}
+                      ></scion-agent-avatar>`
+                    : nothing}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
             </div>`
@@ -7887,10 +8021,25 @@ export class ScionPageChat extends LitElement {
                       <span class="hash">#</span>
                       <span class="conv-text">${conv.threadName}</span>
                     </span>
+                    ${groupTitleHero
+                      ? html`<scion-agent-avatar
+                          class="conv-hero-avatar"
+                          family=${groupTitleHero.avatar.family}
+                          version=${groupTitleHero.avatar.version ?? ''}
+                          body=${groupTitleHero.avatar.body}
+                          finish=${groupTitleHero.avatar.finish}
+                          .manifest=${groupTitleHero.avatar.manifest ?? null}
+                          placement="conversation"
+                          size=${groupHeroSize}
+                          state="static"
+                          ?animated=${false}
+                          phase-seed=${groupTitleHero.seed}
+                        ></scion-agent-avatar>`
+                      : nothing}
                   </div>`
                 : nothing}
             `}
-        ${this.renderHeaderAgentContext(conv)}
+        ${this.renderHeaderAgentContext(conv, contextHero, heroSize)}
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId
@@ -7899,144 +8048,6 @@ export class ScionPageChat extends LitElement {
             ${!conv.isDM && conv.defaultAgent
               ? this.renderAgentToolbarButtons(this.resolveDefaultAgentId(conv.defaultAgent), conv)
               : nothing}
-            <sl-tooltip class="density-toggle" content="Display density">
-              <sl-dropdown
-                placement="bottom-end"
-                @sl-show=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      hide?: () => Promise<void>;
-                    };
-                    tip.disabled = true;
-                    void tip.hide?.();
-                  }
-                }}
-                @sl-hide=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      open: boolean;
-                    };
-                    tip.disabled = false;
-                    tip.open = false;
-                  }
-                }}
-              >
-                <sl-icon-button
-                  slot="trigger"
-                  name="arrows-angle-expand"
-                  label="Display density"
-                ></sl-icon-button>
-                <sl-menu
-                  @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
-                    const item = e.detail?.item;
-                    const value = item?.getAttribute('value');
-                    if (value === 'dense' || value === 'comfy' || value === 'expanded') {
-                      this.setDensity(value);
-                      syncSingleSelectMenuChecked(item, this.checkedDensity() === value);
-                    }
-                  }}
-                >
-                  ${CHAT_DENSITY_OPTIONS.map(
-                    (opt) => html`
-                      <sl-menu-item
-                        type="checkbox"
-                        value=${opt.value}
-                        ?checked=${this.checkedDensity() === opt.value}
-                      >
-                        ${opt.label}
-                      </sl-menu-item>
-                    `
-                  )}
-                </sl-menu>
-              </sl-dropdown>
-            </sl-tooltip>
-            ${conv.isDM && conv.peerKind === 'agent'
-              ? html`
-                  <sl-tooltip content="Promote to thread">
-                    <sl-icon-button
-                      name="box-arrow-up-right"
-                      label="Promote to thread"
-                      @click=${() => void this.openPromoteDialog()}
-                    ></sl-icon-button>
-                  </sl-tooltip>
-                `
-              : nothing}
-            ${conv.isDM ? this.renderDMMuteButton(conv) : nothing}
-            ${conv.projectId
-              ? html`
-                  <sl-dropdown>
-                    <sl-icon-button
-                      slot="trigger"
-                      name="three-dots-vertical"
-                      label="Options"
-                    ></sl-icon-button>
-                    <sl-menu @sl-select=${this.handleRailMenuSelect}>
-                      <sl-menu-item value="toggle-chime">
-                        <sl-icon
-                          slot="prefix"
-                          name=${this.projectChimeOn ? 'volume-up' : 'volume-mute'}
-                        ></sl-icon>
-                        ${this.projectChimeOn ? 'Chime on' : 'Chime off'}
-                      </sl-menu-item>
-                    </sl-menu>
-                  </sl-dropdown>
-                `
-              : nothing}
-            <sl-tooltip content="Export conversation">
-              <sl-dropdown
-                placement="bottom-end"
-                @sl-show=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      hide?: () => Promise<void>;
-                    };
-                    tip.disabled = true;
-                    void tip.hide?.();
-                  }
-                }}
-                @sl-hide=${(e: Event): void => {
-                  if (e.target !== e.currentTarget) return;
-                  const parent = (e.currentTarget as HTMLElement).parentElement;
-                  if (parent?.localName === 'sl-tooltip') {
-                    const tip = parent as HTMLElement & {
-                      disabled: boolean;
-                      open: boolean;
-                    };
-                    tip.disabled = false;
-                    tip.open = false;
-                  }
-                }}
-              >
-                <sl-icon-button
-                  slot="trigger"
-                  name="download"
-                  label="Export conversation"
-                ></sl-icon-button>
-                <sl-menu>
-                  <sl-menu-item @click=${() => this.exportMarkdown()}>
-                    <sl-icon slot="prefix" name="filetype-md"></sl-icon>
-                    Download as Markdown
-                  </sl-menu-item>
-                  <sl-menu-item @click=${() => this.exportPrint()}>
-                    <sl-icon slot="prefix" name="printer"></sl-icon>
-                    Print / Save as PDF
-                  </sl-menu-item>
-                  <sl-menu-item @click=${() => void this.exportClipboard()}>
-                    <sl-icon slot="prefix" name="clipboard"></sl-icon>
-                    Copy to clipboard
-                  </sl-menu-item>
-                </sl-menu>
-              </sl-dropdown>
-            </sl-tooltip>
           </span>
           ${this.headerShowsOpenDecisions(conv)
             ? html`<scion-chat-open-decisions
@@ -8058,7 +8069,7 @@ export class ScionPageChat extends LitElement {
               @click=${() => void this.openSearch()}
             ></sl-icon-button>
           </sl-tooltip>
-          ${this.renderMembersButtons()} ${this.renderHeaderMore(conv)}
+          ${this.renderHeaderMore(conv)} ${this.renderMembersButtons()}
         </div>
       </div>
       ${this.v2SearchActive && this.v2SearchLoaded
@@ -8089,6 +8100,8 @@ export class ScionPageChat extends LitElement {
               .members=${this.v2Members}
               .agentMembers=${this.v2AgentMembers}
               .agents=${this.getAgentsFromMembers()}
+              .mentionAgents=${this.getMentionAgents()}
+              .mentionMembers=${this.getMentionMembers()}
               .restoreScrollAnchor=${this.scrollRestoreFor(conv.conversationKey)}
               .messageFilter=${this.centerMessageFilter}
               ?archived=${Boolean(conv.archivedAt)}
@@ -8307,13 +8320,10 @@ export class ScionPageChat extends LitElement {
         : !conv.isDM && conv.defaultAgent
           ? this.resolveDefaultAgentId(conv.defaultAgent)
           : '';
-    let count = 4; // density, export, search, members
+    let count = 3; // search, more, members
     if (this.headerShowsOpenDecisions(conv)) count += 1; // open decisions
     if (this.headerShowsStars(conv)) count += 1; // starred messages
     if (agentId) count += this.getAgentProjectId(agentId, conv) ? 2 : 1; // terminal, graph
-    if (conv.isDM && conv.peerKind === 'agent') count += 1; // promote
-    if (conv.isDM) count += 1; // mute
-    if (conv.projectId) count += 1; // options
     if (this.isMobileLayout) count += 1; // back
     return count;
   }
@@ -8333,8 +8343,8 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * The header actions that fold into the More menu when the header is
-   * narrow: everything but search and members. Order follows the full row.
+   * The actions hosted in the always-visible More menu. At narrow widths
+   * (compact header), terminal and graph fold here too.
    */
   private headerMoreActions(conv: V2ConversationState): HeaderMoreAction[] {
     const actions: HeaderMoreAction[] = [];
@@ -8344,7 +8354,7 @@ export class ScionPageChat extends LitElement {
         : !conv.isDM && conv.defaultAgent
           ? this.resolveDefaultAgentId(conv.defaultAgent)
           : '';
-    if (agentId) {
+    if (agentId && this.isHeaderCompact(conv)) {
       actions.push({
         id: 'terminal',
         label: 'Open terminal',
@@ -8362,6 +8372,19 @@ export class ScionPageChat extends LitElement {
           href: agentGraphHref(agentProjectId, agentId),
         });
       }
+    }
+    if (agentId && mcpClientAuthEnabled()) {
+      const href = mcpAuthHref(agentId, {
+        returnTo: stripBasePath(window.location.pathname),
+        conversationKey: this.v2Conversation?.conversationKey ?? null,
+      });
+      actions.push({
+        id: 'mcp-auth',
+        label: 'MCP Authorization',
+        icon: 'shield-lock',
+        run: () => navigateTo(href),
+        href,
+      });
     }
     const activeDensity = this.checkedDensity();
     for (const opt of CHAT_DENSITY_OPTIONS) {
@@ -8474,9 +8497,9 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * The More button, shown only while the header is too narrow for the
-   * full row. In the mobile layout it opens the action sheet, as the other
-   * chat menus do there; otherwise a dropdown.
+   * The always-visible More button, placed between the visible tools and
+   * the members toggle. In the mobile layout it opens the action sheet, as
+   * the other chat menus do there; otherwise a dropdown.
    */
   private renderHeaderMore(conv: V2ConversationState): TemplateResult {
     if (this.isMobileLayout) {
@@ -8493,57 +8516,84 @@ export class ScionPageChat extends LitElement {
       `;
     }
     return html`
-      <sl-dropdown
-        class="header-more"
-        placement="bottom-end"
-        @sl-show=${(e: Event): void => this.fitHeaderMoreMenu(e.currentTarget as HTMLElement)}
-      >
-        <sl-icon-button
-          slot="trigger"
-          name="three-dots-vertical"
-          label="More actions"
-        ></sl-icon-button>
-        <sl-menu
-          @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
-            const item = e.detail?.item;
-            const id = item?.getAttribute('value');
-            if (id) {
-              this.runHeaderMoreAction(id);
-              if (item?.getAttribute('type') === 'checkbox') {
-                const updated = this.v2Conversation
-                  ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
-                  : undefined;
-                syncSingleSelectMenuChecked(item, updated?.checked === true);
-              }
+      <sl-tooltip content="More actions">
+        <sl-dropdown
+          class="header-more"
+          placement="bottom-end"
+          @sl-show=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            const dropdown = e.currentTarget as HTMLElement;
+            this.fitHeaderMoreMenu(dropdown);
+            const parent = dropdown.parentElement;
+            if (parent?.localName === 'sl-tooltip') {
+              const tip = parent as HTMLElement & {
+                disabled: boolean;
+                hide?: () => Promise<void>;
+              };
+              tip.disabled = true;
+              void tip.hide?.();
+            }
+          }}
+          @sl-hide=${(e: Event): void => {
+            if (e.target !== e.currentTarget) return;
+            const parent = (e.currentTarget as HTMLElement).parentElement;
+            if (parent?.localName === 'sl-tooltip') {
+              const tip = parent as HTMLElement & {
+                disabled: boolean;
+                open: boolean;
+              };
+              tip.disabled = false;
+              tip.open = false;
             }
           }}
         >
-          ${this.headerMoreActions(conv).map((a) =>
-            a.checked !== undefined
-              ? html`
-                  <sl-menu-item
-                    type="checkbox"
-                    ?checked=${a.checked}
-                    value=${a.id}
-                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                  >
-                    ${a.label}
-                  </sl-menu-item>
-                `
-              : html`
-                  <sl-menu-item
-                    value=${a.id}
-                    @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                    @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
-                  >
-                    <sl-icon slot="prefix" name=${a.icon}></sl-icon>
-                    ${a.label}
-                  </sl-menu-item>
-                `
-          )}
-        </sl-menu>
-      </sl-dropdown>
+          <sl-icon-button
+            slot="trigger"
+            name="three-dots-vertical"
+            label="More actions"
+          ></sl-icon-button>
+          <sl-menu
+            @sl-select=${(e: CustomEvent<{ item?: SlCheckboxMenuItem }>): void => {
+              const item = e.detail?.item;
+              const id = item?.getAttribute('value');
+              if (id) {
+                this.runHeaderMoreAction(id);
+                if (item?.getAttribute('type') === 'checkbox') {
+                  const updated = this.v2Conversation
+                    ? this.headerMoreActions(this.v2Conversation).find((a) => a.id === id)
+                    : undefined;
+                  syncSingleSelectMenuChecked(item, updated?.checked === true);
+                }
+              }
+            }}
+          >
+            ${this.headerMoreActions(conv).map((a) =>
+              a.checked !== undefined
+                ? html`
+                    <sl-menu-item
+                      type="checkbox"
+                      ?checked=${a.checked}
+                      value=${a.id}
+                      @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                      @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    >
+                      ${a.label}
+                    </sl-menu-item>
+                  `
+                : html`
+                    <sl-menu-item
+                      value=${a.id}
+                      @click=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                      @auxclick=${(e: MouseEvent): void => this.openHeaderMoreInNewTab(e, a.href)}
+                    >
+                      <sl-icon slot="prefix" name=${a.icon}></sl-icon>
+                      ${a.label}
+                    </sl-menu-item>
+                  `
+            )}
+          </sl-menu>
+        </sl-dropdown>
+      </sl-tooltip>
     `;
   }
 
@@ -8805,6 +8855,161 @@ export class ScionPageChat extends LitElement {
         status: 'active' as const,
       }));
     return this.mentionAgents;
+  }
+
+  /**
+   * Agent candidates for composer `@` autocomplete: filtered to current
+   * conversation participants when the toggle is on and the participant set is
+   * loaded, failing open to all agents while loading or on error.
+   */
+  private getMentionAgents(): import('../../shared/types.js').Agent[] {
+    const allAgents = this.getAgentsFromMembers();
+    const filter = this.v2ShowOnlyParticipants ? this.v2ParticipantAgentIds : null;
+    if (filter === null) return allAgents;
+    if (
+      this.filteredMentionAgentsSource === allAgents &&
+      this.filteredMentionAgentsFilter === filter
+    ) {
+      return this.filteredMentionAgents;
+    }
+    this.filteredMentionAgentsSource = allAgents;
+    this.filteredMentionAgentsFilter = filter;
+    this.filteredMentionAgents = allAgents.filter((a) => filter.has(a.id));
+    return this.filteredMentionAgents;
+  }
+
+  /**
+   * Member candidates for composer `@` autocomplete: humans are unchanged;
+   * agent entries are filtered to participants when the toggle is on and the
+   * participant set is loaded.
+   */
+  private getMentionMembers(): SpaceMember[] {
+    const filter = this.v2ShowOnlyParticipants ? this.v2ParticipantAgentIds : null;
+    if (filter === null) return this.v2Members;
+    if (
+      this.filteredMentionMembersSource === this.v2Members &&
+      this.filteredMentionMembersFilter === filter
+    ) {
+      return this.filteredMentionMembers;
+    }
+    this.filteredMentionMembersSource = this.v2Members;
+    this.filteredMentionMembersFilter = filter;
+    this.filteredMentionMembers = this.v2Members.filter(
+      (m) => m.kind !== 'agent' || filter.has(m.id)
+    );
+    return this.filteredMentionMembers;
+  }
+
+  private handleParticipantsFilterChange = (
+    e: CustomEvent<{ showOnlyParticipants: boolean }>
+  ): void => {
+    const next = Boolean(e.detail?.showOnlyParticipants);
+    this.v2ShowOnlyParticipants = next;
+    saveChatMembersPref(this.pageData?.user?.id || '', { showOnlyParticipants: next });
+    if (next) {
+      void this.loadConversationParticipants(this.v2Conversation);
+    } else {
+      this._participantsLoadSeq++;
+    }
+  };
+
+  /**
+   * Load the agent participant IDs for `conv` via `GET /api/v1/conversations/{id}`.
+   * For DMs, the canonical participants are known directly from `peerKind`/`peerId`.
+   * On error or missing conversation ID, fails open (`null`) so all members remain
+   * visible rather than collapsing the rail to an empty list.
+   */
+  private async loadConversationParticipants(conv: V2ConversationState | null): Promise<void> {
+    const seq = ++this._participantsLoadSeq;
+    if (!conv || !conv.conversationKey) {
+      this.v2ParticipantAgentIds = null;
+      this._participantsLoadedForKey = '';
+      return;
+    }
+    const targetKey = conv.conversationKey;
+
+    if (conv.isDM) {
+      if (conv.peerKind === 'agent' && conv.peerId) {
+        this.v2ParticipantAgentIds = new Set([conv.peerId]);
+        this._participantsLoadedForKey = targetKey;
+      } else if (conv.peerKind === 'user') {
+        this.v2ParticipantAgentIds = new Set();
+        this._participantsLoadedForKey = targetKey;
+      } else {
+        this.v2ParticipantAgentIds = null;
+      }
+      return;
+    }
+
+    const isStale = (): boolean =>
+      seq !== this._participantsLoadSeq ||
+      !this.v2ShowOnlyParticipants ||
+      this.v2Conversation?.conversationKey !== targetKey;
+
+    try {
+      let convId = conv.conversationId;
+      if (!convId) {
+        const topicRes = await apiFetch(`/api/v1/chat/topics/${encodeURIComponent(targetKey)}`, {
+          cache: 'no-store',
+        });
+        if (isStale()) return;
+        if (!topicRes.ok) {
+          this.v2ParticipantAgentIds = null;
+          return;
+        }
+        const topicData = (await topicRes.json()) as { conversationId?: unknown };
+        if (isStale()) return;
+        convId = typeof topicData?.conversationId === 'string' ? topicData.conversationId : '';
+        if (!convId) {
+          this.v2ParticipantAgentIds = null;
+          return;
+        }
+      }
+
+      const res = await apiFetch(`/api/v1/conversations/${encodeURIComponent(convId)}`, {
+        cache: 'no-store',
+      });
+      if (isStale()) return;
+      if (!res.ok) {
+        this.v2ParticipantAgentIds = null;
+        return;
+      }
+      const data = (await res.json()) as {
+        participants?: Array<{
+          principalKind?: unknown;
+          principalId?: unknown;
+          leftAt?: unknown;
+        }>;
+      } | null;
+      if (isStale()) return;
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        (data.participants !== undefined && !Array.isArray(data.participants))
+      ) {
+        this.v2ParticipantAgentIds = null;
+        return;
+      }
+
+      const agentIds = new Set<string>();
+      for (const p of data.participants ?? []) {
+        if (
+          p &&
+          p.principalKind === 'agent' &&
+          typeof p.principalId === 'string' &&
+          p.principalId &&
+          !p.leftAt
+        ) {
+          agentIds.add(p.principalId);
+        }
+      }
+      this.v2ParticipantAgentIds = agentIds;
+      this._participantsLoadedForKey = targetKey;
+    } catch {
+      if (!isStale()) {
+        this.v2ParticipantAgentIds = null;
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------

@@ -273,6 +273,106 @@ describe('conversation header — consistent layout markup', () => {
     expect(header?.querySelector('.conv-agent-context')).toBeNull();
     expect(header?.textContent).not.toContain('🤖');
   });
+
+  it('renders dedicated agent avatar immediately right of group conversation title at 28px on desktop and omits avatar from conv-agent-crumb', () => {
+    const page = pageWithGroupConversation('preston-agent');
+    page.v2AgentMembers[0].avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'pip',
+      palette: 'jade',
+    };
+    const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
+
+    expect(header?.classList.contains('compact')).toBe(false);
+    const title = header?.querySelector('.conv-title');
+    const convName = title?.querySelector('.conv-name');
+    const avatar = title?.querySelector('scion-agent-avatar.conv-hero-avatar');
+    expect(avatar).not.toBeNull();
+    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
+    expect(avatar?.getAttribute('size')).toBe('28');
+    expect(avatar?.getAttribute('state')).toBe('static');
+    expect(avatar?.getAttribute('placement')).toBe('conversation');
+    expect(avatar?.hasAttribute('animated')).toBe(false);
+    expect(avatar?.getAttribute('family')).toBe('pocket-bots');
+    expect(avatar?.getAttribute('body')).toBe('pip');
+    expect(avatar?.getAttribute('finish')).toBe('jade');
+    expect(avatar?.getAttribute('phase-seed')).toBe('agent-1');
+
+    const agentCrumb = header?.querySelector('a.conv-agent-crumb');
+    expect(agentCrumb?.querySelector('scion-agent-avatar')).toBeNull();
+    expect(agentCrumb?.querySelector('sl-icon')?.getAttribute('name')).toBe('robot');
+    expect(agentCrumb?.querySelector('.conv-text')?.textContent?.trim()).toBe('preston-agent');
+  });
+
+  it('renders dedicated agent avatar immediately right of group conversation title at 24px in compact headers and omits avatar from conv-agent-crumb', () => {
+    const page = pageWithGroupConversation('preston-agent');
+    page.isMobileLayout = true;
+    page.mobilePanel = 'center';
+    page.v2AgentMembers[0].avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'rotor',
+      palette: 'honey',
+    };
+    const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
+
+    expect(header?.classList.contains('compact')).toBe(true);
+    const title = header?.querySelector('.conv-title');
+    const convName = title?.querySelector('.conv-name');
+    const avatar = title?.querySelector('scion-agent-avatar.conv-hero-avatar');
+    expect(avatar).not.toBeNull();
+    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
+    expect(avatar?.getAttribute('size')).toBe('24');
+    expect(avatar?.getAttribute('state')).toBe('static');
+    expect(avatar?.getAttribute('placement')).toBe('conversation');
+    expect(avatar?.hasAttribute('animated')).toBe(false);
+
+    const agentCrumb = header?.querySelector('a.conv-agent-crumb');
+    expect(agentCrumb?.querySelector('scion-agent-avatar')).toBeNull();
+    expect(agentCrumb?.querySelector('sl-icon')?.getAttribute('name')).toBe('robot');
+  });
+
+  it('preserves agent DM avatar placement (56px in desktop title, 40px in compact breadcrumb)', () => {
+    const avatarSpec = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'pip',
+      palette: 'sky',
+    };
+
+    // Desktop DM: 56px hero inside .conv-name before peer name; crumb has robot icon.
+    const desktopPage = phonePageWithAgentDM('Coder One');
+    desktopPage.isMobileLayout = false;
+    desktopPage.v2AgentMembers[0].avatar = avatarSpec;
+    const desktopHeader = renderToFragment(desktopPage.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(desktopHeader?.classList.contains('compact')).toBe(false);
+    const desktopAvatar = desktopHeader?.querySelector(
+      '.conv-title .conv-name > scion-agent-avatar.conv-hero-avatar'
+    );
+    expect(desktopAvatar?.getAttribute('size')).toBe('56');
+    expect(desktopAvatar?.getAttribute('state')).toBe('static');
+    expect(desktopHeader?.querySelector('.conv-agent-crumb scion-agent-avatar')).toBeNull();
+    expect(desktopHeader?.querySelector('.conv-agent-crumb sl-icon')?.getAttribute('name')).toBe(
+      'robot'
+    );
+
+    // Compact DM: 40px hero inside .conv-agent-crumb; no avatar in .conv-title.
+    const compactPage = phonePageWithAgentDM('Coder One');
+    compactPage.v2AgentMembers[0].avatar = avatarSpec;
+    const compactHeader = renderToFragment(compactPage.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(compactHeader?.classList.contains('compact')).toBe(true);
+    expect(compactHeader?.querySelector('.conv-title scion-agent-avatar')).toBeNull();
+    const compactAvatar = compactHeader?.querySelector(
+      '.conv-agent-crumb scion-agent-avatar.conv-hero-avatar'
+    );
+    expect(compactAvatar?.getAttribute('size')).toBe('40');
+    expect(compactAvatar?.getAttribute('state')).toBe('static');
+  });
 });
 
 describe('phone conversation header — style contract', () => {
@@ -300,10 +400,10 @@ describe('phone conversation header — style contract', () => {
   });
 
   it('keeps the compact row rules minimal so header geometry stays stable', () => {
+    expect(decl(rules.get('.header-more'), 'display')).toBe('inline-flex');
     const allowed: Record<string, string[]> = {
       '.v2-thread-header.compact': ['flex-wrap', 'row-gap'],
       '.v2-thread-header.compact .header-secondary': ['display'],
-      '.v2-thread-header.compact .header-more': ['display'],
       '.v2-thread-header.compact .conv-title': ['flex'],
       '.v2-thread-header.compact .conv-agent-context': ['order', 'flex', 'margin-left'],
       '.v2-thread-header.compact .conv-agent-breadcrumb': ['font-size'],

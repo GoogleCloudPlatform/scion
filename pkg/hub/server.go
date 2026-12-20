@@ -61,7 +61,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
+	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -73,10 +76,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -2367,6 +2372,10 @@ type RemoteHubAgentDefaults struct {
 	// ptone/scion#12041). Set only for Kubernetes Runtime Brokers on GCP
 	// identity mode "assign" when broker_settings maps the agent's GSA.
 	MappedKubernetesServiceAccount string `json:"mappedKubernetesServiceAccount,omitempty"`
+	// HomeStorage carries the Hub's live operational home_storage override
+	// (api.HubAgentDefaults.HomeStorage; ptone/scion#12085). Omitted when no
+	// override is configured or when homes="nfs" and hub.k8s_nfs_home is off.
+	HomeStorage *api.HubHomeStorageOverride `json:"homeStorage,omitempty"`
 }
 
 // RemoteGCPIdentityConfig holds GCP identity configuration sent from Hub to Broker.
@@ -2555,6 +2564,8 @@ type Server struct {
 	// resolvedBranding holds the validated, immutable Hub UI branding snapshot,
 	// read lock-free on web/public-settings request paths and swapped in ApplySnapshot.
 	resolvedBranding atomic.Pointer[config.ResolvedBranding]
+	// avatarService resolves and atomically assigns stable project-wide agent avatars.
+	avatarService *avatars.Service
 	// notificationApply serializes notification channel registry rebuilds
 	// (applyNotificationChannels) and guards the channels last applied.
 	notificationApply notificationChannelsApplyState
@@ -2593,6 +2604,7 @@ type Server struct {
 	// one fixed legacy key otherwise (capability_keys.go).
 	downloadKeys           capabilityKeys
 	artifactViewKeys       capabilityKeys
+	artifactAppBindingKeys capabilityKeys
 	artifactLinkCipher     artifacts.LinkTokenCipher
 	attachmentDeliveryKeys capabilityKeys
 	// portViewKeys sign page view capabilities (port_view.go): a
@@ -3030,6 +3042,7 @@ type Server struct {
 	artifactStore      artifacts.Store
 	artifactStoreState artifactStoreState
 	artifactHTMLCoord  *artifacthtml.Coordinator
+	artifactAppDisp    *artifactapps.Dispatcher
 	// artifactBlobSweeper keeps the blob sweep's position between passes
 	// of the artifact maintenance loop (its only user).
 	artifactBlobSweeper artifacts.BlobSweeper
@@ -3215,6 +3228,11 @@ type Server struct {
 	pricingOnce     sync.Once
 	pricingProvider *hubpricing.Provider
 	pricingHandlers *hubpricing.Handlers
+
+	// delegateHandlers serves the personal live-agent delegate API behind
+	// hub.voice_mode (ptone/scion#12181).
+	delegateOnce     sync.Once
+	delegateHandlers *hubdelegate.Handlers
 
 	// GCP token generator for agent identity (nil = GCP identity disabled)
 	gcpTokenGenerator GCPTokenGenerator
@@ -3562,6 +3580,9 @@ type Server struct {
 	scimNowFn func() time.Time
 	// scimHandlers serves the /scim/v2/* provisioning endpoints (pkg/hub/scimserver).
 	scimHandlers *scimserver.SCIMHandlers
+	// voiceOnce / voiceHandler serve the shared Voice Mode WebSocket endpoint (pkg/hub/voice).
+	voiceOnce    sync.Once
+	voiceHandler *hubvoice.Handler
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
 	// on /scim/v2/* routes.
 	scimRateLimiter *scimRateLimiter
@@ -3807,6 +3828,7 @@ type Server struct {
 	// and githubWebhookIngress holds the Stage 3 verified token bucket and
 	// rate-limited audit/warn state for POST /api/v1/webhooks/github (github_webhook_ingress.go).
 	durableQueue           *durablequeue.StoreQueue
+	wakeRetry              *scheduler.WakeRetryManager
 	webhookIngress         *trigger.Ingress
 	githubWebhookIngress   githubWebhookIngressState
 	jiraWebhookIngress     jiraWebhookIngressState
@@ -4178,18 +4200,19 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 
 	srv := &Server{
-		config:      cfg,
-		store:       s,
-		mux:         http.NewServeMux(),
-		startTime:   time.Now(),
-		events:      noopEventPublisher{},
-		maintenance: NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
-		hubID:       cfg.HubID,
-		instanceID:  newInstanceID(),
-		workstation: cfg.Workstation,
-		ctx:         srvCtx,
-		ctxCancel:   srvCancel,
-		portTunnels: NewPortTunnelManager(),
+		config:        cfg,
+		store:         s,
+		mux:           http.NewServeMux(),
+		startTime:     time.Now(),
+		events:        noopEventPublisher{},
+		maintenance:   NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
+		hubID:         cfg.HubID,
+		instanceID:    newInstanceID(),
+		workstation:   cfg.Workstation,
+		ctx:           srvCtx,
+		ctxCancel:     srvCancel,
+		portTunnels:   NewPortTunnelManager(),
+		avatarService: avatars.NewService(s, nil),
 
 		// Subsystem loggers
 		agentLifecycleLog: logging.Subsystem("hub.agent-lifecycle"),
@@ -4366,6 +4389,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize the dedicated artifact share-link token KEK cipher.
 	if err := initArtifactLinkTokenCipher(ctx, srv); err != nil {
+		return nil, err
+	}
+
+	// Initialize the dedicated interactive artifact app binding signing key (ptone/scion#12159).
+	if err := initArtifactAppBindingKey(ctx, srv); err != nil {
 		return nil, err
 	}
 
@@ -5138,6 +5166,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.triggerMetricsSnapshot = NewTriggerSnapshotMetrics()
 	if dqs, ok := s.(store.DurableQueueStore); ok {
 		srv.durableQueue = durablequeue.NewQueue(dqs, durablequeue.WithQueueMetrics(serverTriggerMetrics{srv: srv}))
+		srv.wakeRetry = initWakeRetryManager(srv, dqs)
 		srv.webhookIngress = newWebhookIngress(srv, cfg.TrustedProxies)
 	}
 
@@ -7099,6 +7128,17 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// is then omitted and broker behaviour is unchanged.
 	dispatcher.SetHubAgentDefaultsProvider(s.hubAgentDefaults)
 	dispatcher.SetAgentLimitsProvider(s.agentLimitCeilings)
+	dispatcher.SetHomeStorageProvider(func() opsettings.HomeStorageSettings {
+		ops := s.operationalSettings.Load()
+		if ops == nil {
+			return opsettings.HomeStorageSettings{}
+		}
+		hs := ops.HomeStorage()
+		if hs.Homes == config.HomeStorageBackendNFS && !s.experimentEnabled(experiments.K8sNFSHome) {
+			return opsettings.HomeStorageSettings{}
+		}
+		return hs
+	})
 
 	// Hub telemetry default and template job config (ptone/scion#4222).
 	dispatcher.SetHubTelemetryProvider(s.hubTelemetryDefault)
@@ -8207,6 +8247,12 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		return
 	}
 
+	// Supersede any still-waiting earlier occurrence of this recurring schedule
+	// so capacity-blocked ticks do not pile up duplicate retries.
+	if s.wakeRetry != nil {
+		s.wakeRetry.SupersedeForSchedule(ctx, sched, now)
+	}
+
 	// Create a one-shot event from the schedule. A recurring fire is already
 	// claimed for immediate execution (never a future pending timer), so
 	// non-exec fires start in provisional status "firing" (ptone/scion#7734,
@@ -8327,6 +8373,7 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 	detachedFire := run != nil
 	var (
 		errMsg   string
+		deferral *hubfire.WakeDeferral
 		skipped  bool
 		recorded bool
 		afterFn  func(context.Context)
@@ -8377,6 +8424,10 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 		case out.Error == unknownActionTypeError(req.ActionType):
 			errMsg = fmt.Sprintf("unknown event type: %s", req.ActionType)
 			log.Error("schedule-evaluator: unknown event type", "event_type", req.ActionType)
+		case out.Status == hubfire.FireStatusWaiting && out.Deferral != nil:
+			deferral = out.Deferral
+			log.Info("schedule-evaluator: schedule wake deferred awaiting broker capacity",
+				"event_id", evt.ID, "broker_id", out.Deferral.RuntimeBrokerID)
 		case out.Status == hubfire.FireStatusSkipped:
 			skipped, errMsg = true, out.Error
 			log.Info("schedule-evaluator: schedule fire skipped", "reason", out.Error)
@@ -8397,6 +8448,28 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 			// with this no-op is not recovered by the shutdown abandon sweep
 			// (recordAbandonedDetachedFires).
 			run.tryRecord(func() {})
+		}
+		return
+	}
+
+	if deferral != nil {
+		persistDefer := func() {
+			recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
+			defer cancelRecord()
+			if s.wakeRetry != nil {
+				if _, derr := s.wakeRetry.DeferEvent(recordCtx, evt, deferral); derr == nil {
+					return
+				} else {
+					log.Warn("schedule-evaluator: failed to defer capacity-blocked wake; recording failure",
+						"event_id", evt.ID, "error", derr)
+				}
+			}
+			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, time.Now(), deferral.Error, sched.ID, now)
+		}
+		if detachedFire {
+			run.tryRecord(persistDefer)
+		} else {
+			persistDefer()
 		}
 		return
 	}
@@ -9267,6 +9340,9 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		s.stopWorkspaceMigrationWork(ctx)
 		s.stopTriggerDrainer(ctx)
 		s.stopGroupBudgetSeedDrainer(ctx)
+		if s.wakeRetry != nil {
+			s.wakeRetry.Stop()
+		}
 		s.stopScheduledDetachedFires(ctx)
 		s.stopScheduledExecRuns(ctx)
 		s.stopCommandRuns(ctx)
@@ -9687,6 +9763,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/server-config/schema", s.guarded("/api/v1/admin/server-config/schema", s.handleAdminServerConfigSchema))
 	s.mux.HandleFunc("/api/v1/admin/server-config/sections/", s.guarded("/api/v1/admin/server-config/sections/", s.handleAdminServerConfigSectionReset))
 	s.mux.HandleFunc("/api/v1/admin/server-config", s.guarded("/api/v1/admin/server-config", s.handleAdminServerConfig))
+
+	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete).
+	avatarsHandler := avatars.NewHandlers(avatarsDeps{s})
+	s.mux.HandleFunc("GET /api/v1/avatars/catalog", s.guarded("GET /api/v1/avatars/catalog", avatarsHandler.HandleCatalog))
+	s.mux.HandleFunc("GET /api/v1/avatars/packs/{id}/export", s.guarded("GET /api/v1/avatars/packs/{id}/export", avatarsHandler.HandlePackExport))
+	s.mux.HandleFunc("GET /api/v1/admin/avatar-packs", s.guarded("GET /api/v1/admin/avatar-packs", avatarsHandler.HandleAdminPacks))
+	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/stage", s.guarded("POST /api/v1/admin/avatar-packs/stage", avatarsHandler.HandleAdminStage))
+	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/install", s.guarded("POST /api/v1/admin/avatar-packs/install", avatarsHandler.HandleAdminInstall))
+	s.mux.HandleFunc("DELETE /api/v1/admin/avatar-packs/{id}", s.guarded("DELETE /api/v1/admin/avatar-packs/{id}", avatarsHandler.HandleAdminPackByID))
 	s.mux.HandleFunc("/api/v1/admin/project-defaults", s.guarded("/api/v1/admin/project-defaults", s.handleAdminProjectDefaults))
 	s.mux.HandleFunc("/api/v1/admin/messaging", s.guarded("/api/v1/admin/messaging", s.handleAdminMessaging))
 	s.mux.HandleFunc("/api/v1/admin/experiments", s.guarded("/api/v1/admin/experiments", s.handleAdminExperiments))
@@ -9747,6 +9832,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/pricing/quote", s.guarded("/api/v1/admin/pricing/quote", s.handleAdminPricingQuote))
 	s.mux.HandleFunc("/api/v1/admin/pricing/export", s.guarded("/api/v1/admin/pricing/export", s.handleAdminPricingExport))
 	s.mux.HandleFunc("/api/v1/admin/pricing/import", s.guarded("/api/v1/admin/pricing/import", s.handleAdminPricingImport))
+
+	// Personal live-agent delegate APIs (behind hub.voice_mode, ptone/scion#12181)
+	s.mux.HandleFunc("/api/v1/delegate", s.guarded("/api/v1/delegate", s.handleDelegateGet))
+	s.mux.HandleFunc("/api/v1/delegate/messages", s.guarded("/api/v1/delegate/messages", s.handleDelegateMessages))
+	s.mux.HandleFunc("/api/v1/delegate/replies", s.guarded("/api/v1/delegate/replies", s.handleDelegateReplies))
+	s.mux.HandleFunc("/api/v1/delegate/replies/", s.guarded("/api/v1/delegate/replies/", s.handleDelegateReplySubroute))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))
@@ -9904,6 +9995,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/jira/service-accounts/{id}", s.guarded("PUT /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJiraServiceAccount)))
 	s.mux.HandleFunc("DELETE /api/v1/jira/service-accounts/{id}", s.guarded("DELETE /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJiraServiceAccount)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts/{id}/verify", s.guarded("POST /api/v1/jira/service-accounts/{id}/verify", s.requireExperiment(experiments.JiraIntegration, s.handleVerifyJiraServiceAccount)))
+
+	// Voice Mode shared WebSocket endpoint (ptone/scion#12199).
+	// Gated behind hub.voice_mode; returns 404 before upgrade when disabled.
+	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
 
 	// SCIM 2.0 provisioning admin control plane (GoogleCloudPlatform/scion#6159).
 	// Gated behind hub.scim_provisioning; super-admin only (hub.scim.read / hub.scim.update).

@@ -36,8 +36,7 @@ permissions:
 # and schedule every job runs only in GoogleCloudPlatform/scion; forks stage PRs.
 jobs:
   # Path detection for jobs that only matter when specific files change
-  # (ptone/scion#2845). Gating uses this job plus a job-level `if:` (or a
-  # step-level `if:` inside an always-run job, see Build & Test), never
+  # (ptone/scion#2845). Gating uses this job plus a job-level `if:`, never
   # `on.paths`: a skipped job still reports its check, whereas a workflow
   # filtered out by on.paths reports nothing at all.
   #
@@ -54,6 +53,7 @@ jobs:
     outputs:
       single_node_vm: ${{ steps.diff.outputs.single_node_vm }}
       starter_hub: ${{ steps.diff.outputs.starter_hub }}
+      release_scripts: ${{ steps.diff.outputs.release_scripts }}
       web: ${{ steps.diff.outputs.web }}
       web_checks: ${{ steps.diff.outputs.web_checks }}
       go: ${{ steps.diff.outputs.go }}
@@ -80,6 +80,7 @@ jobs:
             {
               echo "single_node_vm=true"
               echo "starter_hub=true"
+              echo "release_scripts=true"
               echo "web=true"
               echo "web_checks=true"
               echo "go=true"
@@ -93,6 +94,7 @@ jobs:
             {
               echo "single_node_vm=true"
               echo "starter_hub=true"
+              echo "release_scripts=true"
               echo "web=true"
               echo "web_checks=true"
               echo "go=true"
@@ -113,14 +115,26 @@ jobs:
           else
             echo "starter_hub=false" >> "$GITHUB_OUTPUT"
           fi
+          # release_scripts gates the release-script-tests job (ptone/scion#7408):
+          # matches scripts/release/**, the Go migration classifier and floor file
+          # exercised by the downgrade-floor tests, image-build/scripts/lib/targets.sh
+          # (read by test-retag-homebrew-images.sh), the release workflows that
+          # invoke these scripts, Makefile (test-release-scripts target), and this
+          # workflow.
+          if grep -qE '^(scripts/release/|hack/checkfloormigrations/|pkg/version/downgrade_floor\.go$|image-build/scripts/lib/targets\.sh$|Makefile$|\.github/workflows/(build-nightly|build-preview-weekly|build-release|publish-homebrew|ci)\.yml$)' <<<"$changed"; then
+            echo "release_scripts=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_scripts=false" >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '^(web/|hack/e2e/playwright-install\.sh$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           else
             echo "web=false" >> "$GITHUB_OUTPUT"
           fi
-          # web_checks gates the web checks inside Build & Test (typecheck,
-          # e2e-perf lint/test, Vitest; ptone/scion#4256). It is wider than
-          # `web` because those checks read inputs from outside web/:
+          # web_checks gates the web-checks job (Web build & tests: build,
+          # lint, typecheck, e2e-perf lint/test, Vitest; ptone/scion#4256,
+          # ptone/scion#7280). It is wider than `web` because those checks
+          # read inputs from outside web/:
           #   - Vitest parity tests read fixtures from pkg/**/testdata
           #     (pkg/wsprotocol/testdata/pty_close_codes.json,
           #     pkg/artifacts/testdata/remote_image_urls.json,
@@ -271,36 +285,14 @@ jobs:
     # change once capacity is raised (the 15-runner quota), with a warm-cache
     # timing measurement (cr-ci-rev-16 O1).
     runs-on: ubuntu-latest
-    # Sized from data (ptone/scion#10301): after Run Tests moved out into the
-    # parallel fast-test shard matrix below, this job runs only web build/checks,
-    # fmt/vet/custom guards, Build Binary, and Save Go cache. On 2026-11-30
-    # upstream main runs, those steps took 18m-27.5m (bimodal ubuntu-latest
-    # hardware), leaving ~15m+ headroom under 45m (returned from the 60m stopgap
-    # in ptone/scion#10285).
-    timeout-minutes: 45
-    # needs: changes gates the web checks below (typecheck, e2e-perf
-    # lint/test, Vitest) on changes.outputs.web_checks (ptone/scion#4256):
-    # true when a PR touches web/, harnesses/, any pkg/**/testdata/ or this
-    # workflow (the out-of-tree inputs those checks read; see the regex in
-    # the changes job). !cancelled() keeps this job running even when the
-    # changes job fails; the build-and-test rollup job below guarantees the
-    # "Build & Test" check is always reported.
-    #
-    # Each gated step uses
-    #   needs.changes.result != 'success' ||
-    #   needs.changes.outputs.web_checks != 'false'
-    # which fails open: the step is skipped only when path detection
-    # succeeded AND reported exactly 'false'. A failed or skipped changes
-    # job, a missing/empty output, or any non-pull_request event (push to
-    # main, where changes emits web_checks=true) runs the steps. A custom
-    # step `if:` without a status function is implicitly ANDed with
-    # success(), so the steps still skip after an earlier step fails, as
-    # before.
-    #
-    # Build Web UI is NOT gated: web/embed.go embeds web/dist/client into
-    # the Go build, and Build Binary below needs it.
-    needs: changes
-    if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled()) }}
+    # Sized from data (ptone/scion#10301, ptone/scion#7280): after Run Tests
+    # moved to the fast-test shard matrix and the web build/tests and go vet
+    # steps moved to parallel jobs (web-checks, go-vet), this job runs only
+    # fmt/proto/custom guards, Build Binary (web/dist/client/.gitkeep satisfies
+    # web/embed.go without Build Web UI), and Save Go cache. 25m leaves ~2x+
+    # headroom even on a slow runner with a cold Go cache.
+    timeout-minutes: 25
+    if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -312,125 +304,6 @@ jobs:
         uses: ./.github/actions/setup-go-cache
         with:
           workload: build-test
-
-      - name: Setup Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24' # Node.js 24 (LTS)
-          cache: 'npm'
-          cache-dependency-path: 'web/package-lock.json'
-
-      - name: Build Web UI
-        working-directory: ./web
-        run: |
-          npm ci
-          npm run build
-
-      - name: Verify Web Build
-        run: ls -la web/dist
-
-      # Guards against stale chunks shipping in the hub binary (#3842).
-      # The build must not write output into public/ (Vite's publicDir copies
-      # it into the next build), and every .js in dist/client/assets must be
-      # referenced by the Vite manifest. Also runs the node:test suites of the
-      # build helper scripts; REQUIRE_BUILD=1 makes the precompress suite's
-      # real-build checks (sibling decoding, byte budgets) fail instead of
-      # skip if the build output is missing.
-      - name: Check Web Build Orphans
-        working-directory: ./web
-        run: |
-          REQUIRE_BUILD=1 npm run test:build-scripts
-          test ! -e public/assets || { echo "public/assets must not exist after the build (#3842)"; exit 1; }
-          npm run check:orphans
-
-      # Bundle budget (ptone/scion#5306): main.js and entry-closure size
-      # limits, the lazy terminal-workspace chunk exists, and no terminal-*
-      # module is in the static closure of the entry (client/main.ts) or of
-      # the login and home routes. Limits live in web/bundle-budget.json.
-      # Not gated: it only reads the build above.
-      - name: Check web bundle budget
-        working-directory: ./web
-        run: node scripts/check-bundle-budget.mjs
-
-      - name: Test web bundle budget script
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: node --test scripts/check-bundle-budget.test.mjs
-
-      # npm run build moves the source maps out of web/dist/client (the tree
-      # web/embed.go embeds and the release images copy) into
-      # web/dist/sourcemaps (scripts/move-sourcemaps.mjs). Not gated on
-      # changes: this re-checks the dist/client that the Go tests and Build
-      # Binary below embed, on every run.
-      - name: Check Web Source Maps
-        working-directory: ./web
-        run: |
-          npm run test:move-sourcemaps
-          if find dist/client \( -name '*.map' -o -name '*.map.br' -o -name '*.map.gz' \) | grep .; then
-            echo "::error::source maps left in web/dist/client"; exit 1
-          fi
-          if grep -rlE --include='*.js' --include='*.mjs' --include='*.css' '[#@][[:space:]]*sourceMappingURL=' dist/client; then
-            echo "::error::sourceMappingURL comment left in web/dist/client"; exit 1
-          fi
-          test -f dist/sourcemaps/assets/main.js.map
-
-      # The maps hold only the TypeScript sources already in this repository.
-      # Kept for debugging and bundle attribution: uploaded only for pushes to
-      # main, with short retention. The release workflow never uploads or
-      # attaches them.
-      - name: Upload web source maps
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-sourcemaps
-          path: web/dist/sourcemaps/
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: Verify Web Types
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: npm run typecheck
-
-      - name: Lint Web Sources
-        working-directory: ./web
-        run: npm run lint
-
-      - name: Lint Web E2E Specs
-        working-directory: ./web
-        run: npm run lint:e2e
-
-      # The eslint override and lint:e2e-perf script cover the e2e-perf
-      # harness sources; wired into CI so they run on every PR that touches
-      # web/, harnesses/, pkg/**/testdata/ or this workflow, and on every
-      # push to main (gated on changes.outputs.web_checks, see the job
-      # comment).
-      - name: Lint browser perf benchmark (e2e-perf)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: npm run lint:e2e-perf
-
-      # lib.mjs's pure functions (network-outcome classification, stats,
-      # burst-target selection) have node:test coverage; wire it in so it
-      # runs on every PR that touches web/, harnesses/, pkg/**/testdata/ or
-      # this workflow, and on every push to main (gated as above).
-      - name: Test browser perf benchmark (e2e-perf)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: npm run test:e2e-perf
-
-      # Self-tests of the e2e harness (startHub options against a stand-in
-      # hub binary) and of the async create journey's pure helpers. Plain
-      # Playwright test runner: no browser, no Go, a few seconds.
-      - name: Test e2e support code (harness-selftest)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: npm run test:e2e-support
-
-      - name: Run Web Tests
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false' }}
-        working-directory: ./web
-        run: npm test
 
       - name: Format Check
         run: |
@@ -491,17 +364,6 @@ jobs:
             *) echo "::error title=Protobuf generated code NOT checked::check-proto could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment or tool-version failure, not drift." ;;
           esac
           exit "$rc"
-
-      # The pkg/hub package itself is vetted per shard, in the pkg/hub
-      # shard jobs (make vet-hub-shard); these two leave it out.
-      - name: Vet Code
-        run: make lint-ci
-
-      - name: Vet Integration-Tagged Code
-        run: make vet-integration-ci
-
-      - name: Vet Integration-Tagged Code (extras)
-        run: make vet-integration-extras
 
       - name: Install ripgrep
         run: |
@@ -785,7 +647,7 @@ jobs:
       - name: Test Image and CD Scripts
         run: |
           if ! make test-image-scripts; then
-            echo "::error title=Image and CD script tests::One or more script/contract suites in make test-image-scripts (image-build/scripts/test-*.sh, deploy/cd/scripts/test-cd-scripts.sh, or scripts/release/test-retag-homebrew-images.sh) failed. Details are in the step log above."
+            echo "::error title=Image and CD script tests::One or more script/contract suites in make test-image-scripts (image-build/scripts/test-*.sh or deploy/cd/scripts/test-cd-scripts.sh) failed. Details are in the step log above."
             exit 1
           fi
 
@@ -1124,6 +986,174 @@ jobs:
           key: ${{ steps.go.outputs.cache-key }}
           cache-hit: ${{ steps.go.outputs.cache-hit }}
 
+  # Web UI build, bundle/sourcemap guards, typecheck, lint, and unit tests
+  # (ptone/scion#7280). Runs in parallel with Build & Lint, Go vet, and the
+  # fast-test shards, rolled up into Build & Test. Path-gated on
+  # changes.outputs.web_checks (ptone/scion#4256): true on push to main and on
+  # PRs touching web/, harnesses/, pkg/**/testdata/, pkg/config/schemas/,
+  # docs-site/src/content/docs/reference/filter-queries.md, or this workflow.
+  # Fails open when the changes job fails or emits an unexpected value.
+  web-checks:
+    name: Web build & tests
+    needs: changes
+    if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web_checks != 'false')) }}
+    runs-on: ubuntu-latest
+    # ~8-9m on a slow ubuntu-latest runner (ptone/scion#7279, #7280); 20m
+    # leaves >2x headroom.
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24' # Node.js 24 (LTS)
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - name: Build Web UI
+        working-directory: ./web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify Web Build
+        run: ls -la web/dist
+
+      # Guards against stale chunks shipping in the hub binary (#3842).
+      # The build must not write output into public/ (Vite's publicDir copies
+      # it into the next build), and every .js in dist/client/assets must be
+      # referenced by the Vite manifest. Also runs the node:test suites of the
+      # build helper scripts; REQUIRE_BUILD=1 makes the precompress suite's
+      # real-build checks (sibling decoding, byte budgets) fail instead of
+      # skip if the build output is missing.
+      - name: Check Web Build Orphans
+        working-directory: ./web
+        run: |
+          REQUIRE_BUILD=1 npm run test:build-scripts
+          test ! -e public/assets || { echo "public/assets must not exist after the build (#3842)"; exit 1; }
+          npm run check:orphans
+
+      # Bundle budget (ptone/scion#5306): main.js and entry-closure size
+      # limits, the lazy terminal-workspace chunk exists, and no terminal-*
+      # module is in the static closure of the entry (client/main.ts) or of
+      # the login and home routes. Limits live in web/bundle-budget.json.
+      - name: Check web bundle budget
+        working-directory: ./web
+        run: node scripts/check-bundle-budget.mjs
+
+      - name: Test web bundle budget script
+        working-directory: ./web
+        run: node --test scripts/check-bundle-budget.test.mjs
+
+      # npm run build moves the source maps out of web/dist/client (the tree
+      # web/embed.go embeds and the release images copy) into
+      # web/dist/sourcemaps (scripts/move-sourcemaps.mjs).
+      - name: Check Web Source Maps
+        working-directory: ./web
+        run: |
+          npm run test:move-sourcemaps
+          if find dist/client \( -name '*.map' -o -name '*.map.br' -o -name '*.map.gz' \) | grep .; then
+            echo "::error::source maps left in web/dist/client"; exit 1
+          fi
+          if grep -rlE --include='*.js' --include='*.mjs' --include='*.css' '[#@][[:space:]]*sourceMappingURL=' dist/client; then
+            echo "::error::sourceMappingURL comment left in web/dist/client"; exit 1
+          fi
+          test -f dist/sourcemaps/assets/main.js.map
+
+      # The maps hold only the TypeScript sources already in this repository.
+      # Kept for debugging and bundle attribution: uploaded only for pushes to
+      # main, with short retention. The release workflow never uploads or
+      # attaches them.
+      - name: Upload web source maps
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-sourcemaps
+          path: web/dist/sourcemaps/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Verify Web Types
+        working-directory: ./web
+        run: npm run typecheck
+
+      - name: Lint Web Sources
+        working-directory: ./web
+        run: npm run lint
+
+      - name: Lint Web E2E Specs
+        working-directory: ./web
+        run: npm run lint:e2e
+
+      # The eslint override and lint:e2e-perf script cover the e2e-perf
+      # harness sources; wired into CI so they run on every PR that touches
+      # web/, harnesses/, pkg/**/testdata/ or this workflow, and on every
+      # push to main.
+      - name: Lint browser perf benchmark (e2e-perf)
+        working-directory: ./web
+        run: npm run lint:e2e-perf
+
+      # lib.mjs's pure functions (network-outcome classification, stats,
+      # burst-target selection) have node:test coverage.
+      - name: Test browser perf benchmark (e2e-perf)
+        working-directory: ./web
+        run: npm run test:e2e-perf
+
+      # Self-tests of the e2e harness (startHub options against a stand-in
+      # hub binary) and of the async create journey's pure helpers. Plain
+      # Playwright test runner: no browser, no Go, a few seconds.
+      - name: Test e2e support code (harness-selftest)
+        working-directory: ./web
+        run: npm run test:e2e-support
+
+      - name: Run Web Tests
+        working-directory: ./web
+        run: npm test
+
+  # Non-hub Go vet checks across no_sqlite, integration/tzcontract, and
+  # extras/* modules (ptone/scion#7280). Runs in parallel with Build & Lint,
+  # Web build & tests, and the fast-test shards, rolled up into Build & Test.
+  # The pkg/hub package itself is vetted per shard, in the pkg/hub shard jobs
+  # (make vet-hub-shard); these targets leave it out. web/dist/client/.gitkeep
+  # is committed, so Go compiles without Build Web UI.
+  go-vet:
+    name: Go vet
+    if: ${{ (github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion' }}
+    runs-on: ubuntu-latest
+    # ~9m on a slow ubuntu-latest runner (ptone/scion#7279, #7280); 25m leaves
+    # ~2.5-3x headroom including cold Go cache builds.
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        id: go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          workload: go-vet
+
+      - name: Vet Code
+        run: make lint-ci
+
+      - name: Vet Integration-Tagged Code
+        run: make vet-integration-ci
+
+      - name: Vet Integration-Tagged Code (extras)
+        run: make vet-integration-extras
+
+      - name: Save Go cache
+        uses: ./.github/actions/save-go-cache
+        with:
+          key: ${{ steps.go.outputs.cache-key }}
+          cache-hit: ${{ steps.go.outputs.cache-hit }}
+
   # Fast Go unit tests (no SQLite, pkg/hub itself excluded), split into
   # package-group shards so every shard stays ~3x+ under the 900s hang
   # watchdog without raising the watchdog budget (ptone/scion#10301).
@@ -1240,22 +1270,32 @@ jobs:
 
   # The single, stable check-run name ("Build & Test") that weekly preview
   # selection (scripts/release/select-weekly-preview.sh) and branch protection
-  # depend on. Runs with always() so a failed changes job or failed shard
-  # still produces a reported, red Build & Test check (never a missing one).
+  # depend on. Runs with always() so a failed changes job or failed parallel
+  # job still produces a reported, red Build & Test check (never a missing one).
   build-and-test:
     name: Build & Test
-    needs: [build-and-lint, fast-test]
+    needs: [changes, build-and-lint, web-checks, go-vet, fast-test]
     if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (always()) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check Build & Lint and fast-test shard results
+      - name: Check Build & Lint, Web, Go vet, and fast-test shard results
         env:
+          CHANGES: ${{ needs.changes.result }}
+          WEB_CHECKS_FLAG: ${{ needs.changes.outputs.web_checks }}
           BUILD_LINT: ${{ needs.build-and-lint.result }}
+          WEB_CHECKS: ${{ needs.web-checks.result }}
+          GO_VET: ${{ needs.go-vet.result }}
           FAST_TEST: ${{ needs.fast-test.result }}
         run: |
-          if [ "$BUILD_LINT" != success ] || [ "$FAST_TEST" != success ]; then
-            echo "::error title=Build & Test::Build & Lint (result: $BUILD_LINT) or one or more Go tests (fast) shard jobs (result: $FAST_TEST) did not succeed; see the individual jobs."
+          web_ok=false
+          if [ "$WEB_CHECKS" = success ]; then
+            web_ok=true
+          elif [ "$WEB_CHECKS" = skipped ] && [ "$CHANGES" = success ] && [ "$WEB_CHECKS_FLAG" = false ]; then
+            web_ok=true
+          fi
+          if [ "$BUILD_LINT" != success ] || [ "$web_ok" != true ] || [ "$GO_VET" != success ] || [ "$FAST_TEST" != success ]; then
+            echo "::error title=Build & Test::One or more jobs did not succeed — Build & Lint: $BUILD_LINT, Web build & tests: $WEB_CHECKS (changes: $CHANGES, web_checks: $WEB_CHECKS_FLAG), Go vet: $GO_VET, Go tests (fast): $FAST_TEST; see the individual jobs."
             exit 1
           fi
 
@@ -2327,6 +2367,42 @@ jobs:
       # only bash and openssl, which ubuntu-latest ships.
       - name: Run scripts/starter-hub/tests/run.sh
         run: ./scripts/starter-hub/tests/run.sh
+
+  release-script-tests:
+    name: Release script tests
+    needs: changes
+    # Runs when release scripts, their inputs/workflows, Makefile, or this
+    # workflow change, and always on push to main (ptone/scion#7408). Fails
+    # open: if the changes job did not succeed, the tests run anyway.
+    if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.release_scripts == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # test-check-downgrade-floor-cut.sh builds the stdlib-only
+      # hack/checkfloormigrations helper with Go.
+      - name: Setup Go
+        id: go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          workload: release-script-tests
+
+      # Hermetic: runs every scripts/release/test-*.sh with stdin from
+      # /dev/null and no network (local git fixtures and stubs).
+      - name: Run release script tests (make test-release-scripts)
+        env:
+          GOTOOLCHAIN: local
+        run: make test-release-scripts
+
+      - name: Save Go cache
+        uses: ./.github/actions/save-go-cache
+        with:
+          key: ${{ steps.go.outputs.cache-key }}
+          cache-hit: ${{ steps.go.outputs.cache-hit }}
 
   # Mobile-emulation Playwright suite for the web chat (web/e2e/chat-mobile).
   # Fully mocked with page.route: no hub, no credentials, no secrets. Runs

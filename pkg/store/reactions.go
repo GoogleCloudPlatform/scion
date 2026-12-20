@@ -77,6 +77,7 @@ type ApplyReactionInput struct {
 	Emoji              string // canonical glyph from allowlist
 	EmojiName          string // shortcode name from allowlist
 	Actor              ReactionActor
+	Source             string                    // optional hub-internal provenance (e.g. "trigger:<trigger_id>"); written on insert only, never set by HTTP API
 	HistoryMsgBody     string                    // human-readable body for TypeReaction history row (no target content)
 	NoticeRecipients   []ReactionNoticeRecipient // optional per-recipient notices to mint in step 5
 	FlapThrottleLimit  int                       // max notices per (actor, target, recipient) per window; defaults to DefaultReactionFlapThrottleLimit
@@ -110,6 +111,7 @@ type ReactionRow struct {
 	ActorKind string
 	ActorID   string
 	ActorRef  string
+	Source    string
 	ReactedAt time.Time
 }
 

@@ -35,8 +35,9 @@ import (
 // miniConverter is a tiny kit-backed converter used to exercise kittest.
 type miniConverter struct{}
 
-func (*miniConverter) Harness() string       { return "claude" }
-func (*miniConverter) ParserVersion() string { return "claude-1" }
+func (*miniConverter) Harness() string           { return "claude" }
+func (*miniConverter) ParserVersion() string     { return "claude-1" }
+func (*miniConverter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
 
 func (m *miniConverter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
 	em, err := kit.NewEmitter(kit.Config{
@@ -213,8 +214,9 @@ type fnConverter struct {
 	fn func(ctx context.Context, in convert.Input, emit func(convert.Record) error) error
 }
 
-func (*fnConverter) Harness() string       { return "claude" }
-func (*fnConverter) ParserVersion() string { return "claude-1" }
+func (*fnConverter) Harness() string           { return "claude" }
+func (*fnConverter) ParserVersion() string     { return "claude-1" }
+func (*fnConverter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
 func (c *fnConverter) Convert(ctx context.Context, in convert.Input, emit func(convert.Record) error) error {
 	return c.fn(ctx, in, emit)
 }
@@ -566,6 +568,9 @@ type leakyUsageOnlyConverter struct{}
 
 func (*leakyUsageOnlyConverter) Harness() string       { return "claude" }
 func (*leakyUsageOnlyConverter) ParserVersion() string { return "claude-1" }
+func (*leakyUsageOnlyConverter) ATIFSchemaVersion() string {
+	return telemetrycontract.ATIFSchemaVersionV18
+}
 func (c *leakyUsageOnlyConverter) Convert(_ context.Context, in convert.Input, emit func(convert.Record) error) error {
 	em, err := kit.NewEmitter(kit.Config{
 		Harness:       c.Harness(),

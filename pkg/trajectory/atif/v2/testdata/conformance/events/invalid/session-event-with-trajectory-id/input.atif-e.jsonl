@@ -1,0 +1,2 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}
+{"type":"event","session_id":"sess-1","trajectory_id":"traj-1","event":{"event_id":"ev-1","timestamp":"2026-10-30T10:00:01Z","session":{"title":"Forbidden trajectory_id"}}}

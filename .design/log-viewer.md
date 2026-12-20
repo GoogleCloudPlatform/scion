@@ -149,24 +149,24 @@ func (s *LogQueryService) Tail(ctx context.Context, opts LogQueryOptions) (<-cha
 **Cloud Logging filter construction:**
 
 ```
-labels.agent_id = "{agentId}"
+(labels.agent_id = "{agentId}" OR labels."scion.agent.id" = "{agentId}")
 AND timestamp >= "{since}"
 AND timestamp < "{until}"
 AND severity >= {severity}
 ```
 
-The query matches across **all logs** in the project with the `agent_id` label —
-it is not scoped to a specific log ID. This ensures both hub-side logs (from
-`CloudHandler`) and agent-side logs (from the sciontool exporter's
-`scion-agents` log) are returned in a unified view.
+The query matches across the whitelisted Scion log names (`scion-server`,
+`scion-agents`, `scion-messages`, `scion-artifacts`) using a dual-label filter:
+`labels.agent_id` matches hub/broker server logs promoted by `CloudHandler`,
+while `labels."scion.agent.id"` matches agent-side OTel logs exported by
+`sciontool` to `scion-agents` (which carry resource-attribute labels rather
+than top-level `agent_id`). This returns both hub-side and agent-side logs in
+a unified view.
 
-The `labels.agent_id` filter leverages the label promotion already done by
-`CloudHandler` and `GCPHandler` — this is the most efficient query path.
-
-> **Note:** The `broker_id` should be considered as a candidate for promotion
-> to a primary Cloud Logging label. This would allow filtering by broker in
-> future iterations and provide clear provenance for entries from multi-broker
-> environments.
+> **Note:** Broker filtering likewise matches
+> `(labels.broker_id = "{brokerId}" OR labels."scion.broker.id" = "{brokerId}")`
+> so entries from both `scion-server` and `scion-agents` are retained when a
+> broker filter is active.
 
 #### 2.2 Handler Registration
 
@@ -516,22 +516,24 @@ known scion fields like `agent_id`, `grove_id`).
   The server enriches the default logger with `broker_id` once the broker ID
   is resolved during startup.
 - `BrokerID` added to `LogQueryOptions`, `BuildLogFilter()` generates
-  `labels.broker_id = "..."` filter clause, and both `/cloud-logs` and
-  `/cloud-logs/stream` endpoints accept a `broker_id` query parameter.
+  `(labels.broker_id = "..." OR labels."scion.broker.id" = "...")` filter clause,
+  and both `/cloud-logs` and `/cloud-logs/stream` endpoints accept a `broker_id`
+  query parameter.
 - Hub client `GetCloudLogsOptions` includes `BrokerID` field, and the CLI
   adds a `--broker` flag for filtering by runtime broker.
-- Web log viewer auto-discovers broker IDs from log entry labels and renders
-  a broker filter dropdown in the toolbar. The agent's own broker is seeded
-  from the agent detail response (`runtimeBrokerId`/`runtimeBrokerName`).
+- Web log viewer auto-discovers broker IDs from log entry labels (`broker_id`
+  and `scion.broker.id`) and renders a broker filter dropdown in the toolbar.
+  The agent's own broker is seeded from the agent detail response
+  (`runtimeBrokerId`/`runtimeBrokerName`).
 
 ## Decisions
 
 Resolved from review feedback:
 
-1. **Log scope:** All cloud logs related to the agent are in scope. Agent-side
-   logs flow to Cloud Logging via the sciontool exporter, so querying all logs
-   with a matching `agent_id` label provides a unified view of both hub-side
-   and agent-side activity.
+1. **Log scope:** All whitelisted Scion cloud logs related to the agent are in
+   scope. Agent-side logs flow to `scion-agents` via the sciontool OTel exporter
+   with `labels."scion.agent.id"`, while hub-side logs carry `labels.agent_id`;
+   matching both provides a unified view of hub-side and agent-side activity.
 
 2. **Log ID scoping:** Queries are **not** scoped to a specific log ID. All
    logs in the project with a matching `agent_id` label are returned, ensuring

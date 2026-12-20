@@ -43,6 +43,10 @@ var (
 	// exceeded its maximum age window.
 	ErrMessageHoldAgeExceeded = errors.New("agent message hold queue has exceeded max age")
 
+	// ErrDelegateReplyQueueFull is returned by EnqueueDelegateReply when the
+	// delegate's pending reply queue has reached its configured depth cap.
+	ErrDelegateReplyQueueFull = errors.New("delegate pending reply queue is full")
+
 	// ErrInvalidCursor is returned for every pagination cursor a list call
 	// cannot use: malformed, bound to another list, or naming no row. It
 	// wraps ErrInvalidInput, so checks for that still match; the hub maps it
@@ -638,6 +642,12 @@ type Store interface {
 	// Agent Identity Key operations (per-project display-name / slug uniqueness)
 	AgentIdentityKeyStore
 
+	// Agent Avatar operations (stable per-agent avatar assignments)
+	AgentAvatarStore
+
+	// Avatar Pack operations (installed portable family packs & template portraits)
+	AvatarPackStore
+
 	// Mutation Audit operations (Authorization Mutation Audit Phase 1I)
 	MutationAuditStore
 
@@ -677,8 +687,8 @@ type Store interface {
 	// Consumer-neutral agent rule proposals (ptone/scion#10464)
 	RuleProposalStore
 
-	// Conversation chat trigger bindings (ptone/scion#10048)
-	ChatTriggerBindingStore
+	// Project-level chat trigger source switch (ptone/scion#12066 Rev 4)
+	ChatTriggerProjectSourceStore
 
 	// Tokenomics Track 1 operational usage ledger (ptone/scion#9233)
 	UsageLedgerStore
@@ -707,6 +717,9 @@ type Store interface {
 
 	// In-place project workspace mode migrations (ptone/scion#10857)
 	ProjectWorkspaceMigrationStore
+
+	// Personal live-agent delegates and containerless pending reply queue (ptone/scion#12181)
+	PersonalDelegateStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.
@@ -2753,6 +2766,14 @@ type MessageHoldStore interface {
 	// non-Conduit path).
 	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode, maxBufferAge time.Duration) (PrepareOrHoldResult, error)
 
+	// PrepareAppDispatch atomically inspects agentID under lockAgentForHold
+	// followed by lockHoldMarker in a single transaction, checking exact
+	// project match (when projectID != ""), running/ready state, live run,
+	// idle suspension, governance AgentHold, active delivery holds, active
+	// redrive drains, and earlier held chat messages. It never reads or
+	// modifies chat message rows or clears hold markers.
+	PrepareAppDispatch(ctx context.Context, agentID, projectID string) (PrepareAppDispatchResult, error)
+
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and
 	// clears the single-use no_session proof stamp, moves the row from
@@ -4241,30 +4262,60 @@ type ScheduledEventStore interface {
 	// did not exist or was no longer in status "firing".
 	CompleteFiringScheduledEvent(ctx context.Context, id string, status string, firedAt time.Time, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
 
+	// DeferFiringScheduledEvent atomically transitions an event in status
+	// "firing" to "waiting" with retry_count=0, next_retry_at, retry_deadline_at,
+	// failure_reason, waiting_broker_id, and errMsg. Returns true when the row
+	// was still "firing" and updated, or false when another writer won first.
+	DeferFiringScheduledEvent(ctx context.Context, id string, nextRetryAt time.Time, retryDeadlineAt time.Time, failureReason string, waitingBrokerID string, errMsg string) (bool, error)
+
+	// UpdateWaitingScheduledEventRetry updates retry_count, next_retry_at,
+	// waiting_broker_id, and errMsg for an event still in status "waiting".
+	// Returns true when updated, or false if the event is no longer "waiting".
+	UpdateWaitingScheduledEventRetry(ctx context.Context, id string, retryCount int, nextRetryAt time.Time, waitingBrokerID string, errMsg string) (bool, error)
+
+	// CompleteWaitingScheduledEvent atomically transitions an event in status
+	// "waiting" to status (fired, failed, skipped, expired, or cancelled),
+	// setting fired_at, failure_reason, and errMsg, clearing next_retry_at and
+	// waiting_broker_id, and when scheduleID is non-empty (and status is not
+	// cancelled) also recording the run on that schedule in the same transaction.
+	// Returns true when the event was still "waiting" and updated.
+	CompleteWaitingScheduledEvent(ctx context.Context, id string, status string, firedAt time.Time, failureReason string, errMsg string, scheduleID string, ranAt time.Time) (bool, error)
+
+	// SupersedeWaitingScheduledEvents atomically transitions any events for
+	// scheduleID in status "waiting" to status "expired" with failure_reason
+	// "superseded" and errMsg, clearing next_retry_at and waiting_broker_id,
+	// and updates the parent schedule's error stats for each superseded row.
+	// Returns the superseded events (ordered oldest fire_at first).
+	SupersedeWaitingScheduledEvents(ctx context.Context, scheduleID string, now time.Time, errMsg string) ([]ScheduledEvent, error)
+
+	// ListWaitingScheduledEventsByBroker returns up to limit IDs of events in
+	// status "waiting" with waiting_broker_id == brokerID, ordered oldest
+	// fire_at first.
+	ListWaitingScheduledEventsByBroker(ctx context.Context, brokerID string, limit int) ([]string, error)
+
 	// ListFiringScheduledEvents returns up to limit events in status "firing"
 	// whose fired_at (or fire_at when fired_at is nil) is at or before cutoff,
 	// ordered oldest-first.
 	ListFiringScheduledEvents(ctx context.Context, cutoff time.Time, limit int) ([]ScheduledEvent, error)
 
-	// CancelScheduledEvent marks an event as cancelled.
-	// Returns ErrNotFound if the event doesn't exist or is not pending.
+	// CancelScheduledEvent marks a pending or waiting event as cancelled.
+	// Returns ErrNotFound if the event doesn't exist or is not pending/waiting.
 	CancelScheduledEvent(ctx context.Context, id string) error
 
-	// CancelScheduledEventWithReason marks a pending event as cancelled and,
-	// when reason is not empty, records it as the event's error. Like
-	// CancelScheduledEvent, it changes the event only while it is still
-	// pending, and returns ErrNotFound if the event doesn't exist or is no
-	// longer pending (for example, fired or claimed), leaving that event's
-	// status as it was.
+	// CancelScheduledEventWithReason marks a pending or waiting event as
+	// cancelled, clearing next_retry_at and waiting_broker_id, and when reason
+	// is not empty, records it as the event's error. Returns ErrNotFound if the
+	// event doesn't exist or is no longer pending/waiting.
 	CancelScheduledEventWithReason(ctx context.Context, id string, reason string) error
 
 	// ListScheduledEvents returns events matching the filter criteria.
 	ListScheduledEvents(ctx context.Context, filter ScheduledEventFilter, opts ListOptions) (*ListResult[ScheduledEvent], error)
 
-	// PurgeOldScheduledEvents removes completed events (excluding pending and
-	// firing) before cutoff: fired_at before cutoff, or, for an event with no
-	// fired_at (a cancelled one), created before cutoff. The scheduled exec
-	// run of each removed event is removed in the same transaction, first.
+	// PurgeOldScheduledEvents removes completed events (excluding pending,
+	// firing, and waiting) before cutoff: fired_at before cutoff, or, for an
+	// event with no fired_at (a cancelled one), created before cutoff. The
+	// scheduled exec run of each removed event is removed in the same
+	// transaction, first.
 	PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error)
 }
 
@@ -4470,6 +4521,11 @@ type ScheduleStore interface {
 
 	// ListDueSchedules returns active schedules whose next_run_at has passed.
 	ListDueSchedules(ctx context.Context, now time.Time) ([]Schedule, error)
+
+	// ClaimScheduleWakeFailureNotifyCooldown atomically claims the per-schedule
+	// wake-failure notification cooldown when last_wake_failure_notified_at is
+	// NULL or <= now-cooldown, updating it to now. Returns true if claimed.
+	ClaimScheduleWakeFailureNotifyCooldown(ctx context.Context, scheduleID string, now time.Time, cooldown time.Duration) (bool, error)
 }
 
 // =============================================================================
@@ -6442,4 +6498,117 @@ type ProjectAppBindingStore interface {
 
 	// DeleteProjectAppBinding deletes the binding for projectID (idempotent on ErrNotFound).
 	DeleteProjectAppBinding(ctx context.Context, projectID string) error
+}
+
+// Personal delegate kinds and pending reply states (ptone/scion#12181).
+const (
+	PersonalDelegateKindLiveAgent = "live_agent"
+
+	DelegateReplyStatePending      = "pending"
+	DelegateReplyStatePresented    = "presented"
+	DelegateReplyStateAcknowledged = "acknowledged"
+	DelegateReplyStateRevoked      = "revoked"
+
+	// DefaultMaxDelegatePendingReplies bounds containerless pending reply
+	// queue depth per owner/delegate so a runaway agent cannot exhaust Hub
+	// storage or session buffers.
+	DefaultMaxDelegatePendingReplies = 100
+
+	// DefaultDelegatePendingReplyTTL is the maximum age of an unacknowledged
+	// delegate pending reply before it is expired to revoked so stale or
+	// inaccessible replies cannot permanently wedge a delegate's queue.
+	DefaultDelegatePendingReplyTTL = 24 * time.Hour
+
+	// DefaultDelegateSettledReplyRetention is how long settled (acknowledged or
+	// revoked) delegate reply rows are retained before pruning.
+	DefaultDelegateSettledReplyRetention = 7 * 24 * time.Hour
+)
+
+// PersonalDelegate represents a user-owned, containerless personal delegate
+// principal (one stable record per owning user).
+type PersonalDelegate struct {
+	ID          string            `json:"id"`
+	OwnerUserID string            `json:"ownerUserId"`
+	Kind        string            `json:"kind"`
+	DisplayName string            `json:"displayName"`
+	Config      map[string]string `json:"config,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
+}
+
+// DelegatePendingReply represents an agent reply durably persisted for
+// containerless delivery to a user's personal delegate.
+type DelegatePendingReply struct {
+	ID              string     `json:"id"`
+	DelegateID      string     `json:"delegateId"`
+	OwnerUserID     string     `json:"ownerUserId"`
+	ConversationID  string     `json:"conversationId"`
+	MessageID       string     `json:"messageId"`
+	SenderAgentID   string     `json:"senderAgentId"`
+	SenderAgentSlug string     `json:"senderAgentSlug"`
+	ProjectID       string     `json:"projectId,omitempty"`
+	State           string     `json:"state"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
+	AcknowledgedAt  *time.Time `json:"acknowledgedAt,omitempty"`
+}
+
+// PersonalDelegateStore persists user-owned personal delegates and their
+// bounded containerless pending reply queues.
+type PersonalDelegateStore interface {
+	// GetOrCreatePersonalDelegate returns the one stable personal delegate
+	// owned by ownerUserID, creating it idempotently if absent.
+	GetOrCreatePersonalDelegate(ctx context.Context, ownerUserID string) (*PersonalDelegate, error)
+
+	// GetPersonalDelegate returns the personal delegate with the given ID, or
+	// ErrNotFound if absent.
+	GetPersonalDelegate(ctx context.Context, delegateID string) (*PersonalDelegate, error)
+
+	// GetPersonalDelegateByOwner returns the personal delegate owned by
+	// ownerUserID, or ErrNotFound if absent.
+	GetPersonalDelegateByOwner(ctx context.Context, ownerUserID string) (*PersonalDelegate, error)
+
+	// DeletePersonalDelegateByOwner deletes the personal delegate owned by
+	// ownerUserID (idempotent when absent).
+	DeletePersonalDelegateByOwner(ctx context.Context, ownerUserID string) error
+
+	// EnqueueDelegateReply durably persists a pending reply for a delegate.
+	// When maxPending > 0 and the delegate already has at least maxPending
+	// active (pending or presented) replies, returns ErrDelegateReplyQueueFull.
+	EnqueueDelegateReply(ctx context.Context, reply *DelegatePendingReply, maxPending int) error
+
+	// ListDelegatePendingReplies returns active (pending or presented) replies
+	// for delegateID in arrival order (created_at ASC), capped by limit (<= 0
+	// defaults to DefaultMaxDelegatePendingReplies).
+	ListDelegatePendingReplies(ctx context.Context, delegateID string, limit int) ([]DelegatePendingReply, error)
+
+	// GetDelegatePendingReply returns a single delegate reply by ID, or
+	// ErrNotFound if absent.
+	GetDelegatePendingReply(ctx context.Context, replyID string) (*DelegatePendingReply, error)
+
+	// MarkDelegateReplyPresented transitions a pending reply to presented and
+	// records presented_at. Idempotent if already presented; returns
+	// ErrNotFound if absent or already acknowledged/revoked.
+	MarkDelegateReplyPresented(ctx context.Context, replyID string, at time.Time) error
+
+	// AckDelegateReply transitions a pending or presented reply to acknowledged
+	// and records acknowledged_at. Idempotent if already acknowledged; returns
+	// ErrNotFound if absent or revoked.
+	AckDelegateReply(ctx context.Context, replyID string, at time.Time) error
+
+	// PurgeDelegateRepliesByOwner deletes all pending/presented replies owned
+	// by ownerUserID (used on user suspension and deletion) and returns the
+	// number of deleted rows.
+	PurgeDelegateRepliesByOwner(ctx context.Context, ownerUserID string) (int, error)
+
+	// SweepDelegateReplies expires active (pending or presented) replies older
+	// than pendingTTL to state "revoked" and deletes settled (acknowledged or
+	// revoked) replies older than settledRetention for delegateID (or across
+	// all delegates when delegateID is empty).
+	SweepDelegateReplies(ctx context.Context, delegateID string, now time.Time, pendingTTL, settledRetention time.Duration) (expired int, pruned int, err error)
+
+	// ConversationHasDelegateMessage reports whether conversationID contains at
+	// least one persisted message sent by delegate:<delegateID>. Used to
+	// enforce the Phase 1 reply-only invariant on delegate DMs.
+	ConversationHasDelegateMessage(ctx context.Context, conversationID, delegateID string) (bool, error)
 }

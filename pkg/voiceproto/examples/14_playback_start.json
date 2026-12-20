@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "type": "playback.start",
+  "epoch": 1,
+  "playback_id": "pb_01JREPLY000000000000000001",
+  "stream_id": 101,
+  "generation": 1,
+  "message_ids": [
+    "msg_01JREPLY000000000000000001"
+  ],
+  "kind": "reply",
+  "audio": {
+    "encoding": "pcm16",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_duration_ms": 20
+  },
+  "total_frames": 30,
+  "start_seq": 0
+}

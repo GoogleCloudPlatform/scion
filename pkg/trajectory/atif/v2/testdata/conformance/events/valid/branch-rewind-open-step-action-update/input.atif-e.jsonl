@@ -1,0 +1,5 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-1","seq":1,"timestamp":"2026-10-30T10:00:01Z","step":{"source":"user","content":[{"text":"run tests"}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-2","seq":2,"timestamp":"2026-10-30T10:00:02Z","step":{"source":"agent","content":[{"action_id":"a1"}],"actions":[{"action_id":"a1","type":"tool","name":"Bash"}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-3","seq":3,"timestamp":"2026-10-30T10:00:03Z","step":{"source":"agent","content":[{"text":"aborted chunk"}],"stop_reason":"cancelled"}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-4","seq":4,"timestamp":"2026-10-30T10:00:04Z","branch":{"after_event_id":"ev-2","reason":"retry"},"step":{"source":"agent","actions":[{"action_id":"a1","arguments":{"command":"pytest"},"canonical":{"shell_command":{"command":"pytest"}}}],"stop_reason":"tools"}}}

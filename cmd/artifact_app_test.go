@@ -1,0 +1,460 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testAppArtifactID = "5f1c2d3e-6b1a-4c55-9f3e-0d6e7a1b2c3d"
+	testAppRequestID  = "9a8b7c6d-1234-4abc-8def-0123456789ab"
+)
+
+// stubAppArtifactService records finalize and app-request calls for unit tests.
+type stubAppArtifactService struct {
+	hubclient.ArtifactService
+	getReqResp    *hubclient.ArtifactAppRequest
+	getReqErr     error
+	respondResp   *hubclient.ArtifactAppRespondReceipt
+	respondErr    error
+	gotArtifactID string
+	gotRequestID  string
+	gotRespondReq *hubclient.ArtifactAppRespondRequest
+}
+
+func (s *stubAppArtifactService) GetAppRequest(_ context.Context, id, requestID string) (*hubclient.ArtifactAppRequest, error) {
+	s.gotArtifactID = id
+	s.gotRequestID = requestID
+	return s.getReqResp, s.getReqErr
+}
+
+func (s *stubAppArtifactService) RespondAppRequest(_ context.Context, id, requestID string, req *hubclient.ArtifactAppRespondRequest) (*hubclient.ArtifactAppRespondReceipt, error) {
+	s.gotArtifactID = id
+	s.gotRequestID = requestID
+	s.gotRespondReq = req
+	return s.respondResp, s.respondErr
+}
+
+func writeTestAppBundle(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><html><body>Dashboard</body></html>"), 0o644))
+	manifest := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"type":"string","maxLength":2000}}}]}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-app.json"), []byte(manifest), 0o644))
+	return dir
+}
+
+func TestArtifactPublishApp_FinalizeOptIn(t *testing.T) {
+	dir := writeTestAppBundle(t)
+
+	for _, tc := range []struct {
+		name         string
+		appFlag      bool
+		versionOf    string
+		wantFinalize string
+	}{
+		{
+			name:         "bundle with scion-app.json and --app sends app:true",
+			appFlag:      true,
+			wantFinalize: `{"app":true}`,
+		},
+		{
+			name:         "bundle with scion-app.json without --app sends empty finalize body",
+			appFlag:      false,
+			wantFinalize: "",
+		},
+		{
+			name:         "version-of bundle with --app sends app:true",
+			appFlag:      true,
+			versionOf:    artifacts.FormatRef(testAppArtifactID, 0),
+			wantFinalize: `{"app":true}`,
+		},
+		{
+			name:         "version-of bundle without --app sends empty finalize body",
+			appFlag:      false,
+			versionOf:    artifacts.FormatRef(testAppArtifactID, 0),
+			wantFinalize: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var finalizeBody string
+			var finalizeCalled bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID:
+					_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":1,"entry":"index.html","files":[]}}`)
+				case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/artifacts" || r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID+"/versions"):
+					_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":2},"upload":{"required":["index.html","scion-app.json"]}}`)
+				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/"+testAppArtifactID+"/versions/2/files/"):
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID+"/versions/2/finalize":
+					finalizeCalled = true
+					b, _ := io.ReadAll(r.Body)
+					finalizeBody = string(b)
+					_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":2},"version":{"seq":2}}`)
+				default:
+					http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			c, err := hubclient.New(srv.URL)
+			require.NoError(t, err)
+
+			var out, errOut bytes.Buffer
+			opts := bundlePublishOptions{
+				Title: "Q4 dashboard",
+				Scope: "proj-1",
+				App:   tc.appFlag,
+			}
+			if tc.versionOf != "" {
+				err = publishVersionOf(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, tc.versionOf, opts)
+			} else {
+				err = publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, opts)
+			}
+			require.NoError(t, err)
+			assert.True(t, finalizeCalled, "expected finalize endpoint to be called")
+			if tc.wantFinalize == "" {
+				assert.Empty(t, finalizeBody, "finalize body must be empty when --app is false")
+			} else {
+				assert.JSONEq(t, tc.wantFinalize, finalizeBody)
+			}
+		})
+	}
+}
+
+func TestArtifactPublishApp_RejectsUnsupportedModes(t *testing.T) {
+	singleFile := filepath.Join(t.TempDir(), "index.html")
+	require.NoError(t, os.WriteFile(singleFile, []byte("<html></html>"), 0o644))
+	bundleDir := writeTestAppBundle(t)
+
+	settings := &config.Settings{
+		Hub: &config.HubClientConfig{
+			ProjectID: "proj-1",
+		},
+	}
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	c, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	origTitle, origKey, origNote, origEntry := artifactPublishTitle, artifactPublishKey, artifactPublishNote, artifactPublishEntry
+	origReview, origOf, origExp, origApp := artifactPublishReview, artifactPublishOf, artifactPublishExpiresIn, artifactPublishApp
+	t.Cleanup(func() {
+		artifactPublishTitle, artifactPublishKey, artifactPublishNote, artifactPublishEntry = origTitle, origKey, origNote, origEntry
+		artifactPublishReview, artifactPublishOf, artifactPublishExpiresIn, artifactPublishApp = origReview, origOf, origExp, origApp
+	})
+
+	cases := []struct {
+		name      string
+		target    string
+		review    string
+		key       string
+		wantError string
+	}{
+		{
+			name:      "attachment reference",
+			target:    "scion://attachment/" + testAppArtifactID,
+			wantError: "--app cannot be used with an attachment reference",
+		},
+		{
+			name:      "review version",
+			target:    bundleDir,
+			review:    artifacts.FormatRef(testAppArtifactID, 0),
+			wantError: "--app cannot be used with --review",
+		},
+		{
+			name:      "inline single file",
+			target:    singleFile,
+			wantError: "--app requires a folder bundle",
+		},
+		{
+			name:      "single file with key",
+			target:    singleFile,
+			key:       "my-key",
+			wantError: "--app requires a folder bundle",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits = 0
+			artifactPublishTitle = ""
+			artifactPublishKey = tc.key
+			artifactPublishNote = ""
+			artifactPublishEntry = ""
+			artifactPublishReview = tc.review
+			artifactPublishOf = ""
+			artifactPublishExpiresIn = ""
+			artifactPublishApp = true
+
+			cmd := &cobra.Command{}
+			cmd.SetContext(context.Background())
+			err := publishArtifactCmd(cmd, settings, c, srv.URL, tc.target)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+			assert.Zero(t, hits, "must reject unsupported --app combination before calling Hub")
+		})
+	}
+}
+
+func TestArtifactAppGet(t *testing.T) {
+	t.Run("active request text output", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			getReqResp: &hubclient.ArtifactAppRequest{
+				ID:       testAppRequestID,
+				Seq:      1,
+				Action:   "explainVariance",
+				Input:    json.RawMessage(`{"quarter": "Q4"}`),
+				State:    "sent",
+				Revision: 2,
+				Deadline: "2026-12-19T20:30:00Z",
+			},
+		}
+		var out bytes.Buffer
+		err := getArtifactAppRequest(context.Background(), svc, &out, "scion://artifact/"+testAppArtifactID, testAppRequestID, false)
+		require.NoError(t, err)
+		assert.Equal(t, testAppArtifactID, svc.gotArtifactID)
+		assert.Equal(t, testAppRequestID, svc.gotRequestID)
+		assert.Contains(t, out.String(), "ID:        "+testAppRequestID)
+		assert.Contains(t, out.String(), "Artifact:  scion://artifact/"+testAppArtifactID+"@1")
+		assert.Contains(t, out.String(), "State:     sent")
+		assert.Contains(t, out.String(), "Action:    explainVariance")
+		assert.Contains(t, out.String(), `Input:     {"quarter":"Q4"}`)
+	})
+
+	t.Run("active request json output", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			getReqResp: &hubclient.ArtifactAppRequest{
+				ID:       testAppRequestID,
+				Seq:      1,
+				Action:   "explainVariance",
+				Input:    json.RawMessage(`{"quarter":"Q4"}`),
+				State:    "sent",
+				Revision: 2,
+				Deadline: "2026-12-19T20:30:00Z",
+			},
+		}
+		var out bytes.Buffer
+		err := getArtifactAppRequest(context.Background(), svc, &out, testAppArtifactID, testAppRequestID, true)
+		require.NoError(t, err)
+		var decoded hubclient.ArtifactAppRequest
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+		assert.Equal(t, testAppRequestID, decoded.ID)
+		assert.Equal(t, "explainVariance", decoded.Action)
+		assert.JSONEq(t, `{"quarter":"Q4"}`, string(decoded.Input))
+	})
+
+	t.Run("rejects versioned artifact ref", func(t *testing.T) {
+		svc := &stubAppArtifactService{}
+		var out bytes.Buffer
+		err := getArtifactAppRequest(context.Background(), svc, &out, "scion://artifact/"+testAppArtifactID+"@1", testAppRequestID, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "@<seq>")
+	})
+
+	t.Run("surfaces non-2xx API error", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			getReqErr: &apiclient.APIError{StatusCode: http.StatusConflict, Code: "conflict", Message: "request is not in active delivery"},
+		}
+		var out bytes.Buffer
+		err := getArtifactAppRequest(context.Background(), svc, &out, testAppArtifactID, testAppRequestID, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "conflict")
+	})
+}
+
+func TestArtifactAppRespond(t *testing.T) {
+	t.Run("stdin result JSON", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			respondResp: &hubclient.ArtifactAppRespondReceipt{
+				ID:          testAppRequestID,
+				Seq:         1,
+				State:       "completed",
+				Revision:    3,
+				CompletedAt: "2026-12-19T20:26:00Z",
+			},
+		}
+		in := strings.NewReader(`{"result":{"explanation":"Q4 actual (120 seats) exceeded plan (100 seats) by 20 seats."}}`)
+		var out bytes.Buffer
+		err := respondArtifactAppRequest(context.Background(), svc, in, &out, testAppArtifactID, testAppRequestID, "", false)
+		require.NoError(t, err)
+		require.NotNil(t, svc.gotRespondReq)
+		assert.Empty(t, svc.gotRespondReq.Error)
+		assert.JSONEq(t, `{"explanation":"Q4 actual (120 seats) exceeded plan (100 seats) by 20 seats."}`, string(svc.gotRespondReq.Result))
+		assert.Contains(t, out.String(), "State:     completed")
+	})
+
+	t.Run("stdin cannot_answer JSON with json output", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			respondResp: &hubclient.ArtifactAppRespondReceipt{
+				ID:       testAppRequestID,
+				Seq:      1,
+				State:    "failed",
+				Revision: 3,
+			},
+		}
+		in := strings.NewReader(`{"error":"cannot_answer"}`)
+		var out bytes.Buffer
+		err := respondArtifactAppRequest(context.Background(), svc, in, &out, testAppArtifactID, testAppRequestID, "", true)
+		require.NoError(t, err)
+		require.NotNil(t, svc.gotRespondReq)
+		assert.Equal(t, "cannot_answer", svc.gotRespondReq.Error)
+		assert.Empty(t, svc.gotRespondReq.Result)
+		var decoded hubclient.ArtifactAppRespondReceipt
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+		assert.Equal(t, "failed", decoded.State)
+	})
+
+	t.Run("convenience --error flag without stdin", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			respondResp: &hubclient.ArtifactAppRespondReceipt{
+				ID:       testAppRequestID,
+				Seq:      1,
+				State:    "failed",
+				Revision: 3,
+			},
+		}
+		var out bytes.Buffer
+		err := respondArtifactAppRequest(context.Background(), svc, nil, &out, testAppArtifactID, testAppRequestID, "cannot_answer", false)
+		require.NoError(t, err)
+		require.NotNil(t, svc.gotRespondReq)
+		assert.Equal(t, "cannot_answer", svc.gotRespondReq.Error)
+	})
+
+	t.Run("invalid payloads rejected before HTTP call", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			stdin   string
+			errFlag string
+			want    string
+		}{
+			{name: "empty stdin", stdin: "   \n", want: "response JSON required"},
+			{name: "malformed json", stdin: "{not json", want: "invalid response JSON"},
+			{name: "unknown field", stdin: `{"result":{},"extra":1}`, want: "invalid response JSON"},
+			{name: "both result and error", stdin: `{"result":{},"error":"cannot_answer"}`, want: `exactly one of "result" or "error"`},
+			{name: "neither result nor error", stdin: `{}`, want: `exactly one of "result" or "error"`},
+			{name: "result is array", stdin: `{"result":[]}`, want: `"result" must be a JSON object`},
+			{name: "result is null", stdin: `{"result":null}`, want: `"result" must be a JSON object`},
+			{name: "unknown error code", stdin: `{"error":"other"}`, want: `"error" must be "cannot_answer"`},
+			{name: "trailing garbage", stdin: `{"error":"cannot_answer"}{}`, want: "trailing data"},
+			{name: "invalid --error flag", errFlag: "bad_code", want: `--error must be "cannot_answer"`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &stubAppArtifactService{}
+				var out bytes.Buffer
+				err := respondArtifactAppRequest(context.Background(), svc, strings.NewReader(tc.stdin), &out, testAppArtifactID, testAppRequestID, tc.errFlag, false)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+				assert.Nil(t, svc.gotRespondReq)
+			})
+		}
+	})
+
+	t.Run("surfaces non-2xx API error", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			respondErr: &apiclient.APIError{StatusCode: http.StatusBadRequest, Code: "invalid_output", Message: "response result failed output schema validation"},
+		}
+		in := strings.NewReader(`{"result":{"wrong":"field"}}`)
+		var out bytes.Buffer
+		err := respondArtifactAppRequest(context.Background(), svc, in, &out, testAppArtifactID, testAppRequestID, "", false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid_output")
+	})
+}
+
+func TestArtifactAppModesAndWindowsGate(t *testing.T) {
+	// Approved agentAllowed entries.
+	assert.True(t, agentAllowed["artifact.app"])
+	assert.True(t, agentAllowed["artifact.app.get"])
+	assert.True(t, agentAllowed["artifact.app.respond"])
+
+	// Approved windowsAllowed omission (container-only agent commands).
+	assert.False(t, windowsAllowed["artifact.app"])
+	assert.False(t, windowsAllowed["artifact.app.get"])
+	assert.False(t, windowsAllowed["artifact.app.respond"])
+
+	// Registered on rootCmd.
+	for _, path := range [][]string{
+		{"artifact", "app"},
+		{"artifact", "app", "get"},
+		{"artifact", "app", "respond"},
+	} {
+		cmd, _, err := rootCmd.Find(path)
+		require.NoError(t, err, "path %v should be registered", path)
+		assert.Equal(t, path[len(path)-1], cmd.Name())
+	}
+
+	// Available in both human and agent modes.
+	for _, mode := range []CLIMode{ModeHuman, ModeAgent} {
+		root := &cobra.Command{Use: "scion"}
+		art := &cobra.Command{Use: "artifact", Long: artifactCmd.Long}
+		app := &cobra.Command{Use: "app"}
+		app.AddCommand(&cobra.Command{Use: "get"}, &cobra.Command{Use: "respond"})
+		art.AddCommand(app)
+		root.AddCommand(art)
+
+		applyModeRestrictions(root, mode)
+		names := collectCommandNames(root)
+		assert.True(t, slices.Contains(names, "artifact.app"), "artifact.app in %s mode", mode)
+		assert.True(t, slices.Contains(names, "artifact.app.get"), "artifact.app.get in %s mode", mode)
+		assert.True(t, slices.Contains(names, "artifact.app.respond"), "artifact.app.respond in %s mode", mode)
+		assert.True(t, containsLine(art.Long, "scion artifact app [get|respond]"))
+	}
+
+	// Refused by Windows platform gate.
+	root := &cobra.Command{Use: "scion"}
+	art := &cobra.Command{Use: "artifact", Long: artifactCmd.Long}
+	app := &cobra.Command{Use: "app"}
+	appGet := &cobra.Command{Use: "get"}
+	appRespond := &cobra.Command{Use: "respond"}
+	app.AddCommand(appGet, appRespond)
+	art.AddCommand(app)
+	root.AddCommand(art)
+
+	applyPlatformRestrictions(root, "windows")
+	assert.Error(t, windowsRefusal(app))
+	assert.Error(t, windowsRefusal(appGet))
+	assert.Error(t, windowsRefusal(appRespond))
+	assert.True(t, app.Hidden)
+	assert.True(t, appGet.Hidden)
+	assert.True(t, appRespond.Hidden)
+}

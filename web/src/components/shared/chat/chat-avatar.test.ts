@@ -104,6 +104,7 @@ describe('ScionChatAvatar image error fallback', () => {
     const img = el.shadowRoot?.querySelector('img');
     expect(img).not.toBeNull();
     expect(img?.getAttribute('src')).toBe('https://graph.microsoft.com/v1.0/me/photo/$value');
+    expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer');
 
     img?.dispatchEvent(new Event('error'));
     await el.updateComplete;

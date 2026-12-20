@@ -217,6 +217,33 @@ describe('scion-review-note-dialog', () => {
     expect(overlayClicks).toEqual([1]);
     expect(slDialog.hasAttribute('open')).toBe(false);
   });
+
+  it('invokes onDismiss with trimmed draft text when askHTML is dismissed with non-empty text', async () => {
+    const el = await mount();
+    const onDismiss = vi.fn();
+    const pending = el.askHTML({
+      title: 'Add comment',
+      note: '',
+      onDismiss,
+    });
+    await el.updateComplete;
+
+    const textarea = el.shadowRoot!.querySelector('textarea')!;
+    textarea.value = '  Keep this text  ';
+    textarea.dispatchEvent(new Event('input'));
+
+    el.shadowRoot!.querySelector('sl-dialog')!.dispatchEvent(new CustomEvent('sl-request-close'));
+    await expect(pending).resolves.toBeNull();
+    expect(onDismiss).toHaveBeenCalledWith({ body: 'Keep this text', mentions: [] });
+
+    // Empty dismissal does not invoke onDismiss.
+    onDismiss.mockClear();
+    const pendingEmpty = el.askHTML({ title: 'Add comment', note: '', onDismiss });
+    await el.updateComplete;
+    el.shadowRoot!.querySelector('sl-dialog')!.dispatchEvent(new CustomEvent('sl-request-close'));
+    await expect(pendingEmpty).resolves.toBeNull();
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
 });
 
 describe('scion-review-note-dialog: visualViewport mobile keyboard tracking', () => {

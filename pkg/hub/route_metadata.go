@@ -408,6 +408,22 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/exec-container", RouteID: "users.me.execContainer",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/delegate": {
+		Pattern: "/api/v1/delegate", RouteID: "delegate.get",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/messages": {
+		Pattern: "/api/v1/delegate/messages", RouteID: "delegate.messages.send",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/replies": {
+		Pattern: "/api/v1/delegate/replies", RouteID: "delegate.replies.list",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/replies/": {
+		Pattern: "/api/v1/delegate/replies/", RouteID: "delegate.replies.ack",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/users/me/decisions": {
 		Pattern: "/api/v1/users/me/decisions", RouteID: "users.me.decisions",
 		Classification: RouteAuthenticated,
@@ -566,6 +582,15 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RoutePolicy,
 		Permission:     "agent.read", Resource: "agent", Action: "read",
 	},
+	// -------------------------------------------------------------------------
+	// Voice Mode WebSocket endpoint (ptone/scion#12199)
+	// Human interactive session only; gated by hub.voice_mode.
+	// -------------------------------------------------------------------------
+	"/api/v1/voice/ws": {
+		Pattern: "/api/v1/voice/ws", RouteID: "voice.ws",
+		Classification: RouteAuthenticated,
+	},
+
 	"/api/v1/agents/": {
 		Pattern: "/api/v1/agents/", RouteID: "agents.byId",
 		Classification: RoutePolicy,
@@ -1393,6 +1418,38 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 	"/api/v1/admin/pricing/import": {
 		Pattern: "/api/v1/admin/pricing/import", RouteID: "admin.pricing.import",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+
+	// -------------------------------------------------------------------------
+	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete)
+	// -------------------------------------------------------------------------
+	"GET /api/v1/avatars/catalog": {
+		Pattern: "GET /api/v1/avatars/catalog", RouteID: "avatars.catalog",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/avatars/packs/{id}/export": {
+		Pattern: "GET /api/v1/avatars/packs/{id}/export", RouteID: "avatars.packs.export",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/admin/avatar-packs": {
+		Pattern: "GET /api/v1/admin/avatar-packs", RouteID: "admin.avatarPacks.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"POST /api/v1/admin/avatar-packs/stage": {
+		Pattern: "POST /api/v1/admin/avatar-packs/stage", RouteID: "admin.avatarPacks.stage",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+	"POST /api/v1/admin/avatar-packs/install": {
+		Pattern: "POST /api/v1/admin/avatar-packs/install", RouteID: "admin.avatarPacks.install",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+	"DELETE /api/v1/admin/avatar-packs/{id}": {
+		Pattern: "DELETE /api/v1/admin/avatar-packs/{id}", RouteID: "admin.avatarPacks.delete",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 	},

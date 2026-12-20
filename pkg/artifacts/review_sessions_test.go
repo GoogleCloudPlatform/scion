@@ -861,3 +861,31 @@ func TestTouchReviewSessionReturnsNotFoundWhenDeletedConcurrently(t *testing.T) 
 		t.Fatalf("ghost session persisted after concurrent delete: len=%d err=%v", len(sessions), err)
 	}
 }
+
+func TestReadableOpenReviewsUsesServiceClock(t *testing.T) {
+	f, _, id := newOpenReviewFixture(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	f.svc.nowFn = func() time.Time { return now }
+
+	artExp := now.Add(24 * time.Hour)
+	if _, err := f.db.Exec(`UPDATE artifact SET expires_at = ? WHERE id = ?`, artExp.Format(sqliteTimeLayout), id); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b, ok := f.svc.backend()
+	if !ok {
+		t.Fatal("backend unavailable")
+	}
+	a, err := f.store.GetArtifact(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviews := []openReview{{kind: userU.kind, id: userU.ref, ref: PrincipalRef(userU.kind, userU.ref)}}
+	if kept := f.svc.readableOpenReviews(ctx, b, a, reviews); len(kept) != 1 {
+		t.Fatalf("readableOpenReviews before artExp = %d, want 1", len(kept))
+	}
+	now = artExp
+	if kept := f.svc.readableOpenReviews(ctx, b, a, reviews); len(kept) != 0 {
+		t.Fatalf("readableOpenReviews at artExp = %d, want 0", len(kept))
+	}
+}

@@ -72,6 +72,8 @@ const (
 	FieldRunCount = "run_count"
 	// FieldErrorCount holds the string denoting the error_count field in the database.
 	FieldErrorCount = "error_count"
+	// FieldLastWakeFailureNotifiedAt holds the string denoting the last_wake_failure_notified_at field in the database.
+	FieldLastWakeFailureNotifiedAt = "last_wake_failure_notified_at"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
 	FieldCreatedBy = "created_by"
 	// FieldCreated holds the string denoting the created field in the database.
@@ -114,6 +116,7 @@ var Columns = []string{
 	FieldLastRunError,
 	FieldRunCount,
 	FieldErrorCount,
+	FieldLastWakeFailureNotifiedAt,
 	FieldCreatedBy,
 	FieldCreated,
 	FieldUpdated,
@@ -315,6 +318,11 @@ func ByRunCount(opts ...sql.OrderTermOption) OrderOption {
 // ByErrorCount orders the results by the error_count field.
 func ByErrorCount(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldErrorCount, opts...).ToFunc()
+}
+
+// ByLastWakeFailureNotifiedAt orders the results by the last_wake_failure_notified_at field.
+func ByLastWakeFailureNotifiedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldLastWakeFailureNotifiedAt, opts...).ToFunc()
 }
 
 // ByCreatedBy orders the results by the created_by field.

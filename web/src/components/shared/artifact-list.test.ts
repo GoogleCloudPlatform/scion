@@ -85,7 +85,7 @@ describe('artifact list', () => {
     window.history.replaceState({}, '', '/');
   });
 
-  it('shows rows with version, owner and the review badge, and pages with Load more', async () => {
+  it('shows rows with version, owner and the review badge, and pages with next and previous', async () => {
     const { el, urls } = await mountList({
       'cursor=c1': { artifacts: [item('c')] },
       'mine=1': {
@@ -104,14 +104,22 @@ describe('artifact list', () => {
       '/projects/p-1/artifacts/a'
     );
 
-    const more = el.shadowRoot!.querySelector('.more sl-button') as HTMLElement;
-    more.click();
+    const prev = el.shadowRoot!.querySelector('.pagination-prev') as HTMLElement;
+    const next = el.shadowRoot!.querySelector('.pagination-next') as HTMLElement;
+    expect(prev.hasAttribute('disabled')).toBe(true);
+    expect(next.hasAttribute('disabled')).toBe(false);
+
+    next.click();
     for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 0));
       await el.updateComplete;
     }
     expect(urls).toContain('/api/v1/artifacts?mine=1&scope=p-1&cursor=c1');
-    expect(el.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(3);
+    const page2Rows = el.shadowRoot!.querySelectorAll('tbody tr');
+    expect(page2Rows).toHaveLength(1);
+    expect(page2Rows[0].textContent).toContain('Title c');
+    expect(el.shadowRoot!.querySelector('.pagination-prev')!.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(true);
   });
 
   it('S1: a row whose owner was deleted has the Owner deleted badge and a struck owner', async () => {
@@ -361,7 +369,125 @@ describe('artifact list paging', () => {
     expect(el.shadowRoot!.querySelectorAll('tbody tr')).toHaveLength(1);
   });
 
-  it('drops a Load more still in flight when a new filter query is committed', async () => {
+  it('navigates next and previous through multiple pages via cursor stack and disables at boundaries', async () => {
+    const { el, urls } = await mountList({
+      'cursor=c2': { artifacts: [item('p3')] },
+      'cursor=c1': { artifacts: [item('p2')], nextCursor: 'c2' },
+      'mine=1': { artifacts: [item('p1')], nextCursor: 'c1' },
+    });
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+    };
+    const prev = (): HTMLElement => el.shadowRoot!.querySelector('.pagination-prev') as HTMLElement;
+    const next = (): HTMLElement => el.shadowRoot!.querySelector('.pagination-next') as HTMLElement;
+
+    expect(prev().hasAttribute('disabled')).toBe(true);
+    expect(next().hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+
+    // Page 1 -> Page 2
+    next().click();
+    await settle();
+    expect(el.shadowRoot!.textContent).toContain('Title p2');
+    expect(el.shadowRoot!.textContent).not.toContain('Title p1');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBe('c1');
+
+    // Page 2 -> Page 3 (end of list)
+    next().click();
+    await settle();
+    expect(el.shadowRoot!.textContent).toContain('Title p3');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 3');
+    expect(prev().hasAttribute('disabled')).toBe(false);
+    expect(next().hasAttribute('disabled')).toBe(true);
+
+    // Page 3 -> Page 2
+    prev().click();
+    await settle();
+    expect(el.shadowRoot!.textContent).toContain('Title p2');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+
+    // Page 2 -> Page 1
+    prev().click();
+    await settle();
+    expect(el.shadowRoot!.textContent).toContain('Title p1');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(prev().hasAttribute('disabled')).toBe(true);
+    expect(next().hasAttribute('disabled')).toBe(false);
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
+    expect(urls.at(-1)).toBe('/api/v1/artifacts?mine=1&scope=p-1');
+  });
+
+  it('resets to page 1 and clears the cursor stack on page size or filter change', async () => {
+    const { el, urls } = await mountList({
+      'cursor=c1': { artifacts: [item('p2')], nextCursor: 'c2' },
+      'mine=1': { artifacts: [item('p1')], nextCursor: 'c1' },
+    });
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+    };
+    const prev = (): HTMLElement => el.shadowRoot!.querySelector('.pagination-prev') as HTMLElement;
+    const next = (): HTMLElement => el.shadowRoot!.querySelector('.pagination-next') as HTMLElement;
+
+    // Move to page 2.
+    next().click();
+    await settle();
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+
+    // Change page size -> page 1, limit=25, cursor cleared.
+    const select = el.shadowRoot!.querySelector('.pagination-size-select') as HTMLElement & {
+      value: string;
+    };
+    select.value = '25';
+    select.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await settle();
+    expect(urls.at(-1)).toBe('/api/v1/artifacts?mine=1&scope=p-1&limit=25');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(prev().hasAttribute('disabled')).toBe(true);
+    expect(new URLSearchParams(window.location.search).get('limit')).toBe('25');
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
+
+    // Move to page 2 again, then toggle filter -> page 1, cursor cleared, limit=25 preserved.
+    next().click();
+    await settle();
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+    const sharedChip = Array.from(
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.filter-chip')
+    ).find((c) => c.textContent?.includes('Shared with this project'))!;
+    sharedChip.click();
+    await settle();
+    const lastParams = new URL(urls.at(-1)!, 'http://x').searchParams;
+    expect(lastParams.get('q')).toBe('is:shared');
+    expect(lastParams.get('cursor')).toBeNull();
+    expect(lastParams.get('limit')).toBe('25');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(prev().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('hydrates cursor and valid limit from URL and ignores invalid limit values', async () => {
+    window.history.replaceState({}, '', '/projects/p-1/files/artifacts?cursor=c1&limit=100');
+    const { el, urls } = await mountList({
+      'cursor=c1': { artifacts: [item('p2')] },
+      'mine=1': { artifacts: [item('p1')], nextCursor: 'c1' },
+    });
+    expect(urls[0]).toBe('/api/v1/artifacts?mine=1&scope=p-1&cursor=c1&limit=100');
+    expect(el.shadowRoot!.querySelector('.pagination-prev')!.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(true);
+    el.remove();
+
+    // Negative case: invalid limit in URL falls back to default 50 (omitted on wire).
+    window.history.replaceState({}, '', '/projects/p-1/files/artifacts?limit=0');
+    const { urls: urls2 } = await mountList({ 'mine=1': { artifacts: [item('p1')] } });
+    expect(urls2[0]).toBe('/api/v1/artifacts?mine=1&scope=p-1');
+  });
+
+  it('drops an in-flight page transition when a new filter query is committed', async () => {
     const urls: string[] = [];
     let releaseMore: (() => void) | null = null;
     vi.stubGlobal(
@@ -396,7 +522,7 @@ describe('artifact list paging', () => {
       await new Promise((r) => setTimeout(r, 0));
       await el.updateComplete;
     }
-    (el.shadowRoot!.querySelector('.more sl-button') as HTMLElement).click();
+    (el.shadowRoot!.querySelector('.pagination-next') as HTMLElement).click();
     await el.updateComplete;
     const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & { value: string };
     box.dispatchEvent(
@@ -413,19 +539,20 @@ describe('artifact list paging', () => {
     }
     expect(el.shadowRoot!.textContent).not.toContain('Title old');
     expect(el.shadowRoot!.textContent).toContain('Title matched');
-    expect(el.shadowRoot!.querySelector('.more sl-button')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(true);
+    expect(el.shadowRoot!.querySelector('.pagination-prev')!.hasAttribute('disabled')).toBe(true);
   });
 
-  it('keeps Load more on an invalid edit and when typing then reverting to the committed query', async () => {
+  it('keeps Next enabled on an invalid edit and when typing then reverting to the committed query', async () => {
     const { el, urls } = await mountList({
       'mine=1': { artifacts: [item('a')], nextCursor: 'c1' },
     });
-    expect(el.shadowRoot!.querySelector('.more sl-button')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(false);
     const callsBefore = urls.length;
     const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & { value: string };
 
     // Incomplete/invalid edit emits filter-input (valid: false) with no commit:
-    // Load more stays visible and no request fires.
+    // Next stays enabled and no request fires.
     box.dispatchEvent(
       new CustomEvent('filter-input', {
         detail: { value: 'is:', query: { mode: 'text', text: '' }, valid: false },
@@ -434,10 +561,10 @@ describe('artifact list paging', () => {
       })
     );
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('.more sl-button')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(false);
 
     // Reverting back to the committed query emits filter-commit with the same serverQ:
-    // Load more remains available and no reload is issued.
+    // Next remains enabled and no reload is issued.
     box.dispatchEvent(
       new CustomEvent('filter-input', {
         detail: { value: '', query: { mode: 'text', text: '' }, valid: true },
@@ -453,7 +580,7 @@ describe('artifact list paging', () => {
       })
     );
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('.more sl-button')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(false);
     expect(urls.length).toBe(callsBefore);
   });
 
@@ -499,7 +626,7 @@ describe('artifact list paging', () => {
       await el.updateComplete;
     }
     expect(el.shadowRoot!.textContent).toContain('Title a');
-    expect(el.shadowRoot!.querySelector('.more sl-button')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-next')!.hasAttribute('disabled')).toBe(false);
   });
 
   it('badges artifacts shared with the project, names their project and filters to them', async () => {
@@ -620,18 +747,33 @@ describe('artifact list paging', () => {
     }
   });
 
-  it('supports owner:agent:<id> in the project filter box and migrates ?owner=agent:<id>', async () => {
-    window.history.replaceState({}, '', '/projects/p-1?owner=agent%3Aagent-7');
+  it('supports owner:agent:<id> in the project filter box, migrates ?owner=agent:<id>, and suggests agent owners by name or short ID', async () => {
+    const resolvedId = '0f90700d-6238-4abc-9def-1234567890ab';
+    const unresolvedId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    window.history.replaceState({}, '', `/projects/p-1?owner=agent%3A${resolvedId}`);
     const urls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = requestUrl(input);
         urls.push(url);
+        if (url === `/api/v1/agents/${resolvedId}`) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ name: 'worker-bot', slug: 'worker-bot' }), {
+              status: 200,
+            })
+          );
+        }
+        if (url === `/api/v1/agents/${unresolvedId}`) {
+          return Promise.resolve(new Response('', { status: 404 }));
+        }
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              artifacts: [item('a1', { ownerKind: 'agent', ownerRef: 'agent-7' })],
+              artifacts: [
+                item('a1', { ownerKind: 'agent', ownerRef: resolvedId }),
+                item('a2', { ownerKind: 'agent', ownerRef: unresolvedId }),
+              ],
             }),
             { status: 200 }
           )
@@ -648,14 +790,33 @@ describe('artifact list paging', () => {
       }
       const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
         value: string;
-        valueSuggestions?: (key: string) => string[];
+        valueSuggestions?: (
+          key: string
+        ) => Array<string | { value: string; label?: string; help?: string }>;
       };
-      expect(box.value).toBe('owner:agent:agent-7');
+      expect(box.value).toBe(`owner:agent:${resolvedId}`);
       const params = new URLSearchParams(window.location.search);
-      expect(params.get('q')).toBe('owner:agent:agent-7');
+      expect(params.get('q')).toBe(`owner:agent:${resolvedId}`);
       expect(params.get('owner')).toBeNull();
-      expect(urls[0]).toContain('q=owner%3Aagent%3Aagent-7');
-      expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-7']);
+      expect(urls[0]).toContain(`q=owner%3Aagent%3A${resolvedId}`);
+      expect(box.valueSuggestions?.('owner')).toEqual([
+        { value: `agent:${resolvedId}`, label: 'worker-bot', help: 'agent' },
+        { value: `agent:${unresolvedId}`, label: 'bbbbbbbb…', help: 'agent' },
+      ]);
+
+      // Typing owner:work shows the resolved agent name and selecting it inserts agent:<uuid>.
+      const input = box.shadowRoot!.querySelector('input')!;
+      input.value = 'owner:work';
+      input.setSelectionRange(10, 10);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      const opts = Array.from(box.shadowRoot!.querySelectorAll('[role="option"]'));
+      expect(opts).toHaveLength(1);
+      expect(opts[0].querySelector('.option-label')?.textContent).toBe('worker-bot');
+      expect(opts[0].querySelector('.option-help')?.textContent).toBe('agent');
+      opts[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      expect(box.value).toBe(`owner:agent:${resolvedId}`);
     } finally {
       delete window.__SCION_FEATURES__;
       window.history.replaceState({}, '', '/');

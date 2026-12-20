@@ -300,6 +300,7 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       'data.secrets',
       'hub.uploads',
       'hub.artifacts',
+      'data.home_storage',
     ];
     const expectedAccessSections = [
       'auth.access',
@@ -373,7 +374,14 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       {
         id: 'data',
         label: 'Data & Storage',
-        sections: ['data.database', 'data.storage', 'data.secrets', 'hub.uploads', 'hub.artifacts'],
+        sections: [
+          'data.database',
+          'data.storage',
+          'data.secrets',
+          'hub.uploads',
+          'hub.artifacts',
+          'data.home_storage',
+        ],
       },
     ]);
   });

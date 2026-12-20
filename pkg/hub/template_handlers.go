@@ -724,6 +724,9 @@ func (s *Server) getTemplateV2(w http.ResponseWriter, r *http.Request, id string
 	if identity := GetIdentityFromContext(ctx); identity != nil {
 		resp.Cap = s.authzService.ComputeCapabilities(ctx, identity, templateResource(template))
 	}
+	if template.AgentConfig != nil && template.AgentConfig.Avatar != nil && s.avatarService != nil {
+		resp.AvatarPreview = s.avatarService.PreviewTemplateAvatar(ctx, template.AgentConfig.Avatar, s.ResolvedBranding().AgentAvatars)
+	}
 
 	writeJSON(w, http.StatusOK, resp)
 }

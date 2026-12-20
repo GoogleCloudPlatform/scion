@@ -46,8 +46,8 @@ const (
 	EnvironmentName         = "trigger"
 	ChatEnvironmentName     = "trigger_chat"
 	AgentEnvironmentName    = "trigger_agent"
-	EnvironmentVersion      = 3
-	AgentEnvironmentVersion = 1
+	EnvironmentVersion      = 4
+	AgentEnvironmentVersion = 2
 	// SourceKindChat and SourceKindAgentLifecycle match store.TriggerSourceKind*
 	// without importing pkg/store so pkg/triggerrule remains a leaf package
 	// (see TestLeafImports).

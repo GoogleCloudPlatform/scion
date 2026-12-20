@@ -1,0 +1,4 @@
+{
+  "description": "Invalid events stream where a ContentPart action marker in response_id='resp-a' references an action_id declared only in a different logical step ('resp-b').",
+  "rules": ["unresolved-action-ref"]
+}

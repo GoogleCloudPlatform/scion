@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dispatchmetrics"
@@ -102,6 +103,12 @@ func (c *HTTPRuntimeBrokerClient) MessageAgent(ctx context.Context, brokerID, br
 // agentkeys.BrokerClient.
 func (c *HTTPRuntimeBrokerClient) ExecuteKeys(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, req agentkeys.BrokerRequest) (agentkeys.BrokerResult, error) {
 	return c.transport.ExecuteKeys(ctx, brokerID, brokerEndpoint, agentSlug, req)
+}
+
+// DispatchArtifactAppReference dispatches a typed app-reference request to a
+// runtime broker directly over HTTP. Implements artifactapps.AppReferenceBrokerClient.
+func (c *HTTPRuntimeBrokerClient) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	return c.transport.DispatchArtifactAppReference(ctx, brokerID, brokerEndpoint, agentSlug, ref)
 }
 
 // HasPromptResponse is the response from the has-prompt action.
@@ -357,6 +364,11 @@ type HTTPAgentDispatcher struct {
 	// dispatch time (empty when the agent_policy.limit_ceilings experiment is
 	// off or no ceilings are configured).
 	agentLimitsProvider func() opsettings.AgentLimitsSettings
+
+	// homeStorageProvider returns the hub's active live home_storage override
+	// at dispatch time (empty when unconfigured or when homes="nfs" and
+	// hub.k8s_nfs_home is off).
+	homeStorageProvider func() opsettings.HomeStorageSettings
 
 	// hubTelemetryProvider returns the hub's settings telemetry config at
 	// dispatch time (see dispatchTelemetry). Nil = no hub telemetry default.
@@ -616,6 +628,12 @@ func (d *HTTPAgentDispatcher) SetHubAgentDefaultsProvider(fn func() opsettings.A
 // agent_limits ceilings, read on every create, start, and restart dispatch.
 func (d *HTTPAgentDispatcher) SetAgentLimitsProvider(fn func() opsettings.AgentLimitsSettings) {
 	d.agentLimitsProvider = fn
+}
+
+// SetHomeStorageProvider registers the accessor for the hub's active live
+// home_storage override, read on every create, start, and restart dispatch.
+func (d *HTTPAgentDispatcher) SetHomeStorageProvider(fn func() opsettings.HomeStorageSettings) {
+	d.homeStorageProvider = fn
 }
 
 // SetHubTelemetryProvider registers the accessor for the hub's settings
@@ -1245,18 +1263,21 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// or InlineConfig.Env, both of which outrank template and
 		// harness-config env at the broker) and lands at buildAgentEnv's
 		// lowest tier.
-		req.Config.HubAgentDefaults = withDispatchImageDigests(
-			withDispatchLimitCeilings(
-				withDispatchMappedKSA(
-					withDispatchCreateKSA(
-						withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
-						d.shouldCreateKSA(ctx, agent, experiments),
+		req.Config.HubAgentDefaults = withDispatchHomeStorage(
+			withDispatchImageDigests(
+				withDispatchLimitCeilings(
+					withDispatchMappedKSA(
+						withDispatchCreateKSA(
+							withDispatchImageTag(remoteHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), experiments, tel.wireTelemetry()), imageTag),
+							d.shouldCreateKSA(ctx, agent, experiments),
+						),
+						d.dispatchMappedKSA(ctx, agent, nil),
 					),
-					d.dispatchMappedKSA(ctx, agent, nil),
+					d.agentLimitCeilings(),
 				),
-				d.agentLimitCeilings(),
+				imageDigests,
 			),
-			imageDigests,
+			d.homeStorageOverride(),
 		)
 		req.Config.TelemetryPolicy = tel.telemetryPolicy()
 
@@ -4843,18 +4864,21 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentStart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchImageDigests(
-			withDispatchLimitCeilings(
-				withDispatchMappedKSA(
-					withDispatchCreateKSA(
-						withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-						d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+		HubAgentDefaults: withDispatchHomeStorage(
+			withDispatchImageDigests(
+				withDispatchLimitCeilings(
+					withDispatchMappedKSA(
+						withDispatchCreateKSA(
+							withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+							d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+						),
+						d.dispatchMappedKSA(ctx, agent, nil),
 					),
-					d.dispatchMappedKSA(ctx, agent, nil),
+					d.agentLimitCeilings(),
 				),
-				d.agentLimitCeilings(),
+				imageDigests,
 			),
-			imageDigests,
+			d.homeStorageOverride(),
 		),
 		TelemetryPolicy:             tel.telemetryPolicy(),
 		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
@@ -5205,18 +5229,21 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentRestart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchImageDigests(
-			withDispatchLimitCeilings(
-				withDispatchMappedKSA(
-					withDispatchCreateKSA(
-						withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
-						d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+		HubAgentDefaults: withDispatchHomeStorage(
+			withDispatchImageDigests(
+				withDispatchLimitCeilings(
+					withDispatchMappedKSA(
+						withDispatchCreateKSA(
+							withDispatchImageTag(startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), startEnv.experiments, tel.wireTelemetry()), imageTag),
+							d.shouldCreateKSA(ctx, agent, startEnv.experiments),
+						),
+						d.dispatchMappedKSA(ctx, agent, nil),
 					),
-					d.dispatchMappedKSA(ctx, agent, nil),
+					d.agentLimitCeilings(),
 				),
-				d.agentLimitCeilings(),
+				imageDigests,
 			),
-			imageDigests,
+			d.homeStorageOverride(),
 		),
 		TelemetryPolicy:             tel.telemetryPolicy(),
 		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),

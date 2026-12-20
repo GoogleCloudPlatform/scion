@@ -62,12 +62,12 @@ const (
 	visitorIssuer = "https://issuer.fixture.example"
 	visitorDomain = "partner.example"
 
-	webhookEndpointID     = "e0100000-0000-0000-0000-000000000001"
-	triggerID             = "e0200000-0000-0000-0000-000000000001"
-	triggerEventID        = "e0300000-0000-0000-0000-000000000001"
-	triggerFireID         = "e0400000-0000-0000-0000-000000000001"
-	triggerSubjectClaimID = "e0500000-0000-0000-0000-000000000001"
-	chatTriggerBindingID  = "e0600000-0000-0000-0000-000000000001"
+	webhookEndpointID          = "e0100000-0000-0000-0000-000000000001"
+	triggerID                  = "e0200000-0000-0000-0000-000000000001"
+	triggerEventID             = "e0300000-0000-0000-0000-000000000001"
+	triggerFireID              = "e0400000-0000-0000-0000-000000000001"
+	triggerSubjectClaimID      = "e0500000-0000-0000-0000-000000000001"
+	chatTriggerProjectSourceID = "e0600000-0000-0000-0000-000000000001"
 )
 
 // baseTime is a fixed timestamp so the generated fixture is byte-reproducible
@@ -1344,6 +1344,28 @@ func Spec() []TableFixture {
 			},
 		}},
 
+		// ---- Agent avatars ----
+		{Table: "agent_avatars", Rows: []row{
+			{
+				"id": "a2a00000-0000-0000-0000-000000000001", "agent_id": agentID,
+				"project_id": projectID, "family": "pocket-bots", "version": "1",
+				"body": "pip", "palette": "jade", "source": "auto", "slot_rank": 0,
+				"created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+
+		// ---- Avatar packs ----
+		{Table: "avatar_packs", Rows: []row{
+			{
+				"id": "a2b00000-0000-0000-0000-000000000001", "pack_id": "fixture-pack",
+				"content_version": "1.0.0", "format_version": 1, "kind": "family",
+				"display_name": "Fixture Pack", "author": "Scion", "license": "Apache-2.0",
+				"description": "Fixture avatar pack", "content_hash": "deadbeef",
+				"manifest_json": `{"format_version":1,"pack_id":"fixture-pack","content_version":"1.0.0"}`,
+				"created_by":    userID, "created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+
 		// ---- External identities ----
 		{Table: "external_identities", Rows: []row{
 			{ // NULL email exercises the optional/informational field
@@ -1675,11 +1697,11 @@ func Spec() []TableFixture {
 				"claimed_at": baseTime, "bound_at": baseTime.Add(time.Second), "released_at": nil,
 			},
 		}},
-		{Table: "chat_trigger_bindings", Rows: []row{
+		{Table: "chat_trigger_project_sources", Rows: []row{
 			{
-				"id": chatTriggerBindingID, "project_id": projectID,
-				"conversation_id": groupConversationID,
-				"bound_by":        userID, "created_at": baseTime,
+				"id": chatTriggerProjectSourceID, "project_id": projectID,
+				"group_enabled": true, "direct_enabled": false,
+				"updated_by": userID, "updated_at": baseTime,
 			},
 		}},
 
@@ -2063,6 +2085,30 @@ func Spec() []TableFixture {
 				"id":         "default",
 				"revision":   int64(1),
 				"updated_at": baseTime,
+			},
+		}},
+		{Table: "personal_delegates", Rows: []row{
+			{
+				"id":            "c8000000-0000-0000-0000-000000000001",
+				"owner_user_id": userID,
+				"kind":          "live_agent",
+				"display_name":  "Live Agent",
+				"created_at":    baseTime,
+				"updated_at":    baseTime,
+			},
+		}},
+		{Table: "delegate_pending_replies", Rows: []row{
+			{
+				"id":                "c9000000-0000-0000-0000-000000000001",
+				"delegate_id":       "c8000000-0000-0000-0000-000000000001",
+				"owner_user_id":     userID,
+				"conversation_id":   conversationID,
+				"message_id":        "ca000000-0000-0000-0000-000000000001",
+				"sender_agent_id":   agentID,
+				"sender_agent_slug": "fixture-agent",
+				"project_id":        projectID,
+				"state":             "pending",
+				"created_at":        baseTime,
 			},
 		}},
 	}

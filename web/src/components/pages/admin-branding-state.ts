@@ -71,6 +71,48 @@ const CURATED_FONT_VALUES = new Set(FONT_SANS_OPTIONS.map((o) => o.value));
 
 export type BrandAttribution = 'shown' | 'hidden';
 export type BrandCorners = 'default' | 'square' | 'rounded';
+export type BrandAgentAvatars = 'off' | 'pocket-bots' | 'mix' | (string & {});
+export type BrandAgentAvatarMotion = 'enabled' | 'disabled';
+
+const AGENT_AVATAR_PACK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isValidAgentAvatarSelection(value: string | undefined | null): boolean {
+  if (!value) return false;
+  return (
+    value === 'off' ||
+    value === 'pocket-bots' ||
+    value === 'mix' ||
+    AGENT_AVATAR_PACK_SLUG_RE.test(value)
+  );
+}
+
+export interface AgentAvatarOption {
+  value: BrandAgentAvatars;
+  label: string;
+}
+
+export const AGENT_AVATAR_OPTIONS: readonly AgentAvatarOption[] = [
+  { value: 'off', label: 'Off (stock initials & icons)' },
+  { value: 'pocket-bots', label: 'Pocket Bots' },
+  { value: 'mix', label: 'Mix (all installed families)' },
+];
+
+export function buildAgentAvatarOptions(
+  installedFamilies: ReadonlyArray<{ packId: string; displayName: string }>
+): AgentAvatarOption[] {
+  const options: AgentAvatarOption[] = [
+    { value: 'off', label: 'Off (stock initials & icons)' },
+    { value: 'pocket-bots', label: 'Pocket Bots' },
+  ];
+  const seen = new Set<string>(['off', 'pocket-bots', 'mix']);
+  for (const fam of installedFamilies) {
+    if (!fam.packId || seen.has(fam.packId)) continue;
+    seen.add(fam.packId);
+    options.push({ value: fam.packId, label: fam.displayName || fam.packId });
+  }
+  options.push({ value: 'mix', label: 'Mix (all installed families)' });
+  return options;
+}
 
 export type LogoSlotKey = 'light' | 'dark';
 export type IconSlotKey =
@@ -282,6 +324,8 @@ export interface RawBrandingConfig {
   attribution?: string;
   corners?: string;
   font_sans?: string;
+  agent_avatars?: string;
+  agent_avatar_motion?: string;
   accent_color?: string;
   palette_mode?: string;
   logo?: {
@@ -318,6 +362,8 @@ export interface BrandingFormState {
   attribution: BrandAttribution;
   corners: BrandCorners;
   font_sans: string;
+  agent_avatars: BrandAgentAvatars;
+  agent_avatar_motion: BrandAgentAvatarMotion;
   accent_color: string;
   palette_mode: BrandPaletteMode;
   logo: Record<LogoSlotKey, string>;
@@ -483,6 +529,8 @@ export function defaultBrandingFormState(): BrandingFormState {
     attribution: 'shown',
     corners: 'default',
     font_sans: 'default',
+    agent_avatars: 'off',
+    agent_avatar_motion: 'enabled',
     accent_color: '',
     palette_mode: '',
     logo: {
@@ -519,6 +567,10 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
     attribution: raw.attribution === 'hidden' ? 'hidden' : 'shown',
     corners: raw.corners === 'square' || raw.corners === 'rounded' ? raw.corners : 'default',
     font_sans: raw.font_sans && raw.font_sans.trim() !== '' ? raw.font_sans : 'default',
+    agent_avatars: isValidAgentAvatarSelection(raw.agent_avatars)
+      ? (raw.agent_avatars as BrandAgentAvatars)
+      : 'off',
+    agent_avatar_motion: raw.agent_avatar_motion === 'disabled' ? 'disabled' : 'enabled',
     accent_color: raw.accent_color ?? '',
     palette_mode:
       raw.palette_mode === 'derived' || raw.palette_mode === 'accent_only' ? raw.palette_mode : '',
@@ -569,6 +621,8 @@ export function hasAnyConfiguredBranding(state: BrandingFormState, hasPalette: b
     state.attribution !== 'shown' ||
     state.corners !== 'default' ||
     (state.font_sans !== '' && state.font_sans !== 'default') ||
+    state.agent_avatars !== 'off' ||
+    state.agent_avatar_motion !== 'enabled' ||
     state.accent_color !== '' ||
     state.palette_mode !== '' ||
     Object.values(state.logo).some((v) => v !== '') ||
@@ -645,6 +699,18 @@ export function buildBrandingDiff(
 
   if (!isLocked('font_sans') && draft.font_sans !== baseline.font_sans) {
     diff.font_sans = draft.font_sans === 'default' ? '' : draft.font_sans;
+  }
+
+  if (!isLocked('agent_avatars') && draft.agent_avatars !== baseline.agent_avatars) {
+    diff.agent_avatars = draft.agent_avatars === 'off' ? '' : draft.agent_avatars;
+  }
+
+  if (
+    !isLocked('agent_avatar_motion') &&
+    draft.agent_avatar_motion !== baseline.agent_avatar_motion
+  ) {
+    diff.agent_avatar_motion =
+      draft.agent_avatar_motion === 'enabled' ? '' : draft.agent_avatar_motion;
   }
 
   const logoDiff: Record<string, string> = {};
@@ -758,6 +824,8 @@ export function buildFileModeResetPayload(
     'attribution',
     'corners',
     'font_sans',
+    'agent_avatars',
+    'agent_avatar_motion',
     'accent_color',
     'palette_mode',
   ] as const) {

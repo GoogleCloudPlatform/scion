@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
@@ -836,4 +837,160 @@ func TestErrBrokerNotConnected(t *testing.T) {
 	if err.Error() != expected {
 		t.Errorf("error message = %q, want %q", err.Error(), expected)
 	}
+}
+
+func TestWorkspaceSync_RejectsInvalidFilePaths(t *testing.T) {
+	srv, s := testWorkspaceServer(t)
+	ctx := context.Background()
+
+	stor := newMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
+
+	project := &store.Project{
+		ID:      tid("proj_path_val"),
+		Name:    "Path Val Project",
+		Slug:    "path-val-project",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	if err := s.CreateProject(ctx, project); err != nil {
+		t.Fatalf("failed to create project: %v", err)
+	}
+	agent := &store.Agent{
+		ID:        tid("agent_path_val"),
+		Slug:      "agent-path-val",
+		Name:      "Agent Path Val",
+		ProjectID: project.ID,
+		Phase:     string(state.PhaseRunning),
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	if err := s.CreateAgent(ctx, agent); err != nil {
+		t.Fatalf("failed to create agent: %v", err)
+	}
+
+	badPaths := []string{
+		"../etc/passwd",
+		"a/../../b",
+		"/etc/passwd",
+		"a\x00b.txt",
+		`a\b.txt`,
+		".scion",
+		".scion/config.yaml",
+		".SCION/id",
+	}
+
+	for _, bad := range badPaths {
+		t.Run("sync-to/"+bad, func(t *testing.T) {
+			raw, _ := json.Marshal(SyncToRequest{
+				Files: []transfer.FileInfo{{Path: bad, Size: 1, Hash: "sha256:abc"}},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/workspace/sync-to", strings.NewReader(string(raw)))
+			req.Header.Set("Authorization", "Bearer "+testWorkspaceDevToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("sync-to path %q: got status %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
+			}
+		})
+
+		t.Run("sync-to-finalize/"+bad, func(t *testing.T) {
+			raw, _ := json.Marshal(SyncToFinalizeRequest{
+				Manifest: &transfer.Manifest{
+					Version: "1.0",
+					Files:   []transfer.FileInfo{{Path: bad, Size: 1, Hash: "sha256:abc"}},
+				},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/workspace/sync-to/finalize", strings.NewReader(string(raw)))
+			req.Header.Set("Authorization", "Bearer "+testWorkspaceDevToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("sync-to/finalize path %q: got status %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestWorkspaceSync_LocalStorageFailsClosed409(t *testing.T) {
+	srv, s := testWorkspaceServer(t)
+	ctx := context.Background()
+
+	// Local storage (SupportsRemoteSignedURLs == false)
+	srv.SetStorage(newMockStorage("local-bucket"))
+
+	project := &store.Project{
+		ID:      tid("proj_local_409"),
+		Name:    "Local 409 Project",
+		Slug:    "local-409-project",
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	if err := s.CreateProject(ctx, project); err != nil {
+		t.Fatalf("failed to create project: %v", err)
+	}
+	agent := &store.Agent{
+		ID:        tid("agent_local_409"),
+		Slug:      "agent-local-409",
+		Name:      "Agent Local 409",
+		ProjectID: project.ID,
+		Phase:     string(state.PhaseRunning),
+		Created:   time.Now(),
+		Updated:   time.Now(),
+	}
+	if err := s.CreateAgent(ctx, agent); err != nil {
+		t.Fatalf("failed to create agent: %v", err)
+	}
+
+	assertConflict409 := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("got status %d, want 409 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errResp ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("decode error response: %v", err)
+		}
+		if errResp.Error.Code != ErrCodeWorkspaceDownloadUnsupported {
+			t.Errorf("got error code %q, want %q", errResp.Error.Code, ErrCodeWorkspaceDownloadUnsupported)
+		}
+	}
+
+	t.Run("sync-from", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/workspace/sync-from", nil)
+		req.Header.Set("Authorization", "Bearer "+testWorkspaceDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assertConflict409(t, rec)
+	})
+
+	t.Run("sync-to", func(t *testing.T) {
+		raw, _ := json.Marshal(SyncToRequest{
+			Files: []transfer.FileInfo{{Path: "main.go", Size: 10, Hash: "sha256:abc"}},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/workspace/sync-to", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+testWorkspaceDevToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assertConflict409(t, rec)
+	})
+
+	t.Run("sync-to/finalize", func(t *testing.T) {
+		raw, _ := json.Marshal(SyncToFinalizeRequest{
+			Manifest: &transfer.Manifest{
+				Version: "1.0",
+				Files:   []transfer.FileInfo{{Path: "main.go", Size: 10, Hash: "sha256:abc"}},
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/workspace/sync-to/finalize", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+testWorkspaceDevToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assertConflict409(t, rec)
+	})
 }

@@ -188,6 +188,10 @@ func (c *CompositeStore) ApplyReaction(ctx context.Context, in store.ApplyReacti
 	// Step 2: Apply reaction mutation.
 	targetIDStr := targetUUID.String()
 	convIDStr := convUUID.String()
+	var sourceArg any
+	if in.Source != "" {
+		sourceArg = in.Source
+	}
 	var res sql.Result
 	switch in.Op {
 	case store.ReactionOpAdd:
@@ -201,12 +205,12 @@ func (c *CompositeStore) ApplyReaction(ctx context.Context, in store.ApplyReacti
 		}
 		insQuery := rebind(`
 INSERT INTO webchat_message_reaction
-    (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (message_id, emoji, actor_kind, actor_id, actor_ref, conversation_key, conversation_id, project_id, reacted_at, source)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (message_id, emoji, actor_kind, actor_id) DO NOTHING`)
 		err = drv.Exec(ctx, insQuery, []any{
 			targetIDStr, in.Emoji, in.Actor.Kind, in.Actor.ID, in.Actor.Ref,
-			in.ConversationKey, convIDStr, projectArg, reactedAtArg,
+			in.ConversationKey, convIDStr, projectArg, reactedAtArg, sourceArg,
 		}, &res)
 	case store.ReactionOpRemove:
 		delQuery := rebind(`
@@ -303,10 +307,10 @@ RETURNING rev`), []any{targetIDStr}, func(rows *entsql.Rows) error {
 	var evRes sql.Result
 	evQuery := rebind(`
 INSERT INTO webchat_reaction_event
-    (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id)
-VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id, source)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err := drv.Exec(ctx, evQuery, []any{
-		historyMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID,
+		historyMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID, sourceArg,
 	}, &evRes); err != nil {
 		return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: insert reaction event: %w", err))
 	}
@@ -394,7 +398,7 @@ SELECT COUNT(*)
 				return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: create notice message: %w", err))
 			}
 			if err := drv.Exec(ctx, evQuery, []any{
-				noticeMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID,
+				noticeMsg.ID, historyMsg.ID, targetIDStr, in.Emoji, string(in.Op), in.Actor.Kind, in.Actor.ID, sourceArg,
 			}, &evRes); err != nil {
 				return store.ReactionChange{}, markTransient(fmt.Errorf("apply reaction: insert notice reaction event: %w", err))
 			}

@@ -1,0 +1,4 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-1","seq":2,"timestamp":"2026-10-30T10:00:01Z","step":{"source":"user","content":[{"text":"first"}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-2","timestamp":"2026-10-30T10:00:02Z","step":{"source":"agent","content":[{"text":"middle without seq"}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-3","seq":1,"timestamp":"2026-10-30T10:00:03Z","step":{"source":"user","content":[{"text":"out of order seq"}]}}}

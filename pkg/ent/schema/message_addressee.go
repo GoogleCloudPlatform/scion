@@ -43,7 +43,7 @@ func (MessageAddressee) Fields() []ent.Field {
 			Immutable(),
 		field.UUID("message_id", uuid.UUID{}),
 		field.Enum("principal_kind").
-			Values("user", "agent"),
+			Values("user", "agent", "delegate"),
 		field.String("principal_id").
 			NotEmpty(),
 		field.Enum("via").

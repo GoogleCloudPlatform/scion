@@ -506,7 +506,7 @@ func TestPatchAgent_ModelAliasThinkingLevel(t *testing.T) {
 
 		updated, err := s.GetAgent(ctx, ag.ID)
 		require.NoError(t, err)
-		assert.Equal(t, "gemini-4-hydrogen", updated.AppliedConfig.Model)
+		assert.Equal(t, "gemini-helium", updated.AppliedConfig.Model)
 		assert.Equal(t, "small", updated.AppliedConfig.ModelSize)
 		require.NotNil(t, updated.AppliedConfig.ModelThinkingLevel)
 		assert.Equal(t, 25, *updated.AppliedConfig.ModelThinkingLevel)
@@ -587,7 +587,7 @@ func TestPendingFold_ModelAliasThinkingLevel(t *testing.T) {
 	folded, unappliable := srv.foldPendingConfig(ctx, agent, plan)
 	assert.Empty(t, unappliable)
 	assert.Contains(t, folded, "config.model")
-	assert.Equal(t, "gemini-4-hydrogen", agent.AppliedConfig.Model)
+	assert.Equal(t, "gemini-helium", agent.AppliedConfig.Model)
 	assert.Equal(t, "small", agent.AppliedConfig.ModelSize)
 	require.NotNil(t, agent.AppliedConfig.ModelThinkingLevel)
 	assert.Equal(t, 25, *agent.AppliedConfig.ModelThinkingLevel)
@@ -887,7 +887,7 @@ func TestPatchAgent_ExplicitThinkingLevelEqualToLadderBeatsAlias(t *testing.T) {
 // TestHeldPatch_ModelAliasSameBaseModel is the R2 regression test: with
 // hub.agent_edit_held enabled, a running-agent PATCH between antigravity size
 // aliases that share a base model ID (xl -> large on gemini-4-neon, small ->
-// medium on gemini-4-hydrogen) must be held as config.model and applied on
+// medium on gemini-helium) must be held as config.model and applied on
 // stop/start with the new ModelSize, ModelThinkingLevel, and dispatched
 // SCION_THINKING_LEVEL.
 func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
@@ -909,10 +909,10 @@ func TestHeldPatch_ModelAliasSameBaseModel(t *testing.T) {
 			wantLevel:     50,
 		},
 		{
-			name:          "small_to_medium_on_gemini_4_hydrogen",
+			name:          "small_to_medium_on_gemini_helium",
 			initialAlias:  "small",
 			patchAlias:    "medium",
-			wantBaseModel: "gemini-4-hydrogen",
+			wantBaseModel: "gemini-helium",
 			wantSize:      "medium",
 			wantLevel:     50,
 		},
@@ -1236,4 +1236,34 @@ func TestPatchAgent_AliasThinkingLevelMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateAgent_SparsePathsValidation(t *testing.T) {
+	srv, s, project, _ := setupThinkingLevelDispatch(t)
+	ctx := context.Background()
+
+	for _, bad := range []string{`["../escape"]`, `["-flag"]`, `["services/api /"]`, `[".git"]`} {
+		t.Run("reject_"+bad, func(t *testing.T) {
+			body := fmt.Sprintf(
+				`{"name":"sp-bad","projectId":%q,"task":"do something","config":{"sparse_paths":%s}}`,
+				project.ID, bad,
+			)
+			rec := doRequestRaw(t, srv, http.MethodPost, "/api/v1/agents", []byte(body), "application/json")
+			require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "sparse_paths")
+
+			// Verify nothing was persisted to the store.
+			_, err := s.GetAgentBySlug(ctx, project.ID, "sp-bad")
+			assert.Error(t, err)
+		})
+	}
+
+	t.Run("accept_valid", func(t *testing.T) {
+		body := fmt.Sprintf(
+			`{"name":"sp-good","projectId":%q,"task":"do something","config":{"sparse_paths":["services/api","pkg/core"]}}`,
+			project.ID,
+		)
+		rec := doRequestRaw(t, srv, http.MethodPost, "/api/v1/agents", []byte(body), "application/json")
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+	})
 }

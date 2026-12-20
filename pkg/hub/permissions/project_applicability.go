@@ -199,6 +199,7 @@ var ProjectTargetApplicability = map[string]bool{
 	"artifact.read": true, "artifact.create": true, "artifact.update": true,
 	"artifact.delete": true, "artifact.manage": true, "artifact.steward": true,
 	"artifact.request_review": true,
+	"artifact.app.publish":    true, "artifact.app.invoke": true, "artifact.app.respond": true,
 
 	// scheduled_event.* — always scoped to a project.
 	"scheduled_event.read": true, "scheduled_event.list": true, "scheduled_event.create": true,
@@ -206,6 +207,8 @@ var ProjectTargetApplicability = map[string]bool{
 
 	// github_trigger.* — always scoped to an existing project.
 	"github_trigger.comment": true, "github_trigger.configure": true,
+	"trigger.react_as_agent": true,
+	"trigger.chat_manage":    true,
 
 	// trigger.* and webhook_endpoint.* — always scoped to a project.
 	"trigger.read": true, "trigger.list": true, "trigger.create": true,
@@ -295,6 +298,9 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"artifact.update": {BoundaryKindProject, BoundaryKindHub}, "artifact.delete": {BoundaryKindProject, BoundaryKindHub},
 	"artifact.manage": {BoundaryKindProject, BoundaryKindHub}, "artifact.steward": {BoundaryKindProject, BoundaryKindHub},
 	"artifact.request_review": {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.publish":    {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.invoke":     {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.respond":    {BoundaryKindProject, BoundaryKindHub},
 	"template.create":         {BoundaryKindProject, BoundaryKindHub}, "template.read": {BoundaryKindProject, BoundaryKindHub},
 	"template.update": {BoundaryKindProject, BoundaryKindHub}, "template.delete": {BoundaryKindProject, BoundaryKindHub},
 	"template.list":          {BoundaryKindProject, BoundaryKindHub},
@@ -358,6 +364,8 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	// github_trigger.* act on one project's GitHub App trigger actions and
 	// source settings.
 	"github_trigger.comment": {BoundaryKindProject, BoundaryKindHub}, "github_trigger.configure": {BoundaryKindProject, BoundaryKindHub},
+	"trigger.react_as_agent": {BoundaryKindProject, BoundaryKindHub},
+	"trigger.chat_manage":    {BoundaryKindProject, BoundaryKindHub},
 
 	// trigger.* and webhook_endpoint.* act on one project's triggers and
 	// webhook endpoints.
@@ -497,6 +505,9 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"artifact.update": {TargetClassKindProjectScoped}, "artifact.delete": {TargetClassKindProjectScoped},
 	"artifact.manage": {TargetClassKindProjectScoped}, "artifact.steward": {TargetClassKindProjectScoped},
 	"artifact.request_review": {TargetClassKindProjectScoped},
+	"artifact.app.publish":    {TargetClassKindProjectScoped},
+	"artifact.app.invoke":     {TargetClassKindProjectScoped},
+	"artifact.app.respond":    {TargetClassKindProjectScoped},
 
 	// skill.* — read/list support both project and global catalog classes;
 	// create/update/delete are project-scoped only; register is a hub-level
@@ -601,6 +612,8 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 
 	// github_trigger.* target a project's GitHub trigger actions and source settings.
 	"github_trigger.comment": {TargetClassKindProjectScoped}, "github_trigger.configure": {TargetClassKindProjectScoped},
+	"trigger.react_as_agent": {TargetClassKindProjectScoped},
+	"trigger.chat_manage":    {TargetClassKindProjectScoped},
 
 	// trigger.* and webhook_endpoint.* target a project's triggers and
 	// webhook endpoints.

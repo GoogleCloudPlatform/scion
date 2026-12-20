@@ -293,6 +293,22 @@ describe('scion-page-admin-branding', () => {
     expect(handler.gets()).toBe(getsBefore + 1);
   });
 
+  it('renders a filled danger reset-all button with updated copy and dialog label', async () => {
+    const handler = createHandler();
+    element = await mountPage(handler);
+
+    const resetBtn = query<HTMLElement>(element, '[data-reset-all-btn]');
+    expect(resetBtn).not.toBeNull();
+    expect(resetBtn?.getAttribute('variant')).toBe('danger');
+    expect(resetBtn?.hasAttribute('outline')).toBe(false);
+    expect(resetBtn?.textContent?.trim()).toBe('Reset appearance to all defaults');
+    expect(resetBtn?.querySelector('sl-icon')?.getAttribute('name')).toBe('arrow-counterclockwise');
+
+    const dialog = query<HTMLElement>(element, '[data-reset-dialog]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute('label')).toBe('Reset appearance to all defaults');
+  });
+
   it('resets branding via DELETE in DB mode and triggers live reload', async () => {
     const handler = createHandler();
     element = await mountPage(handler);
@@ -306,6 +322,25 @@ describe('scion-page-admin-branding', () => {
     expect(handler.deletes).toEqual(['/api/v1/admin/server-config/sections/branding']);
     expect(invalidatePublicSettings).toHaveBeenCalledTimes(1);
     expect(getPublicSettings).toHaveBeenCalledTimes(1);
+    expect(query<HTMLElement>(element, '[role="status"]')?.textContent?.trim()).toBe(
+      'Appearance reset to defaults'
+    );
+  });
+
+  it('does not show reset success toast when DELETE fails', async () => {
+    const handler = createHandler({
+      del: { status: 500, body: { error: { message: 'Server error' } } },
+    });
+    element = await mountPage(handler);
+
+    query<HTMLElement>(element, '[data-reset-all-btn]')!.click();
+    await element.updateComplete;
+    query<HTMLElement>(element, '[data-confirm-reset-btn]')!.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(query(element, '[role="status"]')).toBeNull();
+    expect(query(element, '[data-reset-error]')).not.toBeNull();
   });
 
   it('resets branding via clear-all PUT in file mode without calling DELETE', async () => {

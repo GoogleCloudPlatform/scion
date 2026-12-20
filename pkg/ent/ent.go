@@ -16,6 +16,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstrainthistory"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/accesspolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentavatar"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegatedcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentdelegationgrant"
@@ -33,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -42,7 +44,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -54,6 +56,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -101,6 +104,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -226,6 +230,7 @@ func checkColumn(t, c string) error {
 			accessconstrainthistory.Table:       accessconstrainthistory.ValidColumn,
 			accesspolicy.Table:                  accesspolicy.ValidColumn,
 			agent.Table:                         agent.ValidColumn,
+			agentavatar.Table:                   agentavatar.ValidColumn,
 			agentcredential.Table:               agentcredential.ValidColumn,
 			agentdelegatedcredential.Table:      agentdelegatedcredential.ValidColumn,
 			agentdelegationgrant.Table:          agentdelegationgrant.ValidColumn,
@@ -243,6 +248,7 @@ func checkColumn(t, c string) error {
 			allowlistentry.Table:                allowlistentry.ValidColumn,
 			apikey.Table:                        apikey.ValidColumn,
 			appsnapshot.Table:                   appsnapshot.ValidColumn,
+			avatarpack.Table:                    avatarpack.ValidColumn,
 			brokerdispatch.Table:                brokerdispatch.ValidColumn,
 			brokerjointoken.Table:               brokerjointoken.ValidColumn,
 			brokerreportedrun.Table:             brokerreportedrun.ValidColumn,
@@ -252,7 +258,7 @@ func checkColumn(t, c string) error {
 			chatlinkcode.Table:                  chatlinkcode.ValidColumn,
 			chatretentioncursor.Table:           chatretentioncursor.ValidColumn,
 			chatretentionrun.Table:              chatretentionrun.ValidColumn,
-			chattriggerbinding.Table:            chattriggerbinding.ValidColumn,
+			chattriggerprojectsource.Table:      chattriggerprojectsource.ValidColumn,
 			commandrequest.Table:                commandrequest.ValidColumn,
 			commandrun.Table:                    commandrun.ValidColumn,
 			conduitprincipalepoch.Table:         conduitprincipalepoch.ValidColumn,
@@ -264,6 +270,7 @@ func checkColumn(t, c string) error {
 			decisionfacetentry.Table:            decisionfacetentry.ValidColumn,
 			decisionkeycounter.Table:            decisionkeycounter.ValidColumn,
 			decisionretentionrun.Table:          decisionretentionrun.ValidColumn,
+			delegatependingreply.Table:          delegatependingreply.ValidColumn,
 			delegationadoption.Table:            delegationadoption.ValidColumn,
 			delegationedge.Table:                delegationedge.ValidColumn,
 			durablequeueitem.Table:              durablequeueitem.ValidColumn,
@@ -311,6 +318,7 @@ func checkColumn(t, c string) error {
 			notification.Table:                  notification.ValidColumn,
 			notificationsubscription.Table:      notificationsubscription.ValidColumn,
 			pendingsecret.Table:                 pendingsecret.ValidColumn,
+			personaldelegate.Table:              personaldelegate.ValidColumn,
 			policybinding.Table:                 policybinding.ValidColumn,
 			pricingalias.Table:                  pricingalias.ValidColumn,
 			pricingconfigrevision.Table:         pricingconfigrevision.ValidColumn,

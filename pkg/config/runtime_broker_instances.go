@@ -909,6 +909,9 @@ func validateInstanceAgentDefaults(path string, d *V1InstanceAgentDefaults) []Va
 			errs = append(errs, ValidationError{Path: fmt.Sprintf("%s.secrets[%d].key", path, i), Message: "key is required"})
 		}
 	}
+	if err := api.ValidateSparsePaths(d.SparsePaths); err != nil {
+		errs = append(errs, ValidationError{Path: path + ".sparse_paths", Message: err.Error()})
+	}
 	names := make([]string, 0, len(d.HarnessOverrides))
 	for name := range d.HarnessOverrides {
 		names = append(names, name)
@@ -1112,6 +1115,7 @@ func v1InstancesToGlobal(in []V1RuntimeBrokerInstanceConfig) []RuntimeBrokerInst
 				HarnessOverrides:     d.HarnessOverrides,
 				Secrets:              d.Secrets,
 				CloneDepth:           d.CloneDepth,
+				SparsePaths:          d.SparsePaths,
 			}
 		}
 		out = append(out, o)
@@ -1169,6 +1173,7 @@ func globalInstancesToV1(in []RuntimeBrokerInstanceConfig) []V1RuntimeBrokerInst
 				HarnessOverrides:     i.AgentDefaults.HarnessOverrides,
 				Secrets:              i.AgentDefaults.Secrets,
 				CloneDepth:           i.AgentDefaults.CloneDepth,
+				SparsePaths:          i.AgentDefaults.SparsePaths,
 			})
 		}
 		out = append(out, o)
@@ -1193,6 +1198,11 @@ func copyInstanceAgentDefaults(d *V1InstanceAgentDefaults) *V1InstanceAgentDefau
 	out.Volumes = copyVolumeMounts(d.Volumes)
 	out.Resources = copyResourceSpec(d.Resources)
 	out.Secrets = copyRequiredSecrets(d.Secrets)
+	if len(d.SparsePaths) > 0 {
+		out.SparsePaths = slices.Clone(d.SparsePaths)
+	} else {
+		out.SparsePaths = nil
+	}
 	out.HarnessOverrides = nil
 	if len(d.HarnessOverrides) > 0 {
 		out.HarnessOverrides = make(map[string]V1HarnessOverride, len(d.HarnessOverrides))

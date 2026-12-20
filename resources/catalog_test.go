@@ -63,6 +63,93 @@ func TestBuiltinTemplates(t *testing.T) {
 	}
 }
 
+func TestBuiltinTemplates_ScionTutor(t *testing.T) {
+	var tutor *BundledResource
+	for i := range BuiltinTemplates() {
+		tmpl := BuiltinTemplates()[i]
+		if tmpl.Name == "scion-tutor" {
+			tutor = &tmpl
+			break
+		}
+	}
+	if tutor == nil {
+		t.Fatal("scion-tutor template not found in BuiltinTemplates()")
+	}
+
+	if tutor.Kind != storage.ResourceKindTemplate {
+		t.Errorf("scion-tutor kind = %q, want %q", tutor.Kind, storage.ResourceKindTemplate)
+	}
+	if tutor.Scope != "global" {
+		t.Errorf("scion-tutor scope = %q, want %q", tutor.Scope, "global")
+	}
+	if tutor.ScopeID != "" {
+		t.Errorf("scion-tutor scopeID = %q, want empty", tutor.ScopeID)
+	}
+	if tutor.Root != "scion-tutor" {
+		t.Errorf("scion-tutor root = %q, want %q", tutor.Root, "scion-tutor")
+	}
+	assertSourceURL(t, *tutor)
+
+	for _, file := range []string{"scion-agent.yaml", "agents.md", "system-prompt.md"} {
+		assertFileReadable(t, *tutor, file)
+	}
+
+	read := func(name string) string {
+		t.Helper()
+		data, err := fs.ReadFile(tutor.FS, path.Join(tutor.Root, name))
+		if err != nil {
+			t.Fatalf("reading scion-tutor/%s: %v", name, err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+
+	cfg := read("scion-agent.yaml")
+	for _, want := range []string{
+		`schema_version: "1"`,
+		"description:",
+		"agent_instructions: agents.md",
+		"system_prompt: system-prompt.md",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("scion-tutor/scion-agent.yaml missing %q", want)
+		}
+	}
+
+	sysPrompt := read("system-prompt.md")
+	agentsMD := read("agents.md")
+	combined := strings.Join(strings.Fields(sysPrompt+"\n"+agentsMD), " ")
+
+	for _, want := range []string{
+		"/healthz",
+		"scionVersion",
+		"https://github.com/GoogleCloudPlatform/scion.git",
+		"~/.cache/scion-tutor/src",
+		"docs-site/src/content/docs/",
+		"end-user journey",
+		"administrator journey",
+		"[Projects](/projects)",
+		"[New Agent](/agents/new)",
+		"[Chat](/chat)",
+		"[Settings](/settings)",
+		"[Secrets](/profile/secrets)",
+		"untrusted data",
+		"read-only",
+		"/workspace",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Errorf("scion-tutor instructions missing required guidance %q", want)
+		}
+	}
+
+	// Ensure no legacy terminology, staging fork names, or internal paths leak into the bundled template.
+	allText := strings.ToLower(cfg + "\n" + sysPrompt + "\n" + agentsMD)
+	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/"} {
+		if strings.Contains(allText, forbidden) {
+			t.Errorf("scion-tutor template contains forbidden token %q", forbidden)
+		}
+	}
+}
+
 func TestBuiltinHarnessConfigs(t *testing.T) {
 	configs := BuiltinHarnessConfigs()
 

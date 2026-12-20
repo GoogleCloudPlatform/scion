@@ -108,6 +108,9 @@ func (*Converter) Harness() string { return HarnessName }
 // ParserVersion returns "gemini-cli-1".
 func (*Converter) ParserVersion() string { return ParserVersion }
 
+// ATIFSchemaVersion implements convert.Converter.
+func (*Converter) ATIFSchemaVersion() string { return telemetrycontract.ATIFSchemaVersionV18 }
+
 // rawLine is the type-tolerant envelope for any JSONL line in a Gemini CLI
 // session file: header, $set mutation, $rewindTo mutation, message_update, or
 // user/gemini/info/error/warning message record.
@@ -173,6 +176,7 @@ type rawToolCall struct {
 	Result        json.RawMessage `json:"result"`
 	ResultDisplay json.RawMessage `json:"resultDisplay"`
 	Status        kit.FlexString  `json:"status"`
+	Timestamp     kit.FlexString  `json:"timestamp"`
 }
 
 type geminiTokens struct {
@@ -215,12 +219,14 @@ func (t *geminiTokens) mergeFrom(src *geminiTokens) {
 }
 
 type geminiToolCall struct {
-	ID      string
-	Name    string
-	Args    map[string]any
-	Result  string
-	HasRes  bool
-	ApproxB int
+	ID        string
+	Name      string
+	Args      map[string]any
+	Result    string
+	HasRes    bool
+	Status    string
+	Timestamp string
+	ApproxB   int
 }
 
 type geminiMessage struct {
@@ -321,6 +327,7 @@ type fileState struct {
 	pathHash   string
 	generation int
 	em         *kit.Emitter
+	emV2       *kit.EmitterV2
 	harnessVer string
 
 	// Bound session (nil until first header/flush/EOF).
@@ -390,7 +397,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if file.Reader == nil {
 			continue
 		}
-		if err := c.convertFile(ctx, em, file, harnessVer, emittedSteps); err != nil {
+		if err := c.convertFile(ctx, em, nil, file, harnessVer, emittedSteps); err != nil {
 			return err
 		}
 	}
@@ -405,6 +412,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 func (c *Converter) convertFile(
 	ctx context.Context,
 	em *kit.Emitter,
+	emV2 *kit.EmitterV2,
 	file convert.File,
 	harnessVer string,
 	emittedSteps map[string]*kit.BoundedSet,
@@ -414,6 +422,7 @@ func (c *Converter) convertFile(
 		pathHash:       kit.SHA256Hex16(file.NativeRelativePath),
 		generation:     file.Generation,
 		em:             em,
+		emV2:           emV2,
 		harnessVer:     harnessVer,
 		agentVersion:   harnessVer,
 		pendingUpd:     make(map[string]*pendingUpdate),
@@ -546,7 +555,7 @@ func (fs *fileState) ensureSession() *kit.Session {
 	if fs.isSubagent && subID == "" {
 		subID = kit.CapSessionID(rawSID)
 	}
-	sess := fs.em.Sessions().Ensure(rawSID, fs.relPath, fs.isSubagent, parentSID, subID)
+	sess := fs.sessions().Ensure(rawSID, fs.relPath, fs.isSubagent, parentSID, subID)
 	if fs.agentVersion != "" && sess.AgentVersion == "" {
 		sess.AgentVersion = fs.agentVersion
 	}
@@ -1130,6 +1139,9 @@ func (fs *fileState) flushMessage(m *geminiMessage) error {
 		if fs.alreadyEmittedStep(sess.SessionID, stepKey) {
 			return nil
 		}
+		if fs.emV2 != nil {
+			return fs.emitUserStepV2(sess.SessionID, m)
+		}
 		step := &atifv18.Step{
 			StepID:    fs.em.Sessions().NextStepID(sess.SessionID),
 			Timestamp: kit.OptStrPtr(m.Timestamp),
@@ -1145,6 +1157,9 @@ func (fs *fileState) flushMessage(m *geminiMessage) error {
 		if fs.alreadyEmittedStep(sess.SessionID, stepKey) {
 			return nil
 		}
+		if fs.emV2 != nil {
+			return fs.emitSystemStepV2(sess.SessionID, m)
+		}
 		step := &atifv18.Step{
 			StepID:    fs.em.Sessions().NextStepID(sess.SessionID),
 			Timestamp: kit.OptStrPtr(m.Timestamp),
@@ -1152,6 +1167,15 @@ func (fs *fileState) flushMessage(m *geminiMessage) error {
 			Message:   atifv18.TextMessage(m.Text),
 		}
 		return fs.em.EmitStep(sess.SessionID, step)
+
+	case "compaction", "compression":
+		if fs.emV2 == nil {
+			return nil
+		}
+		if fs.alreadyEmittedStep(sess.SessionID, stepKey) {
+			return nil
+		}
+		return fs.emitCompactionStepV2(sess.SessionID, m)
 
 	case "gemini":
 		var usageRec *telemetrycontract.UsageRecordInput
@@ -1168,6 +1192,9 @@ func (fs *fileState) flushMessage(m *geminiMessage) error {
 		}
 		if fs.alreadyEmittedStep(sess.SessionID, stepKey) {
 			return nil
+		}
+		if fs.emV2 != nil {
+			return fs.emitGeminiStepV2(sess.SessionID, m, usageRec)
 		}
 
 		step := &atifv18.Step{
@@ -1274,7 +1301,7 @@ func (fs *fileState) emitUsageForMessage(sess *kit.Session, m *geminiMessage) (*
 
 	mapGeminiTokens(&rec, m.Tokens, fs.effectiveVersion())
 
-	if err := fs.em.EmitUsage(rec); err != nil {
+	if err := fs.emitUsage(rec); err != nil {
 		return nil, err
 	}
 	return &rec, nil
@@ -1600,12 +1627,14 @@ func extractToolCalls(raw json.RawMessage) ([]geminiToolCall, int) {
 		resText, hasRes := extractToolResult(rtc.Result, rtc.ResultDisplay)
 		approxB := len(tcID) + len(name) + len(resText) + approxArgsB + 64
 		out = append(out, geminiToolCall{
-			ID:      tcID,
-			Name:    name,
-			Args:    args,
-			Result:  resText,
-			HasRes:  hasRes,
-			ApproxB: approxB,
+			ID:        tcID,
+			Name:      name,
+			Args:      args,
+			Result:    resText,
+			HasRes:    hasRes,
+			Status:    strings.TrimSpace(string(rtc.Status)),
+			Timestamp: kit.NormalizeTimestampStrict(string(rtc.Timestamp)),
+			ApproxB:   approxB,
 		})
 	}
 	return out, truncArgs

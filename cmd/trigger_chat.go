@@ -16,125 +16,193 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
+)
+
+const (
+	chatEnableGroupWarning  = "Enabling --group captures messages from all group conversations in the project as trigger events readable by project members holding trigger.read."
+	chatEnableDirectWarning = "Enabling --direct captures members' direct messages with non-sealed project agents as trigger events readable by project members holding trigger.read."
+)
+
+var (
+	triggerChatEnableGroup   bool
+	triggerChatEnableDirect  bool
+	triggerChatDisableGroup  bool
+	triggerChatDisableDirect bool
 )
 
 var triggerChatCmd = &cobra.Command{
 	Use:   "chat",
-	Short: "Manage conversation bindings for the chat trigger source",
-	Long: `Bind, list, and unbind group/topic conversations as chat trigger sources in the current project.
-
-Binding a conversation requires being an active participant holding trigger.create in the conversation's project. Direct (1:1) conversations cannot be bound.`,
+	Short: "Manage chat trigger sources for the current project",
+	Long:  `Manage project-level chat trigger sources (group and direct conversations) in the current project.`,
 }
 
-var triggerChatBindCmd = &cobra.Command{
-	Use:   "bind <conversation-id>",
-	Short: "Bind a group/topic conversation as a chat trigger source",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runTriggerChatBind,
+var triggerChatEnableCmd = &cobra.Command{
+	Use:   "enable",
+	Short: "Enable project-level chat trigger sources",
+	Long: `Enable project-level chat trigger sources for group and/or direct conversations.
+
+If neither --group nor --direct is specified, both kinds are enabled.
+
+` + chatEnableGroupWarning + `
+` + chatEnableDirectWarning + `
+
+Classifier cost note: unlike group conversations, every user text message in an enabled direct conversation resolves to the peer agent and reaches any matching System One classifier (bounded by per-conversation, per-agent, and project rate limits).`,
+	Args: cobra.NoArgs,
+	RunE: runTriggerChatEnable,
 }
 
-var triggerChatBindingsCmd = &cobra.Command{
-	Use:     "bindings",
-	Aliases: []string{"list"},
-	Short:   "List conversations bound as chat trigger sources",
-	Args:    cobra.NoArgs,
-	RunE:    runTriggerChatBindings,
+var triggerChatDisableCmd = &cobra.Command{
+	Use:   "disable",
+	Short: "Disable project-level chat trigger sources",
+	Long: `Disable project-level chat trigger sources for group and/or direct conversations.
+
+If neither --group nor --direct is specified, both kinds are disabled. Disabling direct conversations purges direct-conversation trigger events and fires for the project; disabling group conversations leaves historical group records intact until normal retention.`,
+	Args: cobra.NoArgs,
+	RunE: runTriggerChatDisable,
 }
 
-var triggerChatUnbindCmd = &cobra.Command{
-	Use:   "unbind <conversation-id-or-binding-id>",
-	Short: "Unbind a conversation from the chat trigger source",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runTriggerChatUnbind,
+var triggerChatStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show project-level chat trigger source status",
+	Long:  `Show whether group and direct chat trigger sources are enabled for the current project.`,
+	Args:  cobra.NoArgs,
+	RunE:  runTriggerChatStatus,
 }
 
-func runTriggerChatBind(cmd *cobra.Command, args []string) error {
-	hubCtx, projectID, ctx, cancel, err := triggerHubContext()
+func resolveChatKindFlags(group, direct bool) (bool, bool) {
+	if !group && !direct {
+		return true, true
+	}
+	return group, direct
+}
+
+func chatBoolPtr(v bool) *bool {
+	return &v
+}
+
+func runTriggerChatEnable(cmd *cobra.Command, _ []string) error {
+	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
 	}
 	defer cancel()
 
-	convID := strings.TrimPrefix(strings.TrimSpace(args[0]), "conv:")
-	if convID == "" {
-		return newUsageError("conversation ID is required")
+	targetGroup, targetDirect := resolveChatKindFlags(triggerChatEnableGroup, triggerChatEnableDirect)
+	req := hubclient.PutChatTriggerSourcesRequest{}
+	if targetGroup {
+		req.Group = chatBoolPtr(true)
 	}
-	binding, err := hubCtx.Client.Triggers(projectID).CreateChatBinding(ctx, convID)
+	if targetDirect {
+		req.Direct = chatBoolPtr(true)
+	}
+
+	updated, err := hubCtx.Client.Triggers(projectID).PutChatSources(ctx, req)
 	if err != nil {
-		return fmt.Errorf("failed to bind conversation: %w", err)
+		return fmt.Errorf("failed to enable chat trigger sources: %w", err)
 	}
+
 	if isTriggerJSONOutput() {
-		return outputTriggerJSON(binding)
+		return outputTriggerJSON(updated)
 	}
-	fmt.Printf("Bound conversation %s (binding %s)\n", binding.ConversationID, binding.ID)
+
+	out := cmd.OutOrStdout()
+	if targetGroup {
+		_, _ = fmt.Fprintln(out, chatEnableGroupWarning)
+	}
+	if targetDirect {
+		_, _ = fmt.Fprintln(out, chatEnableDirectWarning)
+	}
+	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t (direct active: %s)\n", updated.Group, updated.Direct, yesNo(updated.DirectActive))
 	return nil
 }
 
-func runTriggerChatBindings(cmd *cobra.Command, args []string) error {
-	hubCtx, projectID, ctx, cancel, err := triggerHubContext()
+func runTriggerChatDisable(cmd *cobra.Command, _ []string) error {
+	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
 		return err
 	}
 	defer cancel()
 
-	resp, err := hubCtx.Client.Triggers(projectID).ListChatBindings(ctx)
+	svc := hubCtx.Client.Triggers(projectID)
+	bareDisable := !triggerChatDisableGroup && !triggerChatDisableDirect
+
+	var updated *hubclient.ChatTriggerSources
+	if bareDisable {
+		updated, err = svc.DeleteChatSources(ctx)
+	} else {
+		req := hubclient.PutChatTriggerSourcesRequest{}
+		if triggerChatDisableGroup {
+			req.Group = chatBoolPtr(false)
+		}
+		if triggerChatDisableDirect {
+			req.Direct = chatBoolPtr(false)
+		}
+		updated, err = svc.PutChatSources(ctx, req)
+	}
 	if err != nil {
-		return fmt.Errorf("failed to list chat trigger bindings: %w", err)
+		return fmt.Errorf("failed to disable chat trigger sources: %w", err)
+	}
+
+	if isTriggerJSONOutput() {
+		return outputTriggerJSON(updated)
+	}
+
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t (direct active: %s)\n", updated.Group, updated.Direct, yesNo(updated.DirectActive))
+	if bareDisable || triggerChatDisableDirect {
+		_, _ = fmt.Fprintln(out, "Direct-conversation trigger events and fires for this project have been purged (if direct was previously enabled).")
+	}
+	return nil
+}
+
+func runTriggerChatStatus(cmd *cobra.Command, _ []string) error {
+	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
+	resp, err := hubCtx.Client.Triggers(projectID).GetChatSources(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get chat trigger source status: %w", err)
 	}
 	if isTriggerJSONOutput() {
 		return outputTriggerJSON(resp)
 	}
-	if len(resp.Bindings) == 0 {
-		fmt.Println("No chat trigger bindings found.")
-		return nil
+
+	updatedBy := resp.UpdatedBy
+	if updatedBy == "" {
+		updatedBy = "-"
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(w, "CONVERSATION ID\tBINDING ID\tBOUND BY\tCREATED"); err != nil {
+	updatedAt := "-"
+	if resp.UpdatedAt != nil && !resp.UpdatedAt.IsZero() {
+		updatedAt = clitime.Format(*resp.UpdatedAt, clitime.Full)
+	}
+
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	if _, err := fmt.Fprintln(w, "GROUP\tDIRECT\tDIRECT ACTIVE\tUPDATED BY\tUPDATED AT"); err != nil {
 		return err
 	}
-	for _, b := range resp.Bindings {
-		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			b.ConversationID,
-			b.ID,
-			b.BoundBy,
-			clitime.Format(b.CreatedAt, clitime.Full),
-		); err != nil {
-			return err
-		}
+	if _, err := fmt.Fprintf(w, "%t\t%t\t%s\t%s\t%s\n", resp.Group, resp.Direct, yesNo(resp.DirectActive), updatedBy, updatedAt); err != nil {
+		return err
 	}
 	return w.Flush()
 }
 
-func runTriggerChatUnbind(cmd *cobra.Command, args []string) error {
-	hubCtx, projectID, ctx, cancel, err := triggerHubContext()
-	if err != nil {
-		return err
-	}
-	defer cancel()
-
-	target := strings.TrimPrefix(strings.TrimSpace(args[0]), "conv:")
-	if target == "" {
-		return newUsageError("conversation ID or binding ID is required")
-	}
-	if err := hubCtx.Client.Triggers(projectID).DeleteChatBinding(ctx, target); err != nil {
-		return fmt.Errorf("failed to unbind conversation: %w", err)
-	}
-	if isTriggerJSONOutput() {
-		return outputTriggerJSON(map[string]any{"unbound": target})
-	}
-	fmt.Printf("Unbound conversation %s\n", target)
-	return nil
-}
-
 func init() {
-	triggerChatCmd.AddCommand(triggerChatBindCmd)
-	triggerChatCmd.AddCommand(triggerChatBindingsCmd)
-	triggerChatCmd.AddCommand(triggerChatUnbindCmd)
+	triggerChatEnableCmd.Flags().BoolVar(&triggerChatEnableGroup, "group", false, "Enable group conversations as chat trigger sources")
+	triggerChatEnableCmd.Flags().BoolVar(&triggerChatEnableDirect, "direct", false, "Enable direct conversations with project agents as chat trigger sources")
+
+	triggerChatDisableCmd.Flags().BoolVar(&triggerChatDisableGroup, "group", false, "Disable group conversations as chat trigger sources")
+	triggerChatDisableCmd.Flags().BoolVar(&triggerChatDisableDirect, "direct", false, "Disable direct conversations with project agents as chat trigger sources")
+
+	triggerChatCmd.AddCommand(triggerChatEnableCmd)
+	triggerChatCmd.AddCommand(triggerChatDisableCmd)
+	triggerChatCmd.AddCommand(triggerChatStatusCmd)
 	triggerCmd.AddCommand(triggerChatCmd)
 }

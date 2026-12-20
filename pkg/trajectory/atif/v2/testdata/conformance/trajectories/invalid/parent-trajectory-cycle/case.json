@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document with a parent_trajectory_id cycle (traj-a -> traj-b -> traj-a).",
+  "rules": [
+    "lineage-cycle"
+  ]
+}

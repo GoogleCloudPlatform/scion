@@ -1,9 +1,17 @@
 [
   {
+    "name": "trigger_chat.Addressee",
+    "fields": {
+      "agent_ids": "list(string)",
+      "basis": "string"
+    }
+  },
+  {
     "name": "trigger_chat.Conversation",
     "fields": {
       "agent_count": "int",
       "agent_participant_ids": "list(string)",
+      "default_agent_id": "string",
       "id": "string",
       "kind": "string",
       "project_id": "string",
@@ -116,6 +124,7 @@
   {
     "name": "trigger_chat.Message",
     "fields": {
+      "addressee": "object(trigger_chat.Addressee)",
       "artifact_count": "int",
       "attachment_count": "int",
       "body": "string",

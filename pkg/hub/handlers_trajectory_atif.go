@@ -52,6 +52,7 @@ const (
 	maxTrajectorySessLimit             = 500
 	trajectoryATIFListPageSize         = 1000
 	trajectoryContentTypeBinary        = "application/octet-stream"
+	trajectoryContentTypeNDJSON        = "application/x-ndjson"
 )
 
 // Package-level bounds overridable in unit tests.
@@ -709,14 +710,18 @@ type trajectoryATIFReadAuditSummary struct {
 }
 
 // atifResponseFileFormat normalizes the index-supplied (untrusted) file_format
-// to the one value ATIF objects use, so clients can treat it as an extension.
-func atifResponseFileFormat(string) string {
-	return telemetrycontract.ATIFFileFormatJSON
+// against the closed allowlist ("json", "jsonl"), falling back to "json" so
+// clients can safely treat it as a filename extension.
+func atifResponseFileFormat(raw string) string {
+	return telemetrycontract.NormalizeATIFFileFormat(raw)
 }
 
 func atifContentTypeAndEncoding(fileFormat, basename string) (contentType, contentEncoding string) {
 	if strings.HasSuffix(basename, ".gz") {
 		return trajectoryContentTypeGzip, telemetrycontract.TrajectoryContentEncodingGzip
+	}
+	if fileFormat == telemetrycontract.ATIFFileFormatJSONL || (fileFormat == "" && strings.HasSuffix(basename, ".jsonl")) {
+		return trajectoryContentTypeNDJSON, "identity"
 	}
 	if fileFormat == "" || fileFormat == telemetrycontract.ATIFFileFormatJSON {
 		return trajectoryContentTypeJSON, "identity"

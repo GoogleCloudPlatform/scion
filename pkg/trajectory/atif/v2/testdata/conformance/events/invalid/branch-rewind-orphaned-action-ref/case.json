@@ -1,0 +1,4 @@
+{
+  "description": "Invalid events stream where an agent step opens at ev-1, declares action a1 at ev-2, then rewinds to ev-1 and references a1 on the replacement branch where a1 was never declared.",
+  "rules": ["unresolved-action-ref"]
+}

@@ -48,6 +48,7 @@ func (s *Server) registerFireActions() {
 	s.RegisterAction(&dispatchAgentAction{srv: s})
 	s.RegisterAction(&execAction{srv: s})
 	s.RegisterAction(s.newGitHubCommentFireAction())
+	s.RegisterAction(&reactAction{srv: s})
 }
 
 func scheduledDetachesRequest(evt store.ScheduledEvent, actionType string) hubfire.FireRequest {
@@ -117,6 +118,18 @@ func scheduledFireRequestWithSchedule(
 	return req
 }
 
+func fireScheduledWakeRetry(
+	ctx context.Context,
+	s *Server,
+	evt store.ScheduledEvent,
+	sched *store.Schedule,
+	exec ExecutorContext,
+) hubfire.FireOutcome {
+	req := scheduledFireRequestWithSchedule(ctx, s, s.store, evt, sched, exec)
+	fireCtx := withFireHistoryCreator(ContextWithExecutor(ctx, exec), evt.CreatedBy)
+	return s.fireAction(fireCtx, req)
+}
+
 func scheduledMessageFireEvent(ctx context.Context, st store.Store, evt store.ScheduledEvent, sched *store.Schedule) *hubfire.FireEvent {
 	schedID := evt.ScheduleID
 	schedName := ""
@@ -176,6 +189,28 @@ func scheduledKnownError(msg string) error {
 	}
 }
 
+// wakeDeferredError carries a scheduled wake deferral from executeEvent back
+// to Scheduler.fireEvent so it can atomically transition firing -> waiting and
+// enqueue the durable schedule.wake_retry item.
+type wakeDeferredError struct {
+	deferral *hubfire.WakeDeferral
+}
+
+func (e wakeDeferredError) Error() string {
+	if e.deferral != nil {
+		return e.deferral.Error
+	}
+	return "scheduled wake deferred"
+}
+
+func asWakeDeferred(err error) (*hubfire.WakeDeferral, bool) {
+	var wd wakeDeferredError
+	if errors.As(err, &wd) && wd.deferral != nil {
+		return wd.deferral, true
+	}
+	return nil, false
+}
+
 func scheduledFireError(eventType string, out hubfire.FireOutcome) error {
 	if out.Detached {
 		switch out.Status {
@@ -190,6 +225,11 @@ func scheduledFireError(eventType string, out hubfire.FireOutcome) error {
 	switch out.Status {
 	case hubfire.FireStatusFired:
 		return nil
+	case hubfire.FireStatusWaiting:
+		if out.Deferral != nil {
+			return wakeDeferredError{deferral: out.Deferral}
+		}
+		return scheduledKnownError(out.Error)
 	case hubfire.FireStatusSkipped:
 		return skipScheduledFire(out.Error)
 	default:

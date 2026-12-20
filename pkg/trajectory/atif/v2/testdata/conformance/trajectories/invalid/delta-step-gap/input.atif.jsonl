@@ -1,0 +1,6 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"parent","trajectory":{"agent":{"name":"demo"},"ancestor_trajectory_ids":[],"trajectory_depth":0,"step_count":2,"first_step_id":1}}
+{"type":"step","trajectory_id":"parent","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"hello"}]}}
+{"type":"step","trajectory_id":"parent","step":{"step_id":2,"source":"agent","content":[{"type":"text","text":"working"}]}}
+{"type":"trajectory","trajectory_id":"child","trajectory":{"agent":{"name":"demo"},"parent_trajectory_id":"parent","parent_step_id":1,"parent_steps_excluded":true,"ancestor_trajectory_ids":["parent"],"trajectory_depth":1,"step_count":1,"first_step_id":5}}
+{"type":"step","trajectory_id":"child","step":{"step_id":5,"source":"agent","content":[{"type":"text","text":"skipped steps 3 and 4"}]}}

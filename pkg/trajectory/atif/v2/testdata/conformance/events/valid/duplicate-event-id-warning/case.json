@@ -1,0 +1,6 @@
+{
+  "description": "Valid events stream with duplicate [trajectory_id, event_id] emitting duplicate-event-id WARNING (deduplicated in Phase 1).",
+  "rules": [
+    "duplicate-event-id"
+  ]
+}

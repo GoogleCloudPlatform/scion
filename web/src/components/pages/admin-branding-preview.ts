@@ -736,7 +736,7 @@ export class ScionBrandingPreview extends LitElement {
               </div>
               <div class="mock-nav-group" aria-hidden="true">Admin</div>
               <div class="mock-nav-list" aria-hidden="true">
-                <div class="mock-nav-item"><span class="mock-nav-dot"></span>Branding</div>
+                <div class="mock-nav-item"><span class="mock-nav-dot"></span>Appearance</div>
                 <div class="mock-nav-item"><span class="mock-nav-dot"></span>Settings</div>
               </div>
             </div>

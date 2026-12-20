@@ -607,7 +607,7 @@ func (r *GoogleIdentityResolver) provisionNewUser(ctx context.Context, identity 
 		ID:          uuid.New().String(),
 		Email:       normalizedEmail,
 		DisplayName: identity.DisplayName,
-		AvatarURL:   identity.AvatarURL,
+		AvatarURL:   sanitizeAvatarURL(identity.AvatarURL),
 		Role:        r.roleFor(ctx, normalizedEmail),
 		Status:      store.UserStatusActive,
 		Created:     time.Now(),

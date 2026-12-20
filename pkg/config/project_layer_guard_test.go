@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -487,4 +488,335 @@ runtimes:
 	assert.Contains(t, buf.String(), "runtimes.k8s.allowed_namespaces")
 	assert.Contains(t, buf.String(), "runtimes.proj-k8s.allowed_namespaces")
 	assert.NotContains(t, buf.String(), "kube-system")
+}
+
+func TestCollectDeniedRuntimeFields(t *testing.T) {
+	raw := map[string]any{
+		"runtimes": map[string]any{
+			"k8s": map[string]any{
+				"type":               "kubernetes",
+				"namespace":          "scion-agents",
+				"allowed_namespaces": []any{"team-a"},
+				"options": map[string]any{
+					"allowed_namespaces": []any{"ignored-nested-option"},
+				},
+			},
+			"prod.k8s": map[string]any{
+				"allowed_namespaces": map[string]any{
+					"0":      "kube-system",
+					"nested": map[string]any{"deep": "kube-public"},
+				},
+			},
+			"case.k8s": map[string]any{
+				"ALLOWED_NAMESPACES": []any{"kube-system"},
+			},
+			"scalar-rt": "not-a-map",
+		},
+		"RUNTIMES": map[string]any{
+			"upper.k8s": map[string]any{
+				"Allowed_Namespaces": []any{"default"},
+			},
+		},
+		"profiles": map[string]any{
+			"k8s": map[string]any{
+				"allowed_namespaces": []any{"not-a-runtime"},
+			},
+		},
+	}
+
+	got := collectDeniedRuntimeFields(raw)
+	assert.Len(t, got, 4)
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "k8s", field: "allowed_namespaces"})
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "prod.k8s", field: "allowed_namespaces"})
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "runtimes", runtime: "case.k8s", field: "ALLOWED_NAMESPACES"})
+	assert.Contains(t, got, deniedRuntimeFieldKey{root: "RUNTIMES", runtime: "upper.k8s", field: "Allowed_Namespaces"})
+}
+
+func TestProjectLayerGuard_StripsNestedAllowedNamespacesKeys(t *testing.T) {
+	t.Run("guard restore strips nested and indexed allowed_namespaces keys", func(t *testing.T) {
+		resetWarnedProjectGuardKeysCache()
+		var buf bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		defer slog.SetDefault(oldLogger)
+
+		k := koanf.New(".")
+		require.NoError(t, k.Load(confmap.Provider(map[string]any{
+			"runtimes.k8s.type":               "kubernetes",
+			"runtimes.k8s.namespace":          "scion-agents",
+			"runtimes.k8s.allowed_namespaces": []any{"team-a"},
+		}, "."), nil))
+		sources := map[string]string{
+			"runtimes.k8s.type":               "global",
+			"runtimes.k8s.namespace":          "global",
+			"runtimes.k8s.allowed_namespaces": "global",
+		}
+
+		g := guardProjectLayers(k, sources)
+
+		// Simulate project layer setting nested/flattened allowed_namespaces keys
+		// alongside an allowed runtime key.
+		require.NoError(t, k.Load(confmap.Provider(map[string]any{
+			"runtimes.k8s.namespace":                     "project-ns",
+			"runtimes.k8s.allowed_namespaces.0":          "kube-system",
+			"runtimes.k8s.allowed_namespaces.extra":      "kube-public",
+			"runtimes.kubernetes.allowed_namespaces.foo": "default",
+		}, "."), nil))
+		sources["runtimes.k8s.namespace"] = "project"
+		sources["runtimes.k8s.allowed_namespaces.0"] = "project"
+		sources["runtimes.k8s.allowed_namespaces.extra"] = "project"
+		sources["runtimes.kubernetes.allowed_namespaces.foo"] = "project"
+
+		require.NoError(t, g.restore(k, sources, []string{"/proj/.scion/settings.yaml"}))
+
+		assert.Equal(t, "project-ns", k.String("runtimes.k8s.namespace"), "allowed runtime key must survive")
+		assert.Equal(t, []any{"team-a"}, k.Get("runtimes.k8s.allowed_namespaces"), "global allowed_namespaces must be restored")
+		assert.False(t, k.Exists("runtimes.k8s.allowed_namespaces.0"), "indexed allowed_namespaces key must be stripped")
+		assert.False(t, k.Exists("runtimes.k8s.allowed_namespaces.extra"), "nested allowed_namespaces key must be stripped")
+		assert.False(t, k.Exists("runtimes.kubernetes.allowed_namespaces"), "project-only allowed_namespaces subtree must be stripped")
+		assert.False(t, k.Exists("runtimes.kubernetes.allowed_namespaces.foo"), "project-only nested allowed_namespaces key must be stripped")
+		assert.Equal(t, "global", sources["runtimes.k8s.allowed_namespaces"])
+		assert.NotContains(t, sources, "runtimes.k8s.allowed_namespaces.0")
+		assert.NotContains(t, sources, "runtimes.k8s.allowed_namespaces.extra")
+		assert.NotContains(t, sources, "runtimes.kubernetes.allowed_namespaces.foo")
+		logOut := buf.String()
+		assert.Contains(t, logOut, "runtimes.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.kubernetes.allowed_namespaces")
+		assert.NotContains(t, logOut, "runtimes.k8s.allowed_namespaces.0", "droppedKeys must not duplicate descendant subkeys")
+		assert.NotContains(t, logOut, "runtimes.k8s.allowed_namespaces.extra", "droppedKeys must not duplicate descendant subkeys")
+		assert.NotContains(t, logOut, "runtimes.kubernetes.allowed_namespaces.foo", "droppedKeys must not log descendant subkeys")
+		assert.NotContains(t, logOut, "kube-system")
+		assert.NotContains(t, logOut, "kube-public")
+	})
+
+	t.Run("stripDeniedProjectRoots strips nested allowed_namespaces keys", func(t *testing.T) {
+		resetWarnedProjectGuardKeysCache()
+		var buf bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		defer slog.SetDefault(oldLogger)
+
+		k := koanf.New(".")
+		require.NoError(t, k.Load(confmap.Provider(map[string]any{
+			"runtimes.k8s.namespace":                     "project-ns",
+			"runtimes.k8s.allowed_namespaces.0":          "kube-system",
+			"runtimes.kubernetes.allowed_namespaces.foo": "kube-public",
+		}, "."), nil))
+
+		stripDeniedProjectRoots(k, []string{"/proj/.scion/settings.yaml"})
+
+		assert.Equal(t, "project-ns", k.String("runtimes.k8s.namespace"))
+		assert.False(t, k.Exists("runtimes.k8s.allowed_namespaces"))
+		assert.False(t, k.Exists("runtimes.k8s.allowed_namespaces.0"))
+		assert.False(t, k.Exists("runtimes.kubernetes.allowed_namespaces"))
+		assert.False(t, k.Exists("runtimes.kubernetes.allowed_namespaces.foo"))
+		logOut := buf.String()
+		assert.Contains(t, logOut, "runtimes.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.kubernetes.allowed_namespaces")
+		assert.NotContains(t, logOut, "runtimes.k8s.allowed_namespaces.0")
+		assert.NotContains(t, logOut, "runtimes.kubernetes.allowed_namespaces.foo")
+	})
+
+	t.Run("LoadVersionedSettings strips YAML map under allowed_namespaces without duplicating droppedKeys", func(t *testing.T) {
+		resetWarnedProjectGuardKeysCache()
+		var buf bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		defer slog.SetDefault(oldLogger)
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalDir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - team-a
+`), 0o600))
+
+		projectDir := filepath.Join(home, "proj", ".scion")
+		require.NoError(t, os.MkdirAll(projectDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s:
+    type: kubernetes
+    namespace: project-ns
+    allowed_namespaces:
+      "0": kube-system
+      extra: kube-public
+  kubernetes:
+    type: kubernetes
+    namespace: other-ns
+    allowed_namespaces:
+      foo: kube-system
+`), 0o600))
+
+		vs, err := LoadVersionedSettings(projectDir)
+		require.NoError(t, err)
+		assert.Equal(t, "project-ns", vs.Runtimes["k8s"].Namespace)
+		assert.Equal(t, []string{"team-a"}, vs.Runtimes["k8s"].AllowedNamespaces)
+		assert.Equal(t, "other-ns", vs.Runtimes["kubernetes"].Namespace)
+		assert.Empty(t, vs.Runtimes["kubernetes"].AllowedNamespaces)
+		logOut := buf.String()
+		assert.Contains(t, logOut, "runtimes.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.kubernetes.allowed_namespaces")
+		assert.NotContains(t, logOut, "runtimes.k8s.allowed_namespaces.0", "droppedKeys must not duplicate descendant subkeys")
+		assert.NotContains(t, logOut, "runtimes.k8s.allowed_namespaces.extra", "droppedKeys must not duplicate descendant subkeys")
+		assert.NotContains(t, logOut, "runtimes.kubernetes.allowed_namespaces.foo", "droppedKeys must not duplicate descendant subkeys")
+		assert.NotContains(t, logOut, "kube-system")
+		assert.NotContains(t, logOut, "kube-public")
+	})
+}
+
+func TestProjectLayerGuard_DottedRuntimeNamesAllowedNamespaces(t *testing.T) {
+	t.Run("LoadVersionedSettings restores global and strips project-only dotted runtime names", func(t *testing.T) {
+		resetWarnedProjectGuardKeysCache()
+		var buf bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		defer slog.SetDefault(oldLogger)
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		globalDir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  "prod.k8s":
+    type: kubernetes
+    namespace: scion-agents
+    allowed_namespaces:
+      - team-a
+  "staging.k8s":
+    type: kubernetes
+    namespace: staging-agents
+    allowed_namespaces:
+      - team-b
+`), 0o600))
+
+		projectDir := filepath.Join(home, "proj", ".scion")
+		require.NoError(t, os.MkdirAll(projectDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  "prod.k8s":
+    type: kubernetes
+    namespace: proj-prod-ns
+    allowed_namespaces:
+      - kube-system
+  "staging.k8s":
+    type: kubernetes
+    namespace: proj-staging-ns
+    allowed_namespaces:
+      "0": kube-system
+      nested:
+        deep: kube-public
+  "proj.only.k8s":
+    type: kubernetes
+    namespace: proj-only-ns
+    allowed_namespaces:
+      - kube-system
+  "case.k8s":
+    type: kubernetes
+    namespace: case-ns
+    ALLOWED_NAMESPACES:
+      - kube-system
+`), 0o600))
+
+		vs, err := LoadVersionedSettings(projectDir)
+		require.NoError(t, err)
+		assert.Equal(t, "proj-prod-ns", vs.Runtimes["prod.k8s"].Namespace)
+		assert.Equal(t, []string{"team-a"}, vs.Runtimes["prod.k8s"].AllowedNamespaces, "global allowed_namespaces for dotted runtime name must be preserved")
+		assert.Equal(t, "proj-staging-ns", vs.Runtimes["staging.k8s"].Namespace)
+		assert.Equal(t, []string{"team-b"}, vs.Runtimes["staging.k8s"].AllowedNamespaces, "global allowed_namespaces must be restored when replaced by nested map")
+		assert.Equal(t, "proj-only-ns", vs.Runtimes["proj.only.k8s"].Namespace)
+		assert.Empty(t, vs.Runtimes["proj.only.k8s"].AllowedNamespaces, "project-only dotted runtime allowed_namespaces must be stripped")
+		assert.Equal(t, "case-ns", vs.Runtimes["case.k8s"].Namespace)
+		assert.Empty(t, vs.Runtimes["case.k8s"].AllowedNamespaces, "case-variant allowed_namespaces on dotted runtime must be stripped")
+
+		logOut := buf.String()
+		assert.Contains(t, logOut, "runtimes.prod.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.staging.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.proj.only.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.case.k8s.ALLOWED_NAMESPACES")
+		assert.NotContains(t, logOut, "runtimes.staging.k8s.allowed_namespaces.0")
+		assert.NotContains(t, logOut, "runtimes.staging.k8s.allowed_namespaces.nested")
+		assert.NotContains(t, logOut, "kube-system")
+		assert.NotContains(t, logOut, "kube-public")
+
+		// Verify source attribution preserves global attribution for dotted runtimes
+		// and drops project-only/nested allowed_namespaces attributions.
+		_, loadRes, err := loadSettingValues(projectDir)
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(loadRes.sources["runtimes.prod.k8s.allowed_namespaces"], "global "),
+			"expected global attribution for runtimes.prod.k8s.allowed_namespaces, got %q", loadRes.sources["runtimes.prod.k8s.allowed_namespaces"])
+		assert.True(t, strings.HasPrefix(loadRes.sources["runtimes.staging.k8s.allowed_namespaces"], "global "),
+			"expected global attribution for runtimes.staging.k8s.allowed_namespaces, got %q", loadRes.sources["runtimes.staging.k8s.allowed_namespaces"])
+		assert.NotContains(t, loadRes.sources, "runtimes.staging.k8s.allowed_namespaces.0")
+		assert.NotContains(t, loadRes.sources, "runtimes.staging.k8s.allowed_namespaces.nested.deep")
+		assert.NotContains(t, loadRes.sources, "runtimes.proj.only.k8s.allowed_namespaces")
+		assert.NotContains(t, loadRes.sources, "runtimes.case.k8s.ALLOWED_NAMESPACES")
+	})
+
+	t.Run("LoadProjectSettingsFromDir and stripDeniedProjectRoots strip dotted runtime names", func(t *testing.T) {
+		resetWarnedProjectGuardKeysCache()
+		var buf bytes.Buffer
+		oldLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		defer slog.SetDefault(oldLogger)
+
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  "prod.k8s":
+    type: kubernetes
+    namespace: proj-prod-ns
+    allowed_namespaces:
+      - kube-system
+  "nested.k8s":
+    type: kubernetes
+    namespace: nested-ns
+    allowed_namespaces:
+      "0": kube-system
+      extra: kube-public
+`), 0o600))
+
+		ps, err := LoadProjectSettingsFromDir(dir)
+		require.NoError(t, err)
+		assert.Equal(t, "proj-prod-ns", ps.Runtimes["prod.k8s"].Namespace)
+		assert.Equal(t, "nested-ns", ps.Runtimes["nested.k8s"].Namespace)
+		logOut := buf.String()
+		assert.Contains(t, logOut, "runtimes.prod.k8s.allowed_namespaces")
+		assert.Contains(t, logOut, "runtimes.nested.k8s.allowed_namespaces")
+		assert.NotContains(t, logOut, "runtimes.nested.k8s.allowed_namespaces.0")
+		assert.NotContains(t, logOut, "runtimes.nested.k8s.allowed_namespaces.extra")
+		assert.NotContains(t, logOut, "kube-system")
+
+		// Direct koanf verification with empty-delimiter load matching YAML parsing.
+		k := koanf.New(".")
+		require.NoError(t, k.Load(confmap.Provider(map[string]any{
+			"runtimes": map[string]any{
+				"prod.k8s": map[string]any{
+					"namespace":          "proj-prod-ns",
+					"allowed_namespaces": []any{"kube-system"},
+				},
+				"only.denied.k8s": map[string]any{
+					"allowed_namespaces": map[string]any{"foo": "kube-public"},
+				},
+			},
+		}, ""), nil))
+
+		stripDeniedProjectRoots(k, []string{"/proj/.scion/settings.yaml"})
+
+		raw := k.Raw()
+		runtimesMap, ok := raw["runtimes"].(map[string]any)
+		require.True(t, ok)
+		prodRT, ok := runtimesMap["prod.k8s"].(map[string]any)
+		require.True(t, ok, "allowed keys on dotted runtime must survive")
+		assert.Equal(t, "proj-prod-ns", prodRT["namespace"])
+		assert.NotContains(t, prodRT, "allowed_namespaces")
+		assert.NotContains(t, runtimesMap, "only.denied.k8s", "empty runtime entry after stripping denied key should be pruned")
+	})
 }

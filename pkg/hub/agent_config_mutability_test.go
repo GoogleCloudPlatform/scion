@@ -77,6 +77,7 @@ var wantEditTier = map[string]EditTier{
 	"branch":                           EditTierImmutable,
 	"config.branch":                    EditTierImmutable,
 	"config.clone_depth":               EditTierImmutable,
+	"config.sparse_paths":              EditTierImmutable,
 	"config.explicit_workspace":        EditTierImmutable,
 	"config.empty_per_agent_workspace": EditTierImmutable,
 	"config.persistence":               EditTierImmutable,
@@ -90,6 +91,7 @@ var wantEditTier = map[string]EditTier{
 	"config.cleared_fields":            EditTierImmutable,
 	"config.changed_fields":            EditTierImmutable,
 	"config.message_mode":              EditTierImmutable,
+	"config.avatar":                    EditTierImmutable,
 }
 
 // wantSessionSensitive lists the keys a resume applies but whose effect on

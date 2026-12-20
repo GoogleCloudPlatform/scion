@@ -265,12 +265,12 @@ func TestCreateMessageEnumeration(t *testing.T) {
 	// ("no-emit: <reason>"). Adding a new CreateMessage call site without an
 	// explicit emission classification fails this test.
 	chatTriggerEmission := map[string]string{
-		"handlers_chat_v2.go:sendAgentRouted:primary":                "emits: group conversation user->agent post via emitChatTriggerEvent (R4-1)",
+		"handlers_chat_v2.go:sendAgentRouted:primary":                "emits: group and direct (opt-in) user->agent post via emitChatTriggerEvent (R4-1, #12066 P3)",
 		"handlers_chat_v2.go:sendHumanToHuman":                       "emits: group conversation human-to-human post via emitChatTriggerEvent (R4-1)",
 		"handlers_agent_messaging.go:handleAgentOutboundMessage":     "emits: agent post to group conversation via emitChatTriggerEvent after H2 message policies (R4-1)",
 		"handlers_chat_v2.go:sendAgentRouted:mention":                "emits: web-chat mention copy via emitChatTriggerEvent (FanoutCopy skipped when primary already emitted in same group; DM mentions not bindable) (R4-2)",
 		"agent_dm_operation.go:ExecuteAgentDM":                       "emits: agent mention copy (copyIntent=true, non-FanoutCopy) into bound group conversation via emitChatTriggerEvent after H2 policies; direct DMs do not emit (R4-2)",
-		"handlers_agent_messaging.go:handleAgentMessage":             "no-emit: direct user/agent->agent message (not a group conversation post)",
+		"handlers_agent_messaging.go:handleAgentMessage":             "emits: direct human user->agent DM via emitChatTriggerEvent when project opted in (#12066 P3 Q1); agent/delegated senders do not emit",
 		"handlers_agent_messaging.go:handleGroupMessage:agent":       "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
 		"handlers_agent_messaging.go:handleGroupMessage:user":        "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
 		"handlers_agent_messaging.go:processMentions":                "no-emit: direct DM or no-conversation mention copy (direct conversations not bindable per R4 Amendment A1.1)",

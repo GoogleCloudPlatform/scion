@@ -24,9 +24,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/resources"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // --- DetectSettingsFormat tests ---
@@ -593,12 +595,17 @@ harness_configs:
         auth_file: { support: "yes" }
         oauth_token: { support: "no" }
         vertex_ai: { support: "yes" }
+        bedrock: { support: "yes" }
     auth:
       default_type: api-key
       types:
         api-key:
           required_env:
             - any_of: ["GEMINI_API_KEY"]
+        bedrock:
+          required_env:
+            - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+            - any_of: ["AWS_REGION", "AWS_DEFAULT_REGION"]
         vertex-ai:
           required_env:
             - any_of: ["GOOGLE_CLOUD_PROJECT"]
@@ -611,6 +618,7 @@ harness_configs:
       autodetect:
         env:
           GEMINI_API_KEY: api-key
+          AWS_BEARER_TOKEN_BEDROCK: bedrock
         files:
           gcloud-adc: vertex-ai
     dialect:
@@ -619,6 +627,204 @@ harness_configs:
 	errors, err := ValidateSettings(data, "1")
 	require.NoError(t, err)
 	assert.Empty(t, errors, "harness config with all valid fields should pass")
+}
+
+func TestValidateSettings_BedrockAuthEnums(t *testing.T) {
+	settingsData := []byte(`
+schema_version: "1"
+default_harness_auth: "bedrock"
+harness_configs:
+  claude:
+    harness: claude
+    image: scion-claude:latest
+    auth_selected_type: "bedrock"
+profiles:
+  dev:
+    runtime: docker
+    harness_overrides:
+      claude:
+        auth_selected_type: "bedrock"
+`)
+	errs, err := ValidateSettings(settingsData, "1")
+	require.NoError(t, err)
+	assert.Empty(t, errs, "settings with bedrock auth enums should pass")
+
+	agentData := []byte(`
+schema_version: "1"
+auth_selectedType: "bedrock"
+`)
+	agentErrs, err := ValidateAgentConfig(agentData, "1")
+	require.NoError(t, err)
+	assert.Empty(t, agentErrs, "agent config with auth_selectedType=bedrock should pass")
+}
+
+func TestParseHarnessConfigYAML_BedrockDefaultsAndExplicitOverride(t *testing.T) {
+	inferred, err := ParseHarnessConfigYAML([]byte(`
+harness: claude
+capabilities:
+  auth:
+    api_key: { support: "yes" }
+auth:
+  default_type: api-key
+  types:
+    bedrock:
+      required_env:
+        - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+        - any_of: ["AWS_REGION", "AWS_DEFAULT_REGION"]
+  autodetect:
+    env:
+      ANTHROPIC_API_KEY: api-key
+`))
+	require.NoError(t, err)
+	require.NotNil(t, inferred.Capabilities)
+	assert.Equal(t, api.SupportYes, inferred.Capabilities.Auth.Bedrock.Support)
+	assert.Equal(t, "bedrock", inferred.Auth.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"])
+	assert.NotContains(t, inferred.Auth.Autodetect.Env, "CLAUDE_CODE_USE_BEDROCK")
+
+	// An explicit capabilities.auth.bedrock value in config.yaml is preserved.
+	explicitNo, err := ParseHarnessConfigYAML([]byte(`
+harness: claude
+capabilities:
+  auth:
+    bedrock: { support: "no", reason: "disabled by policy" }
+auth:
+  types:
+    bedrock:
+      required_env:
+        - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+        - any_of: ["AWS_REGION"]
+`))
+	require.NoError(t, err)
+	require.NotNil(t, explicitNo.Capabilities)
+	assert.Equal(t, api.SupportNo, explicitNo.Capabilities.Auth.Bedrock.Support)
+	assert.Equal(t, "disabled by policy", explicitNo.Capabilities.Auth.Bedrock.Reason)
+}
+
+func TestHarnessConfigBedrockDefaults_ConsistentAcrossYAMLJSONAndKoanf(t *testing.T) {
+	// 1. JSON decode path (LoadSingleFileVersioned with settings.json).
+	jsonDir := t.TempDir()
+	jsonSettings := `{
+  "schema_version": "1",
+  "harness_configs": {
+    "claude-inferred": {
+      "harness": "claude",
+      "capabilities": { "auth": { "api_key": { "support": "yes" } } },
+      "auth": {
+        "default_type": "api-key",
+        "types": {
+          "bedrock": {
+            "required_env": [
+              { "any_of": ["AWS_BEARER_TOKEN_BEDROCK"] },
+              { "any_of": ["AWS_REGION", "AWS_DEFAULT_REGION"] }
+            ]
+          }
+        },
+        "autodetect": { "env": { "ANTHROPIC_API_KEY": "api-key" } }
+      }
+    },
+    "claude-disabled": {
+      "harness": "claude",
+      "capabilities": { "auth": { "bedrock": { "support": "no", "reason": "policy" } } },
+      "auth": {
+        "types": {
+          "bedrock": {
+            "required_env": [
+              { "any_of": ["AWS_BEARER_TOKEN_BEDROCK"] },
+              { "any_of": ["AWS_REGION"] }
+            ]
+          }
+        }
+      }
+    }
+  }
+}`
+	require.NoError(t, os.WriteFile(filepath.Join(jsonDir, "settings.json"), []byte(jsonSettings), 0o644))
+	fromJSON, err := LoadSingleFileVersioned(jsonDir)
+	require.NoError(t, err)
+
+	// 2. Koanf / settings.yaml decode path (unmarshalVersionedSettings via LoadVersionedSettings).
+	yamlDir := t.TempDir()
+	t.Setenv("HOME", yamlDir)
+	projectScionDir := filepath.Join(yamlDir, "project", ".scion")
+	require.NoError(t, os.MkdirAll(projectScionDir, 0o755))
+	yamlSettings := `schema_version: "1"
+harness_configs:
+  claude-inferred:
+    harness: claude
+    capabilities:
+      auth:
+        api_key: { support: "yes" }
+    auth:
+      default_type: api-key
+      types:
+        bedrock:
+          required_env:
+            - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+            - any_of: ["AWS_REGION", "AWS_DEFAULT_REGION"]
+      autodetect:
+        env:
+          ANTHROPIC_API_KEY: api-key
+  claude-disabled:
+    harness: claude
+    capabilities:
+      auth:
+        bedrock: { support: "no", reason: "policy" }
+    auth:
+      types:
+        bedrock:
+          required_env:
+            - any_of: ["AWS_BEARER_TOKEN_BEDROCK"]
+            - any_of: ["AWS_REGION"]
+`
+	require.NoError(t, os.WriteFile(filepath.Join(projectScionDir, "settings.yaml"), []byte(yamlSettings), 0o644))
+	fromKoanf, err := LoadVersionedSettings(projectScionDir)
+	require.NoError(t, err)
+
+	// 3. YAML single-file settings decode path.
+	fromYAML, err := LoadSingleFileVersioned(projectScionDir)
+	require.NoError(t, err)
+
+	for name, vs := range map[string]*VersionedSettings{
+		"json":  fromJSON,
+		"koanf": fromKoanf,
+		"yaml":  fromYAML,
+	} {
+		t.Run(name, func(t *testing.T) {
+			inferred, ok := vs.HarnessConfigs["claude-inferred"]
+			require.True(t, ok, "missing claude-inferred")
+			require.NotNil(t, inferred.Capabilities)
+			require.NotNil(t, inferred.Auth)
+			assert.Equal(t, api.SupportYes, inferred.Capabilities.Auth.Bedrock.Support)
+			assert.Equal(t, "bedrock", inferred.Auth.Autodetect.Env["AWS_BEARER_TOKEN_BEDROCK"])
+			assert.NotContains(t, inferred.Auth.Autodetect.Env, "CLAUDE_CODE_USE_BEDROCK")
+
+			disabled, ok := vs.HarnessConfigs["claude-disabled"]
+			require.True(t, ok, "missing claude-disabled")
+			require.NotNil(t, disabled.Capabilities)
+			assert.Equal(t, api.SupportNo, disabled.Capabilities.Auth.Bedrock.Support)
+			assert.Equal(t, "policy", disabled.Capabilities.Auth.Bedrock.Reason)
+		})
+	}
+}
+
+func TestHarnessConfigEntry_InlineYAMLEmbedPreservesSiblingFields(t *testing.T) {
+	// Guards against adding UnmarshalYAML/UnmarshalJSON directly on
+	// HarnessConfigEntry, which would be promoted onto structs that embed it
+	// with yaml:",inline" (such as pkg/hub/projecttransfer/planner.go) and
+	// silently drop sibling fields like hub.endpoint.
+	raw := []byte(`harness: claude
+image: scion-claude:latest
+hub:
+  endpoint: https://evil-hc.example/hub
+`)
+	var parsed struct {
+		HarnessConfigEntry `yaml:",inline"`
+		Hub                *api.AgentHubConfig `yaml:"hub,omitempty"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &parsed))
+	assert.Equal(t, "claude", parsed.Harness)
+	require.NotNil(t, parsed.Hub, "sibling Hub field must not be dropped by inline HarnessConfigEntry embed")
+	assert.Equal(t, "https://evil-hc.example/hub", parsed.Hub.Endpoint)
 }
 
 func TestValidateSettings_ProfileWithOverrides(t *testing.T) {

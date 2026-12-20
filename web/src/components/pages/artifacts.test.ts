@@ -319,20 +319,129 @@ describe('artifacts list page', () => {
     expect(empty.querySelector('sl-button')).toBeNull();
   });
 
-  it('loads more pages with the cursor and appends them', async () => {
+  it('pages forward with next, pops the cursor stack on previous, and disables at boundaries', async () => {
     const m = mockFetch({
       '': { artifacts: [item(1), item(2)], nextCursor: 'c1.page2' },
-      'c1.page2': { artifacts: [item(3)] },
+      'c1.page2': { artifacts: [item(3), item(4)], nextCursor: 'c2.page3' },
+      'c2.page3': { artifacts: [item(5)] },
     });
     const el = await mount(true);
-    expect(rows(el)).toHaveLength(2);
-    const more = el.shadowRoot!.querySelector('.load-more sl-button') as HTMLElement;
-    expect(more.textContent).toContain('Load more');
-    more.click();
+    expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual([
+      'Artifact 1',
+      'Artifact 2',
+    ]);
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(listUrls(m)[0].get('limit')).toBeNull();
+
+    // Page 1 -> Page 2
+    nextButton(el)!.click();
     await settle(el);
-    expect(rows(el)).toHaveLength(3);
+    expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual([
+      'Artifact 3',
+      'Artifact 4',
+    ]);
     expect(listUrls(m).at(-1)!.get('cursor')).toBe('c1.page2');
-    expect(el.shadowRoot!.querySelector('.load-more')).toBeNull();
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBe('c1.page2');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+
+    // Page 2 -> Page 3 (end of list)
+    nextButton(el)!.click();
+    await settle(el);
+    expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual(['Artifact 5']);
+    expect(listUrls(m).at(-1)!.get('cursor')).toBe('c2.page3');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(true);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 3');
+
+    // Page 3 -> Page 2
+    prevButton(el)!.click();
+    await settle(el);
+    expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual([
+      'Artifact 3',
+      'Artifact 4',
+    ]);
+    expect(listUrls(m).at(-1)!.get('cursor')).toBe('c1.page2');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+
+    // Page 2 -> Page 1
+    prevButton(el)!.click();
+    await settle(el);
+    expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual([
+      'Artifact 1',
+      'Artifact 2',
+    ]);
+    expect(listUrls(m).at(-1)!.get('cursor')).toBeNull();
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+  });
+
+  it('resets to page 1 and clears the cursor stack when page size or filter changes', async () => {
+    const m = mockFetch({
+      '': { artifacts: [item(1)], nextCursor: 'c1.page2' },
+      'c1.page2': { artifacts: [item(2)], nextCursor: 'c2.page3' },
+    });
+    const el = await mount(true);
+    nextButton(el)!.click();
+    await settle(el);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(false);
+
+    // Changing page size resets to page 1, clears cursor, and sends new limit.
+    selectPageSize(el, '25');
+    await settle(el);
+    const afterSize = listUrls(m).at(-1)!;
+    expect(afterSize.get('limit')).toBe('25');
+    expect(afterSize.get('cursor')).toBeNull();
+    expect(new URLSearchParams(window.location.search).get('limit')).toBe('25');
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+
+    // Navigate to page 2 again, then change filter: resets to page 1 and keeps limit=25.
+    nextButton(el)!.click();
+    await settle(el);
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 2');
+    tickOwned(el);
+    await settle(el);
+    const afterFilter = listUrls(m).at(-1)!;
+    expect(afterFilter.get('q')).toBe('is:mine');
+    expect(afterFilter.get('cursor')).toBeNull();
+    expect(afterFilter.get('limit')).toBe('25');
+    expect(el.shadowRoot!.querySelector('.pagination-info')!.textContent).toBe('Page 1');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    expect(new URLSearchParams(window.location.search).get('cursor')).toBeNull();
+  });
+
+  it('hydrates cursor and valid limit from URL and ignores invalid limit values', async () => {
+    window.history.replaceState({}, '', '/artifacts?cursor=c1.page2&limit=25');
+    const m = mockFetch({
+      '': { artifacts: [item(1)], nextCursor: 'c1.page2' },
+      'c1.page2': { artifacts: [item(2)] },
+    });
+    const el = await mount(true);
+    expect(listUrls(m)[0].get('cursor')).toBe('c1.page2');
+    expect(listUrls(m)[0].get('limit')).toBe('25');
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(false);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(true);
+
+    // Previous returns to page 1.
+    prevButton(el)!.click();
+    await settle(el);
+    expect(listUrls(m).at(-1)!.get('cursor')).toBeNull();
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    el.remove();
+
+    // Negative case: out-of-range / non-numeric limit falls back to default 50 (omitted on wire).
+    window.history.replaceState({}, '', '/artifacts?limit=999');
+    const m2 = mockFetch({ '': { artifacts: [item(1)] } });
+    await mount(true);
+    expect(listUrls(m2)[0].get('limit')).toBeNull();
   });
 
   it('shows the error with a retry', async () => {
@@ -358,12 +467,12 @@ describe('artifacts list page', () => {
     expect(list.urls[1].get('q')).toBe('is:mine');
   });
 
-  it('a filter change during "Load more" does not leave the button stuck', async () => {
+  it('a filter change during a page transition does not leave pagination stuck', async () => {
     const list = scriptedListFetch();
     const el = await mountNoSettle();
     list.respond(0, { artifacts: [item(1)], nextCursor: 'c1.page2' });
     await settle(el);
-    loadMoreButton(el)!.click(); // request 1, held
+    nextButton(el)!.click(); // request 1, held
     await settle(el);
     tickOwned(el); // request 2
     await settle(el);
@@ -372,9 +481,10 @@ describe('artifacts list page', () => {
     list.respond(1, { artifacts: [item(9, { title: 'stale page 2' })] });
     await settle(el);
     expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual(['owned']);
-    const more = loadMoreButton(el)!;
-    expect(more.hasAttribute('loading')).toBe(false);
-    more.click(); // request 3
+    const next = nextButton(el)!;
+    expect(next.hasAttribute('disabled')).toBe(false);
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    next.click(); // request 3
     await settle(el);
     expect(list.urls).toHaveLength(4);
     expect(list.urls[3].get('cursor')).toBe('c1.owned2');
@@ -388,15 +498,15 @@ describe('artifacts list page', () => {
     await settle(el);
     tickOwned(el); // request 1
     await settle(el);
-    // While the reload runs, the old cursor is gone: no Load more.
-    expect(loadMoreButton(el)).toBeNull();
+    // While the reload runs, the old cursor is gone: Next is disabled.
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(true);
     list.fail(1, 500);
     await settle(el);
     expect(rows(el)).toHaveLength(0);
     const err = el.shadowRoot!.querySelector('.error-state')!;
     expect(err.textContent).toContain('boom');
     expect(err.querySelector('sl-button')!.textContent).toContain('Retry');
-    expect(loadMoreButton(el)).toBeNull();
+    expect(nextButton(el)).toBeNull();
     // Retry reloads with the current filters and no cursor.
     (err.querySelector('sl-button') as HTMLElement).click();
     await settle(el);
@@ -404,7 +514,7 @@ describe('artifacts list page', () => {
     expect(list.urls[2].get('cursor')).toBeNull();
   });
 
-  it('an empty page that still has a cursor offers Load more, not the empty state', async () => {
+  it('an empty page that still has a cursor keeps Next enabled, not the empty state', async () => {
     const m = mockFetch({
       '': { artifacts: [], nextCursor: 'c1.more' },
       'c1.more': { artifacts: [item(3, { title: 'further on' })] },
@@ -417,7 +527,9 @@ describe('artifacts list page', () => {
       'Nothing on this page. There may be more artifacts further on.'
     );
     expect(el.shadowRoot!.textContent).not.toContain('No Artifacts Found');
-    loadMoreButton(el)!.click();
+    expect(prevButton(el)!.hasAttribute('disabled')).toBe(true);
+    expect(nextButton(el)!.hasAttribute('disabled')).toBe(false);
+    nextButton(el)!.click();
     await settle(el);
     expect(rows(el).map((r) => r.querySelector('a')!.textContent)).toEqual(['further on']);
     expect(listUrls(m).at(-1)!.get('cursor')).toBe('c1.more');
@@ -560,8 +672,20 @@ function tickOwned(el: ScionPageArtifacts): void {
   owned.click();
 }
 
-function loadMoreButton(el: ScionPageArtifacts): HTMLElement | null {
-  return el.shadowRoot!.querySelector('.load-more sl-button');
+function prevButton(el: ScionPageArtifacts): HTMLElement | null {
+  return el.shadowRoot!.querySelector('.pagination-prev');
+}
+
+function nextButton(el: ScionPageArtifacts): HTMLElement | null {
+  return el.shadowRoot!.querySelector('.pagination-next');
+}
+
+function selectPageSize(el: ScionPageArtifacts, value: string): void {
+  const select = el.shadowRoot!.querySelector('.pagination-size-select') as HTMLElement & {
+    value: string;
+  };
+  select.value = value;
+  select.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
 }
 
 describe('artifacts list page sharing', () => {
@@ -930,8 +1054,8 @@ describe('artifacts list page unified filter box', () => {
     };
     expect(box).not.toBeNull();
     expect(box.view).toBe('artifacts');
-    expect(el.shadowRoot!.querySelector('sl-select')).toBeNull();
-    expect(el.shadowRoot!.querySelector('sl-checkbox')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.filter-bar sl-select')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.filter-bar sl-checkbox')).toBeNull();
 
     const chips = Array.from(el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.filter-chip'));
     expect(chips.map((c) => c.textContent?.trim())).toEqual([
@@ -1071,23 +1195,48 @@ describe('artifacts list page unified filter box', () => {
     expect(listUrls(m)[0].get('q')).toBe('project:web-app');
   });
 
-  it('supports owner:agent:<id> in the filter box, migrates ?owner=agent:<id>, and suggests agent owners', async () => {
-    const agentItem = item(1, { ownerKind: 'agent', ownerRef: 'agent-42' });
-    const m = mockFetch({
-      '': { artifacts: [agentItem] },
-      'q=owner%3Aagent%3Aagent-42': { artifacts: [agentItem] },
-    });
-    const el = await mountWithDialect('?owner=agent:agent-42');
+  it('supports owner:agent:<id> in the filter box, migrates ?owner=agent:<id>, and suggests agent owners by name or short ID', async () => {
+    const resolvedId = '0f90700d-6238-4abc-9def-1234567890ab';
+    const unresolvedId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const resolvedItem = item(1, { ownerKind: 'agent', ownerRef: resolvedId });
+    const unresolvedItem = item(2, { ownerKind: 'agent', ownerRef: unresolvedId });
+    const m = mockFetch(
+      {
+        '': { artifacts: [resolvedItem, unresolvedItem] },
+        [`q=owner%3Aagent%3A${resolvedId}`]: { artifacts: [resolvedItem, unresolvedItem] },
+      },
+      { [`/api/v1/agents/${resolvedId}`]: 'planner-bot' }
+    );
+    const el = await mountWithDialect(`?owner=agent:${resolvedId}`);
     const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
       value: string;
-      valueSuggestions?: (key: string) => string[];
+      valueSuggestions?: (
+        key: string
+      ) => Array<string | { value: string; label?: string; help?: string }>;
     };
-    expect(box.value).toBe('owner:agent:agent-42');
+    expect(box.value).toBe(`owner:agent:${resolvedId}`);
     const paramsAfterMount = new URLSearchParams(window.location.search);
-    expect(paramsAfterMount.get('q')).toBe('owner:agent:agent-42');
+    expect(paramsAfterMount.get('q')).toBe(`owner:agent:${resolvedId}`);
     expect(paramsAfterMount.get('owner')).toBeNull();
-    expect(listUrls(m)[0].get('q')).toBe('owner:agent:agent-42');
-    expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-42']);
+    expect(listUrls(m)[0].get('q')).toBe(`owner:agent:${resolvedId}`);
+    expect(box.valueSuggestions?.('owner')).toEqual([
+      { value: `agent:${resolvedId}`, label: 'planner-bot', help: 'agent' },
+      { value: `agent:${unresolvedId}`, label: 'aaaaaaaa…', help: 'agent' },
+    ]);
+
+    // Typing owner:plan shows the resolved agent name and selecting it inserts agent:<uuid>.
+    const input = box.shadowRoot!.querySelector('input')!;
+    input.value = 'owner:plan';
+    input.setSelectionRange(10, 10);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    const opts = Array.from(box.shadowRoot!.querySelectorAll('[role="option"]'));
+    expect(opts).toHaveLength(1);
+    expect(opts[0].querySelector('.option-label')?.textContent).toBe('planner-bot');
+    expect(opts[0].querySelector('.option-help')?.textContent).toBe('agent');
+    opts[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(box.value).toBe(`owner:agent:${resolvedId}`);
 
     // Filter box parses owner:agent:<id> as a structured server term via the artifacts schema.
     const schema = getViewSchema('artifacts') as ViewSchema;

@@ -1152,9 +1152,64 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "graph microsoft trailing dns dot",
+			in:   "https://graph.microsoft.com./v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft subdomain trailing dns dot",
+			in:   "https://beta.graph.microsoft.com./v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft uppercase trailing dns dot with port",
+			in:   "HTTPS://GRAPH.MICROSOFT.COM.:443/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft ideographic full stop",
+			in:   "https://graph.microsoft.com\u3002/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft fullwidth full stop",
+			in:   "https://graph.microsoft.com\uff0e/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft halfwidth ideographic full stop",
+			in:   "https://graph.microsoft.com\uff61/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
+			name: "graph microsoft internal ideographic full stop",
+			in:   "https://graph\u3002microsoft\u3002com/v1.0/me/photo/$value",
+			want: "",
+		},
+		{
 			name: "normal public avatar url",
 			in:   "https://lh3.googleusercontent.com/a/example",
 			want: "https://lh3.googleusercontent.com/a/example",
+		},
+		{
+			name: "google avatar url with size suffix",
+			in:   "https://lh3.googleusercontent.com/a/ACg8ocJ-example=s96-c",
+			want: "https://lh3.googleusercontent.com/a/ACg8ocJ-example=s96-c",
+		},
+		{
+			name: "github avatar url with version query",
+			in:   "https://avatars.githubusercontent.com/u/1001?v=4",
+			want: "https://avatars.githubusercontent.com/u/1001?v=4",
+		},
+		{
+			name: "gravatar avatar url with query parameters",
+			in:   "https://www.gravatar.com/avatar/205e460b479e2e5b48aec07710c08d50?s=200&d=identicon&r=pg",
+			want: "https://www.gravatar.com/avatar/205e460b479e2e5b48aec07710c08d50?s=200&d=identicon&r=pg",
+		},
+		{
+			name: "percent encoded path and query preserved",
+			in:   "https://cdn.example.com/my%20avatar.png?size=96&format=png",
+			want: "https://cdn.example.com/my%20avatar.png?size=96&format=png",
 		},
 		{
 			name: "lookalike domain not blocked",
@@ -1171,12 +1226,209 @@ func TestSanitizeAvatarURL(t *testing.T) {
 			in:   "",
 			want: "",
 		},
+		{
+			name: "whitespace only",
+			in:   "   ",
+			want: "",
+		},
+		{
+			name: "surrounding whitespace trimmed",
+			in:   "  https://lh3.googleusercontent.com/a/example  ",
+			want: "https://lh3.googleusercontent.com/a/example",
+		},
+		{
+			name: "http scheme rejected",
+			in:   "http://cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "relative path rejected",
+			in:   "/images/avatar.png",
+			want: "",
+		},
+		{
+			name: "protocol relative url rejected",
+			in:   "//cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "data scheme rejected",
+			in:   "data:image/png;base64,AAAA",
+			want: "",
+		},
+		{
+			name: "javascript scheme rejected",
+			in:   "javascript:void(0)",
+			want: "",
+		},
+		{
+			name: "userinfo rejected",
+			in:   "https://user@cdn.example.com/avatar.png",
+			want: "",
+		},
+		{
+			name: "empty host rejected",
+			in:   "https:///avatar.png",
+			want: "",
+		},
+		{
+			name: "control character rejected",
+			in:   "https://cdn.example.com/avatar\n.png",
+			want: "",
+		},
+		{
+			name: "del control character rejected",
+			in:   "https://cdn.example.com/avatar\x7f.png",
+			want: "",
+		},
+		{
+			name: "double quote in path rejected",
+			in:   `https://cdn.example.com/avatar"1.png`,
+			want: "",
+		},
+		{
+			name: "double quote in query rejected",
+			in:   `https://cdn.example.com/avatar.png?name="a"`,
+			want: "",
+		},
+		{
+			name: "single quote in path rejected",
+			in:   "https://cdn.example.com/avatar'1.png",
+			want: "",
+		},
+		{
+			name: "single quote in query rejected",
+			in:   "https://cdn.example.com/avatar.png?name='a'",
+			want: "",
+		},
+		{
+			name: "angle brackets in path rejected",
+			in:   "https://cdn.example.com/avatar<1>.png",
+			want: "",
+		},
+		{
+			name: "angle brackets in query rejected",
+			in:   "https://cdn.example.com/avatar.png?q=<a>",
+			want: "",
+		},
+		{
+			name: "internal space in path rejected",
+			in:   "https://cdn.example.com/my avatar.png",
+			want: "",
+		},
+		{
+			name: "internal space in query rejected",
+			in:   "https://cdn.example.com/avatar.png?q=a b",
+			want: "",
+		},
+		{
+			name: "unicode whitespace in path rejected",
+			in:   "https://cdn.example.com/my\u00a0avatar.png",
+			want: "",
+		},
+		{
+			name: "c1 control character rejected",
+			in:   "https://cdn.example.com/a\u0080.png",
+			want: "",
+		},
+		{
+			name: "zero width format character rejected",
+			in:   "https://cdn.example.com/a\u200bb.png",
+			want: "",
+		},
+		{
+			name: "bidi format character rejected",
+			in:   "https://cdn.example.com/a\u202eb.png",
+			want: "",
+		},
+		{
+			name: "invalid utf8 byte rejected",
+			in:   "https://cdn.example.com/a\xff.png",
+			want: "",
+		},
+		{
+			name: "single dot host rejected",
+			in:   "https://./a.png",
+			want: "",
+		},
+		{
+			name: "multiple dot host rejected",
+			in:   "https://.../a.png",
+			want: "",
+		},
+		{
+			name: "unicode dot only host rejected",
+			in:   "https://\u3002/a.png",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sanitizeAvatarURL(tc.in); got != tc.want {
 				t.Errorf("sanitizeAvatarURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsUnauthenticatedAvatarURL(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{
+			name: "graph microsoft standard host",
+			in:   "https://graph.microsoft.com/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft trailing dot",
+			in:   "https://graph.microsoft.com./v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft subdomain trailing dot",
+			in:   "https://beta.graph.microsoft.com./v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft multiple trailing dots",
+			in:   "https://graph.microsoft.com../v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft ideographic full stop",
+			in:   "https://graph.microsoft.com\u3002/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft fullwidth full stop",
+			in:   "https://graph.microsoft.com\uff0e/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft halfwidth ideographic full stop",
+			in:   "https://graph.microsoft.com\uff61/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "graph microsoft internal ideographic full stop",
+			in:   "https://graph\u3002microsoft\u3002com/v1.0/me/photo/$value",
+			want: true,
+		},
+		{
+			name: "public provider trailing dot not matched",
+			in:   "https://lh3.googleusercontent.com./a/example",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isUnauthenticatedAvatarURL(tc.in); got != tc.want {
+				t.Errorf("isUnauthenticatedAvatarURL(%q) = %v, want %v", tc.in, got, tc.want)
 			}
 		})
 	}

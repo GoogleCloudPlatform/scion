@@ -20,7 +20,7 @@ GOLANGCI_LINT         ?= $(GOLANGCI_LINT_PATCHED)
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-harness-py test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest playwright-install-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version gen-readonly-store check-readonly-store check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-tools proto-check ent-check tidy-check check-entsql-driver-assert
+.PHONY: all build build-a2a-bridge test-a2a-integration install test test-fast test-harness-py test-hub-sqlite test-sqlite-nonhub test-cmd-sqlite test-fast-ci test-fast-ci-shard build-fast-ci-shard fastshard-parity fastshard-selftest test-launch-store-postgres test-store-postgres test-store-postgres-others test-store-postgres-env-check test-store-postgres-integrationtest test-store-postgres-entadapter test-store-postgres-tail testpart-selftest hangwatch-selftest playwright-install-selftest hubshard-skip-summary-selftest hubshard-shard-run-selftest test-hub-postgres test-hub-postgres-env-check test-hub-postgres-default test-hub-postgres-integration hub-postgres-integration-shards test-webchat-postgres test-webchat-pkg-postgres test-conduit-authz-postgres test-artifacts-postgres test-fixture-coverage hubshard-parity hub-dupcheck build-hub-shard test-hub-shard test-hub-shards vet-hub-shard vet lint lint-ci vet-integration vet-integration-ci vet-integration-extras compat-literals check-annotation-prefix check-authz-guards check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-agent-mutators check-trigger-reattribution check-trigger-flip check-dispatch-role cli-time-zones time-literals check-raw-sql-predicates check-setenv-guard check-harness-coverage check-atif-schema test-image-scripts check-image-go-dirs check-authorization-catalog check-route-authz-manifest check-method-not-allowed check-debug-defaults check-sqlite-coverage sqlite-ci-pkgs check-extras-go-images test-release-scripts check-docs-links check-pi-harness-version gen-readonly-store check-readonly-store check-custom golangci-lint golangci-lint-build golangci-lint-split-selftest web web-budget web-typecheck web-lint web-test fmt fmt-check tidy-extras ci ci-full clean help container-sciontool container-scion container-binaries proto proto-tools proto-check ent-check tidy-check check-entsql-driver-assert
 
 ## all: Build the web frontend and compile the Go binary (run 'make install' separately to install)
 all: web build
@@ -1180,11 +1180,12 @@ check-raw-sql-predicates:
 check-harness-coverage:
 	@./image-build/scripts/check-harness-coverage.sh
 
-## check-atif-schema: Verify pkg/trajectory/atif/v1_8/schema.json matches harbor==0.27.0 and validate golden ATIF fixtures
+## check-atif-schema: Verify ATIF v1.8 and v2.0 vendored schemas and validate golden/conformance fixtures
 check-atif-schema:
 	@./hack/check-atif-schema.sh
+	@./hack/check-atif-v2-schema.sh
 
-## test-image-scripts: Test the release image driver (build-release-images.sh), the build-images.sh guards, install-release-binaries.sh, verify-registry.sh error classification, the assert-no-cgo.sh exit contract, the Cloud Build digest recorder, the GKE CD pipeline scripts, and the Homebrew release image retagger (retag-homebrew-images.sh) with stubs; no docker, no network
+## test-image-scripts: Test the release image driver (build-release-images.sh), the build-images.sh guards, install-release-binaries.sh, verify-registry.sh error classification, the assert-no-cgo.sh exit contract, the Cloud Build digest recorder, and the GKE CD pipeline scripts with stubs; no docker, no network
 test-image-scripts:
 	@bash ./image-build/scripts/test-build-release-images.sh
 	@bash ./image-build/scripts/test-build-images.sh
@@ -1193,7 +1194,6 @@ test-image-scripts:
 	@bash ./image-build/scripts/test-assert-no-cgo.sh
 	@bash ./image-build/scripts/test-buildx-record-digest.sh
 	@bash ./deploy/cd/scripts/test-cd-scripts.sh
-	@bash ./scripts/release/test-retag-homebrew-images.sh
 
 ## check-image-go-dirs: Verify every Dockerfile that builds the root Go module copies all of its top-level Go dirs (ptone/scion#5453)
 # NOTE: same caveat as check-authz-guards above -- make collapses the
@@ -1240,10 +1240,17 @@ check-extras-go-images:
 	@./hack/check-extras-go-images.sh --self-test
 	@./hack/check-extras-go-images.sh
 
-## check-downgrade-floor-selftest: Test scripts/release/check-downgrade-floor.sh and check-downgrade-floor-cut.sh
-check-downgrade-floor-selftest:
-	@./scripts/release/test-check-downgrade-floor.sh
-	@./scripts/release/test-check-downgrade-floor-cut.sh
+## test-release-scripts: Test all scripts/release/test-*.sh suites hermetically (stdin from /dev/null, no network)
+test-release-scripts:
+	@set -eu; \
+	count=0; \
+	for t in ./scripts/release/test-*.sh; do \
+		[ -e "$$t" ] || { echo "test-release-scripts: no scripts/release/test-*.sh files found" >&2; exit 1; }; \
+		echo "=== $$t ==="; \
+		bash "$$t" </dev/null; \
+		count=$$((count + 1)); \
+	done; \
+	echo "test-release-scripts: $$count suite(s) passed"
 
 ## check-docs-links: Check docs-site internal links, #heading anchors, /scion/ base prefixes, and legacy redirects
 # NOTE: same caveat as check-authz-guards above -- make collapses the
@@ -1271,7 +1278,7 @@ check-readonly-store:
 	@go run -buildvcs=false ./hack/genreadonlystore -check
 
 ## check-custom: Run all custom CI lint checks (see hack/LINT-CONVENTIONS.md)
-check-custom: hubshard-parity hub-dupcheck hubshard-skip-summary-selftest hubshard-shard-run-selftest fastshard-parity fastshard-selftest testpart-selftest hangwatch-selftest playwright-install-selftest compat-literals check-annotation-prefix check-authz-guards check-setenv-guard check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-image-go-dirs check-authorization-catalog check-route-authz-manifest cli-time-zones time-literals check-raw-sql-predicates check-method-not-allowed check-entsql-driver-assert check-debug-defaults check-sqlite-coverage check-extras-go-images check-downgrade-floor-selftest check-docs-links check-pi-harness-version check-readonly-store test-image-scripts
+check-custom: hubshard-parity hub-dupcheck hubshard-skip-summary-selftest hubshard-shard-run-selftest fastshard-parity fastshard-selftest testpart-selftest hangwatch-selftest playwright-install-selftest compat-literals check-annotation-prefix check-authz-guards check-setenv-guard check-conversation-upsert-guard check-hub-store-embeds check-hub-store-reassign check-store-delete-callers check-root-open check-scan-coverage check-areadag check-hub-growth check-winsec-guard check-security-marker-gates check-image-go-dirs check-authorization-catalog check-route-authz-manifest cli-time-zones time-literals check-raw-sql-predicates check-method-not-allowed check-entsql-driver-assert check-debug-defaults check-sqlite-coverage check-extras-go-images test-release-scripts check-docs-links check-pi-harness-version check-readonly-store test-image-scripts
 	@echo "All custom checks passed."
 
 ## golangci-lint-build: Build the patched golangci-lint CI uses into ./build/tools/ (skipped when up to date)

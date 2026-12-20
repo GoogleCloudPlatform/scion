@@ -1190,6 +1190,9 @@ func (s *Server) processClaimedHeldRow(
 			}
 		}
 	}
+	// Note: store.Message does not persist caller RE-to reply-context metadata,
+	// so held TypeReply rows re-drive without reply_context and keep IsReply
+	// false rather than emitting type "reply" with empty reply_context.
 	sm.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 		MessageID:     row.ID,
 		ConvResult:    convRes,
@@ -1962,6 +1965,7 @@ func (s *Server) revalidateTriggerHeldMessage(ctx context.Context, row *store.Me
 	checkReq := hubfire.FireRequest{
 		ProjectID: tr.ProjectID,
 		Authority: recAuth,
+		Match:     trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect),
 		Event: &hubfire.FireEvent{
 			Trigger: &hubfire.FireTriggerRef{
 				ID:                    tr.ID,
@@ -2078,6 +2082,7 @@ func (s *Server) enrichHeldTriggerMessage(ctx context.Context, row *store.Messag
 			DefinitionID:   tr.ID,
 			FireID:         fire.ID,
 		},
+		Match: trigger.MatchProvenanceFromStoredTrace(fire.RuleTrace, fire.DecidedDialect),
 		Event: &hubfire.FireEvent{
 			ID:             ev.ID,
 			ProjectID:      ev.ProjectID,

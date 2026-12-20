@@ -85,6 +85,7 @@ type HookStore struct {
 	OnGetSecret                                        func(ctx context.Context, key, scope, scopeID string) (*store.Secret, error)
 	OnGetSecretValue                                   func(ctx context.Context, key, scope, scopeID string) (string, error)
 	OnUpsertSecret                                     func(ctx context.Context, s *store.Secret) (bool, error)
+	OnUpsertAgentAvatar                                func(ctx context.Context, avatar *store.AgentAvatar) error
 	OnDeleteSecret                                     func(ctx context.Context, key, scope, scopeID string) error
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
@@ -103,7 +104,7 @@ type HookStore struct {
 	OnGetBrokerProjects                                func(ctx context.Context, brokerID string) ([]store.ProjectProvider, error)
 	OnGetBrokerSecret                                  func(ctx context.Context, brokerID string) (*store.BrokerSecret, error)
 	OnGetBrokerSettings                                func(ctx context.Context, brokerID string) (*store.BrokerSettingsRecord, error)
-	OnGetChatTriggerBindingByConversation              func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error)
+	OnGetChatTriggerProjectSource                      func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error)
 	OnGetTriggerEvent                                  func(ctx context.Context, id string) (*store.TriggerEvent, error)
 	OnGetConversation                                  func(ctx context.Context, id string) (*store.Conversation, error)
 	OnGetConversationByExternalRef                     func(ctx context.Context, surface, externalRef string) (*store.Conversation, error)
@@ -258,6 +259,7 @@ type HookStore struct {
 	OnMarkAgentDelivery                                func(ctx context.Context, agentID string) (*store.Agent, bool, error)
 	OnMarkMessageFailed                                func(ctx context.Context, id string, reason string) error
 	OnPrepareOrHoldMessage                             func(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode, maxBufferAge time.Duration) (store.PrepareOrHoldResult, error)
+	OnPrepareAppDispatch                               func(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error)
 	OnPurgeOldScheduledEvents                          func(ctx context.Context, cutoff time.Time) (int, error)
 	OnRecordScheduleRun                                func(ctx context.Context, id string, ranAt time.Time, status string, errMsg string) error
 	OnReplaceAgentIdentityKeys                         func(ctx context.Context, agentID, projectID string, keys []string) error
@@ -1582,6 +1584,13 @@ func (h *HookStore) UpsertSecret(ctx context.Context, s *store.Secret) (bool, er
 	return h.Store.UpsertSecret(ctx, s)
 }
 
+func (h *HookStore) UpsertAgentAvatar(ctx context.Context, avatar *store.AgentAvatar) error {
+	if h.OnUpsertAgentAvatar != nil && h.Fault.Active() {
+		return h.OnUpsertAgentAvatar(ctx, avatar)
+	}
+	return h.Store.UpsertAgentAvatar(ctx, avatar)
+}
+
 func (h *HookStore) DeleteSecret(ctx context.Context, key, scope, scopeID string) error {
 	if h.OnDeleteSecret != nil && h.Fault.Active() {
 		return h.OnDeleteSecret(ctx, key, scope, scopeID)
@@ -1589,11 +1598,11 @@ func (h *HookStore) DeleteSecret(ctx context.Context, key, scope, scopeID string
 	return h.Store.DeleteSecret(ctx, key, scope, scopeID)
 }
 
-func (h *HookStore) GetChatTriggerBindingByConversation(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-	if h.OnGetChatTriggerBindingByConversation != nil && h.Fault.Active() {
-		return h.OnGetChatTriggerBindingByConversation(ctx, conversationID)
+func (h *HookStore) GetChatTriggerProjectSource(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
+	if h.OnGetChatTriggerProjectSource != nil && h.Fault.Active() {
+		return h.OnGetChatTriggerProjectSource(ctx, projectID)
 	}
-	return h.Store.GetChatTriggerBindingByConversation(ctx, conversationID)
+	return h.Store.GetChatTriggerProjectSource(ctx, projectID)
 }
 
 func (h *HookStore) GetEncryptionPolicy(ctx context.Context) (*store.EncryptionPolicy, error) {
@@ -1804,6 +1813,13 @@ func (h *HookStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID
 		return h.OnPrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
 	}
 	return h.Store.PrepareOrHoldMessage(ctx, agentID, messageID, maxHeld, queueMode, maxBufferAge)
+}
+
+func (h *HookStore) PrepareAppDispatch(ctx context.Context, agentID, projectID string) (store.PrepareAppDispatchResult, error) {
+	if h.OnPrepareAppDispatch != nil && h.Fault.Active() {
+		return h.OnPrepareAppDispatch(ctx, agentID, projectID)
+	}
+	return h.Store.PrepareAppDispatch(ctx, agentID, projectID)
 }
 
 func (h *HookStore) PurgeOldScheduledEvents(ctx context.Context, cutoff time.Time) (int, error) {

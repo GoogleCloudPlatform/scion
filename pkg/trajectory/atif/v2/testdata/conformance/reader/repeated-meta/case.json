@@ -1,0 +1,6 @@
+{
+  "description": "Events reader tolerates repeated compatible type='meta' records from concatenated shards.",
+  "rules": [
+    "reader-repeated-meta"
+  ]
+}

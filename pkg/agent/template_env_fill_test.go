@@ -572,6 +572,196 @@ func TestStart_TemplateEnvClaudeAuthFileAltEnvKeySuppressed(t *testing.T) {
 	assertEnv(t, env, "TPL_TOOL", "ok")
 }
 
+// Regression test for ADV-01 & ADV-07:
+//   - Non-Bedrock Claude agents (api-key, vertex-ai, --no-auth) preserve
+//     template AWS_REGION / AWS_DEFAULT_REGION (for AWS CLI, Terraform, or AWS
+//     Federation) while still suppressing AWS_BEARER_TOKEN_BEDROCK and
+//     CLAUDE_CODE_USE_BEDROCK.
+//   - Bedrock Claude agents suppress template AWS_REGION / AWS_DEFAULT_REGION.
+//   - Ambient CLAUDE_CODE_USE_BEDROCK in opts.Env is stripped across all auth
+//     modes (both CLAUDE_CODE_USE_BEDROCK=1 in non-Bedrock/no-auth starts and
+//     CLAUDE_CODE_USE_BEDROCK=0 in Bedrock/oauth-token starts).
+func TestStart_ClaudeBedrockEnvIsolationAndTemplateAWSRegion(t *testing.T) {
+	for _, k := range restartAuthEnvKeys {
+		t.Setenv(k, "")
+	}
+	src, err := filepath.Abs(filepath.Join("..", "..", "harnesses", "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	installClaudeBundle := func(t *testing.T, tplEnv map[string]string) string {
+		t.Helper()
+		project := templateEnvStart{tplEnv: tplEnv}.fixture(t)
+		hcDir := filepath.Join(os.Getenv("HOME"), ".scion", "harness-configs", "test-harness")
+		if err := os.RemoveAll(hcDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(hcDir, os.DirFS(src)); err != nil {
+			t.Fatalf("copy claude harness-config: %v", err)
+		}
+		return project
+	}
+
+	t.Run("non-bedrock api-key preserves template AWS_REGION and strips ambient CLAUDE_CODE_USE_BEDROCK=1", func(t *testing.T) {
+		project := installClaudeBundle(t, map[string]string{
+			"AWS_REGION":               "us-west-2",
+			"AWS_DEFAULT_REGION":       "eu-west-1",
+			"AWS_BEARER_TOKEN_BEDROCK": "template-secret-token",
+			"CLAUDE_CODE_USE_BEDROCK":  "1",
+			"TPL_TOOL":                 "ok",
+		})
+		captured, _ := startTemplateEnvRunConfig(t, context.Background(), project, "claude-apikey-aws", func(o *api.StartOptions) {
+			o.NoAuth = false
+			o.HarnessAuth = "api-key"
+			o.Env = map[string]string{
+				"ANTHROPIC_API_KEY":       "sk-ant-test",
+				"CLAUDE_CODE_USE_BEDROCK": "1",
+			}
+		})
+		if captured.ResolvedAuth == nil {
+			t.Fatal("expected non-nil ResolvedAuth for api-key start")
+		}
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "api-key" {
+			t.Errorf("SCION_HARNESS_SELECTED_AUTH = %q, want api-key", got)
+		}
+		if _, err := os.Stat(filepath.Join(captured.HomeDir, ".scion", "harness", "secrets", "AWS_REGION")); !os.IsNotExist(err) {
+			t.Errorf("AWS_REGION should not be staged as 0600 secret for api-key start (stat err=%v)", err)
+		}
+		env := effectiveContainerEnv(t, captured)
+		assertEnv(t, env, "AWS_REGION", "us-west-2")
+		assertEnv(t, env, "AWS_DEFAULT_REGION", "eu-west-1")
+		assertEnv(t, env, "TPL_TOOL", "ok")
+		if v, ok := env["AWS_BEARER_TOKEN_BEDROCK"]; ok {
+			t.Errorf("template AWS_BEARER_TOKEN_BEDROCK=%q leaked into container", v)
+		}
+		if v, ok := env["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q leaked into api-key container", v)
+		}
+	})
+
+	t.Run("no-auth preserves template AWS_REGION and strips ambient CLAUDE_CODE_USE_BEDROCK=1", func(t *testing.T) {
+		project := installClaudeBundle(t, map[string]string{
+			"AWS_REGION":              "ap-southeast-1",
+			"CLAUDE_CODE_USE_BEDROCK": "1",
+		})
+		captured, _ := startTemplateEnvRunConfig(t, context.Background(), project, "claude-noauth-aws", func(o *api.StartOptions) {
+			o.NoAuth = true
+			o.Env = map[string]string{
+				"CLAUDE_CODE_USE_BEDROCK": "1",
+			}
+		})
+		env := effectiveContainerEnv(t, captured)
+		assertEnv(t, env, "AWS_REGION", "ap-southeast-1")
+		if v, ok := env["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q leaked into no-auth container", v)
+		}
+	})
+
+	t.Run("oauth-token with ambient CLAUDE_CODE_USE_BEDROCK=0 selects oauth-token and strips toggle", func(t *testing.T) {
+		project := installClaudeBundle(t, map[string]string{
+			"AWS_REGION": "us-east-2",
+		})
+		captured, _ := startTemplateEnvRunConfig(t, context.Background(), project, "claude-oauth-toggle", func(o *api.StartOptions) {
+			o.NoAuth = false
+			o.Env = map[string]string{
+				"CLAUDE_CODE_USE_BEDROCK": "0",
+				"CLAUDE_CODE_OAUTH_TOKEN": "oauth-tok",
+			}
+		})
+		if captured.ResolvedAuth == nil {
+			t.Fatal("expected non-nil ResolvedAuth for oauth-token start")
+		}
+		env := effectiveContainerEnv(t, captured)
+		assertEnv(t, env, "AWS_REGION", "us-east-2")
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "oauth-token" {
+			t.Errorf("SCION_HARNESS_SELECTED_AUTH = %q, want oauth-token", got)
+		}
+		if v, ok := env["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("CLAUDE_CODE_USE_BEDROCK=%q leaked into oauth-token container", v)
+		}
+	})
+
+	t.Run("bedrock suppresses template AWS_REGION and strips ambient CLAUDE_CODE_USE_BEDROCK=0", func(t *testing.T) {
+		project := installClaudeBundle(t, map[string]string{
+			"AWS_REGION":         "us-west-2",
+			"AWS_DEFAULT_REGION": "eu-west-1",
+		})
+		captured, _ := startTemplateEnvRunConfig(t, context.Background(), project, "claude-bedrock-strip", func(o *api.StartOptions) {
+			o.NoAuth = false
+			o.Env = map[string]string{
+				"AWS_BEARER_TOKEN_BEDROCK": "bedrock-tok",
+				"AWS_REGION":               "us-east-1",
+				"CLAUDE_CODE_USE_BEDROCK":  "0",
+			}
+		})
+		if captured.ResolvedAuth == nil {
+			t.Fatal("expected non-nil ResolvedAuth for bedrock start")
+		}
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "bedrock" {
+			t.Errorf("SCION_HARNESS_SELECTED_AUTH = %q, want bedrock", got)
+		}
+		if _, err := os.Stat(filepath.Join(captured.HomeDir, ".scion", "harness", "secrets", "AWS_REGION")); err != nil {
+			t.Errorf("expected AWS_REGION staged for bedrock start: %v", err)
+		}
+		suppressed := map[string]bool{}
+		for _, k := range captured.SuppressedFallbackKeys {
+			suppressed[k] = true
+		}
+		for _, k := range []string{"AWS_REGION", "AWS_DEFAULT_REGION", "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_USE_BEDROCK"} {
+			if !suppressed[k] {
+				t.Errorf("SuppressedFallbackKeys = %v, want %s suppressed during bedrock start", captured.SuppressedFallbackKeys, k)
+			}
+		}
+		env := effectiveContainerEnv(t, captured)
+		assertEnv(t, env, "AWS_REGION", "us-east-1")
+		if v, ok := env["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("ambient CLAUDE_CODE_USE_BEDROCK=%q remained in bedrock container env (would block provision.py overlay)", v)
+		}
+	})
+
+	t.Run("strips CLAUDE_CODE_USE_BEDROCK from config.env passthrough and no-auth-env.yaml", func(t *testing.T) {
+		// 1. Persisted / inline config.env entry (including empty-value host passthrough)
+		//    must not survive buildTrackedAgentEnv into the container env.
+		t.Setenv("CLAUDE_CODE_USE_BEDROCK", "0")
+		project := installClaudeBundle(t, nil)
+		captured, _ := startTemplateEnvRunConfig(t, context.Background(), project, "claude-config-env-toggle", func(o *api.StartOptions) {
+			o.NoAuth = false
+			o.InlineConfig = &api.ScionConfig{
+				Env: map[string]string{
+					"CLAUDE_CODE_USE_BEDROCK": "",
+					"CUSTOM_INLINE_VAR":       "keep",
+				},
+			}
+			o.Env = map[string]string{
+				"AWS_BEARER_TOKEN_BEDROCK": "bedrock-tok",
+				"AWS_REGION":               "us-east-1",
+			}
+		})
+		env := effectiveContainerEnv(t, captured)
+		assertEnv(t, env, "CUSTOM_INLINE_VAR", "keep")
+		if v, ok := env["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("config.env passthrough CLAUDE_CODE_USE_BEDROCK=%q leaked into container env", v)
+		}
+
+		// 2. A custom no-auth-env.yaml setting CLAUDE_CODE_USE_BEDROCK=1 must
+		//    be stripped after applyNoAuthEnvTracked in --no-auth mode.
+		noAuthProject := installClaudeBundle(t, nil)
+		hcDir := filepath.Join(os.Getenv("HOME"), ".scion", "harness-configs", "test-harness")
+		if err := os.WriteFile(filepath.Join(hcDir, config.NoAuthEnvSidecarFile),
+			[]byte("env:\n  CLAUDE_CODE_USE_BEDROCK: \"1\"\n  NO_AUTH_EXTRA: \"ok\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		noAuthCaptured, _ := startTemplateEnvRunConfig(t, context.Background(), noAuthProject, "claude-noauth-sidecar-toggle", func(o *api.StartOptions) {
+			o.NoAuth = true
+		})
+		noAuthEnv := effectiveContainerEnv(t, noAuthCaptured)
+		assertEnv(t, noAuthEnv, "NO_AUTH_EXTRA", "ok")
+		if v, ok := noAuthEnv["CLAUDE_CODE_USE_BEDROCK"]; ok {
+			t.Errorf("no-auth-env.yaml CLAUDE_CODE_USE_BEDROCK=%q leaked into no-auth container env", v)
+		}
+	})
+}
+
 // ptone/scion#4968: a required_files alternative_env_keys key that no auth
 // type lists in required_env and autodetect does not list is suppressed
 // for the template env fallback too. (In the real claude harness-config

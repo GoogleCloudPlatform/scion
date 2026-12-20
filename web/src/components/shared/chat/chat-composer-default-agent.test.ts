@@ -31,7 +31,23 @@ vi.mock('../../../client/api.js', () => ({
 }));
 vi.mock('../../../utils/toast.js', () => ({ showToast: vi.fn() }));
 
+import { apiFetch } from '../../../client/api.js';
+
 const AGENT_ID = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
+
+const SAMPLE_AVATAR = {
+  family: 'pocket-bots',
+  version: 1,
+  body: 'pip',
+  palette: 'jade',
+};
+
+const SECOND_AVATAR = {
+  family: 'pocket-bots',
+  version: 1,
+  body: 'rotor',
+  palette: 'copper',
+};
 
 const MEMBERS = [
   { id: 'user-1', name: 'Ada', email: 'ada@example.com', kind: 'user' },
@@ -45,13 +61,19 @@ beforeAll(async () => {
 
 afterEach(() => {
   document.body.innerHTML = '';
+  vi.clearAllMocks();
 });
 
-async function renderComposer(defaultAgent: string, members: unknown[] = MEMBERS): Promise<any> {
+async function renderComposer(
+  defaultAgent: string,
+  members: unknown[] = MEMBERS,
+  agents: unknown[] = []
+): Promise<any> {
   const el = document.createElement('scion-chat-composer') as any;
   el.conversationMode = 'thread';
   el.projectId = 'proj-1';
   el.members = members;
+  el.agents = agents;
   el.defaultAgent = defaultAgent;
   document.body.appendChild(el);
   await el.updateComplete;
@@ -144,5 +166,162 @@ describe('composer — thread default chip', () => {
     el.handleSend();
 
     expect(sent).toEqual([{ text: '/default other-agent' }]);
+  });
+});
+
+describe('composer — thread default agent avatars', () => {
+  it('renders a static small <scion-agent-avatar> in the chip when the default agent has avatar data', async () => {
+    const members = [
+      { id: 'user-1', name: 'Ada', email: 'ada@example.com', kind: 'user' },
+      {
+        id: AGENT_ID,
+        name: 'Code Reviewer',
+        email: '',
+        slug: 'code-reviewer',
+        kind: 'agent',
+        avatar: SAMPLE_AVATAR,
+      },
+      { id: 'agent-2', name: 'Other Agent', email: '', slug: 'other-agent', kind: 'agent' },
+    ];
+    const el = await renderComposer(AGENT_ID, members);
+    const chip = el.shadowRoot.querySelector('.destination-chip');
+    expect(chip).not.toBeNull();
+
+    const avatar = chip.querySelector('scion-agent-avatar');
+    expect(avatar).not.toBeNull();
+    expect(avatar.getAttribute('family')).toBe('pocket-bots');
+    expect(avatar.getAttribute('body')).toBe('pip');
+    expect(avatar.getAttribute('finish')).toBe('jade');
+    expect(avatar.getAttribute('placement')).toBe('list');
+    expect(avatar.getAttribute('size')).toBe('18');
+    expect(avatar.getAttribute('state')).toBe('static');
+    expect(avatar.getAttribute('phase-seed')).toBe(AGENT_ID);
+    expect(avatar.hasAttribute('animated')).toBe(false);
+    expect(chip.querySelector('.destination-avatar-fallback')).toBeNull();
+    expect(chip.textContent).not.toContain('🤖');
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('falls back to 🤖 in the chip when the default agent has no avatar data or an unsupported avatar', async () => {
+    const noAvatarEl = await renderComposer('code-reviewer', MEMBERS);
+    const noAvatarChip = noAvatarEl.shadowRoot.querySelector('.destination-chip');
+    expect(noAvatarChip.querySelector('scion-agent-avatar')).toBeNull();
+    expect(noAvatarChip.querySelector('.destination-avatar-fallback')?.textContent).toBe('🤖');
+
+    const unsupportedMembers = [
+      {
+        id: AGENT_ID,
+        name: 'Code Reviewer',
+        email: '',
+        slug: 'code-reviewer',
+        kind: 'agent',
+        avatar: { family: 'unknown-pack', version: 1, body: 'ghost', palette: 'jade' },
+      },
+    ];
+    const unsupportedEl = await renderComposer('code-reviewer', unsupportedMembers);
+    const unsupportedChip = unsupportedEl.shadowRoot.querySelector('.destination-chip');
+    expect(unsupportedChip.querySelector('scion-agent-avatar')).toBeNull();
+    expect(unsupportedChip.querySelector('.destination-avatar-fallback')?.textContent).toBe('🤖');
+
+    const missingEl = await renderComposer('gone-agent', MEMBERS);
+    const missingChip = missingEl.shadowRoot.querySelector('.destination-chip');
+    expect(missingChip.querySelector('scion-agent-avatar')).toBeNull();
+    expect(missingChip.querySelector('.destination-avatar-fallback')?.textContent).toBe('🤖');
+  });
+
+  it('reuses avatar metadata from the agents prop when members omit avatar without extra fetches', async () => {
+    const agents = [
+      {
+        id: AGENT_ID,
+        name: 'Code Reviewer',
+        slug: 'code-reviewer',
+        projectId: 'proj-1',
+        template: '',
+        phase: 'running',
+        avatar: SAMPLE_AVATAR,
+      },
+    ];
+    const el = await renderComposer('code-reviewer', MEMBERS, agents);
+    const chipAvatar = el.shadowRoot.querySelector('.destination-chip scion-agent-avatar');
+    expect(chipAvatar).not.toBeNull();
+    expect(chipAvatar.getAttribute('body')).toBe('pip');
+    expect(chipAvatar.getAttribute('finish')).toBe('jade');
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('renders <scion-agent-avatar slot="prefix"> for agents with avatars, 🤖 fallback when absent, and preserves No agent icon', async () => {
+    const members = [
+      { id: 'user-1', name: 'Ada', email: 'ada@example.com', kind: 'user' },
+      {
+        id: AGENT_ID,
+        name: 'Code Reviewer',
+        email: '',
+        slug: 'code-reviewer',
+        kind: 'agent',
+        avatar: SAMPLE_AVATAR,
+      },
+      {
+        id: 'agent-2',
+        name: 'No Avatar Agent',
+        email: '',
+        slug: 'no-avatar-agent',
+        kind: 'agent',
+      },
+      {
+        id: 'agent-3',
+        name: 'Rotor Agent',
+        email: '',
+        slug: 'rotor-agent',
+        kind: 'agent',
+        avatar: SECOND_AVATAR,
+      },
+      {
+        id: 'agent-4',
+        name: 'Unsupported Avatar Agent',
+        email: '',
+        slug: 'unsupported-agent',
+        kind: 'agent',
+        avatar: { family: 'pocket-bots', version: 1, body: 'not-a-real-body', palette: 'sky' },
+      },
+    ];
+    const el = await renderComposer(AGENT_ID, members);
+
+    const reviewerItem = el.shadowRoot.querySelector('sl-menu-item[value="Code Reviewer"]');
+    expect(reviewerItem).not.toBeNull();
+    const reviewerAvatar = reviewerItem.querySelector('scion-agent-avatar[slot="prefix"]');
+    expect(reviewerAvatar).not.toBeNull();
+    expect(reviewerAvatar.getAttribute('family')).toBe('pocket-bots');
+    expect(reviewerAvatar.getAttribute('body')).toBe('pip');
+    expect(reviewerAvatar.getAttribute('finish')).toBe('jade');
+    expect(reviewerAvatar.getAttribute('placement')).toBe('list');
+    expect(reviewerAvatar.getAttribute('size')).toBe('18');
+    expect(reviewerAvatar.getAttribute('state')).toBe('static');
+    expect(reviewerAvatar.getAttribute('phase-seed')).toBe(AGENT_ID);
+    expect(reviewerItem.querySelector('.agent-menu-avatar-fallback')).toBeNull();
+
+    const rotorItem = el.shadowRoot.querySelector('sl-menu-item[value="Rotor Agent"]');
+    const rotorAvatar = rotorItem.querySelector('scion-agent-avatar[slot="prefix"]');
+    expect(rotorAvatar).not.toBeNull();
+    expect(rotorAvatar.getAttribute('body')).toBe('rotor');
+    expect(rotorAvatar.getAttribute('finish')).toBe('copper');
+
+    const noAvatarItem = el.shadowRoot.querySelector('sl-menu-item[value="No Avatar Agent"]');
+    expect(noAvatarItem.querySelector('scion-agent-avatar')).toBeNull();
+    const noAvatarFallback = noAvatarItem.querySelector('span[slot="prefix"]');
+    expect(noAvatarFallback?.textContent).toBe('🤖');
+
+    const unsupportedItem = el.shadowRoot.querySelector(
+      'sl-menu-item[value="Unsupported Avatar Agent"]'
+    );
+    expect(unsupportedItem.querySelector('scion-agent-avatar')).toBeNull();
+    expect(unsupportedItem.querySelector('span[slot="prefix"]')?.textContent).toBe('🤖');
+
+    const clearItem = el.shadowRoot.querySelector('sl-menu-item[value="__clear__"]');
+    expect(clearItem).not.toBeNull();
+    expect(clearItem.querySelector('scion-agent-avatar')).toBeNull();
+    const clearIcon = clearItem.querySelector('sl-icon[slot="prefix"]');
+    expect(clearIcon?.getAttribute('name')).toBe('x-circle');
+    expect(clearItem.textContent?.trim()).toBe('No agent');
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 });

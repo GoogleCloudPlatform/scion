@@ -87,6 +87,7 @@ import {
 } from '../../client/terminal-workspace-events.js';
 import { navigateTo, openInNewTab } from '../../client/navigation.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
+import { isMacPlatform } from '../../utils/platform.js';
 import { deepActiveElement } from '../shared/deep-active-element.js';
 import {
   applyModifiers,
@@ -128,6 +129,12 @@ type CaptureAuthScope = 'project' | 'user';
 
 /** localStorage key: 'true' while the user has hidden the touch key bar. */
 export const KEY_BAR_HIDDEN_STORAGE_KEY = 'scion-terminal-key-bar-hidden';
+
+/** localStorage key: 'true' once the user has dismissed the text-selection hint. */
+export const SELECTION_HINT_DISMISSED_STORAGE_KEY = 'scion-terminal-selection-hint-dismissed';
+
+/** Window event dispatched when a pane dismisses the text-selection hint so visible siblings sync immediately. */
+const SELECTION_HINT_DISMISSED_EVENT = 'scion-terminal-selection-hint-dismissed';
 
 /** `<input>` types that do not open a text keyboard when focused. */
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -353,6 +360,7 @@ export class ScionTerminalPane extends LitElement {
   /** The key bar shows only where the primary pointer is touch; see input-modality.ts. */
   private touchPrimary = new TouchPrimaryController(this);
   @state() private keyBarHidden = false;
+  @state() private selectionHintDismissed = false;
   @state() private ctrlState: ModifierState = 'off';
   @state() private altState: ModifierState = 'off';
 
@@ -1364,6 +1372,70 @@ export class ScionTerminalPane extends LitElement {
       background: var(--scion-badge-success-bg, #dcfce7);
     }
 
+    /* Slim, dismissible footer hint reminding users how to select text while
+       tmux mouse mode is enabled. Sits below .terminal-wrapper so it never
+       covers terminal content. */
+    .selection-hint-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.25rem 0.625rem;
+      background: var(--scion-bg-subtle);
+      border-top: 1px solid var(--scion-border);
+      color: var(--scion-text-muted);
+      font-size: var(--scion-font-size-xs, 0.75rem);
+      line-height: 1.3;
+      flex-shrink: 0;
+      min-width: 0;
+    }
+
+    .selection-hint-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .selection-hint-bar kbd {
+      font-family: var(--scion-font-mono);
+      font-size: var(--scion-font-size-xs, 0.75rem);
+      padding: 0.05rem 0.3rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      color: var(--scion-text);
+    }
+
+    .selection-hint-dismiss {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 1.5rem;
+      height: 1.5rem;
+      padding: 0;
+      background: transparent;
+      border: none;
+      border-radius: var(--scion-radius-sm);
+      color: var(--scion-text-muted);
+      cursor: pointer;
+    }
+
+    .selection-hint-dismiss:hover {
+      color: var(--scion-text);
+      background: var(--scion-border);
+    }
+
+    .selection-hint-dismiss:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 1px;
+    }
+
+    .selection-hint-dismiss sl-icon {
+      font-size: 0.75rem;
+    }
+
     /* Touch key bar. It sits below the terminal in the pane's column, so it
        stays just above the on-screen keyboard while client/viewport.ts
        shrinks the app frame to the visible area. It scrolls sideways when
@@ -1465,7 +1537,9 @@ export class ScionTerminalPane extends LitElement {
     // workspace layout.
     document.addEventListener('visibilitychange', this._onDocumentVisibilityChange);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
+    window.addEventListener(SELECTION_HINT_DISMISSED_EVENT, this._onSelectionHintDismissed);
     this.readKeyBarHidden();
+    this.readSelectionHintDismissed();
     this.updateFrontmost();
     void this.reveal();
   }
@@ -1477,6 +1551,7 @@ export class ScionTerminalPane extends LitElement {
     this.removeEventListener('focusout', this._onFocusOut);
     document.removeEventListener('visibilitychange', this._onDocumentVisibilityChange);
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
+    window.removeEventListener(SELECTION_HINT_DISMISSED_EVENT, this._onSelectionHintDismissed);
     this.session?.setFrontmost(false);
     this.removeWindowListeners();
     this.terminal?.blur();
@@ -1514,6 +1589,10 @@ export class ScionTerminalPane extends LitElement {
 
   private _onFeatureFlagsChanged = (): void => {
     this.requestUpdate();
+  };
+
+  private _onSelectionHintDismissed = (): void => {
+    this.selectionHintDismissed = true;
   };
 
   private updateFrontmost(): void {
@@ -1624,8 +1703,9 @@ export class ScionTerminalPane extends LitElement {
     this.inert = !visible;
     this._visible = visible;
     if (visible) {
-      // Another pane may have toggled the key bar while this one was hidden.
+      // Another pane may have toggled the key bar or dismissed the hint while this one was hidden.
       this.readKeyBarHidden();
+      this.readSelectionHintDismissed();
       // Derive focus from actual DOM state, never assume it.
       // If the terminal or a descendant has focus, _focused is true.
       // Otherwise _focused stays false until a focusin event fires
@@ -2344,6 +2424,51 @@ export class ScionTerminalPane extends LitElement {
     } catch {
       // localStorage may be unavailable (SecurityError in restricted contexts)
     }
+  }
+
+  /** Panes are retained, so this runs on connect and each time one is shown. */
+  private readSelectionHintDismissed(): void {
+    try {
+      this.selectionHintDismissed =
+        localStorage.getItem(SELECTION_HINT_DISMISSED_STORAGE_KEY) === 'true';
+    } catch {
+      // localStorage may be unavailable (SecurityError in restricted contexts)
+    }
+  }
+
+  private dismissSelectionHint(): void {
+    this.selectionHintDismissed = true;
+    try {
+      localStorage.setItem(SELECTION_HINT_DISMISSED_STORAGE_KEY, 'true');
+    } catch {
+      // localStorage may be unavailable (SecurityError in restricted contexts)
+    }
+    window.dispatchEvent(new CustomEvent(SELECTION_HINT_DISMISSED_EVENT));
+  }
+
+  private renderSelectionHint() {
+    if (this.selectionHintDismissed || this.touchPrimary.isTouch) return nothing;
+    const isMac = isMacPlatform();
+    return html`
+      <div class="selection-hint-bar" data-testid="terminal-selection-hint">
+        <span class="selection-hint-text">
+          ${isMac
+            ? html`<kbd>Shift</kbd>+drag or <kbd>Option</kbd>+drag to select text`
+            : html`<kbd>Shift</kbd>+drag to select text`}
+        </span>
+        <button
+          type="button"
+          class="selection-hint-dismiss"
+          data-testid="terminal-selection-hint-dismiss"
+          title="Dismiss hint"
+          aria-label="Dismiss selection hint"
+          @mousedown=${this.keepFocus}
+          @click=${() => this.dismissSelectionHint()}
+        >
+          <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
+        </button>
+      </div>
+    `;
   }
 
   /**
@@ -3842,7 +3967,7 @@ export class ScionTerminalPane extends LitElement {
                     ><span>${this.uploadDisabledReason}</span>`}
         </div>
       </div>
-      ${this.renderKeyBar()} ${this.renderCaptureAuthConflictDialog()}
+      ${this.renderSelectionHint()} ${this.renderKeyBar()} ${this.renderCaptureAuthConflictDialog()}
       ${this.renderCaptureAuthScopeDialog()} ${this.renderHelpDialog()}
     `;
   }

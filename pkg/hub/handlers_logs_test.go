@@ -258,8 +258,9 @@ func TestAgentCloudLogOptions_QueryAndStreamAgree(t *testing.T) {
 			if strings.Contains(listFilter, "labels.project_id") {
 				t.Errorf("query filter must not narrow on project_id: %s", listFilter)
 			}
-			if !strings.Contains(listFilter, `labels.agent_id = "8f0c2a4e-agent"`) {
-				t.Errorf("query filter missing agent_id clause: %s", listFilter)
+			if !strings.Contains(listFilter, `labels.agent_id = "8f0c2a4e-agent"`) ||
+				!strings.Contains(listFilter, `labels."scion.agent.id" = "8f0c2a4e-agent"`) {
+				t.Errorf("query filter missing server/OTel agent ID clauses: %s", listFilter)
 			}
 		})
 	}
@@ -339,8 +340,40 @@ func TestHandleAgentCloudLogs_HandlersBuildSameFilter(t *testing.T) {
 		if strings.Contains(f, "labels.project_id") {
 			t.Errorf("%s filter must not narrow on project_id: %s", name, f)
 		}
-		if !strings.Contains(f, `labels.agent_id = "`+agent.ID+`"`) {
-			t.Errorf("%s filter missing agent_id clause: %s", name, f)
+		if !strings.Contains(f, `labels.agent_id = "`+agent.ID+`"`) ||
+			!strings.Contains(f, `labels."scion.agent.id" = "`+agent.ID+`"`) {
+			t.Errorf("%s filter missing server/OTel agent ID clauses: %s", name, f)
+		}
+		if !strings.Contains(f, `labels.broker_id = "broker-1"`) ||
+			!strings.Contains(f, `labels."scion.broker.id" = "broker-1"`) {
+			t.Errorf("%s filter missing server/OTel broker ID clauses: %s", name, f)
+		}
+	}
+}
+
+// TestHandleAgentCloudLogs_EmptyEntriesEncodesJSONArray confirms that zero
+// matching Cloud Logging entries serialize as an empty JSON array ([]) rather
+// than null, preventing client iteration errors in the Web UI log viewer.
+func TestHandleAgentCloudLogs_EmptyEntriesEncodesJSONArray(t *testing.T) {
+	srv, s := testServer(t)
+	srv.logQueryService = &fakeLogQuerier{}
+	agent := createTestAgent(t, s)
+
+	for _, path := range []string{
+		"/api/v1/agents/" + agent.ID + "/cloud-logs?tail=200",
+		"/api/v1/agents/" + agent.ID + "/message-logs?tail=200",
+		"/api/v1/projects/" + agent.ProjectID + "/message-logs?tail=200",
+	} {
+		w := getWithDevToken(srv, path)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: status = %d, body = %s", path, w.Code, w.Body.String())
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("GET %s: invalid JSON %q: %v", path, w.Body.String(), err)
+		}
+		if got := strings.TrimSpace(string(payload["entries"])); got != "[]" {
+			t.Errorf("GET %s: entries = %s, want [] (body: %s)", path, got, w.Body.String())
 		}
 	}
 }

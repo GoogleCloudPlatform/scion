@@ -5,7 +5,7 @@ description: Customize a Scion Hub's product name, logos, icons, color palette, 
 
 Hub administrators can white-label a Scion Hub's web interface, pre-auth pages, PWA manifest, and CLI login callback using the `server.hub.branding.*` operational settings. Branding is **hub-wide** and works in Workstation, Single-node hosted, and HA hosted deployments.
 
-Configure and manage branding in the Web Admin UI at **Admin > Branding** (`/admin/branding`), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
+Configure and manage branding in the Web Admin UI at **Admin > Appearance** (`/admin/branding`), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
 
 ## What Branding Covers
 
@@ -99,7 +99,8 @@ All color values must be 6-digit `#RRGGBB` hex strings.
 
 | Key | Type | Description |
 | :--- | :--- | :--- |
-| `accent_color` | `#RRGGBB` | Shorthand brand color. Generates a deterministic 11-step (`50`–`950`) OKLCH primary shade ramp anchored to calibrated WCAG relative luminance targets while preserving the input hue. |
+| `accent_color` | `#RRGGBB` | Shorthand brand color. Generates a deterministic 11-step (`50`–`950`) OKLCH primary shade ramp (and, when `palette_mode` is `"derived"`, accent-tinted neutrals and harmonized status scales) anchored to calibrated WCAG relative luminance targets while preserving the input hue. |
+| `palette_mode` | enum | `"accent_only"` or `"derived"` (omitted/`""` defaults to legacy `"accent_only"` behavior). In `"accent_only"` mode, only the `primary` scale is derived from `accent_color` (or an explicit mode `primary` seed when `accent_color` and `palette.primary` are omitted), leaving `neutral`, `success`, `warning`, and `danger` on stock defaults. In `"derived"` mode, Scion deterministically derives all five 50–950 OKLCH shade scales (including accent-tinted neutrals and harmonized status hues) and their light/dark semantic tokens from the seed color; explicit `palette.*` overrides still layer on top. Any other non-empty value is rejected with `422`. |
 | `palette.primary` | map (`50`–`950` → `#RRGGBB`) | Optional step-by-step overrides merged onto the generated (or stock) primary scale. |
 | `palette.neutral` | map (`50`–`950` → `#RRGGBB`) | Optional neutral scale overrides. |
 | `palette.success` | map (`50`–`950` → `#RRGGBB`) | Optional success scale overrides. |
@@ -127,18 +128,19 @@ Writing or resetting the `branding` section requires Hub administrator privilege
 
 ### Using the Web Admin UI (`/admin/branding`)
 
-Navigate to **Admin > Branding** (`/admin/branding`) to configure branding interactively with instant pre-save feedback. Viewing the page requires `hub.config.read`; editing and resetting require `hub.config.update` (read-only administrators see a read-only banner with save and reset controls disabled).
+Navigate to **Admin > Appearance** (`/admin/branding`) to configure branding interactively with instant pre-save feedback. Viewing the page requires `hub.config.read`; editing and resetting require `hub.config.update` (read-only administrators see a read-only banner with save and reset controls disabled).
 
-- **Scoped Live Preview**: The top of the page renders side-by-side **Light Mode** and **Dark Mode** previews of your unsaved draft (product name, subtitle, logo, corners, typeface, primary controls, and attribution footer) along with an advisory WCAG 2.1 AA contrast summary. Live Hub styling updates only when you click **Save Branding**.
+- **Scoped Live Preview**: The top of the page renders side-by-side **Light Mode** and **Dark Mode** previews (`<scion-branding-preview>`) of your unsaved draft (product name, subtitle, logo, corners, typeface, primary controls, status badges, and attribution footer) along with an advisory WCAG 2.1 AA contrast summary. Preview tokens are scoped inline to the preview panes only; live Hub styling updates only when you click **Save Branding**.
 - **Identity & Attribution**: Edit `name`, `short_name`, `subtitle`, and `attribution` (`shown` or `hidden`).
 - **Shape & Typography**: Choose a `corners` preset (`default`, `square`, or `rounded`) and a `font_sans` preset (`default`, `system` for air-gapped deployments, curated Google Fonts presets, or a custom Google Fonts family name).
 - **Logos & Icons**: For each logo and icon slot, enter an `https://` URL or same-origin `/path`, or upload a local file (converted in the browser to a base64 `data:` URI). Uploaded assets render as compact metadata chips with **Replace file**, **Switch to URL**, and **Clear** actions, inline light/dark swatches, and a budget meter tracking total embedded `data:` bytes against the 128 KiB per-asset and 512 KiB total limits.
-- **Colors & Advanced Palette Overrides**:
-  - Pick an `accent_color` to preview the generated 11-step (`50`–`950`) OKLCH primary ramp and live Light/Dark WCAG 2.1 AA contrast badges.
-  - Expand **Advanced Palette Overrides** to edit individual `palette.light.*` and `palette.dark.*` semantic tokens (grouped by Surfaces, Text, and Borders & Primary Controls) and the five 50–950 shade scales (`primary`, `neutral`, `success`, `warning`, `danger`). Each token displays its live WCAG 2.1 AA contrast badge and a per-key reset control; each shade scale also provides a **Clear overrides** button. If the Hub returns a `422` validation error on a palette key, the relevant palette panel expands automatically with inline error messages.
+- **Colors, Presets & Advanced Palette Overrides**:
+  - Choose from 9 **Palette Presets** (Stock defaults plus 8 whole-palette derived presets, each shown with Light and Dark swatch strips). Applying a preset clears manual palette overrides and offers a one-click **Undo** notice. On a fresh stock Hub, picking a custom `accent_color` automatically selects `palette_mode: "derived"`; Hubs with existing legacy accent-only palettes see a **Legacy Palette Mode Active** banner with a **Preview Derived Palette** action to adopt whole-palette derivation while keeping existing manual overrides active.
+  - Inspect the live 5-scale (`primary`, `neutral`, `success`, `warning`, `danger`) OKLCH 50–950 ramp preview and Light/Dark WCAG 2.1 AA contrast badges.
+  - Expand **Advanced Palette Overrides** to edit individual `palette.light.*` and `palette.dark.*` semantic tokens (grouped by Surfaces, Text, and Borders & Primary Controls) and the five 50–950 shade scales. Each token card marks whether its active value is **Derived** or an explicit **Override** (showing the derived hex as a placeholder), alongside its live WCAG 2.1 AA contrast badge and a per-key reset control; each shade scale and the overall panel show override counts with **Clear overrides** controls. If the Hub returns a `422` validation error on a palette key, the relevant palette panel expands automatically with inline error messages.
 - **Dirty-Diff Saves & Resets**:
   - **Save Branding** sends only changed fields (deep-merged on the server, with modified shade-scale maps sent whole) with optimistic-locking revision checks (`409` prompts a reload) and applies changes live across the Hub without restarting.
-  - Every customized field has a per-key reset button. **Reset All Branding** opens a confirmation dialog and deletes the managed database row (or clears all editable keys in file-backed mode).
+  - Every customized field has a per-key reset button. **Reset appearance to all defaults** opens a confirmation dialog and deletes the managed database row (or clears all editable keys in file-backed mode).
 
 ### Using the CLI (`scion hub settings`)
 

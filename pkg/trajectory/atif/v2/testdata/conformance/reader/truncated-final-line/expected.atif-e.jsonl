@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events","create_time":"2026-10-30T12:00:00Z"}}
+{"type":"event","trajectory_id":"traj-trunc","event":{"event_id":"ev-1","seq":1,"timestamp":"2026-10-30T12:00:01Z","step":{"source":"user","content":[{"text":"Start job."}]}}}
+{"type":"event","trajectory_id":"traj-trunc","event":{"event_id":"ev-2","seq":2,"timestamp":"2026-10-30T12:00:02Z","step":{"source":"agent","content":[{"text":"Working..."}]}}}

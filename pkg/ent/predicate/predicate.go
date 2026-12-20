@@ -18,6 +18,9 @@ type AccessPolicy func(*sql.Selector)
 // Agent is the predicate function for agent builders.
 type Agent func(*sql.Selector)
 
+// AgentAvatar is the predicate function for agentavatar builders.
+type AgentAvatar func(*sql.Selector)
+
 // AgentCredential is the predicate function for agentcredential builders.
 type AgentCredential func(*sql.Selector)
 
@@ -69,6 +72,9 @@ type ApiKey func(*sql.Selector)
 // AppSnapshot is the predicate function for appsnapshot builders.
 type AppSnapshot func(*sql.Selector)
 
+// AvatarPack is the predicate function for avatarpack builders.
+type AvatarPack func(*sql.Selector)
+
 // BrokerDispatch is the predicate function for brokerdispatch builders.
 type BrokerDispatch func(*sql.Selector)
 
@@ -96,8 +102,8 @@ type ChatRetentionCursor func(*sql.Selector)
 // ChatRetentionRun is the predicate function for chatretentionrun builders.
 type ChatRetentionRun func(*sql.Selector)
 
-// ChatTriggerBinding is the predicate function for chattriggerbinding builders.
-type ChatTriggerBinding func(*sql.Selector)
+// ChatTriggerProjectSource is the predicate function for chattriggerprojectsource builders.
+type ChatTriggerProjectSource func(*sql.Selector)
 
 // CommandRequest is the predicate function for commandrequest builders.
 type CommandRequest func(*sql.Selector)
@@ -131,6 +137,9 @@ type DecisionKeyCounter func(*sql.Selector)
 
 // DecisionRetentionRun is the predicate function for decisionretentionrun builders.
 type DecisionRetentionRun func(*sql.Selector)
+
+// DelegatePendingReply is the predicate function for delegatependingreply builders.
+type DelegatePendingReply func(*sql.Selector)
 
 // DelegationAdoption is the predicate function for delegationadoption builders.
 type DelegationAdoption func(*sql.Selector)
@@ -272,6 +281,9 @@ type NotificationSubscription func(*sql.Selector)
 
 // PendingSecret is the predicate function for pendingsecret builders.
 type PendingSecret func(*sql.Selector)
+
+// PersonalDelegate is the predicate function for personaldelegate builders.
+type PersonalDelegate func(*sql.Selector)
 
 // PolicyBinding is the predicate function for policybinding builders.
 type PolicyBinding func(*sql.Selector)

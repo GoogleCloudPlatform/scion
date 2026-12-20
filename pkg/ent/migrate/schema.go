@@ -357,6 +357,49 @@ var (
 			},
 		},
 	}
+	// AgentAvatarsColumns holds the columns for the "agent_avatars" table.
+	AgentAvatarsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "agent_id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "family", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString},
+		{Name: "body", Type: field.TypeString},
+		{Name: "palette", Type: field.TypeString},
+		{Name: "source", Type: field.TypeString, Default: "auto"},
+		{Name: "slot_rank", Type: field.TypeInt, Default: 0},
+		{Name: "inline_manifest", Type: field.TypeString, Nullable: true, Size: 2147483647},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// AgentAvatarsTable holds the schema information for the "agent_avatars" table.
+	AgentAvatarsTable = &schema.Table{
+		Name:       "agent_avatars",
+		Columns:    AgentAvatarsColumns,
+		PrimaryKey: []*schema.Column{AgentAvatarsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "agentavatar_agent_id_family",
+				Unique:  true,
+				Columns: []*schema.Column{AgentAvatarsColumns[1], AgentAvatarsColumns[3]},
+			},
+			{
+				Name:    "agentavatar_project_id_family_body_palette_slot_rank",
+				Unique:  true,
+				Columns: []*schema.Column{AgentAvatarsColumns[2], AgentAvatarsColumns[3], AgentAvatarsColumns[5], AgentAvatarsColumns[6], AgentAvatarsColumns[8]},
+			},
+			{
+				Name:    "agentavatar_agent_id",
+				Unique:  false,
+				Columns: []*schema.Column{AgentAvatarsColumns[1]},
+			},
+			{
+				Name:    "agentavatar_project_id_family",
+				Unique:  false,
+				Columns: []*schema.Column{AgentAvatarsColumns[2], AgentAvatarsColumns[3]},
+			},
+		},
+	}
 	// AgentCredentialsColumns holds the columns for the "agent_credentials" table.
 	AgentCredentialsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -992,6 +1035,46 @@ var (
 			},
 		},
 	}
+	// AvatarPacksColumns holds the columns for the "avatar_packs" table.
+	AvatarPacksColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "pack_id", Type: field.TypeString},
+		{Name: "content_version", Type: field.TypeString},
+		{Name: "format_version", Type: field.TypeInt, Default: 1},
+		{Name: "kind", Type: field.TypeString, Default: "family"},
+		{Name: "display_name", Type: field.TypeString},
+		{Name: "author", Type: field.TypeString, Nullable: true},
+		{Name: "license", Type: field.TypeString, Nullable: true},
+		{Name: "description", Type: field.TypeString, Nullable: true},
+		{Name: "content_hash", Type: field.TypeString},
+		{Name: "manifest_json", Type: field.TypeString, Size: 2147483647},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// AvatarPacksTable holds the schema information for the "avatar_packs" table.
+	AvatarPacksTable = &schema.Table{
+		Name:       "avatar_packs",
+		Columns:    AvatarPacksColumns,
+		PrimaryKey: []*schema.Column{AvatarPacksColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "avatarpack_pack_id_content_version",
+				Unique:  true,
+				Columns: []*schema.Column{AvatarPacksColumns[1], AvatarPacksColumns[2]},
+			},
+			{
+				Name:    "avatarpack_pack_id",
+				Unique:  false,
+				Columns: []*schema.Column{AvatarPacksColumns[1]},
+			},
+			{
+				Name:    "avatarpack_kind",
+				Unique:  false,
+				Columns: []*schema.Column{AvatarPacksColumns[4]},
+			},
+		},
+	}
 	// BrokerDispatchColumns holds the columns for the "broker_dispatch" table.
 	BrokerDispatchColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -1234,29 +1317,25 @@ var (
 			},
 		},
 	}
-	// ChatTriggerBindingsColumns holds the columns for the "chat_trigger_bindings" table.
-	ChatTriggerBindingsColumns = []*schema.Column{
+	// ChatTriggerProjectSourcesColumns holds the columns for the "chat_trigger_project_sources" table.
+	ChatTriggerProjectSourcesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "project_id", Type: field.TypeUUID},
-		{Name: "conversation_id", Type: field.TypeUUID},
-		{Name: "bound_by", Type: field.TypeString},
-		{Name: "created_at", Type: field.TypeTime},
+		{Name: "group_enabled", Type: field.TypeBool, Default: false},
+		{Name: "direct_enabled", Type: field.TypeBool, Default: false},
+		{Name: "updated_by", Type: field.TypeString},
+		{Name: "updated_at", Type: field.TypeTime},
 	}
-	// ChatTriggerBindingsTable holds the schema information for the "chat_trigger_bindings" table.
-	ChatTriggerBindingsTable = &schema.Table{
-		Name:       "chat_trigger_bindings",
-		Columns:    ChatTriggerBindingsColumns,
-		PrimaryKey: []*schema.Column{ChatTriggerBindingsColumns[0]},
+	// ChatTriggerProjectSourcesTable holds the schema information for the "chat_trigger_project_sources" table.
+	ChatTriggerProjectSourcesTable = &schema.Table{
+		Name:       "chat_trigger_project_sources",
+		Columns:    ChatTriggerProjectSourcesColumns,
+		PrimaryKey: []*schema.Column{ChatTriggerProjectSourcesColumns[0]},
 		Indexes: []*schema.Index{
 			{
-				Name:    "chattriggerbinding_project_id_conversation_id",
+				Name:    "chattriggerprojectsource_project_id",
 				Unique:  true,
-				Columns: []*schema.Column{ChatTriggerBindingsColumns[1], ChatTriggerBindingsColumns[2]},
-			},
-			{
-				Name:    "chattriggerbinding_conversation_id",
-				Unique:  false,
-				Columns: []*schema.Column{ChatTriggerBindingsColumns[2]},
+				Columns: []*schema.Column{ChatTriggerProjectSourcesColumns[1]},
 			},
 		},
 	}
@@ -1521,7 +1600,7 @@ var (
 	ConversationParticipantsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "conversation_id", Type: field.TypeUUID},
-		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent"}},
+		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent", "delegate"}},
 		{Name: "principal_id", Type: field.TypeString},
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"member", "observer"}, Default: "member"},
 		{Name: "joined_at", Type: field.TypeTime},
@@ -1786,6 +1865,44 @@ var (
 				Name:    "decisionretentionrun_started_at",
 				Unique:  false,
 				Columns: []*schema.Column{DecisionRetentionRunsColumns[3]},
+			},
+		},
+	}
+	// DelegatePendingRepliesColumns holds the columns for the "delegate_pending_replies" table.
+	DelegatePendingRepliesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "delegate_id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "conversation_id", Type: field.TypeUUID},
+		{Name: "message_id", Type: field.TypeUUID, Unique: true},
+		{Name: "sender_agent_id", Type: field.TypeUUID},
+		{Name: "sender_agent_slug", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"pending", "presented", "acknowledged", "revoked"}, Default: "pending"},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "presented_at", Type: field.TypeTime, Nullable: true},
+		{Name: "acknowledged_at", Type: field.TypeTime, Nullable: true},
+	}
+	// DelegatePendingRepliesTable holds the schema information for the "delegate_pending_replies" table.
+	DelegatePendingRepliesTable = &schema.Table{
+		Name:       "delegate_pending_replies",
+		Columns:    DelegatePendingRepliesColumns,
+		PrimaryKey: []*schema.Column{DelegatePendingRepliesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "delegatependingreply_delegate_id_state_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[8], DelegatePendingRepliesColumns[9]},
+			},
+			{
+				Name:    "delegatependingreply_owner_user_id_state",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[2], DelegatePendingRepliesColumns[8]},
+			},
+			{
+				Name:    "delegatependingreply_conversation_id",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[3]},
 			},
 		},
 	}
@@ -3237,7 +3354,7 @@ var (
 	MessageAddresseesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "message_id", Type: field.TypeUUID},
-		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent"}},
+		{Name: "principal_kind", Type: field.TypeEnum, Enums: []string{"user", "agent", "delegate"}},
 		{Name: "principal_id", Type: field.TypeString},
 		{Name: "via", Type: field.TypeEnum, Enums: []string{"explicit", "body-mention", "default-agent", "direct"}},
 		{Name: "delivery_state", Type: field.TypeEnum, Enums: []string{"pending", "delivered", "failed"}, Default: "pending"},
@@ -3623,6 +3740,29 @@ var (
 				Name:    "pendingsecret_expires_at",
 				Unique:  false,
 				Columns: []*schema.Column{PendingSecretsColumns[19]},
+			},
+		},
+	}
+	// PersonalDelegatesColumns holds the columns for the "personal_delegates" table.
+	PersonalDelegatesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "kind", Type: field.TypeEnum, Enums: []string{"live_agent"}, Default: "live_agent"},
+		{Name: "display_name", Type: field.TypeString, Nullable: true, Default: "Live Agent"},
+		{Name: "config", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// PersonalDelegatesTable holds the schema information for the "personal_delegates" table.
+	PersonalDelegatesTable = &schema.Table{
+		Name:       "personal_delegates",
+		Columns:    PersonalDelegatesColumns,
+		PrimaryKey: []*schema.Column{PersonalDelegatesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "personaldelegate_owner_user_id",
+				Unique:  true,
+				Columns: []*schema.Column{PersonalDelegatesColumns[1]},
 			},
 		},
 	}
@@ -4457,6 +4597,7 @@ var (
 		{Name: "last_run_error", Type: field.TypeString, Nullable: true},
 		{Name: "run_count", Type: field.TypeInt, Default: 0},
 		{Name: "error_count", Type: field.TypeInt, Default: 0},
+		{Name: "last_wake_failure_notified_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
@@ -4516,6 +4657,11 @@ var (
 		{Name: "error", Type: field.TypeString, Nullable: true},
 		{Name: "schedule_id", Type: field.TypeString, Nullable: true},
 		{Name: "manual", Type: field.TypeBool, Default: false},
+		{Name: "retry_count", Type: field.TypeInt, Default: 0},
+		{Name: "next_retry_at", Type: field.TypeTime, Nullable: true},
+		{Name: "retry_deadline_at", Type: field.TypeTime, Nullable: true},
+		{Name: "failure_reason", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "waiting_broker_id", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "created", Type: field.TypeTime},
 	}
 	// ScheduledEventsTable holds the schema information for the "scheduled_events" table.
@@ -4538,6 +4684,11 @@ var (
 				Name:    "scheduledevent_status",
 				Unique:  false,
 				Columns: []*schema.Column{ScheduledEventsColumns[19]},
+			},
+			{
+				Name:    "scheduledevent_status_waiting_broker_id",
+				Unique:  false,
+				Columns: []*schema.Column{ScheduledEventsColumns[19], ScheduledEventsColumns[29]},
 			},
 		},
 	}
@@ -6370,6 +6521,7 @@ var (
 		AccessConstraintHistoryTable,
 		AccessPoliciesTable,
 		AgentsTable,
+		AgentAvatarsTable,
 		AgentCredentialsTable,
 		AgentDelegatedCredentialsTable,
 		AgentDelegationGrantsTable,
@@ -6387,6 +6539,7 @@ var (
 		AllowListTable,
 		APIKeysTable,
 		AppSnapshotsTable,
+		AvatarPacksTable,
 		BrokerDispatchTable,
 		BrokerJoinTokensTable,
 		BrokerReportedRunsTable,
@@ -6396,7 +6549,7 @@ var (
 		ChatLinkCodesTable,
 		ChatRetentionCursorsTable,
 		ChatRetentionRunsTable,
-		ChatTriggerBindingsTable,
+		ChatTriggerProjectSourcesTable,
 		CommandRequestsTable,
 		CommandRunsTable,
 		ConduitPrincipalEpochsTable,
@@ -6408,6 +6561,7 @@ var (
 		DecisionFacetEntriesTable,
 		DecisionKeyCountersTable,
 		DecisionRetentionRunsTable,
+		DelegatePendingRepliesTable,
 		DelegationAdoptionsTable,
 		DelegationEdgesTable,
 		DurableQueueItemsTable,
@@ -6455,6 +6609,7 @@ var (
 		NotificationsTable,
 		NotificationSubscriptionsTable,
 		PendingSecretsTable,
+		PersonalDelegatesTable,
 		PolicyBindingsTable,
 		PricingAliasesTable,
 		PricingConfigRevisionsTable,
@@ -6594,8 +6749,8 @@ func init() {
 	ChatRetentionRunsTable.Annotation = &entsql.Annotation{
 		Table: "chat_retention_runs",
 	}
-	ChatTriggerBindingsTable.Annotation = &entsql.Annotation{
-		Table: "chat_trigger_bindings",
+	ChatTriggerProjectSourcesTable.Annotation = &entsql.Annotation{
+		Table: "chat_trigger_project_sources",
 	}
 	CommandRequestsTable.Annotation = &entsql.Annotation{
 		Table: "command_requests",
@@ -6630,6 +6785,9 @@ func init() {
 	}
 	DecisionRetentionRunsTable.Annotation = &entsql.Annotation{
 		Table: "decision_retention_runs",
+	}
+	DelegatePendingRepliesTable.Annotation = &entsql.Annotation{
+		Table: "delegate_pending_replies",
 	}
 	DurableQueueItemsTable.Annotation = &entsql.Annotation{
 		Table: "durable_queue_items",
@@ -6763,6 +6921,9 @@ func init() {
 	}
 	PendingSecretsTable.Annotation = &entsql.Annotation{
 		Table: "pending_secrets",
+	}
+	PersonalDelegatesTable.Annotation = &entsql.Annotation{
+		Table: "personal_delegates",
 	}
 	PolicyBindingsTable.ForeignKeys[0].RefTable = AccessPoliciesTable
 	PolicyBindingsTable.ForeignKeys[1].RefTable = UsersTable

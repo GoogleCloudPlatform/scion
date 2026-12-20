@@ -1,0 +1,3 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories","create_time":"2026-10-30T11:00:00Z","future_hint":"v2.1-preview"}}
+{"type":"trajectory","trajectory_id":"traj-fwd","trajectory":{"agent":{"name":"demo-agent"},"status":"completed","step_count":1,"first_step_id":1,"ancestor_trajectory_ids":[],"trajectory_depth":0}}
+{"type":"step","trajectory_id":"traj-fwd","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"Hello forward compat."}]}}

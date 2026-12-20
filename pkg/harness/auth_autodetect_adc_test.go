@@ -82,6 +82,26 @@ func TestAutoDetectAuthType_APIKeyBeatsVertexFileCredential(t *testing.T) {
 	})
 }
 
+// TestAutoDetectAuthType_BedrockBeatsAuthFileAndVertexFile pins that for Claude
+// an explicit AWS_BEARER_TOKEN_BEDROCK beats both ambient workstation
+// ~/.claude/.credentials.json (CLAUDE_AUTH) and gcloud-adc (vertex-ai), matching
+// harnesses/claude/provision.py (api-key > bedrock > oauth-token > auth-file >
+// vertex-ai). CLAUDE_CODE_USE_BEDROCK alone never triggers Bedrock detection.
+func TestAutoDetectAuthType_BedrockBeatsAuthFileAndVertexFile(t *testing.T) {
+	runAutodetectCases(t, []autodetectCase{
+		{"claude", []string{"CLAUDE_AUTH"}, []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, false, "bedrock"},
+		{"claude", []string{"gcloud-adc"}, []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, false, "bedrock"},
+		{"claude", []string{"gcloud-adc"}, []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, true, "bedrock"},
+		{"claude", []string{"CLAUDE_AUTH", "gcloud-adc"}, []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, false, "bedrock"},
+		{"claude", nil, []string{"AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, true, "bedrock"},
+		{"claude", []string{"gcloud-adc"}, []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"}, false, "api-key"},
+		{"claude", []string{"CLAUDE_AUTH"}, []string{"CLAUDE_CODE_USE_BEDROCK"}, false, "auth-file"},
+		{"claude", []string{"gcloud-adc"}, []string{"CLAUDE_CODE_USE_BEDROCK"}, false, "vertex-ai"},
+		{"claude", nil, []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_OAUTH_TOKEN"}, false, "oauth-token"},
+		{"claude", nil, []string{"CLAUDE_CODE_USE_BEDROCK"}, false, ""},
+	})
+}
+
 // TestAutoDetectAuthType_OtherFileEnvPairsUnchanged pins that ptone/scion#4559
 // changes nothing beyond the API key over gcloud-adc pair: every other file
 // credential still wins over an env credential.

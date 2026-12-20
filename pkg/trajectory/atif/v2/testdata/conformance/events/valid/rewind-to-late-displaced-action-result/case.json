@@ -1,0 +1,3 @@
+{
+  "description": "Valid events stream where an explicit branch rewinds onto a late {action} result routed to a displaced branch, restoring the displaced branch's response_id and action ownership for a subsequent content marker."
+}

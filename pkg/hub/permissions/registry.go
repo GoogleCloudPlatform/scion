@@ -86,6 +86,9 @@ const (
 	ActionAdmin                 = "admin"          // access_constraint.admin: administer access constraints
 	ActionSteward               = "steward"        // artifact.steward: share and retire an agent's artifact within bounds (design D25)
 	ActionRequestReview         = "request_review" // artifact.request_review: ask users to review an artifact (ptone/scion#9296)
+	ActionAppPublish            = "app_publish"    // artifact.app.publish: opt an HTML artifact version into interactive app mode (ptone/scion#12159)
+	ActionAppInvoke             = "app_invoke"     // artifact.app.invoke: load bindings and invoke interactive artifact app actions (ptone/scion#12159)
+	ActionAppRespond            = "app_respond"    // artifact.app.respond: fetch and respond to interactive artifact app requests (ptone/scion#12159)
 	ActionAttach                = "attach"
 	ActionPortAccess            = "port_access"
 	ActionRegister              = "register"
@@ -147,8 +150,10 @@ const (
 	// ActionComment and ActionConfigure are the GitHub trigger action
 	// authoring/execution and project source settings actions
 	// (ptone/scion#836, ptone/scion#8090).
-	ActionComment   = "comment"
-	ActionConfigure = "configure"
+	ActionComment      = "comment"
+	ActionConfigure    = "configure"
+	ActionReactAsAgent = "react_as_agent"
+	ActionChatManage   = "chat_manage"
 	// ActionAuthorDirect permits an agent principal to author rules
 	// (triggers and message policies) directly without creating a
 	// rule_proposal (ptone/scion#10464). Grantable via custom roles only;
@@ -308,6 +313,9 @@ var Registry = []Permission{
 	{ID: "artifact.manage", Resource: ResourceArtifact, Action: ActionManage, CapabilityKind: CapabilityResource, UATScope: "artifact:manage", Description: "Manage artifact grants and share links", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/links.go:func (s *Service) canAdministerWith", "pkg/artifacts/links.go:func (s *Service) stewardAuthority", "pkg/artifacts/retire.go:func (s *Service) retireAuthority"}},
 	{ID: "artifact.steward", Resource: ResourceArtifact, Action: ActionSteward, CapabilityKind: CapabilityResource, UATScope: "artifact:steward", Description: "Share and delete artifacts owned by agents in the project (no admin grants, no moves)", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) StewardClause", "pkg/artifacts/links.go:func (s *Service) stewardAuthority"}},
 	{ID: "artifact.request_review", Resource: ResourceArtifact, Action: ActionRequestReview, CapabilityKind: CapabilityScope, UATScope: "artifact:request_review", AgentScopes: []string{"project:artifact:request_review"}, Description: "Request reviews on artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Permits", "pkg/artifacts/review_requests.go:PermissionRequestReview"}},
+	{ID: "artifact.app.publish", Resource: ResourceArtifact, Action: ActionAppPublish, CapabilityKind: CapabilityScope, UATScope: "artifact_app:publish", AgentScopes: []string{"project:artifact:app:publish"}, ExcludeFromManageAlias: true, Description: "Publish interactive app declarations on HTML artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/versions.go:PermissionAppPublish"}},
+	{ID: "artifact.app.invoke", Resource: ResourceArtifact, Action: ActionAppInvoke, CapabilityKind: CapabilityResource, UATScope: "artifact_app:invoke", ExcludeFromManageAlias: true, Description: "Load bindings and invoke interactive artifact app actions", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/apps.go:PermissionAppInvoke"}},
+	{ID: "artifact.app.respond", Resource: ResourceArtifact, Action: ActionAppRespond, CapabilityKind: CapabilityResource, UATScope: "artifact_app:respond", AgentScopes: []string{"project:artifact:app:respond"}, ExcludeFromManageAlias: true, Description: "Fetch and respond to interactive artifact app requests", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/apps.go:PermissionAppRespond"}},
 
 	{ID: "skill.create", Resource: ResourceSkill, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "skill:create", AgentScopes: []string{"project:skill:write"}, Description: "Create skills", Enforcement: []string{"pkg/hub/skill_handlers.go"}},
 	{ID: "skill.create_global", Resource: ResourceSkill, Action: ActionCreateGlobal, CapabilityKind: CapabilityScope, UATScope: "skill:create_global", ExcludeFromManageAlias: true, Description: "Create skills in the global (hub) catalog", Enforcement: []string{"pkg/hub/skill_handlers.go"}},
@@ -473,6 +481,8 @@ var Registry = []Permission{
 	{ID: "trigger.create", Resource: ResourceTrigger, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "trigger:create", Description: "Create a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go", "pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "trigger.delete", Resource: ResourceTrigger, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "trigger:delete", Description: "Delete a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go"}},
 	{ID: "trigger.update", Resource: ResourceTrigger, Action: ActionUpdate, CapabilityKind: CapabilityResource, UATScope: "trigger:update", Description: "Update, pause or resume a trigger definition", Enforcement: []string{"pkg/hub/triggerhandlers/handlers_triggers.go"}},
+	{ID: "trigger.react_as_agent", Resource: ResourceTrigger, Action: ActionReactAsAgent, CapabilityKind: CapabilityScope, UATScope: "trigger:react_as_agent", Description: "React to chat messages as the hub-resolved addressee agent through project triggers", NonRouteUse: []string{"Phase 1 react chat trigger action author and execution check (ptone/scion#12066)"}},
+	{ID: "trigger.chat_manage", Resource: ResourceTrigger, Action: ActionChatManage, CapabilityKind: CapabilityScope, UATScope: "trigger:chat_manage", Description: "Enable or disable project-level chat trigger sources (group and direct conversations)", Enforcement: []string{"pkg/hub/handlers_chat_trigger_sources.go"}},
 	{ID: "webhook_endpoint.read", Resource: ResourceWebhookEndpoint, Action: ActionRead, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:read", Description: "Read a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "webhook_endpoint.list", Resource: ResourceWebhookEndpoint, Action: ActionList, CapabilityKind: CapabilityScope, UATScope: "webhook_endpoint:list", Description: "List webhook endpoints", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "webhook_endpoint.create", Resource: ResourceWebhookEndpoint, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "webhook_endpoint:create", Description: "Create a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},

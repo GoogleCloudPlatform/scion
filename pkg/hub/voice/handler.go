@@ -1,0 +1,546 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+)
+
+// Handler serves GET /api/v1/voice/ws.
+type Handler struct {
+	deps     Deps
+	cfg      Config
+	registry *SessionRegistry
+	upgrader websocket.Upgrader
+}
+
+// NewHandler constructs a Voice Mode WebSocket handler with a dedicated
+// gorilla/websocket Upgrader enforcing CheckOrigin and scion.voice.v1
+// subprotocol negotiation.
+func NewHandler(deps Deps, cfg Config) *Handler {
+	cfg = cfg.withDefaults()
+	h := &Handler{
+		deps:     deps,
+		cfg:      cfg,
+		registry: NewSessionRegistry(cfg),
+	}
+	h.upgrader = websocket.Upgrader{
+		ReadBufferSize:  4096,
+		WriteBufferSize: 4096,
+		Subprotocols:    []string{SubprotocolV1},
+		CheckOrigin: func(r *http.Request) bool {
+			return deps.CheckOrigin(r)
+		},
+	}
+	return h
+}
+
+// Registry returns the handler's session registry (primarily for tests).
+func (h *Handler) Registry() *SessionRegistry {
+	return h.registry
+}
+
+func (h *Handler) logger() *slog.Logger {
+	if h.deps != nil {
+		if l := h.deps.Logger(); l != nil {
+			return l
+		}
+	}
+	return slog.Default()
+}
+
+// ServeHTTP enforces all pre-upgrade checks (method, experiment, query string,
+// strict same-origin, human-only principal admission, WebSocket upgrade &
+// subprotocol, and per-user concurrency limit) before upgrading to WebSocket.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed on /api/v1/voice/ws")
+		return
+	}
+	if !h.deps.ExperimentEnabled() {
+		writeJSONError(w, http.StatusNotFound, "experiment_disabled", "voice mode is not enabled")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "query parameters are not permitted on /api/v1/voice/ws")
+		return
+	}
+	if !h.deps.CheckOrigin(r) {
+		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin or invalid origin WebSocket upgrade rejected")
+		return
+	}
+
+	admit := h.deps.AdmitRequest(r)
+	if admit.Status != http.StatusOK {
+		status := admit.Status
+		if status == 0 {
+			status = http.StatusForbidden
+		}
+		code := admit.Code
+		if code == "" {
+			code = "forbidden"
+		}
+		msg := admit.Message
+		if msg == "" {
+			msg = "voice endpoint access denied"
+		}
+		writeJSONError(w, status, code, msg)
+		return
+	}
+
+	if !websocket.IsWebSocketUpgrade(r) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "WebSocket upgrade required")
+		return
+	}
+	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) {
+		writeJSONError(w, http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1")
+		return
+	}
+
+	if err := h.registry.AcquireConn(admit.Snapshot.UserID); err != nil {
+		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "concurrent voice connection limit exceeded")
+		return
+	}
+	defer h.registry.ReleaseConn(admit.Snapshot.UserID)
+
+	conn, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		// Upgrader already wrote the HTTP error response.
+		return
+	}
+	conn.SetReadLimit(h.cfg.MaxWSReadBytes)
+
+	h.serveConn(r.Context(), conn, admit.Snapshot)
+}
+
+func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot) {
+	connCtx, cancelConn := context.WithCancel(reqCtx)
+	defer cancelConn()
+
+	var writeMu sync.Mutex
+	var closeOnce sync.Once
+	var closedByServer atomic.Bool
+
+	writeText := func(msg voiceproto.Message) error {
+		payload, err := voiceproto.MarshalMessage(msg)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(h.cfg.WriteWait))
+		return conn.WriteMessage(websocket.TextMessage, payload)
+	}
+
+	writeBinary := func(frame voiceproto.AudioFrame) error {
+		payload, err := voiceproto.EncodeAudioFrame(frame)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(h.cfg.WriteWait))
+		return conn.WriteMessage(websocket.BinaryMessage, payload)
+	}
+
+	sendClose := func(wsCode int, reason string) {
+		closeOnce.Do(func() {
+			closedByServer.Store(true)
+			writeMu.Lock()
+			_ = conn.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(wsCode, reason),
+				time.Now().Add(h.cfg.WriteWait),
+			)
+			writeMu.Unlock()
+			_ = conn.Close()
+		})
+	}
+
+	closeWithError := func(epoch uint64, errCode voiceproto.ErrorCode, msg string, wsCode int) {
+		if !closedByServer.Load() {
+			_ = writeText(voiceproto.SessionErrorMessage{
+				V:           voiceproto.ProtocolVersion,
+				Type:        voiceproto.TypeSessionError,
+				Epoch:       epoch,
+				Code:        errCode,
+				Message:     msg,
+				Recoverable: false,
+			})
+		}
+		sendClose(wsCode, string(errCode))
+	}
+
+	closeForStanding := func(epoch uint64, res StandingResult) {
+		switch res {
+		case StandingExperimentDisabled:
+			closeWithError(epoch, voiceproto.ErrCodeExperimentDisabled, "voice mode disabled", WSCloseExperimentOff)
+		case StandingForbidden:
+			closeWithError(epoch, voiceproto.ErrCodeForbidden, "account access revoked", WSCloseForbidden)
+		case StandingTokenExpired:
+			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "session token expired", WSCloseUnauthorized)
+		case StandingRevoked:
+			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "session revoked", WSCloseUnauthorized)
+		default:
+			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "standing verification failed", WSCloseUnauthorized)
+		}
+	}
+
+	flushOutbound := func(sess *voiceproto.Session) error {
+		msgs, frames := sess.DrainOutbound()
+		for _, m := range msgs {
+			if err := writeText(m); err != nil {
+				return err
+			}
+		}
+		for _, f := range frames {
+			if err := writeBinary(f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// Step 1: First message MUST be session.hello within HelloTimeout.
+	_ = conn.SetReadDeadline(time.Now().Add(h.cfg.HelloTimeout))
+	msgType, rawHello, err := conn.ReadMessage()
+	if err != nil {
+		if errors.Is(err, websocket.ErrReadLimit) {
+			sendClose(websocket.CloseMessageTooBig, "message_too_big")
+			return
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			sendClose(websocket.CloseNormalClosure, "hello_timeout")
+			return
+		}
+		_ = conn.Close()
+		return
+	}
+	if msgType != websocket.TextMessage {
+		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello text frame", websocket.CloseProtocolError)
+		return
+	}
+	decodedHello, err := voiceproto.UnmarshalMessage(rawHello)
+	if err != nil {
+		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError)
+		return
+	}
+	helloMsg, ok := decodedHello.(voiceproto.SessionHelloMessage)
+	if !ok {
+		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello", websocket.CloseProtocolError)
+		return
+	}
+
+	// Synchronous standing + experiment recheck before session.hello.
+	if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+		closeForStanding(0, res)
+		return
+	}
+
+	handle := newConnHandle()
+	rec, prevSupersede, err := h.registry.AttachOrCreate(
+		snap.UserID,
+		snap.Identity,
+		helloMsg.SessionID,
+		handle,
+		func(sessionID string) *voiceproto.Session {
+			return h.cfg.SessionFactory(sessionID, voiceproto.SessionConfig{
+				SessionID:          sessionID,
+				IdleTimeout:        h.cfg.IdleTimeout,
+				Clock:              h.cfg.Clock,
+				MaxTimelineEvents:  h.cfg.MaxTimelineEvents,
+				MaxRetainedReplies: h.cfg.MaxRetainedReplies,
+			})
+		},
+	)
+	if err != nil {
+		if errors.Is(err, ErrSessionNotFound) {
+			closeWithError(0, voiceproto.ErrCodeSessionNotFound, "session not found", websocket.ClosePolicyViolation)
+			return
+		}
+		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr)
+		return
+	}
+	if prevSupersede != nil {
+		prevSupersede()
+	}
+
+	var monitorWG sync.WaitGroup
+	cleanClose := false
+	defer func() {
+		cancelConn()
+		monitorWG.Wait()
+		stillOwner := h.registry.Detach(rec.SessionID, handle)
+		if stillOwner && !cleanClose {
+			rec.Session.Disconnect()
+		}
+		_ = conn.Close()
+		h.logger().Info("voice session closed",
+			"session_id", rec.SessionID,
+			"user_id", snap.UserID,
+			"client_kind", string(helloMsg.ClientKind),
+			"epoch", rec.Session.Epoch(),
+		)
+	}()
+
+	ready, err := rec.Session.HandleHello(connCtx, helloMsg)
+	if err != nil {
+		closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError)
+		return
+	}
+	if err := flushOutbound(rec.Session); err != nil {
+		return
+	}
+
+	h.logger().Info("voice session ready",
+		"session_id", rec.SessionID,
+		"user_id", snap.UserID,
+		"client_kind", string(helloMsg.ClientKind),
+		"epoch", ready.Epoch,
+	)
+
+	// Step 2: Start keepalive (PongWait read deadline + PingInterval pings).
+	if err := wsprotocol.StartKeepalive(connCtx, conn, &writeMu, wsprotocol.ConnectionConfig{
+		PingInterval: h.cfg.PingInterval,
+		PongWait:     h.cfg.PongWait,
+		WriteWait:    h.cfg.WriteWait,
+	}); err != nil {
+		return
+	}
+
+	// Step 3: Background monitor for periodic standing rechecks, idle timeout,
+	// and same-user reconnect supersession.
+	idlePoll := h.cfg.IdleTimeout / 4
+	if idlePoll > time.Second {
+		idlePoll = time.Second
+	}
+	if idlePoll < 20*time.Millisecond {
+		idlePoll = 20 * time.Millisecond
+	}
+
+	monitorWG.Add(1)
+	go func() {
+		defer monitorWG.Done()
+		recheckTicker := time.NewTicker(h.cfg.RecheckInterval)
+		defer recheckTicker.Stop()
+		idleTicker := time.NewTicker(idlePoll)
+		defer idleTicker.Stop()
+
+		for {
+			select {
+			case <-connCtx.Done():
+				_ = conn.Close()
+				return
+			case <-handle.supersedeCh:
+				_ = writeText(voiceproto.SessionCloseMessage{
+					V:      voiceproto.ProtocolVersion,
+					Type:   voiceproto.TypeSessionClose,
+					Epoch:  rec.Session.Epoch(),
+					Code:   voiceproto.CloseCodeSuperseded,
+					Reason: "superseded by a newer connection",
+				})
+				sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeSuperseded))
+				return
+			case <-recheckTicker.C:
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), res)
+					return
+				}
+			case <-idleTicker.C:
+				if rec.Session.CheckIdleTimeout() {
+					_ = flushOutbound(rec.Session)
+					sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeIdleTimeout))
+					return
+				}
+			}
+		}
+	}()
+
+	// Step 4: Main frame/control read loop.
+	inputLimiter := newTokenBucket(h.cfg.MaxInputFramesPerSecond, h.cfg.MaxInputFramesBurst, h.cfg.Clock())
+	controlLimiter := newTokenBucket(h.cfg.MaxControlMessagesPerSecond, h.cfg.MaxControlMessagesBurst, h.cfg.Clock())
+	utterance := newUtteranceTracker(h.cfg.MaxUtteranceDuration, h.cfg.MaxUtteranceBytes)
+
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			if errors.Is(err, websocket.ErrReadLimit) {
+				sendClose(websocket.CloseMessageTooBig, "message_too_big")
+			}
+			return
+		}
+
+		now := h.cfg.Clock()
+		switch mt {
+		case websocket.BinaryMessage:
+			if !inputLimiter.Allow(now) {
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, "input audio frame rate limit exceeded", websocket.ClosePolicyViolation)
+				return
+			}
+			frame, err := voiceproto.DecodeAudioFrame(data)
+			if err != nil {
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid binary audio frame", websocket.CloseProtocolError)
+				return
+			}
+			if err := utterance.Add(now, int64(len(frame.Payload))); err != nil {
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
+				return
+			}
+			if err := rec.Session.HandleInputFrame(frame); err != nil {
+				_ = flushOutbound(rec.Session)
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid input audio frame state", websocket.CloseProtocolError)
+				return
+			}
+			if err := flushOutbound(rec.Session); err != nil {
+				return
+			}
+
+		case websocket.TextMessage:
+			if !controlLimiter.Allow(now) {
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, "control message rate limit exceeded", websocket.ClosePolicyViolation)
+				return
+			}
+			msg, err := voiceproto.UnmarshalMessage(data)
+			if err != nil {
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid control message", websocket.CloseProtocolError)
+				return
+			}
+
+			switch m := msg.(type) {
+			case voiceproto.InputStartMessage:
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), res)
+					return
+				}
+				utterance.Start(now)
+				if err := rec.Session.HandleInputStart(m, uuid.NewString(), DefaultSimPrompt); err != nil {
+					_ = flushOutbound(rec.Session)
+					closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError)
+					return
+				}
+
+			case voiceproto.InputEndMessage:
+				if m.Disposition == voiceproto.InputDispositionCommit {
+					if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+						closeForStanding(rec.Session.Epoch(), res)
+						return
+					}
+					if err := utterance.CheckDuration(now); err != nil {
+						utterance.Reset()
+						closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
+						return
+					}
+				}
+				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
+					if !rec.Session.HasActiveInput() {
+						utterance.Reset()
+					}
+					_ = flushOutbound(rec.Session)
+					continue
+				}
+				utterance.Reset()
+
+			case voiceproto.PlaybackAckMessage:
+				_ = rec.Session.HandlePlaybackAck(connCtx, m)
+
+			case voiceproto.CardActionMessage:
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), res)
+					return
+				}
+				if err := rec.Session.HandleCardAction(connCtx, m); err != nil {
+					msgs, frames := rec.Session.DrainOutbound()
+					hasErr := false
+					for _, om := range msgs {
+						if om.MessageType() == voiceproto.TypeSessionError {
+							hasErr = true
+						}
+						if werr := writeText(om); werr != nil {
+							return
+						}
+					}
+					for _, of := range frames {
+						if werr := writeBinary(of); werr != nil {
+							return
+						}
+					}
+					if !hasErr {
+						_ = writeText(voiceproto.SessionErrorMessage{
+							V:           voiceproto.ProtocolVersion,
+							Type:        voiceproto.TypeSessionError,
+							Epoch:       rec.Session.Epoch(),
+							Code:        voiceproto.ErrCodeInvalidMessage,
+							Message:     "unknown or ineligible reply card",
+							Recoverable: true,
+						})
+					}
+					continue
+				}
+
+			case voiceproto.ActivityUpdateMessage:
+				_ = rec.Session.HandleActivityUpdate(connCtx, m)
+
+			case voiceproto.SessionCancelMessage:
+				_ = rec.Session.HandleSessionCancel(m)
+
+			case voiceproto.SessionCloseMessage:
+				_ = rec.Session.HandleClose(m)
+				_ = flushOutbound(rec.Session)
+				cleanClose = true
+				sendClose(websocket.CloseNormalClosure, string(m.Code))
+				return
+
+			default:
+				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "unexpected control message type", websocket.CloseProtocolError)
+				return
+			}
+
+			if err := flushOutbound(rec.Session); err != nil {
+				return
+			}
+
+		default:
+			closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "unsupported WebSocket frame type", websocket.CloseProtocolError)
+			return
+		}
+	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    code,
+			"message": message,
+		},
+	})
+}

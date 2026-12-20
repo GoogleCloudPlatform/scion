@@ -108,7 +108,7 @@ var (
 // non-secret list names a project, region or location and none names a
 // credential.
 func TestNonSecretAuthEnvNames_OnlyProjectAndRegion(t *testing.T) {
-	require.Len(t, nonSecretAuthEnvNames, 10)
+	require.Len(t, nonSecretAuthEnvNames, 12)
 	for _, name := range nonSecretAuthEnvNames {
 		assert.Regexp(t, nonSecretNamePattern, name, "%s must name a project, region or location", name)
 		for _, word := range secretNameWords {
@@ -176,7 +176,7 @@ func TestBuiltinCredentialEnvNames_APIKeyNamesWithheld(t *testing.T) {
 	for _, name := range BuiltinCredentialEnvNames() {
 		set[name] = true
 	}
-	for _, name := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+	for _, name := range []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 		"OPENAI_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
 		assert.True(t, set[name], name)
 	}
@@ -193,7 +193,7 @@ func TestBuiltinCredentialEnvNames_APIKeyNamesWithheld(t *testing.T) {
 // never changes silently.
 var builtinCredentialEnvNamesWant = map[string][]string{
 	"antigravity": {"AGY_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"},
-	"claude":      {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"},
+	"claude":      {"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"},
 	"codex":       {"CODEX_API_KEY", "OPENAI_API_KEY"},
 	"copilot":     {"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"},
 	"gemini-cli":  {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"},

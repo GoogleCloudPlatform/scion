@@ -466,6 +466,7 @@ describe('scion-project-import-panel remote URL mode', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
     el.remove();
   });
 
@@ -612,5 +613,398 @@ describe('scion-project-import-panel remote URL mode', () => {
     expect(lastState?.plan).toBeNull();
     expect(lastState?.request.sourceUrl).toBeUndefined();
     expect(lastState?.request.expectedSourceCommit).toBeUndefined();
+  });
+});
+
+describe('scion-project-import-panel compact sections and consent surface', () => {
+  const originalFetch = globalThis.fetch;
+  let el: ScionProjectImportPanel;
+  let lastState: ImportPanelStateDetail | null;
+
+  const makeCompactPlan = (overrides: Partial<ImportPlan> = {}): ImportPlan => ({
+    digest: 'sha256:compact0123456789',
+    name: 'Compact App',
+    slug: 'compact-app',
+    readme:
+      '# Compact App\n\nLine 1.\n\nLine 2.\n\nLine 3.\n\nLine 4.\n\nLine 5.\n\nLine 6.\n\nLine 7.\n\nLine 8.',
+    manifest: {
+      apiVersion: 'scion.dev/v1alpha1',
+      name: 'compact-app',
+      displayName: 'Compact App',
+      version: '1.0.0',
+      templateCount: 2,
+    },
+    project: {
+      workspace: { mode: 'git', gitRemote: 'https://github.com/org/compact.git' },
+    },
+    items: [
+      { id: 'template/default', kind: 'template', slug: 'default', mode: 'full' },
+      { id: 'template/coder', kind: 'template', slug: 'coder', mode: 'full' },
+      { id: 'skill/lint', kind: 'skill', slug: 'lint', mode: 'full' },
+    ],
+    conflicts: [
+      {
+        itemId: 'template/default',
+        kind: 'template',
+        slug: 'default',
+        reason: 'Shadows global template "default"',
+      },
+      {
+        itemId: 'template/coder',
+        kind: 'template',
+        slug: 'coder',
+        reason: 'Shadows global template "coder"',
+      },
+      {
+        itemId: 'skill/lint',
+        kind: 'skill',
+        slug: 'lint',
+        reason: 'Shadows global skill "lint"',
+      },
+    ],
+    acknowledgements: [
+      {
+        itemId: 'pre-start-hook/setup',
+        kind: 'pre_start_hook',
+        title: 'Pre-start hook: setup',
+        script: '#!/usr/bin/env bash\necho setup\n',
+        sha256: 'aaaa1111bbbb2222',
+      },
+      {
+        itemId: 'skill/lint',
+        kind: 'skill_scripts',
+        title: 'Skill scripts: lint',
+        description: 'Executable helper scripts inside skill.',
+        files: ['scripts/run-lint.sh'],
+      },
+    ],
+    warnings: [],
+    ...overrides,
+  });
+
+  const loadPlan = async (plan: ImportPlan) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(plan), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ) as typeof fetch;
+
+    await el.updateComplete;
+    const group = el.shadowRoot?.querySelector('[data-import-source-mode]') as HTMLElement & {
+      value: string;
+    };
+    group.value = 'url';
+    group.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const input = el.shadowRoot?.querySelector('[data-bundle-url-input]') as HTMLElement & {
+      value: string;
+    };
+    input.value = 'https://github.com/org/templates/tree/main/compact-app';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-bundle-url-inspect]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(lastState?.plan).toEqual(plan);
+    });
+    await el.updateComplete;
+  };
+
+  beforeEach(() => {
+    lastState = null;
+    el = document.createElement('scion-project-import-panel') as ScionProjectImportPanel;
+    el.addEventListener('import-state-change', (e: Event) => {
+      lastState = (e as CustomEvent<ImportPanelStateDetail>).detail;
+    });
+    document.body.appendChild(el);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    el.remove();
+  });
+
+  it('collapses Contents to Import, Conflicts, and Executable Content by default with accurate summaries', async () => {
+    await loadPlan(makeCompactPlan());
+
+    const contentsDetails = el.shadowRoot?.querySelector('[data-import-contents-details]');
+    expect(contentsDetails).toBeTruthy();
+    expect(contentsDetails?.hasAttribute('open')).toBe(false);
+    expect(el.shadowRoot?.querySelector('[data-import-contents-summary]')?.textContent).toContain(
+      '3 of 3'
+    );
+
+    const conflictsDetails = el.shadowRoot?.querySelector('[data-import-conflicts-details]');
+    expect(conflictsDetails).toBeTruthy();
+    expect(conflictsDetails?.hasAttribute('open')).toBe(false);
+    const conflictsSummary = el.shadowRoot?.querySelector('[data-import-conflicts-summary]');
+    expect(conflictsSummary?.textContent).toContain('Conflicts (3)');
+    expect(conflictsSummary?.textContent).toContain('3 need a decision');
+
+    const execDetails = el.shadowRoot?.querySelector('[data-import-executable-details]');
+    expect(execDetails).toBeTruthy();
+    expect(execDetails?.hasAttribute('open')).toBe(false);
+    const execSummary = el.shadowRoot?.querySelector('[data-import-executable-summary]');
+    expect(execSummary?.textContent).toContain('Executable & Instruction Content (2 items)');
+  });
+
+  it('keeps executable acknowledgement visible outside the collapsed disclosure, preserves danger styling, and gates submission', async () => {
+    await loadPlan(makeCompactPlan());
+
+    const execCard = el.shadowRoot?.querySelector('[data-import-executable]');
+    const execDetails = el.shadowRoot?.querySelector('[data-import-executable-details]');
+    const execSummary = el.shadowRoot?.querySelector('[data-import-executable-summary]');
+    const badge = el.shadowRoot?.querySelector('[data-import-executable-badge]');
+    const ackCheckbox = el.shadowRoot?.querySelector(
+      '[data-ack-executable-checkbox]'
+    ) as HTMLElement & { checked: boolean };
+
+    // Danger styling and Review required badge remain on the collapsed summary
+    expect(execCard?.classList.contains('exec-card')).toBe(true);
+    expect(execSummary?.classList.contains('danger-head')).toBe(true);
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(badge?.textContent?.trim()).toBe('Review required');
+
+    // Acknowledgement checkbox is outside the collapsed sl-details and unchecked by default
+    expect(execDetails?.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox).toBeTruthy();
+    expect(execDetails?.contains(ackCheckbox)).toBe(false);
+    expect(execCard?.contains(ackCheckbox)).toBe(true);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(ackCheckbox.textContent).toContain(
+      'I have reviewed the scripts and instructions in this template'
+    );
+
+    // Creation is gated while collapsed until acknowledged
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.blockReason).toContain('Acknowledge executable content');
+    expect(lastState?.request.acknowledgeExecutableContent).toBeUndefined();
+
+    // Checking acknowledgement while disclosure stays collapsed enables submission
+    ackCheckbox.checked = true;
+    ackCheckbox.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(execDetails?.hasAttribute('open')).toBe(false);
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.acknowledgeExecutableContent).toBe(true);
+  });
+
+  it('keeps acknowledged and canSubmit unchanged when toggling executable disclosure via sl-show and sl-hide', async () => {
+    await loadPlan(makeCompactPlan());
+
+    const execDetails = el.shadowRoot?.querySelector(
+      '[data-import-executable-details]'
+    ) as HTMLElement;
+    const ackCheckbox = el.shadowRoot?.querySelector(
+      '[data-ack-executable-checkbox]'
+    ) as HTMLElement & { checked: boolean };
+
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+
+    // Expanding executable disclosure must not auto-check acknowledgement or unblock submission
+    execDetails.dispatchEvent(new CustomEvent('sl-show', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(true);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.request.acknowledgeExecutableContent).toBeUndefined();
+
+    // Collapsing executable disclosure keeps acknowledgement unchecked and submission blocked
+    execDetails.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.request.acknowledgeExecutableContent).toBeUndefined();
+
+    // After acknowledging, toggling sl-show and sl-hide preserves acknowledged and canSubmit
+    ackCheckbox.checked = true;
+    ackCheckbox.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(lastState?.canSubmit).toBe(true);
+
+    execDetails.dispatchEvent(new CustomEvent('sl-show', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(true);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(true);
+    expect(lastState?.canSubmit).toBe(true);
+
+    execDetails.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(true);
+    expect(lastState?.canSubmit).toBe(true);
+  });
+
+  it('computes executable summary count and danger badge from the full mixed acknowledgement list', async () => {
+    const mixedAcks = [
+      ...Array.from({ length: 4 }, (_, i) => ({
+        itemId: `pre-start-hook/h${i + 1}`,
+        kind: 'pre_start_hook',
+        title: `Hook ${i + 1}`,
+        script: `echo hook-${i + 1}`,
+        sha256: `hash${i + 1}`,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        itemId: `skill/s${i + 1}`,
+        kind: 'skill_scripts',
+        title: `Skill scripts ${i + 1}`,
+        files: [`scripts/s${i + 1}.sh`],
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        itemId: `template/t${i + 1}`,
+        kind: 'agent_instructions',
+        title: `Agent instructions ${i + 1}`,
+        files: [`AGENTS-${i + 1}.md`],
+      })),
+    ];
+
+    await loadPlan(makeCompactPlan({ acknowledgements: mixedAcks }));
+
+    const execSummary = el.shadowRoot?.querySelector('[data-import-executable-summary]');
+    const badge = el.shadowRoot?.querySelector('[data-import-executable-badge]');
+    expect(execSummary?.textContent).toContain('Executable & Instruction Content (12 items)');
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(badge?.textContent?.trim()).toBe('Review required');
+
+    // Single non-hook item still shows full count (1 item) and danger badge
+    await loadPlan(
+      makeCompactPlan({
+        acknowledgements: [
+          {
+            itemId: 'template/only',
+            kind: 'agent_instructions',
+            title: 'Agent instructions',
+            files: ['AGENTS.md'],
+          },
+        ],
+      })
+    );
+    expect(el.shadowRoot?.querySelector('[data-import-executable-summary]')?.textContent).toContain(
+      'Executable & Instruction Content (1 item)'
+    );
+    expect(
+      el.shadowRoot?.querySelector('[data-import-executable-badge]')?.getAttribute('variant')
+    ).toBe('danger');
+  });
+
+  it('renders a short README without bottom fade or Read all… button when content fits', async () => {
+    // HappyDOM does not compute CSS layout geometry; stub scrollHeight/clientHeight to simulate a short README fitting inside the 9rem box.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(60);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(144);
+
+    await loadPlan(makeCompactPlan({ readme: '# Short README\n\nOne concise line.' }));
+
+    expect(el.shadowRoot?.querySelector('[data-readme-details]')).toBeNull();
+    const readmeHost = el.shadowRoot?.querySelector('[data-readme-host]');
+    expect(readmeHost).toBeTruthy();
+
+    await vi.waitFor(() => {
+      expect(readmeHost?.textContent).toContain('Short README');
+    });
+    await el.updateComplete;
+
+    expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(false);
+    expect(el.shadowRoot?.querySelector('[data-readme-toggle]')).toBeNull();
+  });
+
+  it('shows an overflowing README in a height-bounded box (not sl-details) with fade and reveals full text in place on Read all…', async () => {
+    // HappyDOM does not compute CSS layout geometry; stub scrollHeight > clientHeight to simulate an overflowing README.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(420);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(144);
+
+    await loadPlan(makeCompactPlan());
+
+    // Must not use sl-details for README
+    expect(el.shadowRoot?.querySelector('[data-readme-details]')).toBeNull();
+    const readmeHost = el.shadowRoot?.querySelector('[data-readme-host]');
+    expect(readmeHost).toBeTruthy();
+    expect(readmeHost?.closest('sl-details')).toBeNull();
+
+    await vi.waitFor(() => {
+      expect(readmeHost?.textContent).toContain('Compact App');
+    });
+    await el.updateComplete;
+
+    // Bounded with fade by default, not expanded
+    expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(true);
+    expect(readmeHost?.classList.contains('is-expanded')).toBe(false);
+
+    const toggleBtn = el.shadowRoot?.querySelector('[data-readme-toggle]') as HTMLButtonElement;
+    expect(toggleBtn).toBeTruthy();
+    expect(toggleBtn.textContent?.trim()).toBe('Read all…');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // Clicking Read all… reveals full text in place and removes fade
+    toggleBtn.click();
+    await el.updateComplete;
+
+    expect(readmeHost?.classList.contains('is-collapsed')).toBe(false);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(false);
+    expect(readmeHost?.classList.contains('is-expanded')).toBe(true);
+    expect(toggleBtn.textContent?.trim()).toBe('Show less');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking Show less bounds it again with fade
+    toggleBtn.click();
+    await el.updateComplete;
+
+    expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(true);
+    expect(toggleBtn.textContent?.trim()).toBe('Read all…');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('updates the conflicts needs-a-decision count as choices are made and flags invalid renames', async () => {
+    await loadPlan(makeCompactPlan({ acknowledgements: [] }));
+
+    const decisionBadge = () =>
+      el.shadowRoot?.querySelector('[data-import-conflicts-decision-count]');
+    expect(decisionBadge()?.textContent?.trim()).toBe('3 need a decision');
+    expect(decisionBadge()?.getAttribute('variant')).toBe('warning');
+
+    // Decide first conflict with Skip -> 2 need a decision
+    (
+      el.shadowRoot?.querySelector('[data-conflict-skip-btn="template/default"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(decisionBadge()?.textContent?.trim()).toBe('2 need a decision');
+
+    // Decide second conflict with Rename -> 1 needs a decision
+    (
+      el.shadowRoot?.querySelector('[data-conflict-rename-btn="template/coder"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(decisionBadge()?.textContent?.trim()).toBe('1 needs a decision');
+
+    // Negative case: invalid rename slug re-flags conflict as needing a decision and blocks submit
+    const renameInput = el.shadowRoot?.querySelector(
+      '[data-conflict-rename-input="template/coder"]'
+    ) as HTMLElement & { value: string };
+    renameInput.value = 'INVALID SLUG!';
+    renameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(decisionBadge()?.textContent?.trim()).toBe('2 need a decision');
+    expect(lastState?.canSubmit).toBe(false);
+
+    // Fix rename slug and decide third conflict -> 0 need a decision (All decided)
+    renameInput.value = 'coder-custom';
+    renameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(decisionBadge()?.textContent?.trim()).toBe('1 needs a decision');
+
+    (el.shadowRoot?.querySelector('[data-conflict-skip-btn="skill/lint"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(decisionBadge()?.textContent?.trim()).toBe('All decided');
+    expect(decisionBadge()?.getAttribute('variant')).toBe('success');
+    expect(lastState?.canSubmit).toBe(true);
   });
 });

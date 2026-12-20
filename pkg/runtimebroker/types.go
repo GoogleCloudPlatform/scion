@@ -182,6 +182,11 @@ type BrokerCapabilities struct {
 	// AppSnapshots indicates this broker can realize immutable Scion Application
 	// snapshot mounts and SCION_APP_* environment variables (ptone/scion#11027).
 	AppSnapshots bool `json:"appSnapshots,omitempty"`
+	// ArtifactAppReferenceV1 indicates this broker implements the typed
+	// POST /api/v1/agents/{agent}/app-reference endpoint and Conduit-only
+	// deliver-app-reference callback for interactive artifact apps
+	// (ptone/scion#12159).
+	ArtifactAppReferenceV1 bool `json:"artifact_app_reference_v1,omitempty"`
 	// GitSSHKey indicates this broker accepts ProvisionGitSSH over dispatch
 	// and clones SSH project remotes using the project key without host SSH
 	// fallback (ptone/scion#1421).

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
@@ -30,6 +31,9 @@ type VerifyOptions struct {
 	// ParserVersion is stamped onto assembled ATIF trajectories (defaults to
 	// Harness + "-1").
 	ParserVersion string
+	// ATIFSchemaVersion selects the target ATIF schema version ("ATIF-v1.8"
+	// default, or "ATIF-v2.0").
+	ATIFSchemaVersion string
 	// MaxSessionsPerRun caps full ATIF-emitting sessions in Parser. 0 uses
 	// DefaultMaxSessionsPerRun (10,000); a negative value disables the cap
 	// (used for legacy unlimited-session verification).
@@ -95,6 +99,11 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 		return VerifyResult{}, fmt.Errorf("init output stream parser: %w", err)
 	}
 	defer func() { _ = parser.Close() }()
+	atifVer := opts.ATIFSchemaVersion
+	if atifVer == "" {
+		atifVer = telemetrycontract.ATIFSchemaVersionV18
+	}
+	parser.SetATIFSchemaVersion(atifVer)
 
 	for i, line := range lines {
 		if err := parser.ProcessLine(line); err != nil {
@@ -130,7 +139,11 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 	}
 
 	ordered := OrderSessions(parsed.Sessions, opts.Harness, "verify")
-	atifPathByID := AssignATIFObjects(ordered, "verify-hub", attr.ProjectID, attr.AgentID, attr.RunID, pv, 1)
+	fileFmt := telemetrycontract.ATIFFileFormatJSON
+	if atifVer == telemetrycontract.ATIFSchemaVersionV20 {
+		fileFmt = telemetrycontract.ATIFFileFormatJSONL
+	}
+	atifPathByID := AssignATIFObjectsWithFormat(ordered, "verify-hub", attr.ProjectID, attr.AgentID, attr.RunID, pv, 1, fileFmt)
 	seenATIFPaths := make(map[string]string, len(atifPathByID))
 	atifDir := filepath.Join(workDir, "atif-out")
 	if err := os.MkdirAll(atifDir, 0o700); err != nil {
@@ -168,10 +181,18 @@ func VerifyConverterStream(lines [][]byte, opts VerifyOptions) (VerifyResult, er
 			continue
 		}
 		seenATIFPaths[assignedPath] = sa.Meta.SessionID
-		outFile := filepath.Join(atifDir, fmt.Sprintf("sess-%04d.atif.json.gz", i))
-		if err := BuildAndValidateATIFToFile(sa, attr, pv, outFile); err != nil {
-			res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: %v", sa.Meta.SessionID, err))
-			continue
+		if atifVer == telemetrycontract.ATIFSchemaVersionV20 {
+			outFile := filepath.Join(atifDir, fmt.Sprintf("sess-%04d.atif.jsonl.gz", i))
+			if err := BuildAndValidateATIFV2ToFile(sa, attr, pv, outFile); err != nil {
+				res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: %v", sa.Meta.SessionID, err))
+				continue
+			}
+		} else {
+			outFile := filepath.Join(atifDir, fmt.Sprintf("sess-%04d.atif.json.gz", i))
+			if err := BuildAndValidateATIFToFile(sa, attr, pv, outFile); err != nil {
+				res.ATIFErrors = append(res.ATIFErrors, fmt.Sprintf("session %q: %v", sa.Meta.SessionID, err))
+				continue
+			}
 		}
 		res.ATIFTrajectories++
 	}

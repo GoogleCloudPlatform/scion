@@ -152,6 +152,12 @@ func TestLinkExtend_CapClampAndAuthz(t *testing.T) {
 	if evCount != 3 {
 		t.Fatalf("link_extended event count = %d, want 3", evCount)
 	}
+
+	// Advancing the service clock to artExp makes the artifact unreadable (404).
+	now = artExp
+	if rec := f.do(&userU, http.MethodPost, extendPath(id, created.Link.ID), []byte(`{"ttlHours":24}`), map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("extend after artifact expiry: %d %s, want 404", rec.Code, rec.Body.String())
+	}
 }
 
 func TestLinkExtend_ExpiryDeletesCiphertextAndReservedExcluded(t *testing.T) {

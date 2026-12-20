@@ -115,6 +115,9 @@ var windowsAllowed = map[string]bool{
 	"artifact.drafts.pull": true,
 	"artifact.drafts.rm":   true,
 
+	// artifact.app, artifact.app.get, and artifact.app.respond are deliberately
+	// omitted: they are container-only agent commands (ptone/scion#12159).
+
 	// Token usage summary and budgets (ptone/scion#9239 D10, ptone/scion#9240):
 	// pure Hub API calls, no local writes.
 	"usage":                  true,
@@ -167,11 +170,12 @@ var windowsAllowed = map[string]bool{
 	"trigger.github.primary.list":  true,
 	"trigger.github.primary.set":   true,
 	"trigger.github.primary.unset": true,
-	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes).
-	"trigger.chat":          true,
-	"trigger.chat.bind":     true,
-	"trigger.chat.bindings": true,
-	"trigger.chat.unbind":   true,
+	// Chat trigger source management (ptone/scion#12066 Rev 4, decision
+	// p3-chat-cli-windows-12066): pure Hub API calls, no local writes.
+	"trigger.chat":         true,
+	"trigger.chat.enable":  true,
+	"trigger.chat.disable": true,
+	"trigger.chat.status":  true,
 	// Jira trigger source status and settings (ptone/scion#10055): pure Hub API
 	// calls, no local writes.
 	"trigger.jira":          true,
@@ -295,6 +299,20 @@ var windowsAllowed = map[string]bool{
 	"config.cd-config":  true,
 	"config.cd-project": true,
 	"config.schema":     true,
+	// Hub-level configuration documents under 'scion config hub'
+	// (ptone/scion#7371): pure Hub API calls and read-only user input files
+	// (--file on skills set); no local writes. Human-mode only (cmd/cli_mode.go).
+	"config.hub":                 true,
+	"config.hub.maintenance":     true,
+	"config.hub.maintenance.get": true,
+	"config.hub.maintenance.set": true,
+	"config.hub.maintenance.on":  true,
+	"config.hub.maintenance.off": true,
+	"config.hub.skills":          true,
+	"config.hub.skills.list":     true,
+	"config.hub.skills.add":      true,
+	"config.hub.skills.remove":   true,
+	"config.hub.skills.set":      true,
 
 	// Top-level alias of 'hub auth login' (ptone/scion#9744): client-side only;
 	// local writes go through pkg/credentials (credentials.json) and

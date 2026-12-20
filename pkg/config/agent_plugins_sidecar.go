@@ -92,6 +92,11 @@ func (e *HarnessConfigEntry) DeclaredCapabilities() *api.HarnessAdvancedCapabili
 	var caps api.HarnessAdvancedCapabilities
 	if e.Capabilities != nil {
 		caps = *e.Capabilities
+		if caps.Auth.Bedrock.Support == "" && e.Auth != nil {
+			if _, ok := e.Auth.Types["bedrock"]; ok {
+				caps.Auth.Bedrock = api.CapabilityField{Support: api.SupportYes}
+			}
+		}
 	}
 	caps.AgentPlugins = e.AgentPluginsCapability()
 	withoutHarness := caps

@@ -235,6 +235,7 @@ export default defineConfig({
             input: {
                 main: resolve(__dirname, 'src/client/main.ts'),
                 'atif-parse-worker': resolve(__dirname, 'src/utils/atif-parse-worker.ts'),
+                'voice-audio-worklet': resolve(__dirname, 'src/client/voice-audio-worklet.ts'),
             },
             // Milkdown's plugin factories build a plugin object and nothing
             // else, so a plugin the review editor does not use (the presets'

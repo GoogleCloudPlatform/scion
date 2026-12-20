@@ -13,9 +13,11 @@
 --      at the start of the script before CREATE TEMP FUNCTION or any other
 --      statement.
 --   2. Bounded & clustered raw reads (R1): candidate runs are discovered from
---      windowed partitions, materialized into ARRAY<STRING> script variables,
---      and read via IN UNNEST(...) (enabling cluster pruning on run_id) plus a
---      _PARTITIONTIME lookback bound of chunk_lookback_days.
+--      windowed partitions, materialized into TEMP TABLEs (candidate_run_ids,
+--      eligible_run_ids), and read via IN (SELECT run_id FROM ...) (enabling
+--      runtime cluster pruning on run_id without hitting BigQuery's 1 MiB
+--      script variable limit) plus a _PARTITIONTIME lookback bound of
+--      chunk_lookback_days.
 --   3. Timestamps (A1): RFC3339/RFC3339Nano strings are truncated to
 --      microseconds and parsed via SAFE.TIMESTAMP; unparseable timestamps
 --      quarantine the release (usage_records) or event (usage_events /
@@ -58,10 +60,7 @@ DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
 DECLARE min_ue_event_ts TIMESTAMP DEFAULT NULL;
 DECLARE min_le_event_ts TIMESTAMP DEFAULT NULL;
 
-DECLARE candidate_run_ids ARRAY<STRING> DEFAULT [];
-DECLARE eligible_run_ids ARRAY<STRING> DEFAULT [];
 DECLARE min_eligible_inv_pt TIMESTAMP DEFAULT NULL;
-DECLARE changed_run_ids ARRAY<STRING> DEFAULT [];
 
 -- Parse RFC3339 / RFC3339Nano strings by truncating sub-microsecond digits
 -- (7..9 fractional digits) to 6 digits before calling SAFE.TIMESTAMP.
@@ -164,17 +163,15 @@ WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(rec_watermark, 
 SET max_inv_pt = (SELECT MAX(pt) FROM recent_inventory_runs WHERE pt IS NOT NULL);
 SET max_rec_pt = (SELECT MAX(pt) FROM recent_record_runs WHERE pt IS NOT NULL);
 
-CREATE TEMP TABLE candidate_runs AS
+CREATE TEMP TABLE candidate_run_ids AS
 SELECT DISTINCT run_id FROM recent_inventory_runs
 UNION DISTINCT
 SELECT DISTINCT run_id FROM recent_record_runs;
 
-SET candidate_run_ids = ARRAY(SELECT run_id FROM candidate_runs);
-
--- Deduplicate raw_run_inventories for candidate_run_ids using IN UNNEST(...)
--- (enabling cluster pruning on run_id) plus a bounded partition lookback, and
--- retain only releases strictly newer than run_release_active and not already
--- recorded in run_release_quarantine.
+-- Deduplicate raw_run_inventories for candidate_run_ids using a temp-table
+-- semi-join (avoiding BigQuery's 1 MiB script variable size limit) plus a
+-- bounded partition lookback, and retain only releases strictly newer than
+-- run_release_active and not already recorded in run_release_quarantine.
 CREATE TEMP TABLE eligible_inventories AS
 WITH deduped_inventories AS (
   SELECT
@@ -185,7 +182,7 @@ WITH deduped_inventories AS (
     final,
     _PARTITIONTIME AS inv_pt
   FROM `${project_id}.${dataset_id}.raw_run_inventories`
-  WHERE run_id IN UNNEST(candidate_run_ids)
+  WHERE run_id IN (SELECT run_id FROM candidate_run_ids)
     AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(max_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
     AND parser_version IS NOT NULL
     AND parser_version != ''
@@ -232,12 +229,15 @@ WHERE q.run_id IS NULL
     )
   );
 
-SET eligible_run_ids = ARRAY(SELECT DISTINCT run_id FROM eligible_inventories);
+CREATE TEMP TABLE eligible_run_ids AS
+SELECT DISTINCT run_id FROM eligible_inventories;
+
 SET min_eligible_inv_pt = (SELECT MIN(inv_pt) FROM eligible_inventories WHERE inv_pt IS NOT NULL);
 
--- Deduplicate raw_usage_records for eligible_run_ids using IN UNNEST(...)
--- (enabling cluster pruning on run_id, chunk_id) plus a bounded partition
--- lookback of chunk_lookback_days prior to the oldest eligible inventory.
+-- Deduplicate raw_usage_records for eligible_run_ids using a temp-table
+-- semi-join (avoiding BigQuery's 1 MiB script variable size limit) plus a
+-- bounded partition lookback of chunk_lookback_days prior to the oldest
+-- eligible inventory.
 -- Deduplicating on (run_id, parser_version, release_seq, chunk_id, row_ordinal)
 -- ensures at-least-once DTS loads or duplicate objects never inflate chunk
 -- counts or produce duplicate curated rows.
@@ -289,7 +289,7 @@ SELECT
   row_ordinal,
   trajectory_gcs_uri
 FROM `${project_id}.${dataset_id}.raw_usage_records`
-WHERE run_id IN UNNEST(eligible_run_ids)
+WHERE run_id IN (SELECT run_id FROM eligible_run_ids)
   AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(min_eligible_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
   AND COALESCE(hub_id, target_hub_id) = target_hub_id
 QUALIFY ROW_NUMBER() OVER (
@@ -752,36 +752,48 @@ BEGIN
 
   -- 4b. Re-verify strictly-newer against the in-transaction run_release_active
   -- so overlapping script runs can never overwrite a newer committed release
-  -- with a stale pre-transaction candidate (O2).
-  SET changed_run_ids = ARRAY(
-    SELECT vr.run_id
-    FROM valid_releases AS vr
-    LEFT JOIN `${project_id}.${dataset_id}.run_release_active` AS act
-      ON act.hub_id = vr.hub_id
-      AND act.run_id = vr.run_id
-    WHERE act.run_id IS NULL
-      OR parser_version_prefix(vr.parser_version) > parser_version_prefix(act.parser_version)
-      OR (
-        parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
-        AND parser_version_num(vr.parser_version) > parser_version_num(act.parser_version)
-      )
-      OR (
-        parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
-        AND parser_version_num(vr.parser_version) = parser_version_num(act.parser_version)
-        AND vr.parser_version > act.parser_version
-      )
-      OR (
-        parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
-        AND parser_version_num(vr.parser_version) = parser_version_num(act.parser_version)
-        AND vr.parser_version = act.parser_version
-        AND vr.inventory_seq > act.inventory_seq
-      )
-  );
+  -- with a stale pre-transaction candidate (O2). Materialized as a TEMP TABLE
+  -- rather than an ARRAY<STRING> variable to avoid BigQuery's 1 MiB script
+  -- variable limit on backfills and catch-up runs.
+  CREATE TEMP TABLE changed_run_ids AS
+  SELECT vr.run_id
+  FROM valid_releases AS vr
+  LEFT JOIN `${project_id}.${dataset_id}.run_release_active` AS act
+    ON act.hub_id = vr.hub_id
+    AND act.run_id = vr.run_id
+  WHERE act.run_id IS NULL
+    OR parser_version_prefix(vr.parser_version) > parser_version_prefix(act.parser_version)
+    OR (
+      parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(vr.parser_version) > parser_version_num(act.parser_version)
+    )
+    OR (
+      parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(vr.parser_version) = parser_version_num(act.parser_version)
+      AND vr.parser_version > act.parser_version
+    )
+    OR (
+      parser_version_prefix(vr.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(vr.parser_version) = parser_version_num(act.parser_version)
+      AND vr.parser_version = act.parser_version
+      AND vr.inventory_seq > act.inventory_seq
+    );
 
   -- Atomically replace curated_usage_records for still-newer valid releases
-  -- (including deleting all prior facts on zero-row releases) and update
-  -- run_release_active.
-  IF ARRAY_LENGTH(changed_run_ids) > 0 THEN
+  -- (including deleting dropped facts and all prior facts on zero-row releases)
+  -- and update run_release_active.
+  IF EXISTS (SELECT 1 FROM changed_run_ids) THEN
+    DELETE FROM `${project_id}.${dataset_id}.curated_usage_records` AS T
+    WHERE T.hub_id = target_hub_id
+      AND T.run_id IN (SELECT run_id FROM changed_run_ids)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM staged_valid_usage_records AS S
+        WHERE S.hub_id = T.hub_id
+          AND S.run_id = T.run_id
+          AND S.dedupe_key = T.dedupe_key
+      );
+
     MERGE `${project_id}.${dataset_id}.curated_usage_records` AS T
     USING (
       SELECT
@@ -831,7 +843,7 @@ BEGIN
         row_ordinal,
         trajectory_gcs_uri
       FROM staged_valid_usage_records
-      WHERE run_id IN UNNEST(changed_run_ids)
+      WHERE run_id IN (SELECT run_id FROM changed_run_ids)
     ) AS S
     ON T.hub_id = S.hub_id
       AND T.run_id = S.run_id
@@ -971,11 +983,7 @@ BEGIN
       S.chunk_id,
       S.row_ordinal,
       S.trajectory_gcs_uri
-    )
-    WHEN NOT MATCHED BY SOURCE
-      AND T.hub_id = target_hub_id
-      AND T.run_id IN UNNEST(changed_run_ids)
-    THEN DELETE;
+    );
 
     MERGE `${project_id}.${dataset_id}.run_release_active` AS T
     USING (
@@ -985,7 +993,7 @@ BEGIN
         parser_version,
         inventory_seq
       FROM valid_releases
-      WHERE run_id IN UNNEST(changed_run_ids)
+      WHERE run_id IN (SELECT run_id FROM changed_run_ids)
     ) AS S
     ON T.hub_id = S.hub_id
       AND T.run_id = S.run_id

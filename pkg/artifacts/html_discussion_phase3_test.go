@@ -502,46 +502,55 @@ func TestHTMLDiscussionPhase3_CloseReopenAndReplyRace(t *testing.T) {
 	_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
 	threadID := subResp.ThreadIDs[0]
 
-	// otherReviewer (neither root author nor publisher) gets 403 on PATCH /threads/{id}.
+	// otherReviewer (participant with review grant, neither root author nor publisher)
+	// can close an open thread; PATCH response reports canClose=false on the now-closed thread.
 	closeBody, _ := json.Marshal(map[string]any{"expectedRev": 1, "state": "closed"})
-	if rec := f.do(&otherReviewer, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
-		closeBody, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusForbidden {
-		t.Fatalf("unauthorized close = %d, want 403 (body: %s)", rec.Code, rec.Body.String())
+	otherCloseRec := f.do(&otherReviewer, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
+		closeBody, map[string]string{"Content-Type": "application/json"})
+	if otherCloseRec.Code != http.StatusOK {
+		t.Fatalf("participant close = %d, want 200 (body: %s)", otherCloseRec.Code, otherCloseRec.Body.String())
+	}
+	var otherCloseResp patchHTMLThreadResponse
+	_ = json.Unmarshal(otherCloseRec.Body.Bytes(), &otherCloseResp)
+	if otherCloseResp.State != HTMLThreadStateClosed || otherCloseResp.Rev != 2 || otherCloseResp.ClosedAt == nil || otherCloseResp.CanClose {
+		t.Fatalf("unexpected participant close response: %+v", otherCloseResp)
 	}
 
-	// otherReviewer drafts a reply while thread is open.
+	// otherReviewer cannot manually reopen the closed thread (403 forbidden).
+	otherReopenBody, _ := json.Marshal(map[string]any{"expectedRev": 2, "state": "open"})
+	if rec := f.do(&otherReviewer, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
+		otherReopenBody, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized manual reopen = %d, want 403 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// Root author userU reopens the thread (rev=3), then otherReviewer drafts a reply while open.
+	reopenByAuthor, _ := json.Marshal(map[string]any{"expectedRev": 2, "state": "open"})
+	if rec := f.do(&userU, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
+		reopenByAuthor, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
+		t.Fatalf("root author reopen = %d: %s", rec.Code, rec.Body.String())
+	}
+
 	pReply := createPendingViaHTTP(t, f, &otherReviewer, artID, map[string]any{
 		"viewedSeq": 1,
 		"threadId":  threadID,
 		"body":      "Racing reply",
 	})
 
-	// Root author userU closes the thread -> 200, rev=2, discussion rev bumped, NoticeQueued=false.
+	// Root author userU closes the thread -> 200, rev=4, discussion rev bumped, NoticeQueued=false.
 	hookCountBefore := len(hookEvents)
+	closeBody3, _ := json.Marshal(map[string]any{"expectedRev": 3, "state": "closed"})
 	closeRec := f.do(&userU, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
-		closeBody, map[string]string{"Content-Type": "application/json"})
+		closeBody3, map[string]string{"Content-Type": "application/json"})
 	if closeRec.Code != http.StatusOK {
 		t.Fatalf("root author close = %d: %s", closeRec.Code, closeRec.Body.String())
 	}
 	var closeResp patchHTMLThreadResponse
 	_ = json.Unmarshal(closeRec.Body.Bytes(), &closeResp)
-	if closeResp.State != HTMLThreadStateClosed || closeResp.Rev != 2 || closeResp.ClosedAt == nil {
+	if closeResp.State != HTMLThreadStateClosed || closeResp.Rev != 4 || closeResp.ClosedAt == nil || !closeResp.CanClose {
 		t.Fatalf("unexpected close response: %+v", closeResp)
 	}
 	if len(hookEvents) != hookCountBefore+1 || hookEvents[len(hookEvents)-1].NoticeQueued {
 		t.Fatalf("expected commit hook with NoticeQueued=false on close, got: %+v", hookEvents)
-	}
-
-	// otherReviewer's pending reply now fails submit with 409 thread_closed and draft stays preserved.
-	replySub, _ := json.Marshal(map[string]any{
-		"operationId":        uuid.NewString(),
-		"viewedSeq":          1,
-		"expectedCurrentSeq": 1,
-		"items":              []map[string]any{{"id": pReply.ID, "expectedRev": 1}},
-	})
-	if rec := f.do(&otherReviewer, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
-		replySub, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusConflict {
-		t.Fatalf("reply to closed thread = %d, want 409 (body: %s)", rec.Code, rec.Body.String())
 	}
 
 	// Closed thread shows under ?state=closed and not under ?state=open.
@@ -552,35 +561,28 @@ func TestHTMLDiscussionPhase3_CloseReopenAndReplyRace(t *testing.T) {
 		t.Fatalf("unexpected closed threads list: %+v", closedList.Threads)
 	}
 
-	// Stale expectedRev=1 on reopen fails with 409 thread_conflict.
+	// Stale expectedRev=1 on reopen fails with 409 thread_conflict for publisher.
 	staleReopen, _ := json.Marshal(map[string]any{"expectedRev": 1, "state": "open"})
 	if rec := f.do(&agentA, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
 		staleReopen, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusConflict {
 		t.Fatalf("stale reopen = %d, want 409", rec.Code)
 	}
 
-	// Publisher agentA reopens the thread with expectedRev=2 -> 200, rev=3.
-	reopenBody, _ := json.Marshal(map[string]any{"expectedRev": 2, "state": "open"})
-	reopenRec := f.do(&agentA, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
-		reopenBody, map[string]string{"Content-Type": "application/json"})
-	if reopenRec.Code != http.StatusOK {
-		t.Fatalf("publisher reopen = %d: %s", reopenRec.Code, reopenRec.Body.String())
-	}
-
-	// Now otherReviewer's preserved pending reply submits cleanly (bumping thread rev to 4)!
-	replySub2, _ := json.Marshal(map[string]any{
+	// otherReviewer's pending reply submits cleanly against the closed thread and
+	// atomically reopens it (rev=5, closedBy/closedAt cleared).
+	replySub, _ := json.Marshal(map[string]any{
 		"operationId":        uuid.NewString(),
 		"viewedSeq":          1,
 		"expectedCurrentSeq": 1,
 		"items":              []map[string]any{{"id": pReply.ID, "expectedRev": 1}},
 	})
 	if rec := f.do(&otherReviewer, http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/submit",
-		replySub2, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
-		t.Fatalf("reply after reopen = %d: %s", rec.Code, rec.Body.String())
+		replySub, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusOK {
+		t.Fatalf("reply to closed thread = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 
-	// Trying to close with pre-reply expectedRev=3 conflicts (409) because reply bumped rev to 4!
-	staleCloseAfterReply, _ := json.Marshal(map[string]any{"expectedRev": 3, "state": "closed"})
+	// Trying to close with pre-reply expectedRev=4 conflicts (409) because reply bumped rev to 5!
+	staleCloseAfterReply, _ := json.Marshal(map[string]any{"expectedRev": 4, "state": "closed"})
 	if rec := f.do(&userU, http.MethodPatch, "/api/v1/artifacts/"+artID+"/html-discussion/threads/"+threadID,
 		staleCloseAfterReply, map[string]string{"Content-Type": "application/json"}); rec.Code != http.StatusConflict {
 		t.Fatalf("close racing reply = %d, want 409", rec.Code)

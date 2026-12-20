@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -1325,4 +1326,167 @@ func TestProjectSettings_RevisionAndExpectedRevision(t *testing.T) {
 	// 7. Invalid expected_revision type returns 400.
 	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-4","expected_revision":"bad"}`))
 	assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+}
+
+func assertDefaultHarnessConfig422(t *testing.T, code int, rawBody, field, rejectedValue string) {
+	t.Helper()
+	require.Equal(t, http.StatusUnprocessableEntity, code, "value %q: %s", rejectedValue, rawBody)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rawBody), &body), "value %q: %s", rejectedValue, rawBody)
+	errObj, _ := body["error"].(map[string]any)
+	require.NotNil(t, errObj, "value %q: structured error expected, got %v", rejectedValue, body)
+	assert.Equal(t, ErrCodeValidationError, errObj["code"], "value %q", rejectedValue)
+	msg, _ := errObj["message"].(string)
+	assert.Contains(t, msg, field, "value %q: message should name field", rejectedValue)
+	assert.Contains(t, msg, harnessConfigNameRefusal, "value %q", rejectedValue)
+	if len(rejectedValue) > 2 {
+		assert.NotContains(t, rawBody, rejectedValue, "value %q: refusal must not echo rejected value", rejectedValue)
+	}
+	details, _ := errObj["details"].(map[string]any)
+	require.NotNil(t, details, "value %q: details expected", rejectedValue)
+	assert.Equal(t, field, details["field"], "value %q", rejectedValue)
+	errs, _ := details["errors"].([]any)
+	require.Len(t, errs, 1, "value %q", rejectedValue)
+	first, _ := errs[0].(map[string]any)
+	assert.Equal(t, field, first["field"], "value %q", rejectedValue)
+}
+
+func TestProjectSettings_DefaultHarnessConfig_UnusableRefused(t *testing.T) {
+	srv, s := testServer(t)
+	project := createTestProjectForSettings(t, s)
+
+	// Seed a valid stored value that refused PUTs must leave untouched.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		map[string]any{"defaultHarnessConfig": "claude-default"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	badCases := map[string]string{
+		"multi-component": "a/b",
+		"nested path":     "foo/bar/baz",
+		"traversal":       "../x",
+		"deep traversal":  "../../outside",
+		"parent dir":      "..",
+		"current dir":     ".",
+		"inner traversal": "a/../b",
+		"empty segment":   "a//b",
+		"leading slash":   "/a",
+		"trailing slash":  "a/",
+		"root slash":      "/",
+		"backslash":       `a\b`,
+		"remote rclone":   ":local:/srv/outside",
+		"remote uri":      "https://example.com/hc",
+		"nul byte":        "claude\x00evil",
+	}
+
+	for label, bad := range badCases {
+		t.Run(label, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings", map[string]any{
+				"defaultHarnessConfig": bad,
+				"defaultModel":         "model-should-not-save",
+			})
+			assertDefaultHarnessConfig422(t, rec.Code, rec.Body.String(), projectSettingsFieldHarnessConfig, bad)
+		})
+	}
+
+	stored, err := s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-default", stored.Annotations[projectSettingDefaultHarnessConfig], "refused PUTs must not overwrite stored value")
+	assert.NotContains(t, stored.Annotations, projectSettingDefaultModel, "refused PUTs must not write sibling fields")
+}
+
+func TestProjectSettings_DefaultHarnessConfig_ValidAndClear(t *testing.T) {
+	srv, s := testServer(t)
+	project := createTestProjectForSettings(t, s)
+
+	for _, name := range []string{"claude", "Hc_Custom.v2"} {
+		rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+			map[string]any{"defaultHarnessConfig": name})
+		require.Equal(t, http.StatusOK, rec.Code, "name %q: %s", name, rec.Body.String())
+		stored, err := s.GetProject(t.Context(), project.ID)
+		require.NoError(t, err)
+		assert.Equal(t, name, stored.Annotations[projectSettingDefaultHarnessConfig])
+	}
+
+	// JSON null keeps the stored value.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		json.RawMessage(`{"defaultHarnessConfig":null}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err := s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Hc_Custom.v2", stored.Annotations[projectSettingDefaultHarnessConfig])
+
+	// Empty string clears the annotation.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		json.RawMessage(`{"defaultHarnessConfig":""}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err = s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, stored.Annotations, projectSettingDefaultHarnessConfig)
+}
+
+func TestProjectSettings_DefaultHarnessConfig_StoredBadValue(t *testing.T) {
+	srv, s := testServer(t)
+	project := createTestProjectForSettings(t, s)
+
+	const legacyBad = "../../outside"
+	project.Annotations = map[string]string{projectSettingDefaultHarnessConfig: legacyBad}
+	require.NoError(t, s.UpdateProject(t.Context(), project))
+
+	// Unrelated partial PUT omitting defaultHarnessConfig succeeds and keeps the stored value.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		map[string]any{"defaultModel": "model-y"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err := s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "model-y", stored.Annotations[projectSettingDefaultModel])
+	assert.Equal(t, legacyBad, stored.Annotations[projectSettingDefaultHarnessConfig], "existing bad value is preserved, not migrated or deleted")
+
+	// PUT sending defaultHarnessConfig: null also leaves it unchanged and succeeds.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		json.RawMessage(`{"defaultHarnessConfig":null,"defaultModel":"model-z"}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err = s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "model-z", stored.Annotations[projectSettingDefaultModel])
+	assert.Equal(t, legacyBad, stored.Annotations[projectSettingDefaultHarnessConfig])
+
+	// PUT explicitly sending the bad value unchanged is refused with 422 naming the field.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		map[string]any{"defaultHarnessConfig": legacyBad, "defaultModel": "model-w"})
+	assertDefaultHarnessConfig422(t, rec.Code, rec.Body.String(), projectSettingsFieldHarnessConfig, legacyBad)
+	stored, err = s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "model-z", stored.Annotations[projectSettingDefaultModel])
+
+	// Clearing the stored bad value with "" succeeds.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/settings",
+		json.RawMessage(`{"defaultHarnessConfig":""}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err = s.GetProject(t.Context(), project.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, stored.Annotations, projectSettingDefaultHarnessConfig)
+}
+
+func TestProjectBundleImport_DefaultHarnessConfig_UnusableRefused(t *testing.T) {
+	srv := &Server{}
+
+	plan := &projecttransfer.ImportPlan{
+		Settings: map[string]any{"defaultHarnessConfig": "../evil"},
+	}
+	_ = srv.validateAndPrepareImportedSettings(plan)
+	require.Len(t, plan.Violations, 1)
+	assert.Equal(t, "setting/defaultHarnessConfig", plan.Violations[0].ItemID)
+	assert.Equal(t, ErrCodeValidationError, plan.Violations[0].Code)
+	assert.Contains(t, plan.Violations[0].Message, projectSettingsFieldHarnessConfig)
+	assert.NotContains(t, plan.Violations[0].Message, "../evil")
+
+	for _, okVal := range []string{"claude", ""} {
+		okPlan := &projecttransfer.ImportPlan{
+			Settings: map[string]any{"defaultHarnessConfig": okVal},
+		}
+		got := srv.validateAndPrepareImportedSettings(okPlan)
+		require.NotNil(t, got)
+		assert.Empty(t, okPlan.Violations, "value %q should be allowed", okVal)
+		assert.Equal(t, okVal, got.DefaultHarnessConfig)
+	}
 }

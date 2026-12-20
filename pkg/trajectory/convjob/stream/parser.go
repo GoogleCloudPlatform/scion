@@ -41,6 +41,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	v1_8 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	atifv2 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v2"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
@@ -207,6 +208,8 @@ type ParsedOutput struct {
 // SessionAccum tracks one session's metadata, spooled ATIF steps, and metrics.
 type SessionAccum struct {
 	Meta             telemetrycontract.SessionMeta
+	MetaV2           telemetrycontract.SessionMetaV2
+	TrajectoryID     string
 	HasMeta          bool
 	StepsFile        string
 	StepsHandle      *os.File
@@ -220,8 +223,20 @@ type SessionAccum struct {
 	PromptSum        int64
 	CompSum          int64
 	CachedSum        int64
+	CacheWriteSum    int64
+	ReasoningSum     int64
 	CostSum          float64
+	DurationMSSum    float64
+	LLMCallCount     int
+	HasPrompt        bool
+	HasComp          bool
+	HasCached        bool
+	HasCacheWrite    bool
+	HasReasoning     bool
 	HasCost          bool
+	HasDuration      bool
+	FirstStartTime   string
+	LastEndTime      string
 
 	stepsHash       hash.Hash
 	overflowFile    *os.File
@@ -251,6 +266,7 @@ type openStepWriter struct {
 // 16-byte truncated SHA-256 per unique dedupe_key.
 type Parser struct {
 	harness            string
+	atifSchemaVersion  string
 	stepsDir           string
 	usageSpoolPath     string
 	usageSpoolFile     *os.File
@@ -297,12 +313,13 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 	}
 	hw := &hashingWriter{w: f, h: sha256.New()}
 	return &Parser{
-		harness:          harness,
-		stepsDir:         stepsDir,
-		usageSpoolPath:   namedPath,
-		usageSpoolFile:   f,
-		usageSpoolHW:     hw,
-		usageSpoolWriter: bufio.NewWriterSize(hw, 64*1024),
+		harness:           harness,
+		atifSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		stepsDir:          stepsDir,
+		usageSpoolPath:    namedPath,
+		usageSpoolFile:    f,
+		usageSpoolHW:      hw,
+		usageSpoolWriter:  bufio.NewWriterSize(hw, 64*1024),
 		out: &ParsedOutput{
 			SpoolMode:      spoolMode,
 			UsageSpoolPath: namedPath,
@@ -327,6 +344,15 @@ func (p *Parser) SpoolMode() string {
 		return ""
 	}
 	return p.out.SpoolMode
+}
+
+// SetATIFSchemaVersion configures the target ATIF schema version ("ATIF-v1.8"
+// or "ATIF-v2.0") expected on converter stdout. Defaults to ATIF-v1.8.
+func (p *Parser) SetATIFSchemaVersion(v string) {
+	if v == "" {
+		v = telemetrycontract.ATIFSchemaVersionV18
+	}
+	p.atifSchemaVersion = v
 }
 
 // SetOnLineHook installs an optional hook invoked on every raw line before
@@ -765,6 +791,9 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		p.out.UsageRecordCount++
 
 	case "atif_step":
+		if p.atifSchemaVersion == telemetrycontract.ATIFSchemaVersionV20 {
+			return protocolErr(fmt.Errorf("protocol error: unexpected atif_step line %d under %s", p.linesSeen, p.atifSchemaVersion))
+		}
 		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
 			// Session already degraded (e.g. exceeded ATIF cap or session count
 			// cap); count and skip remaining steps without failing the run or
@@ -846,7 +875,170 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 			}
 		}
 
+	case "atif_v2_step":
+		if p.atifSchemaVersion != telemetrycontract.ATIFSchemaVersionV20 {
+			return protocolErr(fmt.Errorf("protocol error: unexpected atif_v2_step line %d under %s", p.linesSeen, p.atifSchemaVersion))
+		}
+		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
+			sa.DroppedStepCount++
+			return nil
+		}
+		prevStepID := 0
+		if sa, ok := p.out.Sessions[normEnvSessionID]; ok {
+			prevStepID = sa.PrevStepID
+		}
+		stepLine, err := telemetrycontract.ValidateATIFV2StepLine(line, prevStepID)
+		if err != nil {
+			p.recordLineErr(normEnvSessionID, err.Error())
+			if normEnvSessionID != "" {
+				sa, bErr := p.getSession(normEnvSessionID)
+				if bErr != nil {
+					return bErr
+				}
+				sa.DroppedStepCount++
+			}
+			return nil
+		}
+		sessionID := NormalizeSessionID(stepLine.SessionID)
+		sa, err := p.getSession(sessionID)
+		if err != nil {
+			return err
+		}
+		if sa.ATIFDegraded {
+			sa.DroppedStepCount++
+			return nil
+		}
+		step := stepLine.Step
+		if step.StepID != sa.StepCount+1 {
+			p.recordLineErr(sessionID, fmt.Sprintf("atif_v2_step: step_id %d is not sequential (expected %d)", step.StepID, sa.StepCount+1))
+			sa.DroppedStepCount++
+			return nil
+		}
+		compactStep, err := compactCanonicalJSON(stepLine.RawStep)
+		if err != nil {
+			p.recordLineErr(sessionID, fmt.Sprintf("canonicalize v2 step: %v", err))
+			sa.DroppedStepCount++
+			return nil
+		}
+		if sa.StepsBytes+int64(len(compactStep))+1 > p.maxATIFBytes {
+			p.closeAndRemoveStepWriter(sessionID, sa)
+			sa.ATIFDegraded = true
+			sa.DroppedStepCount++
+			p.recordLineErr(sessionID, fmt.Sprintf("ATIF exceeds %d byte cap", p.maxATIFBytes))
+			return nil
+		}
+		if err := p.writeStepLine(sessionID, sa, compactStep); err != nil {
+			return fmt.Errorf("spool ATIF v2 step: %w", err)
+		}
+		p.spoolBytesWritten.Add(int64(len(compactStep)) + 1)
+		sa.StepsBytes += int64(len(compactStep)) + 1
+		sa.StepCount++
+		sa.PrevStepID = step.StepID
+		if sa.TrajectoryID == "" {
+			sa.TrajectoryID = stepLine.TrajectoryID
+		}
+		if step.StartTime != nil && *step.StartTime != "" {
+			if sa.FirstStartTime == "" {
+				sa.FirstStartTime = *step.StartTime
+			}
+			sa.LastEndTime = *step.StartTime
+		}
+		if step.EndTime != nil && *step.EndTime != "" {
+			sa.LastEndTime = *step.EndTime
+		}
+		if step.Metrics != nil {
+			if step.Source == "agent" {
+				sa.LLMCallCount++
+			}
+			if step.Metrics.InputTokens != nil {
+				sa.PromptSum += *step.Metrics.InputTokens
+				sa.HasPrompt = true
+			}
+			if step.Metrics.OutputTokens != nil {
+				sa.CompSum += *step.Metrics.OutputTokens
+				sa.HasComp = true
+			}
+			if step.Metrics.CacheReadTokens != nil {
+				sa.CachedSum += *step.Metrics.CacheReadTokens
+				sa.HasCached = true
+			}
+			if step.Metrics.CacheWriteTokens != nil {
+				sa.CacheWriteSum += *step.Metrics.CacheWriteTokens
+				sa.HasCacheWrite = true
+			}
+			if step.Metrics.ReasoningTokens != nil {
+				sa.ReasoningSum += *step.Metrics.ReasoningTokens
+				sa.HasReasoning = true
+			}
+			if step.Metrics.CostUSD != nil {
+				sa.CostSum += *step.Metrics.CostUSD
+				sa.HasCost = true
+			}
+			if step.Metrics.DurationMS != nil {
+				sa.DurationMSSum += *step.Metrics.DurationMS
+				sa.HasDuration = true
+			}
+		}
+
 	case "session_meta":
+		if p.atifSchemaVersion == telemetrycontract.ATIFSchemaVersionV20 {
+			sm2, stripped, err := telemetrycontract.ValidateSessionMetaV2Line(line, p.harness)
+			p.out.StrippedDims += stripped
+			if err != nil {
+				return protocolErr(fmt.Errorf("protocol error: invalid session_meta_v2 on line %d: %w", p.linesSeen, err))
+			}
+			sm2.SessionID = NormalizeSessionID(sm2.SessionID)
+			if sm2.ParentSessionID != nil {
+				normParent := NormalizeSessionID(*sm2.ParentSessionID)
+				sm2.ParentSessionID = &normParent
+			}
+			sa, err := p.getSession(sm2.SessionID)
+			if err != nil {
+				return err
+			}
+			ver := ""
+			if sm2.Agent.Version != nil {
+				ver = *sm2.Agent.Version
+			}
+			modelName := ""
+			if sm2.Agent.Model != nil && sm2.Agent.Model.Name != nil {
+				modelName = *sm2.Agent.Model.Name
+			}
+			metaBytes := int64(len(sm2.NativeRelativePath) + len(sm2.TrajectoryID) + len(sm2.Agent.Name) + len(ver) + len(modelName))
+			if sm2.ParentSessionID != nil {
+				metaBytes += int64(len(*sm2.ParentSessionID))
+			}
+			if len(sm2.Environments) > 0 {
+				if eb, mErr := json.Marshal(sm2.Environments); mErr == nil {
+					metaBytes += int64(len(eb))
+				}
+			}
+			if err := p.chargeMemory(metaBytes); err != nil {
+				return err
+			}
+			cnt, firstErr := extractStatsParseError(sm2.Stats)
+			sm2.Stats = nil
+			sa.MetaV2 = sm2
+			sa.TrajectoryID = sm2.TrajectoryID
+			sa.Meta = telemetrycontract.SessionMeta{
+				SessionID:          sm2.SessionID,
+				NativeRelativePath: sm2.NativeRelativePath,
+				Agent: telemetrycontract.ATIFAgent{
+					Name:      sm2.Agent.Name,
+					Version:   ver,
+					ModelName: modelName,
+				},
+				IsSubagent:      sm2.IsSubagent,
+				ParentSessionID: sm2.ParentSessionID,
+			}
+			sa.HasMeta = true
+			if cnt > 0 {
+				if err := p.addSessionErrorsBudgeted(sm2.SessionID, cnt, firstErr); err != nil {
+					return err
+				}
+			}
+			break
+		}
 		sm, stripped, err := telemetrycontract.ValidateSessionMetaLine(line, p.harness)
 		p.out.StrippedDims += stripped
 		if err != nil {
@@ -1116,6 +1308,24 @@ func AssignATIFObjects(
 	hubID, projectID, agentID, runID, parserVersion string,
 	inventorySeq int,
 ) map[string]string {
+	return AssignATIFObjectsWithFormat(
+		ordered,
+		hubID, projectID, agentID, runID, parserVersion,
+		inventorySeq,
+		telemetrycontract.ATIFFileFormatJSON,
+	)
+}
+
+// AssignATIFObjectsWithFormat computes the deterministic ATIF object path for
+// every eligible ATIF-emitting session in ordered using the allowlisted
+// fileFormat ("json" for ATIF-v1.8, "jsonl" for ATIF-v2.0).
+func AssignATIFObjectsWithFormat(
+	ordered []*SessionAccum,
+	hubID, projectID, agentID, runID, parserVersion string,
+	inventorySeq int,
+	fileFormat string,
+) map[string]string {
+	fmtNorm := telemetrycontract.NormalizeATIFFileFormat(fileFormat)
 	atifPathByID := make(map[string]string, len(ordered))
 	usedSessionKeys := make(map[string]struct{}, len(ordered))
 	for _, sa := range ordered {
@@ -1135,7 +1345,7 @@ func AssignATIFObjects(
 			sk,
 			parserVersion,
 			inventorySeq,
-			telemetrycontract.ATIFFileFormatJSON,
+			fmtNorm,
 			telemetrycontract.TrajectoryContentEncodingGzip,
 		)
 	}
@@ -1341,6 +1551,294 @@ func BuildAndValidateATIFToHandle(sa *SessionAccum, attr l1.RunAttribution, pars
 	}
 	if flushErr != nil {
 		return 0, "", fmt.Errorf("flush ATIF buffer: %w", flushErr)
+	}
+	return hw.n, hex.EncodeToString(hw.h.Sum(nil)), nil
+}
+
+// BuildAndValidateATIFV2ToFile streams the assembled ATIF-v2.0 NDJSON
+// trajectory directly into a deterministic gzip file (.atif.jsonl.gz) on disk
+// without holding all steps in memory.
+func BuildAndValidateATIFV2ToFile(sa *SessionAccum, attr l1.RunAttribution, parserVersion, outPath string) error {
+	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create ATIF v2 output file: %w", err)
+	}
+	_, _, buildErr := BuildAndValidateATIFV2ToHandle(sa, attr, parserVersion, outFile)
+	closeErr := outFile.Close()
+	if buildErr != nil {
+		return buildErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close ATIF v2 file: %w", closeErr)
+	}
+	return nil
+}
+
+// BuildAndValidateATIFV2ToHandle streams the assembled ATIF-v2.0 consolidated
+// trajectories NDJSON document directly into dst as deterministic gzip
+// (ModTime = zero, OS = 255) without holding all steps in memory:
+//
+//  1. Line 1: meta (schema_version: "ATIF-v2.0", document_type: "trajectories", manifest)
+//  2. Line 2: trajectory (agent, environments, final_metrics, extensions["io.scion.trajectory"])
+//  3. Lines 3..N: spooled step rows in ascending step_id order
+//
+// Validates the assembled meta and trajectory records against atifv2.ValidateRecordJSON
+// before streaming and verifies step spool SHA-256 integrity identically to v1.8.
+func BuildAndValidateATIFV2ToHandle(sa *SessionAccum, attr l1.RunAttribution, parserVersion string, dst io.Writer) (int64, string, error) {
+	if sa.StepCount <= 0 {
+		return 0, "", &ATIFValidationError{Err: errors.New("cannot build ATIF v2 trajectory with 0 steps")}
+	}
+	if (sa.StepsHandle != nil || sa.overflowFile != nil) && sa.StepsBytes > 0 && sa.StepsSHA256 == "" {
+		return 0, "", spoolIntegrityErr(fmt.Errorf("step spool for session %s missing expected sha256 digest", sa.Meta.SessionID))
+	}
+
+	sid := sa.Meta.SessionID
+	tid := sa.TrajectoryID
+	if tid == "" {
+		tid = sid
+	}
+
+	agent := sa.MetaV2.Agent
+	if agent.Name == "" {
+		agent.Name = sa.Meta.Agent.Name
+	}
+	if agent.Version == nil && sa.Meta.Agent.Version != "" {
+		v := sa.Meta.Agent.Version
+		agent.Version = &v
+	}
+	if agent.Model == nil && sa.Meta.Agent.ModelName != "" {
+		mn := sa.Meta.Agent.ModelName
+		agent.Model = &atifv2.ModelMetadata{Name: &mn}
+	}
+
+	totalSteps := sa.StepCount
+	firstStepID := 1
+	fm := &atifv2.FinalMetrics{
+		TotalSteps: &totalSteps,
+	}
+	if sa.HasPrompt {
+		v := sa.PromptSum
+		fm.TotalInputTokens = &v
+	}
+	if sa.HasComp {
+		v := sa.CompSum
+		fm.TotalOutputTokens = &v
+	}
+	if sa.HasCached {
+		v := sa.CachedSum
+		fm.TotalCacheReadTokens = &v
+	}
+	if sa.HasCacheWrite {
+		v := sa.CacheWriteSum
+		fm.TotalCacheWriteTokens = &v
+	}
+	if sa.HasReasoning {
+		v := sa.ReasoningSum
+		fm.TotalReasoningTokens = &v
+	}
+	if sa.HasCost {
+		v := sa.CostSum
+		fm.TotalCostUSD = &v
+	}
+	if sa.HasDuration {
+		v := sa.DurationMSSum
+		fm.TotalDurationMS = &v
+	}
+	if sa.LLMCallCount > 0 {
+		v := sa.LLMCallCount
+		fm.TotalLLMCalls = &v
+	}
+
+	var startPtr, endPtr *string
+	if sa.FirstStartTime != "" {
+		s := sa.FirstStartTime
+		startPtr = &s
+	}
+	if sa.LastEndTime != "" {
+		e := sa.LastEndTime
+		endPtr = &e
+	}
+
+	stampedExt := l1.StampATIFV2Extensions(nil, attr, parserVersion)
+	traj := &atifv2.Trajectory{
+		Agent:        agent,
+		Environments: sa.MetaV2.Environments,
+		StepCount:    &totalSteps,
+		FirstStepID:  &firstStepID,
+		StartTime:    startPtr,
+		EndTime:      endPtr,
+		FinalMetrics: fm,
+		Extensions:   stampedExt,
+	}
+	if sa.Meta.IsSubagent && sa.Meta.ParentSessionID != nil && *sa.Meta.ParentSessionID != "" {
+		parentTID := *sa.Meta.ParentSessionID
+		reason := "subagent"
+		traj.ParentTrajectoryID = &parentTID
+		traj.ParentReason = &reason
+	}
+
+	agentName := agent.Name
+	manifestAgent := &atifv2.AgentMetadataPatch{
+		Name:    &agentName,
+		Version: agent.Version,
+		Model:   agent.Model,
+	}
+	sidPtr := &sid
+	metaRec := &atifv2.AtifRecord{
+		Type: atifv2.RecordTypeMeta,
+		Meta: &atifv2.DocumentMeta{
+			SchemaVersion: atifv2.SchemaVersionV20,
+			DocumentType:  atifv2.DocumentTypeTrajectories,
+			Manifest: &atifv2.DocumentManifest{
+				Trajectories: []atifv2.ManifestTrajectoryRecord{
+					{
+						Type:         atifv2.RecordTypeTrajectory,
+						SessionID:    sidPtr,
+						TrajectoryID: tid,
+						Trajectory: atifv2.ManifestTrajectory{
+							Agent:        manifestAgent,
+							StepCount:    &totalSteps,
+							FirstStepID:  &firstStepID,
+							StartTime:    startPtr,
+							EndTime:      endPtr,
+							FinalMetrics: fm,
+						},
+					},
+				},
+			},
+		},
+	}
+	trajRec := &atifv2.AtifRecord{
+		Type:         atifv2.RecordTypeTrajectory,
+		SessionID:    sidPtr,
+		TrajectoryID: &tid,
+		Trajectory:   traj,
+	}
+
+	metaLine, err := atifv2.EncodeRecord(metaRec)
+	if err != nil {
+		return 0, "", fmt.Errorf("encode ATIF v2 meta record: %w", err)
+	}
+	if err := atifv2.ValidateRecordJSON(metaLine); err != nil {
+		return 0, "", &ATIFValidationError{Err: fmt.Errorf("validate ATIF v2 meta record: %w", err)}
+	}
+
+	trajLine, err := atifv2.EncodeRecord(trajRec)
+	if err != nil {
+		return 0, "", fmt.Errorf("encode ATIF v2 trajectory record: %w", err)
+	}
+	if err := atifv2.ValidateRecordJSON(trajLine); err != nil {
+		return 0, "", &ATIFValidationError{Err: fmt.Errorf("validate ATIF v2 trajectory record: %w", err)}
+	}
+
+	sidJSON, err := json.Marshal(sid)
+	if err != nil {
+		return 0, "", err
+	}
+	tidJSON, err := json.Marshal(tid)
+	if err != nil {
+		return 0, "", err
+	}
+	stepPrefix := append([]byte(`{"type":"step","session_id":`), sidJSON...)
+	stepPrefix = append(stepPrefix, []byte(`,"trajectory_id":`)...)
+	stepPrefix = append(stepPrefix, tidJSON...)
+	stepPrefix = append(stepPrefix, []byte(`,"step":`)...)
+
+	var inReader io.Reader
+	var closeInFile *os.File
+	if sa.overflowFile != nil {
+		if _, err := sa.overflowFile.Seek(0, io.SeekStart); err != nil {
+			return 0, "", fmt.Errorf("seek overflow spooled steps: %w", err)
+		}
+		inReader = &overflowSessionReader{
+			r:       bufio.NewReaderSize(sa.overflowFile, 64*1024),
+			ordinal: sa.overflowOrdinal,
+		}
+	} else if sa.StepsHandle != nil {
+		if _, err := sa.StepsHandle.Seek(0, io.SeekStart); err != nil {
+			return 0, "", fmt.Errorf("seek spooled steps: %w", err)
+		}
+		inReader = sa.StepsHandle
+	} else {
+		f, err := os.Open(sa.StepsFile)
+		if err != nil {
+			return 0, "", fmt.Errorf("open spooled steps: %w", err)
+		}
+		inReader = f
+		closeInFile = f
+	}
+	if closeInFile != nil {
+		defer func() { _ = closeInFile.Close() }()
+	}
+
+	hw := &hashingWriter{w: dst, h: sha256.New()}
+	bufOut := bufio.NewWriterSize(hw, 64*1024)
+	gz := gzip.NewWriter(bufOut)
+	gz.ModTime = time.Time{}
+	gz.Name = ""
+	gz.Comment = ""
+	gz.Extra = nil
+	gz.OS = 255
+
+	writeBytes := func(b []byte) error {
+		_, wErr := gz.Write(b)
+		return wErr
+	}
+
+	var writeErr error
+	for _, chunk := range [][]byte{metaLine, {'\n'}, trajLine, {'\n'}} {
+		if writeErr = writeBytes(chunk); writeErr != nil {
+			break
+		}
+	}
+
+	if writeErr == nil {
+		cr := &countingHashReader{r: inReader, h: sha256.New()}
+		scanner := bufio.NewScanner(cr)
+		scanner.Buffer(make([]byte, 0, 64*1024), telemetrycontract.MaxNormalizerLineBytes+1024)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			if writeErr = writeBytes(stepPrefix); writeErr != nil {
+				break
+			}
+			if writeErr = writeBytes(line); writeErr != nil {
+				break
+			}
+			if writeErr = writeBytes([]byte("}\n")); writeErr != nil {
+				break
+			}
+		}
+		if writeErr == nil {
+			if err := scanner.Err(); err != nil {
+				if errors.Is(err, bufio.ErrTooLong) && sa.StepsSHA256 != "" {
+					writeErr = spoolIntegrityErr(fmt.Errorf("step spool line exceeds maximum length for session %s: %w", sa.Meta.SessionID, err))
+				} else {
+					writeErr = fmt.Errorf("read spooled steps: %w", err)
+				}
+			}
+		}
+		if writeErr == nil && sa.StepsSHA256 != "" {
+			gotSHA := hex.EncodeToString(cr.h.Sum(nil))
+			if cr.n != sa.StepsBytes || !strings.EqualFold(gotSHA, sa.StepsSHA256) {
+				writeErr = spoolIntegrityErr(fmt.Errorf("step spool integrity mismatch for session %s: got %d bytes sha256=%s, want %d bytes sha256=%s",
+					sa.Meta.SessionID, cr.n, gotSHA, sa.StepsBytes, sa.StepsSHA256))
+			}
+		}
+	}
+
+	gzCloseErr := gz.Close()
+	flushErr := bufOut.Flush()
+	if writeErr != nil {
+		return 0, "", writeErr
+	}
+	if gzCloseErr != nil {
+		return 0, "", fmt.Errorf("close ATIF v2 gzip writer: %w", gzCloseErr)
+	}
+	if flushErr != nil {
+		return 0, "", fmt.Errorf("flush ATIF v2 buffer: %w", flushErr)
 	}
 	return hw.n, hex.EncodeToString(hw.h.Sum(nil)), nil
 }

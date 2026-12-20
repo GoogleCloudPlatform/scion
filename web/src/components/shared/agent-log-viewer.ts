@@ -43,7 +43,7 @@ interface CloudLogEntry {
 }
 
 interface CloudLogsResponse {
-  entries: CloudLogEntry[];
+  entries?: CloudLogEntry[] | null;
   nextPageToken?: string;
   hasMore?: boolean;
 }
@@ -72,7 +72,11 @@ function toLogRow(entry: CloudLogEntry, zone: string): LogRow {
     zone: '',
     date: '',
     time: '',
-    subsystem: (entry.jsonPayload?.['subsystem'] as string) || entry.labels?.['component'] || '',
+    subsystem:
+      (entry.jsonPayload?.['subsystem'] as string) ||
+      entry.labels?.['component'] ||
+      entry.labels?.['service.name'] ||
+      '',
   };
   formatLogRow(row, zone);
   return row;
@@ -357,7 +361,7 @@ export class ScionAgentLogViewer extends LitElement {
       }
 
       const data = (await res.json()) as CloudLogsResponse;
-      this.mergeEntries(data.entries);
+      this.mergeEntries(data.entries ?? []);
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Failed to fetch logs';
     } finally {
@@ -402,15 +406,17 @@ export class ScionAgentLogViewer extends LitElement {
    * Adds entries to the sorted buffer (formatting each new one once) and
    * schedules one render for the next animation frame.
    */
-  private mergeEntries(newEntries: CloudLogEntry[]): void {
+  private mergeEntries(newEntries: CloudLogEntry[] | null | undefined): void {
+    if (!Array.isArray(newEntries) || newEntries.length === 0) return;
     const zone = effectiveTimeZone();
     let added = false;
     for (const entry of newEntries) {
       if (!this.buffer.has(entry.insertId)) {
         added = this.buffer.insert(toLogRow(entry, zone)) || added;
       }
-      // Auto-discover broker IDs from log entry labels
-      const brokerId = entry.labels?.['broker_id'];
+      // Auto-discover broker IDs from log entry labels (server logs use
+      // broker_id, and sciontool OTel logs use scion.broker.id).
+      const brokerId = entry.labels?.['broker_id'] || entry.labels?.['scion.broker.id'];
       if (brokerId && !this.brokers[brokerId]) {
         this.brokers = { ...this.brokers, [brokerId]: brokerId };
       }

@@ -437,11 +437,6 @@ const ProfileDisplayName = "web.profile_display_name"
 // presentation-only: the hub is unaffected whether or not it is on.
 const TerminalKeyBar = "web.terminal_key_bar"
 
-// AgentsColumnPicker gates the column visibility picker on the hub-wide and
-// project agents list tables (ptone/scion#9577). It is web-only and
-// presentation-only: the hub is unaffected whether or not it is on.
-const AgentsColumnPicker = "web.agents_column_picker"
-
 // SecretRotation gates opt-in Hub server keyring configuration
 // (server.keyring_file, ptone/scion#1530): a hub configured with a keyring
 // file refuses to start while it is off. For the keyring it is checked once
@@ -590,6 +585,14 @@ const ArtifactsReviewMentions = "hub.artifacts_review_mentions"
 // the web HTML review controls are hidden, and skill guides are omitted.
 const ArtifactsHTMLReviews = "hub.artifacts_html_reviews"
 
+// ArtifactsApps gates interactive artifact apps (ptone/scion#12159):
+// explicit app opt-in on HTML artifact finalize, /api/v1/artifacts/{id}/app/*
+// routes, private viewer-to-owner typed action requests and responses, and
+// the web app shell. Independent of hub.artifacts_html_reviews. While it is
+// off, app routes answer 404 and app execution/dispatch is disabled while
+// expiry and retention sweeps continue running.
+const ArtifactsApps = "hub.artifacts_apps"
+
 // UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
 // DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
 // records a deletion tombstone and stops the user's agents, the GET
@@ -671,6 +674,14 @@ const NeverSuspend = "lifecycle.never_suspend"
 // items without affecting agent startup reporting or persistence.
 const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
+// VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
+// personal live-agent delegate principal and delegate DM routing, and Voice
+// Mode web UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199).
+// Default off: while off, GET /api/v1/voice/ws returns 404 before upgrade,
+// active sessions close with 4404 if toggled off mid-stream, and delegate
+// endpoints and delegate DM routing fail closed.
+const VoiceMode = "hub.voice_mode"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -737,6 +748,11 @@ const SystemOneBatching = "hub.system_one_batching"
 // authoring is refused, and the chat post path performs zero binding lookups
 // or event emissions.
 const ChatTriggers = "hub.chat_triggers"
+
+// ChatTriggersDirect gates project-wide direct-conversation (1:1 DM) chat
+// trigger emission and fire-time authorization (ptone/scion#12066). Requires
+// hub.triggers and hub.chat_triggers to be enabled as well; server-only.
+const ChatTriggersDirect = "hub.chat_triggers_direct"
 
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
@@ -1483,17 +1499,6 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-26",
 	},
 	{
-		Name:        AgentsColumnPicker,
-		Title:       "Agents list column picker",
-		Description: "Adds a column visibility picker to the hub-wide and project agents list tables so users can show or hide non-pinned columns, persisted per browser in localStorage. Web only; the hub is unaffected.",
-		Default:     false,
-		Layers:      []Layer{LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#9577",
-		Owner:       "web",
-		ReviewBy:    "2027-02-27",
-	},
-	{
 		Name:        ArtifactManageAccess,
 		Title:       "Manage access dialog",
 		Description: "Replaces Share, Grant review access and Retention… on the artifact page with one Manage access button and dialog for review access, link sharing and retention. Web only; the hub decides every change the same way whether or not it is on.",
@@ -1578,6 +1583,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#11659",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ArtifactsApps,
+		Title:       "Interactive artifact apps",
+		Description: "Enables interactive typed actions on opted-in HTML artifacts (manifest v1 validation on finalize, signed adapter bindings, private viewer-to-owner action requests and responses, and web app shell). Independent of HTML reviews. While off, app routes answer 404 and app execution is disabled while expiry and cleanup continue.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12159",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-06-30",
 	},
@@ -1767,6 +1783,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10048",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ChatTriggersDirect,
+		Title:       "Direct conversation chat trigger source",
+		Description: "Enables project-wide opt-in for native user-to-agent direct (1:1 DM) conversations to emit chat.message.text trigger events and authorize user-initiated react triggers on DMs. Requires hub.triggers and hub.chat_triggers to be enabled as well. Server-only; while off, direct conversations emit zero events and perform zero opt-in store reads.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12066",
 		Owner:       "triggers",
 		ReviewBy:    "2027-06-30",
 	},
@@ -2111,6 +2138,17 @@ var compiled = []Experiment{
 		Owner:       "version-skew-owner",
 		ReviewBy:    "2027-06-14",
 	},
+	{
+		Name:        VoiceMode,
+		Title:       "Voice Mode",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181). While off, voice and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12179",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-19",
+	},
 }
 
 // compiledRetired lists names that PUT rejects true/false for, ignores and
@@ -2153,6 +2191,8 @@ var compiledRetired = []string{
 	"hub.flat_runtime_brokers",
 	// Graduated: graphical artifact review editor is always on (ptone/scion#5920).
 	"web.artifact_review_editor",
+	// Graduated: agents list column picker is always on (ptone/scion#12178).
+	"web.agents_column_picker",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

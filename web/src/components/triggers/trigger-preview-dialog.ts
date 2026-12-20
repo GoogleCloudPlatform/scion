@@ -33,6 +33,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+import { autoResizeTextareaStyles } from '../shared/styles.js';
 import './trigger-match-trace.js';
 import type {
   ListTriggerFiresResponse,
@@ -102,6 +103,7 @@ export class ScionTriggerPreviewDialog extends LitElement {
 
   static override styles = [
     keyboardSafeDialogStyles,
+    autoResizeTextareaStyles,
     css`
       :host {
         display: block;

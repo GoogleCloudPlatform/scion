@@ -58,6 +58,22 @@
       ],
       "description": "Git clone depth for a clone-per-agent workspace: \"full\" for a full (non-shallow) clone, or an integer N from 1 to 999999999 for a clone of depth N. Overrides any profiles.<name>.clone_depth. Unset (absent, null or \"\") keeps the profile value, else the default shallow (depth 1) clone."
     },
+    "sparse_paths": {
+      "oneOf": [
+        {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[^-/ \\t\\r\\n\\x00-\\x1f\\x7f\\\\*?\\[\\]][^\\x00-\\x1f\\x7f\\\\*?\\[\\]]*$"
+          }
+        },
+        { "type": "null" }
+      ],
+      "description": "Cone-mode git sparse-checkout directory paths for a clone-per-agent workspace (relative to repository root; root files are also checked out per git cone mode). Overrides any profiles.<name>.sparse_paths. Unset (absent, null or empty) keeps the profile value, else a full working tree. Sparse-checkout is a working-tree/performance/scope-focus feature, not an access-control boundary for agents with git remote access."
+    },
     "max_duration": {
       "type": "string",
       "pattern": "^[0-9]+(s|m|h)$",
@@ -125,7 +141,7 @@
     },
     "auth_selectedType": {
       "type": "string",
-      "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai"],
+      "enum": ["api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock"],
       "description": "Deprecated: authentication mechanism override. Move to harness-config config.yaml instead. Retained for backward compatibility as an override.",
       "x-deprecated-by": "1"
     },
@@ -167,6 +183,19 @@
         "required": ["path"],
         "additionalProperties": false
       },
+      "x-since": "1"
+    },
+    "avatar": {
+      "type": "object",
+      "description": "Optional template-level agent avatar: either a pinned installed pack entry (family, optional version, body, palette) or a bundled single-portrait manifest (portrait).",
+      "properties": {
+        "family": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "body": { "type": "string" },
+        "palette": { "type": "string" },
+        "portrait": { "type": "object" }
+      },
+      "additionalProperties": false,
       "x-since": "1"
     },
     "agent_instructions": {

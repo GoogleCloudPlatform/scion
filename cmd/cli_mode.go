@@ -89,6 +89,14 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "project.migrate-workspace" (ptone/scion#10857).
 // Human-mode only: operator-managed workspace migration that changes sibling
 // agents' workspace layout; the Hub route also refuses agent identities.
+//
+// Deliberately absent: "config" and all subcommands, including "config.hub.*"
+// (maintenance get/set/on/off, skills list/add/remove/set; ptone/scion#7371).
+// Hub-level configuration documents are human-mode only on all platforms.
+//
+// Deliberately absent: "live" (ptone/scion#12198). Human-mode only: interactive
+// Voice Mode push-to-talk terminal client connecting to the user's personal
+// Hub voice session; agents inside containers must never invoke it.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
@@ -242,6 +250,9 @@ var agentAllowed = map[string]bool{
 	"artifact.drafts.list":      true,
 	"artifact.drafts.pull":      true,
 	"artifact.drafts.rm":        true,
+	"artifact.app":              true,
+	"artifact.app.get":          true,
+	"artifact.app.respond":      true,
 	// artifact share, artifact grants, artifact transfer and artifact delete
 	// are human-only and deliberately absent (ptone/scion#4529, ptone/scion#4579,
 	// ptone/scion#9337): agents may not share, transfer or delete artifacts, or
@@ -348,11 +359,12 @@ var agentAllowed = map[string]bool{
 	"trigger.preset.list":           true,
 	"trigger.preset.show":           true,
 	"trigger.preset.apply":          true,
-	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes):
-	// trigger.chat and trigger.chat.bindings are agent-allowed (read-only);
-	// trigger.chat.bind and trigger.chat.unbind are human-only (API refuses agents 403).
-	"trigger.chat":          true,
-	"trigger.chat.bindings": true,
+	// Chat trigger source management (ptone/scion#12066 Rev 4, decisions
+	// p3-chat-cli-modes-12066 / p3-chat-cli-windows-12066):
+	// trigger.chat and trigger.chat.status are agent-allowed (read-only);
+	// trigger.chat.enable and trigger.chat.disable are human-only (API refuses agents 403).
+	"trigger.chat":        true,
+	"trigger.chat.status": true,
 	// Read-only GitHub trigger source status for the project (ptone/scion#11898,
 	// ptone decision trigger_github_status_v2 = get_only_redacted). The Hub
 	// redacts cross-project routing details for agent identities.

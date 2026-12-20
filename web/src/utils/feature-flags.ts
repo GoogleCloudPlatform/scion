@@ -235,18 +235,6 @@ export function accessConstraintsEnabled(): boolean {
 export const ADMIN_MANAGED_BROKERS_FLAG = 'hub.admin_managed_brokers';
 
 /**
- * Agents list column picker (web.agents_column_picker, ptone/scion#9577):
- * shows the Columns visibility picker on the hub-wide and project agents list
- * tables, persisted per browser in localStorage. Presentation only. Default OFF.
- */
-export const AGENTS_COLUMN_PICKER_FLAG = 'web.agents_column_picker';
-
-/** Whether the agents list column picker is enabled in this session. */
-export function agentsColumnPickerEnabled(): boolean {
-  return isFeatureEnabled(AGENTS_COLUMN_PICKER_FLAG);
-}
-
-/**
  * Agent badges (ptone/scion#5503): the harness vendor mark and model size
  * chip in the upper-left of agent cards, table rows and graph nodes.
  * Presentation only. Default OFF.
@@ -286,6 +274,21 @@ export const AGENT_SECRETS_FLAG = 'hub.agent_secrets';
 /** Whether agent-scoped secrets UI surfaces are enabled in this session. */
 export function agentSecretsEnabled(): boolean {
   return isFeatureEnabled(AGENT_SECRETS_FLAG);
+}
+
+/**
+ * Interactive artifact apps (hub.artifacts_apps, ptone/scion#12159): enables
+ * the negotiated scion.app.v1 bridge, trusted action confirmation dialog,
+ * private request/result panel, and app-version review isolation on opted-in
+ * HTML artifacts. Presentation only: the hub enforces the experiment on every
+ * /api/v1/artifacts/{id}/app/* route (404 while off). Independent of
+ * hub.artifacts_html_reviews. Default OFF.
+ */
+export const ARTIFACTS_APPS_FLAG = 'hub.artifacts_apps';
+
+/** Whether interactive artifact apps UI surfaces are enabled in this session. */
+export function artifactsAppsEnabled(): boolean {
+  return isFeatureEnabled(ARTIFACTS_APPS_FLAG);
 }
 
 /**
@@ -869,6 +872,19 @@ export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
  * active-mode banner are always available regardless of this flag. Default OFF.
  */
 export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
+
+/**
+ * Voice Mode (hub.voice_mode, ptone/scion#12200): gates the push-to-talk
+ * Voice view (/voice) and header mode switcher entry. Presentation only:
+ * the hub enforces `hub.voice_mode` on GET /api/v1/voice/ws and on
+ * server-side Permissions-Policy headers. Default OFF.
+ */
+export const VOICE_MODE_FLAG = 'hub.voice_mode';
+
+/** Whether Voice Mode UI surfaces are enabled in this session. */
+export function voiceModeEnabled(): boolean {
+  return isFeatureEnabled(VOICE_MODE_FLAG);
+}
 
 /**
  * Welcome project (hub.welcome_project): the Welcome project step of the

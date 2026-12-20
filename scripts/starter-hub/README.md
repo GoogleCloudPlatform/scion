@@ -31,6 +31,7 @@ file paths from two primary variables:
 | `CERT_EMAIL` | *(none, required)* | Contact address Let's Encrypt uses for certificate notices, for example `admin@example.com`. `gce-certs.sh` and `gce-demo-deploy.sh` stop with an error if it is empty (unless `SKIP_TLS=true`). |
 | `DNS_ZONE_DESCRIPTION` | `Scion Hub zone for <CERT_DOMAIN>` | Description `gce-certs.sh` sets on a new Cloud DNS zone |
 | `SKIP_TLS` | `false` | Set to `true` for a Hub behind an upstream TLS terminator: `gce-demo-deploy.sh` skips `gce-certs.sh`, and `gce-start-hub.sh` skips the Caddy/TLS step (same as `--no-tls`). The base URL that takes effect (a `SCION_SERVER_BASE_URL` in `hub.env`, which must agree with `HUB_BASE_URL` if both are set, else `HUB_BASE_URL`) must then be the terminator's `https://` URL: both scripts stop before provisioning or uploading anything otherwise, because the Hub refuses to start with an `http` base URL on a non-loopback listener. Nothing creates a DNS record in this mode. |
+| `SKIP_PLUGINS` | `false` | Set to `true` to skip building and installing broker plugin binaries (`scion-plugin-*`) in `gce-start-hub.sh` (same as `--no-plugins`). |
 | `HUB_BASE_URL` | `https://<HUB_DOMAIN>`; with `SKIP_TLS=true`, required (`https://`) unless `hub.env` sets an `https://` `SCION_SERVER_BASE_URL` | Base URL `gce-start-hub.sh --full` writes into the systemd unit as `SCION_SERVER_BASE_URL`. A `SCION_SERVER_BASE_URL` in `hub.env` takes precedence. Behind an upstream TLS terminator, use the `https://` URL that clients use. |
 | `HEALTH_CHECK_INSECURE` | `false` | Set to `true` to skip TLS certificate verification in the final HTTPS health check (same as `--insecure-health-check`). Only for a self-signed or test certificate. |
 
@@ -76,7 +77,7 @@ This runs six steps in sequence:
 | 2 | `gce-demo-telemetry-sa.sh` | Creates a least-privilege GCP service account for agent telemetry export |
 | 3 | `gce-demo-setup-repo.sh` | Clones the repo on the VM |
 | 4 | `gce-certs.sh` | Cloud DNS zone + Let's Encrypt wildcard certificates |
-| 5 | `gce-start-hub.sh --full` | Uploads config, builds the binary & web assets, installs Caddy + systemd, and starts the hub |
+| 5 | `gce-start-hub.sh --full` | Uploads config, builds the `scion` binary, broker plugins (`scion-plugin-*`), and web assets, installs Caddy + systemd, and starts the hub |
 
 You can also run the preflight check standalone to verify prerequisites
 without provisioning anything:
@@ -87,11 +88,13 @@ without provisioning anything:
 
 ## Redeploying / Restarting
 
-To push the latest code and restart the hub (fast path — no config changes):
+To push the latest code and restart the hub (fast path — no config changes; rebuilds web assets, `scion`, and broker plugins):
 
 ```bash
 ./scripts/starter-hub/gce-start-hub.sh
 ```
+
+Pass `--no-plugins` (or set `SKIP_PLUGINS=true`) to skip rebuilding broker plugins during fast iteration. Note that if a user-level plugin binary exists at `/home/scion/.scion/plugins/broker/scion-plugin-<name>` (for example from an in-app plugin update), Hub plugin discovery loads it in preference to `/usr/local/bin/scion-plugin-<name>`; `gce-start-hub.sh` prints a warning when it detects a shadowing file.
 
 To also re-upload config files, update systemd/Caddy, and refresh GKE credentials:
 
@@ -137,7 +140,7 @@ To wipe the hub database on restart:
 none of them are writable by the `scion` service user or the operator's login
 user:
 
-- `/usr/local/bin/scion`: `root:root`, mode `0755`
+- `/usr/local/bin/scion` and `/usr/local/bin/scion-plugin-*`: `root:root`, mode `0755`
 - `/etc/systemd/system/scion-hub.service`: `root:root`, mode `0644`
 - `/etc/sudoers.d/scion-rebuild-server`: `root:root`, mode `0440`
 
@@ -199,7 +202,7 @@ the telemetry service account.
 | `gce-demo-telemetry-sa.sh` | Telemetry service account and key management |
 | `gce-start-hub.sh` | Build, deploy, and restart the hub service |
 | `scion-install-rebuild.sh` | Root-owned helper installed at `/usr/local/libexec/scion/scion-install-rebuild.sh` that validates `/home/scion/scion/scion.rebuild` is a regular, non-symlink file owned by `scion` before installing it to `/usr/local/bin/scion` |
-| `check-install-perms.sh` | Verify ownership and permissions of installed binary, systemd unit, sudoers drop-in, sudoers command and destination paths, and parent directories |
+| `check-install-perms.sh` | Verify ownership and permissions of installed `scion` and `scion-plugin-*` binaries, systemd unit, sudoers drop-in, sudoers command and destination paths, and parent directories |
 | `gce-certs.sh` | Cloud DNS setup and Let's Encrypt wildcard certificates |
 | `gce-demo-cloud-init.yaml` | Cloud-init config installed on the VM at provision time |
 | `gce-setup-nats.sh` | *(Archived)* Standalone NATS server setup — superseded by in-process events |

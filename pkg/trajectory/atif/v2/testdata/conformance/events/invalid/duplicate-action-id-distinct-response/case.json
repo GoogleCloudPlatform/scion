@@ -1,0 +1,6 @@
+{
+  "description": "Invalid events stream declaring the same action_id across two distinct response_id step events.",
+  "rules": [
+    "duplicate-action-id"
+  ]
+}

@@ -94,14 +94,14 @@ type TriggerService interface {
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
 
-	// CreateChatBinding binds a group/topic conversation as a chat trigger source.
-	CreateChatBinding(ctx context.Context, conversationID string) (*ChatTriggerBinding, error)
+	// GetChatSources returns the project's chat trigger source enablement status.
+	GetChatSources(ctx context.Context) (*ChatTriggerSources, error)
 
-	// ListChatBindings lists bound conversations for the project's chat trigger source.
-	ListChatBindings(ctx context.Context) (*ListChatTriggerBindingsResponse, error)
+	// PutChatSources replaces the project's chat trigger source flags (group and direct).
+	PutChatSources(ctx context.Context, req PutChatTriggerSourcesRequest) (*ChatTriggerSources, error)
 
-	// DeleteChatBinding unbinds a conversation from the project's chat trigger source.
-	DeleteChatBinding(ctx context.Context, idOrConversationID string) error
+	// DeleteChatSources disables both group and direct chat trigger sources for the project.
+	DeleteChatSources(ctx context.Context) (*ChatTriggerSources, error)
 }
 
 // TriggerEventService handles read-only trigger event operations scoped to a project.
@@ -391,6 +391,11 @@ type TriggerActionSpec struct {
 	CommandRedacted   bool     `json:"commandRedacted,omitempty"`
 	Argc              int      `json:"argc,omitempty"`
 	CommandSHA256     string   `json:"commandSha256,omitempty"`
+
+	// react action fields (ptone/scion#12066).
+	Emoji     string            `json:"emoji,omitempty"`
+	EmojiName string            `json:"emojiName,omitempty"`
+	ByAnswer  map[string]string `json:"by_answer,omitempty"`
 }
 
 // TriggerRenderUsedVar describes one placeholder path expanded during trigger render preview.
@@ -414,6 +419,7 @@ type TriggerRenderSlots struct {
 	ReuseMessage *TriggerRenderSlotResult           `json:"reuseMessage,omitempty"`
 	Message      *TriggerRenderSlotResult           `json:"message,omitempty"`
 	Body         *TriggerRenderSlotResult           `json:"body,omitempty"`
+	Emoji        *TriggerRenderSlotResult           `json:"emoji,omitempty"`
 }
 
 // TriggerRenderError describes one compile or render failure for a slot.

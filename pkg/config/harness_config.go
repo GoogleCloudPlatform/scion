@@ -303,6 +303,7 @@ func parseValidatedHarnessConfig(data []byte) (HarnessConfigEntry, error) {
 	if err := yaml.Unmarshal(data, &entry); err != nil {
 		return HarnessConfigEntry{}, fmt.Errorf("failed to parse config.yaml: %w", err)
 	}
+	ApplyHarnessAuthTypeDefaults(&entry)
 
 	if err := ValidateHarnessHomePaths(entry); err != nil {
 		return HarnessConfigEntry{}, fmt.Errorf("invalid config.yaml: %w", err)
@@ -370,6 +371,45 @@ func harnessConfigDirName(entry HarnessConfigEntry, dirName string) (string, err
 	return entry.Name, nil
 }
 
+// applyHarnessConfigMapAuthTypeDefaults applies ApplyHarnessAuthTypeDefaults
+// to every entry in a decoded harness_configs map.
+//
+// Defaults are applied explicitly at decode/load boundaries rather than via
+// UnmarshalYAML/UnmarshalJSON methods on HarnessConfigEntry, because callers
+// such as pkg/hub/projecttransfer embed HarnessConfigEntry with yaml:",inline"
+// alongside sibling fields (e.g., Hub); promoting custom unmarshalers onto the
+// outer struct would cause yaml.v3 to skip those sibling fields.
+func applyHarnessConfigMapAuthTypeDefaults(configs map[string]HarnessConfigEntry) {
+	for name, entry := range configs {
+		ApplyHarnessAuthTypeDefaults(&entry)
+		configs[name] = entry
+	}
+}
+
+// ApplyHarnessAuthTypeDefaults fills in capability and autodetect entries
+// implied by auth types declared in auth.types that cannot live in bundled
+// config.yaml without failing pre-#3698 schema validation
+// (TestHarnessConfigs_ValidateAgainstPre3698Schema, ptone/scion#5196).
+//
+// When auth.types declares "bedrock":
+//   - capabilities.auth.bedrock defaults to support: "yes" when capabilities is
+//     present and capabilities.auth.bedrock.support is unset (an explicit "no"
+//     or "partial" in config.yaml is preserved);
+//   - auth.autodetect.env gets AWS_BEARER_TOKEN_BEDROCK -> "bedrock" via
+//     api.ApplyHarnessAuthMetadataDefaults.
+func ApplyHarnessAuthTypeDefaults(e *HarnessConfigEntry) {
+	if e == nil || e.Auth == nil {
+		return
+	}
+	if _, hasBedrock := e.Auth.Types["bedrock"]; !hasBedrock {
+		return
+	}
+	if e.Capabilities != nil && e.Capabilities.Auth.Bedrock.Support == "" {
+		e.Capabilities.Auth.Bedrock = api.CapabilityField{Support: api.SupportYes}
+	}
+	api.ApplyHarnessAuthMetadataDefaults(e.Auth)
+}
+
 // ParseHarnessConfigYAML unmarshals raw config.yaml bytes into a
 // HarnessConfigEntry without validation or path resolution.
 func ParseHarnessConfigYAML(data []byte) (HarnessConfigEntry, error) {
@@ -377,6 +417,7 @@ func ParseHarnessConfigYAML(data []byte) (HarnessConfigEntry, error) {
 	if err := yaml.Unmarshal(data, &entry); err != nil {
 		return HarnessConfigEntry{}, err
 	}
+	ApplyHarnessAuthTypeDefaults(&entry)
 	return entry, nil
 }
 
@@ -825,6 +866,7 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 	if err := yaml.Unmarshal(configData, &entry); err != nil {
 		return fmt.Errorf("failed to parse config.yaml: %w", err)
 	}
+	ApplyHarnessAuthTypeDefaults(&entry)
 	if err := ValidateHarnessHomePaths(entry); err != nil {
 		return fmt.Errorf("invalid config.yaml: %w", err)
 	}

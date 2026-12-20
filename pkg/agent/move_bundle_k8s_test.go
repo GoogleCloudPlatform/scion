@@ -652,3 +652,229 @@ server:
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o644))
 	assert.True(t, k8sMoveBundleConfigured(), "k8sMoveBundleConfigured should be true without allow_incomplete_phases")
 }
+
+func setupK8sNFSFixtureWithConfig(t *testing.T, homes, pvName string) (mountRoot, hostBase, projectPath string) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("SCION_CONFIG_DIR", filepath.Join(tmp, ".scion"))
+
+	mountRoot = filepath.Join(tmp, "nfs-mounts")
+	hostBase = filepath.Join(mountRoot, "share-1")
+	require.NoError(t, os.MkdirAll(hostBase, 0o755))
+
+	globalDir := filepath.Join(tmp, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	pvLine := ""
+	if pvName != "" {
+		pvLine = "\n          pv_name: " + pvName
+	}
+	settingsYAML := `schema_version: "1"
+active_profile: gke
+runtimes:
+  kubernetes:
+    type: kubernetes
+profiles:
+  gke:
+    runtime: kubernetes
+server:
+  project_storage:
+    backend: nfs
+    homes: ` + homes + `
+    homes_options:
+      leaf: pod
+    nfs:
+      mount_root: ` + mountRoot + `
+      subpath_root: projects
+      shares:
+        - id: share-1
+          server: 10.0.0.10
+          export: /export` + pvLine + `
+`
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o644))
+
+	projectPath = filepath.Join(globalDir, "projects", "demo", ".scion")
+	require.NoError(t, os.MkdirAll(projectPath, 0o755))
+	require.NoError(t, config.InitGlobal(getTestHarnesses()))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o644))
+	return mountRoot, hostBase, projectPath
+}
+
+func withHubHomeStorageDefaults(ctx context.Context, experimentOn bool, override *api.HubHomeStorageOverride) context.Context {
+	var exps []string
+	if experimentOn {
+		exps = []string{"hub.k8s_nfs_home"}
+	}
+	return api.ContextWithHubAgentDefaults(ctx, &api.HubAgentDefaults{
+		Experiments: exps,
+		HomeStorage: override,
+	})
+}
+
+func TestProvision_K8sNFSMoveBundle_HubHomeStorageOverride(t *testing.T) {
+	t.Run("broker local with Hub nfs override provisions NFS home and records leaf", func(t *testing.T) {
+		_, hostBase, projectPath := setupK8sNFSFixtureWithConfig(t, "local", "pv-1")
+		slug := "k8s-hub-nfs"
+		rid := "rid-hub-nfs-1"
+
+		origLchown := moveBundleTargetLchown
+		moveBundleTargetLchown = func(string, int, int) error { return nil }
+		t.Cleanup(func() { moveBundleTargetLchown = origLchown })
+
+		mgr := NewManager(&runtime.MockRuntime{
+			NameFunc: func() string { return "kubernetes" },
+		}).(*AgentManager)
+
+		opts := api.StartOptions{
+			Name:                slug,
+			ProjectPath:         projectPath,
+			HubProjectID:        k8sTestProjectUUID,
+			BrokerMode:          true,
+			NoAuth:              true,
+			FreshProvision:      true,
+			MoveReincarnationID: rid,
+			WorkspaceSource:     api.WorkspaceSourceMoveBundle,
+			Env: map[string]string{
+				"SCION_PROJECT_ID": k8sTestProjectUUID,
+				"SCION_AGENT_ID":   k8sTestAgentUUID,
+			},
+		}
+
+		ctx := withHubHomeStorageDefaults(context.Background(), true, &api.HubHomeStorageOverride{
+			Homes: config.HomeStorageBackendNFS,
+			Leaf:  config.HomeStorageLeafBroker,
+		})
+		cfg, err := mgr.Provision(ctx, opts)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+
+		realHostBase, err := filepath.EvalSymlinks(hostBase)
+		require.NoError(t, err)
+		exportAgentDir := filepath.Join(realHostBase, "projects", k8sTestProjectUUID, "agents", slug)
+		exportHome := filepath.Join(exportAgentDir, "home-"+k8sTestAgentUUID)
+		assertMarker(t, exportAgentDir, rid)
+		assertMarker(t, exportHome, rid)
+		assert.FileExists(t, filepath.Join(exportHome, homeprep.SentinelName))
+
+		agentDir, err := provisionAgentStateDir(contextWithAgentRuntime(ctx, "kubernetes"), opts)
+		require.NoError(t, err)
+		rec, err := readHomeStorageRecord(agentDir)
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		assert.Equal(t, config.HomeStorageBackendNFS, rec.Backend)
+		assert.Equal(t, config.HomeStorageLeafBroker, rec.Leaf)
+		assert.Equal(t, "share-1", rec.ShareID)
+		assert.Equal(t, "pv-1", rec.PVClaimName)
+	})
+
+	t.Run("broker nfs with Hub local override fails closed and cleans up export dir", func(t *testing.T) {
+		_, hostBase, projectPath := setupK8sNFSFixtureWithConfig(t, "nfs", "pv-1")
+		slug := "k8s-hub-local"
+		rid := "rid-hub-local-1"
+
+		mgr := NewManager(&runtime.MockRuntime{
+			NameFunc: func() string { return "kubernetes" },
+		}).(*AgentManager)
+
+		opts := api.StartOptions{
+			Name:                slug,
+			ProjectPath:         projectPath,
+			HubProjectID:        k8sTestProjectUUID,
+			BrokerMode:          true,
+			NoAuth:              true,
+			FreshProvision:      true,
+			MoveReincarnationID: rid,
+			WorkspaceSource:     api.WorkspaceSourceMoveBundle,
+			Env: map[string]string{
+				"SCION_PROJECT_ID": k8sTestProjectUUID,
+				"SCION_AGENT_ID":   k8sTestAgentUUID,
+			},
+		}
+
+		ctx := withHubHomeStorageDefaults(context.Background(), true, &api.HubHomeStorageOverride{
+			Homes: config.HomeStorageBackendLocal,
+		})
+		_, err := mgr.Provision(ctx, opts)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `HomeStorageBackend="nfs"`)
+
+		realHostBase, err := filepath.EvalSymlinks(hostBase)
+		require.NoError(t, err)
+		exportAgentDir := filepath.Join(realHostBase, "projects", k8sTestProjectUUID, "agents", slug)
+		assert.NoDirExists(t, exportAgentDir, "failed provision must clean up created NFS export agent dir")
+	})
+
+	t.Run("broker local with Hub nfs override fails closed when experiment is off", func(t *testing.T) {
+		_, hostBase, projectPath := setupK8sNFSFixtureWithConfig(t, "local", "pv-1")
+		slug := "k8s-hub-nfs-noexp"
+		rid := "rid-hub-nfs-noexp-1"
+
+		mgr := NewManager(&runtime.MockRuntime{
+			NameFunc: func() string { return "kubernetes" },
+		}).(*AgentManager)
+
+		opts := api.StartOptions{
+			Name:                slug,
+			ProjectPath:         projectPath,
+			HubProjectID:        k8sTestProjectUUID,
+			BrokerMode:          true,
+			NoAuth:              true,
+			FreshProvision:      true,
+			MoveReincarnationID: rid,
+			WorkspaceSource:     api.WorkspaceSourceMoveBundle,
+			Env: map[string]string{
+				"SCION_PROJECT_ID": k8sTestProjectUUID,
+				"SCION_AGENT_ID":   k8sTestAgentUUID,
+			},
+		}
+
+		ctx := withHubHomeStorageDefaults(context.Background(), false, &api.HubHomeStorageOverride{
+			Homes: config.HomeStorageBackendNFS,
+		})
+		_, err := mgr.Provision(ctx, opts)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `HomeStorageBackend="nfs"`)
+
+		realHostBase, err := filepath.EvalSymlinks(hostBase)
+		require.NoError(t, err)
+		exportAgentDir := filepath.Join(realHostBase, "projects", k8sTestProjectUUID, "agents", slug)
+		assert.NoDirExists(t, exportAgentDir, "failed provision must clean up created NFS export agent dir")
+	})
+
+	t.Run("broker local with Hub nfs override fails closed when broker lacks pv_name", func(t *testing.T) {
+		_, hostBase, projectPath := setupK8sNFSFixtureWithConfig(t, "local", "")
+		slug := "k8s-hub-nfs-nopv"
+		rid := "rid-hub-nfs-nopv-1"
+
+		mgr := NewManager(&runtime.MockRuntime{
+			NameFunc: func() string { return "kubernetes" },
+		}).(*AgentManager)
+
+		opts := api.StartOptions{
+			Name:                slug,
+			ProjectPath:         projectPath,
+			HubProjectID:        k8sTestProjectUUID,
+			BrokerMode:          true,
+			NoAuth:              true,
+			FreshProvision:      true,
+			MoveReincarnationID: rid,
+			WorkspaceSource:     api.WorkspaceSourceMoveBundle,
+			Env: map[string]string{
+				"SCION_PROJECT_ID": k8sTestProjectUUID,
+				"SCION_AGENT_ID":   k8sTestAgentUUID,
+			},
+		}
+
+		ctx := withHubHomeStorageDefaults(context.Background(), true, &api.HubHomeStorageOverride{
+			Homes: config.HomeStorageBackendNFS,
+		})
+		_, err := mgr.Provision(ctx, opts)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pv_name")
+
+		realHostBase, err := filepath.EvalSymlinks(hostBase)
+		require.NoError(t, err)
+		exportAgentDir := filepath.Join(realHostBase, "projects", k8sTestProjectUUID, "agents", slug)
+		assert.NoDirExists(t, exportAgentDir, "failed provision must clean up created NFS export agent dir")
+	})
+}

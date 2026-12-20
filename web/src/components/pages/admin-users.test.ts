@@ -2564,6 +2564,7 @@ describe('admin-users avatar error fallback', () => {
     const rowImg = rowAvatar?.querySelector('img');
     expect(rowImg).not.toBeNull();
     expect(rowImg?.getAttribute('src')).toBe('https://graph.microsoft.com/v1.0/me/photo/$value');
+    expect(rowImg?.getAttribute('referrerpolicy')).toBe('no-referrer');
 
     rowImg?.dispatchEvent(new Event('error'));
     await element.updateComplete;

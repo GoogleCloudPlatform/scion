@@ -1,6 +1,6 @@
 {
   "name": "event_agent_state_change",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "id": "msg-event-agent-1",
@@ -314,6 +314,10 @@
         "slug": "dev-worker"
       },
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 0,
         "attachment_count": 0,
         "body": "Finished R1 slice",

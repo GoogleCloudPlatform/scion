@@ -1081,6 +1081,13 @@ func (d *fakeDeps) AuthorizeTriggerGitHubCommentAuthoring(
 	return "", false
 }
 
+func (d *fakeDeps) AuthorizeTriggerReactAuthoring(
+	w http.ResponseWriter, _ *http.Request, _, _ string, _ *TriggerActionSpec,
+) (string, bool) {
+	apierr.Forbidden(w)
+	return "", false
+}
+
 func (d *fakeDeps) EmitTriggerAgentRoleChangeAudits(context.Context, string, string, []store.TriggerAction, []TriggerDispatchRoleChangeRecord) {
 }
 

@@ -20,6 +20,8 @@ type Tx struct {
 	AccessPolicy *AccessPolicyClient
 	// Agent is the client for interacting with the Agent builders.
 	Agent *AgentClient
+	// AgentAvatar is the client for interacting with the AgentAvatar builders.
+	AgentAvatar *AgentAvatarClient
 	// AgentCredential is the client for interacting with the AgentCredential builders.
 	AgentCredential *AgentCredentialClient
 	// AgentDelegatedCredential is the client for interacting with the AgentDelegatedCredential builders.
@@ -54,6 +56,8 @@ type Tx struct {
 	ApiKey *ApiKeyClient
 	// AppSnapshot is the client for interacting with the AppSnapshot builders.
 	AppSnapshot *AppSnapshotClient
+	// AvatarPack is the client for interacting with the AvatarPack builders.
+	AvatarPack *AvatarPackClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -72,8 +76,8 @@ type Tx struct {
 	ChatRetentionCursor *ChatRetentionCursorClient
 	// ChatRetentionRun is the client for interacting with the ChatRetentionRun builders.
 	ChatRetentionRun *ChatRetentionRunClient
-	// ChatTriggerBinding is the client for interacting with the ChatTriggerBinding builders.
-	ChatTriggerBinding *ChatTriggerBindingClient
+	// ChatTriggerProjectSource is the client for interacting with the ChatTriggerProjectSource builders.
+	ChatTriggerProjectSource *ChatTriggerProjectSourceClient
 	// CommandRequest is the client for interacting with the CommandRequest builders.
 	CommandRequest *CommandRequestClient
 	// CommandRun is the client for interacting with the CommandRun builders.
@@ -96,6 +100,8 @@ type Tx struct {
 	DecisionKeyCounter *DecisionKeyCounterClient
 	// DecisionRetentionRun is the client for interacting with the DecisionRetentionRun builders.
 	DecisionRetentionRun *DecisionRetentionRunClient
+	// DelegatePendingReply is the client for interacting with the DelegatePendingReply builders.
+	DelegatePendingReply *DelegatePendingReplyClient
 	// DelegationAdoption is the client for interacting with the DelegationAdoption builders.
 	DelegationAdoption *DelegationAdoptionClient
 	// DelegationEdge is the client for interacting with the DelegationEdge builders.
@@ -190,6 +196,8 @@ type Tx struct {
 	NotificationSubscription *NotificationSubscriptionClient
 	// PendingSecret is the client for interacting with the PendingSecret builders.
 	PendingSecret *PendingSecretClient
+	// PersonalDelegate is the client for interacting with the PersonalDelegate builders.
+	PersonalDelegate *PersonalDelegateClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
 	PolicyBinding *PolicyBindingClient
 	// PricingAlias is the client for interacting with the PricingAlias builders.
@@ -447,6 +455,7 @@ func (tx *Tx) init() {
 	tx.AccessConstraintHistory = NewAccessConstraintHistoryClient(tx.config)
 	tx.AccessPolicy = NewAccessPolicyClient(tx.config)
 	tx.Agent = NewAgentClient(tx.config)
+	tx.AgentAvatar = NewAgentAvatarClient(tx.config)
 	tx.AgentCredential = NewAgentCredentialClient(tx.config)
 	tx.AgentDelegatedCredential = NewAgentDelegatedCredentialClient(tx.config)
 	tx.AgentDelegationGrant = NewAgentDelegationGrantClient(tx.config)
@@ -464,6 +473,7 @@ func (tx *Tx) init() {
 	tx.AllowListEntry = NewAllowListEntryClient(tx.config)
 	tx.ApiKey = NewApiKeyClient(tx.config)
 	tx.AppSnapshot = NewAppSnapshotClient(tx.config)
+	tx.AvatarPack = NewAvatarPackClient(tx.config)
 	tx.BrokerDispatch = NewBrokerDispatchClient(tx.config)
 	tx.BrokerJoinToken = NewBrokerJoinTokenClient(tx.config)
 	tx.BrokerReportedRun = NewBrokerReportedRunClient(tx.config)
@@ -473,7 +483,7 @@ func (tx *Tx) init() {
 	tx.ChatLinkCode = NewChatLinkCodeClient(tx.config)
 	tx.ChatRetentionCursor = NewChatRetentionCursorClient(tx.config)
 	tx.ChatRetentionRun = NewChatRetentionRunClient(tx.config)
-	tx.ChatTriggerBinding = NewChatTriggerBindingClient(tx.config)
+	tx.ChatTriggerProjectSource = NewChatTriggerProjectSourceClient(tx.config)
 	tx.CommandRequest = NewCommandRequestClient(tx.config)
 	tx.CommandRun = NewCommandRunClient(tx.config)
 	tx.ConduitPrincipalEpoch = NewConduitPrincipalEpochClient(tx.config)
@@ -485,6 +495,7 @@ func (tx *Tx) init() {
 	tx.DecisionFacetEntry = NewDecisionFacetEntryClient(tx.config)
 	tx.DecisionKeyCounter = NewDecisionKeyCounterClient(tx.config)
 	tx.DecisionRetentionRun = NewDecisionRetentionRunClient(tx.config)
+	tx.DelegatePendingReply = NewDelegatePendingReplyClient(tx.config)
 	tx.DelegationAdoption = NewDelegationAdoptionClient(tx.config)
 	tx.DelegationEdge = NewDelegationEdgeClient(tx.config)
 	tx.DurableQueueItem = NewDurableQueueItemClient(tx.config)
@@ -532,6 +543,7 @@ func (tx *Tx) init() {
 	tx.Notification = NewNotificationClient(tx.config)
 	tx.NotificationSubscription = NewNotificationSubscriptionClient(tx.config)
 	tx.PendingSecret = NewPendingSecretClient(tx.config)
+	tx.PersonalDelegate = NewPersonalDelegateClient(tx.config)
 	tx.PolicyBinding = NewPolicyBindingClient(tx.config)
 	tx.PricingAlias = NewPricingAliasClient(tx.config)
 	tx.PricingConfigRevision = NewPricingConfigRevisionClient(tx.config)

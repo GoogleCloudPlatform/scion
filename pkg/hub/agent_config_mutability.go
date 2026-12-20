@@ -185,6 +185,7 @@ var agentEditFields = []agentEditField{
 	{Key: "branch", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.branch", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.clone_depth", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
+	{Key: "config.sparse_paths", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	{Key: "config.explicit_workspace", Tier: EditTierImmutable, LockedReason: editReasonWorkspace},
 	// Provisioning resolves only each template's own agent_plugins (inline
 	// entries are ignored with a start warning), so an edit of the agent's
@@ -209,6 +210,9 @@ var agentEditFields = []agentEditField{
 	// A template key: the hub reads it from the template's snapshot at
 	// create (ptone/scion#4222). An agent's mode is the top-level messageMode.
 	{Key: "config.message_mode", Tier: EditTierImmutable, LockedReason: "Set the agent's message mode with messageMode."},
+	// A template key: the hub reads it from the template's snapshot at
+	// create. An agent's avatar is updated via the top-level avatar field.
+	{Key: "config.avatar", Tier: EditTierImmutable, LockedReason: "Set the agent's avatar with avatar."},
 }
 
 // agentEditFieldByKey indexes agentEditFields by wire key.

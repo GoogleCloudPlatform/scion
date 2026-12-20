@@ -4249,6 +4249,21 @@ func getGitCloneDegradedNote() string {
 
 const shellCloneDegradedMOTDNote = "NOTE: Repo clone skipped (auth required; origin is set).\n  Run: gh auth login   then   git fetch / git pull"
 
+// isPartialCloneFilterUnsupported reports whether git fetch stderr indicates
+// that the remote server rejected or does not support --filter=blob:none
+// (for example uploadpack.allowFilter=false or an older git server).
+func isPartialCloneFilterUnsupported(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if !strings.Contains(lower, "filter") {
+		return false
+	}
+	return strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "not recognized") ||
+		strings.Contains(lower, "filtering not") ||
+		strings.Contains(lower, "does not support") ||
+		strings.Contains(lower, "unsupported")
+}
+
 // isShellCloneCredentialFailure reports whether git fetch stderr in a shell
 // execution container indicates the repository could not be cloned due to
 // missing or rejected credentials (including 404/Repository not found and
@@ -4306,6 +4321,11 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	}
 	if !empty {
 		return skipPopulatedWorkspace()
+	}
+
+	sparsePaths, err := api.ParseSparsePathsEnv(os.Getenv(api.EnvGitSparsePaths))
+	if err != nil {
+		return fmt.Errorf("gitCloneWorkspace: %s: %w", api.EnvGitSparsePaths, err)
 	}
 
 	if _, err := resolveGitForInit("git"); err != nil {
@@ -4455,23 +4475,51 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		return fmt.Errorf("git remote add failed: %s", sanitizeGitOutput(string(out), token))
 	}
 
-	// fetchBranch attempts to fetch a single branch from origin.
-	// When depth > 0, a shallow fetch is performed; depth 0 means full clone (no --depth flag).
-	// Returns sanitized stderr and whether the fetch succeeded.
-	fetchBranch := func(branchToFetch string) (string, bool) {
+	if len(sparsePaths) > 0 {
+		// Configure cone-mode sparse checkout before fetch/checkout so excluded
+		// directories are never materialized and partial-clone blob fetches are
+		// limited to the requested cone paths (plus root files per cone mode).
+		// "--" terminates options so validated paths can never be parsed as flags.
+		sparseArgs := append([]string{"-C", workspacePath, "sparse-checkout", "set", "--cone", "--"}, sparsePaths...)
+		sparseCmd, err := newInitGitCommand(sparseArgs...)
+		if err != nil {
+			return fmt.Errorf("git sparse-checkout set failed: %w", err)
+		}
+		setupGitCmd(sparseCmd)
+		if out, err := procreap.CombinedOutputManaged(sparseCmd); err != nil {
+			return fmt.Errorf("git sparse-checkout set failed: %s", sanitizeGitOutput(string(out), token))
+		}
+	}
+
+	appendAuthConfigArgs := func(args []string) []string {
+		if cloneSSHCommand != "" {
+			return append(args, "-c", "core.sshCommand="+cloneSSHCommand)
+		}
+		if offerToken {
+			return append(args, "-c", scopedCredentialConfigArg(cloneURL))
+		}
+		return args
+	}
+
+	// useBlobFilter tracks whether to request --filter=blob:none on fetches.
+	// If the remote server rejects partial-clone filters, we log a warning,
+	// flip this to false, and retry without the filter while keeping cone-mode
+	// sparse-checkout active on the working tree.
+	useBlobFilter := len(sparsePaths) > 0
+
+	// runFetch executes a single git fetch of branchToFetch from origin.
+	runFetch := func(branchToFetch string, withDepth, withFilter bool) (string, bool) {
 		// -c credential.<scheme>://<host>.helper=<run-time env-expansion helper>:
 		// the helper is scoped to the clone URL's host, and the token is read from
 		// GITHUB_TOKEN by the helper, never passed on the fetch argv. Installed
 		// only when offerToken.
-		var fetchArgs []string
-		if cloneSSHCommand != "" {
-			fetchArgs = append(fetchArgs, "-c", "core.sshCommand="+cloneSSHCommand)
-		} else if offerToken {
-			fetchArgs = append(fetchArgs, "-c", scopedCredentialConfigArg(cloneURL))
-		}
+		fetchArgs := appendAuthConfigArgs(nil)
 		fetchArgs = append(fetchArgs, "-C", workspacePath, "fetch")
-		if depth > 0 {
+		if withDepth && depth > 0 {
 			fetchArgs = append(fetchArgs, "--depth", depthStr)
+		}
+		if withFilter {
+			fetchArgs = append(fetchArgs, "--filter=blob:none")
 		}
 		// "--" terminates fetch options so a branch name cannot be parsed as a flag.
 		fetchArgs = append(fetchArgs, "--", "origin", branchToFetch)
@@ -4486,6 +4534,21 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 			return sanitizeGitOutput(stderr.String(), token), false
 		}
 		return "", true
+	}
+
+	// fetchBranch attempts to fetch a single branch from origin.
+	// When depth > 0, a shallow fetch is performed; depth 0 means full clone (no --depth flag).
+	// When useBlobFilter is true, --filter=blob:none requests a blobless partial clone,
+	// falling back to a non-filtered fetch if the remote rejects partial-clone filters.
+	// Returns sanitized stderr and whether the fetch succeeded.
+	fetchBranch := func(branchToFetch string) (string, bool) {
+		errOut, ok := runFetch(branchToFetch, true, useBlobFilter)
+		if !ok && useBlobFilter && isPartialCloneFilterUnsupported(errOut) {
+			log.Warn("Remote rejected --filter=blob:none (%s); retrying fetch without partial-clone filter (sparse-checkout cone still applied)", strings.TrimSpace(errOut))
+			useBlobFilter = false
+			return runFetch(branchToFetch, true, false)
+		}
+		return errOut, ok
 	}
 
 	shellExec := isShellExecContainer(os.Getenv)
@@ -4556,12 +4619,22 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	}
 
 	// Check out the fetched branch to populate the working tree.
-	checkoutArgs := []string{"-c", checkoutWorkersArg, "-C", workspacePath, "checkout", "-b", clonedBranch, "origin/" + clonedBranch}
+	// With sparsePaths (blobless partial clone), checkout lazily fetches blobs
+	// for the cone paths from origin, so it needs the same scoped auth config.
+	var checkoutArgs []string
+	if len(sparsePaths) > 0 {
+		checkoutArgs = appendAuthConfigArgs(checkoutArgs)
+	}
+	checkoutArgs = append(checkoutArgs, "-c", checkoutWorkersArg, "-C", workspacePath, "checkout", "-b", clonedBranch, "origin/"+clonedBranch)
 	coCmd, err := newInitGitCommand(checkoutArgs...)
 	if err != nil {
 		return fmt.Errorf("git checkout failed: %w", err)
 	}
-	setupGitCmd(coCmd)
+	if len(sparsePaths) > 0 {
+		setupAuthGitCmd(coCmd)
+	} else {
+		setupGitCmd(coCmd)
+	}
 	if out, err := procreap.CombinedOutputManaged(coCmd); err != nil {
 		return fmt.Errorf("git checkout failed: %s", sanitizeGitOutput(string(out), token))
 	}
@@ -4622,10 +4695,21 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	if clonedBranch != branchName {
 		checked := false
 
-		// 1. Try local checkout (works if branch matches the cloned branch)
-		checkoutCmd, err := newInitGitCommand("-c", checkoutWorkersArg, "-C", workspacePath, "checkout", branchName)
+		// 1. Try local checkout (works if branch matches the cloned branch).
+		// With sparsePaths (blobless partial clone), checkout may trigger a
+		// promisor lazy blob fetch against origin, so carry scoped auth config.
+		var localCheckoutArgs []string
+		if len(sparsePaths) > 0 {
+			localCheckoutArgs = appendAuthConfigArgs(localCheckoutArgs)
+		}
+		localCheckoutArgs = append(localCheckoutArgs, "-c", checkoutWorkersArg, "-C", workspacePath, "checkout", branchName)
+		checkoutCmd, err := newInitGitCommand(localCheckoutArgs...)
 		if err == nil {
-			setupGitCmd(checkoutCmd)
+			if len(sparsePaths) > 0 {
+				setupAuthGitCmd(checkoutCmd)
+			} else {
+				setupGitCmd(checkoutCmd)
+			}
 			if err := procreap.RunManaged(checkoutCmd); err == nil {
 				checked = true
 			}
@@ -4633,22 +4717,28 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 
 		// 2. Try fetching the branch from origin (shallow clone may not have it)
 		if !checked {
-			var branchFetchArgs []string
-			if cloneSSHCommand != "" {
-				branchFetchArgs = append(branchFetchArgs, "-c", "core.sshCommand="+cloneSSHCommand)
+			errOut, ok := runFetch(branchName, false, useBlobFilter)
+			if !ok && useBlobFilter && isPartialCloneFilterUnsupported(errOut) {
+				log.Warn("Remote rejected --filter=blob:none fetching %s (%s); retrying without partial-clone filter", branchName, strings.TrimSpace(errOut))
+				useBlobFilter = false
+				_, ok = runFetch(branchName, false, false)
 			}
-			branchFetchArgs = append(branchFetchArgs, "-C", workspacePath, "fetch", "origin", branchName)
-			fetchCmd, err := newInitGitCommand(branchFetchArgs...)
-			if err == nil {
-				setupAuthGitCmd(fetchCmd)
-				if err := procreap.RunManaged(fetchCmd); err == nil {
-					// Branch exists on remote — check it out tracking origin
-					trackCmd, err := newInitGitCommand("-c", checkoutWorkersArg, "-C", workspacePath, "checkout", "-b", branchName, "origin/"+branchName)
-					if err == nil {
+			if ok {
+				// Branch exists on remote — check it out tracking origin
+				var trackArgs []string
+				if len(sparsePaths) > 0 {
+					trackArgs = appendAuthConfigArgs(trackArgs)
+				}
+				trackArgs = append(trackArgs, "-c", checkoutWorkersArg, "-C", workspacePath, "checkout", "-b", branchName, "origin/"+branchName)
+				trackCmd, err := newInitGitCommand(trackArgs...)
+				if err == nil {
+					if len(sparsePaths) > 0 {
+						setupAuthGitCmd(trackCmd)
+					} else {
 						setupGitCmd(trackCmd)
-						if err := procreap.RunManaged(trackCmd); err == nil {
-							checked = true
-						}
+					}
+					if err := procreap.RunManaged(trackCmd); err == nil {
+						checked = true
 					}
 				}
 			}

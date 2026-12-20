@@ -389,6 +389,8 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			caps.HubGHCredentialRef = true
 		case "appsnapshots", "app_snapshots", "app-snapshots":
 			caps.AppSnapshots = true
+		case "artifactappreferencev1", "artifact_app_reference_v1":
+			caps.ArtifactAppReferenceV1 = true
 		case "reprovisionemptyperagent", "reprovision_empty_per_agent":
 			caps.ReprovisionEmptyPerAgent = true
 		case "changedfields", "changed_fields":

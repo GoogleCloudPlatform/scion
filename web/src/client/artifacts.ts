@@ -1553,13 +1553,18 @@ export interface ArtifactListFilters {
  * URL of one page of the caller's artifact list. Empty filters are left
  * out, so a cursor (bound by the hub to the exact filters) stays valid.
  */
-export function artifactListUrl(filters: ArtifactListFilters, cursor?: string): string {
+export function artifactListUrl(
+  filters: ArtifactListFilters,
+  cursor?: string,
+  limit?: number
+): string {
   const params = new URLSearchParams({ mine: '1' });
   const q = filters.q?.trim();
   if (q) params.set('q', q);
   if (filters.ownedOnly) params.set('owner', 'me');
   if (filters.scope) params.set('scope', filters.scope);
   if (cursor) params.set('cursor', cursor);
+  if (limit) params.set('limit', String(limit));
   return `/api/v1/artifacts?${params.toString()}`;
 }
 

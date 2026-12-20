@@ -96,10 +96,7 @@ func RunInventoryObjectPath(hubID, dt, projectID, agentID, runID, parserVersion 
 // ATIFFileExtension derives the ATIF object filename suffix from fileFormat and
 // contentEncoding (contract v1 D7: readers must not assume ".atif.json.gz").
 func ATIFFileExtension(fileFormat, contentEncoding string) string {
-	ext := fileFormat
-	if ext == "" {
-		ext = telemetrycontract.ATIFFileFormatJSON
-	}
+	ext := telemetrycontract.NormalizeATIFFileFormat(fileFormat)
 	if contentEncoding == telemetrycontract.TrajectoryContentEncodingGzip {
 		ext += ".gz"
 	}

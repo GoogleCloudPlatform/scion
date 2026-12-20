@@ -277,3 +277,81 @@ func TestSpaceMembers_AgentListScopeErrorReturns500(t *testing.T) {
 		t.Fatalf("scope failure was not logged:\n%s", logs.String())
 	}
 }
+
+func TestSpaceMembers_ReadTimeSanitizeAvatarURL(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	proj := createSpaceMembersProject(t, s, "members-avatar-sanitize")
+
+	const (
+		safeAvatar  = "https://lh3.googleusercontent.com/a/valid-member-avatar"
+		graphAvatar = "https://graph.microsoft.com/v1.0/me/photo/$value"
+		httpAvatar  = "http://example.com/member-avatar.png"
+	)
+
+	rd, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "members-avatar-reader",
+		Description: "project read for avatar sanitization test",
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read"},
+	})
+	require_NoError(t, err)
+
+	addMember := func(id, email, name, avatar string) *store.User {
+		u := &store.User{
+			ID:          tid(id),
+			Email:       email,
+			DisplayName: name,
+			AvatarURL:   avatar,
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		}
+		require_NoError(t, s.CreateUser(ctx, u))
+		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+			CreatedBy:        "test",
+		})
+		require_NoError(t, err)
+		return u
+	}
+
+	safeUser := addMember("space-avatar-safe", "space-safe@test.com", "Safe Member", safeAvatar)
+	graphUser := addMember("space-avatar-graph", "space-graph@test.com", "Graph Member", graphAvatar)
+	httpUser := addMember("space-avatar-http", "space-http@test.com", "HTTP Member", httpAvatar)
+
+	for _, path := range []string{
+		"/api/v1/chat/spaces/" + proj.ID + "/members",
+		"/api/v1/chat/spaces/" + proj.ID + "/members?include=humans",
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodGet, path, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: status = %d, want 200: %s", path, rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Humans []chatHumanMemberEntry `json:"humans"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v: %s", err, rec.Body.String())
+			}
+			byID := make(map[string]string, len(resp.Humans))
+			for _, h := range resp.Humans {
+				byID[h.ID] = h.AvatarURL
+			}
+			if got := byID[safeUser.ID]; got != safeAvatar {
+				t.Errorf("safeUser.AvatarURL = %q, want %q", got, safeAvatar)
+			}
+			if got := byID[graphUser.ID]; got != "" {
+				t.Errorf("graphUser.AvatarURL = %q, want empty", got)
+			}
+			if got := byID[httpUser.ID]; got != "" {
+				t.Errorf("httpUser.AvatarURL = %q, want empty", got)
+			}
+		})
+	}
+}

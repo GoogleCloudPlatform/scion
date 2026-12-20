@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -171,7 +172,9 @@ func (svc Service) HandleCompileTriggerPreset(w http.ResponseWriter, r *http.Req
 			return
 		}
 		// An unreadable project answers exactly like a nonexistent one (404,
-		// same body) so project existence cannot be probed.
+		// same body) so project existence cannot be probed, except for a
+		// scoped user token already bound to the requested project that lacks
+		// project:read.
 		identity := svc.identityFromContext(ctx)
 		if identity == nil {
 			apierr.NotFound(w, "Project")
@@ -184,6 +187,13 @@ func (svc Service) HandleCompileTriggerPreset(w http.ResponseWriter, r *http.Req
 		}
 		// SECURITY-GATE: CheckAccess — verify read access to the project
 		if decision := authzSvc.CheckAccess(ctx, identity, authz.ProjectResource(project), authzkernel.ActionRead); !decision.Allowed {
+			if scoped, ok := identity.(*principal.ScopedUserIdentity); ok && scoped != nil {
+				if b := scoped.Boundary(); b.Kind == principal.BoundaryKindProject && b.ProjectID == projectID && !scoped.HasScope("project:read") {
+					apierr.WriteError(w, http.StatusForbidden, apierr.ErrCodeForbidden,
+						"Missing required scope: project:read", nil)
+					return
+				}
+			}
 			apierr.NotFound(w, "Project")
 			return
 		}

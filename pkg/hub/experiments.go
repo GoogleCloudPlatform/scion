@@ -233,6 +233,7 @@ var dispatchExperimentNames = []string{
 	experiments.MessageDeliveryStatus,
 	experiments.SubstrateSnapshots,
 	experiments.ArtifactsHTMLReviews,
+	experiments.ArtifactsApps,
 }
 
 // dispatchExperiments returns the dispatch experiments that are enabled

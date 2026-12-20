@@ -1,0 +1,5 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-1","seq":1,"timestamp":"2026-10-30T10:00:01Z","response_id":"resp-A","step":{"source":"agent","actions":[{"action_id":"a1","type":"tool","name":"Bash"}],"stop_reason":"tools"}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-2","seq":2,"timestamp":"2026-10-30T10:00:02Z","step":{"source":"user","content":[{"text":"continue"}]}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-3","seq":3,"timestamp":"2026-10-30T10:00:03Z","response_id":"late","step":{"source":"agent","metrics":{"input_tokens":10,"output_tokens":5}}}}
+{"type":"event","trajectory_id":"traj-1","event":{"event_id":"ev-4","seq":4,"timestamp":"2026-10-30T10:00:04Z","response_id":"late","step":{"source":"agent","content":[{"type":"action","action_id":"a1"}]}}}

@@ -201,6 +201,7 @@ Useful group commands once linked:
 | :--- | :--- |
 | `/agents` | List the project's agents with live status (💤 idle, ⚙️ executing, 💭 thinking, ✅ completed, …). |
 | `/default` | Set, change, or clear the default agent for the group. |
+| `/restart <agent>` | Restart an agent with your own Hub permissions while preserving its workspace (starts a new session and reconnects its tools). In a DM with the bot, use `/restart <project> <agent>`. |
 | `/terminal <agent>` | Resolve an agent name via the Hub API and return its interactive web terminal URL. |
 | `/settings` | Toggle group options (see below). |
 | `/unlink` | Unlink the group from its project (only the person who linked it can unlink). |
@@ -233,7 +234,7 @@ with `scion start`, and confirm with `/agents`). Then, in the linked group:
 | `@mybot @agentslug do the thing` | The named agent (addressing the bot explicitly). |
 | `@mybot status?` | The group's default agent. |
 | `@all please sync up` | **Every** agent in the linked project (broadcast). |
-| *(reply to a bot message)* | Continues the conversation with the **same** agent. |
+| *(reply to or quote a message)* | Replying to a bot message continues the conversation with the **same** agent; replying to or quoting any message (including Telegram partial-text quotes) forwards the quoted context (sender, timestamp, and snippet) to the addressed agent. |
 
 The bot strips its own mention and the `@agentslug` prefix before forwarding your text to the
 agent. Photos, documents, audio, and video sent in the linked group (up to about 2 MiB per message) are uploaded through the Hub and delivered to each addressed agent's inbox at `~/.scion/inbox/<message-id>/` when attachment artifacts are enabled on the Hub, or placed in the project's shared scratchpad when off (the former `downloads_path` setting is retired and ignored with a startup warning; see [Telegram — Attachments](/scion/hosted/user/external-channels/#attachments)).

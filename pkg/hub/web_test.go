@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
@@ -784,6 +785,165 @@ func TestSecurityHeaders(t *testing.T) {
 	} else if !strings.Contains(pp, "camera=()") {
 		t.Errorf("Permissions-Policy missing camera restriction: %q", pp)
 	}
+}
+
+type fakeVoiceAccessSettings struct {
+	voiceEnabled bool
+}
+
+func (f *fakeVoiceAccessSettings) AdminEmails() []string          { return nil }
+func (f *fakeVoiceAccessSettings) AuthorizedDomains() []string    { return nil }
+func (f *fakeVoiceAccessSettings) UserAccessMode() string         { return "open" }
+func (f *fakeVoiceAccessSettings) DefaultUserRole() string        { return "member" }
+func (f *fakeVoiceAccessSettings) CustomDefaultRoleEnabled() bool { return false }
+func (f *fakeVoiceAccessSettings) experimentEnabled(name string) bool {
+	return name == experiments.VoiceMode && f.voiceEnabled
+}
+
+func TestVoiceModePermissionsPolicy(t *testing.T) {
+	newVoiceWebServer := func(t *testing.T, provider AccessSettingsProvider) (*WebServer, []*http.Cookie) {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "main.js"), []byte("console.log('ok');"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "favicon.ico"), []byte("ico"), 0o644))
+
+		ws := newDevAuthWebServer(t, func(cfg *WebServerConfig) {
+			cfg.AssetsDir = dir
+		})
+		if provider != nil {
+			ws.SetAccessSettingsProvider(provider)
+		}
+		ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}), func(ctx context.Context) error { return nil })
+		cookies := devSignIn(t, ws)
+		return ws, cookies
+	}
+
+	doReq := func(handler http.Handler, path string, cookies []*http.Cookie, headers map[string]string) *http.Response {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Result()
+	}
+
+	t.Run("experiment off keeps microphone=() everywhere", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, &fakeVoiceAccessSettings{voiceEnabled: false})
+		h := ws.Handler()
+
+		for _, path := range []string{"/", "/chat", "/voice", "/voice?voice_mode=1", "/login", "/invite", "/onboarding", "/assets/main.js", "/favicon.ico", "/api/v1/health"} {
+			resp := doReq(h, path, cookies, map[string]string{"X-Voice-Mode": "1"})
+			assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+			assert.Equal(t, "DENY", resp.Header.Get("X-Frame-Options"), "GET %s", path)
+		}
+	})
+
+	t.Run("nil access settings provider fails closed", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, nil)
+		resp := doReq(ws.Handler(), "/voice", cookies, nil)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"))
+		assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"))
+	})
+
+	t.Run("experiment on allows microphone=(self) only on authenticated non-pre-auth SPA shells", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, &fakeVoiceAccessSettings{voiceEnabled: true})
+		h := ws.Handler()
+
+		// Authenticated app-shell HTML documents get microphone=(self) and no-store.
+		for _, path := range []string{"/", "/chat", "/voice", "/projects/proj-1", "/terminals"} {
+			resp := doReq(h, path, cookies, nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, "GET %s", path)
+			assert.Equal(t, webVoicePermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+			assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"), "GET %s", path)
+			assert.Equal(t, "DENY", resp.Header.Get("X-Frame-Options"), "GET %s", path)
+			csp := resp.Header.Get("Content-Security-Policy")
+			assert.Contains(t, csp, "default-src 'self'", "GET %s", path)
+			assert.Contains(t, csp, "script-src 'self'", "GET %s", path)
+			assert.NotContains(t, csp, "'unsafe-eval'", "GET %s", path)
+		}
+
+		// Pre-auth / setup SPA routes stay microphone=() even when signed in.
+		for _, path := range []string{"/login", "/invite", "/onboarding"} {
+			respAuth := doReq(h, path, cookies, nil)
+			assert.Equal(t, webPermissionsPolicy, respAuth.Header.Get("Permissions-Policy"), "authed GET %s", path)
+			respAnon := doReq(h, path, nil, nil)
+			assert.Equal(t, webPermissionsPolicy, respAnon.Header.Get("Permissions-Policy"), "anon GET %s", path)
+		}
+
+		// Unauthenticated requests to app-shell routes stay microphone=().
+		respAnonVoice := doReq(h, "/voice", nil, nil)
+		assert.Equal(t, webPermissionsPolicy, respAnonVoice.Header.Get("Permissions-Policy"))
+
+		// Static assets, root files, healthz, and API routes stay microphone=().
+		for _, path := range []string{"/assets/main.js", "/favicon.ico", "/healthz", "/api/v1/health"} {
+			resp := doReq(h, path, cookies, nil)
+			assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+		}
+	})
+}
+
+func TestVoiceModePermissionsPolicy_RealServer(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "main.js"), []byte("console.log('ok');"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "favicon.ico"), []byte("ico"), 0o644))
+
+	srv := &Server{}
+	ws := newDevAuthWebServer(t, func(cfg *WebServerConfig) {
+		cfg.AssetsDir = dir
+	})
+	ws.SetAccessSettingsProvider(srv)
+	ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}), func(ctx context.Context) error { return nil })
+
+	cookies := devSignIn(t, ws)
+	h := ws.Handler()
+
+	doReq := func(path string, withSession bool) *http.Response {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+		if withSession {
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Result()
+	}
+
+	// Default-off: real *Server reports hub.voice_mode disabled -> microphone=() everywhere.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
+	for _, path := range []string{"/", "/chat", "/voice", "/login", "/invite", "/onboarding", "/assets/main.js", "/api/v1/health"} {
+		resp := doReq(path, true)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "off GET %s", path)
+	}
+
+	// Enabled on real *Server -> microphone=(self) + Cache-Control: no-store only on authenticated non-pre-auth shells.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	for _, path := range []string{"/", "/chat", "/voice"} {
+		resp := doReq(path, true)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "on GET %s", path)
+		assert.Equal(t, webVoicePermissionsPolicy, resp.Header.Get("Permissions-Policy"), "on GET %s", path)
+		assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"), "on GET %s", path)
+	}
+	for _, path := range []string{"/login", "/invite", "/onboarding", "/assets/main.js", "/favicon.ico", "/api/v1/health"} {
+		resp := doReq(path, true)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "on non-shell GET %s", path)
+	}
+	assert.Equal(t, webPermissionsPolicy, doReq("/voice", false).Header.Get("Permissions-Policy"), "on unauthenticated GET /voice")
 }
 
 func TestWebHealthz(t *testing.T) {
@@ -5285,4 +5445,168 @@ func TestSPAShellCacheControl(t *testing.T) {
 	defer func() { _ = bareResp.Body.Close() }()
 	assert.Equal(t, "no-cache", bareResp.Header.Get("Cache-Control"))
 	assert.NotContains(t, rec.Body.String(), "__SCION_DATA__")
+}
+
+func TestWebAvatarURL_LiveRowFreshness(t *testing.T) {
+	const (
+		rowAvatar         = "https://lh3.googleusercontent.com/a/live-row-avatar"
+		sessionAvatar     = "https://lh3.googleusercontent.com/a/stale-session-avatar"
+		unsanitizedAvatar = "https://graph.microsoft.com/v1.0/me/photo/$value"
+	)
+
+	makeSessionCookies := func(t *testing.T, ws *WebServer, avatarInSession string) []*http.Cookie {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		sess, err := ws.sessionStore.Get(req, webSessionName)
+		require.NoError(t, err)
+		sess.Values[sessKeyUserID] = DevUserID
+		sess.Values[sessKeyUserEmail] = "dev@localhost"
+		sess.Values[sessKeyUserName] = "Dev User"
+		sess.Values[sessKeyUserAvatar] = avatarInSession
+		sess.Values[sessKeyUserRole] = "admin"
+		require.NoError(t, sess.Save(req, rec))
+		return rec.Result().Cookies()
+	}
+
+	callAuthMeCookie := func(t *testing.T, ws *WebServer, cookies []*http.Cookie) (string, http.Header) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		ws.handleAuthMe(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct {
+			AvatarURL string `json:"avatarUrl"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.AvatarURL, rec.Header()
+	}
+
+	callAuthMeContext := func(t *testing.T, ws *WebServer, sessionAvatarVal string) (string, http.Header) {
+		t.Helper()
+		ctx := context.WithValue(context.Background(), webUserContextKey{}, &webSessionUser{
+			UserID:    DevUserID,
+			Email:     "dev@localhost",
+			Name:      "Dev User",
+			AvatarURL: sessionAvatarVal,
+			Role:      "admin",
+		})
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		ws.handleAuthMe(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct {
+			AvatarURL string `json:"avatarUrl"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.AvatarURL, rec.Header()
+	}
+
+	callPrefetch := func(t *testing.T, ws *WebServer, sessionAvatarVal string, dbRow *store.User) string {
+		t.Helper()
+		ctx := context.WithValue(context.Background(), webUserContextKey{}, &webSessionUser{
+			UserID:    DevUserID,
+			Email:     "dev@localhost",
+			Name:      "Dev User",
+			AvatarURL: sessionAvatarVal,
+			Role:      "admin",
+		})
+		if dbRow != nil {
+			ctx = context.WithValue(ctx, dbUserContextKey{}, dbRow)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+		rawJS := ws.prefetchPageData(req)
+		var env struct {
+			User *struct {
+				AvatarURL string `json:"avatarUrl"`
+			} `json:"user"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(rawJS), &env))
+		require.NotNil(t, env.User)
+		return env.User.AvatarURL
+	}
+
+	cases := []struct {
+		name          string
+		rowAvatar     string
+		sessionAvatar string
+		wantAvatar    string
+	}{
+		{
+			name:          "live row avatar overrides stale session avatar",
+			rowAvatar:     rowAvatar,
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    rowAvatar,
+		},
+		{
+			name:          "live row avatar overrides empty session avatar",
+			rowAvatar:     rowAvatar,
+			sessionAvatar: "",
+			wantAvatar:    rowAvatar,
+		},
+		{
+			name:          "empty row falls back to session avatar",
+			rowAvatar:     "",
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    sessionAvatar,
+		},
+		{
+			name:          "unsanitized row avatar is sanitized to empty without falling back to session",
+			rowAvatar:     unsanitizedAvatar,
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    "",
+		},
+		{
+			name:          "empty row with unsanitized session avatar is sanitized to empty",
+			rowAvatar:     "",
+			sessionAvatar: unsanitizedAvatar,
+			wantAvatar:    "",
+		},
+		{
+			name:          "non-https row avatar is sanitized to empty without falling back to session",
+			rowAvatar:     "http://cdn.example.com/avatar.png",
+			sessionAvatar: sessionAvatar,
+			wantAvatar:    "",
+		},
+		{
+			name:          "both empty returns empty",
+			rowAvatar:     "",
+			sessionAvatar: "",
+			wantAvatar:    "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := newDevAuthWebServer(t)
+			devStore, ok := ws.store.(*proxyAuthStore)
+			require.True(t, ok, "newDevAuthWebServer installs a *proxyAuthStore")
+			devStore.users[DevUserID].AvatarURL = tc.rowAvatar
+
+			cookies := makeSessionCookies(t, ws, tc.sessionAvatar)
+
+			gotCookieMe, hdrs := callAuthMeCookie(t, ws, cookies)
+			assert.Equal(t, tc.wantAvatar, gotCookieMe)
+			assert.Empty(t, hdrs.Values("Set-Cookie"), "/auth/me must not mutate session cookies")
+			assert.Equal(t, perUserPageCacheControl, hdrs.Get("Cache-Control"))
+
+			gotCtxMe, ctxHdrs := callAuthMeContext(t, ws, tc.sessionAvatar)
+			assert.Equal(t, tc.wantAvatar, gotCtxMe)
+			assert.Equal(t, perUserPageCacheControl, ctxHdrs.Get("Cache-Control"))
+
+			gotPrefetchStore := callPrefetch(t, ws, tc.sessionAvatar, nil)
+			assert.Equal(t, tc.wantAvatar, gotPrefetchStore)
+
+			gotPrefetchCtxRow := callPrefetch(t, ws, tc.sessionAvatar, &store.User{
+				ID:          DevUserID,
+				Email:       "dev@localhost",
+				DisplayName: "Dev User",
+				AvatarURL:   tc.rowAvatar,
+			})
+			assert.Equal(t, tc.wantAvatar, gotPrefetchCtxRow)
+		})
+	}
 }

@@ -1,0 +1,2 @@
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"trajectory","trajectory_id":"traj-1","trajectory":{"agent":{"name":"demo"},"step_count":0,"environments":[{"name":"primary","os":"linux"},{"os":"darwin"}]}}

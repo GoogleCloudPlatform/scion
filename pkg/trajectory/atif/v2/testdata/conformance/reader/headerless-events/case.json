@@ -1,0 +1,6 @@
+{
+  "description": "Events reader accepts headerless streams whose line 1 has type='event' and synthesizes a canonical meta header on re-emission.",
+  "rules": [
+    "reader-headerless-stream"
+  ]
+}

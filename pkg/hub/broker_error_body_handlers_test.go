@@ -35,6 +35,7 @@ import (
 	scionhub "github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	sciontoollog "github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	scionportforward "github.com/GoogleCloudPlatform/scion/pkg/sciontool/portforward"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
@@ -274,7 +275,9 @@ func TestWorkspaceSyncFrom_BrokerErrorBodyNotRelayed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupCreateAgentServer(t, &slowLaunchDispatcher{})
 	shortenSyncDispatchTimeout(t, 3*time.Second)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "sync-from-broker-error", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	uploaded := answerBrokerUploadWith(t, broker, http.StatusInternalServerError,
@@ -302,7 +305,9 @@ func TestWorkspaceSyncFrom_BrokerErrorBodyNotRelayed(t *testing.T) {
 func TestWorkspaceApply_BrokerErrorBodyNotRelayed(t *testing.T) {
 	logs := captureSlog(t)
 	srv, s, project := setupSlowLaunchServer(t)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "apply-broker-error", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	applied := make(chan string, 1)
@@ -350,7 +355,9 @@ func TestWorkspaceSyncFrom_BrokerTimeoutBodyStillGatewayTimeout(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupCreateAgentServer(t, &slowLaunchDispatcher{})
 	shortenSyncDispatchTimeout(t, 3*time.Second)
-	srv.SetStorage(newContentMockStorage("test-bucket"))
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(stor)
 	agent := createSiteAgent(t, s, project, "sync-from-broker-timeout", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	uploaded := answerBrokerUploadWith(t, broker, http.StatusInternalServerError,

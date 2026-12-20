@@ -684,3 +684,217 @@ func TestKubernetesRuntime_ListAndOwnedErrorsWrapFailingNamespace(t *testing.T) 
 		t.Errorf("ListOwnedResources error = %v, want wrapped Forbidden mentioning team-a", err)
 	}
 }
+
+func TestKubernetesRuntime_ResolveNamespace_ListAllSkipsPerNamespaceGet(t *testing.T) {
+	rt, clientset, _ := newNamespaceTestRuntime("scion-agents", []string{"team-a", "team-b"}, true, false)
+	ctx := context.Background()
+
+	assertOnlyClusterWidePodList := func(t *testing.T, actions []k8stesting.Action, wantPodName string) {
+		t.Helper()
+		if len(actions) != 1 {
+			t.Fatalf("expected exactly 1 K8s API action (cluster-wide list), got %d: %v", len(actions), actions)
+		}
+		if actions[0].GetVerb() != "list" || actions[0].GetResource().Resource != "pods" || actions[0].GetNamespace() != "" {
+			t.Fatalf("expected cluster-wide pods list action, got verb=%q resource=%q namespace=%q",
+				actions[0].GetVerb(), actions[0].GetResource().Resource, actions[0].GetNamespace())
+		}
+		listAction, ok := actions[0].(k8stesting.ListAction)
+		if !ok {
+			t.Fatalf("expected k8stesting.ListAction, got %T", actions[0])
+		}
+		restrictions := listAction.GetListRestrictions()
+		if got := restrictions.Labels.String(); got != "scion.name" {
+			t.Errorf("List LabelSelector = %q, want %q", got, "scion.name")
+		}
+		wantField := "metadata.name=" + wantPodName
+		if got := restrictions.Fields.String(); got != wantField {
+			t.Errorf("List FieldSelector = %q, want %q", got, wantField)
+		}
+	}
+
+	// Single pod in an allowed namespace is resolved via cluster-wide List alone.
+	_, err := clientset.CoreV1().Pods("team-a").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "single-agent",
+			Namespace: "team-a",
+			Labels:    map[string]string{"scion.name": "single-agent"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientset.ClearActions()
+	gotNS, err := rt.resolveNamespace(ctx, "single-agent")
+	if err != nil {
+		t.Fatalf("resolveNamespace(single-agent) unexpected error: %v", err)
+	}
+	if gotNS != "team-a" {
+		t.Errorf("resolveNamespace(single-agent) = %q, want %q", gotNS, "team-a")
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "single-agent")
+
+	// Project-prefixed pod whose pod Name ("myproj--worker") differs from its
+	// scion.name label ("worker") resolves cleanly even alongside another pod
+	// sharing the same scion.name label in a different namespace.
+	_, err = clientset.CoreV1().Pods("team-a").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "myproj--worker",
+			Namespace: "team-a",
+			Labels:    map[string]string{"scion.name": "worker"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = clientset.CoreV1().Pods("team-b").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "otherproj--worker",
+			Namespace: "team-b",
+			Labels:    map[string]string{"scion.name": "worker"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientset.ClearActions()
+	gotNS, err = rt.resolveNamespace(ctx, "myproj--worker")
+	if err != nil {
+		t.Fatalf("resolveNamespace(myproj--worker) unexpected error: %v", err)
+	}
+	if gotNS != "team-a" {
+		t.Errorf("resolveNamespace(myproj--worker) = %q, want %q", gotNS, "team-a")
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "myproj--worker")
+
+	// Same project-prefixed pod name in a second namespace triggers ambiguity detection.
+	_, err = clientset.CoreV1().Pods("team-c").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "myproj--worker",
+			Namespace: "team-c",
+			Labels:    map[string]string{"scion.name": "worker"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientset.ClearActions()
+	if _, err := rt.resolveNamespace(ctx, "myproj--worker"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("resolveNamespace(myproj--worker) err = %v, want ambiguity error", err)
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "myproj--worker")
+
+	// Same pod name in a second (unlisted) namespace triggers ambiguity detection
+	// via the single cluster-wide List without per-namespace Get calls.
+	_, err = clientset.CoreV1().Pods("team-c").Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "single-agent",
+			Namespace: "team-c",
+			Labels:    map[string]string{"scion.name": "single-agent"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientset.ClearActions()
+	if _, err := rt.resolveNamespace(ctx, "single-agent"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("resolveNamespace(single-agent) err = %v, want ambiguity error", err)
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "single-agent")
+
+	// Missing pod falls back to effectiveDefaultNamespace() with a single cluster-wide List.
+	clientset.ClearActions()
+	gotNS, err = rt.resolveNamespace(ctx, "missing-agent")
+	if err != nil {
+		t.Fatalf("resolveNamespace(missing-agent) unexpected error: %v", err)
+	}
+	if gotNS != "scion-agents" {
+		t.Errorf("resolveNamespace(missing-agent) = %q, want %q", gotNS, "scion-agents")
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "missing-agent")
+
+	// List API errors (e.g. RBAC Forbidden) must be returned rather than
+	// silently falling back to effectiveDefaultNamespace().
+	clientset.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", nil)
+	})
+	clientset.ClearActions()
+	gotNS, err = rt.resolveNamespace(ctx, "myproj--worker")
+	if err == nil {
+		t.Fatalf("resolveNamespace(myproj--worker) on Forbidden returned (%q, nil), want error", gotNS)
+	}
+	if !apierrors.IsForbidden(err) {
+		t.Errorf("resolveNamespace(myproj--worker) err = %v, want wrapped Forbidden error", err)
+	}
+	if !strings.Contains(err.Error(), "myproj--worker") {
+		t.Errorf("resolveNamespace(myproj--worker) err = %v, want error referencing pod name", err)
+	}
+	assertOnlyClusterWidePodList(t, clientset.Actions(), "myproj--worker")
+}
+
+func TestKubernetesRuntime_Attach_ExplicitNamespaceSkipsEmptyPodNamespace(t *testing.T) {
+	rt, clientset, _ := newNamespaceTestRuntime("scion-agents", []string{"team-b"}, false, false)
+	ctx := context.Background()
+
+	// Return a pod with empty ObjectMeta.Namespace from the default namespace
+	// and a pod with explicit Namespace "team-b" from team-b so Attach sees an
+	// AgentInfo whose Kubernetes.Namespace is "".
+	clientset.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		switch action.GetNamespace() {
+		case "scion-agents":
+			return true, &corev1.PodList{
+				Items: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "agent-1",
+						Namespace: "",
+						Labels:    map[string]string{"scion.name": "agent-1"},
+					},
+					Status: corev1.PodStatus{Phase: corev1.PodPending},
+				}},
+			}, nil
+		case "team-b":
+			return true, &corev1.PodList{
+				Items: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "agent-b",
+						Namespace: "team-b",
+						Labels:    map[string]string{"scion.name": "agent-b"},
+					},
+					Status: corev1.PodStatus{Phase: corev1.PodPending},
+				}},
+			}, nil
+		default:
+			return true, &corev1.PodList{}, nil
+		}
+	})
+
+	// Explicit non-default namespace must NOT match an agent with empty Kubernetes.Namespace.
+	if err := rt.Attach(ctx, "team-b/agent-1"); err == nil || !strings.Contains(err.Error(), "pod not found") {
+		t.Errorf("Attach(team-b/agent-1) err = %v, want pod not found", err)
+	}
+
+	// Explicit default namespace matches the agent whose Kubernetes.Namespace is empty
+	// (stops at the PodPending "is not running" check, proving it matched).
+	if err := rt.Attach(ctx, "scion-agents/agent-1"); err == nil || !strings.Contains(err.Error(), "is not running") {
+		t.Errorf("Attach(scion-agents/agent-1) err = %v, want is not running (matched)", err)
+	}
+
+	// Explicit namespace matching Kubernetes.Namespace matches normally.
+	if err := rt.Attach(ctx, "team-b/agent-b"); err == nil || !strings.Contains(err.Error(), "is not running") {
+		t.Errorf("Attach(team-b/agent-b) err = %v, want is not running (matched)", err)
+	}
+
+	// Verify agentNamespace falls back to effectiveDefaultNamespace() for nil or empty metadata.
+	if got := rt.agentNamespace(api.AgentInfo{}); got != "scion-agents" {
+		t.Errorf("agentNamespace(nil Kubernetes) = %q, want %q", got, "scion-agents")
+	}
+	if got := rt.agentNamespace(api.AgentInfo{Kubernetes: &api.AgentK8sMetadata{}}); got != "scion-agents" {
+		t.Errorf("agentNamespace(empty Namespace) = %q, want %q", got, "scion-agents")
+	}
+	if got := rt.agentNamespace(api.AgentInfo{Kubernetes: &api.AgentK8sMetadata{Namespace: "team-b"}}); got != "team-b" {
+		t.Errorf("agentNamespace(team-b) = %q, want %q", got, "team-b")
+	}
+}

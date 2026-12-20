@@ -1,0 +1,6 @@
+{
+  "description": "Invalid trajectories document with non-contiguous step_id sequence (1 -> 3).",
+  "rules": [
+    "non-contiguous-step-id"
+  ]
+}

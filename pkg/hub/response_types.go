@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -257,7 +258,8 @@ func (p *ProjectWithCapabilities) UnmarshalJSON(data []byte) error {
 // TemplateWithCapabilities wraps a store.Template with capability annotations.
 type TemplateWithCapabilities struct {
 	store.Template
-	Cap *Capabilities `json:"_capabilities,omitempty"`
+	Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+	AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 }
 
 // HarnessConfigWithCapabilities wraps a store.HarnessConfig with capability annotations.
@@ -273,10 +275,12 @@ func (t TemplateWithCapabilities) MarshalJSON() ([]byte, error) {
 	type TemplateAlias store.Template
 	return json.Marshal(&struct {
 		TemplateAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+		AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 	}{
 		TemplateAlias: TemplateAlias(t.Template),
 		Cap:           t.Cap,
+		AvatarPreview: t.AvatarPreview,
 	})
 }
 
@@ -287,7 +291,8 @@ func (t *TemplateWithCapabilities) UnmarshalJSON(data []byte) error {
 	type TemplateAlias store.Template
 	aux := &struct {
 		*TemplateAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+		AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 	}{
 		TemplateAlias: (*TemplateAlias)(&t.Template),
 	}
@@ -295,6 +300,7 @@ func (t *TemplateWithCapabilities) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	t.Cap = aux.Cap
+	t.AvatarPreview = aux.AvatarPreview
 	return nil
 }
 

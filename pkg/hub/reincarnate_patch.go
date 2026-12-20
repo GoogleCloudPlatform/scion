@@ -104,7 +104,7 @@ func validateReincarnatePatchRequest(w http.ResponseWriter, req ReincarnateAgent
 	}
 	if req.HarnessAuth != "" {
 		switch req.HarnessAuth {
-		case "api-key", "oauth-token", "auth-file", "vertex-ai":
+		case "api-key", "oauth-token", "auth-file", "vertex-ai", "bedrock":
 		case harness.AuthTypeNone:
 			// Only with a harness switch: the explicit way to run the new
 			// harness without credentials (ptone/scion#7757 §3.3.4).
@@ -113,7 +113,7 @@ func validateReincarnatePatchRequest(w http.ResponseWriter, req ReincarnateAgent
 				return false
 			}
 		default:
-			ValidationError(w, fmt.Sprintf("invalid harnessAuth %q: must be one of api-key, oauth-token, auth-file, vertex-ai", req.HarnessAuth), nil)
+			ValidationError(w, fmt.Sprintf("invalid harnessAuth %q: must be one of api-key, oauth-token, auth-file, vertex-ai, bedrock", req.HarnessAuth), nil)
 			return false
 		}
 	}

@@ -115,6 +115,7 @@ export function forceDeleteHeldConfirmMessage(agentName: string): string {
 const FORCE_CONFIRM_OPTIONS = {
   title: 'Force Delete',
   confirmText: 'Force Delete',
+  focusCancel: true,
   variant: 'danger',
 } as const;
 
@@ -190,7 +191,10 @@ export async function runAgentDelete(opts: AgentDeleteOptions): Promise<AgentDel
   } else if (
     opts.confirm !== false &&
     !opts.event?.altKey &&
-    !(await showConfirm(`Are you sure you want to delete agent "${name}"?`))
+    !(await showConfirm(`Are you sure you want to delete agent "${name}"?`, {
+      confirmText: 'Delete',
+      focusCancel: true,
+    }))
   ) {
     return { kind: 'cancelled' };
   }

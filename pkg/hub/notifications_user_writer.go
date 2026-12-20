@@ -48,6 +48,7 @@ var userNoticeKinds = map[string]string{
 	store.NotificationKindDecisionsWaiting:      store.NotificationResourceDecisions,
 	store.NotificationKindTriggerFireFailed:     store.NotificationResourceTrigger,
 	store.NotificationKindBudgetThreshold:       store.NotificationResourceBudget,
+	store.NotificationKindScheduleWakeFailed:    store.NotificationResourceScheduledEvent,
 }
 
 // userNotice is a hub-authored notification to one user. Kind, ResourceType

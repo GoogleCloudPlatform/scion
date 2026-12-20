@@ -1,0 +1,6 @@
+{
+  "description": "Invalid TrajectoryEvent whose branch.after_event_id does not reference an earlier event in the same trajectory.",
+  "rules": [
+    "invalid-branch"
+  ]
+}

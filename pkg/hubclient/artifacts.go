@@ -68,6 +68,10 @@ type ArtifactService interface {
 	// FinalizeVersion makes pending version seq ready and current.
 	FinalizeVersion(ctx context.Context, id string, seq int) (*ArtifactResponse, error)
 
+	// FinalizeAppVersion makes pending version seq ready and current with
+	// explicit interactive app opt-in ({"app": true}).
+	FinalizeAppVersion(ctx context.Context, id string, seq int) (*ArtifactResponse, error)
+
 	// FinalizeReview finalizes pending review version seq, naming base, the
 	// version the review was started from. The hub refuses it with 409
 	// stale_review unless base is still the current version.
@@ -170,6 +174,10 @@ type ArtifactService interface {
 	CreateHTMLPending(ctx context.Context, id string, req *CreateHTMLPendingRequest) (*HTMLPendingItem, error)
 	SubmitHTMLDiscussion(ctx context.Context, id string, req *SubmitHTMLDiscussionRequest) (*SubmitHTMLDiscussionResponse, error)
 	AssociateHTMLThreadTag(ctx context.Context, id, threadID string, req *AssociateHTMLThreadTagRequest) (*AssociateHTMLThreadTagResponse, error)
+
+	// Interactive artifact app operations (ptone/scion#12159).
+	GetAppRequest(ctx context.Context, id, requestID string) (*ArtifactAppRequest, error)
+	RespondAppRequest(ctx context.Context, id, requestID string, req *ArtifactAppRespondRequest) (*ArtifactAppRespondReceipt, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.

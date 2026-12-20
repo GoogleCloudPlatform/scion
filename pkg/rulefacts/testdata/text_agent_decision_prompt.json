@@ -1,6 +1,6 @@
 {
   "name": "text_agent_decision_prompt",
-  "schema_version": 1,
+  "schema_version": 2,
   "facts": {
     "message": {
       "id": "msg-text-decision-1",
@@ -288,6 +288,10 @@
         "slug": "dev-worker"
       },
       "message": {
+        "addressee": {
+          "agent_ids": [],
+          "basis": "none"
+        },
         "artifact_count": 0,
         "attachment_count": 0,
         "body": "Choose staging or canary.",

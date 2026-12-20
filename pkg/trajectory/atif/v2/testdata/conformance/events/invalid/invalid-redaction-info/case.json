@@ -1,0 +1,6 @@
+{
+  "description": "FieldModification.redactions requires minItems: 1 and RedactionInfo.count requires minimum: 1.",
+  "rules": [
+    "schema-violation"
+  ]
+}
