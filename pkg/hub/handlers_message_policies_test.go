@@ -1121,10 +1121,10 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		}, false, true, true, false)
 
 		// Verify pure dry-run: agent /test calls stored zero decision rows and no extra policies.
-		decList, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{ProjectID: f.project})
+		decList, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{ProjectID: f.project}, store.ListOptions{})
 		require.NoError(t, err)
 		assert.Empty(t, decList.Items, "agent dry-run /test must not persist any decision rows")
-		polList, err := f.s.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: f.project})
+		polList, err := f.s.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: f.project}, store.ListOptions{})
 		require.NoError(t, err)
 		assert.Len(t, polList.Items, 1, "agent dry-run /test must not persist any message policy rows")
 
