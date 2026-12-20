@@ -39,7 +39,9 @@ import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { guard } from 'lit/directives/guard.js';
 import { live } from 'lit/directives/live.js';
-import type { Agent } from '../../../shared/types.js';
+import type { Agent, ResolvedAgentAvatar } from '../../../shared/types.js';
+import '../avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../avatars/resolve.js';
 import type { MentionAcceptDetail } from './mention-autocomplete.js';
 import { blurElement, focusElement } from '../focus-moved.js';
 import './mention-autocomplete.js';
@@ -177,6 +179,8 @@ export interface MemberInfo {
   kind: 'user' | 'agent';
   /** Agent slug, when the roster carries it. */
   slug?: string;
+  /** Resolved agent avatar metadata from the Hub API, when present. */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 /**
@@ -789,6 +793,26 @@ export class ScionChatComposer extends LitElement {
     .destination-chip .hint {
       font-style: italic;
       opacity: 0.8;
+    }
+
+    .destination-avatar,
+    .agent-menu-avatar {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      vertical-align: middle;
+    }
+
+    .destination-avatar-fallback {
+      flex-shrink: 0;
+      font-size: var(--chat-fs-base);
+      line-height: 1;
+    }
+
+    .agent-menu-avatar-fallback {
+      flex-shrink: 0;
+      font-size: 1.1em;
+      line-height: 1;
     }
 
     .destination-chip.clickable {
@@ -1551,12 +1575,25 @@ export class ScionChatComposer extends LitElement {
     const hasAgents = agentMembers.length > 0;
 
     if (this.defaultAgent) {
-      const defaultName = this.defaultAgentMember()?.name || this.defaultAgent;
+      const defaultMember = this.defaultAgentMember();
+      const defaultName = defaultMember?.name || this.defaultAgent;
+      const resolvedAvatar = this.resolveMemberAvatar(defaultMember);
       return html`
         <sl-dropdown>
           <div class="destination-chip clickable" slot="trigger">
             <span class="arrow">&rarr;</span>
-            <span style="font-size: var(--chat-fs-base)">🤖</span>
+            ${resolvedAvatar
+              ? html`<scion-agent-avatar
+                  class="destination-avatar"
+                  family=${resolvedAvatar.family}
+                  body=${resolvedAvatar.body}
+                  finish=${resolvedAvatar.finish}
+                  placement="list"
+                  size="18"
+                  state="static"
+                  phase-seed=${defaultMember?.id || defaultName}
+                ></scion-agent-avatar>`
+              : html`<span class="destination-avatar-fallback">🤖</span>`}
             <span class="agent-name" title=${defaultName}>${defaultName}</span>
             <span class="hint">(thread default)</span>
             ${hasAgents
@@ -1593,6 +1630,19 @@ export class ScionChatComposer extends LitElement {
     return findDefaultAgent(this.defaultAgent, agents, (m) => m.name);
   }
 
+  /**
+   * Resolve a renderable avatar for an agent member using already-fetched
+   * member or agent roster metadata (never triggers network fetches).
+   */
+  private resolveMemberAvatar(member: MemberInfo | undefined) {
+    if (!member) return null;
+    const raw =
+      member.avatar ??
+      this.agents.find((a) => a.id === member.id || (member.slug && a.slug === member.slug))
+        ?.avatar;
+    return resolveRenderableAvatar(raw);
+  }
+
   /** Render the dropdown menu for selecting a default agent. */
   private renderAgentMenu(agentMembers: MemberInfo[]) {
     const current = this.defaultAgentMember();
@@ -1601,14 +1651,27 @@ export class ScionChatComposer extends LitElement {
         <sl-menu-label style="padding: 0 var(--sl-spacing-medium);"
           >Set thread default agent</sl-menu-label
         >
-        ${agentMembers.map(
-          (m) => html`
+        ${agentMembers.map((m) => {
+          const resolvedAvatar = this.resolveMemberAvatar(m);
+          return html`
             <sl-menu-item type="checkbox" value=${m.name} ?checked=${current === m}>
-              <span slot="prefix" style="font-size: 1.1em;">🤖</span>
+              ${resolvedAvatar
+                ? html`<scion-agent-avatar
+                    slot="prefix"
+                    class="agent-menu-avatar"
+                    family=${resolvedAvatar.family}
+                    body=${resolvedAvatar.body}
+                    finish=${resolvedAvatar.finish}
+                    placement="list"
+                    size="18"
+                    state="static"
+                    phase-seed=${m.id || m.name}
+                  ></scion-agent-avatar>`
+                : html`<span slot="prefix" class="agent-menu-avatar-fallback">🤖</span>`}
               ${m.name}
             </sl-menu-item>
-          `
-        )}
+          `;
+        })}
         <sl-divider></sl-divider>
         <sl-menu-item type="checkbox" value="__clear__" ?checked=${!this.defaultAgent}>
           <sl-icon slot="prefix" name="x-circle"></sl-icon>
