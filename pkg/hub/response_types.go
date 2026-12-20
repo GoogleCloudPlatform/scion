@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -257,7 +258,8 @@ func (p *ProjectWithCapabilities) UnmarshalJSON(data []byte) error {
 // TemplateWithCapabilities wraps a store.Template with capability annotations.
 type TemplateWithCapabilities struct {
 	store.Template
-	Cap *Capabilities `json:"_capabilities,omitempty"`
+	Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+	AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 }
 
 // HarnessConfigWithCapabilities wraps a store.HarnessConfig with capability annotations.

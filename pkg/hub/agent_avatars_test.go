@@ -21,12 +21,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -425,4 +427,146 @@ func TestAgentAvatars_CreateExplicitInvalidAutoAndStoreFailure(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, remaining.Items, "failed explicit avatar persistence must compensate and remove the created agent")
 	})
+}
+
+func TestAvatarPacks_TwoHubRoundTripAndPermissions(t *testing.T) {
+	ctx := context.Background()
+	hubA, _ := testServer(t)
+	hubB, storeB := testServer(t)
+
+	// Non-admin member on Hub A: admitted on catalog/export, denied (403) on admin pack routes.
+	memberUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "member-avatar@example.com",
+		DisplayName: "Member",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, hubA.store.CreateUser(ctx, memberUser))
+
+	recCat := doRequestAsUser(t, hubA, memberUser, http.MethodGet, "/api/v1/avatars/catalog", nil)
+	require.Equal(t, http.StatusOK, recCat.Code, recCat.Body.String())
+
+	recExpPB := doRequestAsUser(t, hubA, memberUser, http.MethodGet, "/api/v1/avatars/packs/pocket-bots/export", nil)
+	require.Equal(t, http.StatusOK, recExpPB.Code, recExpPB.Body.String())
+	assert.Contains(t, recExpPB.Body.String(), `"pack_id":"pocket-bots"`)
+
+	recAdminDenied := doRequestAsUser(t, hubA, memberUser, http.MethodGet, "/api/v1/admin/avatar-packs", nil)
+	assert.Equal(t, http.StatusForbidden, recAdminDenied.Code)
+
+	recStageDenied := doRequestAsUser(t, hubA, memberUser, http.MethodPost, "/api/v1/admin/avatar-packs/stage", map[string]any{})
+	assert.Equal(t, http.StatusForbidden, recStageDenied.Code)
+
+	recInstallDenied := doRequestAsUser(t, hubA, memberUser, http.MethodPost, "/api/v1/admin/avatar-packs/install", map[string]any{"stageId": "x"})
+	assert.Equal(t, http.StatusForbidden, recInstallDenied.Code)
+
+	recDeleteDenied := doRequestAsUser(t, hubA, memberUser, http.MethodDelete, "/api/v1/admin/avatar-packs/field-notes?version=1.0.0", nil)
+	assert.Equal(t, http.StatusForbidden, recDeleteDenied.Code)
+
+	// Stage & install custom family pack (non-visor face + omitted gesture) on Hub A.
+	fieldNotesJSON := json.RawMessage(`{
+		"format_version": 1,
+		"pack_id": "field-notes",
+		"content_version": "1.0.0",
+		"kind": "family",
+		"display_name": "Field Notes",
+		"author": "Scion Studio",
+		"license": "Apache-2.0",
+		"palettes": [{
+			"id": "moss",
+			"label": "Moss",
+			"light": "#b7e4c7",
+			"enamel": "#52b788",
+			"shadow": "#2d6a4f",
+			"rim": "#1b4332",
+			"eyes": "#d8f3dc",
+			"gradients": {
+				"case": [
+					{"offset": 0, "color": "#b7e4c7", "opacity": 1},
+					{"offset": 1, "color": "#2d6a4f", "opacity": 1}
+				]
+			}
+		}],
+		"bodies": [{
+			"id": "moss-critter",
+			"name": "Moss Critter",
+			"default_palette": "moss",
+			"expression": "round",
+			"pale": false,
+			"face": {"x": 28, "y": 42, "width": 44, "height": 24, "rx": 8, "panel": "none", "pigment": "rim"},
+			"shell": [{"kind": "circle", "cx": 50, "cy": 54, "r": 30, "fill": "@case"}]
+		}]
+	}`)
+
+	recStageA := doRequest(t, hubA, http.MethodPost, "/api/v1/admin/avatar-packs/stage", fieldNotesJSON)
+	require.Equal(t, http.StatusOK, recStageA.Code, recStageA.Body.String())
+	var stageA avatars.StageResult
+	require.NoError(t, json.Unmarshal(recStageA.Body.Bytes(), &stageA))
+	require.True(t, stageA.Valid)
+	require.NotEmpty(t, stageA.StageID)
+
+	recInstA := doRequest(t, hubA, http.MethodPost, "/api/v1/admin/avatar-packs/install", map[string]string{"stageId": stageA.StageID})
+	require.Equal(t, http.StatusCreated, recInstA.Code, recInstA.Body.String())
+
+	// Export from Hub A and stage -> install into Hub B.
+	recExpA := doRequest(t, hubA, http.MethodGet, "/api/v1/avatars/packs/field-notes/export?version=1.0.0", nil)
+	require.Equal(t, http.StatusOK, recExpA.Code, recExpA.Body.String())
+
+	recStageB := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/stage", json.RawMessage(recExpA.Body.Bytes()))
+	require.Equal(t, http.StatusOK, recStageB.Code, recStageB.Body.String())
+	var stageB avatars.StageResult
+	require.NoError(t, json.Unmarshal(recStageB.Body.Bytes(), &stageB))
+	require.True(t, stageB.Valid)
+	assert.Equal(t, stageA.ContentHash, stageB.ContentHash)
+
+	recInstB := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/install", map[string]string{"stageId": stageB.StageID})
+	require.Equal(t, http.StatusCreated, recInstB.Code, recInstB.Body.String())
+
+	// Duplicate import on Hub B is idempotent (200 OK).
+	recStageDup := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/stage", json.RawMessage(recExpA.Body.Bytes()))
+	require.Equal(t, http.StatusOK, recStageDup.Code)
+	var stageDup avatars.StageResult
+	require.NoError(t, json.Unmarshal(recStageDup.Body.Bytes(), &stageDup))
+	assert.True(t, stageDup.Duplicate)
+	recInstDup := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/install", map[string]string{"stageId": stageDup.StageID})
+	require.Equal(t, http.StatusOK, recInstDup.Code)
+
+	// Malicious payload returns 400 and leaves Hub B catalog intact.
+	recMal := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/stage", json.RawMessage(`{"format_version":1,"pack_id":"evil","content_version":"1.0.0","display_name":"<script>alert(1)</script>","author":"x","license":"MIT","palettes":[],"bodies":[]}`))
+	assert.Equal(t, http.StatusBadRequest, recMal.Code)
+
+	// Conflicting content for (field-notes, 1.0.0) returns 409.
+	conflictJSON := json.RawMessage(strings.Replace(string(fieldNotesJSON), "Field Notes", "Tampered Pack", 1))
+	recConflict := doRequest(t, hubB, http.MethodPost, "/api/v1/admin/avatar-packs/stage", conflictJSON)
+	assert.Equal(t, http.StatusConflict, recConflict.Code)
+
+	// Template preview surfaces warnings for a missing optional pack reference.
+	missingTpl := &store.Template{
+		ID:      uuid.NewString(),
+		Name:    "missing-avatar-tpl",
+		Slug:    "missing-avatar-tpl",
+		Harness: "generic",
+		Scope:   "global",
+		Status:  store.TemplateStatusActive,
+		AgentConfig: &api.ScionConfig{
+			Avatar: &api.TemplateAvatarConfig{
+				Family:  "not-installed",
+				Version: "1.0.0",
+				Body:    "ghost",
+				Palette: "mist",
+			},
+		},
+	}
+	require.NoError(t, storeB.CreateTemplate(ctx, missingTpl))
+
+	recTplPreview := doRequest(t, hubB, http.MethodGet, "/api/v1/templates/"+missingTpl.ID, nil)
+	require.Equal(t, http.StatusOK, recTplPreview.Code, recTplPreview.Body.String())
+	var tplResp struct {
+		AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview"`
+	}
+	require.NoError(t, json.Unmarshal(recTplPreview.Body.Bytes(), &tplResp))
+	require.NotNil(t, tplResp.AvatarPreview)
+	assert.Nil(t, tplResp.AvatarPreview.Resolved)
+	require.NotEmpty(t, tplResp.AvatarPreview.Warnings)
+	assert.Contains(t, tplResp.AvatarPreview.Warnings[0], "not-installed@1.0.0")
 }

@@ -3718,6 +3718,11 @@ func (s *Server) createAgentInProject(
 			})
 			return
 		}
+	} else if resolvedTemplate != nil && resolvedTemplate.AgentConfig != nil && resolvedTemplate.AgentConfig.Avatar != nil && s.avatarService != nil {
+		if _, _, err := s.avatarService.ApplyTemplateAvatar(ctx, agent.ProjectID, agent.ID, createdBy, resolvedTemplate.AgentConfig.Avatar); err != nil {
+			slog.WarnContext(ctx, "agent create: template avatar application failed; falling back to Hub assignment",
+				"agent_id", agent.ID, "template", resolvedTemplate.Slug, "error", err)
+		}
 	}
 	agent.Avatar = resolveAgentAvatar(ctx, s, agent)
 

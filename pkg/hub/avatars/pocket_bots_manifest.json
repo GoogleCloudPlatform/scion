@@ -1,0 +1,1945 @@
+{
+  "format_version": 1,
+  "pack_id": "pocket-bots",
+  "content_version": "1",
+  "kind": "family",
+  "display_name": "Pocket Bots",
+  "description": "Built-in Scion Pocket Bots family: 20 distinct robot silhouettes across 5 curated enamel finishes.",
+  "author": "Scion",
+  "license": "Apache-2.0",
+  "credits": "Original vector silhouettes and finishes designed for Scion.",
+  "palettes": [
+    {
+      "id": "jade",
+      "label": "Jade",
+      "light": "#cbffda",
+      "enamel": "#59c49d",
+      "shadow": "#238078",
+      "rim": "#164d50",
+      "eyes": "#ccffb3"
+    },
+    {
+      "id": "copper",
+      "label": "Copper",
+      "light": "#ffe0a9",
+      "enamel": "#ed9767",
+      "shadow": "#b9563f",
+      "rim": "#77372e",
+      "eyes": "#ffe3a1"
+    },
+    {
+      "id": "sky",
+      "label": "Sky",
+      "light": "#d8f6ff",
+      "enamel": "#74b9e8",
+      "shadow": "#4174b0",
+      "rim": "#2e4776",
+      "eyes": "#91f6ff"
+    },
+    {
+      "id": "iris",
+      "label": "Iris",
+      "light": "#f2ddff",
+      "enamel": "#b193e4",
+      "shadow": "#7852a9",
+      "rim": "#4b397b",
+      "eyes": "#f9caff"
+    },
+    {
+      "id": "honey",
+      "label": "Honey",
+      "light": "#fff5b2",
+      "enamel": "#f8c349",
+      "shadow": "#d1812d",
+      "rim": "#945126",
+      "eyes": "#fff5a6"
+    }
+  ],
+  "bodies": [
+    {
+      "id": "pip",
+      "name": "Pip",
+      "default_palette": "jade",
+      "description": "Spring antenna · round screen",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 26,
+        "y": 33,
+        "width": 48,
+        "height": 34,
+        "rx": 13
+      },
+      "shell": [
+        {
+          "kind": "rect",
+          "x": 19,
+          "y": 23,
+          "width": 62,
+          "height": 57,
+          "rx": 20,
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        },
+        {
+          "kind": "path",
+          "detail": true,
+          "flat_only": true,
+          "d": "M19 60Q50 77 81 60V65Q81 80 62 80H38Q19 80 19 65Z",
+          "fill": "@trim"
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "line-path",
+          "part": "antenna",
+          "d": "M50 23V12",
+          "stroke": "shadow",
+          "stroke_width": 4
+        },
+        {
+          "kind": "circle",
+          "part": "antenna",
+          "cx": 50,
+          "cy": 10,
+          "r": 5,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "circle",
+          "hero_only": true,
+          "part": "antenna",
+          "cx": 48.6,
+          "cy": 8.5,
+          "r": 1.6,
+          "fill": "highlight"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 11,
+              "y": 41,
+              "width": 12,
+              "height": 24,
+              "rx": 5,
+              "fill": "@trim"
+            },
+            {
+              "kind": "line-path",
+              "detail": true,
+              "hero_only": true,
+              "d": "M14 48V54",
+              "stroke": "highlight",
+              "stroke_width": 1.6,
+              "opacity": 0.75
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M23 39Q25 26 40 26H58",
+          "stroke": "highlight",
+          "stroke_width": 2.2,
+          "opacity": 0.85
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "flat_only": true,
+          "d": "M33 28H49",
+          "stroke": "light",
+          "stroke_width": 3
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "d": "M44 74H56",
+          "stroke": "rim",
+          "stroke_width": 2.8
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "detail": true,
+              "hero_only": true,
+              "cx": 40,
+              "cy": 74,
+              "r": 1.4,
+              "fill": "eyes"
+            }
+          ]
+        }
+      ],
+      "gesture": {
+        "part": "antenna",
+        "preset": "antenna-flex",
+        "origin": "50px 23px",
+        "summary": "Spring antenna flexes on each landing"
+      }
+    },
+    {
+      "id": "mox",
+      "name": "Mox",
+      "default_palette": "copper",
+      "description": "Beveled casing · warm display",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 22,
+        "y": 35,
+        "width": 56,
+        "height": 36,
+        "rx": 9
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M22 18H78L89 38V72L72 86H28L11 72V38Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        },
+        {
+          "kind": "path",
+          "detail": true,
+          "flat_only": true,
+          "d": "M22 18H78L85 31H15Z",
+          "fill": "light",
+          "opacity": 0.28
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "rect",
+          "part": "top-cap",
+          "x": 38,
+          "y": 10,
+          "width": 24,
+          "height": 11,
+          "rx": 4,
+          "fill": "@trim"
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M20 27L24 21H51",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 17,
+              "cy": 51,
+              "r": 2.6,
+              "fill": "@lamp"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 40,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 46,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 52,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 58,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "top-cap",
+        "preset": "cap-bob",
+        "origin": "50px 18px",
+        "summary": "Top cap bobs in sync with the bounce"
+      }
+    },
+    {
+      "id": "dot",
+      "name": "Dot",
+      "default_palette": "sky",
+      "description": "Twin feelers · capsule shell",
+      "expression": "round",
+      "pale": true,
+      "face": {
+        "x": 22,
+        "y": 37,
+        "width": 56,
+        "height": 34,
+        "rx": 16
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M12 53C12 31 31 24 50 24S88 31 88 53S68 82 50 82S12 75 12 53Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "feelers",
+          "primitives": [
+            {
+              "kind": "line-path",
+              "d": "M27 33L15 17",
+              "stroke": "metal",
+              "stroke_width": 3.8
+            },
+            {
+              "kind": "circle",
+              "cx": 15,
+              "cy": 17,
+              "r": 5,
+              "fill": "@lamp"
+            },
+            {
+              "kind": "circle",
+              "hero_only": true,
+              "cx": 13.6,
+              "cy": 15.4,
+              "r": 1.6,
+              "fill": "highlight"
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M29 31Q39 26 51 27",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "gesture": {
+        "part": "feelers",
+        "preset": "feeler-wiggle",
+        "origin": "27px 33px",
+        "summary": "Twin feelers wiggle symmetrically"
+      }
+    },
+    {
+      "id": "bit",
+      "name": "Bit",
+      "default_palette": "iris",
+      "description": "Stackable chassis · pixel eyes",
+      "expression": "square",
+      "pale": false,
+      "face": {
+        "x": 21,
+        "y": 34,
+        "width": 58,
+        "height": 39,
+        "rx": 9
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M13 35L26 22H74L87 35V72L74 84H26L13 72Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "rect",
+          "x": 34,
+          "y": 13,
+          "width": 32,
+          "height": 13,
+          "rx": 5,
+          "fill": "@trim"
+        },
+        {
+          "kind": "circle",
+          "detail": true,
+          "cx": 50,
+          "cy": 18,
+          "r": 3,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "mirror",
+          "mirror_part": "ears",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 8,
+              "y": 46,
+              "width": 10,
+              "height": 16,
+              "rx": 4,
+              "fill": "@case",
+              "stroke": "shadow",
+              "stroke_width": 0.9
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M18 35L28 25H40",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 41,
+          "y": 78,
+          "width": 18,
+          "height": 2,
+          "rx": 1,
+          "fill": "highlight"
+        }
+      ],
+      "gesture": {
+        "part": "ears",
+        "preset": "ear-pop",
+        "origin": "18px 54px",
+        "summary": "Side ear modules pop outward and back"
+      }
+    },
+    {
+      "id": "rover",
+      "name": "Rover",
+      "default_palette": "honey",
+      "description": "Tracked treads · whip antenna",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 24,
+        "y": 36,
+        "width": 52,
+        "height": 32,
+        "rx": 10
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M14 66V43Q14 27 32 27H68Q86 27 86 43V66L77 77H23Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 10,
+              "y": 65,
+              "width": 23,
+              "height": 21,
+              "rx": 6,
+              "fill": "@glass"
+            },
+            {
+              "kind": "rect",
+              "detail": true,
+              "x": 13,
+              "y": 74,
+              "width": 17,
+              "height": 5,
+              "rx": 2,
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "line-path",
+          "part": "antenna",
+          "d": "M66 30L73 14",
+          "stroke": "metal",
+          "stroke_width": 3.8
+        },
+        {
+          "kind": "circle",
+          "part": "antenna",
+          "cx": 73,
+          "cy": 14,
+          "r": 5,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "circle",
+          "hero_only": true,
+          "part": "antenna",
+          "cx": 71.6,
+          "cy": 12.4,
+          "r": 1.6,
+          "fill": "highlight"
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "rect",
+          "x": 11,
+          "y": 68,
+          "width": 78,
+          "height": 8,
+          "rx": 4,
+          "fill": "@trim"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "detail": true,
+              "x": 17,
+              "y": 70,
+              "width": 10,
+              "height": 3,
+              "rx": 1.5,
+              "fill": "highlight"
+            }
+          ]
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M22 35Q25 30 35 30",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "gesture": {
+        "part": "antenna",
+        "preset": "antenna-whip",
+        "origin": "66px 30px",
+        "summary": "Rear whip antenna sways with momentum"
+      }
+    },
+    {
+      "id": "bell",
+      "name": "Bell",
+      "default_palette": "iris",
+      "description": "Bell dome · swinging clapper",
+      "expression": "smile",
+      "pale": false,
+      "face": {
+        "x": 29,
+        "y": 35,
+        "width": 42,
+        "height": 33,
+        "rx": 15
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M16 70Q22 65 23 39Q25 16 50 16Q75 16 77 39Q78 65 84 70L87 79H13Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 15,
+          "r": 7,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "circle",
+          "part": "clapper",
+          "cx": 50,
+          "cy": 80,
+          "r": 8,
+          "fill": "@trim"
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "rect",
+          "x": 11,
+          "y": 73,
+          "width": 78,
+          "height": 8,
+          "rx": 4,
+          "fill": "@trim"
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M29 31Q34 21 46 20",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "gesture": {
+        "part": "clapper",
+        "preset": "bell-swing",
+        "origin": "50px 73px",
+        "summary": "Lower clapper swings like a ringing bell"
+      }
+    },
+    {
+      "id": "fin",
+      "name": "Fin",
+      "default_palette": "jade",
+      "description": "Dorsal crest · fanning side fins",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 27,
+        "y": 37,
+        "width": 46,
+        "height": 33,
+        "rx": 12
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M18 53Q18 24 50 24Q82 24 82 53Q82 78 50 84Q18 78 18 53Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "side-fins",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M25 43L4 29L9 61L24 70Z",
+              "fill": "@trim"
+            },
+            {
+              "kind": "path",
+              "detail": true,
+              "d": "M21 46L8 36L12 50Z",
+              "fill": "@case"
+            }
+          ]
+        },
+        {
+          "kind": "path",
+          "d": "M35 28Q45 10 63 9L58 28Z",
+          "fill": "@trim"
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M32 32Q39 27 48 27",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 43,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 49,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 55,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "side-fins",
+        "preset": "fins-fan",
+        "origin": "25px 50px",
+        "summary": "Side fins fan outward and tuck back in"
+      }
+    },
+    {
+      "id": "relay",
+      "name": "Relay",
+      "default_palette": "sky",
+      "description": "Tall transceiver · signal wand",
+      "expression": "square",
+      "pale": false,
+      "face": {
+        "x": 30,
+        "y": 31,
+        "width": 40,
+        "height": 37,
+        "rx": 6
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M26 17H66L78 29V77L66 89H34L22 77V24Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "line-path",
+          "part": "antenna",
+          "d": "M32 24L26 10",
+          "stroke": "metal",
+          "stroke_width": 3.8
+        },
+        {
+          "kind": "circle",
+          "part": "antenna",
+          "cx": 26,
+          "cy": 10,
+          "r": 5,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "circle",
+          "hero_only": true,
+          "part": "antenna",
+          "cx": 24.6,
+          "cy": 8.4,
+          "r": 1.6,
+          "fill": "highlight"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 13,
+              "y": 40,
+              "width": 12,
+              "height": 25,
+              "rx": 4,
+              "fill": "@trim"
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M26 27V21H48",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 33,
+          "y": 74,
+          "width": 34,
+          "height": 7,
+          "rx": 2,
+          "fill": "@trim"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 39,
+          "y": 75,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 45,
+          "y": 75,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 51,
+          "y": 75,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "circle",
+          "detail": true,
+          "cx": 61,
+          "cy": 77.5,
+          "r": 2,
+          "fill": "@lamp"
+        }
+      ],
+      "gesture": {
+        "part": "antenna",
+        "preset": "dish-ping",
+        "origin": "32px 24px",
+        "summary": "Signal wand rocks back and forth as it pings"
+      }
+    },
+    {
+      "id": "skiff",
+      "name": "Skiff",
+      "default_palette": "copper",
+      "description": "Glass canopy · twin winglets",
+      "expression": "lens",
+      "pale": false,
+      "face": {
+        "x": 22,
+        "y": 38,
+        "width": 56,
+        "height": 30,
+        "rx": 14
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M8 57L26 34Q50 25 74 34L92 57L82 72Q50 86 18 72Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "path",
+          "d": "M28 38Q30 12 50 12Q70 12 72 38Z",
+          "fill": "@glass"
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M36 24Q39 18 48 17",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "thrusters",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M8 50L22 59L12 68L4 60Z",
+              "fill": "@trim"
+            },
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 12,
+              "cy": 59,
+              "r": 3,
+              "fill": "@lamp"
+            }
+          ]
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M36 34L54 32",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "gesture": {
+        "part": "thrusters",
+        "preset": "thruster-flare",
+        "origin": "18px 59px",
+        "summary": "Winglet thrusters tilt outward on each pulse"
+      }
+    },
+    {
+      "id": "bolt",
+      "name": "Bolt",
+      "default_palette": "honey",
+      "description": "Hexagonal armor · riveted brow",
+      "expression": "square",
+      "pale": false,
+      "face": {
+        "x": 24,
+        "y": 30,
+        "width": 52,
+        "height": 41,
+        "rx": 10
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M48 9L81 23L90 56L70 83L50 91L30 83L10 56L19 23Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [],
+      "front_accessories": [
+        {
+          "kind": "path",
+          "part": "crest",
+          "d": "M19 23L48 9L81 23L48 19Z",
+          "fill": "@trim"
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M15 54L22 28",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 18,
+              "cy": 54,
+              "r": 2.8,
+              "fill": "metal"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 43,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 49,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 55,
+          "y": 76,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "crest",
+        "preset": "crest-pulse",
+        "origin": "50px 18px",
+        "summary": "Crown crest dips and pulses energetically"
+      }
+    },
+    {
+      "id": "otto",
+      "name": "Otto",
+      "default_palette": "sky",
+      "description": "Circular hull · twin lens eyes",
+      "expression": "lens",
+      "pale": false,
+      "face": {
+        "x": 25,
+        "y": 30,
+        "width": 50,
+        "height": 42,
+        "rx": 21
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M14 50A36 36 0 1 1 86 50A36 36 0 1 1 14 50Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "ear-cups",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 7,
+              "y": 37,
+              "width": 15,
+              "height": 26,
+              "rx": 7,
+              "fill": "@trim"
+            },
+            {
+              "kind": "rect",
+              "detail": true,
+              "x": 10,
+              "y": 41,
+              "width": 4,
+              "height": 14,
+              "rx": 2,
+              "fill": "@case"
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M26 29Q33 19 49 17",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "circle",
+          "detail": true,
+          "cx": 50,
+          "cy": 79,
+          "r": 3.6,
+          "fill": "@lamp"
+        }
+      ],
+      "gesture": {
+        "part": "ear-cups",
+        "preset": "ear-tilt",
+        "origin": "18px 50px",
+        "summary": "Side ear cups rock gently on their axle"
+      }
+    },
+    {
+      "id": "tug",
+      "name": "Tug",
+      "default_palette": "jade",
+      "description": "Utility carry-handle · sturdy feet",
+      "expression": "square",
+      "pale": false,
+      "face": {
+        "x": 22,
+        "y": 37,
+        "width": 56,
+        "height": 32,
+        "rx": 6
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M20 25H80Q88 25 88 33V72Q88 80 80 80H20Q12 80 12 72V33Q12 25 20 25Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "rect",
+          "part": "handle",
+          "x": 30,
+          "y": 10,
+          "width": 40,
+          "height": 22,
+          "rx": 7,
+          "fill": "@trim"
+        },
+        {
+          "kind": "rect",
+          "part": "handle",
+          "x": 36,
+          "y": 16,
+          "width": 28,
+          "height": 14,
+          "rx": 4,
+          "fill": "@light"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 20,
+              "y": 76,
+              "width": 17,
+              "height": 10,
+              "rx": 3,
+              "fill": "@glass"
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M18 33Q18 29 25 29H51",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 9,
+              "y": 44,
+              "width": 10,
+              "height": 19,
+              "rx": 3,
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 40,
+          "y": 73,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 46,
+          "y": 73,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 52,
+          "y": 73,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 58,
+          "y": 73,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "handle",
+        "preset": "handle-rock",
+        "origin": "50px 25px",
+        "summary": "Top carry handle rocks side to side"
+      }
+    },
+    {
+      "id": "luma",
+      "name": "Luma",
+      "default_palette": "iris",
+      "description": "Lantern pyramid · brow beacon",
+      "expression": "round",
+      "pale": true,
+      "face": {
+        "x": 26,
+        "y": 42,
+        "width": 48,
+        "height": 32,
+        "rx": 14
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M50 9Q58 9 67 25L86 58Q95 79 72 83H28Q5 79 14 58L33 25Q42 9 50 9Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M30 39L42 19",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "circle",
+          "part": "beacon",
+          "cx": 50,
+          "cy": 29,
+          "r": 6,
+          "fill": "@trim"
+        },
+        {
+          "kind": "circle",
+          "part": "beacon",
+          "cx": 50,
+          "cy": 29,
+          "r": 3.5,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 20,
+              "cy": 68,
+              "r": 2.4,
+              "fill": "highlight"
+            }
+          ]
+        }
+      ],
+      "gesture": {
+        "part": "beacon",
+        "preset": "beacon-glow",
+        "origin": "50px 29px",
+        "summary": "Forehead beacon pulses smoothly"
+      }
+    },
+    {
+      "id": "scout",
+      "name": "Scout",
+      "default_palette": "copper",
+      "description": "Pointed ears · smiling screen",
+      "expression": "smile",
+      "pale": false,
+      "face": {
+        "x": 24,
+        "y": 36,
+        "width": 52,
+        "height": 36,
+        "rx": 14
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M16 35L10 12L37 26Q50 22 63 26L90 12L84 35V63Q84 79 50 87Q16 79 16 63Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [],
+      "front_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "ears",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M16 19L31 27L20 33Z",
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "line-path",
+              "detail": true,
+              "hero_only": true,
+              "d": "M19 39V49",
+              "stroke": "highlight",
+              "stroke_width": 2.5,
+              "opacity": 0.78
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 42,
+          "y": 77,
+          "width": 16,
+          "height": 3,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "ears",
+        "preset": "ear-perk",
+        "origin": "24px 28px",
+        "summary": "Inner ear accents perk and twitch attentively"
+      }
+    },
+    {
+      "id": "atlas",
+      "name": "Atlas",
+      "default_palette": "honey",
+      "description": "Hard-hat brim · crest ridge",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 24,
+        "y": 42,
+        "width": 52,
+        "height": 32,
+        "rx": 9
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M13 48Q13 14 50 14Q87 14 87 48L79 77L66 84H34L21 77Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [],
+      "front_accessories": [
+        {
+          "kind": "rect",
+          "part": "visor-brim",
+          "x": 7,
+          "y": 33,
+          "width": 86,
+          "height": 9,
+          "rx": 4,
+          "fill": "@trim"
+        },
+        {
+          "kind": "rect",
+          "part": "visor-brim",
+          "x": 44,
+          "y": 11,
+          "width": 12,
+          "height": 25,
+          "rx": 4,
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 0.9
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M21 29Q27 19 38 18",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "detail": true,
+              "x": 14,
+              "y": 55,
+              "width": 7,
+              "height": 12,
+              "rx": 2,
+              "fill": "metal"
+            }
+          ]
+        }
+      ],
+      "gesture": {
+        "part": "visor-brim",
+        "preset": "brim-nod",
+        "origin": "50px 36px",
+        "summary": "Helmet brim gives a steady nod"
+      }
+    },
+    {
+      "id": "rotor",
+      "name": "Rotor",
+      "default_palette": "jade",
+      "description": "Spinning rotor · landing skids",
+      "expression": "round",
+      "pale": false,
+      "face": {
+        "x": 26,
+        "y": 39,
+        "width": 48,
+        "height": 32,
+        "rx": 11
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M17 52Q17 31 39 31H61Q83 31 83 52V63Q83 79 61 79H39Q17 79 17 63Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "line-path",
+          "d": "M50 32V18",
+          "stroke": "metal",
+          "stroke_width": 5
+        },
+        {
+          "kind": "mirror",
+          "part": "blades",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M50 16L12 10Q4 10 9 19L50 20Z",
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 17,
+          "r": 7,
+          "fill": "@lamp"
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "line-path",
+              "d": "M29 73L24 86H15M24 86H38",
+              "stroke": "metal",
+              "stroke_width": 4
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M24 43Q26 37 35 35",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        }
+      ],
+      "gesture": {
+        "part": "blades",
+        "preset": "rotor-spin",
+        "origin": "50px 17px",
+        "summary": "Rotor blades spin up and coast smoothly"
+      }
+    },
+    {
+      "id": "comet",
+      "name": "Comet",
+      "default_palette": "copper",
+      "description": "Rocket nosecone · swept fins",
+      "expression": "square",
+      "pale": false,
+      "face": {
+        "x": 30,
+        "y": 35,
+        "width": 40,
+        "height": 35,
+        "rx": 13
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M24 40Q28 18 50 7Q72 18 76 40V73L64 82H36L24 73Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "tail-fins",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M25 49Q9 63 10 86L29 73Z",
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "x": 37,
+          "y": 78,
+          "width": 26,
+          "height": 10,
+          "rx": 3,
+          "fill": "@glass"
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "path",
+          "d": "M32 23Q38 13 50 7Q62 13 68 23Z",
+          "fill": "@trim"
+        },
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M32 32L36 25",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 43,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 49,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 55,
+          "y": 74,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "tail-fins",
+        "preset": "tail-flutter",
+        "origin": "25px 62px",
+        "summary": "Swept tail fins flutter as if lifting off"
+      }
+    },
+    {
+      "id": "echo",
+      "name": "Echo",
+      "default_palette": "iris",
+      "description": "Studio headphones · boom mic",
+      "expression": "round",
+      "pale": true,
+      "face": {
+        "x": 27,
+        "y": 36,
+        "width": 46,
+        "height": 35,
+        "rx": 17
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M19 40C19 23 32 20 50 20S81 23 81 40V65Q81 81 50 81Q19 81 19 65Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "cx": 18,
+              "cy": 45,
+              "r": 14,
+              "fill": "@trim"
+            },
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 18,
+              "cy": 45,
+              "r": 10,
+              "fill": "@case"
+            },
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 18,
+              "cy": 45,
+              "r": 5,
+              "fill": "@glass"
+            }
+          ]
+        },
+        {
+          "kind": "line-path",
+          "d": "M20 40Q20 10 50 10Q80 10 80 40",
+          "stroke": "metal",
+          "stroke_width": 5
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M26 32Q31 24 47 24",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "line-path",
+          "part": "boom",
+          "d": "M84 47Q91 77 62 77",
+          "stroke": "metal",
+          "stroke_width": 3
+        },
+        {
+          "kind": "rect",
+          "part": "boom",
+          "x": 54,
+          "y": 73,
+          "width": 13,
+          "height": 7,
+          "rx": 3.5,
+          "fill": "@glass"
+        }
+      ],
+      "gesture": {
+        "part": "boom",
+        "preset": "boom-bounce",
+        "origin": "84px 47px",
+        "summary": "Boom microphone bobs gently while speaking"
+      }
+    },
+    {
+      "id": "blink",
+      "name": "Blink",
+      "default_palette": "sky",
+      "description": "Wide visor · twin camera pods",
+      "expression": "lens",
+      "pale": false,
+      "face": {
+        "x": 19,
+        "y": 32,
+        "width": 62,
+        "height": 35,
+        "rx": 15
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M12 37Q12 26 22 26H78Q88 26 88 37V64Q88 77 75 77H25Q12 77 12 64Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "periscopes",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M25 31L19 11L38 13L42 30Z",
+              "fill": "@trim"
+            },
+            {
+              "kind": "rect",
+              "detail": true,
+              "x": 23,
+              "y": 15,
+              "width": 11,
+              "height": 5,
+              "rx": 2,
+              "fill": "@lamp"
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M21 29H55",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "rect",
+              "x": 18,
+              "y": 72,
+              "width": 14,
+              "height": 10,
+              "rx": 4,
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 43,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 49,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 55,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "periscopes",
+        "preset": "periscope-bob",
+        "origin": "30px 28px",
+        "summary": "Top camera pods bob up and down"
+      }
+    },
+    {
+      "id": "crab",
+      "name": "Crab",
+      "default_palette": "honey",
+      "description": "Side pincers · four articulated legs",
+      "expression": "smile",
+      "pale": false,
+      "face": {
+        "x": 27,
+        "y": 32,
+        "width": 46,
+        "height": 34,
+        "rx": 9
+      },
+      "shell": [
+        {
+          "kind": "path",
+          "d": "M24 25L50 20L76 25L81 54L69 77H31L19 54Z",
+          "fill": "@case",
+          "stroke": "shadow",
+          "stroke_width": 1.1
+        }
+      ],
+      "back_accessories": [
+        {
+          "kind": "mirror",
+          "mirror_part": "claws",
+          "primitives": [
+            {
+              "kind": "path",
+              "d": "M26 41L15 48L8 36L4 50L13 63L26 58Z",
+              "fill": "@trim"
+            }
+          ]
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "line-path",
+              "d": "M36 69L25 83H19M43 70L39 85H34",
+              "stroke": "metal",
+              "stroke_width": 5
+            }
+          ]
+        }
+      ],
+      "front_accessories": [
+        {
+          "kind": "line-path",
+          "detail": true,
+          "hero_only": true,
+          "d": "M27 29L47 24",
+          "stroke": "highlight",
+          "stroke_width": 2.5,
+          "opacity": 0.78
+        },
+        {
+          "kind": "mirror",
+          "primitives": [
+            {
+              "kind": "circle",
+              "detail": true,
+              "cx": 24,
+              "cy": 51,
+              "r": 2,
+              "fill": "@lamp"
+            }
+          ]
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 43,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 49,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        },
+        {
+          "kind": "rect",
+          "detail": true,
+          "x": 55,
+          "y": 70,
+          "width": 3,
+          "height": 5,
+          "rx": 1.5,
+          "fill": "metal"
+        }
+      ],
+      "gesture": {
+        "part": "claws",
+        "preset": "claw-snip",
+        "origin": "24px 50px",
+        "summary": "Side pincers lift and snip outward"
+      }
+    }
+  ]
+}
