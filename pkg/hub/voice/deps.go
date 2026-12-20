@@ -20,12 +20,65 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 )
+
+// ProviderMode explicitly selects the Hub's Voice Mode session backend.
+// Empty/unconfigured fails voice session creation closed.
+type ProviderMode string
+
+const (
+	// ProviderModeUnconfigured fails voice session creation closed.
+	ProviderModeUnconfigured ProviderMode = ""
+	// ProviderModeGemini wires each voice session to a fresh per-session
+	// gemini.Adapter and the live-authorized personal delegate dispatcher.
+	ProviderModeGemini ProviderMode = "gemini"
+	// ProviderModeSimulator explicitly selects the deterministic offline
+	// simulator (synthetic dispatch and data only).
+	ProviderModeSimulator ProviderMode = "simulator"
+)
+
+// ErrProviderNotConfigured is returned when voice session creation is attempted
+// without an explicit valid ProviderMode or required server credentials.
+var ErrProviderNotConfigured = errors.New("voice provider is not configured")
+
+// ReplyWake is the content-free wake-up signal delivered on the owning user's
+// delegate reply event subject.
+type ReplyWake struct {
+	ReplyID         string
+	DelegateID      string
+	ConversationID  string
+	MessageID       string
+	SenderAgentID   string
+	SenderAgentSlug string
+}
+
+// ResolvedReply binds a live-authorized pending delegate reply to its
+// voiceproto.IncomingReply presentation payload.
+type ResolvedReply struct {
+	ReplyID       string
+	DelegateID    string
+	SenderAgentID string
+	Incoming      voiceproto.IncomingReply
+}
+
+// GeminiProviderConfig carries operator-only Gemini Live provider settings.
+type GeminiProviderConfig struct {
+	EndpointURL      string
+	Model            string
+	ThinkingLevel    string
+	CredentialLookup gemini.CredentialLookup
+	// AllowInsecureLoopbackWS permits ws:// loopback endpoints strictly for
+	// offline integration tests. Production Hub wiring leaves this false.
+	AllowInsecureLoopbackWS bool
+	TurnTimeout             time.Duration
+}
 
 // SubprotocolV1 is the negotiated WebSocket subprotocol for Voice Mode v1.
 const SubprotocolV1 = "scion.voice.v1"
@@ -80,11 +133,25 @@ type Deps interface {
 	AdmitRequest(r *http.Request) AdmitResult
 	RecheckStanding(ctx context.Context, snap AuthSnapshot) StandingResult
 	Logger() *slog.Logger
+
+	// Delegate directory, live-authorized send/reconcile, and delayed-reply
+	// wake/presentation/ack seams implemented by pkg/hub/deps_voice.go.
+	ListAuthorizedDirectory(ctx context.Context, snap AuthSnapshot) ([]voiceproto.DirectoryAgent, error)
+	DispatchDelegate(ctx context.Context, snap AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error)
+	ReconcileDelegate(ctx context.Context, snap AuthSnapshot, requestID string) (voiceproto.DispatchReceipt, error)
+	SubscribeReplyWakes(ownerUserID string) (<-chan ReplyWake, func())
+	ListPendingReplies(ctx context.Context, snap AuthSnapshot) ([]ResolvedReply, error)
+	ResolvePendingReply(ctx context.Context, snap AuthSnapshot, replyID string) (*ResolvedReply, bool, error)
+	CheckReplyAccess(ctx context.Context, snap AuthSnapshot, senderAgentID string) bool
+	AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error
 }
 
-// Config configures transport, rate, concurrency, and memory bounds for the
-// Voice Mode WebSocket handler. Zero values fall back to DefaultConfig().
+// Config configures transport, rate, concurrency, provider mode, and memory
+// bounds for the Voice Mode WebSocket handler. Zero values fall back to
+// DefaultConfig().
 type Config struct {
+	ProviderMode                ProviderMode
+	Gemini                      GeminiProviderConfig
 	MaxWSReadBytes              int64
 	HelloTimeout                time.Duration
 	PingInterval                time.Duration
@@ -99,6 +166,9 @@ type Config struct {
 	MaxInputFramesBurst         float64
 	MaxControlMessagesPerSecond float64
 	MaxControlMessagesBurst     float64
+	MaxProviderTurnsPerMinute   float64
+	MaxProviderTurnsBurst       float64
+	MaxConcurrentProviderTurns  int
 	MaxUtteranceDuration        time.Duration
 	MaxUtteranceBytes           int64
 	MaxTimelineEvents           int
@@ -108,8 +178,11 @@ type Config struct {
 }
 
 // DefaultConfig returns the locked Phase 1 production bounds.
+// ProviderMode defaults to ProviderModeUnconfigured (fail-closed) until
+// explicitly configured by the operator.
 func DefaultConfig() Config {
 	return Config{
+		ProviderMode:                ProviderModeUnconfigured,
 		MaxWSReadBytes:              128 * 1024,
 		HelloTimeout:                10 * time.Second,
 		PingInterval:                30 * time.Second,
@@ -124,12 +197,14 @@ func DefaultConfig() Config {
 		MaxInputFramesBurst:         50,
 		MaxControlMessagesPerSecond: 30,
 		MaxControlMessagesBurst:     20,
+		MaxProviderTurnsPerMinute:   20,
+		MaxProviderTurnsBurst:       6,
+		MaxConcurrentProviderTurns:  16,
 		MaxUtteranceDuration:        120 * time.Second,
 		MaxUtteranceBytes:           12 * 1024 * 1024,
 		MaxTimelineEvents:           256,
 		MaxRetainedReplies:          128,
 		Clock:                       time.Now,
-		SessionFactory:              NewDefaultSimSession,
 	}
 }
 
@@ -183,6 +258,15 @@ func (c Config) withDefaults() Config {
 	if c.MaxControlMessagesBurst <= 0 {
 		c.MaxControlMessagesBurst = d.MaxControlMessagesBurst
 	}
+	if c.MaxProviderTurnsPerMinute <= 0 {
+		c.MaxProviderTurnsPerMinute = d.MaxProviderTurnsPerMinute
+	}
+	if c.MaxProviderTurnsBurst <= 0 {
+		c.MaxProviderTurnsBurst = d.MaxProviderTurnsBurst
+	}
+	if c.MaxConcurrentProviderTurns <= 0 {
+		c.MaxConcurrentProviderTurns = d.MaxConcurrentProviderTurns
+	}
 	if c.MaxUtteranceDuration <= 0 {
 		c.MaxUtteranceDuration = d.MaxUtteranceDuration
 	}
@@ -197,9 +281,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Clock == nil {
 		c.Clock = d.Clock
-	}
-	if c.SessionFactory == nil {
-		c.SessionFactory = d.SessionFactory
 	}
 	return c
 }

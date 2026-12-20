@@ -119,6 +119,38 @@ func (d *fakeDeps) Logger() *slog.Logger {
 	return slog.Default()
 }
 
+func (d *fakeDeps) ListAuthorizedDirectory(_ context.Context, _ AuthSnapshot) ([]voiceproto.DirectoryAgent, error) {
+	return nil, nil
+}
+
+func (d *fakeDeps) DispatchDelegate(_ context.Context, _ AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "no dispatcher"}, nil
+}
+
+func (d *fakeDeps) ReconcileDelegate(_ context.Context, _ AuthSnapshot, requestID string) (voiceproto.DispatchReceipt, error) {
+	return voiceproto.DispatchReceipt{RequestID: requestID, Outcome: voiceproto.ToolOutcomeUnknown}, nil
+}
+
+func (d *fakeDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func()) {
+	return nil, func() {}
+}
+
+func (d *fakeDeps) ListPendingReplies(_ context.Context, _ AuthSnapshot) ([]ResolvedReply, error) {
+	return nil, nil
+}
+
+func (d *fakeDeps) ResolvePendingReply(_ context.Context, _ AuthSnapshot, _ string) (*ResolvedReply, bool, error) {
+	return nil, false, nil
+}
+
+func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, _ string) bool {
+	return true
+}
+
+func (d *fakeDeps) AckPendingReply(_ context.Context, _ AuthSnapshot, _, _, _ string) error {
+	return nil
+}
+
 // defaultTestOriginCheck mirrors hub.checkVoiceOrigin for unit tests inside pkg/hub/voice.
 func defaultTestOriginCheck(r *http.Request) bool {
 	sfs := r.Header.Get("Sec-Fetch-Site")
@@ -160,6 +192,9 @@ func testOriginMatchesHost(origin, host string) bool {
 
 func startTestServer(t *testing.T, deps Deps, cfg Config) (*httptest.Server, *Handler) {
 	t.Helper()
+	if cfg.ProviderMode == ProviderModeUnconfigured && cfg.SessionFactory == nil {
+		cfg.ProviderMode = ProviderModeSimulator
+	}
 	h := NewHandler(deps, cfg)
 	// Wrap with a tiny test cookie-bridge simulator so Web cookie tests exercise authctx.WithCookieBridged.
 	mux := http.NewServeMux()
@@ -1160,7 +1195,9 @@ func TestVoiceWS_LogHygiene(t *testing.T) {
 
 func TestVoiceWS_ParentContextCancellationClosesConn(t *testing.T) {
 	deps := newFakeDeps()
-	h := NewHandler(deps, DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	h := NewHandler(deps, cfg)
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	defer cancelReq()
@@ -1196,5 +1233,102 @@ func TestVoiceWS_ParentContextCancellationClosesConn(t *testing.T) {
 	case <-handlerDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("ServeHTTP did not exit promptly after parent context cancellation")
+	}
+}
+
+type blockingTestProvider struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingTestProvider) PlanUtterance(_ context.Context, _ voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	<-p.release
+	return voiceproto.ProviderPlan{}, nil
+}
+
+func (p *blockingTestProvider) RespondToReceipt(_ context.Context, _ string, _ voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	return voiceproto.SpokenResponse{Text: "ok", FrameCount: 1}, nil
+}
+
+func (p *blockingTestProvider) SynthesizeSpeech(_ context.Context, _ string, _ string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
+	return [][]byte{make([]byte, format.BytesPerFrame())}, nil
+}
+
+func TestVoiceWS_FullCommitChannelDiscardsActiveInputBuffer(t *testing.T) {
+	deps := newFakeDeps()
+	prov := &blockingTestProvider{
+		entered: make(chan struct{}, 2),
+		release: make(chan struct{}),
+	}
+	defer close(prov.release)
+
+	var createdSess *voiceproto.Session
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		createdSess = voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), sc)
+		return createdSess
+	}
+	ts, _ := startTestServer(t, deps, cfg)
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{
+		"Authorization": []string{"Bearer user:alice"},
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+	sendTurn := func(uttID string, streamID uint32) {
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: uttID, StreamID: streamID, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		rawFrame, err := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: streamID, Epoch: ready.Epoch, Sequence: 0, Payload: []byte{0x12, 0x34, 0x56, 0x78},
+		})
+		if err != nil {
+			t.Fatalf("EncodeAudioFrame: %v", err)
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, rawFrame); err != nil {
+			t.Fatalf("WriteMessage: %v", err)
+		}
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: uttID, StreamID: streamID, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+	}
+
+	// Turn 1 enters the worker and blocks inside PlanUtterance.
+	sendTurn("u_1", 1)
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to enter PlanUtterance")
+	}
+
+	// Turn 2 fills the 1-element commitCh buffer.
+	sendTurn("u_2", 2)
+
+	// Turn 3 hits the full commitCh rejection branch and must clear activeInput immediately.
+	sendTurn("u_3", 3)
+
+	msg := readControl(t, conn)
+	errMsg, ok := msg.(voiceproto.SessionErrorMessage)
+	if !ok || errMsg.Code != voiceproto.ErrCodeProviderError {
+		t.Fatalf("expected provider_error on full commitCh, got %#v", msg)
+	}
+	if createdSess == nil || createdSess.HasActiveInput() {
+		t.Fatal("expected active input buffer to be cleared when overlapping commit is rejected")
 	}
 }

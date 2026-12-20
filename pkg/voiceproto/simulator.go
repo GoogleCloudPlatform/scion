@@ -25,11 +25,15 @@ import (
 )
 
 // UtteranceRequest is the Hub-internal input passed to a Provider for a committed utterance.
+// Live voice turns supply bounded AudioPCM16 + AudioFormat; deterministic fixtures
+// and unit tests may supply Transcript directly.
 type UtteranceRequest struct {
 	SessionID   string
 	UtteranceID string
 	RequestID   string
 	Transcript  string
+	AudioPCM16  []byte
+	AudioFormat AudioFormat
 	ActiveView  string
 }
 

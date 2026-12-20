@@ -93467,6 +93467,7 @@ type MessageMutation struct {
 	delegation_grant_id     *string
 	scheduled_event_id      *string
 	trigger_fire_id         *string
+	delegate_request_key    *string
 	created                 *time.Time
 	clearedFields           map[string]struct{}
 	done                    bool
@@ -95220,6 +95221,55 @@ func (m *MessageMutation) ResetTriggerFireID() {
 	delete(m.clearedFields, message.FieldTriggerFireID)
 }
 
+// SetDelegateRequestKey sets the "delegate_request_key" field.
+func (m *MessageMutation) SetDelegateRequestKey(s string) {
+	m.delegate_request_key = &s
+}
+
+// DelegateRequestKey returns the value of the "delegate_request_key" field in the mutation.
+func (m *MessageMutation) DelegateRequestKey() (r string, exists bool) {
+	v := m.delegate_request_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDelegateRequestKey returns the old "delegate_request_key" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldDelegateRequestKey(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDelegateRequestKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDelegateRequestKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDelegateRequestKey: %w", err)
+	}
+	return oldValue.DelegateRequestKey, nil
+}
+
+// ClearDelegateRequestKey clears the value of the "delegate_request_key" field.
+func (m *MessageMutation) ClearDelegateRequestKey() {
+	m.delegate_request_key = nil
+	m.clearedFields[message.FieldDelegateRequestKey] = struct{}{}
+}
+
+// DelegateRequestKeyCleared returns if the "delegate_request_key" field was cleared in this mutation.
+func (m *MessageMutation) DelegateRequestKeyCleared() bool {
+	_, ok := m.clearedFields[message.FieldDelegateRequestKey]
+	return ok
+}
+
+// ResetDelegateRequestKey resets all changes to the "delegate_request_key" field.
+func (m *MessageMutation) ResetDelegateRequestKey() {
+	m.delegate_request_key = nil
+	delete(m.clearedFields, message.FieldDelegateRequestKey)
+}
+
 // SetCreated sets the "created" field.
 func (m *MessageMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -95290,7 +95340,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 37)
+	fields := make([]string, 0, 38)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -95399,6 +95449,9 @@ func (m *MessageMutation) Fields() []string {
 	if m.trigger_fire_id != nil {
 		fields = append(fields, message.FieldTriggerFireID)
 	}
+	if m.delegate_request_key != nil {
+		fields = append(fields, message.FieldDelegateRequestKey)
+	}
 	if m.created != nil {
 		fields = append(fields, message.FieldCreated)
 	}
@@ -95482,6 +95535,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.ScheduledEventID()
 	case message.FieldTriggerFireID:
 		return m.TriggerFireID()
+	case message.FieldDelegateRequestKey:
+		return m.DelegateRequestKey()
 	case message.FieldCreated:
 		return m.Created()
 	}
@@ -95565,6 +95620,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldScheduledEventID(ctx)
 	case message.FieldTriggerFireID:
 		return m.OldTriggerFireID(ctx)
+	case message.FieldDelegateRequestKey:
+		return m.OldDelegateRequestKey(ctx)
 	case message.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -95828,6 +95885,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetTriggerFireID(v)
 		return nil
+	case message.FieldDelegateRequestKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDelegateRequestKey(v)
+		return nil
 	case message.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -95955,6 +96019,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldTriggerFireID) {
 		fields = append(fields, message.FieldTriggerFireID)
 	}
+	if m.FieldCleared(message.FieldDelegateRequestKey) {
+		fields = append(fields, message.FieldDelegateRequestKey)
+	}
 	return fields
 }
 
@@ -96043,6 +96110,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldTriggerFireID:
 		m.ClearTriggerFireID()
+		return nil
+	case message.FieldDelegateRequestKey:
+		m.ClearDelegateRequestKey()
 		return nil
 	}
 	return fmt.Errorf("unknown Message nullable field %s", name)
@@ -96159,6 +96229,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldTriggerFireID:
 		m.ResetTriggerFireID()
+		return nil
+	case message.FieldDelegateRequestKey:
+		m.ResetDelegateRequestKey()
 		return nil
 	case message.FieldCreated:
 		m.ResetCreated()

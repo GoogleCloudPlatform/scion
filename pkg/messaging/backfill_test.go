@@ -63,6 +63,18 @@ func (m *mockMessageStore) GetMessage(_ context.Context, id string) (*store.Mess
 	return nil, store.ErrNotFound
 }
 
+func (m *mockMessageStore) GetMessageByDelegateRequestKey(_ context.Context, key string) (*store.Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.messages {
+		if m.messages[i].DelegateRequestKey == key {
+			cp := m.messages[i]
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
 func (m *mockMessageStore) GetMessagesByIDs(_ context.Context, ids []string) (map[string]*store.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

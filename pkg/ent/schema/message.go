@@ -216,6 +216,15 @@ func (Message) Fields() []ent.Field {
 			Nillable().
 			Immutable().
 			MaxLen(64),
+		// delegate_request_key records the server-derived owner-scoped
+		// idempotency key ("<owner_user_id>:<request_id>") for outbound
+		// personal-delegate sends (ptone/scion#12237). Nullable: non-delegate
+		// and legacy rows leave it NULL. Immutable and omitted from JSON.
+		field.String("delegate_request_key").
+			Optional().
+			Nillable().
+			Immutable().
+			MaxLen(200),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),
@@ -331,6 +340,14 @@ func (Message) Indexes() []ent.Index {
 			StorageKey("message_trigger_fire_id_unique").
 			Unique().
 			Annotations(entsql.IndexWhere("trigger_fire_id IS NOT NULL")),
+		// Enforce at-most-one message row per owner-scoped delegate send
+		// request key (ptone/scion#12237). Partial on non-NULL so non-delegate
+		// rows and older binaries writing NULL never collide (additive-only,
+		// no DowngradeFloor bump).
+		index.Fields("delegate_request_key").
+			StorageKey("message_delegate_request_key_unique").
+			Unique().
+			Annotations(entsql.IndexWhere("delegate_request_key IS NOT NULL")),
 	}
 }
 

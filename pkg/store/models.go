@@ -4292,13 +4292,14 @@ type Message struct {
 
 	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
 	// store fields only — never serialized to API, history, or SSE responses.
-	HoldUntil        *time.Time `json:"-"`
-	HoldLaunchID     string     `json:"-"`
-	HoldKind         string     `json:"-"`
-	NotReached       string     `json:"-"`
-	NotReachedAt     *time.Time `json:"-"`
-	ScheduledEventID string     `json:"-"`
-	TriggerFireID    string     `json:"-"`
+	HoldUntil          *time.Time `json:"-"`
+	HoldLaunchID       string     `json:"-"`
+	HoldKind           string     `json:"-"`
+	NotReached         string     `json:"-"`
+	NotReachedAt       *time.Time `json:"-"`
+	ScheduledEventID   string     `json:"-"`
+	TriggerFireID      string     `json:"-"`
+	DelegateRequestKey string     `json:"-"`
 	// ChatV2Origin records that the row was created by the chat-v2 send path
 	// (sendAgentRouted) so held-message redrive can translate @mentions without
 	// consulting ThreadID (ptone/scion#9633). Internal store field only.

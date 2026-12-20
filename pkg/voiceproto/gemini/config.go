@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -49,6 +50,31 @@ const (
 
 	// DefaultThinkingLevel configures built-in Gemini Live reasoning depth.
 	DefaultThinkingLevel = "MINIMAL"
+
+	// DefaultMaxWSReadBytes caps individual WebSocket messages read from the
+	// upstream Gemini Live endpoint.
+	DefaultMaxWSReadBytes int64 = 4 * 1024 * 1024
+
+	// DefaultMaxTurnAudioBytes caps total decoded PCM16 audio accumulated per
+	// provider turn.
+	DefaultMaxTurnAudioBytes = 8 * 1024 * 1024
+
+	// DefaultMaxAudioCacheEntries caps entries retained in audioCache.
+	DefaultMaxAudioCacheEntries = 16
+
+	// DefaultMaxAudioCacheBytes caps total PCM16 bytes retained in audioCache.
+	DefaultMaxAudioCacheBytes = 8 * 1024 * 1024
+
+	// DefaultMaxMissingAudioEntries caps entries retained in missingAudio.
+	DefaultMaxMissingAudioEntries = 64
+
+	// DefaultMaxConcurrentSyntheses caps concurrent isolated delayed-reply
+	// synthesis connections per adapter.
+	DefaultMaxConcurrentSyntheses = 2
+
+	// DefaultAudioChunkBytes is the bounded PCM16 chunk size (sample-aligned)
+	// used when streaming committed audio via realtimeInput.audio.
+	DefaultAudioChunkBytes = 32 * 1024
 )
 
 var (
@@ -163,6 +189,42 @@ type Config struct {
 	// TurnTimeout bounds individual WebSocket turn exchanges.
 	// Defaults to DefaultTurnTimeout.
 	TurnTimeout time.Duration
+
+	// RequireTLS rejects plaintext ws:// endpoints (including loopback).
+	// Production Hub wiring sets this to true; offline loopback tests leave it false.
+	RequireTLS bool
+
+	// MaxWSReadBytes caps upstream WebSocket message size (defaults to DefaultMaxWSReadBytes).
+	MaxWSReadBytes int64
+
+	// MaxTurnAudioBytes caps decoded PCM16 bytes accumulated in a single turn
+	// (defaults to DefaultMaxTurnAudioBytes).
+	MaxTurnAudioBytes int
+
+	// MaxAudioCacheEntries caps entries in the per-session audio cache.
+	MaxAudioCacheEntries int
+
+	// MaxAudioCacheBytes caps total bytes in the per-session audio cache.
+	MaxAudioCacheBytes int
+
+	// MaxMissingAudioEntries caps entries in the missing-audio marker map.
+	MaxMissingAudioEntries int
+
+	// MaxConcurrentSyntheses caps concurrent isolated delayed-reply synthesis connections.
+	MaxConcurrentSyntheses int
+}
+
+func isLoopbackHost(host string) bool {
+	h := host
+	if splitHost, _, err := net.SplitHostPort(host); err == nil {
+		h = splitHost
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), "]"), "[")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Validate checks configuration invariants and returns a normalized copy.
@@ -180,6 +242,11 @@ func (c Config) normalized() (Config, error) {
 	}
 	if parsed.Host == "" {
 		return Config{}, fmt.Errorf("%w: endpoint url missing host", ErrInvalidConfig)
+	}
+	if parsed.Scheme == "ws" {
+		if out.RequireTLS || !isLoopbackHost(parsed.Host) {
+			return Config{}, fmt.Errorf("%w: plaintext ws:// endpoint is not permitted for host %q", ErrInvalidConfig, parsed.Host)
+		}
 	}
 	if parsed.User != nil {
 		return Config{}, fmt.Errorf("%w: endpoint url must not contain embedded user credentials", ErrInvalidConfig)
@@ -202,6 +269,24 @@ func (c Config) normalized() (Config, error) {
 	}
 	if out.TurnTimeout <= 0 {
 		out.TurnTimeout = DefaultTurnTimeout
+	}
+	if out.MaxWSReadBytes <= 0 {
+		out.MaxWSReadBytes = DefaultMaxWSReadBytes
+	}
+	if out.MaxTurnAudioBytes <= 0 {
+		out.MaxTurnAudioBytes = DefaultMaxTurnAudioBytes
+	}
+	if out.MaxAudioCacheEntries <= 0 {
+		out.MaxAudioCacheEntries = DefaultMaxAudioCacheEntries
+	}
+	if out.MaxAudioCacheBytes <= 0 {
+		out.MaxAudioCacheBytes = DefaultMaxAudioCacheBytes
+	}
+	if out.MaxMissingAudioEntries <= 0 {
+		out.MaxMissingAudioEntries = DefaultMaxMissingAudioEntries
+	}
+	if out.MaxConcurrentSyntheses <= 0 {
+		out.MaxConcurrentSyntheses = DefaultMaxConcurrentSyntheses
 	}
 	if len(c.Directory) > 0 {
 		out.Directory = make([]voiceproto.DirectoryAgent, len(c.Directory))

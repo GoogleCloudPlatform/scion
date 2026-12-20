@@ -90,6 +90,8 @@ type Message struct {
 	ScheduledEventID *string `json:"scheduled_event_id,omitempty"`
 	// TriggerFireID holds the value of the "trigger_fire_id" field.
 	TriggerFireID *string `json:"trigger_fire_id,omitempty"`
+	// DelegateRequestKey holds the value of the "delegate_request_key" field.
+	DelegateRequestKey *string `json:"delegate_request_key,omitempty"`
 	// Created holds the value of the "created" field.
 	Created      time.Time `json:"created,omitempty"`
 	selectValues sql.SelectValues
@@ -106,7 +108,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case message.FieldConversationSeq:
 			values[i] = new(sql.NullInt64)
-		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID:
+		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID, message.FieldDelegateRequestKey:
 			values[i] = new(sql.NullString)
 		case message.FieldDispatchedAt, message.FieldDeliveredAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -369,6 +371,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				_m.TriggerFireID = new(string)
 				*_m.TriggerFireID = value.String
 			}
+		case message.FieldDelegateRequestKey:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field delegate_request_key", values[i])
+			} else if value.Valid {
+				_m.DelegateRequestKey = new(string)
+				*_m.DelegateRequestKey = value.String
+			}
 		case message.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -556,6 +565,11 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	if v := _m.TriggerFireID; v != nil {
 		builder.WriteString("trigger_fire_id=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.DelegateRequestKey; v != nil {
+		builder.WriteString("delegate_request_key=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")
