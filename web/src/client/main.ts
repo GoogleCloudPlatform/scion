@@ -55,7 +55,9 @@ import {
   MCP_CLIENT_AUTH_FLAG,
   isFeatureEnabled,
   mcpOAuthEnabled,
+  voiceModeEnabled,
 } from '../utils/feature-flags.js';
+import { teardownVoiceControllerIfLoaded } from './voice-controller-loader.js';
 import { resolveBrokerRoute } from './broker-routes.js';
 import { applyServerFeatureFlags } from './server-feature-flags.js';
 import { apiFetch } from './api.js';
@@ -552,6 +554,11 @@ const ROUTES: RouteConfig[] = [
     pattern: /^\/admin\/users$/,
     tag: 'scion-page-admin-users',
     load: () => import('../components/pages/admin-users.js'),
+  },
+  {
+    pattern: /^\/voice\/?$/,
+    tag: 'scion-page-voice',
+    load: () => import('../components/pages/voice.js'),
   },
   {
     pattern: /^\/admin\/roles$/,
@@ -1240,6 +1247,7 @@ async function init(): Promise<void> {
     }
 
     clearTerminalLoading();
+    teardownVoiceControllerIfLoaded('account_teardown');
     if (accountTornDown) return;
     accountTornDown = true;
     try {
@@ -1259,6 +1267,7 @@ async function init(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     stateManager.disconnect();
     terminalCoordinator?.stop();
+    teardownVoiceControllerIfLoaded('unload');
   });
 
   console.info('[Scion] Client initialization complete');
@@ -1293,6 +1302,9 @@ function resolveRoute(path: string): RouteConfig {
         return NOT_FOUND_ROUTE;
       }
       if (route.tag === 'scion-page-profile-connected-apps' && !mcpOAuthEnabled()) {
+        return NOT_FOUND_ROUTE;
+      }
+      if (route.tag === 'scion-page-voice' && !voiceModeEnabled()) {
         return NOT_FOUND_ROUTE;
       }
       return route;

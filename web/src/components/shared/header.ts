@@ -32,7 +32,14 @@ import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../util
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { Project, User } from '../../shared/types.js';
-import { isFeatureEnabled } from '../../utils/feature-flags.js';
+import { isFeatureEnabled, voiceModeEnabled } from '../../utils/feature-flags.js';
+import {
+  VOICE_MIC_STATE_LABELS,
+  VOICE_STATE_CHANGED_EVENT,
+  getVoiceChromeSnapshot,
+  requestVoiceMicOff,
+  type VoiceChromeSnapshot,
+} from '../../client/voice-events.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
 import { apiFetch } from '../../client/api.js';
 import { onCurrentUserUpdated } from '../../client/current-user.js';
@@ -235,6 +242,10 @@ export class ScionHeader extends LitElement {
   /** Unread chat conversations, from the page-wide unread counter. */
   @state()
   private chatUnreadCount = chatUnread.count;
+
+  /** Live Voice Mode chrome snapshot (mic state + pending replies). */
+  @state()
+  private voiceChrome: VoiceChromeSnapshot = getVoiceChromeSnapshot();
 
   /** The user id that notificationCount belongs to. */
   private countsUserId: string | null = null;
@@ -545,6 +556,20 @@ export class ScionHeader extends LitElement {
       display: flex;
     }
 
+    .voice-mic-off-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.625rem;
+      border: 1px solid var(--scion-danger-500, #ef4444);
+      border-radius: var(--scion-radius-full, 9999px);
+      background: var(--scion-surface, #ffffff);
+      color: var(--scion-danger-600, #dc2626);
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
     .compact-right {
       display: none;
       align-items: center;
@@ -834,6 +859,19 @@ export class ScionHeader extends LitElement {
       <div class="wide-center">${this.renderModeSwitch('.wide-center')}</div>
 
       <div class="header-right">
+        ${voiceModeEnabled() && this.voiceChrome.micState !== 'mic_off'
+          ? html`
+              <button
+                type="button"
+                class="voice-mic-off-chip"
+                @click=${(): void => requestVoiceMicOff()}
+                aria-label=${`${VOICE_MIC_STATE_LABELS[this.voiceChrome.micState]} — Mic off`}
+              >
+                <sl-icon name="mic-mute" aria-hidden="true"></sl-icon>
+                <span>Mic off</span>
+              </button>
+            `
+          : nothing}
         ${this.renderPaletteButton()}
         <!-- Wide layout (>1100px): notification bell -->
         <div class="wide-right header-actions">
@@ -954,8 +992,10 @@ export class ScionHeader extends LitElement {
    */
   private renderModeSwitch(scope: string): TemplateResult {
     const chatEnabled = isFeatureEnabled(NATIVE_CHAT_FLAG);
+    const voiceEnabled = voiceModeEnabled();
 
     const isChat = this.isChatView();
+    const isVoice = this.isVoiceView();
     const isTerminal = this.isTerminalView();
     const terminalsLabel = `Terminals (${this.terminalSessionCount})`;
     const dashboardHint = this.modeShortcutHint('dashboard');
@@ -966,7 +1006,7 @@ export class ScionHeader extends LitElement {
       <div class="mode-switch" role="group" aria-label="Switch view">
         <sl-tooltip content=${withHint('Console', dashboardHint)}>
           <button
-            class=${!isChat && !isTerminal ? 'active' : ''}
+            class=${!isChat && !isVoice && !isTerminal ? 'active' : ''}
             data-mode="dashboard"
             @click=${(): void => {
               void this.handleModeSwitch('dashboard');
@@ -995,6 +1035,23 @@ export class ScionHeader extends LitElement {
                     ${this.renderChatUnreadBadge()}
                   </span>
                   <span class="mode-label">Chat</span>
+                </button>
+              </sl-tooltip>
+            `
+          : ''}
+        ${voiceEnabled
+          ? html`
+              <sl-tooltip content="Voice">
+                <button
+                  class=${isVoice ? 'active' : ''}
+                  data-mode="voice"
+                  @click=${(): void => {
+                    void this.handleModeSwitch('voice');
+                  }}
+                  aria-label="Voice"
+                >
+                  <sl-icon name="mic"></sl-icon>
+                  <span class="mode-label">Voice</span>
                 </button>
               </sl-tooltip>
             `
@@ -1114,9 +1171,11 @@ export class ScionHeader extends LitElement {
    */
   private renderModeDropdown(): TemplateResult {
     const chatEnabled = isFeatureEnabled(NATIVE_CHAT_FLAG);
+    const voiceEnabled = voiceModeEnabled();
 
     const { icon, label } = this.getCurrentMode();
     const isChat = this.isChatView();
+    const isVoice = this.isVoiceView();
     const isTerminal = this.isTerminalView();
 
     return html`
@@ -1143,7 +1202,11 @@ export class ScionHeader extends LitElement {
           @sl-select=${(e: CustomEvent<{ item: SlCheckboxMenuItem }>): void =>
             this.handleModeSelect(e)}
         >
-          <sl-menu-item type="checkbox" value="dashboard" ?checked=${!isChat && !isTerminal}>
+          <sl-menu-item
+            type="checkbox"
+            value="dashboard"
+            ?checked=${!isChat && !isVoice && !isTerminal}
+          >
             <sl-icon slot="prefix" name="grid-1x2"></sl-icon>
             Console ${this.renderMenuShortcutHint('dashboard')}
           </sl-menu-item>
@@ -1161,6 +1224,14 @@ export class ScionHeader extends LitElement {
                       >`
                     : ''}
                   ${this.renderMenuShortcutHint('chat')}
+                </sl-menu-item>
+              `
+            : ''}
+          ${voiceEnabled
+            ? html`
+                <sl-menu-item type="checkbox" value="voice" ?checked=${isVoice}>
+                  <sl-icon slot="prefix" name="mic"></sl-icon>
+                  Voice
                 </sl-menu-item>
               `
             : ''}
@@ -1213,6 +1284,7 @@ export class ScionHeader extends LitElement {
   /** Icon and label for the currently active mode. */
   private getCurrentMode(): { icon: string; label: string } {
     if (this.isChatView()) return { icon: 'chat-dots', label: 'Chat' };
+    if (this.isVoiceView()) return { icon: 'mic', label: 'Voice' };
     if (this.isTerminalView()) return { icon: 'terminal', label: 'Terminals' };
     return { icon: 'grid-1x2', label: 'Console' };
   }
@@ -1221,12 +1293,14 @@ export class ScionHeader extends LitElement {
   private handleModeSelect(e: CustomEvent<{ item: SlCheckboxMenuItem }>): void {
     const item = e.detail.item;
     const value = item.value;
-    if (value === 'dashboard' || value === 'chat' || value === 'terminals') {
+    if (value === 'dashboard' || value === 'chat' || value === 'voice' || value === 'terminals') {
       const currentMode = this.isChatView()
         ? 'chat'
-        : this.isTerminalView()
-          ? 'terminals'
-          : 'dashboard';
+        : this.isVoiceView()
+          ? 'voice'
+          : this.isTerminalView()
+            ? 'terminals'
+            : 'dashboard';
       syncSingleSelectMenuChecked(item, value === currentMode);
       void this.handleModeSwitch(value);
     } else {
@@ -1438,6 +1512,11 @@ export class ScionHeader extends LitElement {
     this.chatUnreadCount = Math.max(0, count);
   };
 
+  private readonly handleVoiceStateChanged = (event: Event): void => {
+    const detail = (event as CustomEvent<VoiceChromeSnapshot>).detail;
+    if (detail) this.voiceChrome = detail;
+  };
+
   // =========================================================================
   // View helpers
   // =========================================================================
@@ -1448,6 +1527,11 @@ export class ScionHeader extends LitElement {
   private isChatView(): boolean {
     const path = this.currentPath || window.location.pathname;
     return path.startsWith('/chat');
+  }
+
+  private isVoiceView(): boolean {
+    const path = (this.currentPath || window.location.pathname).split('?')[0];
+    return path === '/voice' || path === '/voice/';
   }
 
   private isTerminalView(): boolean {
@@ -1474,12 +1558,16 @@ export class ScionHeader extends LitElement {
    * Uses the same nav-click event as the sidebar so the router handles it
    * identically in both the app and chat shells.
    */
-  private async handleModeSwitch(targetMode: 'dashboard' | 'chat' | 'terminals'): Promise<void> {
+  private async handleModeSwitch(
+    targetMode: 'dashboard' | 'chat' | 'voice' | 'terminals'
+  ): Promise<void> {
     const currentPath = this.currentPath || window.location.pathname;
     let target: string;
 
     if (targetMode === 'terminals') {
       target = '/terminals';
+    } else if (targetMode === 'voice') {
+      target = '/voice';
     } else if (targetMode === 'chat') {
       if (rememberedModePaths.chat && rememberedModePaths.chat.startsWith('/chat')) {
         target = rememberedModePaths.chat;
@@ -1581,6 +1669,8 @@ export class ScionHeader extends LitElement {
     this.addEventListener(TRAY_COUNT_EVENT, this.handleTrayCount);
     this.chatUnreadCount = chatUnread.count;
     window.addEventListener(CHAT_UNREAD_COUNT_EVENT, this.handleChatUnreadCount);
+    this.voiceChrome = getVoiceChromeSnapshot();
+    window.addEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
 
     this.viewModeShortcutsEnabled = areViewModeShortcutsEnabled();
     window.addEventListener(VIEW_MODE_SHORTCUTS_CHANGED_EVENT, this.handleViewModeShortcutsChanged);
@@ -1617,6 +1707,7 @@ export class ScionHeader extends LitElement {
     );
     this.removeEventListener(TRAY_COUNT_EVENT, this.handleTrayCount);
     window.removeEventListener(CHAT_UNREAD_COUNT_EVENT, this.handleChatUnreadCount);
+    window.removeEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
     window.removeEventListener(
       VIEW_MODE_SHORTCUTS_CHANGED_EVENT,
       this.handleViewModeShortcutsChanged
