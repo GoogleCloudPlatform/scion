@@ -1797,8 +1797,8 @@ export class ScionPageChat extends LitElement {
     .v2-thread-header.compact {
       flex-wrap: wrap;
       gap: 0.375rem;
-      row-gap: 0.25rem;
-      padding: 0.5rem 0.75rem;
+      row-gap: 0.125rem;
+      padding: 0.375rem 0.75rem;
     }
 
     .v2-thread-header.compact .header-secondary {
@@ -5919,7 +5919,12 @@ export class ScionPageChat extends LitElement {
     const nextPeerProjectId = detail.projectId || conv.peerProjectId || '';
     const peerProjectChanged =
       !!nextPeerProjectId && nextPeerProjectId !== (conv.peerProjectId || '');
-    const peerAvatarChanged = Boolean(detail.avatar) && detail.avatar !== conv.peerAvatar;
+    const peerAvatarChanged =
+      Boolean(detail.avatar) &&
+      (detail.avatar?.family !== conv.peerAvatar?.family ||
+        detail.avatar?.version !== conv.peerAvatar?.version ||
+        detail.avatar?.body !== conv.peerAvatar?.body ||
+        detail.avatar?.palette !== conv.peerAvatar?.palette);
     if (peerName === conv.peerName && !takeProject && !peerProjectChanged && !peerAvatarChanged) {
       return;
     }

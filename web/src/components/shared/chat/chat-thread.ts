@@ -7673,7 +7673,7 @@ export class ScionChatThread extends LitElement {
     if (msg.senderId) {
       const byId = this._agentAvatarIndex.byId.get(msg.senderId);
       if (byId) return byId;
-      const fromState = stateManager.getAgent(msg.senderId)?.avatar;
+      const fromState = stateManager.getAgent?.(msg.senderId)?.avatar;
       if (fromState) return fromState;
     }
     if (msg.sender?.startsWith('agent:')) {
