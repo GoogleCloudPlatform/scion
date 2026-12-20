@@ -353,8 +353,8 @@ func TestServer_ShutdownNoGoroutineLeak(t *testing.T) {
 	backend := NewBackend(BackendOptions{
 		HubBaseURL: "http://in-process",
 		Transport:  &InProcessTransport{Handler: fakeHub},
-		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
-			return true, nil
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			return name == experiments.MCPServer, nil
 		},
 		DisableTransportAuth: true,
 	})
@@ -463,8 +463,8 @@ func TestSendMessage_MissingCursorReturnsWarningNotError(t *testing.T) {
 	backend := NewBackend(BackendOptions{
 		HubBaseURL: "http://in-process",
 		Transport:  &InProcessTransport{Handler: fakeHub},
-		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
-			return true, nil
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			return name == experiments.MCPServer, nil
 		},
 		DisableTransportAuth: true,
 	})
@@ -620,8 +620,8 @@ func TestSendMessage_SlugLookupPreservesHubError(t *testing.T) {
 	backend := NewBackend(BackendOptions{
 		HubBaseURL: "http://in-process",
 		Transport:  &InProcessTransport{Handler: fakeHub},
-		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
-			return true, nil
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			return name == experiments.MCPServer, nil
 		},
 		DisableTransportAuth: true,
 	})
@@ -932,8 +932,8 @@ func TestServer_AuditPrincipalKindAndFederationForwarding(t *testing.T) {
 		HubBaseURL: "http://in-process",
 		Transport:  &InProcessTransport{Handler: fakeHub},
 		Version:    "test-1.0",
-		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
-			return true, nil
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			return name == experiments.MCPServer, nil
 		},
 		DisableTransportAuth: true,
 	})

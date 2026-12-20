@@ -1,0 +1,205 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
+)
+
+// ArtifactSummary is the minimal artifact metadata read from
+// GET /api/v1/artifacts/{id} to verify read authority and construct an
+// authenticated Scion web fallback link. It never carries view capabilities,
+// bindings, credentials, or private payloads.
+type ArtifactSummary struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	ScopeKind  string `json:"scopeKind"`
+	ScopeRef   string `json:"scopeRef"`
+	CurrentSeq int    `json:"currentSeq"`
+}
+
+// AppLoadRequest is the request body sent to POST /api/v1/artifacts/{id}/app/load.
+type AppLoadRequest struct {
+	Seq     int    `json:"seq,omitempty"`
+	MountID string `json:"mountId"`
+	Surface string `json:"surface"`
+}
+
+// AppLoadResult is the response body returned by POST /api/v1/artifacts/{id}/app/load.
+// Binding is kept out of model-visible tool text and logs.
+type AppLoadResult struct {
+	Seq              int             `json:"seq"`
+	OwnerDisplayName string          `json:"ownerDisplayName,omitempty"`
+	Digest           string          `json:"digest,omitempty"`
+	Actions          json.RawMessage `json:"actions"`
+	Enabled          bool            `json:"enabled"`
+	Binding          string          `json:"binding,omitempty"`
+	ExpiresAt        string          `json:"expiresAt,omitempty"`
+}
+
+// AppCreateRequestInput is the request body sent to POST /api/v1/artifacts/{id}/app/requests.
+type AppCreateRequestInput struct {
+	Binding     string         `json:"binding"`
+	MountID     string         `json:"mountId"`
+	OperationID string         `json:"operationId"`
+	Action      string         `json:"action"`
+	Input       map[string]any `json:"input"`
+}
+
+// AppCreateRequestResult is the response body returned by POST /api/v1/artifacts/{id}/app/requests.
+type AppCreateRequestResult struct {
+	ID       string `json:"id"`
+	Seq      int    `json:"seq"`
+	State    string `json:"state"`
+	Revision int    `json:"revision"`
+	Deadline string `json:"deadline"`
+}
+
+// AppWaitResult is the response body returned by GET /api/v1/artifacts/{id}/app/requests/{reqID}/wait
+// when the request revision has advanced (HTTP 200). Result is private to the
+// requesting viewer and is kept out of model-visible tool text and logs.
+type AppWaitResult struct {
+	ID          string          `json:"id"`
+	Seq         int             `json:"seq"`
+	Action      string          `json:"action"`
+	State       string          `json:"state"`
+	Revision    int             `json:"revision"`
+	CreatedAt   string          `json:"createdAt"`
+	Deadline    string          `json:"deadline"`
+	CompletedAt string          `json:"completedAt,omitempty"`
+	Result      json.RawMessage `json:"result,omitempty"`
+	Error       string          `json:"error,omitempty"`
+}
+
+func (b *hubBackend) doAuthenticatedHubRequest(ctx context.Context, c Credential, method, path string, body io.Reader) (*http.Response, error) {
+	if b.transportAuthErr != nil {
+		return nil, b.transportAuthErr
+	}
+	endpoint := strings.TrimRight(b.baseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if err := (&credentialAuthenticator{cred: c}).ApplyAuth(req); err != nil {
+		return nil, err
+	}
+	if b.transportAuthSrc != nil {
+		if err := transportauth.ApplyHeaders(req.Header, b.transportAuthSrc, b.transportAuthMode); err != nil {
+			return nil, fmt.Errorf("acquire transport auth token: %w", err)
+		}
+	}
+	return b.newHTTPClient().Do(req)
+}
+
+func (b *hubBackend) GetArtifactInfo(ctx context.Context, c Credential, artifactID string) (*ArtifactSummary, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, err
+	}
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil)
+	if err != nil {
+		return nil, err
+	}
+	type envelope struct {
+		Artifact ArtifactSummary `json:"artifact"`
+	}
+	decoded, err := apiclient.DecodeRequired[envelope](resp)
+	if err != nil {
+		return nil, err
+	}
+	summary := decoded.Artifact
+	return &summary, nil
+}
+
+func (b *hubBackend) AppLoad(ctx context.Context, c Credential, artifactID string, req AppLoadRequest) (*AppLoadResult, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/app/load"
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodPost, path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := apiclient.DecodeRequired[AppLoadResult](resp)
+	if err != nil {
+		return nil, err
+	}
+	return decoded, nil
+}
+
+func (b *hubBackend) AppCreateRequest(ctx context.Context, c Credential, artifactID string, req AppCreateRequestInput) (*AppCreateRequestResult, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/app/requests"
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodPost, path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := apiclient.DecodeRequired[AppCreateRequestResult](resp)
+	if err != nil {
+		return nil, err
+	}
+	return decoded, nil
+}
+
+func (b *hubBackend) AppWaitRequest(ctx context.Context, c Credential, artifactID, requestID string, after int) (*AppWaitResult, bool, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, false, err
+	}
+	if err := validatePathSegment("request_id", requestID); err != nil {
+		return nil, false, err
+	}
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/app/requests/" + url.PathEscape(requestID) + "/wait"
+	if after > 0 {
+		path += "?after=" + strconv.Itoa(after)
+	}
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return nil, true, nil
+	}
+	decoded, err := apiclient.DecodeRequired[AppWaitResult](resp)
+	if err != nil {
+		return nil, false, err
+	}
+	return decoded, false, nil
+}
