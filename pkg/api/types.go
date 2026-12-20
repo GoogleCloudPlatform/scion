@@ -597,13 +597,18 @@ type ScionConfig struct {
 	// A job key: only the hub reads it, from the template's AgentConfig
 	// snapshot, when an agent is created without an explicit mode
 	// (ptone/scion#4222).
-	MessageMode      string            `json:"message_mode,omitempty" yaml:"message_mode,omitempty"`
-	Kubernetes       *KubernetesConfig `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
-	Substrate        *SubstrateConfig  `json:"substrate,omitempty" yaml:"substrate,omitempty"`
-	AuthSelectedType string            `json:"auth_selectedType,omitempty" yaml:"auth_selectedType,omitempty"`
-	Resources        *ResourceSpec     `json:"resources,omitempty" yaml:"resources,omitempty"`
-	Image            string            `json:"image,omitempty" yaml:"image,omitempty"`
-	Services         []ServiceSpec     `json:"services,omitempty" yaml:"services,omitempty"`
+	MessageMode string `json:"message_mode,omitempty" yaml:"message_mode,omitempty"`
+	// GitIdentity configures structured git commit attribution for agents
+	// created from this template ("default", "custom", or "delegator").
+	// Overrides project-level git_identity; explicit GIT_AUTHOR_* /
+	// GIT_COMMITTER_* env vars still take precedence.
+	GitIdentity      *GitIdentityConfig `json:"git_identity,omitempty" yaml:"git_identity,omitempty"`
+	Kubernetes       *KubernetesConfig  `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
+	Substrate        *SubstrateConfig   `json:"substrate,omitempty" yaml:"substrate,omitempty"`
+	AuthSelectedType string             `json:"auth_selectedType,omitempty" yaml:"auth_selectedType,omitempty"`
+	Resources        *ResourceSpec      `json:"resources,omitempty" yaml:"resources,omitempty"`
+	Image            string             `json:"image,omitempty" yaml:"image,omitempty"`
+	Services         []ServiceSpec      `json:"services,omitempty" yaml:"services,omitempty"`
 	// MCPServers is the universal MCP server map. Keys are server names; values
 	// are the transport-agnostic config translated by each harness's
 	// container-side provisioner into native format.

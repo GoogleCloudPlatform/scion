@@ -21,7 +21,7 @@ When `server.hub.branding` is customized, the Hub applies your branding across:
 Audit, cloud, and protocol identifiers always remain `"Scion"` regardless of branding settings:
 
 - GCP service account prefixes and cloud resource identifiers
-- Git commit authorship (`Scion Agent`)
+- Default git commit authorship (`Scion Agent <agent@scion.dev>`, configurable per project or template via `git_identity` or `GIT_AUTHOR_*`/`GIT_COMMITTER_*` environment variables)
 - Session cookies (`scion_sess`), `localStorage` keys, and `scion://` URIs
 - CLI binary name and command help text
 - Chat bridge integrations (Slack, Discord, Teams, Telegram)

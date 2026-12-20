@@ -3185,6 +3185,24 @@ func (s *Server) createAgentInProject(
 		}
 	}
 
+	// Structured git identity (ptone/scion#8832): inline config overrides
+	// template job config; validated and stamped onto AppliedConfig so dispatch
+	// resolves it on create, start, and restart without re-reading templates.
+	var effectiveGitIdentity *api.GitIdentityConfig
+	if jc := s.templateJobConfig(ctx, resolvedTemplate); jc != nil && jc.GitIdentity != nil {
+		effectiveGitIdentity = jc.GitIdentity.Clone()
+	}
+	if req.Config != nil && req.Config.GitIdentity != nil {
+		effectiveGitIdentity = req.Config.GitIdentity.Clone()
+	}
+	if effectiveGitIdentity != nil {
+		if errs := api.ValidateGitIdentityConfig(effectiveGitIdentity); len(errs) > 0 {
+			ValidationError(w, "invalid git_identity: "+errs[0].Error(), nil)
+			return
+		}
+		agent.AppliedConfig.GitIdentity = effectiveGitIdentity
+	}
+
 	// Populate GCP identity in applied config.
 	// When no GCP identity is specified anywhere in the ladder below, the
 	// applied config is left unset (see the final default: arm) rather than

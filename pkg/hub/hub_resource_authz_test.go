@@ -323,7 +323,7 @@ func newGitHubBoundProject(t *testing.T, s store.Store, victim *store.Project) i
 	inst := int64(7001)
 	p.GitHubInstallationID = &inst
 	p.GitHubPermissions = &store.GitHubTokenPermissions{Contents: "read", Metadata: "read"}
-	p.GitIdentity = &store.GitIdentityConfig{Mode: "bot"}
+	p.GitIdentity = &store.GitIdentityConfig{Mode: "default"}
 	require.NoError(t, s.UpdateProject(ctx, p))
 	return 7002
 }
@@ -337,7 +337,7 @@ func assertGitHubSettingsUnchanged(t *testing.T, s store.Store, projectID string
 	require.NotNil(t, p.GitHubPermissions, "permissions must remain set")
 	assert.Equal(t, "read", p.GitHubPermissions.Contents, "permissions must be unchanged")
 	require.NotNil(t, p.GitIdentity, "git identity must remain set")
-	assert.Equal(t, "bot", p.GitIdentity.Mode, "git identity must be unchanged")
+	assert.Equal(t, "default", p.GitIdentity.Mode, "git identity must be unchanged")
 }
 
 func TestProjectGitHubSettingsAuthz_OutsidersDenied(t *testing.T) {
@@ -398,13 +398,13 @@ func TestProjectGitHubSettingsAuthz_OwnerAllowed(t *testing.T) {
 		map[string]string{"contents": "write", "metadata": "read"})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	rec = doRequestAsUser(t, srv, alice, http.MethodPut, base+"/git-identity",
-		map[string]string{"mode": "co-authored"})
+		map[string]string{"mode": "delegator"})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
 	p, err := s.GetProject(context.Background(), victim.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "write", p.GitHubPermissions.Contents)
-	assert.Equal(t, "co-authored", p.GitIdentity.Mode)
+	assert.Equal(t, "delegator", p.GitIdentity.Mode)
 }
 
 func TestProjectGitHubRouteAction(t *testing.T) {

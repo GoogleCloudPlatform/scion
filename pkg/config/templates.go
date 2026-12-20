@@ -1480,6 +1480,9 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 	if override.MessageMode != "" {
 		result.MessageMode = override.MessageMode
 	}
+	if override.GitIdentity != nil {
+		result.GitIdentity = override.GitIdentity.Clone()
+	}
 	// ThinkingLevel is a *int: nil means "unset", so a nil override never
 	// clobbers a base value. Copy the pointee rather than the pointer — the
 	// merge's shallow copy above already aliases base's fields, and adding a

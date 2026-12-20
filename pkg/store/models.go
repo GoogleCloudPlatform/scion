@@ -512,12 +512,13 @@ type AgentAppliedConfig struct {
 	// restart is accepted; the missing-container reconcile only considers an
 	// agent whose recorded target (or, on a flat Runtime Broker while none
 	// is recorded, RuntimeTargetPending) a heartbeat lists as complete.
-	RuntimeTarget string              `json:"runtimeTarget,omitempty"`
-	Task          string              `json:"task,omitempty"`      // Initial task/prompt for the agent
-	Attach        bool                `json:"attach,omitempty"`    // If true, signals interactive attach mode to the broker/harness
-	Branch        string              `json:"branch,omitempty"`    // Git branch name (defaults to agent slug if empty)
-	Workspace     string              `json:"workspace,omitempty"` // Host path to mount as /workspace (overrides default project root)
-	GitClone      *api.GitCloneConfig `json:"gitClone,omitempty"`
+	RuntimeTarget string                 `json:"runtimeTarget,omitempty"`
+	Task          string                 `json:"task,omitempty"`      // Initial task/prompt for the agent
+	Attach        bool                   `json:"attach,omitempty"`    // If true, signals interactive attach mode to the broker/harness
+	Branch        string                 `json:"branch,omitempty"`    // Git branch name (defaults to agent slug if empty)
+	Workspace     string                 `json:"workspace,omitempty"` // Host path to mount as /workspace (overrides default project root)
+	GitClone      *api.GitCloneConfig    `json:"gitClone,omitempty"`
+	GitIdentity   *api.GitIdentityConfig `json:"gitIdentity,omitempty"`
 
 	// Template info for Runtime Broker hydration and provenance
 	TemplateID           string `json:"templateId,omitempty"`           // Hub template ID for fetching
@@ -5137,14 +5138,7 @@ type GitHubTokenPermissions struct {
 }
 
 // GitIdentityConfig configures how agent commits are attributed.
-type GitIdentityConfig struct {
-	// Mode selects the attribution strategy: "bot" (default), "custom", or "co-authored".
-	Mode string `json:"mode"`
-	// Name is the git author/committer name (used when mode is "custom").
-	Name string `json:"name,omitempty"`
-	// Email is the git author/committer email (used when mode is "custom").
-	Email string `json:"email,omitempty"`
-}
+type GitIdentityConfig = api.GitIdentityConfig
 
 // =============================================================================
 // Maintenance Operations (Admin Maintenance Panel)
