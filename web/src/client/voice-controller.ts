@@ -28,7 +28,10 @@ import {
   publishVoiceChromeSnapshot,
   type VoiceMicState,
 } from './voice-events.js';
-import type { VoiceTeardownReason } from './voice-controller-loader.js';
+import {
+  registerVoiceTeardownHandler,
+  type VoiceTeardownReason,
+} from './voice-controller-loader.js';
 import {
   BrowserVoiceAudioEngine,
   VoiceAudioError,
@@ -678,10 +681,17 @@ export class VoiceController {
     this.micOff();
   };
 
+  private readonly handleWindowKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && this.micState !== 'mic_off') {
+      this.stopCapture('cancel', 'discard');
+    }
+  };
+
   private attachGlobalListeners(): void {
     if (this.globalListenersAttached || typeof window === 'undefined') return;
     this.globalListenersAttached = true;
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('keydown', this.handleWindowKeyDown);
     window.addEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -692,6 +702,7 @@ export class VoiceController {
     if (!this.globalListenersAttached || typeof window === 'undefined') return;
     this.globalListenersAttached = false;
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('keydown', this.handleWindowKeyDown);
     window.removeEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
@@ -702,10 +713,11 @@ export class VoiceController {
 let singletonController: VoiceController | null = null;
 
 /** Returns the app-shell singleton VoiceController (created lazily on first access). */
-export function getVoiceController(): VoiceController {
+export function getVoiceController(options?: VoiceControllerOptions): VoiceController {
   if (!singletonController) {
-    singletonController = new VoiceController();
+    singletonController = new VoiceController(options);
   }
+  registerVoiceTeardownHandler(teardownVoiceController);
   return singletonController;
 }
 
@@ -718,3 +730,5 @@ export function teardownVoiceController(reason: VoiceTeardownReason): void {
     singletonController = null;
   }
 }
+
+registerVoiceTeardownHandler(teardownVoiceController);

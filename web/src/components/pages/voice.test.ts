@@ -217,4 +217,44 @@ describe('<scion-page-voice>', () => {
     expect(untrustedFrame).not.toMatch(/allow\s*=\s*["'][^"']*microphone/i);
     expect(markdownFrame).not.toMatch(/allow\s*=\s*["'][^"']*microphone/i);
   });
+
+  it('rejects protocol-relative and backslash reply-card links while allowing safe in-app paths', async () => {
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+
+    const cards = [
+      { id: 'c_proto', link: '//evil.example/phish', seq: 1 },
+      { id: 'c_bslash', link: '/\\evil.example/phish', seq: 2 },
+      { id: 'c_js', link: 'javascript:alert(1)', seq: 3 },
+      { id: 'c_ok_chat', link: '/chat/dm/build-agent', seq: 4 },
+      { id: 'c_ok_proj', link: '/projects/123', seq: 5 },
+    ];
+    for (const c of cards) {
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: c.id,
+          sender: 'agent',
+          project: 'proj',
+          summary: 'Summary',
+          link: c.link,
+          arrival_seq: c.seq,
+          playback_state: 'pending',
+        })
+      );
+    }
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-reply-card="c_proto"] .card-link')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-reply-card="c_bslash"] .card-link')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-reply-card="c_js"] .card-link')).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-reply-card="c_ok_chat"] .card-link')?.getAttribute('href')
+    ).toBe('/chat/dm/build-agent');
+    expect(
+      el.shadowRoot!.querySelector('[data-reply-card="c_ok_proj"] .card-link')?.getAttribute('href')
+    ).toBe('/projects/123');
+  });
 });

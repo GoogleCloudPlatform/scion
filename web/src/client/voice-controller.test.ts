@@ -26,7 +26,13 @@ import {
   type VoiceAudioCaptureSession,
   type VoiceAudioEngine,
 } from './voice-audio.js';
-import { VoiceController } from './voice-controller.js';
+import { VoiceController, getVoiceController } from './voice-controller.js';
+import {
+  loadVoiceController,
+  resetVoiceLoaderForTests,
+  teardownVoiceControllerIfLoaded,
+  type VoiceControllerModule,
+} from './voice-controller-loader.js';
 import { requestVoiceMicOff } from './voice-events.js';
 
 class FakeMediaStreamTrack {
@@ -451,5 +457,59 @@ describe('VoiceController', () => {
     controller.teardown('account_teardown');
     expect(controller.getState().replyCards).toHaveLength(0);
     expect(audio.disposed).toBe(true);
+  });
+
+  it('cancels active capture on window-level Escape even when the PTT button is not focused', async () => {
+    const { controller, audio } = createHarness();
+    await controller.beginPushToTalk();
+    expect(controller.getState().micState).toBe('sending');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('tears down active MediaStreamTracks via teardownVoiceControllerIfLoaded after direct import and during an in-flight lazy load', async () => {
+    // 1. Direct import path (as used by <scion-page-voice>)
+    resetVoiceLoaderForTests();
+    const audio = new FakeAudioEngine();
+    const singleton = getVoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          queueMicrotask(() => s.completeHandshake());
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    await singleton.beginPushToTalk();
+    expect(singleton.getState().micState).toBe('sending');
+
+    teardownVoiceControllerIfLoaded('account_teardown');
+    expect(singleton.getState().micState).toBe('mic_off');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    expect(audio.disposed).toBe(true);
+
+    // 2. In-flight lazy load path: teardown fires before dynamic import() resolves
+    resetVoiceLoaderForTests();
+    let resolveImport!: (mod: VoiceControllerModule) => void;
+    const teardownSpy = vi.fn();
+    const loadPromise = loadVoiceController(
+      () =>
+        new Promise<VoiceControllerModule>((resolve) => {
+          resolveImport = resolve;
+        })
+    );
+
+    teardownVoiceControllerIfLoaded('account_teardown');
+    expect(teardownSpy).not.toHaveBeenCalled();
+
+    resolveImport({
+      teardownVoiceController: teardownSpy,
+    } as unknown as VoiceControllerModule);
+    await loadPromise;
+    expect(teardownSpy).toHaveBeenCalledWith('account_teardown');
   });
 });

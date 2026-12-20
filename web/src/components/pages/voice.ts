@@ -386,8 +386,23 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private isSafeInAppLink(link: string | undefined): link is string {
+    if (!link || !link.startsWith('/') || link.startsWith('//') || link.startsWith('/\\')) {
+      return false;
+    }
+    try {
+      const base =
+        typeof window !== 'undefined' && window.location.origin !== 'null'
+          ? window.location.origin
+          : 'https://scion.local';
+      return new URL(link, base).origin === base;
+    } catch {
+      return false;
+    }
+  }
+
   private renderReplyCard(card: ReplyCardMessage): TemplateResult {
-    const safeLink = card.link && card.link.startsWith('/') ? card.link : null;
+    const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     return html`
       <li class="list-item" data-reply-card=${card.message_id}>
         <div class="item-meta">
