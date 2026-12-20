@@ -75,6 +75,15 @@ func BuiltinTemplates() []BundledResource {
 			FS:        templateFS,
 			Root:      "scion-tutor",
 		},
+		{
+			Kind:      storage.ResourceKindTemplate,
+			Name:      "agent-designer",
+			Scope:     "global",
+			ScopeID:   "",
+			SourceURL: sourceURL(storage.ResourceKindTemplate, "agent-designer"),
+			FS:        templateFS,
+			Root:      "agent-designer",
+		},
 	}
 }
 

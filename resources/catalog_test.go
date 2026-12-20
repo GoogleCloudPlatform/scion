@@ -150,6 +150,131 @@ func TestBuiltinTemplates_ScionTutor(t *testing.T) {
 	}
 }
 
+func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
+	var designer *BundledResource
+	for _, tmpl := range BuiltinTemplates() {
+		if tmpl.Name == "agent-designer" {
+			tCopy := tmpl
+			designer = &tCopy
+			break
+		}
+	}
+	if designer == nil {
+		t.Fatal("agent-designer template not found in BuiltinTemplates()")
+	}
+
+	if designer.Kind != storage.ResourceKindTemplate {
+		t.Errorf("agent-designer kind = %q, want %q", designer.Kind, storage.ResourceKindTemplate)
+	}
+	if designer.Scope != "global" {
+		t.Errorf("agent-designer scope = %q, want %q", designer.Scope, "global")
+	}
+	if designer.ScopeID != "" {
+		t.Errorf("agent-designer scopeID = %q, want empty", designer.ScopeID)
+	}
+	if designer.Root != "agent-designer" {
+		t.Errorf("agent-designer root = %q, want %q", designer.Root, "agent-designer")
+	}
+	assertSourceURL(t, *designer)
+
+	for _, file := range []string{"scion-agent.yaml", "agents.md", "skills/agent-design/SKILL.md"} {
+		assertFileReadable(t, *designer, file)
+	}
+
+	// Must not bundle system-prompt.md or home/ (models its own best practice).
+	for _, absent := range []string{"system-prompt.md", "home"} {
+		if _, err := fs.Stat(designer.FS, path.Join(designer.Root, absent)); err == nil {
+			t.Errorf("agent-designer template must not bundle %q", absent)
+		}
+	}
+
+	read := func(name string) string {
+		t.Helper()
+		data, err := fs.ReadFile(designer.FS, path.Join(designer.Root, name))
+		if err != nil {
+			t.Fatalf("reading agent-designer/%s: %v", name, err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+
+	cfg := read("scion-agent.yaml")
+	for _, want := range []string{
+		`schema_version: "1"`,
+		"description:",
+		"agent_instructions: agents.md",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("agent-designer/scion-agent.yaml missing %q", want)
+		}
+	}
+	if strings.Contains(cfg, "system_prompt:") {
+		t.Errorf("agent-designer/scion-agent.yaml must not set system_prompt:\n%s", cfg)
+	}
+
+	agentsMD := read("agents.md")
+	skillMD := read("skills/agent-design/SKILL.md")
+
+	// Validate agentskills.io frontmatter on bundled skills/agent-design/SKILL.md.
+	front, _, ok := strings.Cut(strings.TrimPrefix(skillMD, "---\n"), "\n---\n")
+	if !strings.HasPrefix(skillMD, "---\n") || !ok {
+		t.Fatalf("agent-designer/skills/agent-design/SKILL.md has no frontmatter block")
+	}
+	if !strings.Contains("\n"+front+"\n", "\nname: agent-design\n") {
+		t.Errorf("agent-design SKILL.md frontmatter missing exact name: agent-design:\n%s", front)
+	}
+	if !strings.Contains(front, "description:") {
+		t.Errorf("agent-design SKILL.md frontmatter missing description:\n%s", front)
+	}
+
+	// Ensure only the agent-design skill is bundled in Phase 1 (audit skills deferred).
+	skillEntries, err := fs.ReadDir(designer.FS, path.Join(designer.Root, "skills"))
+	if err != nil {
+		t.Fatalf("reading agent-designer/skills: %v", err)
+	}
+	if len(skillEntries) != 1 || skillEntries[0].Name() != "agent-design" {
+		var names []string
+		for _, e := range skillEntries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("agent-designer/skills contains %v, want only [agent-design]", names)
+	}
+
+	combined := strings.Join(strings.Fields(agentsMD+"\n"+skillMD), " ")
+	for _, want := range []string{
+		"team-creation",
+		"references/template-mechanics.md",
+		"references/skill-uris.md",
+		"references/porting.md",
+		"--decisions-file",
+		"scion templates sync",
+		"scion templates show",
+		"sciontool status idle",
+		"schema_version",
+		"explicit_workspace",
+		"config_dir",
+		"scion schedule",
+		"scion schedule create",
+		"scion schedule create-recurring",
+		"scion trigger",
+		"scion trigger create",
+	} {
+		if !strings.Contains(combined, want) {
+			t.Errorf("agent-designer instructions/skill missing required guidance %q", want)
+		}
+	}
+
+	// Ensure no legacy terminology, staging fork names, internal paths, or nonexistent CLI subcommands leak into the bundled template.
+	allText := strings.ToLower(cfg + "\n" + agentsMD + "\n" + skillMD)
+	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/", "templates get", "scion triggers"} {
+		if strings.Contains(allText, forbidden) {
+			t.Errorf("agent-designer template contains forbidden token %q", forbidden)
+		}
+	}
+
+	assertValidScionCLICommands(t, "agent-designer/agents.md", agentsMD)
+	assertValidScionCLICommands(t, "agent-designer/skills/agent-design/SKILL.md", skillMD)
+}
+
 func TestBuiltinHarnessConfigs(t *testing.T) {
 	configs := BuiltinHarnessConfigs()
 
@@ -575,6 +700,7 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 
 	required := []string{
 		"team-creation/SKILL.md",
+		"team-creation/references/template-mechanics.md",
 		"team-creation/references/skill-uris.md",
 		"team-creation/references/porting.md",
 		"team-creation/references/host-primitive-map.md",
@@ -621,6 +747,52 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 	}
 	if len(skillMDs) != 1 || skillMDs[0] != "team-creation/SKILL.md" {
 		t.Errorf("expected exactly one SKILL.md under team-creation/, got %v", skillMDs)
+	}
+
+	mechData, err := fs.ReadFile(fsys, "team-creation/references/template-mechanics.md")
+	if err != nil {
+		t.Fatalf("reading embedded team-creation/references/template-mechanics.md: %v", err)
+	}
+	mechText := strings.ToLower(string(mechData))
+	if !strings.Contains(mechText, "scion templates show") {
+		t.Errorf("team-creation/references/template-mechanics.md missing expected `scion templates show` command")
+	}
+	if strings.Contains(mechText, "templates get") {
+		t.Errorf("team-creation/references/template-mechanics.md references nonexistent `templates get` subcommand")
+	}
+
+	teamSkillData, err := fs.ReadFile(fsys, "team-creation/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded team-creation/SKILL.md: %v", err)
+	}
+	assertValidScionCLICommands(t, "team-creation/SKILL.md", string(teamSkillData))
+	assertValidScionCLICommands(t, "team-creation/references/template-mechanics.md", string(mechData))
+}
+
+var backtickScionCmdRe = regexp.MustCompile("`scion\\s+([a-z0-9-]+)(?:\\s+([a-z0-9-]+))?")
+
+// assertValidScionCLICommands verifies that every backticked `scion <cmd> [<subcmd>]`
+// invocation in embedded template/skill prose uses a real CLI command and subcommand.
+func assertValidScionCLICommands(t *testing.T, file, content string) {
+	t.Helper()
+	validRoot := map[string]map[string]bool{
+		"harness-config": {"list": true},
+		"message":        {},
+		"schedule":       {"create": true, "create-recurring": true, "list": true},
+		"start":          {},
+		"templates":      {"list": true, "show": true, "sync": true},
+		"trigger":        {"create": true, "list": true},
+	}
+	for _, m := range backtickScionCmdRe.FindAllStringSubmatch(content, -1) {
+		root, sub := m[1], m[2]
+		subs, ok := validRoot[root]
+		if !ok {
+			t.Errorf("%s references unverified or nonexistent command `scion %s`", file, root)
+			continue
+		}
+		if sub != "" && len(subs) > 0 && !subs[sub] {
+			t.Errorf("%s references unverified or nonexistent subcommand `scion %s %s`", file, root, sub)
+		}
 	}
 }
 
