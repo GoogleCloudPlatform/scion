@@ -291,7 +291,8 @@ func TestSession_UnlockedProviderIOAllowsConcurrentReplyAndCancel(t *testing.T) 
 
 	close(prov.planRelease)
 	select {
-	case <-doneCh:
+	case err := <-doneCh:
+		_ = err
 	case <-time.After(2 * time.Second):
 		t.Fatal("HandleInputEnd did not exit after idle-timeout cancellation")
 	}

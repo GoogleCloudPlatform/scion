@@ -57,8 +57,8 @@ type testDelegateDeps struct {
 	auditCount    atomic.Int32
 }
 
-func (d *testDelegateDeps) Store() store.Store                   { return d.st }
-func (d *testDelegateDeps) ExperimentEnabled(_ string) bool      { return d.experimentOn }
+func (d *testDelegateDeps) Store() store.Store                                  { return d.st }
+func (d *testDelegateDeps) ExperimentEnabled(_ string) bool                     { return d.experimentOn }
 func (d *testDelegateDeps) CallerIdentity(_ context.Context) principal.Identity { return nil }
 func (d *testDelegateDeps) RequireSessionCredential(_ http.ResponseWriter, _ context.Context) bool {
 	return true

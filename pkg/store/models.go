@@ -4271,11 +4271,11 @@ type Message struct {
 
 	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
 	// store fields only — never serialized to API, history, or SSE responses.
-	HoldUntil        *time.Time `json:"-"`
-	HoldLaunchID     string     `json:"-"`
-	HoldKind         string     `json:"-"`
-	NotReached       string     `json:"-"`
-	NotReachedAt     *time.Time `json:"-"`
+	HoldUntil          *time.Time `json:"-"`
+	HoldLaunchID       string     `json:"-"`
+	HoldKind           string     `json:"-"`
+	NotReached         string     `json:"-"`
+	NotReachedAt       *time.Time `json:"-"`
 	ScheduledEventID   string     `json:"-"`
 	TriggerFireID      string     `json:"-"`
 	DelegateRequestKey string     `json:"-"`

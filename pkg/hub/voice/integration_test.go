@@ -1031,4 +1031,10 @@ func TestIntegration_DelayedReplyReturnPathFencePresenceRevocationAndIsolation(t
 	}, 2*time.Second, 20*time.Millisecond, "revoked session must be immediately evicted from SessionRegistry")
 	assert.Equal(t, 1, h.Registry().SessionCountForUser(bobID), "bob's concurrent session must remain isolated and active")
 	assert.GreaterOrEqual(t, hub.unsubCount.Load(), int32(1), "reply wake subscription must be unsubscribed on teardown")
+
+	// 6. Disabling hub.voice_mode closes bob's session and evicts it immediately.
+	hub.setEnabled(false)
+	require.Eventually(t, func() bool {
+		return h.Registry().SessionCountForUser(bobID) == 0
+	}, 2*time.Second, 20*time.Millisecond, "experiment-off session must be immediately evicted from SessionRegistry")
 }
