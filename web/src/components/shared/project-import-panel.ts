@@ -108,13 +108,20 @@ export class ScionProjectImportPanel extends LitElement {
 
   @state() private excludedIds: string[] = [];
   @state() private conflictChoices: Record<string, ConflictChoice> = {};
+  @state() private decidedConflictIds: string[] = [];
   @state() private acknowledged = false;
   @state() private gitRemoteOverride = '';
   @state() private workspaceModeChoice = 'git';
-  @state() private readmeOpen = false;
+  @state() private readmeExpanded = false;
+  @state() private readmeOverflows = false;
+  @state() private contentsOpen = false;
+  @state() private conflictsOpen = false;
+  @state() private executableOpen = false;
 
   private dryRunGeneration = 0;
   private renderedReadmeSource = '';
+  private readmeResizeObserver: ResizeObserver | null = null;
+  private observedReadmeHost: HTMLElement | null = null;
 
   static override styles = css`
     :host {
@@ -315,6 +322,60 @@ export class ScionProjectImportPanel extends LitElement {
       border-color: var(--scion-error-border);
     }
 
+    .section-card--disclosure {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .section-disclosure::part(base) {
+      border: none;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .section-disclosure::part(header) {
+      padding: 0.75rem 1rem;
+    }
+
+    .section-disclosure::part(summary) {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .section-disclosure::part(content) {
+      padding: 0 1rem 0.875rem 1rem;
+    }
+
+    .disclosure-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      width: 100%;
+    }
+
+    .disclosure-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: var(--scion-font-size-sm);
+      font-weight: 700;
+      color: var(--scion-text);
+    }
+
+    .disclosure-summary.warn-head .disclosure-title {
+      color: var(--scion-warning-text);
+    }
+
+    .disclosure-summary.danger-head .disclosure-title {
+      color: var(--scion-error-text);
+    }
+
+    .disclosure-meta {
+      margin: 0;
+    }
+
     .section-head {
       display: flex;
       align-items: center;
@@ -332,14 +393,6 @@ export class ScionProjectImportPanel extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 0.4rem;
-    }
-
-    .section-head.warn-head h3 {
-      color: var(--scion-warning-text);
-    }
-
-    .section-head.danger-head h3 {
-      color: var(--scion-error-text);
     }
 
     .meta-title-row {
@@ -361,7 +414,12 @@ export class ScionProjectImportPanel extends LitElement {
       color: var(--scion-text-secondary);
     }
 
+    .readme-box {
+      margin-top: 0.5rem;
+    }
+
     .readme-content {
+      position: relative;
       padding: 0.625rem 0.75rem;
       border-radius: var(--scion-radius);
       background: var(--scion-surface);
@@ -370,6 +428,44 @@ export class ScionProjectImportPanel extends LitElement {
       line-height: 1.55;
       color: var(--scion-text-secondary);
       overflow-x: auto;
+    }
+
+    .readme-content.is-collapsed {
+      max-height: 9rem;
+      overflow: hidden;
+    }
+
+    .readme-content.is-collapsed.has-overflow::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2.5rem;
+      background: linear-gradient(to bottom, transparent, var(--scion-surface));
+      pointer-events: none;
+    }
+
+    .readme-content.is-expanded {
+      max-height: none;
+    }
+
+    .readme-actions {
+      margin-top: 0.375rem;
+    }
+
+    .readme-toggle-btn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--scion-primary);
+      font-size: var(--scion-font-size-xs);
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .readme-toggle-btn:hover {
+      text-decoration: underline;
     }
 
     .readme-content :first-child {
@@ -480,6 +576,10 @@ export class ScionProjectImportPanel extends LitElement {
       border: 1px solid var(--scion-error-border);
     }
 
+    .exec-card .ack-box {
+      margin: 0 1rem 0.875rem 1rem;
+    }
+
     .ack-hint {
       margin: 0.25rem 0 0 1.625rem;
       font-size: var(--scion-font-size-xs);
@@ -543,21 +643,74 @@ export class ScionProjectImportPanel extends LitElement {
     }
   `;
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.disconnectReadmeObserver();
+  }
+
   override updated(changed: PropertyValues): void {
     super.updated(changed);
-    if (this.plan?.readme && this.readmeOpen && this.renderedReadmeSource !== this.plan.readme) {
-      void this.renderSanitizedReadme(this.plan.readme);
+    if (this.plan?.readme) {
+      this.syncReadmeObserver();
+      if (this.renderedReadmeSource !== this.plan.readme) {
+        void this.renderSanitizedReadme(this.plan.readme);
+      } else if (changed.has('readmeExpanded') && !this.readmeExpanded) {
+        this.measureReadmeOverflow();
+      }
+    } else {
+      this.disconnectReadmeObserver();
+      if (this.readmeOverflows) {
+        this.readmeOverflows = false;
+      }
+    }
+  }
+
+  private disconnectReadmeObserver(): void {
+    this.readmeResizeObserver?.disconnect();
+    this.readmeResizeObserver = null;
+    this.observedReadmeHost = null;
+  }
+
+  private syncReadmeObserver(): void {
+    if (typeof ResizeObserver === 'undefined') return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]') ?? null;
+    if (!host) {
+      this.disconnectReadmeObserver();
+      return;
+    }
+    if (this.observedReadmeHost === host) return;
+    this.disconnectReadmeObserver();
+    this.readmeResizeObserver = new ResizeObserver(() => {
+      this.measureReadmeOverflow();
+    });
+    this.readmeResizeObserver.observe(host);
+    this.observedReadmeHost = host;
+  }
+
+  private measureReadmeOverflow(): void {
+    if (this.readmeExpanded) return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]');
+    if (!host || !this.plan?.readme) {
+      if (this.readmeOverflows) this.readmeOverflows = false;
+      return;
+    }
+    const overflows = host.scrollHeight > host.clientHeight + 1;
+    if (overflows !== this.readmeOverflows) {
+      this.readmeOverflows = overflows;
     }
   }
 
   private async renderSanitizedReadme(markdown: string): Promise<void> {
     const renderer = await getMarkdownRenderer();
-    const host = this.shadowRoot?.querySelector('[data-readme-host]');
+    if (this.plan?.readme !== markdown) return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]');
     if (!host) return;
     const inert = renderer.renderInertFragment(markdown, { sameOriginImagesOnly: true });
     const adopted = document.adoptNode(inert);
     host.replaceChildren(adopted);
     this.renderedReadmeSource = markdown;
+    this.syncReadmeObserver();
+    this.measureReadmeOverflow();
   }
 
   private buildResolutionsMap(): Record<string, string> {
@@ -693,9 +846,14 @@ export class ScionProjectImportPanel extends LitElement {
     this.allItems = [];
     this.excludedIds = [];
     this.conflictChoices = {};
+    this.decidedConflictIds = [];
     this.acknowledged = false;
     this.gitRemoteOverride = '';
-    this.readmeOpen = false;
+    this.readmeExpanded = false;
+    this.readmeOverflows = false;
+    this.contentsOpen = false;
+    this.conflictsOpen = false;
+    this.executableOpen = false;
     this.renderedReadmeSource = '';
     this.error = null;
   }
@@ -771,9 +929,14 @@ export class ScionProjectImportPanel extends LitElement {
       if (resetChoices) {
         this.allItems = [...plan.items];
         this.excludedIds = [];
+        this.decidedConflictIds = [];
         this.acknowledged = false;
         this.gitRemoteOverride = '';
-        this.readmeOpen = Boolean(plan.readme);
+        this.readmeExpanded = false;
+        this.readmeOverflows = false;
+        this.contentsOpen = false;
+        this.conflictsOpen = false;
+        this.executableOpen = false;
         const initialConflicts: Record<string, ConflictChoice> = {};
         for (const c of plan.conflicts ?? []) {
           initialConflicts[c.itemId] = {
@@ -873,6 +1036,27 @@ export class ScionProjectImportPanel extends LitElement {
     void this.runDryRun(false);
   }
 
+  private markConflictDecided(itemId: string): void {
+    if (!this.decidedConflictIds.includes(itemId)) {
+      this.decidedConflictIds = [...this.decidedConflictIds, itemId];
+    }
+  }
+
+  private countConflictsNeedingDecision(conflicts: PlanConflict[]): number {
+    let count = 0;
+    for (const c of conflicts) {
+      const choice = this.conflictChoices[c.itemId];
+      const hasValidChoice =
+        Boolean(choice) &&
+        (choice.action === 'skip' ||
+          (choice.action === 'rename' && !validateBundleSlug(choice.renameTo)));
+      if (!hasValidChoice || !this.decidedConflictIds.includes(c.itemId)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private setConflictAction(conflict: PlanConflict, action: 'rename' | 'skip'): void {
     const prev = this.conflictChoices[conflict.itemId];
     const renameTo = prev?.renameTo || `${conflict.slug}-2`;
@@ -884,6 +1068,7 @@ export class ScionProjectImportPanel extends LitElement {
         error: action === 'rename' ? validateBundleSlug(renameTo) : null,
       },
     };
+    this.markConflictDecided(conflict.itemId);
     this.emitState();
   }
 
@@ -896,6 +1081,7 @@ export class ScionProjectImportPanel extends LitElement {
         error: validateBundleSlug(value),
       },
     };
+    this.markConflictDecided(conflict.itemId);
     this.emitState();
   }
 
@@ -910,10 +1096,7 @@ export class ScionProjectImportPanel extends LitElement {
       this.dryRunGeneration++;
       this.loading = false;
       this.resolvedSourceUrl = '';
-      this.plan = null;
-      this.allItems = [];
-      this.acknowledged = false;
-      this.error = null;
+      this.resetInspectionState();
       this.emitState();
     }
   }
@@ -1179,21 +1362,33 @@ export class ScionProjectImportPanel extends LitElement {
           : nothing}
         ${plan.readme
           ? html`
-              <sl-details
-                summary="README.md"
-                ?open=${this.readmeOpen}
-                data-readme-details
-                @sl-show=${(e: Event) => {
-                  if (e.target !== e.currentTarget) return;
-                  this.readmeOpen = true;
-                }}
-                @sl-hide=${(e: Event) => {
-                  if (e.target !== e.currentTarget) return;
-                  this.readmeOpen = false;
-                }}
-              >
-                <div class="readme-content" data-readme-host></div>
-              </sl-details>
+              <div class="readme-box" data-readme-box>
+                <div
+                  class="readme-content ${this.readmeExpanded
+                    ? 'is-expanded'
+                    : this.readmeOverflows
+                      ? 'is-collapsed has-overflow'
+                      : 'is-collapsed'}"
+                  data-readme-host
+                ></div>
+                ${this.readmeOverflows || this.readmeExpanded
+                  ? html`
+                      <div class="readme-actions">
+                        <button
+                          type="button"
+                          class="readme-toggle-btn"
+                          aria-expanded=${this.readmeExpanded ? 'true' : 'false'}
+                          data-readme-toggle
+                          @click=${() => {
+                            this.readmeExpanded = !this.readmeExpanded;
+                          }}
+                        >
+                          ${this.readmeExpanded ? 'Show less' : 'Read all…'}
+                        </button>
+                      </div>
+                    `
+                  : nothing}
+              </div>
             `
           : nothing}
       </div>
@@ -1202,140 +1397,183 @@ export class ScionProjectImportPanel extends LitElement {
 
   private renderConflictsSection(conflicts: PlanConflict[]): TemplateResult | typeof nothing {
     if (conflicts.length === 0) return nothing;
+    const needsDecision = this.countConflictsNeedingDecision(conflicts);
+    const decisionSummary =
+      needsDecision > 0
+        ? needsDecision === 1
+          ? '1 needs a decision'
+          : `${needsDecision} need a decision`
+        : 'All decided';
     return html`
-      <div class="section-card" data-import-conflicts>
-        <div class="section-head warn-head">
-          <h3>
-            <sl-icon name="exclamation-triangle"></sl-icon>
-            Conflicts
-            <sl-badge variant="warning" pill>${conflicts.length}</sl-badge>
-          </h3>
-          <span class="hint" style="margin: 0;"
-            >Global-shadowing items must be renamed or skipped</span
-          >
-        </div>
-        <div class="conflict-list">
-          ${conflicts.map((c) => {
-            const choice = this.conflictChoices[c.itemId] ?? {
-              action: 'rename' as const,
-              renameTo: `${c.slug}-2`,
-              error: null,
-            };
-            return html`
-              <div class="conflict-row" data-conflict-row=${c.itemId}>
-                <div class="conflict-info">
-                  <div class="conflict-id">${c.itemId}</div>
-                  <div class="conflict-reason">${c.reason}</div>
+      <div class="section-card section-card--disclosure" data-import-conflicts>
+        <sl-details
+          class="section-disclosure"
+          ?open=${this.conflictsOpen}
+          data-import-conflicts-details
+          @sl-show=${(e: Event) => {
+            if (e.target !== e.currentTarget) return;
+            this.conflictsOpen = true;
+          }}
+          @sl-hide=${(e: Event) => {
+            if (e.target !== e.currentTarget) return;
+            this.conflictsOpen = false;
+          }}
+        >
+          <div class="disclosure-summary warn-head" slot="summary" data-import-conflicts-summary>
+            <span class="disclosure-title">
+              <sl-icon name="exclamation-triangle"></sl-icon>
+              Conflicts (${conflicts.length})
+            </span>
+            <sl-badge
+              variant=${needsDecision > 0 ? 'warning' : 'success'}
+              pill
+              data-import-conflicts-decision-count
+            >
+              ${decisionSummary}
+            </sl-badge>
+          </div>
+          <div class="hint" style="margin: 0 0 0.625rem 0;">
+            Global-shadowing items must be renamed or skipped
+          </div>
+          <div class="conflict-list">
+            ${conflicts.map((c) => {
+              const choice = this.conflictChoices[c.itemId] ?? {
+                action: 'rename' as const,
+                renameTo: `${c.slug}-2`,
+                error: null,
+              };
+              return html`
+                <div class="conflict-row" data-conflict-row=${c.itemId}>
+                  <div class="conflict-info">
+                    <div class="conflict-id">${c.itemId}</div>
+                    <div class="conflict-reason">${c.reason}</div>
+                  </div>
+                  <div class="conflict-controls">
+                    <sl-button-group>
+                      <sl-button
+                        size="small"
+                        variant=${choice.action === 'rename' ? 'primary' : 'default'}
+                        data-conflict-rename-btn=${c.itemId}
+                        @click=${() => this.setConflictAction(c, 'rename')}
+                      >
+                        Rename
+                      </sl-button>
+                      <sl-button
+                        size="small"
+                        variant=${choice.action === 'skip' ? 'primary' : 'default'}
+                        data-conflict-skip-btn=${c.itemId}
+                        @click=${() => this.setConflictAction(c, 'skip')}
+                      >
+                        Skip
+                      </sl-button>
+                    </sl-button-group>
+                    ${choice.action === 'rename'
+                      ? html`
+                          <div>
+                            <sl-input
+                              class="rename-input"
+                              size="small"
+                              placeholder="new-slug"
+                              .value=${choice.renameTo}
+                              data-conflict-rename-input=${c.itemId}
+                              @sl-input=${(e: Event) =>
+                                this.setConflictRename(
+                                  c,
+                                  (e.target as HTMLElement & { value: string }).value
+                                )}
+                            ></sl-input>
+                            ${choice.error
+                              ? html`<div class="field-error">${choice.error}</div>`
+                              : nothing}
+                          </div>
+                        `
+                      : html`<span class="hint" style="margin: 0;"
+                          >Will be omitted from import</span
+                        >`}
+                  </div>
                 </div>
-                <div class="conflict-controls">
-                  <sl-button-group>
-                    <sl-button
-                      size="small"
-                      variant=${choice.action === 'rename' ? 'primary' : 'default'}
-                      data-conflict-rename-btn=${c.itemId}
-                      @click=${() => this.setConflictAction(c, 'rename')}
-                    >
-                      Rename
-                    </sl-button>
-                    <sl-button
-                      size="small"
-                      variant=${choice.action === 'skip' ? 'primary' : 'default'}
-                      data-conflict-skip-btn=${c.itemId}
-                      @click=${() => this.setConflictAction(c, 'skip')}
-                    >
-                      Skip
-                    </sl-button>
-                  </sl-button-group>
-                  ${choice.action === 'rename'
-                    ? html`
-                        <div>
-                          <sl-input
-                            class="rename-input"
-                            size="small"
-                            placeholder="new-slug"
-                            .value=${choice.renameTo}
-                            data-conflict-rename-input=${c.itemId}
-                            @sl-input=${(e: Event) =>
-                              this.setConflictRename(
-                                c,
-                                (e.target as HTMLElement & { value: string }).value
-                              )}
-                          ></sl-input>
-                          ${choice.error
-                            ? html`<div class="field-error">${choice.error}</div>`
-                            : nothing}
-                        </div>
-                      `
-                    : html`<span class="hint" style="margin: 0;"
-                        >Will be omitted from import</span
-                      >`}
-                </div>
-              </div>
-            `;
-          })}
-        </div>
+              `;
+            })}
+          </div>
+        </sl-details>
       </div>
     `;
   }
 
   private renderExecutableSection(acks: PlanAcknowledgement[]): TemplateResult | typeof nothing {
     if (acks.length === 0) return nothing;
+    const totalCount = acks.length;
+    const itemLabel = totalCount === 1 ? '1 item' : `${totalCount} items`;
     const hooks = acks.filter((a) => a.kind === 'pre_start_hook');
     const others = acks.filter((a) => a.kind !== 'pre_start_hook');
 
     return html`
-      <div class="section-card exec-card" data-import-executable>
-        <div class="section-head danger-head">
-          <h3>
-            <sl-icon name="shield-exclamation"></sl-icon>
-            Executable &amp; Instruction Content
-          </h3>
-          <sl-badge variant="danger" pill>Review required</sl-badge>
-        </div>
+      <div class="section-card section-card--disclosure exec-card" data-import-executable>
+        <sl-details
+          class="section-disclosure"
+          ?open=${this.executableOpen}
+          data-import-executable-details
+          @sl-show=${(e: Event) => {
+            if (e.target !== e.currentTarget) return;
+            this.executableOpen = true;
+          }}
+          @sl-hide=${(e: Event) => {
+            if (e.target !== e.currentTarget) return;
+            this.executableOpen = false;
+          }}
+        >
+          <div class="disclosure-summary danger-head" slot="summary" data-import-executable-summary>
+            <span class="disclosure-title">
+              <sl-icon name="shield-exclamation"></sl-icon>
+              Executable &amp; Instruction Content (${itemLabel})
+            </span>
+            <sl-badge variant="danger" pill data-import-executable-badge>Review required</sl-badge>
+          </div>
 
-        ${others.length > 0
-          ? html`
-              <div class="exec-other-list">
-                ${others.map(
-                  (a) => html`
-                    <sl-details
-                      summary="${a.title}${a.files?.length ? ` (${a.files.length} files)` : ''}"
-                    >
-                      ${a.description
-                        ? html`<div class="hint" style="margin-top:0;">${a.description}</div>`
-                        : nothing}
-                      ${a.files?.length
-                        ? html`<ul
-                            class="mono"
-                            style="margin:0.375rem 0 0 1rem; padding:0; font-size:0.75rem;"
-                          >
-                            ${a.files.map((f) => html`<li>${f}</li>`)}
-                          </ul>`
-                        : nothing}
-                    </sl-details>
-                  `
-                )}
+          ${others.length > 0
+            ? html`
+                <div class="exec-other-list">
+                  ${others.map(
+                    (a) => html`
+                      <sl-details
+                        summary="${a.title}${a.files?.length ? ` (${a.files.length} files)` : ''}"
+                      >
+                        ${a.description
+                          ? html`<div class="hint" style="margin-top:0;">${a.description}</div>`
+                          : nothing}
+                        ${a.files?.length
+                          ? html`<ul
+                              class="mono"
+                              style="margin:0.375rem 0 0 1rem; padding:0; font-size:0.75rem;"
+                            >
+                              ${a.files.map((f) => html`<li>${f}</li>`)}
+                            </ul>`
+                          : nothing}
+                      </sl-details>
+                    `
+                  )}
+                </div>
+              `
+            : nothing}
+          ${hooks.map(
+            (hook) => html`
+              <div class="hook-box" data-pre-start-hook-preview>
+                <div class="hook-header">
+                  <span>
+                    <sl-icon name="terminal"></sl-icon>
+                    <strong>Pre-start hook (imported active):</strong> ${hook.title}
+                  </span>
+                  ${hook.sha256
+                    ? html`<sl-badge variant="neutral" pill class="mono">
+                        ${shortDigest(hook.sha256)}
+                      </sl-badge>`
+                    : nothing}
+                </div>
+                <pre class="hook-script">${hook.script || '(empty script)'}</pre>
               </div>
             `
-          : nothing}
-        ${hooks.map(
-          (hook) => html`
-            <div class="hook-box" data-pre-start-hook-preview>
-              <div class="hook-header">
-                <span>
-                  <sl-icon name="terminal"></sl-icon>
-                  <strong>Pre-start hook (imported active):</strong> ${hook.title}
-                </span>
-                ${hook.sha256
-                  ? html`<sl-badge variant="neutral" pill class="mono">
-                      ${shortDigest(hook.sha256)}
-                    </sl-badge>`
-                  : nothing}
-              </div>
-              <pre class="hook-script">${hook.script || '(empty script)'}</pre>
-            </div>
-          `
-        )}
+          )}
+        </sl-details>
 
         <div class="ack-box">
           <sl-checkbox
@@ -1501,45 +1739,63 @@ export class ScionProjectImportPanel extends LitElement {
                 : nothing}
               ${this.renderMetadataCard(this.plan)}
 
-              <div class="section-card">
-                <div class="section-head">
-                  <h3>Contents to Import</h3>
-                  <span class="hint" style="margin: 0;">
-                    ${this.allItems.length - this.excludedIds.length} of ${this.allItems.length}
-                    items selected
-                  </span>
-                </div>
-                <scion-bundle-item-tree
-                  mode="import"
-                  .items=${this.allItems}
-                  .excludedIds=${this.excludedIds}
-                  .warnings=${this.plan.warnings ?? []}
-                  @selection-change=${(e: CustomEvent<{ excludedIds: string[] }>) =>
-                    this.onSelectionChange(e)}
-                ></scion-bundle-item-tree>
-                ${plannedApp
-                  ? html`
-                      <div class="app-snapshot-bar" data-app-snapshot-summary>
-                        <span>
-                          <strong>Read-Only Snapshot:</strong>
-                          <code>/scion-volumes/${plannedApp.mountName}</code>
-                          ${plannedApp.binFiles?.length
-                            ? ` · bin/ (${plannedApp.binFiles.length})`
-                            : ''}
-                          ${plannedApp.scriptFiles?.length
-                            ? ` · scripts/ (${plannedApp.scriptFiles.length})`
-                            : ''}
-                        </span>
-                        <span>
-                          ${plannedApp.fileCount ?? 0} files
-                          ${plannedApp.totalBytes ? ` · ${formatBytes(plannedApp.totalBytes)}` : ''}
-                          ${plannedApp.hasBinaries
-                            ? html` <sl-badge variant="danger" pill>Binary (ELF/Mach-O)</sl-badge>`
-                            : nothing}
-                        </span>
-                      </div>
-                    `
-                  : nothing}
+              <div class="section-card section-card--disclosure" data-import-contents>
+                <sl-details
+                  class="section-disclosure"
+                  ?open=${this.contentsOpen}
+                  data-import-contents-details
+                  @sl-show=${(e: Event) => {
+                    if (e.target !== e.currentTarget) return;
+                    this.contentsOpen = true;
+                  }}
+                  @sl-hide=${(e: Event) => {
+                    if (e.target !== e.currentTarget) return;
+                    this.contentsOpen = false;
+                  }}
+                >
+                  <div class="disclosure-summary" slot="summary" data-import-contents-summary>
+                    <span class="disclosure-title">Contents to Import</span>
+                    <span class="hint disclosure-meta">
+                      ${this.allItems.length - this.excludedIds.length} of ${this.allItems.length}
+                      items selected
+                    </span>
+                  </div>
+                  <scion-bundle-item-tree
+                    mode="import"
+                    .items=${this.allItems}
+                    .excludedIds=${this.excludedIds}
+                    .warnings=${this.plan.warnings ?? []}
+                    @selection-change=${(e: CustomEvent<{ excludedIds: string[] }>) =>
+                      this.onSelectionChange(e)}
+                  ></scion-bundle-item-tree>
+                  ${plannedApp
+                    ? html`
+                        <div class="app-snapshot-bar" data-app-snapshot-summary>
+                          <span>
+                            <strong>Read-Only Snapshot:</strong>
+                            <code>/scion-volumes/${plannedApp.mountName}</code>
+                            ${plannedApp.binFiles?.length
+                              ? ` · bin/ (${plannedApp.binFiles.length})`
+                              : ''}
+                            ${plannedApp.scriptFiles?.length
+                              ? ` · scripts/ (${plannedApp.scriptFiles.length})`
+                              : ''}
+                          </span>
+                          <span>
+                            ${plannedApp.fileCount ?? 0} files
+                            ${plannedApp.totalBytes
+                              ? ` · ${formatBytes(plannedApp.totalBytes)}`
+                              : ''}
+                            ${plannedApp.hasBinaries
+                              ? html` <sl-badge variant="danger" pill
+                                  >Binary (ELF/Mach-O)</sl-badge
+                                >`
+                              : nothing}
+                          </span>
+                        </div>
+                      `
+                    : nothing}
+                </sl-details>
               </div>
 
               ${this.renderConflictsSection(this.plan.conflicts ?? [])}
