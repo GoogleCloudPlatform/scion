@@ -623,6 +623,36 @@ func authorizeMessagePolicyTest(s *Server, w http.ResponseWriter, r *http.Reques
 	return false
 }
 
+// authorizeMessagePolicyLiveJudgmentTest enforces the management boundary
+// before /test executes live System One provider evaluations (un-mocked
+// judgment steps). Callers with only project.test_message_policies or a
+// same-project agent JWT must supply synthetic sample.step_judgments for
+// pure dry-run testing.
+func authorizeMessagePolicyLiveJudgmentTest(s *Server, w http.ResponseWriter, r *http.Request, project *store.Project) bool {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if isNilIdentity(identity) {
+		Unauthorized(w)
+		return false
+	}
+	res := projectResource(project)
+	const msg = "Live System One evaluation on /test requires project.manage_message_policies (active project owner, project admin, or local Hub admin); supply synthetic sample.step_judgments for dry-run testing"
+	if !messagePolicyManageCredentialAllowed(ctx, identity) {
+		logAuthzDenial(r, identity, res, ActionManageMessagePolicies, "credential or principal kind cannot run live System One evaluation on /test")
+		writeForbiddenStructured(w, msg, res.Type, ActionManageMessagePolicies)
+		return false
+	}
+	if !s.authorizeMsg(w, r, res, ActionManageMessagePolicies, msg) {
+		return false
+	}
+	if !s.messagePolicyOwnerOrAdminRule(ctx, identity, project.ID) {
+		logAuthzDenial(r, identity, res, ActionManageMessagePolicies, "caller is not an active project owner, project admin, or local hub admin for live System One /test")
+		writeForbiddenStructured(w, msg, res.Type, ActionManageMessagePolicies)
+		return false
+	}
+	return true
+}
+
 // authorizeMessagePolicyManage enforces management admission on create, patch,
 // delete, and decisions per the M1 §4 credential matrix:
 // project.manage_message_policies on the project followed by
@@ -1840,6 +1870,11 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if len(liveJudgmentSteps) > 0 {
+		// Live System One provider calls require the management boundary
+		// before any secret lookup, rate-limit charge, or provider call.
+		if !authorizeMessagePolicyLiveJudgmentTest(s, w, r, project) {
+			return
+		}
 		// Check authz for every live judgment step before any evaluation
 		// (reached or not) and atomically charge n_live tokens up front (§1.5).
 		for _, st := range liveJudgmentSteps {

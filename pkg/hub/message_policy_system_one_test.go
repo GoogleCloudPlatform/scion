@@ -1872,3 +1872,247 @@ func TestMessagePolicySystemOne_TestRoute_UATSecretRead(t *testing.T) {
 		})
 	}
 }
+
+// TestMessagePolicySystemOne_TestRoute_LiveJudgmentRequiresManageBoundary
+// verifies that POST /api/v1/projects/{id}/message-policies[/{policyId}]/test
+// refuses live System One provider evaluation (hub-credentialed instance,
+// no synthetic sample.step_judgments) with 403 and zero provider calls for
+// same-project agents, project-member sessions, and project:test_message_policies
+// UATs, while allowing pure dry-run testing with synthetic sample.step_judgments
+// and continuing to allow active project owners to run live judgment tests.
+func TestMessagePolicySystemOne_TestRoute_LiveJudgmentRequiresManageBoundary(t *testing.T) {
+	ctx := context.Background()
+	f := newMpgFixture(t, true)
+
+	localBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
+	f.srv.SetSecretBackend(localBackend)
+	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
+		return nil, egress.ErrAuth
+	})
+
+	admin, err := f.s.GetUser(ctx, hubConfigTokenUser(t, f.s, "mp-live-s1-admin", store.SystemRoleSuperAdmin))
+	require.NoError(t, err)
+	projOwner, err := f.s.GetUser(ctx, hubConfigTokenUser(t, f.s, "mp-live-s1-owner", store.SystemRoleHubMember))
+	require.NoError(t, err)
+	projMember, err := f.s.GetUser(ctx, hubConfigTokenUser(t, f.s, "mp-live-s1-member", store.SystemRoleHubMember))
+	require.NoError(t, err)
+	ensureHubMembership(ctx, f.s, projOwner.ID)
+	ensureHubMembership(ctx, f.s, projMember.ID)
+
+	ownerRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projOwner.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.project.ID,
+		CreatedBy:        admin.ID,
+	})
+	require.NoError(t, err)
+
+	memberRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projMember.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.project.ID,
+		CreatedBy:        admin.ID,
+	})
+	require.NoError(t, err)
+
+	// Hub-credentialed System One instance (secret_scope: hub).
+	_, _, err = localBackend.Set(ctx, &secret.SetSecretInput{
+		Name:       systemoneprovider.DefaultGeminiAPIKeySecretName,
+		Value:      "AIza-mp-live-s1-hub-secret-canary-9901",
+		SecretType: store.SecretTypeEnvironment,
+		Scope:      store.ScopeHub,
+		ScopeID:    "test-hub-id",
+	})
+	require.NoError(t, err)
+
+	var providerCalls atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"answers": {"asks_choice": {"type": "noul", "noul": 0.96, "confidence": 0.96}},
+			"usage": {"total_input_tokens": 16, "total_output_tokens": 0, "total_tokens": 16}
+		}`))
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	f.srv.setSystemOneRuntimeOptions(
+		systemoneruntime.WithEgressOptionsForTesting(
+			egress.WithDialerForTesting(hubDialectPublicResolver{}, hubDialectTargetDialer{targetAddr: tlsSrv.Listener.Addr().String()}),
+			egress.WithTLSConfigForTesting(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // offline test TLS server
+		),
+	)
+
+	createRec := doRequestAsUser(t, f.srv, admin, http.MethodPost, systemOneAdminPath, map[string]any{
+		"name":    "gemini-hub-mp-test",
+		"adapter": "gemini_decisions",
+		"model":   "gemini-2.5-flash",
+		"auth": map[string]any{
+			"kind": "api_key",
+			"secretRef": map[string]any{
+				"name":  systemoneprovider.DefaultGeminiAPIKeySecretName,
+				"scope": systemoneprovider.SecretScopeHub,
+			},
+		},
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project.ID, "gemini-hub-mp-test")
+	require.NoError(t, err)
+
+	chainSpec := testChainSpec(
+		`!message.has_choices && judgment_flags.asks_choice`,
+		`{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"gemini-hub-mp-test"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`,
+		"Rejected via hub-credentialed System One test.",
+		"",
+	)
+	storedPol := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
+		Name:          "hub-s1-stored-policy",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		Chain:         chainSpec,
+		SystemOneRefs: []string{"gemini-hub-mp-test"},
+		OnUncertain:   store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}
+	seedChainPolicy(t, ctx, f.s, storedPol)
+
+	mintCtx := contextWithCredentialContext(
+		contextWithIdentity(ctx, authUser(projOwner)),
+		CredentialContext{Kind: CredentialKindInteractive},
+	)
+	ownerTestOnlyUAT, _, err := f.srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+		UserID:    projOwner.ID,
+		Name:      "mp-owner-test-only-uat",
+		ProjectID: f.project.ID,
+		Scopes:    []string{"project:test_message_policies"},
+	})
+	require.NoError(t, err)
+
+	memberMintCtx := contextWithCredentialContext(
+		contextWithIdentity(ctx, authUser(projMember)),
+		CredentialContext{Kind: CredentialKindInteractive},
+	)
+	memberTestUAT, _, err := f.srv.uatService.CreateTokenWithParams(memberMintCtx, CreateTokenParams{
+		UserID:    projMember.ID,
+		Name:      "mp-member-test-uat",
+		ProjectID: f.project.ID,
+		Scopes:    []string{"project:test_message_policies"},
+	})
+	require.NoError(t, err)
+
+	projAgentIdent := dcAgentIdentity(f.agent.ID, f.project.ID, AgentRoleBaseline)
+
+	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
+	liveSample := &MessagePolicyTestSample{
+		Surface:   store.MessagePolicySurfaceAgentToUser,
+		Body:      "Choose A or B?",
+		Recipient: &messagepolicy.RecipientFacts{Kind: "user", ID: f.alice.ID, Slug: "alice"},
+	}
+	syntheticSample := &MessagePolicyTestSample{
+		Surface:   store.MessagePolicySurfaceAgentToUser,
+		Body:      "Choose A or B?",
+		Recipient: &messagepolicy.RecipientFacts{Kind: "user", ID: f.alice.ID, Slug: "alice"},
+		StepJudgments: map[string]json.RawMessage{
+			chainSpec.Steps[0].ID: json.RawMessage(`{"class":"success","answers":{"asks_choice":{"type":"binary","value":true}}}`),
+		},
+	}
+
+	makeBody := func(stored bool, sample *MessagePolicyTestSample) TestMessagePolicyRequest {
+		if stored {
+			return TestMessagePolicyRequest{Sample: sample}
+		}
+		return TestMessagePolicyRequest{
+			Mode:        store.MessagePolicyModeEnforce,
+			Scope:       &store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			Steps:       chainSpec.Steps,
+			OnUncertain: store.MessagePolicyOutcomeReject,
+			OnFailed:    store.MessagePolicyOutcomeReject,
+			Sample:      sample,
+		}
+	}
+
+	type caller struct {
+		name      string
+		allowLive bool
+		do        func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder
+	}
+	callers := []caller{
+		{
+			name:      "same_project_agent_jwt",
+			allowLive: false,
+			do: func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder {
+				return mphIdentityDo(t, f.srv, projAgentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ajwt-s1"}, http.MethodPost, path, body)
+			},
+		},
+		{
+			name:      "project_member_session",
+			allowLive: false,
+			do: func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder {
+				return doRequestAsUser(t, f.srv, projMember, http.MethodPost, path, body)
+			},
+		},
+		{
+			name:      "project_member_test_uat",
+			allowLive: false,
+			do: func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder {
+				return doRequestWithToken(t, f.srv, memberTestUAT, http.MethodPost, path, body)
+			},
+		},
+		{
+			name:      "project_owner_test_only_uat",
+			allowLive: false,
+			do: func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder {
+				return doRequestWithToken(t, f.srv, ownerTestOnlyUAT, http.MethodPost, path, body)
+			},
+		},
+		{
+			name:      "project_owner_session",
+			allowLive: true,
+			do: func(path string, body TestMessagePolicyRequest) *httptest.ResponseRecorder {
+				return doRequestAsUser(t, f.srv, projOwner, http.MethodPost, path, body)
+			},
+		},
+	}
+
+	routes := []struct {
+		name   string
+		path   string
+		stored bool
+	}{
+		{"inline", base + "/test", false},
+		{"stored", base + "/" + storedPol.ID + "/test", true},
+	}
+
+	for _, c := range callers {
+		for _, rt := range routes {
+			t.Run("live/"+c.name+"/"+rt.name, func(t *testing.T) {
+				providerCalls.Store(0)
+				rec := c.do(rt.path, makeBody(rt.stored, liveSample))
+				if c.allowLive {
+					require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+					assert.Equal(t, int32(1), providerCalls.Load(), "managing caller should reach live provider")
+				} else {
+					assert.Equal(t, http.StatusForbidden, rec.Code, "non-managing caller must be refused live System One /test: %s", rec.Body.String())
+					assert.Zero(t, providerCalls.Load(), "403 must make 0 live provider calls")
+				}
+			})
+
+			t.Run("synthetic/"+c.name+"/"+rt.name, func(t *testing.T) {
+				providerCalls.Store(0)
+				rec := c.do(rt.path, makeBody(rt.stored, syntheticSample))
+				require.Equal(t, http.StatusOK, rec.Code, "synthetic step_judgments dry-run must succeed: %s", rec.Body.String())
+				assert.Zero(t, providerCalls.Load(), "synthetic dry-run must make 0 live provider calls")
+			})
+		}
+	}
+}

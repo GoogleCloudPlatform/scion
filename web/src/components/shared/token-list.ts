@@ -937,7 +937,7 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     value: 'project:test_message_policies',
     label: 'project:test_message_policies',
     description:
-      "Evaluate stored or inline project message policies against synthetic samples without storing results",
+      'Evaluate stored or inline project message policies against synthetic samples without storing results',
     resource: 'project',
     isAlias: false,
   },

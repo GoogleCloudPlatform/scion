@@ -85,14 +85,15 @@ agent paths (agent_dm, group_post, group_set, mention_fanout, mention_delivery),
 scheduled deliveries, user-originated sends, and inbound external
 bridges are NOT evaluated.
 
-In agent mode, only read-only inspection ('list' and 'get') is available;
-policy authoring, updates, deletion, sample testing, and decision log queries are
+In agent mode, read-only inspection ('list' and 'get') and dry-run sample
+evaluation ('test') are available; policy authoring, updates, deletion, and
+decision log queries ('create', 'update', 'delete', and 'decisions') are
 human-mode operations requiring project owner/admin or Hub admin permissions.`,
 		// Args/Run make this command Runnable so cobra validates subcommand
 		// names, as for "scion artifact" and "scion hub": an unrecognized
-		// subcommand, including one removed in agent mode (create, delete, test,
-		// decisions), returns an error with a non-zero exit instead of falling
-		// through to this group's help with exit status 0.
+		// subcommand, including one removed in agent mode (create, update,
+		// delete, decisions), returns an error with a non-zero exit instead of
+		// falling through to this group's help with exit status 0.
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 || args[0] == "help" {
 				return pflag.ErrHelp
