@@ -200,3 +200,114 @@ test('long-pressing and dragging horizontally inside the composer textarea neith
   await swipeAcross(page, 150, { steps: 8, ms: 700 });
   expect(await currentPanel(page), 'normal swipe back returns to center panel').toBe('center');
 });
+
+test('focusing the composer pauses conversation-header avatar animations on mobile and blurring restores them', async ({
+  page,
+}, testInfo) => {
+  await openChatRail(page, async (p) => {
+    await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/threads/, async (route) => {
+      await route.fulfill({
+        json: {
+          threads: [
+            {
+              id: 'thread-01',
+              name: 'general',
+              isGeneral: true,
+              pinned: false,
+              hasUnread: false,
+              hasUnreadMention: false,
+              defaultAgent: 'coder-one',
+            },
+          ],
+        },
+      });
+    });
+    await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/members/, (route) =>
+      route.fulfill({
+        json: {
+          humans: [],
+          agents: [
+            {
+              id: 'agent-avatar-1',
+              kind: 'agent',
+              displayName: 'Coder One',
+              slug: 'coder-one',
+              phase: 'running',
+              activity: 'working',
+              avatar: { family: 'pocket-bots', body: 'crab', finish: 'honey' },
+            },
+          ],
+        },
+      })
+    );
+    await p.route(/\/api\/v1\/chat\/topics\//, (route) =>
+      route.fulfill({ json: { id: 'thread-01', name: 'general', defaultAgent: 'coder-one' } })
+    );
+  });
+  await openGeneralThread(page);
+
+  const headerAvatar = page
+    .locator('.v2-thread-header scion-agent-avatar.conv-hero-avatar')
+    .first();
+  await expect(headerAvatar).toBeVisible({ timeout: 15_000 });
+
+  const readAvatarMotion = async (): Promise<{
+    animated: boolean;
+    motionClass: 'enabled' | 'static' | 'none';
+    runningAnimations: number;
+  }> =>
+    headerAvatar.evaluate((el) => {
+      const host = el as HTMLElement & { animated?: boolean };
+      const svg = host.shadowRoot?.querySelector('svg.avatar') ?? null;
+      const runningAnimations = svg
+        ? svg.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length
+        : 0;
+      const motionClass = svg?.classList.contains('motion-enabled')
+        ? 'enabled'
+        : svg?.classList.contains('motion-static')
+          ? 'static'
+          : 'none';
+      return { animated: Boolean(host.animated), motionClass, runningAnimations };
+    });
+
+  // Before focusing the composer, the conversation-header avatar animates.
+  await expect
+    .poll(async () => (await readAvatarMotion()).runningAnimations, {
+      message: 'header avatar has running CSS animations before composer focus',
+    })
+    .toBeGreaterThan(0);
+  expect((await readAvatarMotion()).motionClass).toBe('enabled');
+
+  // Focus the composer textarea.
+  const slTextarea = page.locator('scion-chat-composer sl-textarea').first();
+  await slTextarea.evaluate((el) => (el as unknown as HTMLElement).focus());
+  expect(await deepActiveElementTagName(page)).toBe('textarea');
+
+  if (testInfo.project.name === 'desktop-1440') {
+    const desktopState = await readAvatarMotion();
+    expect(desktopState.animated, 'desktop keeps animated=true while composing').toBe(true);
+    expect(desktopState.motionClass).toBe('enabled');
+    expect(desktopState.runningAnimations).toBeGreaterThan(0);
+  } else {
+    await expect
+      .poll(async () => (await readAvatarMotion()).runningAnimations, {
+        message: 'mobile composer focus pauses all running SVG animations on header avatar',
+      })
+      .toBe(0);
+    const focusedState = await readAvatarMotion();
+    expect(focusedState.animated).toBe(false);
+    expect(focusedState.motionClass).toBe('static');
+
+    // Blur the composer textarea and verify animations resume cleanly.
+    const nativeTextarea = page.locator('scion-chat-composer sl-textarea textarea').first();
+    await nativeTextarea.evaluate((el) => (el as HTMLElement).blur());
+    await expect
+      .poll(async () => (await readAvatarMotion()).runningAnimations, {
+        message: 'blurring composer restores header avatar animations on mobile',
+      })
+      .toBeGreaterThan(0);
+    const blurredState = await readAvatarMotion();
+    expect(blurredState.animated).toBe(true);
+    expect(blurredState.motionClass).toBe('enabled');
+  }
+});

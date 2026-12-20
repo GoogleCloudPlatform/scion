@@ -1496,6 +1496,107 @@ describe('chat page — mobile swipe navigation', () => {
   });
 });
 
+describe('chat page — conversation-header avatar animation during mobile composer focus', () => {
+  function createPageWithAgentAvatar(): any {
+    const el = createPageOnConversation();
+    el.hubAvatarMotionEnabled = true;
+    el.v2AgentMembers = [
+      {
+        id: 'agent-1',
+        kind: 'agent',
+        displayName: 'Coder One',
+        slug: 'coder-one',
+        phase: 'running',
+        activity: 'working',
+        avatar: { family: 'pocket-bots', body: 'crab', finish: 'honey' },
+      },
+    ];
+    el.v2Conversation = {
+      isDM: true,
+      peerId: 'agent-1',
+      peerKind: 'agent',
+      peerName: 'Coder One',
+      projectId: 'proj-1',
+      projectSlug: 'alpha',
+      conversationKey: 'dm:agent:agent-1:user:user-me',
+      threadName: '',
+      defaultAgent: '',
+      muted: false,
+    };
+    return el;
+  }
+
+  function focusComposer(el: any): void {
+    const textarea = document.createElement('textarea');
+    const slTextarea = document.createElement('sl-textarea');
+    const composer = document.createElement('scion-chat-composer');
+    el.handleContentFocusIn({
+      composedPath: () => [textarea, slTextarea, composer],
+    });
+  }
+
+  function blurComposer(el: any): void {
+    el.handleContentFocusOut({ relatedTarget: null });
+  }
+
+  it('pauses header avatar animation on mobile composer focus, suppresses activity bursts, and resumes on blur', () => {
+    const el = createPageWithAgentAvatar();
+    el.isMobileLayout = true;
+    el._isCoarsePointer = false;
+
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+    expect(el.resolveConversationHero(el.v2Conversation)?.state).toBe('idle');
+
+    focusComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+
+    // An activity burst arriving while typing must not re-enable animations.
+    el._headerBurstAgents = new Set(['agent-1']);
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+    // Static mode maps working activity to static alert pose while animated=false.
+    expect(el.resolveConversationHero(el.v2Conversation)?.state).toBe('active');
+
+    blurComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+  });
+
+  it('pauses header avatar animation on coarse-pointer wide viewports (landscape phone / tablet)', () => {
+    const el = createPageWithAgentAvatar();
+    el.isMobileLayout = false;
+    el._isCoarsePointer = true;
+
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+    focusComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+    blurComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+  });
+
+  it('keeps header avatar animation unchanged on desktop non-touch viewports', () => {
+    const el = createPageWithAgentAvatar();
+    el.isMobileLayout = false;
+    el._isCoarsePointer = false;
+
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+    focusComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+    blurComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(true);
+  });
+
+  it('stays static when hubAvatarMotionEnabled is false', () => {
+    const el = createPageWithAgentAvatar();
+    el.isMobileLayout = true;
+    el.hubAvatarMotionEnabled = false;
+
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+    focusComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+    blurComposer(el);
+    expect(el.conversationHeaderAvatarAnimated).toBe(false);
+  });
+});
+
 describe('chat page — DM mute toggle', () => {
   /** A page with an open DM conversation in the given muted state. */
   function pageOnDM(muted: boolean): any {
