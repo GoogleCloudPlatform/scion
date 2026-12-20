@@ -2250,6 +2250,14 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 	}
 
+	if statusOwned && su.ReportSource == store.StatusReportSourceAgent && !su.Restore {
+		if store.GuardTerminalSelfReport(sa, &su) {
+			statusOwned = false
+		} else {
+			store.RecoverStoppedSelfReport(sa, &su)
+		}
+	}
+
 	// The suspended and halted phases: sticky against reports, and the halt
 	// rule itself. See haltedStickyDrop and evaluateHalt. Only a broker
 	// heartbeat is evidence of how a run ended: the agent's own reports never

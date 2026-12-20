@@ -71,6 +71,30 @@ func IsHaltEvidence(reason string) bool {
 	return false
 }
 
+// GuardTerminalSelfReport protects a settled phase from a late explicit
+// self-report. A Hub lifecycle write is free to change the phase.
+func GuardTerminalSelfReport(agent *Agent, update *AgentStatusUpdate) bool {
+	if (agent.Phase == string(state.PhaseStopped) || agent.Phase == string(state.PhaseError)) &&
+		update.Phase != "" && update.Phase != agent.Phase {
+		DropReportedStatus(update)
+		return true
+	}
+	return false
+}
+
+// RecoverStoppedSelfReport recognizes the activity-only recovery of a live
+// run prematurely marked stopped by SessionEnd (ptone/scion#10502).
+// Only the locked row can decide whether the run is still eligible.
+func RecoverStoppedSelfReport(agent *Agent, update *AgentStatusUpdate) {
+	if agent.Phase == string(state.PhaseStopped) && update.Phase == "" &&
+		state.Activity(update.Activity).ImpliesRunning() && update.ReportAgentToken &&
+		update.ReportRunID != "" && update.ReportRunID == agent.RunID &&
+		agent.RunIntent == RunIntentRunning && agent.ExitCode == nil && agent.ExitReason == "" &&
+		update.ExitCode == nil && update.ExitReason == "" {
+		update.Phase = string(state.PhaseRunning)
+	}
+}
+
 // RuntimeHaltEligible reports whether an agent runtime name (the runtime's
 // Name()) is one whose end-of-run evidence the halt rule trusts: docker,
 // podman, container (Apple) and kubernetes. Empty, Cloud Run and other

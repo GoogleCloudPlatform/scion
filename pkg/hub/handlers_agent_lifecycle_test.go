@@ -498,7 +498,7 @@ func TestAgentStatusUpdate_ReincarnationStartedAfterRead(t *testing.T) {
 	assert.Equal(t, "Exited (1)", after.ContainerStatus, "the unguarded field must be written")
 }
 
-func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
+func TestRecoverStoppedSelfReport_SameRun(t *testing.T) {
 	exitZero := 0
 	exitOne := 1
 	tests := []struct {
@@ -641,7 +641,7 @@ func TestGuardAgentPhaseTransition_StoppedRecoverySameRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			su := tt.status
-			guardAgentPhaseTransition(tt.agent, &su)
+			store.RecoverStoppedSelfReport(tt.agent, &su)
 			assert.Equal(t, tt.wantPhase, su.Phase)
 		})
 	}
@@ -728,4 +728,34 @@ func TestGuardAgentPhaseTransition_SuspendedDropsGenericShutdownMessage(t *testi
 	}
 	guardAgentPhaseTransition(suspended, &su)
 	assert.Equal(t, "custom note", su.Message)
+}
+
+func TestUpdateAgentStatus_TerminalPhaseGuard(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{{"stopped", "error"}, {"stopped", "running"}, {"error", "running"}} {
+		t.Run(tc.from+"_to_"+tc.to, func(t *testing.T) {
+			srv, s := testServer(t)
+			ctx := context.Background()
+			project := &store.Project{ID: tid("terminal-proj"), Name: "Terminal", Slug: "terminal"}
+			require.NoError(t, s.CreateProject(ctx, project))
+			a := &store.Agent{ID: tid("terminal-agent"), Name: "Terminal Agent", Slug: "terminal-agent", ProjectID: project.ID, Phase: tc.from, Message: "original"}
+			require.NoError(t, s.CreateAgent(ctx, a))
+			_, err := s.SetAgentRunID(ctx, a.ID, "run-1", nil)
+			require.NoError(t, err)
+			body, err := json.Marshal(store.AgentStatusUpdate{Phase: tc.to, Message: "late report"})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+a.ID+"/status", bytes.NewReader(body))
+			req = req.WithContext(agentClaimsCtx(req.Context(), a, "run-1", ScopeAgentStatusUpdate))
+			rec := httptest.NewRecorder()
+			srv.updateAgentStatus(rec, req, a.ID)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var result statusUpdateResult
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+			assert.False(t, result.Applied)
+			assert.Equal(t, "terminal_phase", result.Reason)
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.from, got.Phase)
+			assert.Equal(t, "original", got.Message)
+		})
+	}
 }

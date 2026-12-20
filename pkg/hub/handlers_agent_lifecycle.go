@@ -177,7 +177,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			}
 		}
 
-		guardAgentPhaseTransition(agent, &status)
+		terminalGuarded := guardAgentPhaseTransition(agent, &status)
 		// Guard 0f applies to the agent's own reports only; a user or
 		// service with update access is not a container of some run.
 		startLaunchGuarded := false
@@ -213,6 +213,11 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			writeJSON(w, http.StatusOK, statusUpdateResult{Applied: false, Reason: reason})
 			return
 		}
+		if terminalGuarded && statusUpdateIsEmpty(status) {
+			writeJSON(w, http.StatusOK, statusUpdateResult{Applied: false, Reason: "terminal_phase"})
+			return
+		}
+
 		// The same for Guard 0f: a report from a container other than the
 		// one an active start launch is launching, with nothing else to
 		// persist, is answered as not applied (ptone/scion#4669).
@@ -386,7 +391,8 @@ func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 	return statusUpdateIsEmpty(su)
 }
 
-// guardAgentPhaseTransition applies two guards to a status update:
+// guardAgentPhaseTransition guards phase transitions and reports whether it
+// discarded an explicit transition away from stopped or error. It also applies:
 //
 //  1. Phase regression guard: rejects transitions that would move an agent
 //     backward in its forward-progress lifecycle (e.g. running → starting).
@@ -397,7 +403,7 @@ func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 // It also blocks a status update entirely while a `scion reincarnate`
 // migration owns the agent (Guard 0b, design §3.4 Amendment A11 item 2) —
 // see that guard's comment.
-func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpdate) {
+func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpdate) bool {
 	currentPhase := state.Phase(agent.Phase)
 
 	// Guard 0c: a delete in progress (design ptone/scion#2483 §2.1) or a
@@ -418,7 +424,7 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		// mirror them so the two stay the same predicate (reports never set them: json:"-").
 		status.ClearExit = false
 		status.ClearActivity = false
-		return
+		return false
 	}
 
 	// Guard 0b: a `scion reincarnate` migration in flight is sticky like a
@@ -440,7 +446,7 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		status.ExitCode = nil
 		status.ExitReason = ""
 		status.Message = ""
-		return
+		return false
 	}
 
 	// Guard 0: suspended is sticky against async status updates. When an agent
@@ -459,7 +465,7 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		if store.IsGenericShutdownMessage(status.Message) && !store.IsGenericShutdownMessage(agent.Message) {
 			status.Message = ""
 		}
-		return
+		return false
 	}
 
 	// Guard 0e: halted is sticky against the agent's own reports
@@ -473,13 +479,17 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 	if currentPhase == state.PhaseHalted {
 		p := state.Phase(status.Phase)
 		if agent.StartClaimID != "" && (p == state.PhaseStarting || p == state.PhaseRunning) {
-			return
+			return false
 		}
 		status.Phase = ""
 		status.Activity = ""
 		status.ExitReason = ""
 		status.ExitCode = nil
-		return
+		return false
+	}
+
+	if store.GuardTerminalSelfReport(agent, status) {
+		return true
 	}
 
 	// Guard 0d: a Kubernetes disruption (preempted/evicted) already recorded
@@ -509,29 +519,14 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		}
 	}
 
-	// Guard 2: if an activity that implies the agent is running arrives
-	// without an explicit phase, auto-correct the phase to running when:
-	//   - the current phase is pre-running (created/provisioning/cloning/starting); or
-	//   - the current phase is stopped with no recorded exit code/reason while
-	//     the hub still intends the agent to run (RunIntentRunning), and the
-	//     report comes from the same run's agent token. This recovers a live
-	//     agent that a spurious SessionEnd hook prematurely marked stopped
-	//     (ptone/scion#10502) without reviving user-stopped, suspended, halted,
-	//     exited, or disrupted agents, or accepting reports from another run.
-	if status.Activity != "" && status.Phase == "" {
-		activity := state.Activity(status.Activity)
-		if activity.ImpliesRunning() {
-			if currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
-				status.Phase = string(state.PhaseRunning)
-			} else if currentPhase == state.PhaseStopped &&
-				status.ReportAgentToken &&
-				status.ReportRunID != "" && status.ReportRunID == agent.RunID &&
-				agent.RunIntent == store.RunIntentRunning &&
-				agent.ExitCode == nil && agent.ExitReason == "" {
-				status.Phase = string(state.PhaseRunning)
-			}
-		}
+	// Guard 2: an activity implying a running agent promotes a pre-running
+	// phase. The stopped same-run recovery (ptone/scion#10502) is evaluated
+	// on the locked row, where run intent and exit evidence are current.
+	if status.Phase == "" && state.Activity(status.Activity).ImpliesRunning() &&
+		currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
+		status.Phase = string(state.PhaseRunning)
 	}
+	return false
 }
 
 // guardRestartWindowReport drops status's Phase, Activity, ExitCode,

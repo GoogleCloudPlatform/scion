@@ -94,3 +94,21 @@ func TestContainerStatusOutlived(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateAgentStatus_TerminalAgentReportGuard(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{{"stopped", "error"}, {"stopped", "running"}, {"error", "running"}} {
+		t.Run(tc.from+"_to_"+tc.to, func(t *testing.T) {
+			ctx := context.Background()
+			s, projectID := newTestAgentStore(t)
+			a := makeAgent(projectID, "terminal-report")
+			a.Phase = tc.from
+			a.Message = "original"
+			require.NoError(t, s.CreateAgent(ctx, a))
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: tc.to, ReportSource: store.StatusReportSourceAgent, Message: "late report"}))
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.from, got.Phase)
+			assert.Equal(t, "original", got.Message)
+		})
+	}
+}
