@@ -16,13 +16,19 @@ package apierr
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // The control and non-ASCII runes below are built from code points, so this
@@ -140,5 +146,128 @@ func TestWriteErrorFromErr_NilErrorLogsNil(t *testing.T) {
 	}
 	if out := logs.String(); !strings.Contains(out, "error=<nil>") {
 		t.Errorf("log %q lacks error=<nil>", out)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func swapDefaultLogger(t *testing.T, h slog.Handler) {
+	t.Helper()
+	prev := slog.Default()
+	prevWriter := log.Writer()
+	prevFlags := log.Flags()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
+}
+
+// TestWriteError_501LoggedBelowErrorAndNoMessageCollision checks that 501 Not
+// Implemented (e.g. Cloud Logging not configured) is logged below ERROR and
+// that WriteError uses "error_message" rather than colliding with GCPHandler's
+// "message" key (ptone/scion#12250).
+func TestWriteError_501LoggedBelowErrorAndNoMessageCollision(t *testing.T) {
+	var buf syncBuffer
+	swapDefaultLogger(t, logging.NewGCPHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}, "hub", ""))
+
+	rec := httptest.NewRecorder()
+	WriteError(rec, http.StatusNotImplemented, ErrCodeNotImplemented, "Cloud Logging is not configured", nil)
+
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501", rec.Code)
+	}
+	line := bytes.TrimSpace(buf.Bytes())
+	var entry map[string]any
+	if err := json.Unmarshal(line, &entry); err != nil {
+		t.Fatalf("unmarshal log line %q: %v", line, err)
+	}
+	if entry["severity"] == "ERROR" || entry["severity"] == "WARNING" {
+		t.Errorf("501 severity = %v, want below WARNING (DEBUG)", entry["severity"])
+	}
+	if entry["severity"] != "DEBUG" {
+		t.Errorf("501 severity = %v, want DEBUG", entry["severity"])
+	}
+	if entry["error_message"] != "Cloud Logging is not configured" {
+		t.Errorf("error_message = %v, want %q", entry["error_message"], "Cloud Logging is not configured")
+	}
+	// Ensure no duplicate "message" key was emitted in raw JSON.
+	if n := strings.Count(string(line), `"message":`); n != 1 {
+		t.Errorf("raw JSON has %d \"message\" keys, want 1: %s", n, line)
+	}
+}
+
+// TestWriteError_500LoggedAtErrorWithoutMessageCollision checks that real 5xx
+// errors stay at ERROR and emit a single "message" key ("API Error") plus
+// "error_message" under GCPHandler (ptone/scion#12250).
+func TestWriteError_500LoggedAtErrorWithoutMessageCollision(t *testing.T) {
+	var buf syncBuffer
+	swapDefaultLogger(t, logging.NewGCPHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}, "hub", ""))
+
+	rec := httptest.NewRecorder()
+	WriteError(rec, http.StatusInternalServerError, ErrCodeInternalError, "database unavailable", nil)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	line := bytes.TrimSpace(buf.Bytes())
+	var entry map[string]any
+	if err := json.Unmarshal(line, &entry); err != nil {
+		t.Fatalf("unmarshal log line %q: %v", line, err)
+	}
+	if entry["severity"] != "ERROR" {
+		t.Errorf("500 severity = %v, want ERROR", entry["severity"])
+	}
+	if entry["message"] != "API Error" {
+		t.Errorf("message = %v, want %q", entry["message"], "API Error")
+	}
+	if entry["error_message"] != "database unavailable" {
+		t.Errorf("error_message = %v, want %q", entry["error_message"], "database unavailable")
+	}
+	if n := strings.Count(string(line), `"message":`); n != 1 {
+		t.Errorf("raw JSON has %d \"message\" keys, want 1: %s", n, line)
+	}
+}
+
+// TestWriteErrorFromErr_501LoggedBelowError checks that secret.ErrNoSecretBackend
+// (mapped to 501) is logged below ERROR (ptone/scion#12250).
+func TestWriteErrorFromErr_501LoggedBelowError(t *testing.T) {
+	var buf syncBuffer
+	swapDefaultLogger(t, slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	rec := httptest.NewRecorder()
+	WriteErrorFromErr(rec, secret.ErrNoSecretBackend, "req-501")
+
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501", rec.Code)
+	}
+	out := buf.String()
+	if strings.Contains(out, "level=ERROR") {
+		t.Errorf("501 from Go error logged at ERROR: %s", out)
+	}
+	if !strings.Contains(out, "level=DEBUG") {
+		t.Errorf("501 from Go error expected at DEBUG, got: %s", out)
 	}
 }

@@ -49,6 +49,13 @@ const (
 	gcpKeyType       = "@type"
 )
 
+// Fallback attribute keys used when a top-level user attribute collides with
+// GCP's "message" key or slog's "msg" key (which GCPHandler maps to "message").
+const (
+	gcpAttrMessageKey = "attr_message"
+	gcpAttrMsgKey     = "attr_msg"
+)
+
 // severityNames maps the Cloud Logging severities slogLevelToSeverity
 // returns to their JSON names.
 var severityNames = map[gcplog.Severity]string{
@@ -129,12 +136,20 @@ func NewGCPHandler(w io.Writer, opts *slog.HandlerOptions, component, hubName st
 			}
 			return slog.String(GCPKeySeverity, levelToSeverity(level))
 		case slog.MessageKey:
+			// Only the top-level record message maps to GCP's "message" key;
+			// a grouped attr keyed "msg" is left as is.
+			if len(groups) != 0 {
+				return a
+			}
 			// Suppress empty messages (e.g. HTTP request logs).
 			if a.Value.String() == "" {
 				return slog.Attr{}
 			}
 			return slog.Attr{Key: GCPKeyMessage, Value: a.Value}
 		case slog.TimeKey:
+			if len(groups) != 0 {
+				return a
+			}
 			return slog.Attr{Key: GCPKeyTimestamp, Value: a.Value}
 		case AttrTraceID:
 			// Only a top-level trace ID becomes the trace field. One
@@ -191,7 +206,7 @@ func (h *GCPHandler) Handle(ctx context.Context, r slog.Record) error {
 			}
 			special = append(special, a)
 		case ungrouped:
-			plain = append(plain, plainLevelAttr(a))
+			plain = append(plain, plainTopLevelAttr(a))
 		default:
 			inner = append(inner, a)
 		}
@@ -332,7 +347,7 @@ func (h *GCPHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(h.groups) == 0 {
 		plain := make([]slog.Attr, len(rest))
 		for i, a := range rest {
-			plain[i] = plainLevelAttr(a)
+			plain[i] = plainTopLevelAttr(a)
 		}
 		nh.handler = h.handler.WithAttrs(plain)
 		return nh
@@ -354,17 +369,29 @@ func (h *GCPHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return nh
 }
 
-// plainLevelAttr returns a, except that a slog.Level value under the key
-// "level", directly or in a group value with an empty key (which the JSON
-// handler inlines), is replaced by its name. The JSON output is the same,
-// but the ReplaceAttr installed by NewGCPHandler, which cannot tell such an
-// attr from the record's own level, no longer turns it into a second
-// severity key. Only used for top-level attrs; grouped ones are left as is
-// there.
-func plainLevelAttr(a slog.Attr) slog.Attr {
-	// Other attrs are returned unresolved: slog resolves them once, at
-	// render, so a LogValuer runs once per record.
-	if a.Key != "" && a.Key != slog.LevelKey {
+// plainTopLevelAttr protects top-level GCP reserved keys against collisions
+// with user attributes (directly or inside an empty-key group value, which
+// the JSON handler inlines at the top level):
+//   - a slog.Level value under "level" is replaced by its string name so
+//     ReplaceAttr does not turn it into a second "severity" key;
+//   - a user attribute keyed "message" is renamed to "attr_message" so it
+//     does not emit a duplicate "message" key alongside the record's message;
+//   - a user attribute keyed "msg" is renamed to "attr_msg" so ReplaceAttr
+//     does not map it to a second "message" key.
+//
+// Only used for top-level attrs; grouped attrs are nested under their group
+// and cannot collide with top-level GCP keys.
+func plainTopLevelAttr(a slog.Attr) slog.Attr {
+	switch a.Key {
+	case GCPKeyMessage:
+		return slog.Attr{Key: gcpAttrMessageKey, Value: a.Value}
+	case slog.MessageKey:
+		return slog.Attr{Key: gcpAttrMsgKey, Value: a.Value}
+	case "", slog.LevelKey:
+		// Resolved below.
+	default:
+		// Other attrs are returned unresolved: slog resolves them once, at
+		// render, so a LogValuer runs once per record.
 		return a
 	}
 	v := a.Value.Resolve()
@@ -372,7 +399,7 @@ func plainLevelAttr(a slog.Attr) slog.Attr {
 		members := v.Group()
 		plain := make([]slog.Attr, len(members))
 		for i, m := range members {
-			plain[i] = plainLevelAttr(m)
+			plain[i] = plainTopLevelAttr(m)
 		}
 		return slog.Attr{Value: slog.GroupValue(plain...)}
 	}

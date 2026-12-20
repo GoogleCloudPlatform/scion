@@ -460,3 +460,29 @@ func TestCloudHandler_HostnameField(t *testing.T) {
 		t.Errorf("expected hostname=my-workstation, got %s", newH.hostname)
 	}
 }
+
+func TestCloudHandler_MessageAttrDoesNotOverwriteRecordMessage(t *testing.T) {
+	var entries []gcplog.Entry
+	h := &CloudHandler{
+		level:     slog.LevelInfo,
+		component: "test",
+		logHook:   func(e gcplog.Entry) { entries = append(entries, e) },
+	}
+
+	logger := slog.New(h)
+	logger.Info("API Error", "message", "Cloud Logging is not configured")
+
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(entries))
+	}
+	payload, ok := entries[0].Payload.(map[string]any)
+	if !ok {
+		t.Fatalf("payload type = %T, want map[string]any", entries[0].Payload)
+	}
+	if payload["message"] != "API Error" {
+		t.Errorf("payload[message] = %v, want %q", payload["message"], "API Error")
+	}
+	if payload["attr_message"] != "Cloud Logging is not configured" {
+		t.Errorf("payload[attr_message] = %v, want %q", payload["attr_message"], "Cloud Logging is not configured")
+	}
+}

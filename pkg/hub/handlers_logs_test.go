@@ -22,15 +22,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // testServerNoCloudLogs creates a test server and explicitly disables the
@@ -70,6 +73,75 @@ func TestHandleAgentCloudLogs_NotConfigured(t *testing.T) {
 	}
 	if resp.Error.Code != "not_implemented" {
 		t.Errorf("code = %q, want %q", resp.Error.Code, "not_implemented")
+	}
+}
+
+type cloudLogsTestBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *cloudLogsTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *cloudLogsTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestHandleAgentCloudLogs_NotConfigured_NotLoggedAtError verifies that an
+// unconfigured Cloud Logging read returns 501, is logged below ERROR, and
+// emits no duplicate "message" JSON keys under GCPHandler (ptone/scion#12250).
+func TestHandleAgentCloudLogs_NotConfigured_NotLoggedAtError(t *testing.T) {
+	srv, s := testServerNoCloudLogs(t)
+	agent := createTestAgent(t, s)
+
+	var logBuf cloudLogsTestBuffer
+	prevLogger := slog.Default()
+	prevWriter := log.Writer()
+	prevFlags := log.Flags()
+	slog.SetDefault(slog.New(logging.NewGCPHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}, "hub", "")))
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
+
+	req := httptest.NewRequest("GET", "/api/v1/agents/"+agent.ID+"/cloud-logs", nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusNotImplemented)
+	}
+
+	var matched int
+	for _, rawLine := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if rawLine == "" || !strings.Contains(rawLine, "Cloud Logging is not configured") {
+			continue
+		}
+		matched++
+		if n := strings.Count(rawLine, `"message":`); n > 1 {
+			t.Errorf("log line has %d \"message\" keys, want <= 1: %s", n, rawLine)
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(rawLine), &entry); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", rawLine, err)
+		}
+		if entry["severity"] == "ERROR" || entry["severity"] == "WARNING" {
+			t.Errorf("unconfigured Cloud Logging logged at %v, want below WARNING: %s", entry["severity"], rawLine)
+		}
+		if entry["error_message"] != "Cloud Logging is not configured" {
+			t.Errorf("error_message = %v, want %q", entry["error_message"], "Cloud Logging is not configured")
+		}
+	}
+	if matched != 1 {
+		t.Fatalf("found %d log lines mentioning Cloud Logging is not configured, want 1\nlogs:\n%s", matched, logBuf.String())
 	}
 }
 

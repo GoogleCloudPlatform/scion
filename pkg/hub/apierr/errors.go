@@ -475,17 +475,23 @@ func elevatedClientErrorStatus(statusCode int) bool {
 }
 
 // WriteError writes a JSON error response.
-// For 5xx errors, it logs the error details for debugging.
+// For 5xx server failures (excluding 501 Not Implemented), it logs at ERROR
+// level for debugging.
 func WriteError(w http.ResponseWriter, statusCode int, code, message string, details map[string]interface{}) {
-	// Log 5xx errors at ERROR level. Most 4xx stay at DEBUG; a narrow set
-	// (see elevatedClientErrorStatus) is promoted to INFO.
+	// Log 5xx server failures at ERROR level. 501 Not Implemented indicates an
+	// unconfigured or unsupported capability (for example Cloud Logging on a
+	// hub without GCP logging), not a server failure, so it stays at DEBUG.
+	// Most 4xx stay at DEBUG; a narrow set (see elevatedClientErrorStatus) is
+	// promoted to INFO.
 	switch {
+	case statusCode == http.StatusNotImplemented:
+		slog.Debug("API feature not implemented", "status", statusCode, "code", code, "error_message", message)
 	case statusCode >= 500:
-		slog.Error("API Error", "status", statusCode, "code", code, "message", message)
+		slog.Error("API Error", "status", statusCode, "code", code, "error_message", message)
 	case elevatedClientErrorStatus(statusCode):
-		slog.Info("API client error", "status", statusCode, "code", code, "message", message)
+		slog.Info("API client error", "status", statusCode, "code", code, "error_message", message)
 	case statusCode >= 400:
-		slog.Debug("API client error", "status", statusCode, "code", code, "message", message)
+		slog.Debug("API client error", "status", statusCode, "code", code, "error_message", message)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -647,6 +653,13 @@ func WriteErrorFromErr(w http.ResponseWriter, err error, requestID string) {
 	// detail than the response already returned. The raw error remains
 	// available at DEBUG for that same narrow set.
 	switch {
+	case statusCode == http.StatusNotImplemented:
+		slog.Debug("API feature not implemented from Go error",
+			"status", statusCode,
+			"code", code,
+			"requestID", requestID,
+			"error", errLogDetail(err),
+		)
 	case statusCode >= 500:
 		slog.Error("API Error from Go error",
 			"status", statusCode,
@@ -658,7 +671,7 @@ func WriteErrorFromErr(w http.ResponseWriter, err error, requestID string) {
 		slog.Info("API client error from Go error",
 			"status", statusCode,
 			"code", code,
-			"message", message,
+			"error_message", message,
 			"requestID", requestID,
 		)
 		slog.Debug("API client error from Go error (underlying)",
