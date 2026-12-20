@@ -99,6 +99,40 @@ In a **template**, `env:` is for the job's own tools, and each variable is a fal
 
 In an agent's **inline config**, `env` is request env and ranks above the hub storage scopes; see [Settings Precedence](/scion/reference/settings-precedence/#a2-the-config-rung-sits-above-all-four-storage-scopes).
 
+### MCP Servers (`mcp_servers`)
+
+Define harness-agnostic Model Context Protocol (MCP) servers in a template's `scion-agent.yaml` or an agent's inline config. The container-side harness provisioner translates active entries into each harness's native MCP configuration format.
+
+```yaml
+mcp_servers:
+  docs:
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+    env:
+      LOG_LEVEL: info
+  scion-hub:
+    transport: streamable-http
+    url: https://hub.example.com/mcp
+    scope: global
+    disabled: false
+```
+
+Each map key is the server name (alphanumeric with optional hyphens or underscores, no leading or trailing punctuation):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `transport` | string | **Required**. One of `stdio`, `sse`, or `streamable-http`. |
+| `command` | string | Executable to launch (**required** for `stdio`; forbidden for `sse` and `streamable-http`). |
+| `args` | list | Command-line arguments (`stdio` only). |
+| `env` | map | Environment variables passed to the MCP process (`stdio` only; supports `${VAR_NAME}` interpolation). |
+| `url` | string | Server endpoint URL (**required** for `sse` and `streamable-http`; forbidden for `stdio`; supports `${VAR_NAME}` interpolation). |
+| `headers` | map | HTTP headers (`sse` and `streamable-http` only; supports `${VAR_NAME}` interpolation, harness-dependent). |
+| `scope` | string | `global` (default when omitted) or `project`. Harnesses that do not distinguish project scope treat `project` as `global`. |
+| `disabled` | bool | Default `false`. When `true`, the server definition is kept in config but filtered out at runtime provisioning (if all entries are disabled, any previously staged `mcp-servers.json` is removed on restart) and excluded from [MCP Client Auth](/scion/hosted/user/mcp-client-auth/) OAuth eligibility. An inline entry with `disabled: true` overrides and disables a same-named template entry for that agent. |
+
+**Web UI configuration:** In the Web Dashboard, agent-level `mcp_servers` overrides can be added, edited, removed, and enabled or disabled across all three transports (`stdio`, `sse`, `streamable-http`) in the **Agent Create** and **Agent Edit** forms, and inspected in the **MCP Servers** card on the **Agent Detail** page (template-defined servers continue to apply unless overridden by name).
+
 ## Environment keys (inline config only)
 
 The keys in this section are **ignored in templates**, with a warning. They take effect only in an agent's own inline config (`--config`, the create API or the web form), where they apply to that one agent. Otherwise their values come from the harness-config, settings and profiles, and the hub.
