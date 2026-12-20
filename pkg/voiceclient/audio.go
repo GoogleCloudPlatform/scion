@@ -43,10 +43,13 @@ type CaptureStream interface {
 }
 
 // PlaybackStream writes raw PCM16 frames to an active audio output device.
-// Flush immediately discards/silences any locally buffered audio for
-// generation-fenced interruption. Close must be idempotent.
+// Drain signals end-of-stream and waits (bounded by ctx) for buffered audio
+// to finish rendering before releasing the device. Flush immediately
+// discards/silences any locally buffered audio for generation-fenced
+// interruption. Close must be idempotent and immediately release the device.
 type PlaybackStream interface {
 	WriteFrame(ctx context.Context, pcm []byte) error
+	Drain(ctx context.Context) error
 	Flush() error
 	Close() error
 }

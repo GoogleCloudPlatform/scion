@@ -178,11 +178,16 @@ func (s *cmdCaptureStream) Close() error {
 }
 
 type cmdPlaybackStream struct {
-	mu        sync.Mutex
-	cancel    context.CancelFunc
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	closed    bool
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	draining    bool
+	closed      bool
+	interrupted bool
+
+	waitDone  chan struct{}
+	waitErr   error
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -199,11 +204,17 @@ func startCmdPlayback(ctx context.Context, bin string, args []string) (*cmdPlayb
 		cancel()
 		return nil, fmt.Errorf("%w: start playback %s: %v", ErrAudioUnavailable, bin, err)
 	}
-	return &cmdPlaybackStream{
-		cancel: cancel,
-		cmd:    cmd,
-		stdin:  stdin,
-	}, nil
+	s := &cmdPlaybackStream{
+		cancel:   cancel,
+		cmd:      cmd,
+		stdin:    stdin,
+		waitDone: make(chan struct{}),
+	}
+	go func() {
+		s.waitErr = cmd.Wait()
+		close(s.waitDone)
+	}()
+	return s, nil
 }
 
 func (s *cmdPlaybackStream) WriteFrame(ctx context.Context, pcm []byte) error {
@@ -211,7 +222,7 @@ func (s *cmdPlaybackStream) WriteFrame(ctx context.Context, pcm []byte) error {
 		return err
 	}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.draining {
 		s.mu.Unlock()
 		return io.ErrClosedPipe
 	}
@@ -224,6 +235,40 @@ func (s *cmdPlaybackStream) WriteFrame(ctx context.Context, pcm []byte) error {
 	return err
 }
 
+// Drain closes stdin to signal end-of-stream and waits (bounded by ctx) for
+// the player subprocess to finish rendering buffered audio and exit cleanly.
+// If ctx expires before the player exits, Drain falls back to killing the
+// subprocess via Close. If Flush/Close interrupts Drain, it returns
+// io.ErrClosedPipe.
+func (s *cmdPlaybackStream) Drain(ctx context.Context) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	s.draining = true
+	stdin := s.stdin
+	s.mu.Unlock()
+
+	_ = stdin.Close()
+
+	select {
+	case <-s.waitDone:
+		s.mu.Lock()
+		interrupted := s.interrupted
+		s.closed = true
+		s.mu.Unlock()
+		s.cancel()
+		if interrupted {
+			return io.ErrClosedPipe
+		}
+		return s.waitErr
+	case <-ctx.Done():
+		_ = s.Close()
+		return ctx.Err()
+	}
+}
+
 // Flush terminates the playback subprocess immediately to silence any buffered
 // audio in the OS audio pipeline.
 func (s *cmdPlaybackStream) Flush() error {
@@ -233,7 +278,11 @@ func (s *cmdPlaybackStream) Flush() error {
 func (s *cmdPlaybackStream) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
+		wasClosed := s.closed
 		s.closed = true
+		if !wasClosed {
+			s.interrupted = true
+		}
 		stdin := s.stdin
 		s.mu.Unlock()
 
@@ -243,7 +292,8 @@ func (s *cmdPlaybackStream) Close() error {
 		}
 		_ = stdin.Close()
 
-		err := s.cmd.Wait()
+		<-s.waitDone
+		err := s.waitErr
 		if err != nil && !errors.Is(err, context.Canceled) {
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) {

@@ -60,6 +60,8 @@ const (
 	defaultWriteTimeout = 5 * time.Second
 	// defaultHandshakeTimeout bounds the session.hello -> session.ready exchange.
 	defaultHandshakeTimeout = 10 * time.Second
+	// defaultDrainTimeout bounds graceful playback drain after playback.end(generated).
+	defaultDrainTimeout = 5 * time.Second
 )
 
 var (
@@ -214,6 +216,9 @@ type Config struct {
 	HandshakeTimeout time.Duration
 	// WriteTimeout bounds each WebSocket write.
 	WriteTimeout time.Duration
+	// DrainTimeout bounds graceful playback drain after playback.end(generated)
+	// before falling back to hard close. Defaults to 5s.
+	DrainTimeout time.Duration
 	// Callbacks receives protocol and lifecycle notifications.
 	Callbacks Callbacks
 }
@@ -236,6 +241,7 @@ type playbackHandle struct {
 	endReceived bool
 	endReason   voiceproto.PlaybackEndReason
 	lastSentSeq int64
+	draining    bool
 	completed   bool
 	stream      PlaybackStream // nil when degrading without playback hardware
 	closed      bool
@@ -267,6 +273,23 @@ func (p *playbackHandle) writeFrame(ctx context.Context, seq int64, payload []by
 		p.lastAcked = seq
 	}
 	return nil
+}
+
+func (p *playbackHandle) drain(ctx context.Context) error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	stream := p.stream
+	p.mu.Unlock()
+
+	if stream == nil {
+		return nil
+	}
+	// Drain outside p.mu so stop(true) on cancel, barge-in, or exit can flush
+	// and kill the playback stream immediately.
+	return stream.Drain(ctx)
 }
 
 func (p *playbackHandle) stop(flush bool) {
@@ -319,6 +342,7 @@ type Client struct {
 	runCtx    context.Context
 	runCancel context.CancelFunc
 	readDone  chan struct{}
+	drainWg   sync.WaitGroup
 }
 
 // Connect dials the Voice Mode WebSocket endpoint, performs the v1
@@ -355,10 +379,15 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	if writeTimeout <= 0 {
 		writeTimeout = defaultWriteTimeout
 	}
+	drainTimeout := cfg.DrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = defaultDrainTimeout
+	}
 	cfg.Format = format
 	cfg.RequestedCreditWindow = creditWindow
 	cfg.HandshakeTimeout = handshakeTimeout
 	cfg.WriteTimeout = writeTimeout
+	cfg.DrainTimeout = drainTimeout
 
 	headers := http.Header{}
 	if cfg.BearerToken != "" {
@@ -939,6 +968,7 @@ func (c *Client) Close() error {
 
 	err := c.conn.Close()
 	<-c.readDone
+	c.drainWg.Wait()
 	return err
 }
 
@@ -1143,38 +1173,72 @@ func (c *Client) handlePlaybackEnd(m voiceproto.PlaybackEndMessage) {
 		return
 	}
 
-	// Reason == PlaybackEndGenerated: complete only once all frames through
-	// last_sent_seq have been rendered to the playback device.
+	// Reason == PlaybackEndGenerated: drain the playback stream gracefully and
+	// acknowledge completion only once rendering finishes.
 	pb.mu.Lock()
 	pb.endReceived = true
 	pb.endReason = m.Reason
 	pb.lastSentSeq = m.LastSentSeq
-	readyToComplete := !pb.completed && pb.lastAcked >= m.LastSentSeq
-	if readyToComplete {
-		pb.completed = true
-		c.activePlayback = nil
-		c.completedIDs = appendBoundedID(c.completedIDs, pb.playbackID)
+	startDrain := !pb.completed && !pb.draining && !pb.closed && pb.lastAcked >= m.LastSentSeq
+	if startDrain {
+		pb.draining = true
+		c.drainWg.Add(1)
 	}
 	lastAcked := pb.lastAcked
 	epoch := c.epoch
 	pb.mu.Unlock()
 	c.mu.Unlock()
 
-	if readyToComplete {
-		pb.stop(false)
+	if startDrain {
+		go c.finishPlaybackDrain(pb, epoch, lastAcked)
+	}
+
+	if c.callbacks.OnPlaybackEnd != nil {
+		c.callbacks.OnPlaybackEnd(m)
+	}
+}
+
+func (c *Client) finishPlaybackDrain(pb *playbackHandle, epoch uint64, seq int64) {
+	defer c.drainWg.Done()
+
+	drainCtx, cancel := context.WithTimeout(c.runCtx, c.cfg.DrainTimeout)
+	defer cancel()
+
+	err := pb.drain(drainCtx)
+
+	c.mu.Lock()
+	pb.mu.Lock()
+	sendCompleted := err == nil && !pb.closed && !pb.completed && c.connected && !c.closed && c.activePlayback == pb
+	if sendCompleted {
+		pb.completed = true
+		pb.closed = true
+		pb.stream = nil
+		c.activePlayback = nil
+		c.completedIDs = appendBoundedID(c.completedIDs, pb.playbackID)
+	} else if c.activePlayback == pb {
+		c.activePlayback = nil
+	}
+	pb.mu.Unlock()
+	c.mu.Unlock()
+
+	if sendCompleted {
 		_ = c.writeControl(voiceproto.PlaybackAckMessage{
 			V:          voiceproto.ProtocolVersion,
 			Type:       voiceproto.TypePlaybackAck,
 			Epoch:      epoch,
 			PlaybackID: pb.playbackID,
 			Generation: pb.generation,
-			Seq:        lastAcked,
+			Seq:        seq,
 			Status:     voiceproto.PlaybackAckCompleted,
 		})
+		return
 	}
 
-	if c.callbacks.OnPlaybackEnd != nil {
-		c.callbacks.OnPlaybackEnd(m)
+	pb.stop(true)
+	if err != nil && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, context.Canceled) {
+		if c.callbacks.OnAudioError != nil {
+			c.callbacks.OnAudioError("playback", err)
+		}
 	}
 }
 
@@ -1225,28 +1289,17 @@ func (c *Client) handleBinaryFrame(data []byte) {
 	// finished the stream.
 	c.mu.Lock()
 	pb.mu.Lock()
-	shouldComplete := !pb.completed && pb.endReceived && pb.endReason == voiceproto.PlaybackEndGenerated && pb.lastAcked >= pb.lastSentSeq
-	if shouldComplete {
-		pb.completed = true
-		if c.activePlayback == pb {
-			c.activePlayback = nil
-		}
-		c.completedIDs = appendBoundedID(c.completedIDs, pb.playbackID)
+	startDrain := !pb.completed && !pb.draining && !pb.closed && !c.closed &&
+		pb.endReceived && pb.endReason == voiceproto.PlaybackEndGenerated && pb.lastAcked >= pb.lastSentSeq
+	if startDrain {
+		pb.draining = true
+		c.drainWg.Add(1)
 	}
 	pb.mu.Unlock()
 	c.mu.Unlock()
 
-	if shouldComplete {
-		pb.stop(false)
-		_ = c.writeControl(voiceproto.PlaybackAckMessage{
-			V:          voiceproto.ProtocolVersion,
-			Type:       voiceproto.TypePlaybackAck,
-			Epoch:      epoch,
-			PlaybackID: pb.playbackID,
-			Generation: pb.generation,
-			Seq:        seq,
-			Status:     voiceproto.PlaybackAckCompleted,
-		})
+	if startDrain {
+		go c.finishPlaybackDrain(pb, epoch, seq)
 	}
 }
 

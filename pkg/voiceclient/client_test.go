@@ -160,6 +160,10 @@ func (s *fakePlaybackStream) WriteFrame(ctx context.Context, pcm []byte) error {
 	return nil
 }
 
+func (s *fakePlaybackStream) Drain(_ context.Context) error {
+	return s.Close()
+}
+
 func (s *fakePlaybackStream) Flush() error {
 	s.provider.playbackFlushed.Add(1)
 	return nil
@@ -1262,6 +1266,15 @@ func (s *blockingPlaybackStream) WriteFrame(ctx context.Context, _ []byte) error
 	}
 }
 
+func (s *blockingPlaybackStream) Drain(ctx context.Context) error {
+	select {
+	case <-s.parent.unblock:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *blockingPlaybackStream) Flush() error {
 	s.parent.flushed.Add(1)
 	s.parent.stopOnce.Do(func() { close(s.parent.unblock) })
@@ -1378,6 +1391,207 @@ func TestPlayback_StalledWriterUnblocksOnCancelAndClose(t *testing.T) {
 			assert.GreaterOrEqual(t, audio.flushed.Load(), int32(1))
 			assert.Equal(t, int32(1), audio.closed.Load())
 			assert.Equal(t, int32(0), audio.active.Load())
+		})
+	}
+}
+
+type gatedDrainProvider struct {
+	drainEntered chan struct{}
+	drainRelease chan error
+	flushed      atomic.Int32
+	closed       atomic.Int32
+	active       atomic.Int32
+}
+
+func (p *gatedDrainProvider) OpenCapture(context.Context, voiceproto.AudioFormat) (CaptureStream, error) {
+	return nil, ErrAudioUnavailable
+}
+
+func (p *gatedDrainProvider) OpenPlayback(context.Context, voiceproto.AudioFormat) (PlaybackStream, error) {
+	p.active.Add(1)
+	return &gatedDrainStream{parent: p}, nil
+}
+
+type gatedDrainStream struct {
+	parent    *gatedDrainProvider
+	closeOnce sync.Once
+}
+
+func (s *gatedDrainStream) WriteFrame(context.Context, []byte) error { return nil }
+
+func (s *gatedDrainStream) Drain(ctx context.Context) error {
+	select {
+	case s.parent.drainEntered <- struct{}{}:
+	default:
+	}
+	var err error
+	select {
+	case err = <-s.parent.drainRelease:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	_ = s.Close()
+	return err
+}
+
+func (s *gatedDrainStream) Flush() error {
+	s.parent.flushed.Add(1)
+	return nil
+}
+
+func (s *gatedDrainStream) Close() error {
+	s.closeOnce.Do(func() {
+		s.parent.active.Add(-1)
+		s.parent.closed.Add(1)
+	})
+	return nil
+}
+
+func TestPlayback_GracefulDrainBeforeCompletedAck(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		drainErr      error
+		wantCompleted bool
+	}{
+		{name: "completed ack fires only after drain succeeds", drainErr: nil, wantCompleted: true},
+		{name: "failed drain suppresses completed ack", drainErr: errors.New("audio sink failed"), wantCompleted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			completedAckCh := make(chan voiceproto.PlaybackAckMessage, 1)
+			upgrader := websocket.Upgrader{
+				CheckOrigin:  func(*http.Request) bool { return true },
+				Subprotocols: []string{VoiceSubprotocol},
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+
+				_, _, _ = conn.ReadMessage() // hello
+				ready, _ := voiceproto.MarshalMessage(voiceproto.SessionReadyMessage{
+					V:                  voiceproto.ProtocolVersion,
+					Type:               voiceproto.TypeSessionReady,
+					SessionID:          "drain-sess",
+					Epoch:              1,
+					Audio:              voiceproto.DefaultAudioFormat(),
+					CreditWindowFrames: 12,
+					IdleTimeoutMs:      60000,
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, ready)
+
+				pbStart, _ := voiceproto.MarshalMessage(voiceproto.PlaybackStartMessage{
+					V:          voiceproto.ProtocolVersion,
+					Type:       voiceproto.TypePlaybackStart,
+					Epoch:      1,
+					PlaybackID: "pb-drain",
+					StreamID:   7,
+					Generation: 1,
+					Kind:       voiceproto.PlaybackKindReply,
+					Audio:      voiceproto.DefaultAudioFormat(),
+					StartSeq:   0,
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, pbStart)
+
+				frameBytes, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+					Version:    voiceproto.ProtocolVersion,
+					Kind:       voiceproto.FrameKindPlayback,
+					StreamID:   7,
+					Epoch:      1,
+					Generation: 1,
+					Sequence:   0,
+					Payload:    make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()),
+				})
+				_ = conn.WriteMessage(websocket.BinaryMessage, frameBytes)
+
+				pbEnd, _ := voiceproto.MarshalMessage(voiceproto.PlaybackEndMessage{
+					V:           voiceproto.ProtocolVersion,
+					Type:        voiceproto.TypePlaybackEnd,
+					Epoch:       1,
+					PlaybackID:  "pb-drain",
+					Generation:  1,
+					Reason:      voiceproto.PlaybackEndGenerated,
+					LastSentSeq: 0,
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, pbEnd)
+
+				for {
+					mt, data, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					if mt != websocket.TextMessage {
+						continue
+					}
+					msg, err := voiceproto.UnmarshalMessage(data)
+					if err != nil {
+						continue
+					}
+					if ack, ok := msg.(voiceproto.PlaybackAckMessage); ok && ack.Status == voiceproto.PlaybackAckCompleted {
+						select {
+						case completedAckCh <- ack:
+						default:
+						}
+					}
+				}
+			}))
+			defer srv.Close()
+
+			wsURL, err := BuildWebSocketURL(srv.URL, DefaultVoiceWSPath)
+			require.NoError(t, err)
+			audio := &gatedDrainProvider{
+				drainEntered: make(chan struct{}, 1),
+				drainRelease: make(chan error, 1),
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			client, err := Connect(ctx, Config{
+				WSURL: wsURL,
+				Audio: audio,
+			})
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			// Wait for Drain to start.
+			select {
+			case <-audio.drainEntered:
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for Drain to be called")
+			}
+
+			// While Drain is still in progress, completed ack MUST NOT have been sent.
+			select {
+			case ack := <-completedAckCh:
+				t.Fatalf("received playback.ack(completed) before Drain finished: %+v", ack)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			// Release Drain with configured outcome.
+			audio.drainRelease <- tc.drainErr
+
+			if tc.wantCompleted {
+				select {
+				case ack := <-completedAckCh:
+					assert.Equal(t, "pb-drain", ack.PlaybackID)
+					assert.Equal(t, voiceproto.PlaybackAckCompleted, ack.Status)
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for playback.ack(completed) after Drain succeeded")
+				}
+				assert.Equal(t, int32(0), audio.flushed.Load(), "normal drain must not hard-flush")
+			} else {
+				select {
+				case ack := <-completedAckCh:
+					t.Fatalf("failed drain must not emit playback.ack(completed): %+v", ack)
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+
+			require.Eventually(t, func() bool {
+				return audio.active.Load() == 0 && audio.closed.Load() == 1
+			}, 2*time.Second, 10*time.Millisecond)
 		})
 	}
 }

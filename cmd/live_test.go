@@ -86,6 +86,7 @@ type cmdFakePlayback struct {
 }
 
 func (p *cmdFakePlayback) WriteFrame(_ context.Context, _ []byte) error { return nil }
+func (p *cmdFakePlayback) Drain(_ context.Context) error                { return p.Close() }
 func (p *cmdFakePlayback) Flush() error                                 { return nil }
 func (p *cmdFakePlayback) Close() error {
 	p.closeOnce.Do(func() {

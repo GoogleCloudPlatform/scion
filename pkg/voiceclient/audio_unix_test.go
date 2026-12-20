@@ -164,3 +164,68 @@ func TestSystemAudioProvider_StartFailureReturnsUntypedNil(t *testing.T) {
 	require.NoError(t, pb.writeFrame(context.Background(), 0, make([]byte, 32)))
 	pb.stop(true)
 }
+
+func TestCmdPlaybackStream_DrainWaitsForGracefulExitAndFlushKillsImmediately(t *testing.T) {
+	shBin, err := exec.LookPath("sh")
+	require.NoError(t, err, "sh binary required on unix")
+
+	t.Run("normal drain waits for delayed-exit player without SIGKILL", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		// Simulates an audio player that drains stdin to EOF, then finishes
+		// playing its internal buffer (~150ms) and exits 0 cleanly.
+		stream, err := startCmdPlayback(ctx, shBin, []string{"-c", "cat >/dev/null; sleep 0.15"})
+		require.NoError(t, err)
+		defer func() { _ = stream.Close() }()
+
+		require.NoError(t, stream.WriteFrame(ctx, make([]byte, 1024)))
+
+		start := time.Now()
+		require.NoError(t, stream.Drain(ctx), "Drain must wait for graceful exit without killing player")
+		assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond, "Drain returned too early; player was killed instead of drained")
+	})
+
+	t.Run("bounded drain deadline kills hung player", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		stream, err := startCmdPlayback(ctx, shBin, []string{"-c", "sleep 30"})
+		require.NoError(t, err)
+		defer func() { _ = stream.Close() }()
+
+		drainCtx, drainCancel := context.WithTimeout(ctx, 80*time.Millisecond)
+		defer drainCancel()
+
+		start := time.Now()
+		err = stream.Drain(drainCtx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+
+	t.Run("Flush interrupts active Drain immediately", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		stream, err := startCmdPlayback(ctx, shBin, []string{"-c", "cat >/dev/null; sleep 30"})
+		require.NoError(t, err)
+		defer func() { _ = stream.Close() }()
+
+		drainDone := make(chan error, 1)
+		go func() {
+			drainDone <- stream.Drain(ctx)
+		}()
+
+		time.Sleep(40 * time.Millisecond)
+		start := time.Now()
+		require.NoError(t, stream.Flush())
+		assert.Less(t, time.Since(start), time.Second, "Flush must kill player immediately during Drain")
+
+		select {
+		case err := <-drainDone:
+			require.Error(t, err, "interrupted Drain must return an error so completed ack is not sent")
+		case <-time.After(2 * time.Second):
+			t.Fatal("Drain did not unblock after Flush")
+		}
+	})
+}
