@@ -2139,6 +2139,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// statusOwned is false once a guard below has taken the agent's status
 	// fields away from this report; live work then must not un-stall it.
 	statusOwned := true
+	// Keep the original omission distinct from a phase dropped by a guard.
+	// Only an activity-only report may recover a stopped run.
+	activityOnly := su.Phase == ""
 
 	// Guard 0c, enforced inside the transaction (design ptone/scion#2483
 	// §2.1 Guards, P6.2 H3): while a delete holds a live lease, while the row
@@ -2254,7 +2257,17 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if store.GuardTerminalSelfReport(sa, &su) {
 			statusOwned = false
 		} else {
-			store.RecoverStoppedSelfReport(sa, &su)
+			currentPhase, reportPhase := state.Phase(current.Phase), state.Phase(su.Phase)
+			if currentPhase.IsActivePhase() && reportPhase.IsActivePhase() && reportPhase.Ordinal() < currentPhase.Ordinal() {
+				su.Phase = ""
+			}
+			if su.Phase == "" && state.Activity(su.Activity).ImpliesRunning() &&
+				currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
+				su.Phase = string(state.PhaseRunning)
+			}
+			if activityOnly {
+				store.RecoverStoppedSelfReport(sa, &su)
+			}
 		}
 	}
 

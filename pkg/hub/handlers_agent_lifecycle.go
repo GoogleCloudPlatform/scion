@@ -391,18 +391,9 @@ func statusUpdateIsHeartbeatOnly(su store.AgentStatusUpdate) bool {
 	return statusUpdateIsEmpty(su)
 }
 
-// guardAgentPhaseTransition guards phase transitions and reports whether it
-// discarded an explicit transition away from stopped or error. It also applies:
-//
-//  1. Phase regression guard: rejects transitions that would move an agent
-//     backward in its forward-progress lifecycle (e.g. running → starting).
-//  2. Activity-driven phase auto-correction: when an activity that implies the
-//     agent is running arrives but the phase is pre-running, auto-promotes the
-//     phase to running.
-//
-// It also blocks a status update entirely while a `scion reincarnate`
-// migration owns the agent (Guard 0b, design §3.4 Amendment A11 item 2) —
-// see that guard's comment.
+// guardAgentPhaseTransition applies snapshot guards and reports whether it
+// discarded an explicit transition away from stopped or error. Phase ordering
+// and activity-driven promotion use the row locked by UpdateAgentStatus.
 func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpdate) bool {
 	currentPhase := state.Phase(agent.Phase)
 
@@ -510,22 +501,6 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		}
 	}
 
-	// Guard 1: reject phase regressions within the forward-progress lifecycle.
-	if status.Phase != "" {
-		newPhase := state.Phase(status.Phase)
-		if currentPhase.IsActivePhase() && newPhase.IsActivePhase() &&
-			newPhase.Ordinal() < currentPhase.Ordinal() {
-			status.Phase = ""
-		}
-	}
-
-	// Guard 2: an activity implying a running agent promotes a pre-running
-	// phase. The stopped same-run recovery (ptone/scion#10502) is evaluated
-	// on the locked row, where run intent and exit evidence are current.
-	if status.Phase == "" && state.Activity(status.Activity).ImpliesRunning() &&
-		currentPhase.IsActivePhase() && currentPhase != state.PhaseRunning {
-		status.Phase = string(state.PhaseRunning)
-	}
 	return false
 }
 
