@@ -1,0 +1,703 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	// MCPAppsExtensionID is the MCP Apps extension identifier (specification 2026-01-26, SEP-1865).
+	MCPAppsExtensionID = "io.modelcontextprotocol/ui"
+
+	// MCPAppShellResourceURI is the static UI resource URI served for Scion interactive apps.
+	// Its cached bytes contain zero viewer identity, bearer tokens, bindings, or version data.
+	MCPAppShellResourceURI = "ui://scion/app-shell"
+
+	// MCPAppMIMEType is the required MIME type for MCP Apps HTML UI resources (spec 2026-01-26).
+	MCPAppMIMEType = "text/html;profile=mcp-app"
+
+	// mcpAppMetaKey is the _meta key on CallToolResult carrying app-facing payloads
+	// (such as short-lived signed bindings and private viewer results) so they stay
+	// out of model-visible tool Content text and StructuredContent.
+	mcpAppMetaKey = "scion/app"
+
+	// appSurfaceWeb matches Phase 1 /api/v1/artifacts/{id}/app/load surface validation.
+	appSurfaceWeb = "web"
+
+	maxMountIDLength = 128
+)
+
+// appShellHTML is the static, immutable MCP Apps UI shell served at
+// ui://scion/app-shell. It contains zero viewer identity, bearer tokens,
+// signed bindings, artifact IDs, or version data, so hosts may preload and
+// cache it across distinct viewers without cross-viewer leakage.
+//
+// It never weakens frame-ancestors 'self', never embeds /api/v1/artifacts/view/,
+// and never splices untrusted app HTML into this privileged shell. Full HTML
+// viewing and collaborative review always hand off to the authenticated Scion
+// web URL.
+const appShellHTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scion Interactive App Shell</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}
+body{margin:0;padding:16px;line-height:1.45}
+.card{border:1px solid currentColor;border-radius:8px;padding:12px;margin-bottom:12px}
+.muted{opacity:0.75;font-size:0.9rem}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+button{padding:6px 12px;border-radius:6px;cursor:pointer}
+pre{white-space:pre-wrap;word-break:break-word;margin:8px 0 0}
+</style>
+</head>
+<body>
+<main id="scion-app-shell" data-shell="scion-mcp-app-v1">
+  <section class="card">
+    <h1 id="app-title">Scion Interactive App</h1>
+    <p id="app-status" class="muted">Waiting for host context via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
+    <p class="muted">Artifact HTML is isolated by frame-ancestors 'self' and is not spliced into this shell. Open the authenticated Scion web view for full bundle rendering and review.</p>
+    <p><a id="web-fallback-link" href="#" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a></p>
+  </section>
+  <section id="action-panel" class="card" hidden>
+    <h2>Declared Actions</h2>
+    <div id="action-list" class="actions"></div>
+  </section>
+  <section id="confirm-panel" class="card" hidden>
+    <h2>Confirm Action</h2>
+    <p id="confirm-summary"></p>
+    <div class="actions">
+      <button id="confirm-submit" type="button">Confirm &amp; Run</button>
+      <button id="confirm-cancel" type="button">Cancel</button>
+    </div>
+  </section>
+  <section id="result-panel" class="card" hidden>
+    <h2>Private Result</h2>
+    <pre id="result-output"></pre>
+  </section>
+</main>
+<script>
+(function(){
+  "use strict";
+  // Stateless shell state kept strictly in memory (never localStorage/URLs).
+  var state = { artifactId: null, seq: 0, mountId: null, binding: null, pending: null };
+  var nextId = 1;
+  var inflight = new Map();
+
+  function rpc(method, params) {
+    var id = nextId++;
+    return new Promise(function(resolve, reject) {
+      inflight.set(id, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params || {} }, "*");
+    });
+  }
+
+  window.addEventListener("message", function(ev) {
+    if (ev.source !== window.parent || !ev.data || ev.data.jsonrpc !== "2.0") return;
+    var msg = ev.data;
+    if (msg.id != null && inflight.has(msg.id)) {
+      var h = inflight.get(msg.id);
+      inflight.delete(msg.id);
+      if (msg.error) h.reject(msg.error); else h.resolve(msg.result);
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
+      var sc = msg.params.structuredContent;
+      if (sc.title) document.getElementById("app-title").textContent = String(sc.title);
+      if (sc.web_url) {
+        var link = document.getElementById("web-fallback-link");
+        link.href = String(sc.web_url);
+        link.hidden = false;
+      }
+      if (sc.artifact_id) {
+        state.artifactId = String(sc.artifact_id);
+        state.seq = Number(sc.seq || 0);
+        state.mountId = "mcp-" + Math.random().toString(36).slice(2) + "-" + Date.now();
+        document.getElementById("app-status").textContent = "Ready to load declared actions via app_load.";
+      }
+    }
+  });
+
+  rpc("ui/initialize", {
+    appInfo: { name: "scion-app-shell", version: "1.0.0" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26"
+  }).catch(function() {
+    document.getElementById("app-status").textContent = "Host bridge unavailable; use the authenticated Scion web link.";
+  });
+})();
+</script>
+</body>
+</html>
+`
+
+// OpenAppInput is the input schema for the open_app tool.
+type OpenAppInput struct {
+	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID (UUID) to open."`
+	Seq        int    `json:"seq,omitempty" jsonschema:"Optional artifact version sequence number (defaults to latest ready version)."`
+}
+
+// OpenAppOutput is the safe, model-visible structured output of open_app.
+// It never contains credentials, bindings, view capability URLs, or private payloads.
+type OpenAppOutput struct {
+	ArtifactID      string `json:"artifact_id"`
+	ProjectID       string `json:"project_id,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Seq             int    `json:"seq"`
+	WebURL          string `json:"web_url"`
+	UIResourceURI   string `json:"ui_resource_uri"`
+	HostUISupported bool   `json:"host_ui_supported"`
+	FallbackMode    string `json:"fallback_mode"`
+}
+
+// AppLoadToolInput is the input schema for the app-only app_load tool.
+type AppLoadToolInput struct {
+	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID (UUID) to load."`
+	MountID    string `json:"mount_id" jsonschema:"Unique mount identifier generated by the UI shell for this mount."`
+	Seq        int    `json:"seq,omitempty" jsonschema:"Optional artifact version sequence number (defaults to latest ready version)."`
+}
+
+// AppLoadToolSummary is the safe non-sensitive summary returned in StructuredContent.
+// Signed bindings are carried only in CallToolResult.Meta["scion/app"].
+type AppLoadToolSummary struct {
+	ArtifactID       string `json:"artifact_id"`
+	Seq              int    `json:"seq"`
+	Enabled          bool   `json:"enabled"`
+	OwnerDisplayName string `json:"owner_display_name,omitempty"`
+	ActionCount      int    `json:"action_count"`
+}
+
+// AppActionToolInput is the input schema for the app-only app_action tool.
+type AppActionToolInput struct {
+	ArtifactID  string         `json:"artifact_id" jsonschema:"Artifact ID (UUID) of the app."`
+	Binding     string         `json:"binding" jsonschema:"Short-lived signed binding returned by app_load."`
+	MountID     string         `json:"mount_id" jsonschema:"Mount identifier matching the signed binding."`
+	OperationID string         `json:"operation_id" jsonschema:"Fresh canonical lowercase UUID identifying this confirmed user operation."`
+	Action      string         `json:"action" jsonschema:"Declared action name from the app manifest."`
+	Input       map[string]any `json:"input" jsonschema:"Action input object conforming to the declared action schema."`
+}
+
+// AppActionToolSummary is the safe non-sensitive summary returned in StructuredContent.
+type AppActionToolSummary struct {
+	RequestID string `json:"request_id"`
+	Seq       int    `json:"seq"`
+	State     string `json:"state"`
+	Revision  int    `json:"revision"`
+	Deadline  string `json:"deadline"`
+}
+
+// AppWaitToolInput is the input schema for the app-only app_wait tool.
+type AppWaitToolInput struct {
+	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID (UUID) of the app."`
+	RequestID  string `json:"request_id" jsonschema:"Request ID (UUID) returned by app_action."`
+	After      int    `json:"after,omitempty" jsonschema:"Wait for a revision strictly greater than this value."`
+}
+
+// AppWaitToolSummary is the safe non-sensitive summary returned in StructuredContent.
+// Private result payloads are carried only in CallToolResult.Meta["scion/app"].
+type AppWaitToolSummary struct {
+	RequestID string `json:"request_id"`
+	State     string `json:"state,omitempty"`
+	Revision  int    `json:"revision,omitempty"`
+	TimedOut  bool   `json:"timed_out"`
+	HasResult bool   `json:"has_result"`
+}
+
+func modelOnlyToolMeta(include bool) mcp.Meta {
+	if !include {
+		return nil
+	}
+	return mcp.Meta{
+		"ui": map[string]any{
+			"visibility": []string{"model"},
+		},
+	}
+}
+
+func appOnlyToolMeta() mcp.Meta {
+	return mcp.Meta{
+		"ui": map[string]any{
+			"visibility": []string{"app"},
+		},
+	}
+}
+
+// artifactsAppsEnabled reports whether hub.artifacts_apps is enabled for this
+// Hub. Any lookup error fails closed (returns false).
+func (s *Server) artifactsAppsEnabled(ctx context.Context, cred Credential) bool {
+	enabled, err := s.backend.ExperimentEnabled(ctx, cred, experiments.ArtifactsApps)
+	if err != nil {
+		return false
+	}
+	return enabled
+}
+
+// registerApps registers the static ui://scion/app-shell resource and the
+// interactive app tools (open_app, app_load, app_action, app_wait). It does
+// NOT register list_apps (deferred until discovery rules are specified).
+func (s *Server) registerApps(mcpSrv *mcp.Server) {
+	openWorldTrue := true
+
+	mcpSrv.AddResource(&mcp.Resource{
+		URI:      MCPAppShellResourceURI,
+		Name:     "Scion Interactive App Shell",
+		Title:    "Scion Interactive App Shell",
+		MIMEType: MCPAppMIMEType,
+		Description: "Static, viewer-agnostic MCP Apps UI shell for Scion interactive artifacts. " +
+			"Contains zero viewer identity, bearer tokens, bindings, or version data.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"csp": map[string]any{
+					"connectDomains":  []string{},
+					"resourceDomains": []string{},
+					"frameDomains":    []string{},
+				},
+			},
+		},
+	}, s.handleReadAppShellResource)
+
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name: "open_app",
+		Description: "Open a Scion interactive artifact app. Associates with ui://scion/app-shell when the host supports " +
+			"io.modelcontextprotocol/ui, and always returns a safe authenticated Scion web link fallback. " +
+			"Never returns credentials, bindings, view capability URLs, or private payloads.",
+		Meta: mcp.Meta{
+			"ui": map[string]any{
+				"resourceUri": MCPAppShellResourceURI,
+				"visibility":  []string{"model"},
+			},
+		},
+		Annotations: &mcp.ToolAnnotations{
+			Title:        "Open Scion interactive app",
+			ReadOnlyHint: true,
+		},
+	}, s.handleOpenApp)
+
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name: "app_load",
+		Description: "App-only: load declared actions and a short-lived signed binding for a Scion interactive app mount " +
+			"via POST /api/v1/artifacts/{id}/app/load. Not callable by the model.",
+		Meta: appOnlyToolMeta(),
+		Annotations: &mcp.ToolAnnotations{
+			Title:        "Load interactive app contract",
+			ReadOnlyHint: true,
+		},
+	}, s.handleAppLoad)
+
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name: "app_action",
+		Description: "App-only: submit a confirmed interactive app action with a valid signed binding " +
+			"via POST /api/v1/artifacts/{id}/app/requests. Not callable by the model.",
+		Meta: appOnlyToolMeta(),
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "Invoke interactive app action",
+			OpenWorldHint: &openWorldTrue,
+		},
+	}, s.handleAppAction)
+
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name: "app_wait",
+		Description: "App-only: long-poll for a private interactive app request update " +
+			"via GET /api/v1/artifacts/{id}/app/requests/{id}/wait. Not callable by the model.",
+		Meta: appOnlyToolMeta(),
+		Annotations: &mcp.ToolAnnotations{
+			Title:        "Wait for interactive app result",
+			ReadOnlyHint: true,
+		},
+	}, s.handleAppWait)
+}
+
+func (s *Server) handleReadAppShellResource(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "missing request authentication context"}
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditResourceRead(req, auth, req.Params.URI, "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return nil, mcp.ResourceNotFoundError(req.Params.URI)
+	}
+	s.auditResourceRead(req, auth, MCPAppShellResourceURI, "", "ok", http.StatusOK, time.Since(start))
+	return &mcp.ReadResourceResult{
+		Contents: []*mcp.ResourceContents{
+			{
+				URI:      MCPAppShellResourceURI,
+				MIMEType: MCPAppMIMEType,
+				Text:     appShellHTML,
+				Meta: mcp.Meta{
+					"ui": map[string]any{
+						"csp": map[string]any{
+							"connectDomains":  []string{},
+							"resourceDomains": []string{},
+							"frameDomains":    []string{},
+						},
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in OpenAppInput) (*mcp.CallToolResult, OpenAppOutput, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return toolErrorResult("missing request authentication context"), OpenAppOutput{}, nil
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditToolCall(req, auth, "open_app", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return toolErrorResult("interactive artifact apps are not enabled"), OpenAppOutput{}, nil
+	}
+
+	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
+	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
+		s.auditToolCall(req, auth, "open_app", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), OpenAppOutput{}, nil
+	}
+	if in.Seq < 0 {
+		s.auditToolCall(req, auth, "open_app", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("seq must be a non-negative integer"), OpenAppOutput{}, nil
+	}
+
+	ctx = withClientNameFromRequest(ctx, req, auth.UserAgent)
+	summary, err := s.backend.GetArtifactInfo(ctx, auth.Credential, in.ArtifactID)
+	if err != nil {
+		status := hubStatusCode(err)
+		s.auditToolCall(req, auth, "open_app", "", "error", status, time.Since(start))
+		return toolErrorResult(formatHubToolError(err)), OpenAppOutput{}, nil
+	}
+
+	seq := in.Seq
+	if seq == 0 {
+		seq = summary.CurrentSeq
+	}
+	webURL := s.buildArtifactWebURL(summary, seq)
+	uiSupported := clientSupportsMCPApps(req)
+	fallbackMode := "web_link"
+	var text string
+	if uiSupported {
+		fallbackMode = "ui_shell_with_web_fallback"
+		text = fmt.Sprintf("Opened Scion interactive app %q (version %d). Full HTML bundle rendering and review are available at the authenticated Scion web link: %s", summary.Title, seq, webURL)
+	} else {
+		text = fmt.Sprintf("This MCP host does not support embedded MCP Apps UI (%s). Open the authenticated Scion web view for %q (version %d): %s", MCPAppsExtensionID, summary.Title, seq, webURL)
+	}
+
+	out := OpenAppOutput{
+		ArtifactID:      summary.ID,
+		ProjectID:       summary.ScopeRef,
+		Title:           summary.Title,
+		Seq:             seq,
+		WebURL:          webURL,
+		UIResourceURI:   MCPAppShellResourceURI,
+		HostUISupported: uiSupported,
+		FallbackMode:    fallbackMode,
+	}
+	s.auditToolCall(req, auth, "open_app", "", "ok", http.StatusOK, time.Since(start))
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+	}, out, nil
+}
+
+func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in AppLoadToolInput) (*mcp.CallToolResult, AppLoadToolSummary, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return toolErrorResult("missing request authentication context"), AppLoadToolSummary{}, nil
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditToolCall(req, auth, "app_load", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return toolErrorResult("interactive artifact apps are not enabled"), AppLoadToolSummary{}, nil
+	}
+
+	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
+	in.MountID = strings.TrimSpace(in.MountID)
+	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
+		s.auditToolCall(req, auth, "app_load", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), AppLoadToolSummary{}, nil
+	}
+	if in.MountID == "" || len(in.MountID) > maxMountIDLength {
+		s.auditToolCall(req, auth, "app_load", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("mount_id is required and must be at most 128 characters"), AppLoadToolSummary{}, nil
+	}
+	if in.Seq < 0 {
+		s.auditToolCall(req, auth, "app_load", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("seq must be a non-negative integer"), AppLoadToolSummary{}, nil
+	}
+
+	ctx = withClientNameFromRequest(ctx, req, auth.UserAgent)
+	loaded, err := s.backend.AppLoad(ctx, auth.Credential, in.ArtifactID, AppLoadRequest{
+		Seq:     in.Seq,
+		MountID: in.MountID,
+		Surface: appSurfaceWeb,
+	})
+	if err != nil {
+		status := hubStatusCode(err)
+		s.auditToolCall(req, auth, "app_load", "", "error", status, time.Since(start))
+		return toolErrorResult(formatHubToolError(err)), AppLoadToolSummary{}, nil
+	}
+
+	actionCount := countJSONArray(loaded.Actions)
+	summary := AppLoadToolSummary{
+		ArtifactID:       in.ArtifactID,
+		Seq:              loaded.Seq,
+		Enabled:          loaded.Enabled,
+		OwnerDisplayName: loaded.OwnerDisplayName,
+		ActionCount:      actionCount,
+	}
+
+	text := fmt.Sprintf("App version %d loaded (enabled=%t, actions=%d). Binding and action descriptors delivered to UI shell metadata.", loaded.Seq, loaded.Enabled, actionCount)
+	s.auditToolCall(req, auth, "app_load", "", "ok", http.StatusOK, time.Since(start))
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		Meta: mcp.Meta{
+			mcpAppMetaKey: loaded,
+		},
+	}, summary, nil
+}
+
+func (s *Server) handleAppAction(ctx context.Context, req *mcp.CallToolRequest, in AppActionToolInput) (*mcp.CallToolResult, AppActionToolSummary, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return toolErrorResult("missing request authentication context"), AppActionToolSummary{}, nil
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditToolCall(req, auth, "app_action", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return toolErrorResult("interactive artifact apps are not enabled"), AppActionToolSummary{}, nil
+	}
+
+	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
+	in.Binding = strings.TrimSpace(in.Binding)
+	in.MountID = strings.TrimSpace(in.MountID)
+	in.OperationID = strings.TrimSpace(in.OperationID)
+	in.Action = strings.TrimSpace(in.Action)
+
+	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), AppActionToolSummary{}, nil
+	}
+	if in.Binding == "" || !strings.HasPrefix(in.Binding, "ab1.") {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_binding", http.StatusForbidden, time.Since(start))
+		return toolErrorResult("valid signed binding from app_load is required"), AppActionToolSummary{}, nil
+	}
+	if in.MountID == "" || len(in.MountID) > maxMountIDLength {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("mount_id is required and must be at most 128 characters"), AppActionToolSummary{}, nil
+	}
+	if u, err := uuid.Parse(in.OperationID); err != nil || in.OperationID != u.String() {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("operation_id must be a canonical lowercase UUID"), AppActionToolSummary{}, nil
+	}
+	if in.Action == "" {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("action is required"), AppActionToolSummary{}, nil
+	}
+	if in.Input == nil {
+		s.auditToolCall(req, auth, "app_action", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("input must be a JSON object"), AppActionToolSummary{}, nil
+	}
+
+	ctx = withClientNameFromRequest(ctx, req, auth.UserAgent)
+	created, err := s.backend.AppCreateRequest(ctx, auth.Credential, in.ArtifactID, AppCreateRequestInput{
+		Binding:     in.Binding,
+		MountID:     in.MountID,
+		OperationID: in.OperationID,
+		Action:      in.Action,
+		Input:       in.Input,
+	})
+	if err != nil {
+		status := hubStatusCode(err)
+		s.auditToolCall(req, auth, "app_action", "", "error", status, time.Since(start))
+		return toolErrorResult(formatHubToolError(err)), AppActionToolSummary{}, nil
+	}
+
+	summary := AppActionToolSummary{
+		RequestID: created.ID,
+		Seq:       created.Seq,
+		State:     created.State,
+		Revision:  created.Revision,
+		Deadline:  created.Deadline,
+	}
+	text := fmt.Sprintf("App action accepted (state=%s, revision=%d).", created.State, created.Revision)
+	s.auditToolCall(req, auth, "app_action", "", "ok", http.StatusAccepted, time.Since(start))
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		Meta: mcp.Meta{
+			mcpAppMetaKey: created,
+		},
+	}, summary, nil
+}
+
+func (s *Server) handleAppWait(ctx context.Context, req *mcp.CallToolRequest, in AppWaitToolInput) (*mcp.CallToolResult, AppWaitToolSummary, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return toolErrorResult("missing request authentication context"), AppWaitToolSummary{}, nil
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditToolCall(req, auth, "app_wait", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return toolErrorResult("interactive artifact apps are not enabled"), AppWaitToolSummary{}, nil
+	}
+
+	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
+	in.RequestID = strings.TrimSpace(in.RequestID)
+	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
+		s.auditToolCall(req, auth, "app_wait", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), AppWaitToolSummary{}, nil
+	}
+	if err := validatePathSegment("request_id", in.RequestID); err != nil {
+		s.auditToolCall(req, auth, "app_wait", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), AppWaitToolSummary{}, nil
+	}
+	if in.After < 0 {
+		s.auditToolCall(req, auth, "app_wait", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("after must be a non-negative integer"), AppWaitToolSummary{}, nil
+	}
+
+	principalKey := auth.Principal.ID
+	if principalKey == "" {
+		principalKey = auth.Credential.Hash()
+	}
+	release, err := s.AcquireStream(principalKey)
+	if err != nil {
+		s.auditToolCall(req, auth, "app_wait", "", "resource_exhausted", http.StatusTooManyRequests, time.Since(start))
+		return nil, AppWaitToolSummary{}, err
+	}
+	defer release()
+
+	if s.shuttingDown.Load() {
+		out := AppWaitToolSummary{RequestID: in.RequestID, TimedOut: true}
+		s.auditToolCall(req, auth, "app_wait", "", "shutdown", http.StatusNoContent, time.Since(start))
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "App wait interrupted by server shutdown."}},
+			Meta:    mcp.Meta{mcpAppMetaKey: map[string]any{"timed_out": true}},
+		}, out, nil
+	}
+
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	var shutdownTriggered atomic.Bool
+	if auth.httpDone != nil || s.shutdownCh != nil {
+		waitDone := waitCtx.Done()
+		shutdownCh := s.shutdownCh
+		go func() {
+			select {
+			case <-auth.httpDone:
+				cancelWait()
+			case <-shutdownCh:
+				shutdownTriggered.Store(true)
+				cancelWait()
+			case <-waitDone:
+			}
+		}()
+	}
+
+	waitCtx = withClientNameFromRequest(waitCtx, req, auth.UserAgent)
+	result, timedOut, err := s.backend.AppWaitRequest(waitCtx, auth.Credential, in.ArtifactID, in.RequestID, in.After)
+	if err != nil {
+		if shutdownTriggered.Load() || (s.shuttingDown.Load() && waitCtx.Err() != nil) || isHubShuttingDownError(err) {
+			out := AppWaitToolSummary{RequestID: in.RequestID, TimedOut: true}
+			s.auditToolCall(req, auth, "app_wait", "", "shutdown", http.StatusNoContent, time.Since(start))
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "App wait interrupted by server shutdown."}},
+				Meta:    mcp.Meta{mcpAppMetaKey: map[string]any{"timed_out": true}},
+			}, out, nil
+		}
+		status := hubStatusCode(err)
+		s.auditToolCall(req, auth, "app_wait", "", "error", status, time.Since(start))
+		return toolErrorResult(formatHubToolError(err)), AppWaitToolSummary{}, nil
+	}
+
+	if timedOut || result == nil {
+		out := AppWaitToolSummary{RequestID: in.RequestID, TimedOut: true}
+		s.auditToolCall(req, auth, "app_wait", "", "timeout", http.StatusNoContent, time.Since(start))
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "App wait timed out with no update yet; call app_wait again to continue polling."}},
+			Meta:    mcp.Meta{mcpAppMetaKey: map[string]any{"timed_out": true}},
+		}, out, nil
+	}
+
+	hasResult := len(result.Result) > 0 && string(result.Result) != "null"
+	summary := AppWaitToolSummary{
+		RequestID: result.ID,
+		State:     result.State,
+		Revision:  result.Revision,
+		TimedOut:  false,
+		HasResult: hasResult,
+	}
+	text := fmt.Sprintf("App request updated (state=%s, revision=%d). Private payload delivered to UI shell metadata only.", result.State, result.Revision)
+	s.auditToolCall(req, auth, "app_wait", "", "ok", http.StatusOK, time.Since(start))
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		Meta: mcp.Meta{
+			mcpAppMetaKey: result,
+		},
+	}, summary, nil
+}
+
+func clientSupportsMCPApps(req *mcp.CallToolRequest) bool {
+	if req == nil || req.Session == nil {
+		return false
+	}
+	initParams := req.Session.InitializeParams()
+	if initParams == nil || initParams.Capabilities == nil || initParams.Capabilities.Extensions == nil {
+		return false
+	}
+	_, ok := initParams.Capabilities.Extensions[MCPAppsExtensionID]
+	return ok
+}
+
+func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int) string {
+	var path string
+	if summary != nil && summary.ScopeKind == "project" && summary.ScopeRef != "" {
+		path = "/projects/" + url.PathEscape(summary.ScopeRef) + "/artifacts/" + url.PathEscape(summary.ID)
+	} else if summary != nil {
+		path = "/artifacts/" + url.PathEscape(summary.ID)
+	}
+	if seq > 0 && path != "" {
+		path += fmt.Sprintf("/v/%d", seq)
+	}
+	if base := strings.TrimSpace(s.opts.PublicURL); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host + path
+		}
+	}
+	return path
+}
+
+func countJSONArray(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return 0
+	}
+	return len(items)
+}

@@ -76,17 +76,18 @@ type Options struct {
 // Server serves the Scion MCP endpoint on its own HTTP listener alongside
 // /healthz and /readyz.
 type Server struct {
-	opts            Options
-	backend         HubBackend
-	logger          *slog.Logger
-	allowedOrigins  map[string]struct{}
-	principalCache  *principalCache
-	oauthProbeCache *experimentCache
-	streams         *StreamLimiter
-	hubHealth       *hubHealthTracker
-	streamWait      time.Duration
-	mcpServer       *mcp.Server
-	handler         http.Handler
+	opts              Options
+	backend           HubBackend
+	logger            *slog.Logger
+	allowedOrigins    map[string]struct{}
+	principalCache    *principalCache
+	oauthProbeCache   *experimentCache
+	streams           *StreamLimiter
+	hubHealth         *hubHealthTracker
+	streamWait        time.Duration
+	mcpServer         *mcp.Server
+	mcpServerWithApps *mcp.Server
+	handler           http.Handler
 
 	shuttingDown atomic.Bool
 	shutdownCh   chan struct{}
@@ -160,28 +161,54 @@ func New(opts Options) (*Server, error) {
 		s.hubHealth = newHubHealthTracker(opts.HubHealthProbe, opts.HubHealthInterval, opts.HubUnhealthyAfter, opts.Now)
 	}
 
-	caps := &mcp.ServerCapabilities{}
-	caps.AddExtension(EventsExtensionID, map[string]any{})
+	buildMCPServer := func(withApps bool) (*mcp.Server, error) {
+		caps := &mcp.ServerCapabilities{}
+		caps.AddExtension(EventsExtensionID, map[string]any{})
+		if withApps {
+			caps.AddExtension(MCPAppsExtensionID, map[string]any{
+				"mimeTypes": []string{MCPAppMIMEType},
+			})
+		}
 
-	mcpSrv := mcp.NewServer(&mcp.Implementation{
-		Name:    "scion-mcp",
-		Version: opts.Version,
-	}, &mcp.ServerOptions{
-		Logger:       opts.Logger,
-		Capabilities: caps,
-	})
-	s.registerTools(mcpSrv)
-	s.registerResources(mcpSrv)
-	if err := s.registerEvents(mcpSrv); err != nil {
+		srv := mcp.NewServer(&mcp.Implementation{
+			Name:    "scion-mcp",
+			Version: opts.Version,
+		}, &mcp.ServerOptions{
+			Logger:       opts.Logger,
+			Capabilities: caps,
+		})
+		s.registerTools(srv, withApps)
+		s.registerResources(srv)
+		if withApps {
+			s.registerApps(srv)
+		}
+		if err := s.registerEvents(srv); err != nil {
+			return nil, err
+		}
+		if opts.ExtraTools != nil {
+			opts.ExtraTools(srv)
+		}
+		return srv, nil
+	}
+
+	mcpSrv, err := buildMCPServer(false)
+	if err != nil {
 		return nil, err
 	}
-	if opts.ExtraTools != nil {
-		opts.ExtraTools(mcpSrv)
+	mcpSrvWithApps, err := buildMCPServer(true)
+	if err != nil {
+		return nil, err
 	}
 	s.mcpServer = mcpSrv
+	s.mcpServerWithApps = mcpSrvWithApps
 
 	streamable := mcp.NewStreamableHTTPHandler(
-		func(*http.Request) *mcp.Server { return s.mcpServer },
+		func(r *http.Request) *mcp.Server {
+			if auth, ok := requestAuthFromContext(r.Context()); ok && s.artifactsAppsEnabled(r.Context(), auth.Credential) {
+				return s.mcpServerWithApps
+			}
+			return s.mcpServer
+		},
 		&mcp.StreamableHTTPOptions{
 			Stateless: true,
 			Logger:    opts.Logger,

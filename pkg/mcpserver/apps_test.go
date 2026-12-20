@@ -1,0 +1,521 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func newAppUnitTestServer(t *testing.T, appsEnabled *atomic.Bool, fakeHub http.Handler, logBuf *syncBuffer) *httptest.Server {
+	t.Helper()
+	var logger *slog.Logger
+	if logBuf != nil {
+		logger = slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: "http://in-process",
+		Transport:  &InProcessTransport{Handler: fakeHub},
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			switch name {
+			case experiments.MCPServer:
+				return true, nil
+			case experiments.ArtifactsApps:
+				return appsEnabled.Load(), nil
+			default:
+				return false, nil
+			}
+		},
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{
+		PublicURL: "https://hub.example.com/mcp",
+		Backend:   backend,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func connectMCPAppClient(t *testing.T, ctx context.Context, endpoint, token string, withUICap bool) *mcp.ClientSession {
+	t.Helper()
+	var clientOpts *mcp.ClientOptions
+	if withUICap {
+		caps := &mcp.ClientCapabilities{}
+		caps.AddExtension(MCPAppsExtensionID, map[string]any{
+			"mimeTypes": []string{MCPAppMIMEType},
+		})
+		clientOpts = &mcp.ClientOptions{Capabilities: caps}
+	}
+	cl := mcp.NewClient(&mcp.Implementation{Name: "mcp-apps-test-client", Version: "1.0.0"}, clientOpts)
+	hc := &http.Client{
+		Transport: &staticHeaderTransport{
+			base:    http.DefaultTransport,
+			headers: map[string]string{"Authorization": "Bearer " + token},
+		},
+	}
+	session, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   endpoint,
+		HTTPClient: hc,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func extractToolVisibility(t *testing.T, tool *mcp.Tool) []string {
+	t.Helper()
+	if tool.Meta == nil {
+		return nil
+	}
+	uiRaw, ok := tool.Meta["ui"]
+	if !ok {
+		return nil
+	}
+	uiMap, ok := uiRaw.(map[string]any)
+	if !ok {
+		t.Fatalf("tool %q _meta.ui has unexpected type %T", tool.Name, uiRaw)
+	}
+	visRaw, ok := uiMap["visibility"]
+	if !ok {
+		return nil
+	}
+	items, ok := visRaw.([]any)
+	if !ok {
+		t.Fatalf("tool %q _meta.ui.visibility has unexpected type %T", tool.Name, visRaw)
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		s, ok := it.(string)
+		if !ok {
+			t.Fatalf("tool %q _meta.ui.visibility element has unexpected type %T", tool.Name, it)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
+	ctx := context.Background()
+	var appsEnabled atomic.Bool
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, nil)
+
+	// 1. hub.artifacts_apps OFF: only the 5 messaging tools, no ui://scion/app-shell,
+	// no io.modelcontextprotocol/ui extension, and calling app tools is refused.
+	sessOff := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+	initResOff := sessOff.InitializeResult()
+	if initResOff.Capabilities != nil && initResOff.Capabilities.Extensions != nil {
+		if _, ok := initResOff.Capabilities.Extensions[MCPAppsExtensionID]; ok {
+			t.Fatalf("unexpected %s extension when hub.artifacts_apps is disabled", MCPAppsExtensionID)
+		}
+	}
+	toolsOff, err := sessOff.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools(off): %v", err)
+	}
+	if len(toolsOff.Tools) != 5 {
+		t.Fatalf("ListTools(off) count = %d, want 5", len(toolsOff.Tools))
+	}
+	resOff, err := sessOff.ListResources(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListResources(off): %v", err)
+	}
+	for _, r := range resOff.Resources {
+		if r.URI == MCPAppShellResourceURI {
+			t.Fatalf("unexpected %s resource when hub.artifacts_apps is disabled", MCPAppShellResourceURI)
+		}
+	}
+	if _, err := sessOff.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI}); err == nil {
+		t.Fatal("ReadResource(ui://scion/app-shell) succeeded while hub.artifacts_apps disabled, want error")
+	}
+	for _, toolName := range []string{"open_app", "app_load", "app_action", "app_wait"} {
+		if _, err := sessOff.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: map[string]any{}}); err == nil {
+			t.Fatalf("CallTool(%s) succeeded while hub.artifacts_apps disabled, want error", toolName)
+		}
+	}
+
+	// 2. hub.artifacts_apps ON: io.modelcontextprotocol/ui advertised, strict tool
+	// visibility separation (5 messaging tools model-only, open_app model-only +
+	// resourceUri, app_load/app_action/app_wait app-only, no list_apps).
+	appsEnabled.Store(true)
+	sessOn := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+	initResOn := sessOn.InitializeResult()
+	if initResOn.Capabilities == nil || initResOn.Capabilities.Extensions == nil {
+		t.Fatalf("missing server extensions when hub.artifacts_apps enabled")
+	}
+	if _, ok := initResOn.Capabilities.Extensions[MCPAppsExtensionID]; !ok {
+		t.Fatalf("missing %s extension when hub.artifacts_apps enabled", MCPAppsExtensionID)
+	}
+
+	toolsOn, err := sessOn.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools(on): %v", err)
+	}
+	if len(toolsOn.Tools) != 9 {
+		t.Fatalf("ListTools(on) count = %d, want 9 (5 messaging + 4 app)", len(toolsOn.Tools))
+	}
+	byName := make(map[string]*mcp.Tool, len(toolsOn.Tools))
+	for _, tl := range toolsOn.Tools {
+		byName[tl.Name] = tl
+	}
+	if _, exists := byName["list_apps"]; exists {
+		t.Fatal("list_apps must not be registered (deferred per interactive-apps.md §6)")
+	}
+
+	// General chat/workload tools must explicitly be model-only so hosts never expose them to the app surface.
+	for _, name := range []string{"list_agents", "send_message", "list_conversations", "read_messages", "wait_for_messages"} {
+		tl, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing general tool %q", name)
+		}
+		vis := extractToolVisibility(t, tl)
+		if len(vis) != 1 || vis[0] != "model" {
+			t.Fatalf("general tool %q visibility = %v, want [model]", name, vis)
+		}
+	}
+
+	openTool := byName["open_app"]
+	if openTool == nil {
+		t.Fatal("missing open_app tool")
+	}
+	if vis := extractToolVisibility(t, openTool); len(vis) != 1 || vis[0] != "model" {
+		t.Fatalf("open_app visibility = %v, want [model]", vis)
+	}
+	if uiMap, ok := openTool.Meta["ui"].(map[string]any); !ok || uiMap["resourceUri"] != MCPAppShellResourceURI {
+		t.Fatalf("open_app _meta.ui.resourceUri = %v, want %q", openTool.Meta["ui"], MCPAppShellResourceURI)
+	}
+
+	for _, name := range []string{"app_load", "app_action", "app_wait"} {
+		tl := byName[name]
+		if tl == nil {
+			t.Fatalf("missing app tool %q", name)
+		}
+		vis := extractToolVisibility(t, tl)
+		if len(vis) != 1 || vis[0] != "app" {
+			t.Fatalf("app tool %q visibility = %v, want [app]", name, vis)
+		}
+	}
+}
+
+func TestMCPApps_StaticShellTwoViewersZeroLeakage(t *testing.T) {
+	ctx := context.Background()
+	var appsEnabled atomic.Bool
+	appsEnabled.Store(true)
+
+	adaToken := "scion_pat_ada_secret_token_12345"
+	boToken := "scion_pat_bo_secret_token_67890"
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/auth/me" {
+			switch r.Header.Get("Authorization") {
+			case "Bearer " + adaToken:
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com", "displayName": "Ada Lovelace"})
+			case "Bearer " + boToken:
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-bo", "email": "bo@example.com", "displayName": "Bo Reviewer"})
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, nil)
+
+	sessAda := connectMCPAppClient(t, ctx, ts.URL+"/mcp", adaToken, true)
+	sessBo := connectMCPAppClient(t, ctx, ts.URL+"/mcp", boToken, true)
+
+	readAda, err := sessAda.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI})
+	if err != nil {
+		t.Fatalf("Ada ReadResource: %v", err)
+	}
+	readBo, err := sessBo.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI})
+	if err != nil {
+		t.Fatalf("Bo ReadResource: %v", err)
+	}
+	if len(readAda.Contents) != 1 || len(readBo.Contents) != 1 {
+		t.Fatalf("unexpected contents len: ada=%d bo=%d", len(readAda.Contents), len(readBo.Contents))
+	}
+	cAda := readAda.Contents[0]
+	cBo := readBo.Contents[0]
+	if cAda.MIMEType != MCPAppMIMEType {
+		t.Fatalf("MIMEType = %q, want %q", cAda.MIMEType, MCPAppMIMEType)
+	}
+	if cAda.Text != cBo.Text {
+		t.Fatal("cached ui://scion/app-shell bytes differ between Ada and Bo")
+	}
+	for _, forbidden := range []string{adaToken, boToken, "user-ada", "user-bo", "ada@example.com", "bo@example.com", "Ada Lovelace", "Bo Reviewer", "ab1.", "/api/v1/artifacts/view/"} {
+		if strings.Contains(cAda.Text, forbidden) {
+			t.Fatalf("static shell HTML leaked forbidden string %q", forbidden)
+		}
+	}
+}
+
+func TestMCPApps_OpenAppFallbackAndConfidentiality(t *testing.T) {
+	ctx := context.Background()
+	var appsEnabled atomic.Bool
+	appsEnabled.Store(true)
+	var logBuf syncBuffer
+
+	artID := uuid.NewString()
+	projID := uuid.NewString()
+	adaToken := "scion_pat_ada_openapp_secret"
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+		case "/api/v1/artifacts/" + artID:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": map[string]any{
+					"id":         artID,
+					"title":      "Q4 Variance Dashboard",
+					"scopeKind":  "project",
+					"scopeRef":   projID,
+					"currentSeq": 2,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, &logBuf)
+
+	wantWebURL := "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/2"
+
+	// 1. Host WITHOUT io.modelcontextprotocol/ui capability -> safe text + authenticated web link fallback.
+	sessNoUI := connectMCPAppClient(t, ctx, ts.URL+"/mcp", adaToken, false)
+	resNoUI, err := sessNoUI.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil {
+		t.Fatalf("open_app(no-ui): %v", err)
+	}
+	if resNoUI.IsError {
+		t.Fatalf("open_app(no-ui) returned IsError: %+v", resNoUI.Content)
+	}
+	textNoUI := resNoUI.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(textNoUI, wantWebURL) {
+		t.Fatalf("open_app(no-ui) text missing authenticated web URL %q: %s", wantWebURL, textNoUI)
+	}
+	for _, forbidden := range []string{adaToken, "ab1.", "/api/v1/artifacts/view/"} {
+		if strings.Contains(textNoUI, forbidden) {
+			t.Fatalf("open_app(no-ui) text leaked %q", forbidden)
+		}
+	}
+	scNoUI, err := json.Marshal(resNoUI.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal StructuredContent: %v", err)
+	}
+	var outNoUI OpenAppOutput
+	if err := json.Unmarshal(scNoUI, &outNoUI); err != nil {
+		t.Fatalf("unmarshal OpenAppOutput: %v", err)
+	}
+	if outNoUI.HostUISupported || outNoUI.FallbackMode != "web_link" || outNoUI.WebURL != wantWebURL {
+		t.Fatalf("unexpected OpenAppOutput(no-ui): %+v", outNoUI)
+	}
+
+	// 2. Host WITH io.modelcontextprotocol/ui capability -> ui_shell_with_web_fallback, still zero secrets/bindings.
+	sessUI := connectMCPAppClient(t, ctx, ts.URL+"/mcp", adaToken, true)
+	resUI, err := sessUI.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil {
+		t.Fatalf("open_app(ui): %v", err)
+	}
+	scUI, _ := json.Marshal(resUI.StructuredContent)
+	var outUI OpenAppOutput
+	_ = json.Unmarshal(scUI, &outUI)
+	if !outUI.HostUISupported || outUI.FallbackMode != "ui_shell_with_web_fallback" || outUI.UIResourceURI != MCPAppShellResourceURI {
+		t.Fatalf("unexpected OpenAppOutput(ui): %+v", outUI)
+	}
+	if strings.Contains(logBuf.String(), adaToken) {
+		t.Fatal("bearer credential leaked into audit logs")
+	}
+}
+
+func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
+	ctx := context.Background()
+	var appsEnabled atomic.Bool
+	appsEnabled.Store(true)
+	var logBuf syncBuffer
+
+	artID := uuid.NewString()
+	reqID := uuid.NewString()
+	adaToken := "scion_pat_ada_wait_secret"
+	fakeBinding := "ab1.eyJ2IjoxfQ.deadbeef"
+	privateAnswer := "CONFIDENTIAL_Q4_VARIANCE_20_SEATS"
+
+	var waitMode atomic.Int32 // 0 = 204 timeout, 1 = 200 completed with private result
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+		case r.URL.Path == "/api/v1/artifacts/"+artID+"/app/load":
+			_ = json.NewEncoder(w).Encode(AppLoadResult{
+				Seq:              1,
+				OwnerDisplayName: "analyst",
+				Digest:           "sha256:abc",
+				Actions:          json.RawMessage(`[{"name":"explainVariance","label":"Explain variance"}]`),
+				Enabled:          true,
+				Binding:          fakeBinding,
+				ExpiresAt:        "2026-12-20T18:00:00Z",
+			})
+		case r.URL.Path == "/api/v1/artifacts/"+artID+"/app/requests/"+reqID+"/wait":
+			if waitMode.Load() == 0 {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(AppWaitResult{
+				ID:       reqID,
+				Seq:      1,
+				Action:   "explainVariance",
+				State:    "completed",
+				Revision: 3,
+				Result:   json.RawMessage(`{"explanation":"` + privateAnswer + `"}`),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, &logBuf)
+	sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", adaToken, true)
+
+	// 1. Raw app_action without binding is rejected before even reaching the Hub.
+	rawRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_action",
+		Arguments: map[string]any{
+			"artifact_id":  artID,
+			"binding":      "",
+			"mount_id":     "m-1",
+			"operation_id": uuid.NewString(),
+			"action":       "explainVariance",
+			"input":        map[string]any{"quarter": "Q4"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(app_action missing binding) transport err: %v", err)
+	}
+	if !rawRes.IsError {
+		t.Fatal("app_action without binding succeeded, want IsError=true")
+	}
+
+	// 2. app_load delivers binding ONLY in _meta["scion/app"], never in Content text or StructuredContent.
+	loadRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_load",
+		Arguments: map[string]any{
+			"artifact_id": artID,
+			"mount_id":    "m-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_load: %v", err)
+	}
+	if loadRes.IsError {
+		t.Fatalf("app_load IsError: %+v", loadRes.Content)
+	}
+	loadText := loadRes.Content[0].(*mcp.TextContent).Text
+	loadSC, _ := json.Marshal(loadRes.StructuredContent)
+	if strings.Contains(loadText, fakeBinding) || strings.Contains(string(loadSC), fakeBinding) {
+		t.Fatalf("app_load leaked signed binding into model-visible Content or StructuredContent")
+	}
+	metaLoadBytes, _ := json.Marshal(loadRes.Meta[mcpAppMetaKey])
+	if !strings.Contains(string(metaLoadBytes), fakeBinding) {
+		t.Fatalf("app_load missing binding in _meta[%q]: %s", mcpAppMetaKey, string(metaLoadBytes))
+	}
+
+	// 3. app_wait 204 No Content long-poll timeout returns timed_out=true cleanly.
+	waitMode.Store(0)
+	waitTimeoutRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait",
+		Arguments: map[string]any{
+			"artifact_id": artID,
+			"request_id":  reqID,
+			"after":       1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_wait(204): %v", err)
+	}
+	if waitTimeoutRes.IsError {
+		t.Fatalf("app_wait(204) returned IsError: %+v", waitTimeoutRes.Content)
+	}
+	waitTimeoutSC, _ := json.Marshal(waitTimeoutRes.StructuredContent)
+	var wt AppWaitToolSummary
+	_ = json.Unmarshal(waitTimeoutSC, &wt)
+	if !wt.TimedOut || wt.HasResult {
+		t.Fatalf("app_wait(204) summary = %+v, want TimedOut=true HasResult=false", wt)
+	}
+
+	// 4. app_wait 200 completed delivers private result ONLY in _meta["scion/app"], never in Content/StructuredContent/logs.
+	waitMode.Store(1)
+	waitDoneRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait",
+		Arguments: map[string]any{
+			"artifact_id": artID,
+			"request_id":  reqID,
+			"after":       1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_wait(200): %v", err)
+	}
+	waitDoneText := waitDoneRes.Content[0].(*mcp.TextContent).Text
+	waitDoneSC, _ := json.Marshal(waitDoneRes.StructuredContent)
+	if strings.Contains(waitDoneText, privateAnswer) || strings.Contains(string(waitDoneSC), privateAnswer) {
+		t.Fatal("app_wait leaked private result payload into model-visible Content or StructuredContent")
+	}
+	metaWaitBytes, _ := json.Marshal(waitDoneRes.Meta[mcpAppMetaKey])
+	if !strings.Contains(string(metaWaitBytes), privateAnswer) {
+		t.Fatalf("app_wait missing private result in _meta[%q]: %s", mcpAppMetaKey, string(metaWaitBytes))
+	}
+
+	logs := logBuf.String()
+	for _, secret := range []string{adaToken, fakeBinding, privateAnswer} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("sensitive value %q leaked into slog audit logs", secret)
+		}
+	}
+}
