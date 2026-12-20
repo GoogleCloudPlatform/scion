@@ -372,4 +372,200 @@ describe('VoiceWSClient', () => {
     );
     expect(triggers).toEqual(['ptt', 'toggle', 'hotword']);
   });
+
+  it('preserves a safe user-facing setup message for pre-ready epoch 0 provider_error + 1008 without leaking raw server details', async () => {
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    let sock: FakeWebSocket | null = null;
+    const client = new VoiceWSClient(
+      { onClose },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          sock = new FakeWebSocket(url, protocols);
+          return sock as unknown as WebSocket;
+        },
+      }
+    );
+
+    const connectPromise = client.connect();
+    sock!.triggerOpen();
+    sock!.triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'provider_error',
+        message: 'internal: missing GEMINI_API_KEY in /etc/scion/config.yaml',
+        recoverable: false,
+      })
+    );
+    sock!.triggerClose(1008, 'provider_error');
+
+    await expect(connectPromise).rejects.toThrow(
+      'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.'
+    );
+    expect(onClose).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 1008,
+        errorCode: 'provider_error',
+        terminal: true,
+        userMessage:
+          'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.',
+      })
+    );
+    const closeInfo = onClose.mock.calls[0][0];
+    expect(closeInfo.userMessage).not.toBe('Voice connection closed by server policy.');
+    expect(closeInfo.userMessage).not.toContain('GEMINI_API_KEY');
+    expect(closeInfo.userMessage).not.toContain('/etc/scion');
+  });
+
+  it('maps stale/missing session_not_found + 1008 distinctly from unconfigured provider and clears stale session_id for retry', async () => {
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      { onClose },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    // Establish an initial session (epoch 2) and drop transport.
+    const first = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_stale_1',
+        epoch: 2,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await first;
+    sockets[0].triggerClose(1006, '');
+
+    // Reconnect sends stale session_id; server replies with epoch 0 session_not_found + 1008.
+    const second = client.connect();
+    sockets[1].triggerOpen();
+    const reconnectHello = JSON.parse(sockets[1].sent[0] as string) as { session_id?: string };
+    expect(reconnectHello.session_id).toBe('vs_stale_1');
+
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'session_not_found',
+        message: 'session vs_stale_1 evicted from registry',
+        recoverable: false,
+      })
+    );
+    sockets[1].triggerClose(1008, 'session_not_found');
+
+    await expect(second).rejects.toThrow(
+      'Your previous voice session expired. Use the toolbar microphone to start a new session.'
+    );
+    const staleCloseInfo = onClose.mock.calls.at(-1)![0];
+    expect(staleCloseInfo.errorCode).toBe('session_not_found');
+    expect(staleCloseInfo.terminal).toBe(false);
+    expect(staleCloseInfo.userMessage).not.toBe(
+      classifyVoiceClose(1008, 'provider_error').userMessage
+    );
+    expect(staleCloseInfo.userMessage).not.toContain('vs_stale_1');
+    expect(staleCloseInfo.userMessage).not.toMatch(/reconnect/i);
+    expect(client.currentSessionId).toBeNull();
+
+    // Next retry omits stale session_id so the Hub can create a fresh session.
+    const third = client.connect();
+    sockets[2].triggerOpen();
+    const retryHello = JSON.parse(sockets[2].sent[0] as string) as { session_id?: string };
+    expect(retryHello.session_id).toBeUndefined();
+    sockets[2].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_fresh_2',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    const ready = await third;
+    expect(ready.session_id).toBe('vs_fresh_2');
+  });
+
+  it('falls back safely to the generic policy message for unknown 1008 closes and clears prior fatal error on retry', async () => {
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      { onClose },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    // 1. First attempt fails with provider_error + 1008.
+    const first = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'provider_error',
+        message: 'voice provider is not configured',
+        recoverable: false,
+      })
+    );
+    sockets[0].triggerClose(1008, 'provider_error');
+    await expect(first).rejects.toThrow('Voice Mode is not configured on this server.');
+
+    // 2. Retry fails with an unknown 1008 close -> prior provider_error must NOT bleed over.
+    const second = client.connect();
+    sockets[1].triggerOpen();
+    sockets[1].triggerClose(1008, 'opaque_internal_policy_reason');
+    await expect(second).rejects.toThrow('Voice connection closed by server policy.');
+    expect(onClose.mock.calls.at(-1)![0]).toMatchObject({
+      code: 1008,
+      terminal: true,
+      userMessage: 'Voice connection closed by server policy.',
+    });
+
+    // 3. Policy violation with raw server message still falls back to generic policy message.
+    const third = client.connect();
+    sockets[2].triggerOpen();
+    sockets[2].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'policy_violation',
+        message: 'internal limiter bucket overflow at 0xdeadbeef',
+        recoverable: false,
+      })
+    );
+    sockets[2].triggerClose(1008, 'policy_violation');
+    await expect(third).rejects.toThrow('Voice connection closed by server policy.');
+    expect(onClose.mock.calls.at(-1)![0].userMessage).toBe(
+      'Voice connection closed by server policy.'
+    );
+    expect(onClose.mock.calls.at(-1)![0].userMessage).not.toContain('0xdeadbeef');
+  });
 });
