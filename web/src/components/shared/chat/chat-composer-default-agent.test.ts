@@ -325,3 +325,239 @@ describe('composer — thread default agent avatars', () => {
     expect(apiFetch).not.toHaveBeenCalled();
   });
 });
+
+describe('composer — reply target destination chip', () => {
+  function chipHint(el: any): string {
+    return el.shadowRoot.querySelector('.destination-chip .hint')?.textContent?.trim() ?? '';
+  }
+
+  it('shows the reply-target agent instead of the thread default when replying to a live agent message', async () => {
+    const members = [
+      { id: 'user-1', name: 'Ada', email: 'ada@example.com', kind: 'user' },
+      {
+        id: AGENT_ID,
+        name: 'Code Reviewer',
+        email: '',
+        slug: 'code-reviewer',
+        kind: 'agent',
+        avatar: SAMPLE_AVATAR,
+      },
+      {
+        id: 'agent-2',
+        name: 'Specialist',
+        email: '',
+        slug: 'specialist',
+        kind: 'agent',
+        avatar: SECOND_AVATAR,
+      },
+    ];
+    const el = await renderComposer('code-reviewer', members);
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+
+    el.replyTo = {
+      messageId: 'm-1',
+      senderName: 'Specialist',
+      content: 'Looks good from here',
+      sender: 'agent:specialist',
+      senderId: 'agent-2',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Specialist');
+    expect(chipHint(el)).toBe('(reply target)');
+    const chip = el.shadowRoot.querySelector('.destination-chip');
+    expect(chip.classList.contains('reply-target')).toBe(true);
+    expect(chip.classList.contains('clickable')).toBe(false);
+    expect(el.shadowRoot.querySelector(':scope > sl-dropdown')).toBeNull();
+    const avatar = chip.querySelector('scion-agent-avatar');
+    expect(avatar).not.toBeNull();
+    expect(avatar.getAttribute('body')).toBe('rotor');
+    expect(avatar.getAttribute('finish')).toBe('copper');
+  });
+
+  it('shows the reply-target agent even when the thread has no default agent', async () => {
+    const el = await renderComposer('', MEMBERS);
+    expect(chipHint(el)).toBe('no agent');
+
+    el.replyTo = {
+      messageId: 'm-2',
+      senderName: 'Other Agent',
+      content: 'ping',
+      sender: 'agent:other-agent',
+      senderId: 'agent-2',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Other Agent');
+    expect(chipHint(el)).toBe('(reply target)');
+
+    el.replyTo = null;
+    await el.updateComplete;
+    expect(chipName(el)).toBe('');
+    expect(chipHint(el)).toBe('no agent');
+  });
+
+  it('overrides to a departed project agent that is no longer in conversation members', async () => {
+    const agents = [
+      {
+        id: 'agent-departed',
+        name: 'Departed Specialist',
+        slug: 'departed-specialist',
+        projectId: 'proj-1',
+        template: '',
+        phase: 'running',
+        avatar: SECOND_AVATAR,
+      },
+    ];
+    const el = await renderComposer('code-reviewer', MEMBERS, agents);
+
+    el.replyTo = {
+      messageId: 'm-3',
+      senderName: 'departed-specialist',
+      content: 'handed off',
+      sender: 'agent:departed-specialist',
+      senderId: 'agent-departed',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Departed Specialist');
+    expect(chipHint(el)).toBe('(reply target)');
+    const avatar = el.shadowRoot.querySelector('.destination-chip scion-agent-avatar');
+    expect(avatar).not.toBeNull();
+    expect(avatar.getAttribute('body')).toBe('rotor');
+  });
+
+  it('overrides to a deleted agent rather than falling back to the thread default', async () => {
+    const el = await renderComposer('code-reviewer', MEMBERS, []);
+
+    el.replyTo = {
+      messageId: 'm-4',
+      senderName: 'Gone Bot',
+      content: 'final report',
+      sender: 'agent:gone-bot',
+      senderId: 'agent-deleted-1',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Gone Bot');
+    expect(chipHint(el)).toBe('(reply target)');
+    expect(
+      el.shadowRoot.querySelector('.destination-chip .destination-avatar-fallback')?.textContent
+    ).toBe('🤖');
+  });
+
+  it('returns to the thread default chip when the reply target is cleared', async () => {
+    const el = await renderComposer('code-reviewer', MEMBERS);
+
+    el.replyTo = {
+      messageId: 'm-5',
+      senderName: 'Other Agent',
+      content: 'question',
+      sender: 'agent:other-agent',
+      senderId: 'agent-2',
+    };
+    await el.updateComplete;
+    expect(chipName(el)).toBe('Other Agent');
+    expect(chipHint(el)).toBe('(reply target)');
+
+    el.replyTo = null;
+    await el.updateComplete;
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+    expect(el.shadowRoot.querySelector('.destination-chip.clickable')).not.toBeNull();
+  });
+
+  it('keeps the thread default when replying to a user message', async () => {
+    const el = await renderComposer('code-reviewer', MEMBERS);
+
+    el.replyTo = {
+      messageId: 'm-6',
+      senderName: 'Ada',
+      content: 'hello',
+      sender: 'user:ada@example.com',
+      senderId: 'user-1',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+  });
+
+  it('keeps the thread default when replying to an agent message without senderId', async () => {
+    const el = await renderComposer('code-reviewer', MEMBERS);
+
+    el.replyTo = {
+      messageId: 'm-7',
+      senderName: 'Legacy Bot',
+      content: 'bridged message',
+      sender: 'agent:legacy-bot',
+      senderId: '',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+  });
+
+  it('keeps the thread default for foreign-project agents or when projectId is empty', async () => {
+    const agents = [
+      {
+        id: 'agent-foreign',
+        name: 'Foreign Agent',
+        slug: 'foreign-agent',
+        projectId: 'proj-other',
+        template: '',
+        phase: 'running',
+      },
+    ];
+    const el = await renderComposer('code-reviewer', MEMBERS, agents);
+
+    el.replyTo = {
+      messageId: 'm-8',
+      senderName: 'Foreign Agent',
+      content: 'from elsewhere',
+      sender: 'agent:foreign-agent',
+      senderId: 'agent-foreign',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+
+    el.projectId = '';
+    el.replyTo = {
+      messageId: 'm-9',
+      senderName: 'Other Agent',
+      content: 'no project scope',
+      sender: 'agent:other-agent',
+      senderId: 'agent-2',
+    };
+    await el.updateComplete;
+
+    expect(chipName(el)).toBe('Code Reviewer');
+    expect(chipHint(el)).toBe('(thread default)');
+  });
+
+  it('keeps the DM peer chip in DM mode when replying to a message', async () => {
+    const el = document.createElement('scion-chat-composer') as any;
+    el.conversationMode = 'dm';
+    el.peerName = 'code-reviewer';
+    el.projectId = 'proj-1';
+    el.members = MEMBERS;
+    el.replyTo = {
+      messageId: 'm-10',
+      senderName: 'Code Reviewer',
+      content: 'dm message',
+      sender: 'agent:code-reviewer',
+      senderId: AGENT_ID,
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const chip = el.shadowRoot.querySelector('.destination-chip');
+    expect(chip.classList.contains('dm')).toBe(true);
+    expect(chipName(el)).toBe('@code-reviewer');
+    expect(chipHint(el)).toBe('');
+  });
+});
