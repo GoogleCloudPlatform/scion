@@ -516,6 +516,37 @@ func TestCheckStartEnv_NoRunIDOrTokenMinted_ResolvesPass2AndSeedsContext(t *test
 	assert.Equal(t, "existing-run-42", reloaded.RunID)
 }
 
+func TestCheckStartEnv_HashMismatchRepairsAndResends(t *testing.T) {
+	m := newLDFixture(t, "check-start-env-hash-repair", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	m.agent.AppliedConfig.HarnessConfig = "claude"
+	m.agent.AppliedConfig.HarnessConfigID = "hc-123"
+	require.NoError(t, m.store.UpdateAgent(context.Background(), m.agent))
+
+	repaired := false
+	m.d.SetHarnessConfigRepairer(func(_ context.Context, ref HarnessConfigRepairRef) error {
+		assert.Equal(t, "hc-123", ref.ID)
+		repaired = true
+		return nil
+	})
+
+	attempt := 0
+	gc.startWithGatherFunc = func(_ context.Context, _ map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		assert.True(t, extras.CheckEnvOnly)
+		attempt++
+		if attempt == 1 {
+			return nil, nil, errors.New("Failed to hydrate harness-config: hash mismatch for file config.yaml")
+		}
+		return nil, &RemoteEnvRequirementsResponse{AgentID: m.agent.Slug}, nil
+	}
+
+	err := m.d.CheckStartEnv(context.Background(), m.agent)
+	require.NoError(t, err)
+	assert.True(t, repaired, "expected harness-config repairer to be called on hash mismatch")
+	assert.Len(t, gc.startCalls, 2, "expected initial attempt plus resend after repair")
+}
+
 // preStopCheckDispatcher is a minimal AgentDispatcher + startEnvCheckDispatcher
 // double for testing handleAgentLifecycle restart pre-stop env checks (#6109).
 type preStopCheckDispatcher struct {

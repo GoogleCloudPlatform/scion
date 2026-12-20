@@ -5146,16 +5146,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 			ex.LaunchKeepaliveSeconds = f.KeepaliveSeconds
 		}
 		if startGatherEnabled {
-			resp, envReqs, err := d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex)
-			if isHashMismatchError(err) {
-				if repairErr := d.repairHashMismatch(ctx, agent, err); repairErr == nil {
-					if f != nil {
-						ex.LaunchTimeoutSeconds = f.remaining()
-					}
-					resp, envReqs, err = d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex)
-				}
-			}
-			return resp, envReqs, err
+			return d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex, f)
 		}
 		resp, err := d.sendStart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex)
 		if isHashMismatchError(err) {
@@ -5381,6 +5372,34 @@ func (d *HTTPAgentDispatcher) dispatchAgentStop(ctx context.Context, agent *stor
 	return err
 }
 
+// sendStartWithGatherAndRepair sends a gather-capable start (or checkEnvOnly)
+// request and, when the broker reports a template or harness-config manifest
+// hash mismatch, repairs the manifest and resends once.
+func (d *HTTPAgentDispatcher) sendStartWithGatherAndRepair(
+	ctx context.Context,
+	agent *store.Agent,
+	endpoint, agentID, projectID, task, projectPath, projectSlug,
+	harnessConfig, harnessConfigID, harnessConfigHash string,
+	resolvedEnv map[string]string,
+	resolvedSecrets []ResolvedSecret,
+	inlineConfig *api.ScionConfig,
+	sharedDirs []api.SharedDir,
+	sharedWorkspace, resume bool,
+	extras StartExtras,
+	f *launchFields,
+) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	resp, envReqs, err := d.sendStartWithGather(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	if isHashMismatchError(err) {
+		if repairErr := d.repairHashMismatch(ctx, agent, err); repairErr == nil {
+			if f != nil {
+				extras.LaunchTimeoutSeconds = f.remaining()
+			}
+			resp, envReqs, err = d.sendStartWithGather(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		}
+	}
+	return resp, envReqs, err
+}
+
 // startEnvCheckDispatcher is an optional AgentDispatcher extension implemented
 // by *HTTPAgentDispatcher to verify env requirements (and Hub-side secret
 // resolution) before stopping a running agent in lifecycle restart
@@ -5458,7 +5477,7 @@ func (d *HTTPAgentDispatcher) CheckStartEnv(ctx context.Context, agent *store.Ag
 	extras.ExpectedRuntimeTargetID = validPinnedTarget(agent)
 	extras.Persistence = dispatchPersistence(agent)
 
-	_, envReqs, err := d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras)
+	_, envReqs, err := d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras, nil)
 	if errors.Is(err, ErrLifecycleDeferred) {
 		return d.deferredCheckStartEnv(ctx, agent)
 	}
@@ -5478,7 +5497,7 @@ func (d *HTTPAgentDispatcher) CheckStartEnv(ctx context.Context, agent *store.Ag
 	}
 
 	extras.EnvClassifications = envClassifications
-	_, envReqs2, err := d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras)
+	_, envReqs2, err := d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras, nil)
 	if err != nil {
 		return err
 	}
