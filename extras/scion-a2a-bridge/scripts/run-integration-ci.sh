@@ -137,9 +137,12 @@ run_test_phase "Phase 2: Race Detection Integration Suite" -race ./integration
 # Phase 3: Repetition Stress Suite (count=3)
 run_test_phase "Phase 3: Repetition Stress Suite (count=3)" -count=3 ./integration
 
-# Phase 4: Canary Table Identity & Value Post-Verification
+# Phase 4: Internal Bridge PostgreSQL Suite
+run_test_phase "Phase 4: Internal Bridge PostgreSQL Suite" -v -count=1 ./internal/bridge
+
+# Phase 5: Canary Table Identity & Value Post-Verification
 echo ""
-echo "=== Phase 4: Canary Sentinel Post-Verification ==="
+echo "=== Phase 5: Canary Sentinel Post-Verification ==="
 AFTER_CANARY=$(psql "${TEST_DATABASE_URL}" -t -A -c "SELECT value FROM test_canary.sentinel WHERE id = '${CANARY_ID}';")
 if [ "${AFTER_CANARY}" != "${EXPECTED_CANARY_VALUE}" ]; then
   echo "::error::Canary sentinel '${CANARY_ID}' was mutated or deleted after test phases (got '${AFTER_CANARY}', want '${EXPECTED_CANARY_VALUE}'). Fails closed." >&2

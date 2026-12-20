@@ -49,6 +49,9 @@ func fakeRunnerBin(t *testing.T, includePSQL bool) string {
 	binDir := t.TempDir()
 	writeExecutable(t, filepath.Join(binDir, "go"), `#!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${FAKE_GO_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "${FAKE_GO_LOG}"
+fi
 if [[ -n "${FAKE_GO_READY:-}" ]]; then
   touch "${FAKE_GO_READY}"
   trap 'exit 143' TERM INT
@@ -209,13 +212,23 @@ func TestIntegrationRunnerCleansOwnedArtifacts(t *testing.T) {
 		if err := os.Mkdir(unrelated, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		cmd := runnerCommand(t, tempParent, fakeRunnerBin(t, true))
+		goLog := filepath.Join(tempParent, "go-invocations.log")
+		cmd := runnerCommand(t, tempParent, fakeRunnerBin(t, true), "FAKE_GO_LOG="+goLog)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("runner failed: %v\n%s", err, output)
 		}
 		if bytes.Contains(output, []byte("runner-secret")) {
 			t.Fatalf("runner printed database credentials: %s", output)
+		}
+		loggedInvocations, err := os.ReadFile(goLog)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		for _, wantArg := range []string{"./integration", "./internal/bridge"} {
+			if !strings.Contains(string(loggedInvocations), wantArg) {
+				t.Fatalf("runner did not invoke go test for %s; invocations:\n%s", wantArg, loggedInvocations)
+			}
 		}
 		requireNoRunnerArtifacts(t, tempParent)
 		if _, err := os.Stat(unrelated); err != nil {
