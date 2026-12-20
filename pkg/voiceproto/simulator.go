@@ -1,0 +1,472 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// UtteranceRequest is the Hub-internal input passed to a Provider for a committed utterance.
+type UtteranceRequest struct {
+	SessionID   string
+	UtteranceID string
+	RequestID   string
+	Transcript  string
+	ActiveView  string
+}
+
+// ProviderToolCall is a Hub-internal tool invocation emitted by a Provider.
+// ProviderToolCallID stays strictly inside the Hub/provider boundary and is
+// never serialized into client-facing tool.result envelopes.
+type ProviderToolCall struct {
+	ProviderToolCallID string
+	RequestID          string
+	TargetHint         string
+	ProjectHint        string
+	Body               string
+}
+
+// ProviderPlan is the result of planning a user utterance.
+type ProviderPlan struct {
+	ToolCall    *ProviderToolCall
+	DirectReply string
+}
+
+// SpokenResponse is the text and frame count a Provider produces after receiving
+// a Hub receipt or rendering a delayed reply.
+type SpokenResponse struct {
+	Text       string
+	FrameCount int
+}
+
+// Provider defines the minimal provider-independent interface for Voice Mode.
+// Real adapters (e.g., OpenAI Realtime) and deterministic CI simulators both
+// implement this boundary.
+type Provider interface {
+	PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error)
+	RespondToReceipt(ctx context.Context, providerToolCallID string, receipt ToolResultMessage) (SpokenResponse, error)
+	SynthesizeSpeech(ctx context.Context, refID string, text string, format AudioFormat, frameCount int) ([][]byte, error)
+}
+
+// DispatchRequest is the Hub-internal send request keyed by a stable RequestID.
+type DispatchRequest struct {
+	RequestID   string
+	TargetHint  string
+	ProjectHint string
+	Body        string
+}
+
+// DispatchReceipt is the Hub's authoritative result for a DispatchRequest.
+type DispatchReceipt struct {
+	RequestID  string
+	Outcome    ToolOutcome
+	MessageID  string
+	Recipient  string
+	Project    string
+	Candidates []RecipientCandidate
+	Reason     string
+}
+
+// Dispatcher abstracts Hub message routing, authorization, and idempotent dispatch.
+type Dispatcher interface {
+	Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error)
+	Reconcile(ctx context.Context, requestID string) (DispatchReceipt, error)
+}
+
+// DirectoryAgent describes an agent known to the deterministic simulator.
+type DirectoryAgent struct {
+	AgentID     string
+	Project     string
+	DisplayName string
+	Role        string
+	Allowed     bool
+}
+
+// SentDM records a single logical DM persisted by SimDispatcher.
+type SentDM struct {
+	RequestID string
+	MessageID string
+	Recipient string
+	Project   string
+	Body      string
+}
+
+// SimDispatcher is a deterministic, in-memory Hub dispatcher for CI and unit tests.
+// It supports clear, ambiguous, denied, and unknown outcomes, plus strict
+// idempotency by RequestID.
+type SimDispatcher struct {
+	mu                 sync.Mutex
+	agents             []DirectoryAgent
+	byRequestID        map[string]DispatchReceipt
+	unknownRequests    map[string]DispatchRequest
+	sentDMs            []SentDM
+	nextMsgSeq         int
+	forceUnknownByReq  map[string]bool
+	reconcileAsByReq   map[string]DispatchReceipt
+	dispatchCallCounts map[string]int
+}
+
+// NewSimDispatcher creates a deterministic dispatcher populated with the given agents.
+func NewSimDispatcher(agents []DirectoryAgent) *SimDispatcher {
+	cp := make([]DirectoryAgent, len(agents))
+	copy(cp, agents)
+	return &SimDispatcher{
+		agents:             cp,
+		byRequestID:        make(map[string]DispatchReceipt),
+		unknownRequests:    make(map[string]DispatchRequest),
+		forceUnknownByReq:  make(map[string]bool),
+		reconcileAsByReq:   make(map[string]DispatchReceipt),
+		dispatchCallCounts: make(map[string]int),
+	}
+}
+
+// ForceUnknown configures the dispatcher to return ToolOutcomeUnknown for a given
+// requestID on Dispatch, and optionally resolve to a reconciled receipt when
+// Reconcile is called.
+func (d *SimDispatcher) ForceUnknown(requestID string, reconciled *DispatchReceipt) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.forceUnknownByReq[requestID] = true
+	if reconciled != nil {
+		d.reconcileAsByReq[requestID] = *reconciled
+	}
+}
+
+// Dispatch routes and persists a message idempotently by req.RequestID.
+func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	if req.RequestID == "" {
+		return DispatchReceipt{}, errors.New("dispatch request_id is required")
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.dispatchCallCounts[req.RequestID]++
+
+	// Idempotent deduplication: retries with the same RequestID return the exact
+	// prior receipt and never create a duplicate DM.
+	if existing, ok := d.byRequestID[req.RequestID]; ok {
+		return existing, nil
+	}
+
+	if d.forceUnknownByReq[req.RequestID] {
+		rec := DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeUnknown,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    "hub delivery status unknown; pending reconciliation",
+		}
+		d.byRequestID[req.RequestID] = rec
+		d.unknownRequests[req.RequestID] = req
+		return rec, nil
+	}
+
+	matches := d.matchAgents(req.TargetHint, req.ProjectHint)
+	if len(matches) == 0 {
+		rec := DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeDenied,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    fmt.Sprintf("no accessible agent matched %q", req.TargetHint),
+		}
+		d.byRequestID[req.RequestID] = rec
+		return rec, nil
+	}
+
+	if len(matches) > 1 {
+		cands := make([]RecipientCandidate, 0, len(matches))
+		for _, a := range matches {
+			cands = append(cands, RecipientCandidate{
+				AgentID:     a.AgentID,
+				Project:     a.Project,
+				DisplayName: a.DisplayName,
+			})
+		}
+		rec := DispatchReceipt{
+			RequestID:  req.RequestID,
+			Outcome:    ToolOutcomeAmbiguous,
+			Candidates: cands,
+			Reason:     "multiple matching agents; clarification required",
+		}
+		d.byRequestID[req.RequestID] = rec
+		return rec, nil
+	}
+
+	target := matches[0]
+	if !target.Allowed {
+		rec := DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeDenied,
+			Recipient: target.AgentID,
+			Project:   target.Project,
+			Reason:    fmt.Sprintf("permission denied for %s in project %s", target.AgentID, target.Project),
+		}
+		d.byRequestID[req.RequestID] = rec
+		return rec, nil
+	}
+
+	d.nextMsgSeq++
+	msgID := fmt.Sprintf("msg_sim_%04d", d.nextMsgSeq)
+	d.sentDMs = append(d.sentDMs, SentDM{
+		RequestID: req.RequestID,
+		MessageID: msgID,
+		Recipient: target.AgentID,
+		Project:   target.Project,
+		Body:      req.Body,
+	})
+	rec := DispatchReceipt{
+		RequestID: req.RequestID,
+		Outcome:   ToolOutcomeAccepted,
+		MessageID: msgID,
+		Recipient: target.AgentID,
+		Project:   target.Project,
+	}
+	d.byRequestID[req.RequestID] = rec
+	return rec, nil
+}
+
+// Reconcile resolves an unknown delivery without blindly re-dispatching.
+func (d *SimDispatcher) Reconcile(_ context.Context, requestID string) (DispatchReceipt, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	existing, ok := d.byRequestID[requestID]
+	if !ok {
+		return DispatchReceipt{}, fmt.Errorf("unknown request_id %q", requestID)
+	}
+	if existing.Outcome != ToolOutcomeUnknown {
+		return existing, nil
+	}
+	resolved, hasResolution := d.reconcileAsByReq[requestID]
+	if !hasResolution {
+		return existing, nil
+	}
+	resolved.RequestID = requestID
+	if resolved.Outcome == ToolOutcomeAccepted {
+		if resolved.MessageID == "" {
+			d.nextMsgSeq++
+			resolved.MessageID = fmt.Sprintf("msg_sim_%04d", d.nextMsgSeq)
+		}
+		req := d.unknownRequests[requestID]
+		d.sentDMs = append(d.sentDMs, SentDM{
+			RequestID: requestID,
+			MessageID: resolved.MessageID,
+			Recipient: resolved.Recipient,
+			Project:   resolved.Project,
+			Body:      req.Body,
+		})
+	}
+	d.byRequestID[requestID] = resolved
+	return resolved, nil
+}
+
+// SentDMs returns a copy of all logical DMs persisted by the dispatcher.
+func (d *SimDispatcher) SentDMs() []SentDM {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]SentDM, len(d.sentDMs))
+	copy(out, d.sentDMs)
+	return out
+}
+
+// DispatchCalls returns how many times Dispatch was called for a RequestID.
+func (d *SimDispatcher) DispatchCalls(requestID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dispatchCallCounts[requestID]
+}
+
+func (d *SimDispatcher) matchAgents(targetHint, projectHint string) []DirectoryAgent {
+	tNorm := strings.ToLower(strings.TrimSpace(targetHint))
+	pNorm := strings.ToLower(strings.TrimSpace(projectHint))
+
+	var exact []DirectoryAgent
+	var roleMatches []DirectoryAgent
+
+	for _, a := range d.agents {
+		if pNorm != "" && strings.ToLower(a.Project) != pNorm {
+			continue
+		}
+		if strings.ToLower(a.AgentID) == tNorm {
+			exact = append(exact, a)
+			continue
+		}
+		if tNorm != "" && (strings.Contains(strings.ToLower(a.Role), tNorm) || strings.Contains(strings.ToLower(a.AgentID), tNorm)) {
+			roleMatches = append(roleMatches, a)
+		}
+	}
+
+	sortByID := func(list []DirectoryAgent) {
+		sort.Slice(list, func(i, j int) bool {
+			return list[i].AgentID < list[j].AgentID
+		})
+	}
+
+	if len(exact) > 0 {
+		sortByID(exact)
+		return exact
+	}
+	sortByID(roleMatches)
+	return roleMatches
+}
+
+// SimProvider is a deterministic, zero-network Provider simulator for CI.
+type SimProvider struct {
+	mu               sync.Mutex
+	routes           map[string]ProviderToolCall
+	failSpeechForRef map[string]error
+	nextToolCallSeq  int
+	toolCallsCreated int
+	receiptsObserved []ToolResultMessage
+}
+
+// NewSimProvider creates a deterministic provider simulator.
+func NewSimProvider() *SimProvider {
+	return &SimProvider{
+		routes:           make(map[string]ProviderToolCall),
+		failSpeechForRef: make(map[string]error),
+	}
+}
+
+// RegisterUtteranceRoute scripts a deterministic tool call for a transcript substring.
+func (p *SimProvider) RegisterUtteranceRoute(transcriptSubstr string, call ProviderToolCall) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.routes[strings.ToLower(transcriptSubstr)] = call
+}
+
+// FailSpeechFor configures SynthesizeSpeech to fail for a specific reference ID
+// (e.g., a reply message_id) to test card preservation on speech failure.
+func (p *SimProvider) FailSpeechFor(refID string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failSpeechForRef[refID] = err
+}
+
+// ToolCallsCreated returns the total number of provider tool calls emitted.
+func (p *SimProvider) ToolCallsCreated() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.toolCallsCreated
+}
+
+// PlanUtterance deterministically maps an utterance to a tool call or direct reply.
+func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (ProviderPlan, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	lower := strings.ToLower(req.Transcript)
+	// Deterministic key ordering for map lookup.
+	keys := make([]string, 0, len(p.routes))
+	for k := range p.routes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if strings.Contains(lower, k) {
+			tpl := p.routes[k]
+			p.nextToolCallSeq++
+			p.toolCallsCreated++
+			call := tpl
+			call.ProviderToolCallID = fmt.Sprintf("provider_call_%04d", p.nextToolCallSeq)
+			if call.RequestID == "" {
+				call.RequestID = req.RequestID
+			}
+			if call.Body == "" {
+				call.Body = req.Transcript
+			}
+			return ProviderPlan{ToolCall: &call}, nil
+		}
+	}
+
+	return ProviderPlan{
+		DirectReply: fmt.Sprintf("Understood: %s", req.Transcript),
+	}, nil
+}
+
+// RespondToReceipt produces deterministic spoken responses honoring the strict
+// receipt semantics: acceptance permits "sent" (never "read"); ambiguous asks
+// for clarification; denied states refusal; unknown reports unknown status.
+func (p *SimProvider) RespondToReceipt(_ context.Context, _ string, receipt ToolResultMessage) (SpokenResponse, error) {
+	p.mu.Lock()
+	p.receiptsObserved = append(p.receiptsObserved, receipt)
+	p.mu.Unlock()
+
+	switch receipt.Outcome {
+	case ToolOutcomeAccepted:
+		return SpokenResponse{
+			Text:       fmt.Sprintf("Sent to %s in project %s.", receipt.Recipient, receipt.Project),
+			FrameCount: 6,
+		}, nil
+	case ToolOutcomeAmbiguous:
+		names := make([]string, 0, len(receipt.Candidates))
+		for _, c := range receipt.Candidates {
+			names = append(names, fmt.Sprintf("%s (%s)", c.AgentID, c.Project))
+		}
+		return SpokenResponse{
+			Text:       fmt.Sprintf("Which agent should I contact: %s?", strings.Join(names, " or ")),
+			FrameCount: 8,
+		}, nil
+	case ToolOutcomeDenied:
+		return SpokenResponse{
+			Text:       fmt.Sprintf("Cannot send to %s: %s.", receipt.Recipient, receipt.Reason),
+			FrameCount: 6,
+		}, nil
+	case ToolOutcomeUnknown:
+		return SpokenResponse{
+			Text:       fmt.Sprintf("Delivery status for %s is unknown; checking with the hub.", receipt.Recipient),
+			FrameCount: 6,
+		}, nil
+	default:
+		return SpokenResponse{}, fmt.Errorf("unexpected tool outcome %q", receipt.Outcome)
+	}
+}
+
+// SynthesizeSpeech generates deterministic PCM16 frames for testing pacing,
+// ordering, and interruption without external TTS services.
+func (p *SimProvider) SynthesizeSpeech(_ context.Context, refID string, _ string, format AudioFormat, frameCount int) ([][]byte, error) {
+	p.mu.Lock()
+	injectedErr := p.failSpeechForRef[refID]
+	p.mu.Unlock()
+	if injectedErr != nil {
+		return nil, injectedErr
+	}
+	if frameCount <= 0 {
+		frameCount = 4
+	}
+	bytesPerFrame := format.BytesPerFrame()
+	if bytesPerFrame <= 0 {
+		bytesPerFrame = DefaultAudioFormat().BytesPerFrame()
+	}
+	frames := make([][]byte, frameCount)
+	for i := range frameCount {
+		buf := make([]byte, bytesPerFrame)
+		// Stamp deterministic sequence marker in first 4 bytes for auditability.
+		if len(buf) >= 4 {
+			binary.BigEndian.PutUint32(buf[:4], uint32(i+1))
+		}
+		frames[i] = buf
+	}
+	return frames, nil
+}
