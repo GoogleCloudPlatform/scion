@@ -46,6 +46,7 @@ import {
   serverSubset,
   toggleIsFlagInQueryWithNotice,
   validate as validateFilterQuery,
+  type ValueSuggestion,
   type ViewSchema,
 } from '../../shared/filter-query/index.js';
 import {
@@ -483,16 +484,17 @@ export class ScionArtifactList extends LitElement {
     this.syncUrlState();
   }
 
-  private suggestValues = (key: string): string[] => {
+  private suggestValues = (key: string): ValueSuggestion[] => {
     if (key.toLowerCase() !== 'owner') return [];
     const seen = new Set<string>();
-    const out: string[] = [];
+    const out: ValueSuggestion[] = [];
     for (const a of this.items) {
       if (a.ownerKind !== 'agent' || !a.ownerRef) continue;
       const val = `agent:${a.ownerRef}`;
       if (!seen.has(val)) {
         seen.add(val);
-        out.push(val);
+        const label = this.names.get(val) || shortId(a.ownerRef);
+        out.push({ value: val, label, help: 'agent' });
       }
     }
     return out;

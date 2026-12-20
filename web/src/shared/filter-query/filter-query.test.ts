@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import {
   VIEW_SCHEMAS,
   buildAgentValueSuggestions,
+  buildSuggestionsFromValues,
   canLiveAddAgent,
   canonical,
   drainServerQuery,
@@ -451,7 +452,18 @@ describe('validate, warnings, serverSubset, suggest, and query-edit', () => {
     expect(provider('harness', '')).toEqual(expect.arrayContaining(['claude', 'antigravity']));
     expect(provider('broker', '')).toEqual(expect.arrayContaining(['broker-east', 'broker-west']));
     expect(provider('template', '')).toEqual(expect.arrayContaining(['developer', 'reviewer']));
-    expect(provider('owner', '')).toEqual(expect.arrayContaining(['me', 'u-me', 'u-other']));
+    expect(provider('owner', '')).toEqual([
+      { value: 'me', help: 'You · me@example.com', pinned: true },
+    ]);
+    // Without currentUserId, owner: suggests nothing rather than raw UUIDs.
+    const anonProvider = buildAgentValueSuggestions(() => rows);
+    expect(anonProvider('owner', '')).toEqual([]);
+    // Without email, owner:me falls back to generic 'You' help text.
+    const noEmailProvider = buildAgentValueSuggestions(
+      () => rows,
+      () => ({ currentUserId: 'u-me' })
+    );
+    expect(noEmailProvider('owner', '')).toEqual([{ value: 'me', help: 'You', pinned: true }]);
     expect(provider('label', '')).toEqual(expect.arrayContaining(['team', 'team=ui', 'env=prod']));
 
     // canLiveAddAgent ignores phase terms so mixed queries keep phase-independent populations.
@@ -513,6 +525,53 @@ describe('validate, warnings, serverSubset, suggest, and query-edit', () => {
       false
     );
     expect(nonPhaseServerPredicateForQuery(phaseAndClient, agentsSchema, ctx)).toBeNull();
+  });
+
+  it('supports ValueSuggestion.label for display while inserting value and matching by label', () => {
+    const artifactsSchema = getViewSchema('artifacts')!;
+    const uid = '0f90700d-6238-4abc-9def-1234567890ab';
+    const provider = (key: string) =>
+      key === 'owner'
+        ? [
+            { value: `agent:${uid}`, label: 'planner-bot', help: 'agent' },
+            {
+              value: 'agent:11111111-2222-3333-4444-555555555555',
+              label: '11111111…',
+              help: 'agent',
+            },
+          ]
+        : [];
+
+    const all = getSuggestions('owner:', 6, artifactsSchema, provider);
+    expect(all.map((s) => ({ label: s.label, insertText: s.insertText, help: s.help }))).toEqual([
+      {
+        label: '11111111…',
+        insertText: 'agent:11111111-2222-3333-4444-555555555555',
+        help: 'agent',
+      },
+      { label: 'planner-bot', insertText: `agent:${uid}`, help: 'agent' },
+    ]);
+
+    const filtered = getSuggestions('owner:plan', 10, artifactsSchema, provider);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].label).toBe('planner-bot');
+    expect(filtered[0].insertText).toBe(`agent:${uid}`);
+    expect(filtered[0].help).toBe('agent');
+
+    const remote = buildSuggestionsFromValues(
+      [{ value: `agent:${uid}`, label: 'planner-bot', help: 'agent' }],
+      6,
+      6
+    );
+    expect(remote).toEqual([
+      {
+        label: 'planner-bot',
+        insertText: `agent:${uid}`,
+        help: 'agent',
+        replaceStart: 6,
+        replaceEnd: 6,
+      },
+    ]);
   });
 });
 

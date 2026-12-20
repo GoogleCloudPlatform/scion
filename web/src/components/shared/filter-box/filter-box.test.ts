@@ -959,4 +959,28 @@ describe('<scion-filter-box>', () => {
     expect(countEl?.textContent?.trim()).toBe('');
     expect(liveEl?.textContent?.trim()).toBe('');
   });
+
+  it('renders ValueSuggestion.label in the listbox and inserts value on accept', async () => {
+    const uid = '0f90700d-6238-4abc-9def-1234567890ab';
+    const el = await mount();
+    el.view = 'artifacts';
+    el.valueSuggestions = (key) =>
+      key === 'owner' ? [{ value: `agent:${uid}`, label: 'planner-bot', help: 'agent' }] : [];
+    await el.updateComplete;
+    const input = el.shadowRoot!.querySelector('input')!;
+    input.value = 'owner:plan';
+    input.setSelectionRange(10, 10);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await el.updateComplete;
+
+    const options = Array.from(el.shadowRoot!.querySelectorAll('[role="option"]'));
+    expect(options).toHaveLength(1);
+    expect(options[0].querySelector('.option-label')?.textContent).toBe('planner-bot');
+    expect(options[0].querySelector('.option-help')?.textContent).toBe('agent');
+
+    options[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await el.updateComplete;
+
+    expect(el.value).toBe(`owner:agent:${uid}`);
+  });
 });
