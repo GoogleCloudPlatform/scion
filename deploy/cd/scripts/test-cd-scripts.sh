@@ -127,6 +127,21 @@ if [[ -n "${MOCK_GCLOUD_LOG:-}" ]]; then
   printf 'gcloud %s\n' "$*" >> "${MOCK_GCLOUD_LOG}"
 fi
 
+# gcloud container clusters describe <name> ...
+if [[ "${1:-}" == "container" && "${2:-}" == "clusters" && "${3:-}" == "describe" ]]; then
+  if [[ "${MOCK_GKE_CLUSTER_NOT_FOUND:-}" == "true" ]]; then
+    echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/myproj/locations/us-central1/clusters/${4:-}" >&2
+    exit 1
+  fi
+  if [[ "${MOCK_GKE_CLUSTER_DENIED:-}" == "true" ]]; then
+    echo "ERROR: (gcloud.container.clusters.describe) PERMISSION_DENIED: Permission 'container.clusters.get' denied" >&2
+    exit 1
+  fi
+  # Base64 of "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n"
+  printf '34.1.2.3\tLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1PQ0sKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=\n'
+  exit 0
+fi
+
 # gcloud auth print-access-token
 if [[ "${1:-}" == "auth" && "${2:-}" == "print-access-token" ]]; then
   echo "stub-gcloud-token"
@@ -1213,6 +1228,263 @@ PY
 
 test_slice4
 
+echo "==> Running Slice 4b tests: cleanup-failed-initial-helm.sh (POSIX sh) & GKE cred handoff..."
+
+make_helm_stub() {
+  local dir="$1"
+  cat >"${dir}/bin/helm" <<'EOF'
+#!/bin/sh
+set -eu
+
+# Log argv + whether HELM_KUBETOKEN was set (never log the token value itself)
+tok_state="unset"
+if [ -n "${HELM_KUBETOKEN:-}" ]; then
+  tok_state="set"
+fi
+printf 'helm %s [apiserver=%s ca=%s token=%s]\n' \
+  "$*" "${HELM_KUBEAPISERVER:-}" "${HELM_KUBECAFILE:-}" "${tok_state}" >> "${MOCK_HELM_LOG:?}"
+
+# Verify token is never passed on argv
+for arg in "$@"; do
+  case "${arg}" in
+    *--kube-token*|*stub-gcloud-token*)
+      echo "ERROR: bearer token leaked onto helm argv" >&2
+      exit 99
+      ;;
+  esac
+done
+
+sub="${1:-}"
+rel="${2:-}"
+state_dir="${MOCK_HELM_STATE_DIR:?}"
+
+case "${sub}" in
+  history)
+    err_file="${state_dir}/${rel}.history.err"
+    out_file="${state_dir}/${rel}.history.json"
+    if [ -f "${err_file}" ]; then
+      cat "${err_file}" >&2
+      exit 1
+    fi
+    if [ -f "${out_file}" ]; then
+      cat "${out_file}"
+      exit 0
+    fi
+    echo "Error: release: not found" >&2
+    exit 1
+    ;;
+  uninstall)
+    if [ "${MOCK_HELM_UNINSTALL_FAIL:-false}" = "true" ]; then
+      echo "Error: uninstall: Failed to purge the release: mock failure" >&2
+      exit 1
+    fi
+    printf '%s\n' "${rel}" >> "${MOCK_HELM_UNINSTALL_LOG:?}"
+    rm -f -- "${state_dir}/${rel}.history.json" "${state_dir}/${rel}.history.err"
+    echo "release \"${rel}\" uninstalled"
+    exit 0
+    ;;
+  *)
+    echo "unexpected helm subcommand: $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+  chmod +x "${dir}/bin/helm"
+}
+
+test_slice4b_helm_cleanup() {
+  local d="${TMP_ROOT}/s4b"
+  make_stub_env "${d}"
+  make_helm_stub "${d}"
+
+  mkdir -p "${d}/helm-state" "${d}/gcs/myproj-cdha-tfstate/cdha/hubs/cdha-gke-1"
+  cat >"${d}/gcs/myproj-cdha-tfstate/cdha/hubs/cdha-gke-1/hub.tfvars" <<'EOF'
+project_id    = "myproj"
+region        = "us-central1"
+zone          = "us-central1-a"
+shared_prefix = "cdha"
+hub_name      = "cdha-gke-1"
+state_prefix  = "cdha/hubs/cdha-gke-1"
+hostname      = "cdha-gke-1.endpoints.myproj.cloud.goog"
+EOF
+
+  local base_env=(
+    "PATH=${d}/bin:${PATH}"
+    "WORKSPACE_DIR=${d}/workspace"
+    "MOCK_GCS_ROOT=${d}/gcs"
+    "MOCK_HELM_STATE_DIR=${d}/helm-state"
+    "MOCK_HELM_LOG=${d}/helm.log"
+    "MOCK_HELM_UNINSTALL_LOG=${d}/helm-uninstall.log"
+    "_STATE_BUCKET=myproj-cdha-tfstate"
+    "_SHARED_PREFIX=cdha"
+    "_HUB_NAME=cdha-gke-1"
+    "_REGISTRY=us-central1-docker.pkg.dev/myproj/cdha-scion"
+  )
+
+  prep_creds() {
+    env "${base_env[@]}" FETCH_GKE_CREDS=true bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null
+  }
+
+  # 1. Failed single-revision (rev 1, status=failed) hub release gets uninstalled with --wait;
+  #    absent relay release is a no-op; cred files cleaned up; token via env not argv;
+  #    rerun is idempotent no-op.
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm.log"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"failed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"Release \"cdha-gke-1\" failed: timed out waiting for the condition"}]
+EOF
+  prep_creds
+  local out1=""
+  out1="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "failed rev-1 hub release uninstalled" "$(cat "${d}/helm-uninstall.log")" "cdha-gke-1"
+  assert_contains "helm uninstall invoked with --wait and namespace" "$(cat "${d}/helm.log")" "helm uninstall cdha-gke-1 -n cdha-gke-1-system --wait"
+  assert_contains "helm invoked with env-var token and apiserver" "$(cat "${d}/helm.log")" "[apiserver=https://34.1.2.3 ca=${d}/workspace/.gke-ca.crt token=set]"
+  assert_contains "logs inspection and removal details" "${out1}" "Removed failed initial Helm release 'cdha-gke-1'"
+  if [[ ! -f "${d}/workspace/.gke-endpoint" && ! -f "${d}/workspace/.gke-ca.crt" && ! -f "${d}/workspace/.gke-token" ]]; then
+    pass "cleans up short-lived .gke-* credential files after run"
+  else
+    fail "left .gke-* credential files behind in workspace"
+  fi
+
+  # Idempotent rerun after cleanup is a no-op
+  : > "${d}/helm-uninstall.log"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "idempotent rerun after cleanup runs zero uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 2. Both hub and relay names covered: hub deployed (untouched), relay rev-1 failed (uninstalled)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"deployed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"Install complete"}]
+EOF
+  cat >"${d}/helm-state/cdha-gke-1-scion-relay.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:15:00Z","status":"failed","chart":"scion-relay-0.1.0","app_version":"0.1.0","description":"Release failed: timed out"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "deployed hub untouched while failed rev-1 relay is uninstalled" "$(cat "${d}/helm-uninstall.log")" "cdha-gke-1-scion-relay"
+
+  # 3. Deployed single-revision release untouched (even with deceptive description text!)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"updated":"2026-12-18T05:10:00Z","status":"deployed","chart":"scion-hub-0.1.0","app_version":"0.1.0","description":"note: {\"revision\":1,\"status\":\"failed\"}"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "deployed release with deceptive description is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 4. Failed revision 2 with history > 1 ([rev 1 deployed, rev 2 failed]) untouched
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"status":"deployed","description":"Install complete"},{"revision":2,"status":"failed","description":"Upgrade failed"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "multi-revision history ending in failed rev 2 is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 5. Single-entry history with revision 2 failed (e.g. pruned history) untouched
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":2,"status":"failed","description":"Upgrade failed"}]
+EOF
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "single-entry revision 2 failed is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 6. Superseded and pending-* statuses at revision 1 are untouched
+  local st
+  for st in superseded pending-install pending-upgrade pending-rollback uninstalling; do
+    rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+    : > "${d}/helm-uninstall.log"
+    printf '[{"revision":1,"status":"%s","description":"state test"}]\n' "${st}" \
+      > "${d}/helm-state/cdha-gke-1.history.json"
+    prep_creds
+    env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+    assert_eq "rev-1 status '${st}' is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  done
+
+  # 7. Namespace absent is a clean no-op
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  echo 'Error: namespaces "cdha-gke-1-system" not found' > "${d}/helm-state/cdha-gke-1.history.err"
+  echo 'Error: namespaces "cdha-gke-1-system" not found' > "${d}/helm-state/cdha-gke-1-scion-relay.history.err"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "absent namespace is a no-op" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 8. Cluster absent (fresh install before shared-infra) is a clean no-op
+  : > "${d}/helm.log"
+  env "${base_env[@]}" FETCH_GKE_CREDS=true MOCK_GKE_CLUSTER_NOT_FOUND=true \
+    bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "absent cluster runs zero helm calls" "$(cat "${d}/helm.log")" ""
+
+  # 9. Cluster describe PERMISSION_DENIED fails closed
+  local gke_rc=0
+  env "${base_env[@]}" FETCH_GKE_CREDS=true MOCK_GKE_CLUSTER_DENIED=true \
+    bash "${SCRIPT_DIR}/gcs-hub-state.sh" fetch-tfvars >/dev/null 2>&1 || gke_rc=$?
+  if [[ ${gke_rc} -ne 0 ]]; then
+    pass "cluster describe PERMISSION_DENIED fails closed"
+  else
+    fail "cluster describe PERMISSION_DENIED did not fail"
+  fi
+
+  # 10. Unexpected helm history error fails closed and cleans up cred files
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  echo "Error: Kubernetes cluster unreachable: Unauthorized" > "${d}/helm-state/cdha-gke-1.history.err"
+  prep_creds
+  local hist_rc=0
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || hist_rc=$?
+  if [[ ${hist_rc} -ne 0 ]]; then
+    pass "unexpected helm history error fails closed"
+  else
+    fail "unexpected helm history error did not fail"
+  fi
+  if [[ ! -f "${d}/workspace/.gke-token" && ! -f "${d}/workspace/.gke-ca.crt" ]]; then
+    pass "cleans up .gke-* credential files even on error"
+  else
+    fail "left .gke-* credential files behind after error"
+  fi
+
+  # 11. helm uninstall failure fails the step loudly
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":1,"status":"failed","description":"timed out"}]
+EOF
+  prep_creds
+  local un_rc=0
+  env "${base_env[@]}" MOCK_HELM_UNINSTALL_FAIL=true \
+    sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || un_rc=$?
+  if [[ ${un_rc} -ne 0 ]]; then
+    pass "helm uninstall failure fails the step loudly"
+  else
+    fail "helm uninstall failure did not fail the step"
+  fi
+
+  # 12. DRY_RUN=true logs action and does not call helm uninstall
+  : > "${d}/helm-uninstall.log"
+  prep_creds
+  local dry_out=""
+  dry_out="$(env "${base_env[@]}" DRY_RUN=true sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "DRY_RUN=true runs zero helm uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "DRY_RUN=true logs planned uninstall command" "${dry_out}" "DRY_RUN=true: would run 'helm uninstall cdha-gke-1 -n cdha-gke-1-system --wait'"
+
+  # 13. SKIP_DEPLOY short-circuits cleanly and removes any stale cred files
+  : > "${d}/helm.log"
+  prep_creds
+  printf 'nightly-20261218\n' > "${d}/workspace/SKIP_DEPLOY"
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "SKIP_DEPLOY runs zero helm calls" "$(cat "${d}/helm.log")" ""
+  rm -f "${d}/workspace/SKIP_DEPLOY"
+}
+
+test_slice4b_helm_cleanup
+
 echo "==> Running Slice 5 tests: cloudbuild-gke-cd.yaml contract, setup-cd.sh & lint..."
 
 test_slice5() {
@@ -1238,6 +1510,8 @@ test_slice5() {
   assert_contains "has resolve-and-check-noop step" "${yaml_content}" "id: 'resolve-and-check-noop'"
   assert_contains "has checkout-release-tag step" "${yaml_content}" "id: 'checkout-release-tag'"
   assert_contains "has build-images step" "${yaml_content}" "id: 'build-images'"
+  assert_contains "has cleanup-failed-initial-helm step" "${yaml_content}" "id: 'cleanup-failed-initial-helm'"
+  assert_contains "uses pinned alpine/helm:3.20.2 image" "${yaml_content}" "alpine/helm:3.20.2"
   assert_contains "has terraform-apply-hub-gke step" "${yaml_content}" "id: 'terraform-apply-hub-gke'"
   assert_not_contains "zero mock/dev E2E steps in prod CD YAML" "${yaml_content}" "e2e"
   assert_not_contains "zero test_identities in prod CD YAML" "${yaml_content}" "test_identities"
@@ -1280,15 +1554,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if len(cfg.Steps) != 7 {
-		fmt.Fprintf(os.Stderr, "expected 7 steps, got %d\n", len(cfg.Steps))
+	if len(cfg.Steps) != 8 {
+		fmt.Fprintf(os.Stderr, "expected 8 steps, got %d\n", len(cfg.Steps))
 		os.Exit(1)
 	}
-	for _, s := range cfg.Steps {
+	cleanupIdx, applyIdx := -1, -1
+	for i, s := range cfg.Steps {
 		if s.Name == "" || s.ID == "" || s.Entrypoint == "" || len(s.Args) == 0 {
 			fmt.Fprintf(os.Stderr, "incomplete step %+v\n", s)
 			os.Exit(1)
 		}
+		if s.ID == "cleanup-failed-initial-helm" {
+			cleanupIdx = i
+		}
+		if s.ID == "terraform-apply-hub-gke" {
+			applyIdx = i
+		}
+	}
+	if cleanupIdx < 0 || applyIdx < 0 || cleanupIdx >= applyIdx {
+		fmt.Fprintf(os.Stderr, "cleanup-failed-initial-helm (%d) must run before terraform-apply-hub-gke (%d)\n", cleanupIdx, applyIdx)
+		os.Exit(1)
 	}
 	if mt, _ := cfg.Options["machineType"].(string); mt != "E2_HIGHCPU_32" {
 		fmt.Fprintf(os.Stderr, "expected options.machineType E2_HIGHCPU_32, got %q\n", mt)

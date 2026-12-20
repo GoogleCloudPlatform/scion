@@ -116,8 +116,14 @@ resource "helm_release" "relay" {
     },
   ] : []
 
-  wait    = true
-  timeout = var.helm_timeout
+  # cleanup_on_fail deletes newly created resources introduced during a failed
+  # UPGRADE (action.Upgrade); it does not run on a failed initial install
+  # (action.Install — handled by the CD pre-apply cleanup step or manual
+  # helm uninstall). atomic = true is intentionally omitted so relay upgrades
+  # never auto-roll back out of step with Hub schema migrations (DowngradeFloor).
+  wait            = true
+  timeout         = var.helm_timeout
+  cleanup_on_fail = true
 
   depends_on = [
     terraform_data.boot_prerequisites,

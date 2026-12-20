@@ -564,8 +564,15 @@ resource "helm_release" "hub" {
     ] : [],
   )
 
-  wait    = true
-  timeout = var.helm_timeout
+  # cleanup_on_fail deletes newly created resources introduced during a failed
+  # UPGRADE (action.Upgrade); it does not run on a failed initial install
+  # (action.Install — handled by the CD pre-apply cleanup step or manual
+  # helm uninstall). atomic = true is intentionally omitted because automatic
+  # rollback after one-way DB migrations would boot an older binary against a
+  # newer schema (DowngradeFloor).
+  wait            = true
+  timeout         = var.helm_timeout
+  cleanup_on_fail = true
 
   depends_on = [
     kubernetes_secret_v1.session,

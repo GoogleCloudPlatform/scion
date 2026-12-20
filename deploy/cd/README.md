@@ -345,3 +345,56 @@ Step 1 refuses any `TARGET_TAG` older than `deployed.json`'s `version` unless `_
    Because Step 4 runs `plan` and `apply` back-to-back from the checked-out `TARGET_TAG`, rolling backward to an older tag whose Terraform modules lack resources added in a newer release will plan and apply **destroys** of those resources in the same step. Always check out the older tag locally and run `terraform plan` manually to inspect the diff before triggering a cross-minor rollback in Cloud Build.
 3. **`nightly-YYYYMMDD` 14-day tag retention:**
    `nightly-*` Git tags are pruned from GitHub after **14 days**. For long-lived production stability or reproducible rollbacks beyond 14 days, track `_CHANNEL=preview` or `_CHANNEL=stable` (whose `vX.Y.Z*` Git tags are permanent), and keep Artifact Registry images in your project's `<prefix>-scion` repository.
+
+### Recovering from a Failed Initial Helm Release
+
+When a first-time `helm_release` install times out, Terraform's Helm provider (`hashicorp/helm` `v3.3.0` / Helm `v3.20.2`) returns an error without recording the release in Terraform state while leaving revision `1` (`status: failed`) and partially created chart resources in the cluster. `modules/hub-gke` and `modules/relay-gke` set `cleanup_on_fail = true` (which deletes newly created resources on a failed **upgrade**, not a failed first install) and intentionally omit `atomic = true` so a later failed upgrade never auto-rolls back an older binary onto a migrated database (`DowngradeFloor`).
+
+#### Automatic CD Pre-Apply Cleanup (`cleanup-failed-initial-helm`)
+Before `terraform-apply-hub-gke` runs, the Cloud Build pipeline executes `cleanup-failed-initial-helm` (`deploy/cd/scripts/cleanup-failed-initial-helm.sh` in `alpine/helm:3.20.2`), which inspects both `<hub_name>` (Hub) and `<hub_name>-scion-relay` (Relay) in `<hub_name>-system`:
+
+- **Strict guard:** It runs `helm uninstall <release> -n <hub_name>-system --wait` **only** when `helm history` shows **exactly one revision, revision `1`, with status `failed`**. Any release with a `deployed` or `superseded` revision, any `pending-*` status, or more than one revision is logged and left untouched. If the cluster, namespace, or release does not exist yet (fresh Pass 1 install), the step is a clean no-op.
+- **Inspecting build logs:** Open the `cleanup-failed-initial-helm` step in the Cloud Build log to see the exact revision count and status inspected for each release and whether a stuck revision-1 release was removed.
+- **First-install rollback caveat:** If a timed-out revision-1 Hub pod booted far enough to run a one-way database migration before failing, `deployed.json` was not yet written, so Step 1 has no recorded `downgrade_floor` guard. Confirm schema compatibility (or reset/restore the database) before rolling back to an older tag.
+
+#### Manual Recovery Fallback
+Use manual recovery when running `terraform apply` locally outside Cloud Build, when a killed build left revision `1` in `pending-install`, or when someone deleted the `owner=helm` release Secret without removing the chart's Kubernetes objects:
+
+1. **Inspect and uninstall the stuck release with Helm** (deletes both the `owner=helm` release Secret and all chart-managed objects, including the agents `Role`/`RoleBinding` in `<hub_name>` and hub/relay `Service` objects in `<hub_name>-system`):
+   ```bash
+   gcloud container clusters get-credentials <shared_prefix>-agents \
+     --region=<region> --project=<project_id>
+
+   helm history <hub_name> -n <hub_name>-system
+   helm uninstall <hub_name> -n <hub_name>-system --wait
+
+   # If conduit_relay_mode = "external" (separate relay release):
+   helm history <hub_name>-scion-relay -n <hub_name>-system
+   helm uninstall <hub_name>-scion-relay -n <hub_name>-system --wait
+   ```
+   Only uninstall when history confirms a stuck initial install (no previously `deployed` revision you need to keep).
+
+2. **`kubectl` fallback** (only if `helm uninstall` cannot run because the release Secret was already deleted or corrupted, leaving chart objects behind):
+   ```bash
+   # Agents Role and RoleBinding in the runtime namespace (<hub_name>):
+   kubectl delete role,rolebinding -n <hub_name> -l app.kubernetes.io/instance=<hub_name>
+
+   # Chart-managed Services, workloads, and settings Secrets in <hub_name>-system
+   # (Terraform-owned <hub_name>-neg Service and <hub_name>-session / <hub_name>-conduit-tls
+   # Secrets do not carry app.kubernetes.io/instance and are untouched):
+   kubectl delete svc,deploy,cm,secret,sa,pdb,netpol -n <hub_name>-system -l app.kubernetes.io/instance=<hub_name>
+   # If conduit_relay_mode = "external":
+   kubectl delete deploy,secret,sa,pdb,netpol -n <hub_name>-system -l app.kubernetes.io/instance=<hub_name>-scion-relay
+
+   # Leftover owner=helm release Secrets in <hub_name>-system:
+   kubectl delete secret -n <hub_name>-system -l owner=helm,name=<hub_name>
+   kubectl delete secret -n <hub_name>-system -l owner=helm,name=<hub_name>-scion-relay
+   ```
+
+3. **Retry or roll back to a known-good tag:**
+   After cleanup (or directly via Cloud Build, which runs `cleanup-failed-initial-helm` automatically for failed revision-1 releases), re-run the trigger on the target tag—or pin an older known-good tag with `_ALLOW_DOWNGRADE=true`:
+   ```bash
+   gcloud builds triggers run <hub_name>-cd \
+     --region=<region> --project=<project_id> --branch=main \
+     --substitutions=_VERSION_TAG=<known-good-tag>,_ALLOW_DOWNGRADE=true
+   ```

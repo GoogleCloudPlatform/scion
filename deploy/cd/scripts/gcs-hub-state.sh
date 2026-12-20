@@ -101,6 +101,77 @@ PY
   fi
 
   log_info "Downloaded hub.tfvars (${TFVARS_URI})."
+
+  if [[ "${FETCH_GKE_CREDS:-false}" == "true" ]]; then
+    gke_endpoint_file="${WORKSPACE_DIR}/.gke-endpoint"
+    gke_ca_file="${WORKSPACE_DIR}/.gke-ca.crt"
+    gke_token_file="${WORKSPACE_DIR}/.gke-token"
+    rm -f -- "${gke_endpoint_file}" "${gke_ca_file}" "${gke_token_file}"
+
+    gke_meta="$(python3 - "${TFVARS_LOCAL}" <<'PY'
+import re
+import sys
+
+kv = {}
+str_assign = re.compile(r'^\s*([A-Za-z0-9_]+)\s*=\s*"([^"#\\]*)"\s*(?:(?:#|//).*)?$')
+with open(sys.argv[1], encoding="utf-8") as f:
+    for raw_line in f:
+        s = raw_line.strip()
+        if not s or s.startswith("#") or s.startswith("//"):
+            continue
+        m = str_assign.match(raw_line)
+        if m:
+            kv[m.group(1)] = m.group(2)
+
+print(kv.get("project_id", ""))
+print(kv.get("region", ""))
+PY
+    )"
+    gke_project="$(printf '%s\n' "${gke_meta}" | sed -n '1p')"
+    gke_region="$(printf '%s\n' "${gke_meta}" | sed -n '2p')"
+
+    if [[ -n "${gke_project}" && -n "${gke_region}" ]]; then
+      gke_cluster="${_SHARED_PREFIX}-agents"
+      desc_err_file="$(mktemp "${TMPDIR:-/tmp}/gke-describe-err.XXXXXX")"
+      desc_out=""
+      desc_rc=0
+      desc_out="$(CLOUDSDK_CORE_SHOW_STRUCTURED_LOGS=never CLOUDSDK_CORE_CONSOLE_LOG_FORMAT=standard \
+        gcloud container clusters describe "${gke_cluster}" \
+        --region "${gke_region}" \
+        --project "${gke_project}" \
+        --format='value(endpoint,masterAuth.clusterCaCertificate)' \
+        --verbosity=error 2>"${desc_err_file}")" || desc_rc=$?
+
+      if [[ ${desc_rc} -ne 0 ]]; then
+        desc_err="$(cat "${desc_err_file}")"
+        rm -f -- "${desc_err_file}"
+        if grep -qiE 'NOT_FOUND|not found' <<<"${desc_err}"; then
+          log_info "GKE cluster '${gke_cluster}' not found in ${gke_project}/${gke_region}; skipping pre-apply Helm credential prep."
+        else
+          die "Failed to describe GKE cluster '${gke_cluster}' (${gke_project}/${gke_region}): ${desc_err}"
+        fi
+      else
+        rm -f -- "${desc_err_file}"
+        gke_endpoint="$(printf '%s' "${desc_out}" | awk '{print $1}')"
+        gke_ca_b64="$(printf '%s' "${desc_out}" | awk '{print $2}')"
+        [[ -n "${gke_endpoint}" && -n "${gke_ca_b64}" ]] \
+          || die "gcloud container clusters describe returned empty endpoint or CA certificate for '${gke_cluster}'."
+
+        (
+          umask 077
+          printf 'https://%s\n' "${gke_endpoint}" > "${gke_endpoint_file}"
+          python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' "${gke_ca_b64}" > "${gke_ca_file}"
+          CLOUDSDK_CORE_SHOW_STRUCTURED_LOGS=never CLOUDSDK_CORE_CONSOLE_LOG_FORMAT=standard \
+            gcloud auth print-access-token --verbosity=error > "${gke_token_file}"
+        )
+        chmod 0600 "${gke_endpoint_file}" "${gke_ca_file}" "${gke_token_file}"
+        log_info "Prepared short-lived GKE credentials for cluster '${gke_cluster}' (${gke_region})."
+      fi
+    else
+      log_warn "hub.tfvars missing project_id or region; skipping pre-apply Helm credential prep."
+    fi
+  fi
+
   exit 0
 fi
 
