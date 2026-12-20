@@ -71,7 +71,7 @@ Common fields:
 | `model` | Model **size alias** (`small`, `medium`, `large`, `extra-large`) — see [Model size aliases](#model-size-aliases). |
 | `skills` | Skill references to resolve at provision time — see [Skills](#skills). |
 | `env` | Environment variables for the job's own tools: a fallback, see [Template env](#template-env). |
-| `mcp_servers` | MCP server definitions, translated per harness. |
+| `mcp_servers` | Universal MCP server definitions, translated per harness (supports `disabled: true` to keep an entry without provisioning it) — see [MCP Servers (`mcp_servers`)](/scion/reference/agent-config/#mcp-servers-mcp_servers). |
 | `secrets` | Names of the secrets the job requires (values come from user, project, hub or broker secrets). |
 | `services`, `max_turns`, `max_model_calls`, `max_duration`, `thinking_level`, `command_args`, `task_flag` | Further job settings. |
 | `message_mode` | Hub only: the initial message mode for agents created from the template. With `none` (sealed), give the task when you create the agent: later messages are refused unless a super-admin sends them (see [Piercing](/scion/hosted/user/messaging/#piercing)). |

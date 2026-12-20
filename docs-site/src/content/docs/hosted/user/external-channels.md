@@ -33,7 +33,8 @@ configuration from the web UI, registration, and your first message.
 - **Direct-message chat:** A linked user can chat with their agents directly in a private DM with the bot. An agent's message reaches your direct message with the bot when no group chat is remembered for that agent. Replies in the DM route to the agent whose message you replied to, an agent named with `@agent` or `@project/agent`, or the agent you last talked to in the DM.
 - **Default agent:** Set a default agent with `/default` so untagged messages route automatically.
 - **Body mentions:** Mentions inside the body of a message (e.g., `@agent-b`) are delivered as lightweight `TypeMention` (`mention`) notifications instead of full instructions, preventing accidental multi-agent execution loops. If a message contains only body mentions, the group's default agent is restored as the primary recipient.
-- Available bot commands: `/agents` (list agents), `/default` (set default), `/terminal <agent>` (get web terminal URL), `/settings` (configure group), `/notifications` (toggle notification types).
+- **Replies and quoted messages:** Replying to or quoting a message in Telegram (including partial-text quotes) forwards the quoted context (sender, timestamp, and snippet up to 300 characters; implicit forum-topic creation stubs are ignored) to the addressed agent.
+- Available bot commands: `/agents` (list agents), `/default` (set default), `/restart <agent>` in a linked group or `/restart <project> <agent>` in a DM (restart an agent under your own Hub permissions while preserving its workspace and reconnecting its tools), `/terminal <agent>` (get web terminal URL), `/settings` (configure group), `/notifications` (toggle notification types).
 
 ### Attachments
 
