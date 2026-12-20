@@ -252,6 +252,24 @@ func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Ser
 		return "", false
 	}
 	mappedKind := mapHubConversationKind(conv.Kind)
+	// When the project's group chat trigger source is already enabled for a
+	// native group conversation belonging to this project, any caller who has
+	// already passed trigger.create on projectID can read all project-scoped
+	// group conversations (senderCanReadGroup) and may author triggers targeting
+	// it without being a room-specific participant (preserving pre-Rev-4
+	// bound-conversation authoring for project/hub/super admins).
+	if mappedKind == "group" && mapHubConversationSurface(conv.Surface) == "native" &&
+		conv.ProjectID != nil && *conv.ProjectID == projectID {
+		src, sErr := srv.store.GetChatTriggerProjectSource(r.Context(), projectID)
+		if sErr != nil && !errors.Is(sErr, store.ErrNotFound) {
+			writeErrorFromErr(w, sErr, "")
+			return "", false
+		}
+		if src != nil && src.GroupEnabled {
+			return conv.ID, true
+		}
+	}
+
 	switch ident := identity.(type) {
 	case UserIdentity:
 		isPart, pErr := srv.isActiveUserConversationParticipant(r.Context(), conv.ID, ident.ID())

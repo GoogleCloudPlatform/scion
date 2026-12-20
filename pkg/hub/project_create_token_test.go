@@ -494,12 +494,14 @@ func TestProjectRegisterToken_EmbeddedBrokerFormIsSessionOnly(t *testing.T) {
 // revision 8 drops project.register, a reserved row.
 func TestBuiltInRoles_SuperAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleSuperAdmin)
-	assert.Equal(t, 29, admin.Revision)
+	assert.Equal(t, 30, admin.Revision)
+	assert.Contains(t, admin.Permissions, "trigger.chat_manage")
 	assert.Contains(t, admin.Permissions, "trigger.react_as_agent")
 	assert.Contains(t, admin.Permissions, "system_one_instance.update")
 	assert.Contains(t, admin.Permissions, "hub.scim.read")
 	assert.Contains(t, admin.Permissions, "hub.scim.update")
 	hubAdmin := builtInRoleByName(t, store.SystemRoleHubAdmin)
+	assert.Contains(t, hubAdmin.Permissions, "trigger.chat_manage")
 	assert.Contains(t, hubAdmin.Permissions, "trigger.react_as_agent")
 	assert.Contains(t, hubAdmin.Permissions, "system_one_instance.update")
 	assert.NotContains(t, hubAdmin.Permissions, "hub.scim.read")

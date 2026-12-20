@@ -225,7 +225,8 @@ func TestBuiltInRoles_HubAdminConstraintPermissions(t *testing.T) {
 // (ptone/scion#4603).
 func TestBuiltInRoles_HubAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleHubAdmin)
-	assert.Equal(t, 25, admin.Revision)
+	assert.Equal(t, 26, admin.Revision)
+	assert.Contains(t, admin.Permissions, "trigger.chat_manage")
 	assert.Contains(t, admin.Permissions, "trigger.react_as_agent")
 	assert.Contains(t, admin.Permissions, "system_one_instance.update")
 	assert.Contains(t, admin.Permissions, "project.trajectory.force_delete")
@@ -1121,7 +1122,7 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 				"system_one.evaluate",
 				"template.create", "template.delete", "template.list",
 				"template.read", "template.update",
-				"trigger.create", "trigger.delete", "trigger.list",
+				"trigger.chat_manage", "trigger.create", "trigger.delete", "trigger.list",
 				"trigger.react_as_agent", "trigger.read", "trigger.update",
 				"webhook_endpoint.create", "webhook_endpoint.delete",
 				"webhook_endpoint.list", "webhook_endpoint.read",
@@ -1151,7 +1152,7 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 				"system_one.evaluate",
 				"template.create", "template.list",
 				"template.read", "template.update",
-				"trigger.create", "trigger.list", "trigger.react_as_agent", "trigger.read", "trigger.update",
+				"trigger.chat_manage", "trigger.create", "trigger.list", "trigger.react_as_agent", "trigger.read", "trigger.update",
 				"webhook_endpoint.create", "webhook_endpoint.list", "webhook_endpoint.read",
 				"webhook_endpoint.send", "webhook_endpoint.update",
 			},
@@ -1199,8 +1200,8 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 // TestProjectRoleRevisions verifies the current revision of each project role.
 func TestProjectRoleRevisions(t *testing.T) {
 	wantRevisions := map[string]int{
-		store.ProjectRoleOwner:   22,
-		store.ProjectRoleAdmin:   20,
+		store.ProjectRoleOwner:   23,
+		store.ProjectRoleAdmin:   21,
 		store.ProjectRoleMember:  12,
 		store.ProjectRoleVisitor: 1,
 		store.ProjectRoleViewer:  2,
@@ -1226,8 +1227,8 @@ func TestProjectRoleReconciliationConverges(t *testing.T) {
 		revision    int
 		permissions func() []string
 	}{
-		{store.ProjectRoleOwner, 22, projectOwnerPermissionIDs},
-		{store.ProjectRoleAdmin, 20, projectAdminPermissionIDs},
+		{store.ProjectRoleOwner, 23, projectOwnerPermissionIDs},
+		{store.ProjectRoleAdmin, 21, projectAdminPermissionIDs},
 		{store.ProjectRoleMember, 12, projectMemberCuratedPermissionIDs},
 		{store.ProjectRoleVisitor, 1, projectVisitorPermissionIDs},
 		{store.ProjectRoleViewer, 2, projectViewerPermissionIDs},

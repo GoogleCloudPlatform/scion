@@ -622,7 +622,7 @@ func collectChatEventMetricCounts(t *testing.T, reader *metric.ManualReader) map
 // chat trigger event row is persisted, and NOT on dedup/ErrAlreadyExists or
 // prefilter skips (kills mutant c).
 func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
-	srv, s, projA, _, owner, _, _ := newChatTriggerOracleServer(t)
+	srv, s, projA, projB, owner, _, _ := newChatTriggerOracleServer(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -641,8 +641,8 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	}
 	unboundConv := &store.Conversation{
 		ID: uuid.NewString(), Kind: "group", Surface: "native",
-		ExternalRef: "thread:" + projA.ID + ":unbound-metrics",
-		ProjectID:   &projA.ID, DriftState: "active", CreatedAt: now,
+		ExternalRef: "thread:" + projB.ID + ":unbound-metrics",
+		ProjectID:   &projB.ID, DriftState: "active", CreatedAt: now,
 	}
 	require.NoError(t, s.CreateConversation(ctx, boundConv))
 	require.NoError(t, s.CreateConversation(ctx, unboundConv))
@@ -674,9 +674,9 @@ func TestR44Oracle_ChatEventMetricOncePerPersistNotDedupOrSkip(t *testing.T) {
 	counts = collectChatEventMetricCounts(t, reader)
 	assert.Equal(t, int64(1), counts["user|text"], "dedup/ErrAlreadyExists must NOT increment trigger_chat_events_total")
 
-	// 3. Prefilter skip: unbound conversation -> MUST NOT increment!
+	// 3. Prefilter skip: disabled project conversation -> MUST NOT increment!
 	srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
-		ProjectID:      projA.ID,
+		ProjectID:      projB.ID,
 		ConversationID: unboundConv.ID,
 		MessageID:      uuid.NewString(),
 		CreatedAt:      now,
