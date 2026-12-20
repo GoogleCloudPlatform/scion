@@ -744,6 +744,8 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 
 	// Collect target channel IDs via dynamic routing.
 	var channelIDs []string
+	var dmChannelID string
+	var dmRecipientDiscordID string
 
 	// Priority 0: Thread routing — ThreadID maps directly to a Discord
 	// channel or thread snowflake. This takes precedence over all other
@@ -761,7 +763,7 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	// recipient's Discord DM, bypassing shared-channel ConversationContext
 	// and project ChannelLinks fallbacks.
 	if len(channelIDs) == 0 && dmNotification {
-		dmChannelID, err := b.resolveRecipientDMChannel(ctx, msg.Recipient, msg.RecipientID)
+		chID, discordUserID, err := b.resolveRecipientDMChannel(ctx, msg.Recipient, msg.RecipientID)
 		if err != nil {
 			if errors.Is(err, errNoLinkedDiscordAccount) && msg.Channel == "" {
 				b.log.Debug("No linked Discord account for user notification recipient, dropping message",
@@ -770,7 +772,9 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 			}
 			return fmt.Errorf("discord: cannot deliver user notification to %s: %w", msg.Recipient, err)
 		}
-		channelIDs = append(channelIDs, dmChannelID)
+		dmChannelID = chID
+		dmRecipientDiscordID = discordUserID
+		channelIDs = append(channelIDs, chID)
 	}
 
 	// Priority 2: Look up via ConversationContext for the recipient.
@@ -785,11 +789,13 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	// Priority 2b: a direct message with no stored channel goes to the
 	// Discord DM channel of the addressed user's linked Discord account.
 	if len(channelIDs) == 0 && recipientRouted {
-		dmChannelID, err := b.resolveRecipientDMChannel(ctx, msg.Recipient, msg.RecipientID)
+		chID, discordUserID, err := b.resolveRecipientDMChannel(ctx, msg.Recipient, msg.RecipientID)
 		if err != nil {
 			return fmt.Errorf("discord: cannot deliver direct message to %s: %w", msg.Recipient, err)
 		}
-		channelIDs = append(channelIDs, dmChannelID)
+		dmChannelID = chID
+		dmRecipientDiscordID = discordUserID
+		channelIDs = append(channelIDs, chID)
 	}
 
 	// Priority 3: Broadcast to all ChannelLinks for the project. Never
@@ -966,7 +972,12 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 			}
 		} else if msg.Type == messages.TypeInputNeeded && store != nil && senderSlug != "" {
 			// Questions get answer buttons and a pending ask-user entry.
-			err = b.sendInputNeeded(ctx, session, sendQueue, store, channelID, text, msg, senderSlug, projectID, files)
+			isDM := (dmChannelID != "" && channelID == dmChannelID) || isDMChannel(session, channelID)
+			recipientDiscordID := ""
+			if isDM {
+				recipientDiscordID = dmRecipientDiscordID
+			}
+			err = b.sendInputNeeded(ctx, session, sendQueue, store, channelID, text, msg, senderSlug, projectID, files, isDM, recipientDiscordID)
 		} else {
 			// Send via bot API (state changes, non-agent messages, and
 			// input-needed without a store or sender slug).
@@ -1005,6 +1016,8 @@ func (b *DiscordBroker) sendInputNeeded(
 	msg *messages.StructuredMessage,
 	agentSlug, projectID string,
 	files []*discordgo.File,
+	isDM bool,
+	recipientDiscordID string,
 ) error {
 	requestID := generateRequestID()
 	_, components := RenderInputNeeded(msg, agentSlug, requestID)
@@ -1028,12 +1041,14 @@ func (b *DiscordBroker) sendInputNeeded(
 	// Stored choices match the rendered buttons (nil for Reply/Dismiss)
 	// and keep the full text of any truncated label.
 	pending := &PendingAskUser{
-		RequestID: requestID,
-		ChannelID: channelID,
-		AgentSlug: agentSlug,
-		ProjectID: projectID,
-		Choices:   inputNeededChoices(msg),
-		ExpiresAt: time.Now().Add(askUserExpiry),
+		RequestID:          requestID,
+		ChannelID:          channelID,
+		AgentSlug:          agentSlug,
+		ProjectID:          projectID,
+		Choices:            inputNeededChoices(msg),
+		ExpiresAt:          time.Now().Add(askUserExpiry),
+		IsDM:               isDM,
+		RecipientDiscordID: recipientDiscordID,
 	}
 	if sent != nil {
 		pending.MessageID = sent.ID
@@ -2095,6 +2110,14 @@ func (b *DiscordBroker) discordInboundConversation(msg *messages.StructuredMessa
 	if msg == nil {
 		return plugin.InboundConversation{}
 	}
+	// 1:1 DM replies set surface only, leaving external_ref and legacy_ref
+	// empty per the plugin conversation contract so the hub binds them to
+	// the direct conversation.
+	if msg.Metadata != nil && msg.Metadata["discord_is_dm"] == "true" {
+		return plugin.InboundConversation{
+			Surface: "discord",
+		}
+	}
 	var channelID, parentID string
 	if msg.Metadata != nil {
 		channelID = msg.Metadata["discord_channel_id"]
@@ -2595,10 +2618,19 @@ func (b *DiscordBroker) isForumChannel(channelID string) bool {
 		ch.Type == discordgo.ChannelTypeGuildMedia
 }
 
+// isDMChannel reports whether channelID is known to be a Discord DM channel
+// in the session's state cache.
+func isDMChannel(session *discordgo.Session, channelID string) bool {
+	if session == nil || session.State == nil || channelID == "" {
+		return false
+	}
+	ch, err := session.State.Channel(channelID)
+	return err == nil && ch != nil && ch.Type == discordgo.ChannelTypeDM
+}
+
 // resolveRecipientChannels looks up target channels for a specific recipient.
-// It first attempts email-based lookup via GetUserMappingByEmail; if that fails
-// (e.g. because the hub rewrote the recipient to a display name), it falls back
-// to looking up the scion user UUID via GetUserMappingByScionUserID.
+// It prefers Scion user ID lookup via GetUserMappingByScionUserID when
+// recipientID is present, falling back to email lookup via GetUserMappingByEmail.
 func (b *DiscordBroker) resolveRecipientChannels(ctx context.Context, recipient, recipientID, projectID, agentSlug string) []string {
 	email := strings.TrimPrefix(recipient, "user:")
 	if email == recipient {
@@ -2613,8 +2645,8 @@ func (b *DiscordBroker) resolveRecipientChannels(ctx context.Context, recipient,
 		return nil
 	}
 
-	mapping := b.lookupRecipientMapping(ctx, store, email, recipientID)
-	if mapping == nil {
+	mapping, err := b.lookupRecipientMapping(ctx, store, email, recipientID)
+	if err != nil || mapping == nil {
 		return nil
 	}
 
@@ -2636,39 +2668,47 @@ func (b *DiscordBroker) resolveRecipientChannels(ctx context.Context, recipient,
 }
 
 // lookupRecipientMapping returns the Discord user mapping for a Scion user,
-// by email first and then by Scion user ID. It returns nil when the user has
-// no linked Discord account or the lookup fails.
-func (b *DiscordBroker) lookupRecipientMapping(ctx context.Context, store Store, email, recipientID string) *DiscordUserMapping {
-	mapping, err := store.GetUserMappingByEmail(ctx, email)
-	if err != nil {
-		b.log.Error("Failed to look up user mapping by email", "email", email, "error", err)
-	}
+// preferring the Scion user ID when present and falling back to email lookup.
+// It returns (nil, nil) when no mapping exists, and a non-nil error when a
+// store lookup fails.
+func (b *DiscordBroker) lookupRecipientMapping(ctx context.Context, store Store, email, recipientID string) (*DiscordUserMapping, error) {
+	var lookupErr error
 
-	// Fallback: try scion user ID lookup (handles display-name recipients).
-	if (err != nil || mapping == nil) && recipientID != "" {
-		var fallbackErr error
-		mapping, fallbackErr = store.GetUserMappingByScionUserID(ctx, recipientID)
-		if fallbackErr != nil {
-			b.log.Error("Failed to look up user mapping by scion user ID", "recipientID", recipientID, "error", fallbackErr)
-			err = fallbackErr
-		} else {
-			err = nil
+	if recipientID != "" {
+		mapping, err := store.GetUserMappingByScionUserID(ctx, recipientID)
+		if err != nil {
+			b.log.Error("Failed to look up user mapping by scion user ID", "recipientID", recipientID, "error", err)
+			lookupErr = err
+		} else if mapping != nil && mapping.DiscordUserID != "" {
+			return mapping, nil
 		}
 	}
 
-	if err != nil || mapping == nil || mapping.DiscordUserID == "" {
-		return nil
+	if email != "" {
+		mapping, err := store.GetUserMappingByEmail(ctx, email)
+		if err != nil {
+			b.log.Error("Failed to look up user mapping by email", "email", email, "error", err)
+			if lookupErr == nil {
+				lookupErr = err
+			}
+		} else if mapping != nil && mapping.DiscordUserID != "" {
+			return mapping, nil
+		}
 	}
-	return mapping
+
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
+	return nil, nil
 }
 
-// resolveRecipientDMChannel returns the Discord DM channel ID for the
-// addressed Scion user, opening the DM channel through Discord when needed.
-// Only the recipient's own linked Discord account is used.
-func (b *DiscordBroker) resolveRecipientDMChannel(ctx context.Context, recipient, recipientID string) (string, error) {
+// resolveRecipientDMChannel returns the Discord DM channel ID and linked
+// Discord user ID for the addressed Scion user, opening the DM channel through
+// Discord when needed. Only the recipient's own linked Discord account is used.
+func (b *DiscordBroker) resolveRecipientDMChannel(ctx context.Context, recipient, recipientID string) (string, string, error) {
 	email := strings.TrimPrefix(recipient, "user:")
 	if email == recipient || email == "" {
-		return "", fmt.Errorf("recipient is not a user")
+		return "", "", fmt.Errorf("recipient is not a user")
 	}
 
 	b.mu.RLock()
@@ -2678,16 +2718,19 @@ func (b *DiscordBroker) resolveRecipientDMChannel(ctx context.Context, recipient
 	b.mu.RUnlock()
 
 	if store == nil {
-		return "", fmt.Errorf("no user mapping store configured")
+		return "", "", fmt.Errorf("no user mapping store configured")
 	}
-	mapping := b.lookupRecipientMapping(ctx, store, email, recipientID)
+	mapping, err := b.lookupRecipientMapping(ctx, store, email, recipientID)
+	if err != nil {
+		return "", "", fmt.Errorf("looking up linked Discord account: %w", err)
+	}
 	if mapping == nil {
-		return "", errNoLinkedDiscordAccount
+		return "", "", errNoLinkedDiscordAccount
 	}
 
 	if createDM == nil {
 		if session == nil {
-			return "", fmt.Errorf("discord session not configured")
+			return "", "", fmt.Errorf("discord session not configured")
 		}
 		createDM = func(discordUserID string) (string, error) {
 			ch, err := session.UserChannelCreate(discordUserID, discordgo.WithContext(ctx))
@@ -2700,12 +2743,12 @@ func (b *DiscordBroker) resolveRecipientDMChannel(ctx context.Context, recipient
 
 	channelID, err := createDM(mapping.DiscordUserID)
 	if err != nil {
-		return "", fmt.Errorf("opening Discord DM channel: %w", err)
+		return "", "", fmt.Errorf("opening Discord DM channel: %w", err)
 	}
 	if channelID == "" {
-		return "", fmt.Errorf("opening Discord DM channel: empty channel ID")
+		return "", "", fmt.Errorf("opening Discord DM channel: empty channel ID")
 	}
-	return channelID, nil
+	return channelID, mapping.DiscordUserID, nil
 }
 
 // isDiscordSnowflake reports whether id has the form of a Discord channel

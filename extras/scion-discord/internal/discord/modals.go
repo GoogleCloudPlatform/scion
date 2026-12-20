@@ -108,6 +108,10 @@ func HandleModalSubmit(
 		respondEphemeral(s, i, "This request has expired or was not found.")
 		return
 	}
+	if reason, ok := checkAskUserBinding(i, pending); !ok {
+		respondEphemeral(s, i, reason)
+		return
+	}
 	if pending.Responded {
 		respondEphemeral(s, i, "This request has already been answered.")
 		return
@@ -125,9 +129,19 @@ func HandleModalSubmit(
 	}
 
 	// Deliver the response to the hub.
+	isDM := isAskUserDMInteraction(i, pending)
 	if deliverInbound != nil {
 		topic := projectkeys.AgentTopic(pending.ProjectID, pending.AgentSlug)
 		recipient := "agent:" + pending.AgentSlug
+
+		metadata := map[string]string{
+			"discord_channel_id": pending.ChannelID,
+			"project_id":         pending.ProjectID,
+			"ask_request_id":     pending.RequestID,
+		}
+		if isDM {
+			metadata["discord_is_dm"] = "true"
+		}
 
 		msg := &messages.StructuredMessage{
 			Version:   messages.Version,
@@ -138,16 +152,24 @@ func HandleModalSubmit(
 			Recipient: recipient,
 			Msg:       responseText,
 			Type:      messages.TypeInstruction,
-			Metadata: map[string]string{
-				"discord_channel_id": pending.ChannelID,
-				"project_id":         pending.ProjectID,
-				"ask_request_id":     pending.RequestID,
-			},
+			Metadata:  metadata,
 		}
 
 		if he := deliverInbound(topic, msg); he != nil {
 			respondEphemeral(s, i, deliveryErrorText(ctx, s, store, log, he, discordUserID, pending.ChannelID, pending.ProjectID))
 			return
+		}
+	}
+	if isDM && store != nil && discordUserID != "" && pending.ChannelID != "" {
+		if err := store.SetConversationContext(ctx, &ConversationContext{
+			DiscordUserID: discordUserID,
+			ProjectID:     pending.ProjectID,
+			AgentSlug:     pending.AgentSlug,
+			LastChannelID: pending.ChannelID,
+			LastMessageAt: time.Now(),
+		}); err != nil {
+			log.Warn("Failed to update conversation context after DM ask-user modal reply",
+				"request_id", pending.RequestID, "error", err)
 		}
 	}
 

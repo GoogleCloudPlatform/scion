@@ -153,14 +153,16 @@ type ProjectAgents struct {
 
 // PendingAskUser represents an ask-user callback awaiting a Discord user response.
 type PendingAskUser struct {
-	RequestID string
-	MessageID string // Discord message snowflake
-	ChannelID string
-	AgentSlug string
-	ProjectID string
-	Choices   []string
-	ExpiresAt time.Time
-	Responded bool
+	RequestID          string
+	MessageID          string // Discord message snowflake
+	ChannelID          string
+	AgentSlug          string
+	ProjectID          string
+	Choices            []string
+	ExpiresAt          time.Time
+	Responded          bool
+	IsDM               bool
+	RecipientDiscordID string
 }
 
 // CallbackLookup maps a short callback ID to its full data payload.
@@ -368,7 +370,9 @@ CREATE TABLE IF NOT EXISTS pending_ask_users (
 	project_id TEXT NOT NULL DEFAULT '',
 	choices TEXT NOT NULL DEFAULT '[]',
 	expires_at TEXT NOT NULL,
-	responded INTEGER NOT NULL DEFAULT 0
+	responded INTEGER NOT NULL DEFAULT 0,
+	is_dm INTEGER NOT NULL DEFAULT 0,
+	recipient_discord_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS callback_lookups (
@@ -405,6 +409,8 @@ func (s *sqliteStore) migrateSchema() {
 	migrations := []string{
 		`ALTER TABLE channel_links ADD COLUMN show_state_changes INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE channel_links ADD COLUMN guild_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE pending_ask_users ADD COLUMN is_dm INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE pending_ask_users ADD COLUMN recipient_discord_id TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, m := range migrations {
 		if _, err := s.db.Exec(m); err != nil {
@@ -810,27 +816,28 @@ func (s *sqliteStore) CreatePendingAskUser(ctx context.Context, req *PendingAskU
 		return fmt.Errorf("marshal choices: %w", err)
 	}
 	const q = `
-INSERT INTO pending_ask_users (request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO pending_ask_users (request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded, is_dm, recipient_discord_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(request_id) DO UPDATE SET
 	message_id=excluded.message_id, channel_id=excluded.channel_id, agent_slug=excluded.agent_slug,
 	project_id=excluded.project_id, choices=excluded.choices, expires_at=excluded.expires_at,
-	responded=excluded.responded`
+	responded=excluded.responded, is_dm=excluded.is_dm, recipient_discord_id=excluded.recipient_discord_id`
 	_, err = s.db.ExecContext(ctx, q,
 		req.RequestID, req.MessageID, req.ChannelID,
 		req.AgentSlug, req.ProjectID, string(choicesJSON),
-		req.ExpiresAt.UTC().Format(time.RFC3339), boolToInt(req.Responded))
+		req.ExpiresAt.UTC().Format(time.RFC3339), boolToInt(req.Responded),
+		boolToInt(req.IsDM), req.RecipientDiscordID)
 	return err
 }
 
 func (s *sqliteStore) GetPendingAskUser(ctx context.Context, requestID string) (*PendingAskUser, error) {
-	const q = `SELECT request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded FROM pending_ask_users WHERE request_id = ?`
+	const q = `SELECT request_id, message_id, channel_id, agent_slug, project_id, choices, expires_at, responded, is_dm, recipient_discord_id FROM pending_ask_users WHERE request_id = ?`
 	row := s.db.QueryRowContext(ctx, q, requestID)
 
 	var p PendingAskUser
 	var choicesJSON, expiresAt string
-	var responded int
-	err := row.Scan(&p.RequestID, &p.MessageID, &p.ChannelID, &p.AgentSlug, &p.ProjectID, &choicesJSON, &expiresAt, &responded)
+	var responded, isDM int
+	err := row.Scan(&p.RequestID, &p.MessageID, &p.ChannelID, &p.AgentSlug, &p.ProjectID, &choicesJSON, &expiresAt, &responded, &isDM, &p.RecipientDiscordID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -845,6 +852,7 @@ func (s *sqliteStore) GetPendingAskUser(ctx context.Context, requestID string) (
 		return nil, fmt.Errorf("parse expires_at: %w", err)
 	}
 	p.Responded = responded != 0
+	p.IsDM = isDM != 0
 	return &p, nil
 }
 
