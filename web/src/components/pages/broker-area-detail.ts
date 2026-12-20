@@ -24,7 +24,8 @@
  * - agents: the projects this broker provides for, with their agents;
  * - health: shown only to a user holding hub.health.read, exactly the set
  *   the health summary endpoint authorizes; also hidden on a 401/403;
- * - configure: shown when the broker's capabilities allow update or delete.
+ * - configure: shown when the broker's capabilities allow update, delete, or
+ *   managing broker approval.
  */
 
 import { LitElement, css, html, nothing } from 'lit';
@@ -46,12 +47,10 @@ import { brokerTypeBadgeStyles } from '../shared/resource-styles.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import {
-  brokerApprovalTooltip,
   brokerPolicyStyles,
   canManageBrokerApproval,
   renderAdminManagedBadge,
   renderPolicyBlockedTag,
-  updateBrokerAdminManaged,
 } from '../shared/broker-policy-badges.js';
 import { showToast } from '../../utils/toast.js';
 import { HEALTH_READ_PERMISSION } from '../../shared/broker-area-filters.js';
@@ -91,7 +90,6 @@ export class ScionPageBrokerAreaDetail extends LitElement {
   @state() private loading = true;
   @state() private error: string | null = null;
   @state() private broker: RuntimeBroker | null = null;
-  @state() private approvalLoading = false;
   @state() private deregisterOpen = false;
   @state() private deregistering = false;
   @state() private deregisterError: string | null = null;
@@ -248,7 +246,7 @@ export class ScionPageBrokerAreaDetail extends LitElement {
 
   private get configureVisible(): boolean {
     const caps = this.broker?._capabilities;
-    return can(caps, 'update') || can(caps, 'delete');
+    return can(caps, 'update') || can(caps, 'delete') || canManageBrokerApproval(this.broker);
   }
 
   private onTabShow(e: CustomEvent<{ name: string }>): void {
@@ -297,22 +295,6 @@ export class ScionPageBrokerAreaDetail extends LitElement {
         return 'danger';
       default:
         return 'neutral';
-    }
-  }
-
-  private async handleToggleApproval(): Promise<void> {
-    if (!this.broker || this.approvalLoading) return;
-    const next = !this.broker.adminManaged;
-    this.approvalLoading = true;
-    try {
-      const updated = await updateBrokerAdminManaged(this.broker.id, next);
-      this.broker = { ...this.broker, ...updated };
-      stateManager.seedBrokers([this.broker]);
-    } catch (err) {
-      console.error('Failed to update broker approval:', err);
-      showToast(err instanceof Error ? err.message : 'Failed to update broker approval', 'danger');
-    } finally {
-      this.approvalLoading = false;
     }
   }
 
@@ -469,7 +451,6 @@ export class ScionPageBrokerAreaDetail extends LitElement {
     }
     const targetLabel = runtimeTargetLabel(broker);
     const canDelete = can(broker._capabilities, 'delete');
-    const showApproval = canManageBrokerApproval(broker);
     const subtitle = [broker.version ? `v${broker.version}` : '', broker.endpoint ?? '']
       .filter((s) => s)
       .join(' · ');
@@ -502,46 +483,19 @@ export class ScionPageBrokerAreaDetail extends LitElement {
           size="small"
         ></scion-status-badge>
         ${subtitle ? html`<div slot="meta" class="header-subtitle">${subtitle}</div>` : nothing}
-        ${showApproval || canDelete
+        ${canDelete
           ? html`
               <div slot="actions" class="header-actions">
-                ${showApproval
-                  ? html`
-                      <sl-tooltip
-                        content=${brokerApprovalTooltip(Boolean(broker.adminManaged))}
-                        hoist
-                      >
-                        <sl-button
-                          size="small"
-                          variant=${broker.adminManaged ? 'default' : 'primary'}
-                          data-testid="broker-approval-action"
-                          ?loading=${this.approvalLoading}
-                          ?disabled=${this.approvalLoading}
-                          @click=${() => this.handleToggleApproval()}
-                        >
-                          <sl-icon
-                            slot="prefix"
-                            name=${broker.adminManaged ? 'shield-x' : 'shield-check'}
-                          ></sl-icon>
-                          ${broker.adminManaged ? 'Revoke' : 'Approve'}
-                        </sl-button>
-                      </sl-tooltip>
-                    `
-                  : nothing}
-                ${canDelete
-                  ? html`
-                      <sl-button
-                        size="small"
-                        variant="danger"
-                        outline
-                        data-testid="broker-deregister-action"
-                        @click=${() => this.openDeregisterDialog()}
-                      >
-                        <sl-icon slot="prefix" name="trash"></sl-icon>
-                        De-register
-                      </sl-button>
-                    `
-                  : nothing}
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  outline
+                  data-testid="broker-deregister-action"
+                  @click=${() => this.openDeregisterDialog()}
+                >
+                  <sl-icon slot="prefix" name="trash"></sl-icon>
+                  De-register
+                </sl-button>
               </div>
             `
           : nothing}

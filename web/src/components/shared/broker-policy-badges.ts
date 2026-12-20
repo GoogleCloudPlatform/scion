@@ -63,28 +63,6 @@ export const brokerPolicyStyles = css`
   .policy-blocked-tag sl-icon {
     font-size: 0.75rem;
   }
-
-  .broker-approval-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-  }
-
-  .broker-card-wrap {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .broker-card-wrap > .resource-card {
-    flex: 1;
-  }
-
-  .broker-card-actions {
-    display: flex;
-    justify-content: flex-end;
-    padding-top: 0.5rem;
-  }
 `;
 
 export function isAdminManagedBrokersExperimentOn(): boolean {
@@ -94,12 +72,6 @@ export function isAdminManagedBrokersExperimentOn(): boolean {
 export function canManageBrokerApproval(broker: RuntimeBroker | null | undefined): boolean {
   if (!broker || !isAdminManagedBrokersExperimentOn()) return false;
   return can(broker._capabilities, 'manage');
-}
-
-export function brokerApprovalTooltip(adminManaged: boolean): string {
-  return adminManaged
-    ? 'Revoke admin-managed status. Under the admin-managed brokers policy, new agents cannot be created on unapproved Runtime Brokers.'
-    : 'Approve as admin-managed so this Runtime Broker is eligible for new agents under the admin-managed brokers policy.';
 }
 
 export function renderAdminManagedBadge(

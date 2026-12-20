@@ -46,6 +46,10 @@ import { showToast } from '../../utils/toast.js';
 import { copyWithToast } from '../../utils/clipboard.js';
 import { navigateTo } from '../../client/navigation.js';
 import { brokerAreaStyles } from '../shared/broker-area-styles.js';
+import {
+  canManageBrokerApproval,
+  updateBrokerAdminManaged,
+} from '../shared/broker-policy-badges.js';
 import { effectiveLimitText, limitSourceLabel } from '../../shared/broker-capacity.js';
 import '../shared/k8s-sa-mappings-editor.js';
 import {
@@ -111,6 +115,9 @@ export class ScionBrokerAreaConfigure extends LitElement {
   @state() private saMappingsSaving = false;
   @state() private saMappingsError: string | null = null;
 
+  @state() private approvalSaving = false;
+  @state() private approvalError: string | null = null;
+
   @state() private unregistering = false;
 
   private formBrokerId = '';
@@ -137,6 +144,12 @@ export class ScionBrokerAreaConfigure extends LitElement {
       .instance-key {
         font-family: var(--scion-font-mono, monospace);
       }
+
+      .management-mode-toggle {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
     `,
   ];
 
@@ -161,6 +174,7 @@ export class ScionBrokerAreaConfigure extends LitElement {
     this.saEmail = b.gcp_host_service_account_email ?? '';
     this.saProject = b.gcp_host_project_id ?? '';
     this.identityError = null;
+    this.approvalError = null;
   }
 
   private resetSettingsForms(): void {
@@ -383,6 +397,65 @@ export class ScionBrokerAreaConfigure extends LitElement {
     }
   }
 
+  private async toggleManagementMode(e: Event): Promise<void> {
+    const b = this.broker;
+    if (!b || this.approvalSaving) return;
+    const target = e.target as (HTMLElement & { checked?: boolean }) | null;
+    const current = Boolean(b.adminManaged);
+    const next = typeof target?.checked === 'boolean' ? target.checked : !current;
+    if (next === current) return;
+    this.approvalSaving = true;
+    this.approvalError = null;
+    try {
+      const updated = await updateBrokerAdminManaged(b.id, next);
+      const merged: RuntimeBroker = { ...b, ...updated };
+      this.dispatchEvent(
+        new CustomEvent<RuntimeBroker>('broker-updated', {
+          detail: merged,
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } catch (err) {
+      if (target) target.checked = current;
+      const msg = err instanceof Error ? err.message : 'Failed to update broker approval';
+      this.approvalError = msg;
+      showToast(msg, 'danger');
+    } finally {
+      this.approvalSaving = false;
+    }
+  }
+
+  private renderManagementMode() {
+    const b = this.broker;
+    if (!b || !canManageBrokerApproval(b)) return nothing;
+    const adminManaged = Boolean(b.adminManaged);
+    return html`
+      <div
+        class="section config-section management-mode-section"
+        data-testid="broker-management-mode"
+      >
+        <div class="section-header"><h2>Admin-managed</h2></div>
+        ${this.approvalError ? html`<div class="form-error">${this.approvalError}</div>` : nothing}
+        <div class="management-mode-toggle">
+          <sl-switch
+            data-testid="broker-approval-toggle"
+            ?checked=${adminManaged}
+            ?disabled=${this.approvalSaving}
+            @sl-change=${(e: Event) => this.toggleManagementMode(e)}
+          >
+            Admin-managed
+          </sl-switch>
+          <p class="tab-note">
+            ${adminManaged
+              ? 'This Runtime Broker is approved as admin-managed and is eligible for new agents under the admin-managed brokers policy.'
+              : 'This Runtime Broker is not admin-managed. Under the admin-managed brokers policy, new agents cannot be created on unapproved Runtime Brokers.'}
+          </p>
+        </div>
+      </div>
+    `;
+  }
+
   private renderIdentity() {
     const b = this.broker;
     if (!b || !this.canUpdate) return nothing;
@@ -590,8 +663,8 @@ export class ScionBrokerAreaConfigure extends LitElement {
   override render() {
     if (!this.broker) return nothing;
     return html`
-      ${this.renderIdentity()} ${this.renderCapacity()} ${this.renderSaMappings()}
-      ${this.renderInstanceConfig()} ${this.renderDangerZone()}
+      ${this.renderIdentity()} ${this.renderManagementMode()} ${this.renderCapacity()}
+      ${this.renderSaMappings()} ${this.renderInstanceConfig()} ${this.renderDangerZone()}
     `;
   }
 }

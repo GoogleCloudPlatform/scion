@@ -309,121 +309,36 @@ describe('scion-page-brokers-area', () => {
     });
   });
 
-  describe('de-register broker action', () => {
-    const OFFLINE_HUB_BROKER = {
+  describe('no per-row action buttons', () => {
+    const MANAGEABLE_BROKER = {
       ...FLAT_K8S,
-      id: 'b-hub-offline',
-      name: 'hub-managed-offline',
+      id: 'b-hub-manageable',
+      name: 'hub-managed-broker',
       status: 'offline' as const,
       connectionState: 'disconnected',
       hostedByThisServer: true,
-      _capabilities: { actions: ['read', 'update', 'delete'] },
-    };
-    const READ_ONLY_BROKER = {
-      ...FLAT_DOCKER,
-      id: 'b-readonly',
-      name: 'readonly-broker',
-      _capabilities: { actions: ['read'] },
+      _capabilities: { actions: ['read', 'update', 'delete', 'manage'] },
     };
 
-    it('gates De-register button on delete capability', async () => {
+    it('renders neither Approve/Revoke nor De-register buttons in table or grid rows', async () => {
       fetchMock.mockImplementation((url: string) => {
         if (url.startsWith('/api/v1/runtime-brokers')) {
-          return jsonResponse({ brokers: [OFFLINE_HUB_BROKER, READ_ONLY_BROKER] });
+          return jsonResponse({ brokers: [MANAGEABLE_BROKER] });
         }
         return jsonResponse({}, 404);
       });
       const root = await mount();
-      expect(
-        row(root, OFFLINE_HUB_BROKER.id)?.querySelector('[data-testid="broker-deregister-action"]')
-      ).not.toBeNull();
-      expect(
-        row(root, READ_ONLY_BROKER.id)?.querySelector('[data-testid="broker-deregister-action"]')
-      ).toBeNull();
-    });
+      expect(row(root, MANAGEABLE_BROKER.id)).not.toBeNull();
+      expect(root.querySelector('[data-testid="broker-deregister-action"]')).toBeNull();
+      expect(root.querySelector('[data-testid="broker-approval-action"]')).toBeNull();
+      expect(root.querySelector('[data-testid="broker-deregister-dialog"]')).toBeNull();
 
-    it('opens confirmation dialog, calls DELETE for offline Hub-managed broker, and refreshes list on 204', async () => {
-      let brokersList = [OFFLINE_HUB_BROKER, READ_ONLY_BROKER];
-      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-        if (
-          url === `/api/v1/runtime-brokers/${OFFLINE_HUB_BROKER.id}` &&
-          init?.method === 'DELETE'
-        ) {
-          brokersList = [READ_ONLY_BROKER];
-          return new Response(null, { status: 204 });
-        }
-        if (url.startsWith('/api/v1/runtime-brokers')) {
-          return jsonResponse({ brokers: brokersList });
-        }
-        return jsonResponse({}, 404);
-      });
-      const root = await mount();
-      const btn = row(root, OFFLINE_HUB_BROKER.id)?.querySelector(
-        '[data-testid="broker-deregister-action"]'
-      ) as HTMLElement;
-      btn.click();
+      const viewToggle = root.querySelector('scion-view-toggle') as HTMLElement;
+      viewToggle.dispatchEvent(new CustomEvent('view-change', { detail: { view: 'grid' } }));
       await (mounted[0] as Page).updateComplete;
-
-      const dialog = root.querySelector(
-        '[data-testid="broker-deregister-dialog"]'
-      ) as HTMLElement & {
-        open: boolean;
-      };
-      expect(dialog.hasAttribute('open')).toBe(true);
-      expect(dialog.textContent).toContain(OFFLINE_HUB_BROKER.name);
-      expect(dialog.textContent).toContain('project provider links');
-      expect(dialog.textContent).toContain('default Runtime Broker');
-
-      const confirmBtn = root.querySelector(
-        '[data-testid="broker-deregister-confirm"]'
-      ) as HTMLElement;
-      confirmBtn.click();
-      await vi.waitFor(async () => {
-        await (mounted[0] as Page).updateComplete;
-        expect(dialog.hasAttribute('open')).toBe(false);
-        expect(row(root, OFFLINE_HUB_BROKER.id)).toBeNull();
-        expect(row(root, READ_ONLY_BROKER.id)).not.toBeNull();
-      });
-
-      const deleteCall = fetchMock.mock.calls.find(
-        ([u, init]) =>
-          u === `/api/v1/runtime-brokers/${OFFLINE_HUB_BROKER.id}` && init?.method === 'DELETE'
-      );
-      expect(deleteCall).toBeDefined();
-    });
-
-    it('surfaces API error inline when DELETE fails and keeps dialog open', async () => {
-      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-        if (
-          url === `/api/v1/runtime-brokers/${OFFLINE_HUB_BROKER.id}` &&
-          init?.method === 'DELETE'
-        ) {
-          return jsonResponse(
-            { error: { code: 'forbidden', message: 'not authorized to delete' } },
-            403
-          );
-        }
-        if (url.startsWith('/api/v1/runtime-brokers')) {
-          return jsonResponse({ brokers: [OFFLINE_HUB_BROKER] });
-        }
-        return jsonResponse({}, 404);
-      });
-      const root = await mount();
-      (
-        row(root, OFFLINE_HUB_BROKER.id)?.querySelector(
-          '[data-testid="broker-deregister-action"]'
-        ) as HTMLElement
-      ).click();
-      await (mounted[0] as Page).updateComplete;
-
-      (root.querySelector('[data-testid="broker-deregister-confirm"]') as HTMLElement).click();
-      await settle(mounted[0] as Page);
-
-      const dialog = root.querySelector('[data-testid="broker-deregister-dialog"]')!;
-      expect(dialog.hasAttribute('open')).toBe(true);
-      expect(dialog.querySelector('.deregister-error')?.textContent).toContain(
-        'not authorized to delete'
-      );
+      expect(root.querySelector('a.broker-row')).not.toBeNull();
+      expect(root.querySelector('[data-testid="broker-deregister-action"]')).toBeNull();
+      expect(root.querySelector('[data-testid="broker-approval-action"]')).toBeNull();
     });
   });
 });
