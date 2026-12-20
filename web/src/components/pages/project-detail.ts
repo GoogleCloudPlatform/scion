@@ -5239,7 +5239,7 @@ export class ScionPageProjectDetail extends LitElement {
         ${agent.taskSummary ? html`<div class="agent-task">${agent.taskSummary}</div>` : ''}
 
         <div class="agent-actions ${this.controls.actionClass}">
-          ${this.controls.renderActions(agent, isLoading, deleting)}
+          ${this.controls.renderActions(agent, isLoading, deleting, 'card')}
         </div>
       </div>
     `;

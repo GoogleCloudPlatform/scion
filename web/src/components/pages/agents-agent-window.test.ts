@@ -2262,8 +2262,9 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
       return banner?.shadowRoot?.querySelector('.title')?.textContent?.trim() ?? '';
     }
 
-    function menus(row: Element | null): number {
-      return row?.querySelectorAll('.agent-more').length ?? 0;
+    function menus(row: Element | null, view: 'list' | 'grid'): number {
+      const selector = view === 'grid' ? '[data-action="delete"]' : '.agent-more';
+      return row?.querySelectorAll(selector).length ?? 0;
     }
 
     /** Whether agent `id` is a row of the current window, and its stored deletion state. */
@@ -2306,8 +2307,12 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         const statsBefore = { ...win.stats };
         const requestsBefore = fake.requests.length;
         const row = rowOf(el, id)!;
-        row.querySelector<HTMLButtonElement>('.agent-more')!.click();
-        await el.updateComplete;
+        if (view === 'list') {
+          row.querySelector<HTMLButtonElement>('.agent-more')!.click();
+          await el.updateComplete;
+        } else {
+          expect(row.querySelector('.agent-more')).toBeNull();
+        }
         expect(row.querySelector('[data-action="delete"]')).toBeTruthy();
         expect(row.querySelector('[data-action="stop"]')).toBeTruthy();
 
@@ -2318,7 +2323,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         expect(shownDeletion(el, id)).toBe('deleting');
         expect(win.items).toHaveLength(rowsBefore);
         expect(await badgeText(rowOf(el, id))).toBe('Deleting…');
-        expect(menus(rowOf(el, id))).toBe(0);
+        expect(menus(rowOf(el, id), view)).toBe(0);
         // Not a dropped row: no chip, unchanged counts, no refresh.
         expect(win.updatesAvailable).toBe(false);
         expect(win.stats).toEqual(statsBefore);
@@ -2326,7 +2331,7 @@ describe('scion-page-agents — agent list window', { timeout: 30_000 }, () => {
         expect(fake.requests.length).toBe(requestsBefore);
         // Other rows keep their actions.
         const other = win.items[1].id;
-        expect(menus(rowOf(el, other))).toBe(1);
+        expect(menus(rowOf(el, other), view)).toBe(1);
         expect(await badgeText(rowOf(el, other))).toBe('');
 
         handleUpdate(`agent.${id}.deleted`, {});

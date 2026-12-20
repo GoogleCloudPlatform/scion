@@ -45,8 +45,9 @@
  * Baselines (Chromium headless shell, one worker):
  * - domElements: measured on BASELINE_COMMIT against the built production
  *   bundle served by serve-dist.mjs; identical on all loads per view,
- *   4x-slowed loads included: grid 2209, list 2238, graph 3081. The
- *   shared agent controls mount secondary actions and the message dialog
+ *   4x-slowed loads included: grid 2282, list 2238, graph 3081. The
+ *   shared agent controls render secondary actions inline on cards and
+ *   mount the More menu on demand in list view; the message dialog mounts
  *   on demand. Display preferences mount once per list or grid; list view
  *   also mounts the graduated column visibility picker (Broker and Task
  *   hidden by default).
@@ -79,7 +80,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { median } from '../lib.mjs';
 import { loadFixture, setupBudgetMocks } from './mock-api.js';
 
-const BASELINE_COMMIT = '8da468b1 + graduated agents column picker';
+const BASELINE_COMMIT = '91026c4e + inline card actions';
 const LOADS = 3;
 const DOM_MARGIN = 10;
 // The page's Date, a few minutes after the fixture's agent times, so
@@ -99,7 +100,7 @@ const VIEWS: ViewBudget[] = [
     view: 'grid',
     selector: '.agent-card',
     expected: 25,
-    baseline: { domElements: 2209, longTasks: 7 },
+    baseline: { domElements: 2282, longTasks: 7 },
   },
   {
     view: 'list',

@@ -2257,7 +2257,8 @@ export class ScionPageAgents extends LitElement {
           ${this.controls.renderActions(
             agent,
             !!this.actionLoading[agent.id],
-            this.deletionLease.isDeleting(agent)
+            this.deletionLease.isDeleting(agent),
+            'card'
           )}
         </div>
       </div>
