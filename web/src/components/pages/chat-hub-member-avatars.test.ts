@@ -172,7 +172,7 @@ describe('chat member rail avatars with no conversation selected', () => {
     expect(av.body).toBe('pip');
     expect(av.finish).toBe('jade');
     expect(av.placement).toBe('rail');
-    expect(av.size).toBe(28);
+    expect(av.size).toBe(36);
     expect(av.state).toBe('idle');
     expect(av.animated).toBe(true);
 
