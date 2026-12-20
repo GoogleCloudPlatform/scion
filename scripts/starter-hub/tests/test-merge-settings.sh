@@ -96,9 +96,14 @@ assert_no_temp_files() {
 # What the deploy script generates: only the keys it owns.
 cat > "$WORK/generated.yaml" <<'EOF'
 schema_version: "1"
-active_profile: local
 server:
   mode: production
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
 telemetry:
   enabled: true
   cloud:
@@ -141,8 +146,10 @@ assert_contains "$WORK/merged.yaml" "default_harness_config: claude" \
     "unrelated operator keys are preserved"
 assert_contains "$WORK/merged.yaml" "provider: gcp" \
     "generated telemetry keys are added"
-assert_contains "$WORK/merged.yaml" "active_profile: local" \
-    "the generated active_profile wins over the stored one"
+assert_contains "$WORK/merged.yaml" "key: local-docker" \
+    "generated server.broker.instances is added"
+assert_contains "$WORK/merged.yaml" "type: docker" \
+    "generated runtime_target.type is added"
 assert_eq "0600" "$(file_mode "$WORK/merged.yaml")" \
     "newly created output file has mode 0600"
 assert_no_temp_files "$WORK" "no temp files left after normal merge"
@@ -164,9 +171,14 @@ assert_eq "0600" "$(file_mode "$WORK/preexisting-0644.yaml")" \
 
 cat > "$WORK/generated-with-preserve.yaml" <<'EOF'
 schema_version: "1"
-active_profile: local
 server:
   mode: debug
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
   message_broker:
     enabled: false
     backend: memory
@@ -250,9 +262,14 @@ assert_contains "$WORK/merged-public-keep.yaml" "https://content.example-usercon
 # When generated sets public_ingress and trusted_proxies, generated wins while keeping content_url.
 cat > "$WORK/generated-public-ingress.yaml" <<'EOF'
 schema_version: "1"
-active_profile: local
 server:
   mode: production
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
   trusted_proxies:
     - "10.128.0.0/20"
     - "130.211.0.0/22"

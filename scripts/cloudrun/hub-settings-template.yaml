@@ -1,6 +1,5 @@
 schema_version: "1"
 image_registry: "__IMAGE_REGISTRY__"
-active_profile: default
 
 server:
   mode: hosted
@@ -23,6 +22,13 @@ server:
   storage:
     provider: gcs
     bucket: "__GCS_BUCKET__"
+  project_storage:
+    backend: nfs
+    nfs:
+      shares:
+        - id: filestore
+          server: "__FILESTORE_IP__"
+          export: "__FILESTORE_EXPORT__"
   secrets:
     backend: gcpsm
     gcp_project_id: "__PROJECT_ID__"
@@ -40,22 +46,16 @@ server:
     enabled: true
     port: 9800
     host: "127.0.0.1"
-    broker_id: "__BROKER_ID__"
-    broker_name: "__BROKER_NAME__"
     auto_provide: true
-
-profiles:
-  default:
-    runtime: cloudrun
-
-runtimes:
-  cloudrun:
-    type: cloudrun
-    cloudrun:
-      project_id: "__PROJECT_ID__"
-      location: "__REGION__"
-      service_account: "__RUNTIME_SA_EMAIL__"
-      network: "__RUNTIME_NETWORK__"
-      subnetwork: "__RUNTIME_SUBNETWORK__"
-      nfs_server: "__FILESTORE_IP__"
-      nfs_export: "__FILESTORE_EXPORT__"
+    instances:
+      - key: cloudrun
+        name: "__BROKER_NAME__"
+        runtime_target:
+          type: cloudrun
+          project_id: "__PROJECT_ID__"
+          region: "__REGION__"
+          service_account: "__RUNTIME_SA_EMAIL__"
+          block_service_account: "__BLOCK_SA_EMAIL__"
+          network: "__RUNTIME_NETWORK__"
+          subnetwork: "__RUNTIME_SUBNETWORK__"
+          credentials_file: "__CLOUDRUN_CREDENTIALS_FILE__"

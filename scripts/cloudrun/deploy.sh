@@ -17,6 +17,8 @@ SERVICE_NAME="${SCION_SERVICE:-scion-hub}"
 SA_NAME="${SCION_SA_NAME:-scion-hub-sa}"
 TRANSPORT_SA_NAME="${SCION_TRANSPORT_SA_NAME:-${SA_NAME}-transport}"
 RUNTIME_SA_NAME="${SCION_RUNTIME_SA_NAME:-scion-agent-runtime-sa}"
+BLOCK_SA_NAME="${SCION_BLOCK_SA_NAME:-${RUNTIME_SA_NAME}-block}"
+CLOUDRUN_CREDENTIALS_FILE="${SCION_CLOUDRUN_CREDENTIALS_FILE:-}"
 REPO="${SCION_REPO:-scion}"
 IMAGE_TAG="${SCION_IMAGE_TAG:-latest}"
 IMAGE_REGISTRY="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}"
@@ -135,11 +137,12 @@ render_settings() {
     -e "s|__GCS_BUCKET__|$(sed_escape "$GCS_BUCKET")|" \
     -e "s|__IAP_AUDIENCE__|$(sed_escape "$IAP_AUDIENCE")|" \
     -e "s|__TRANSPORT_SA_EMAIL__|$(sed_escape "$TRANSPORT_SA_EMAIL")|" \
-    -e "s|__BROKER_ID__|$(sed_escape "$BROKER_ID")|" \
     -e "s|__BROKER_NAME__|$(sed_escape "$BROKER_NAME")|" \
     -e "s|__RUNTIME_SA_EMAIL__|$(sed_escape "$RUNTIME_SA_EMAIL")|" \
+    -e "s|__BLOCK_SA_EMAIL__|$(sed_escape "$BLOCK_SA_EMAIL")|" \
     -e "s|__RUNTIME_NETWORK__|$(sed_escape "$RUNTIME_NETWORK")|" \
     -e "s|__RUNTIME_SUBNETWORK__|$(sed_escape "$RUNTIME_SUBNETWORK")|" \
+    -e "s|__CLOUDRUN_CREDENTIALS_FILE__|$(sed_escape "$CLOUDRUN_CREDENTIALS_FILE")|" \
     -e "s|__FILESTORE_IP__|$(sed_escape "$FILESTORE_IP")|" \
     -e "s|__FILESTORE_EXPORT__|$(sed_escape "$FILESTORE_EXPORT")|" \
     "${SCRIPT_DIR}/hub-settings-template.yaml"
@@ -189,6 +192,7 @@ require_var "SCION_RUNTIME_NETWORK" "$RUNTIME_NETWORK"
 require_var "SCION_RUNTIME_SUBNETWORK" "$RUNTIME_SUBNETWORK"
 require_var "SCION_FILESTORE_IP" "$FILESTORE_IP"
 require_var "SCION_FILESTORE_EXPORT" "$FILESTORE_EXPORT"
+require_var "SCION_CLOUDRUN_CREDENTIALS_FILE" "$CLOUDRUN_CREDENTIALS_FILE"
 case "$HUB_SA_MINTING" in
   true|false) ;;
   *) die "Invalid SCION_HUB_SA_MINTING: '${HUB_SA_MINTING}' (expected: true or false)" ;;
@@ -197,6 +201,7 @@ esac
 SA_EMAIL="${SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 TRANSPORT_SA_EMAIL="${TRANSPORT_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 RUNTIME_SA_EMAIL="${RUNTIME_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
+BLOCK_SA_EMAIL="${BLOCK_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 CLOUDSQL_CONNECTION_NAME="${PROJECT}:${REGION}:${CLOUDSQL_INSTANCE}"
 
 if [[ -z "$DATABASE_URL" ]]; then
@@ -228,6 +233,7 @@ fi
 ensure_service_account "$SA_NAME" "Scion Hub (Cloud Run HA)"
 ensure_service_account "$TRANSPORT_SA_NAME" "Scion transport auth (IAP)"
 ensure_service_account "$RUNTIME_SA_NAME" "Scion agent runtime (Cloud Run Instances)"
+ensure_service_account "$BLOCK_SA_NAME" "Scion agent runtime block (no IAM roles)"
 
 # The hub issues tokens for the service accounts it mints through the IAM
 # Credentials API. Enabling an already-enabled API is a no-op.

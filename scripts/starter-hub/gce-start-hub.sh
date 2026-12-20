@@ -248,9 +248,9 @@ if $FULL_DEPLOY; then
 
     # settings.yaml
     if [[ "${ENABLE_GKE}" == "true" ]]; then
-        ACTIVE_PROFILE="remote"
+        BROKER_INSTANCES_YAML=$'  broker:\n    instances:\n      - key: gke\n        name: GKE\n        runtime_target:\n          type: kubernetes\n          gke: true\n'
     else
-        ACTIVE_PROFILE="local"
+        BROKER_INSTANCES_YAML=$'  broker:\n    instances:\n      - key: local-docker\n        name: Local Docker\n        runtime_target:\n          type: docker\n'
     fi
     SERVER_EXTRA_YAML=""
     if (( ${#TRUSTED_PROXIES_LIST[@]} > 0 )); then
@@ -275,13 +275,12 @@ if $FULL_DEPLOY; then
 
     cat <<SETTINGS_EOF > "$UPLOAD_DIR/scion-settings.yaml"
 schema_version: "1"
-active_profile: ${ACTIVE_PROFILE}
 # Registry the runtime broker pulls agent images from; the Hub does not start
 # its broker without one. SCION_IMAGE_REGISTRY in hub.env takes precedence.
 image_registry: "${IMAGE_REGISTRY}"
 server:
   mode: production
-${SERVER_EXTRA_YAML}telemetry:
+${BROKER_INSTANCES_YAML}${SERVER_EXTRA_YAML}telemetry:
   enabled: true
   cloud:
     enabled: true
