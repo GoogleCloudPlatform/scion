@@ -261,6 +261,10 @@ To streamline the agent creation workflow, project administrators can configure 
 - **Enforced at Creation and Selection**: The Policy Troubleshooter `actAs` evaluation is automatically triggered whenever an agent is created using the project's default service account, or when a user selects the default service account option.
 - **Unauthorized Bypass Prevention**: If a user does not possess `iam.serviceAccounts.actAs` permission on the project's default service account, they are barred from creating agents under that project with the default identity, even if they have full project access.
 
+:::note[GCP identity and harness authentication]
+Assigning a GCP service account (`assign` or `passthrough`) is not a harness auth method choice — it only feeds the final auto-detection step. If a user has a provider API key in their profile, auto-detection picks that key before the assigned service account. To require Vertex AI for the project regardless of user keys, set the project's default harness auth (`scion.io/default-harness-auth`) to `vertex-ai`. See [How a Harness Auth Method Is Chosen](/scion/local/agent-credentials/#how-a-harness-auth-method-is-chosen).
+:::
+
 #### Per-Broker Default Service Accounts
 
 A project can set a default service account per Runtime Broker in the project settings API field `defaultGCPIdentityServiceAccountIDByBroker` (a map of Runtime Broker ID to registered service account ID, stored as the project annotation `scion.io/default-gcp-identity-service-account-id-by-broker`). This rung lets a project assign a broker-specific service account—such as an account listed in a Cloud Run instance's `runtime_target.assignable_service_accounts` or mapped on a Kubernetes Runtime Broker—without changing the project-wide default used by other Runtime Brokers.

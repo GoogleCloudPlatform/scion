@@ -487,6 +487,8 @@ An agent's GCP identity mode decides which Google identity, if any, GCP client l
 | `passthrough` | The pod uses whatever identity the cluster gives it, configured outside Scion. No Kubernetes API token is mounted. The default when no identity is configured (see **No identity configured** below). |
 | `assign` | Uses GKE Workload Identity: the pod runs as a Kubernetes ServiceAccount (KSA) that the operator has bound to the assigned Google service account (GSA). No Kubernetes API token is mounted. Requires a GSA-to-KSA mapping in the broker's settings. |
 
+GCP identity mode (`assign` or `passthrough`) only supplies the pod's Google identity and does not force `vertex-ai` harness auth when a user-scope API key is present; see [How a Harness Auth Method Is Chosen](/scion/local/agent-credentials/#how-a-harness-auth-method-is-chosen).
+
 #### Setup checklist: give agents a GCP identity
 
 An agent on the Kubernetes runtime gets a GSA only when all of the links below are in place. They are held in different places and set by different people, and a missing one usually shows up only at dispatch or inside the pod. Do them in this order for each GSA:
