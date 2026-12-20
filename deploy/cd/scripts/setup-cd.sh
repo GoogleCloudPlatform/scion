@@ -606,6 +606,101 @@ if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
         --service-account="${CD_SA_RESOURCE}" \
         --substitutions="${SUBSTITUTIONS}"
     fi
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      log_warn "Skipping configuration mismatch check for existing Cloud Build Trigger '${TRIGGER_NAME}' (python3 not found on PATH)."
+    else
+      TRIGGER_DESCRIBE_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-cd-trigger-desc-err.XXXXXX")"
+      TRIGGER_DESCRIBE_RC=0
+      EXISTING_TRIGGER_JSON="$(gcloud builds triggers describe "${TRIGGER_NAME}" --region="${REGION}" --project="${PROJECT}" --format=json 2>"${TRIGGER_DESCRIBE_ERR_FILE}")" || TRIGGER_DESCRIBE_RC=$?
+      rm -f -- "${TRIGGER_DESCRIBE_ERR_FILE}"
+      if [[ ${TRIGGER_DESCRIBE_RC} -ne 0 || -z "${EXISTING_TRIGGER_JSON}" ]]; then
+        log_warn "Skipping configuration mismatch check for existing Cloud Build Trigger '${TRIGGER_NAME}' (gcloud builds triggers describe failed or returned empty output)."
+        log_warn "Check manually with: gcloud builds triggers describe '${TRIGGER_NAME}' --region='${REGION}' --project='${PROJECT}' --format=json"
+      else
+        TRIGGER_MISMATCHES="$(python3 -c '
+import json
+import sys
+
+exp_repo_2nd, exp_owner, exp_repo, exp_branch, exp_sa, exp_filename = sys.argv[1:7]
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    print("trigger metadata: failed to parse JSON from gcloud builds triggers describe")
+    sys.exit(0)
+
+mismatches = []
+stb = data.get("sourceToBuild") or {}
+gh = data.get("github") or {}
+rec = data.get("repositoryEventConfig") or {}
+
+if gh.get("pullRequest") or rec.get("pullRequest"):
+    mismatches.append("trigger type: existing trigger is a pull-request trigger (must remain manual)")
+elif data.get("webhookConfig") or data.get("pubsubConfig") or gh.get("push") or rec.get("push"):
+    mismatches.append("trigger type: existing trigger has an automatic event trigger config (must remain manual)")
+elif not stb:
+    mismatches.append("trigger type: existing trigger has no sourceToBuild (expected a manual trigger)")
+
+actual_repo = stb.get("repository") or ""
+actual_uri = (stb.get("uri") or "").rstrip("/")
+
+if exp_repo_2nd:
+    if actual_repo != exp_repo_2nd:
+        if actual_repo:
+            mismatches.append(f"repository: expected \x27{exp_repo_2nd}\x27, found \x27{actual_repo}\x27")
+        elif actual_uri:
+            mismatches.append(f"repository generation: expected 2nd-gen \x27{exp_repo_2nd}\x27, found 1st-gen URI \x27{actual_uri}\x27")
+        else:
+            mismatches.append(f"repository: expected 2nd-gen \x27{exp_repo_2nd}\x27, found none")
+else:
+    exp_uri = f"https://github.com/{exp_owner}/{exp_repo}"
+    norm_uri = actual_uri[:-4] if actual_uri.endswith(".git") else actual_uri
+    if actual_repo:
+        mismatches.append(f"repository generation: expected 1st-gen \x27{exp_uri}\x27, found 2nd-gen \x27{actual_repo}\x27")
+    elif norm_uri != exp_uri:
+        shown_uri = actual_uri or "<none>"
+        mismatches.append(f"repository URI: expected \x27{exp_uri}\x27, found \x27{shown_uri}\x27")
+
+exp_ref = f"refs/heads/{exp_branch}"
+actual_ref = stb.get("ref") or ""
+if stb and actual_ref not in (exp_ref, exp_branch):
+    shown_ref = actual_ref or "<none>"
+    mismatches.append(f"branch ref: expected \x27{exp_ref}\x27, found \x27{shown_ref}\x27")
+
+actual_sa = data.get("serviceAccount") or ""
+if actual_sa != exp_sa:
+    shown_sa = actual_sa or "<default Cloud Build SA>"
+    mismatches.append(f"serviceAccount: expected \x27{exp_sa}\x27, found \x27{shown_sa}\x27")
+
+actual_filename = data.get("filename") or ""
+if actual_filename != exp_filename:
+    shown_filename = actual_filename or "<none>"
+    mismatches.append(f"build config: expected \x27{exp_filename}\x27, found \x27{shown_filename}\x27")
+
+for item in mismatches:
+    print(item)
+' \
+          "${REPOSITORY_2ND_GEN}" "${GITHUB_OWNER}" "${GITHUB_REPO}" \
+          "${TRIGGER_BRANCH}" "${CD_SA_RESOURCE}" "deploy/cd/cloudbuild-gke-cd.yaml" \
+          <<<"${EXISTING_TRIGGER_JSON}")"
+        if [[ -n "${TRIGGER_MISMATCHES}" ]]; then
+          log_warn "Existing Cloud Build Trigger '${TRIGGER_NAME}' has mismatched configuration:"
+          while IFS= read -r MISMATCH_LINE; do
+            [[ -n "${MISMATCH_LINE}" ]] && log_warn "  - ${MISMATCH_LINE}"
+          done <<<"${TRIGGER_MISMATCHES}"
+          log_warn "To recreate it safely while preserving the dedicated CD service account (${CD_SA_EMAIL}), run:"
+          log_warn "  gcloud builds triggers delete '${TRIGGER_NAME}' --region='${REGION}' --project='${PROJECT}'"
+          if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
+            log_warn "  gcloud builds triggers create manual --project='${PROJECT}' --region='${REGION}' --name='${TRIGGER_NAME}' --repository='${REPOSITORY_2ND_GEN}' --branch='${TRIGGER_BRANCH}' --build-config='deploy/cd/cloudbuild-gke-cd.yaml' --service-account='${CD_SA_RESOURCE}' --substitutions='${SUBSTITUTIONS}'"
+          else
+            log_warn "  gcloud builds triggers create manual --project='${PROJECT}' --region='${REGION}' --name='${TRIGGER_NAME}' --repo='https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}' --repo-type='GITHUB' --branch='${TRIGGER_BRANCH}' --build-config='deploy/cd/cloudbuild-gke-cd.yaml' --service-account='${CD_SA_RESOURCE}' --substitutions='${SUBSTITUTIONS}'"
+          fi
+          log_warn "After recreating the trigger, re-run setup-cd.sh to verify the Cloud Scheduler job points to the new trigger ID."
+        else
+          log_info "Cloud Build Trigger '${TRIGGER_NAME}' already exists and matches expected configuration."
+        fi
+      fi
+    fi
   fi
 
   # Dedicated Scheduler SA with least-privilege trigger invocation
@@ -661,6 +756,88 @@ PY
       --message-body="${SCHEDULER_MESSAGE_BODY}" \
       --oauth-service-account-email="${SCHEDULER_SA_EMAIL}" \
       --oauth-token-scope="https://www.googleapis.com/auth/cloud-platform"
+  else
+    if ! command -v python3 >/dev/null 2>&1; then
+      log_warn "Skipping configuration mismatch check for existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' (python3 not found on PATH)."
+    else
+      SCHED_DESCRIBE_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-cd-sched-desc-err.XXXXXX")"
+      SCHED_DESCRIBE_RC=0
+      EXISTING_SCHED_JSON="$(gcloud scheduler jobs describe "${SCHEDULER_JOB_NAME}" --location="${REGION}" --project="${PROJECT}" --format=json 2>"${SCHED_DESCRIBE_ERR_FILE}")" || SCHED_DESCRIBE_RC=$?
+      rm -f -- "${SCHED_DESCRIBE_ERR_FILE}"
+      if [[ ${SCHED_DESCRIBE_RC} -ne 0 || -z "${EXISTING_SCHED_JSON}" ]]; then
+        log_warn "Skipping configuration mismatch check for existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' (gcloud scheduler jobs describe failed or returned empty output)."
+        log_warn "Check manually with: gcloud scheduler jobs describe '${SCHEDULER_JOB_NAME}' --location='${REGION}' --project='${PROJECT}' --format=json"
+      else
+        SCHED_MISMATCHES="$(python3 -c '
+import base64
+import json
+import sys
+
+exp_body, exp_uri, exp_sa, exp_schedule = sys.argv[1:5]
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    print("scheduler metadata: failed to parse JSON from gcloud scheduler jobs describe")
+    sys.exit(0)
+
+mismatches = []
+http_target = data.get("httpTarget") or {}
+
+raw_body = http_target.get("body") or ""
+decoded_body = ""
+if raw_body:
+    try:
+        json.loads(raw_body)
+        decoded_body = raw_body
+    except Exception:
+        try:
+            decoded_body = base64.b64decode(raw_body, validate=True).decode("utf-8")
+        except Exception:
+            decoded_body = "<unreadable body>"
+
+body_matches = False
+try:
+    body_matches = json.loads(decoded_body) == json.loads(exp_body)
+except Exception:
+    body_matches = decoded_body == exp_body
+
+if not body_matches:
+    shown_body = decoded_body or "<empty>"
+    mismatches.append(f"message body: expected \x27{exp_body}\x27, found \x27{shown_body}\x27")
+
+actual_uri = http_target.get("uri") or ""
+if actual_uri != exp_uri:
+    shown_uri = actual_uri or "<none>"
+    mismatches.append(f"target URI: expected \x27{exp_uri}\x27, found \x27{shown_uri}\x27")
+
+actual_sa = (http_target.get("oauthToken") or {}).get("serviceAccountEmail") or ""
+if actual_sa != exp_sa:
+    shown_sa = actual_sa or "<none>"
+    mismatches.append(f"OAuth service account: expected \x27{exp_sa}\x27, found \x27{shown_sa}\x27")
+
+actual_schedule = data.get("schedule") or ""
+if actual_schedule != exp_schedule:
+    shown_schedule = actual_schedule or "<none>"
+    mismatches.append(f"schedule: expected \x27{exp_schedule}\x27, found \x27{shown_schedule}\x27")
+
+for item in mismatches:
+    print(item)
+' \
+          "${SCHEDULER_MESSAGE_BODY}" "${TRIGGER_RUN_URI}" \
+          "${SCHEDULER_SA_EMAIL}" "${SCHEDULE_CRON}" \
+          <<<"${EXISTING_SCHED_JSON}")"
+        if [[ -n "${SCHED_MISMATCHES}" ]]; then
+          log_warn "Existing Cloud Scheduler job '${SCHEDULER_JOB_NAME}' has mismatched configuration:"
+          while IFS= read -r MISMATCH_LINE; do
+            [[ -n "${MISMATCH_LINE}" ]] && log_warn "  - ${MISMATCH_LINE}"
+          done <<<"${SCHED_MISMATCHES}"
+          log_warn "To update it in place, run:"
+          log_warn "  gcloud scheduler jobs update http '${SCHEDULER_JOB_NAME}' --project='${PROJECT}' --location='${REGION}' --schedule='${SCHEDULE_CRON}' --time-zone='Etc/UTC' --uri='${TRIGGER_RUN_URI}' --http-method=POST --update-headers='Content-Type=application/json' --message-body='${SCHEDULER_MESSAGE_BODY}' --oauth-service-account-email='${SCHEDULER_SA_EMAIL}' --oauth-token-scope='https://www.googleapis.com/auth/cloud-platform'"
+        else
+          log_info "Cloud Scheduler job '${SCHEDULER_JOB_NAME}' already exists and matches expected configuration."
+        fi
+      fi
+    fi
   fi
 else
   log_info "Step 5: Skipping Cloud Build Trigger creation (pass --repository or --github-owner/--github-repo to create automatically)."
