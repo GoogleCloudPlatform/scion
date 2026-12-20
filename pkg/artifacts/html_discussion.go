@@ -1263,6 +1263,10 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 		isAppVersion := false
 		if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
 			isAppVersion = true
+		} else if !errors.Is(aerr, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+			return
 		}
 		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx, isAppVersion)
 		if errCode != "" {
@@ -1402,6 +1406,10 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 			isAppVersion := false
 			if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
 				isAppVersion = true
+			} else if !errors.Is(aerr, ErrNotFound) {
+				slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+				return
 			}
 			excerpt := existing.InitialAnchor.Excerpt
 			if existing.Anchor != nil {

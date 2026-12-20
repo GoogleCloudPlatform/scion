@@ -722,3 +722,104 @@ func TestAppHTTP_StoppedOwnerReplayBeyond50Requests(t *testing.T) {
 		})
 	}
 }
+
+func TestIsValidPlainLabel_RejectsUnicodeControlAndFormat(t *testing.T) {
+	invalid := []struct {
+		name string
+		val  string
+	}{
+		{"c0_control", "hello\x07world"},
+		{"del", "hello\x7fworld"},
+		{"c1_nel", "hello\u0085world"},
+		{"c1_apc", "hello\u009fworld"},
+		{"zwsp", "hello\u200bworld"},
+		{"bidi_rlo", "hello\u202eworld"},
+	}
+	for _, tc := range invalid {
+		if isValidPlainLabel(tc.val, 64) {
+			t.Errorf("%s: isValidPlainLabel(%q) = true, want false", tc.name, tc.val)
+		}
+	}
+	for _, okVal := range []string{"Explain variance", "Q4 — Summary", "日本語ラベル"} {
+		if !isValidPlainLabel(okVal, 64) {
+			t.Errorf("isValidPlainLabel(%q) = false, want true", okVal)
+		}
+	}
+}
+
+type getAppVersionErrStore struct {
+	Store
+	err error
+}
+
+func (s *getAppVersionErrStore) GetAppVersion(ctx context.Context, artifactID string, seq int) (*AppVersion, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.Store.GetAppVersion(ctx, artifactID, seq)
+}
+
+func TestHTMLPending_GetAppVersionTransientErrorFailsClosed(t *testing.T) {
+	f, artID := newHTMLPhase3Fixture(t, nil)
+	faultSt := &getAppVersionErrStore{Store: f.store}
+	f.svc.SetStore(faultSt)
+
+	doJSON := func(method, path string, payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return f.do(&userU, method, path, b, map[string]string{"Content-Type": "application/json"})
+	}
+
+	// Create a valid pending item first while GetAppVersion works normally.
+	createRec := doJSON(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		map[string]any{
+			"operationId": uuid.NewString(),
+			"viewedSeq":   1,
+			"anchor":      map[string]any{"kind": "element", "file": "index.html", "tag": "card"},
+			"body":        "Initial comment",
+		})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("seed pending create status = %d body=%s, want 201", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		ID  string `json:"id"`
+		Rev int    `json:"rev"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created pending: %v", err)
+	}
+	if created.ID == "" {
+		t.Fatalf("expected non-empty pending id, body=%s", createRec.Body.String())
+	}
+
+	// Inject a transient DB error on GetAppVersion.
+	faultSt.err = errors.New("transient db failure")
+
+	// 1. handleCreateHTMLPending must fail closed with 500.
+	recCreate := doJSON(http.MethodPost, "/api/v1/artifacts/"+artID+"/html-discussion/pending",
+		map[string]any{
+			"operationId": uuid.NewString(),
+			"viewedSeq":   1,
+			"anchor":      map[string]any{"kind": "element", "file": "index.html", "tag": "card", "excerpt": "secret"},
+			"body":        "Should not bypass app version check",
+		})
+	if recCreate.Code != http.StatusInternalServerError {
+		t.Fatalf("create pending on transient GetAppVersion error: status = %d body=%s, want 500", recCreate.Code, recCreate.Body.String())
+	}
+
+	// 2. handleUpdateHTMLPending must fail closed with 500 when advancing viewedSeq.
+	recUpdate := doJSON(http.MethodPut, "/api/v1/artifacts/"+artID+"/html-discussion/pending/"+created.ID,
+		map[string]any{
+			"expectedRev": created.Rev,
+			"viewedSeq":   1,
+			"tag":         "card",
+			"excerpt":     "secret",
+			"body":        "Updated comment",
+		})
+	if recUpdate.Code != http.StatusInternalServerError {
+		t.Fatalf("update pending on transient GetAppVersion error: status = %d body=%s, want 500", recUpdate.Code, recUpdate.Body.String())
+	}
+}

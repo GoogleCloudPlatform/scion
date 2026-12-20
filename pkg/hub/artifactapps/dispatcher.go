@@ -294,7 +294,17 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 
 	// Verify app version is still enabled.
 	appVer, err := st.GetAppVersionByID(ctx, req.VersionID)
-	if err != nil || appVer.DisabledAt != nil || appVer.OwnerAgentID != targetAgentID {
+	if err != nil {
+		if errors.Is(err, artifacts.ErrNotFound) {
+			_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateCanceled, artifacts.AppErrorAppInvalidated, d.now())
+			d.notifyChanged(req.ID)
+			d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "canceled_invalidated")
+			return nil
+		}
+		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
+		return err
+	}
+	if appVer.DisabledAt != nil || appVer.OwnerAgentID != targetAgentID {
 		_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateCanceled, artifacts.AppErrorAppInvalidated, d.now())
 		d.notifyChanged(req.ID)
 		d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "canceled_invalidated")

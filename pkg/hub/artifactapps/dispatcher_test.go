@@ -348,3 +348,72 @@ func TestDispatcher_DisablementStopsDispatchButKeepsSweepRunning(t *testing.T) {
 		t.Fatalf("expected receipt deleted after 7d, got %v", err)
 	}
 }
+
+type getAppVersionFaultStore struct {
+	artifacts.Store
+	mu  sync.Mutex
+	err error
+}
+
+func (s *getAppVersionFaultStore) GetAppVersionByID(ctx context.Context, versionID string) (*artifacts.AppVersion, error) {
+	s.mu.Lock()
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.GetAppVersionByID(ctx, versionID)
+}
+
+func TestDispatcher_GetAppVersionTransientErrorDefersNotCancels(t *testing.T) {
+	ctx := context.Background()
+	st := openTestArtifactStore(t)
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	artID, verID := seedAppArtifact(t, st, now)
+	req := admitTestReq(t, st, artID, verID, now)
+
+	faultSt := &getAppVersionFaultStore{
+		Store: st,
+		err:   errors.New("transient db timeout"),
+	}
+	ft := &fakeTransport{
+		placement: TargetPlacement{Running: true, Compatible: true, RunID: "run-1", BrokerID: "broker-1"},
+		outcome:   DeliveryOutcome{Kind: DeliveryAccepted},
+	}
+	disp := NewDispatcher(Deps{
+		ArtifactStore:  func() artifacts.Store { return faultSt },
+		FeatureEnabled: func() bool { return true },
+		Transport:      ft,
+		Now:            func() time.Time { return now },
+	})
+
+	// Transient DB error on GetAppVersionByID must defer, NOT permanently cancel.
+	if err := disp.DispatchEligibleOnce(ctx); err == nil {
+		t.Fatalf("expected transient error from DispatchEligibleOnce, got nil")
+	}
+	after, err := st.GetAppRequest(ctx, artID, req.ID)
+	if err != nil {
+		t.Fatalf("GetAppRequest after transient error: %v", err)
+	}
+	if after.State != artifacts.AppRequestStateQueued {
+		t.Fatalf("state after transient GetAppVersionByID error = %q, want %q", after.State, artifacts.AppRequestStateQueued)
+	}
+	if after.ErrorCode != "" {
+		t.Fatalf("errorCode after transient error = %q, want empty", after.ErrorCode)
+	}
+	if len(ft.dispatched) != 0 {
+		t.Fatalf("expected 0 dispatches on transient error, got %d", len(ft.dispatched))
+	}
+
+	// Once transient error clears and backoff elapses, dispatch succeeds.
+	faultSt.mu.Lock()
+	faultSt.err = nil
+	faultSt.mu.Unlock()
+	now = now.Add(defaultDeferBackoff + time.Second)
+	if err := disp.DispatchEligibleOnce(ctx); err != nil {
+		t.Fatalf("DispatchEligibleOnce retry: %v", err)
+	}
+	if len(ft.dispatched) != 1 {
+		t.Fatalf("expected 1 dispatch after recovery, got %d", len(ft.dispatched))
+	}
+}
