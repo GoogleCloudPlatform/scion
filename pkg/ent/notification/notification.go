@@ -52,6 +52,8 @@ const (
 	FieldVersionSeq = "version_seq"
 	// FieldCommentIndex holds the string denoting the comment_index field in the database.
 	FieldCommentIndex = "comment_index"
+	// FieldActivitySince holds the string denoting the activity_since field in the database.
+	FieldActivitySince = "activity_since"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// Table holds the table name of the notification in the database.
@@ -80,6 +82,7 @@ var Columns = []string{
 	FieldExcerpt,
 	FieldVersionSeq,
 	FieldCommentIndex,
+	FieldActivitySince,
 	FieldCreated,
 }
 
@@ -229,6 +232,11 @@ func ByVersionSeq(opts ...sql.OrderTermOption) OrderOption {
 // ByCommentIndex orders the results by the comment_index field.
 func ByCommentIndex(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCommentIndex, opts...).ToFunc()
+}
+
+// ByActivitySince orders the results by the activity_since field.
+func ByActivitySince(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldActivitySince, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

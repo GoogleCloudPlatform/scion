@@ -334,6 +334,26 @@ func (_u *NotificationUpdate) ClearCommentIndex() *NotificationUpdate {
 	return _u
 }
 
+// SetActivitySince sets the "activity_since" field.
+func (_u *NotificationUpdate) SetActivitySince(v time.Time) *NotificationUpdate {
+	_u.mutation.SetActivitySince(v)
+	return _u
+}
+
+// SetNillableActivitySince sets the "activity_since" field if the given value is not nil.
+func (_u *NotificationUpdate) SetNillableActivitySince(v *time.Time) *NotificationUpdate {
+	if v != nil {
+		_u.SetActivitySince(*v)
+	}
+	return _u
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (_u *NotificationUpdate) ClearActivitySince() *NotificationUpdate {
+	_u.mutation.ClearActivitySince()
+	return _u
+}
+
 // Mutation returns the NotificationMutation object of the builder.
 func (_u *NotificationUpdate) Mutation() *NotificationMutation {
 	return _u.mutation
@@ -482,6 +502,12 @@ func (_u *NotificationUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.CommentIndexCleared() {
 		_spec.ClearField(notification.FieldCommentIndex, field.TypeInt)
+	}
+	if value, ok := _u.mutation.ActivitySince(); ok {
+		_spec.SetField(notification.FieldActivitySince, field.TypeTime, value)
+	}
+	if _u.mutation.ActivitySinceCleared() {
+		_spec.ClearField(notification.FieldActivitySince, field.TypeTime)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -808,6 +834,26 @@ func (_u *NotificationUpdateOne) ClearCommentIndex() *NotificationUpdateOne {
 	return _u
 }
 
+// SetActivitySince sets the "activity_since" field.
+func (_u *NotificationUpdateOne) SetActivitySince(v time.Time) *NotificationUpdateOne {
+	_u.mutation.SetActivitySince(v)
+	return _u
+}
+
+// SetNillableActivitySince sets the "activity_since" field if the given value is not nil.
+func (_u *NotificationUpdateOne) SetNillableActivitySince(v *time.Time) *NotificationUpdateOne {
+	if v != nil {
+		_u.SetActivitySince(*v)
+	}
+	return _u
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (_u *NotificationUpdateOne) ClearActivitySince() *NotificationUpdateOne {
+	_u.mutation.ClearActivitySince()
+	return _u
+}
+
 // Mutation returns the NotificationMutation object of the builder.
 func (_u *NotificationUpdateOne) Mutation() *NotificationMutation {
 	return _u.mutation
@@ -986,6 +1032,12 @@ func (_u *NotificationUpdateOne) sqlSave(ctx context.Context) (_node *Notificati
 	}
 	if _u.mutation.CommentIndexCleared() {
 		_spec.ClearField(notification.FieldCommentIndex, field.TypeInt)
+	}
+	if value, ok := _u.mutation.ActivitySince(); ok {
+		_spec.SetField(notification.FieldActivitySince, field.TypeTime, value)
+	}
+	if _u.mutation.ActivitySinceCleared() {
+		_spec.ClearField(notification.FieldActivitySince, field.TypeTime)
 	}
 	_node = &Notification{config: _u.config}
 	_spec.Assign = _node.assignValues

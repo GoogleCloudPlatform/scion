@@ -114,6 +114,12 @@ func (Notification) Fields() []ent.Field {
 		field.Int("comment_index").
 			Optional().
 			Nillable(),
+		// activity_since anchors a per-period status notification to the watched
+		// agent's agents.activity_since timestamp for that period. NULL for
+		// non-per-period statuses, user/resource notices, and pre-upgrade rows.
+		field.Time("activity_since").
+			Optional().
+			Nillable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),
@@ -129,6 +135,14 @@ func (Notification) Indexes() []ent.Index {
 		// queries filtering on subscriber_type + created WHERE dispatched = false.
 		index.Fields("subscriber_type", "created").
 			Annotations(entsql.IndexWhere("dispatched = false")),
+		// Partial unique index guaranteeing at most one per-period notification
+		// per (subscriber, agent, status, activity_since) across hub replicas.
+		// Rows with activity_since IS NULL (non-per-period statuses, user/resource
+		// notices, legacy rows) are excluded.
+		index.Fields("subscriber_type", "subscriber_id", "agent_id", "status", "activity_since").
+			StorageKey("notification_period_dedupe_unique").
+			Unique().
+			Annotations(entsql.IndexWhere("activity_since IS NOT NULL")),
 	}
 }
 

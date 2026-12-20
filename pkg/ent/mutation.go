@@ -103824,6 +103824,7 @@ type NotificationMutation struct {
 	addversion_seq       *int
 	comment_index        *int
 	addcomment_index     *int
+	activity_since       *time.Time
 	created              *time.Time
 	clearedFields        map[string]struct{}
 	done                 bool
@@ -104720,6 +104721,55 @@ func (m *NotificationMutation) ResetCommentIndex() {
 	delete(m.clearedFields, notification.FieldCommentIndex)
 }
 
+// SetActivitySince sets the "activity_since" field.
+func (m *NotificationMutation) SetActivitySince(t time.Time) {
+	m.activity_since = &t
+}
+
+// ActivitySince returns the value of the "activity_since" field in the mutation.
+func (m *NotificationMutation) ActivitySince() (r time.Time, exists bool) {
+	v := m.activity_since
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActivitySince returns the old "activity_since" field's value of the Notification entity.
+// If the Notification object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *NotificationMutation) OldActivitySince(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActivitySince is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActivitySince requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActivitySince: %w", err)
+	}
+	return oldValue.ActivitySince, nil
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (m *NotificationMutation) ClearActivitySince() {
+	m.activity_since = nil
+	m.clearedFields[notification.FieldActivitySince] = struct{}{}
+}
+
+// ActivitySinceCleared returns if the "activity_since" field was cleared in this mutation.
+func (m *NotificationMutation) ActivitySinceCleared() bool {
+	_, ok := m.clearedFields[notification.FieldActivitySince]
+	return ok
+}
+
+// ResetActivitySince resets all changes to the "activity_since" field.
+func (m *NotificationMutation) ResetActivitySince() {
+	m.activity_since = nil
+	delete(m.clearedFields, notification.FieldActivitySince)
+}
+
 // SetCreated sets the "created" field.
 func (m *NotificationMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -104790,7 +104840,7 @@ func (m *NotificationMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *NotificationMutation) Fields() []string {
-	fields := make([]string, 0, 20)
+	fields := make([]string, 0, 21)
 	if m.subscription_id != nil {
 		fields = append(fields, notification.FieldSubscriptionID)
 	}
@@ -104848,6 +104898,9 @@ func (m *NotificationMutation) Fields() []string {
 	if m.comment_index != nil {
 		fields = append(fields, notification.FieldCommentIndex)
 	}
+	if m.activity_since != nil {
+		fields = append(fields, notification.FieldActivitySince)
+	}
 	if m.created != nil {
 		fields = append(fields, notification.FieldCreated)
 	}
@@ -104897,6 +104950,8 @@ func (m *NotificationMutation) Field(name string) (ent.Value, bool) {
 		return m.VersionSeq()
 	case notification.FieldCommentIndex:
 		return m.CommentIndex()
+	case notification.FieldActivitySince:
+		return m.ActivitySince()
 	case notification.FieldCreated:
 		return m.Created()
 	}
@@ -104946,6 +105001,8 @@ func (m *NotificationMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldVersionSeq(ctx)
 	case notification.FieldCommentIndex:
 		return m.OldCommentIndex(ctx)
+	case notification.FieldActivitySince:
+		return m.OldActivitySince(ctx)
 	case notification.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -105090,6 +105147,13 @@ func (m *NotificationMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetCommentIndex(v)
 		return nil
+	case notification.FieldActivitySince:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActivitySince(v)
+		return nil
 	case notification.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -105175,6 +105239,9 @@ func (m *NotificationMutation) ClearedFields() []string {
 	if m.FieldCleared(notification.FieldCommentIndex) {
 		fields = append(fields, notification.FieldCommentIndex)
 	}
+	if m.FieldCleared(notification.FieldActivitySince) {
+		fields = append(fields, notification.FieldActivitySince)
+	}
 	return fields
 }
 
@@ -105197,6 +105264,9 @@ func (m *NotificationMutation) ClearField(name string) error {
 		return nil
 	case notification.FieldCommentIndex:
 		m.ClearCommentIndex()
+		return nil
+	case notification.FieldActivitySince:
+		m.ClearActivitySince()
 		return nil
 	}
 	return fmt.Errorf("unknown Notification nullable field %s", name)
@@ -105262,6 +105332,9 @@ func (m *NotificationMutation) ResetField(name string) error {
 		return nil
 	case notification.FieldCommentIndex:
 		m.ResetCommentIndex()
+		return nil
+	case notification.FieldActivitySince:
+		m.ResetActivitySince()
 		return nil
 	case notification.FieldCreated:
 		m.ResetCreated()

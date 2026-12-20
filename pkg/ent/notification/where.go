@@ -150,6 +150,11 @@ func CommentIndex(v int) predicate.Notification {
 	return predicate.Notification(sql.FieldEQ(FieldCommentIndex, v))
 }
 
+// ActivitySince applies equality check predicate on the "activity_since" field. It's identical to ActivitySinceEQ.
+func ActivitySince(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldActivitySince, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Notification {
 	return predicate.Notification(sql.FieldEQ(FieldCreated, v))
@@ -1133,6 +1138,56 @@ func CommentIndexIsNil() predicate.Notification {
 // CommentIndexNotNil applies the NotNil predicate on the "comment_index" field.
 func CommentIndexNotNil() predicate.Notification {
 	return predicate.Notification(sql.FieldNotNull(FieldCommentIndex))
+}
+
+// ActivitySinceEQ applies the EQ predicate on the "activity_since" field.
+func ActivitySinceEQ(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldEQ(FieldActivitySince, v))
+}
+
+// ActivitySinceNEQ applies the NEQ predicate on the "activity_since" field.
+func ActivitySinceNEQ(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldNEQ(FieldActivitySince, v))
+}
+
+// ActivitySinceIn applies the In predicate on the "activity_since" field.
+func ActivitySinceIn(vs ...time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldIn(FieldActivitySince, vs...))
+}
+
+// ActivitySinceNotIn applies the NotIn predicate on the "activity_since" field.
+func ActivitySinceNotIn(vs ...time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldNotIn(FieldActivitySince, vs...))
+}
+
+// ActivitySinceGT applies the GT predicate on the "activity_since" field.
+func ActivitySinceGT(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldGT(FieldActivitySince, v))
+}
+
+// ActivitySinceGTE applies the GTE predicate on the "activity_since" field.
+func ActivitySinceGTE(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldGTE(FieldActivitySince, v))
+}
+
+// ActivitySinceLT applies the LT predicate on the "activity_since" field.
+func ActivitySinceLT(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldLT(FieldActivitySince, v))
+}
+
+// ActivitySinceLTE applies the LTE predicate on the "activity_since" field.
+func ActivitySinceLTE(v time.Time) predicate.Notification {
+	return predicate.Notification(sql.FieldLTE(FieldActivitySince, v))
+}
+
+// ActivitySinceIsNil applies the IsNil predicate on the "activity_since" field.
+func ActivitySinceIsNil() predicate.Notification {
+	return predicate.Notification(sql.FieldIsNull(FieldActivitySince))
+}
+
+// ActivitySinceNotNil applies the NotNil predicate on the "activity_since" field.
+func ActivitySinceNotNil() predicate.Notification {
+	return predicate.Notification(sql.FieldNotNull(FieldActivitySince))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

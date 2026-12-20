@@ -145,12 +145,13 @@ func entNotifToStore(e *ent.Notification) *store.Notification {
 		DispatchReason:   e.DispatchReason,
 		NextAttemptAt:    e.NextAttemptAt,
 
-		Kind:         e.Kind,
-		ResourceType: e.ResourceType,
-		ResourceID:   e.ResourceID,
-		Excerpt:      e.Excerpt,
-		VersionSeq:   e.VersionSeq,
-		CommentIndex: e.CommentIndex,
+		Kind:          e.Kind,
+		ResourceType:  e.ResourceType,
+		ResourceID:    e.ResourceID,
+		Excerpt:       e.Excerpt,
+		VersionSeq:    e.VersionSeq,
+		CommentIndex:  e.CommentIndex,
+		ActivitySince: e.ActivitySince,
 	}
 }
 
@@ -413,6 +414,12 @@ func (s *NotificationStore) CreateNotification(ctx context.Context, notif *store
 		notif.CreatedAt = time.Now()
 	}
 
+	var activitySince *time.Time
+	if notif.ActivitySince != nil && !notif.ActivitySince.IsZero() {
+		t := notif.ActivitySince.UTC()
+		activitySince = &t
+	}
+
 	_, err = s.client.Notification.Create().
 		SetID(id).
 		SetSubscriptionID(subUID).
@@ -433,6 +440,7 @@ func (s *NotificationStore) CreateNotification(ctx context.Context, notif *store
 		SetExcerpt(notif.Excerpt).
 		SetNillableVersionSeq(notif.VersionSeq).
 		SetNillableCommentIndex(notif.CommentIndex).
+		SetNillableActivitySince(activitySince).
 		Save(ctx)
 	if err != nil {
 		return mapError(err)

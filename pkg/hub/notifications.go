@@ -291,15 +291,29 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 		// another agent's:
 		//   - For IDLE, COMPLETED, WAITING_FOR_INPUT, QUOTA_EXHAUSTED,
 		//     HARNESS_ERROR, STALLED, and DEGENERATE_OUTPUT, the stored agent
-		//     row is authoritative: a new period notifies only when the current
-		//     row is running, its activity matches matchStatus, and its
-		//     activity_since is strictly after the agent's last notification on
-		//     this subscription. Heartbeats and stale same-period re-reports
-		//     (even if delivered after an intermediate working event or a Hub
-		//     restart) remain deduplicated.
+		//     row is authoritative: we anchor the notification to the agent's
+		//     persisted activity_since timestamp and compare anchors rather
+		//     than notifications.created (immune to clock skew), backed by a
+		//     partial unique index on (subscriber_type, subscriber_id,
+		//     agent_id, status, activity_since) across hub replicas. Legacy
+		//     rows with activity_since == nil fall back to CreatedAt.
 		//   - Every other trigger (LIMITS_EXCEEDED, BLOCKED, OFFLINE, ERROR,
 		//     SUSPENDED, STOPPED, ...) keeps status-based deduplication against
 		//     the agent's previous notification on this subscription.
+		isPerPeriod := isPerPeriodNotificationStatus(matchStatus)
+		var periodAnchor *time.Time
+		if isPerPeriod {
+			a := nd.loadWatchedAgent(ctx, statusEvt.AgentID, &watchedAgent, &watchedLoaded)
+			if a != nil &&
+				strings.EqualFold(a.Phase, string(state.PhaseRunning)) &&
+				strings.EqualFold(a.Activity, matchStatus) &&
+				a.ActivitySince != nil &&
+				!a.ActivitySince.IsZero() {
+				t := a.ActivitySince.UTC()
+				periodAnchor = &t
+			}
+		}
+
 		lastNotif, err := nd.store.GetLastNotification(ctx, sub.ID, statusEvt.AgentID)
 		if err != nil {
 			nd.log.Error("Failed to get last notification",
@@ -307,8 +321,7 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 			continue
 		}
 		if lastNotif != nil && strings.EqualFold(lastNotif.Status, matchStatus) {
-			if !isPerPeriodNotificationStatus(matchStatus) ||
-				!nd.activityEnteredAfter(ctx, statusEvt.AgentID, matchStatus, lastNotif.CreatedAt, &watchedAgent, &watchedLoaded) {
+			if !isPerPeriod || !perPeriodShouldNotify(periodAnchor, lastNotif) {
 				seen[dedupeKey] = true
 				continue
 			}
@@ -316,7 +329,7 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 
 		seen[dedupeKey] = true
 		dispatched = true
-		nd.storeAndDispatch(ctx, sub, statusEvt)
+		nd.storeAndDispatch(ctx, sub, statusEvt, watchedAgent, watchedLoaded, periodAnchor)
 	}
 	if dispatched &&
 		state.Phase(statusEvt.Phase) != state.PhaseStarting &&
@@ -533,20 +546,17 @@ func isPerPeriodNotificationStatus(status string) bool {
 	}
 }
 
-func (nd *NotificationDispatcher) activityEnteredAfter(
-	ctx context.Context,
-	agentID string,
-	matchStatus string,
-	notifCreatedAt time.Time,
-	cached **store.Agent,
-	loaded *bool,
-) bool {
-	a := nd.loadWatchedAgent(ctx, agentID, cached, loaded)
-	return a != nil &&
-		strings.EqualFold(a.Phase, string(state.PhaseRunning)) &&
-		strings.EqualFold(a.Activity, matchStatus) &&
-		a.ActivitySince != nil &&
-		a.ActivitySince.After(notifCreatedAt)
+func perPeriodShouldNotify(periodAnchor *time.Time, lastNotif *store.Notification) bool {
+	if periodAnchor == nil {
+		// Agent is no longer running in matchStatus, or has nil/zero ActivitySince.
+		return false
+	}
+	if lastNotif.ActivitySince != nil && !lastNotif.ActivitySince.IsZero() {
+		// Authoritative anchor comparison (clock-skew immune).
+		return !periodAnchor.Equal(lastNotif.ActivitySince.UTC())
+	}
+	// Rolling-upgrade fallback for legacy rows written before activity_since existed.
+	return periodAnchor.After(lastNotif.CreatedAt)
 }
 
 // pendingDeletedNotification is one DELETED notification resolved before an
@@ -651,7 +661,14 @@ func (nd *NotificationDispatcher) deliverDeletedNotification(ctx context.Context
 }
 
 // storeAndDispatch creates a notification record and dispatches it to the subscriber.
-func (nd *NotificationDispatcher) storeAndDispatch(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent) {
+func (nd *NotificationDispatcher) storeAndDispatch(
+	ctx context.Context,
+	sub *store.NotificationSubscription,
+	evt AgentStatusEvent,
+	watchedAgent *store.Agent,
+	watchedLoaded bool,
+	periodAnchor *time.Time,
+) {
 	ctx, span := tracer.Start(ctx, "hub.notification.dispatch")
 	defer span.End()
 	span.SetAttributes(
@@ -659,17 +676,26 @@ func (nd *NotificationDispatcher) storeAndDispatch(ctx context.Context, sub *sto
 		attribute.String("scion.agent.id", evt.AgentID),
 	)
 
-	agent, err := nd.store.GetAgent(ctx, evt.AgentID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			nd.log.Debug("Skipping notification for deleted agent",
-				"subscriptionID", sub.ID, "agent_id", evt.AgentID,
-				"status", strings.ToUpper(notificationEventStatus(evt)))
+	var agent *store.Agent
+	if watchedLoaded {
+		agent = watchedAgent
+		if agent == nil {
 			return
 		}
-		nd.log.Error("Failed to get agent for notification",
-			"agent_id", evt.AgentID, "error", err)
-		return
+	} else {
+		var err error
+		agent, err = nd.store.GetAgent(ctx, evt.AgentID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				nd.log.Debug("Skipping notification for deleted agent",
+					"subscriptionID", sub.ID, "agent_id", evt.AgentID,
+					"status", strings.ToUpper(notificationEventStatus(evt)))
+				return
+			}
+			nd.log.Error("Failed to get agent for notification",
+				"agent_id", evt.AgentID, "error", err)
+			return
+		}
 	}
 	if deletedOrDeleteHeld(agent) {
 		nd.log.Debug("Skipping notification for deleted or deleting agent",
@@ -704,7 +730,7 @@ func (nd *NotificationDispatcher) storeAndDispatch(ctx context.Context, sub *sto
 		return
 	}
 
-	nd.storeAndDispatchMessage(ctx, sub, evt, agent, message)
+	nd.storeAndDispatchMessageWithAnchor(ctx, sub, evt, agent, message, periodAnchor)
 }
 
 // storeAndDispatchForAgent persists a notification for evt and dispatches it
@@ -763,7 +789,11 @@ func notificationEventStatus(evt AgentStatusEvent) string {
 // storeAndDispatchMessage is storeAndDispatchForAgent with the notification
 // text given by the caller.
 func (nd *NotificationDispatcher) storeAndDispatchMessage(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, agent *store.Agent, message string) {
-	notif := nd.storeNotification(ctx, sub, evt, message)
+	nd.storeAndDispatchMessageWithAnchor(ctx, sub, evt, agent, message, nil)
+}
+
+func (nd *NotificationDispatcher) storeAndDispatchMessageWithAnchor(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, agent *store.Agent, message string, periodAnchor *time.Time) {
+	notif := nd.storeNotificationWithAnchor(ctx, sub, evt, message, periodAnchor)
 	if notif == nil {
 		return
 	}
@@ -773,6 +803,10 @@ func (nd *NotificationDispatcher) storeAndDispatchMessage(ctx context.Context, s
 // storeNotification persists a notification row for evt with message and
 // returns it, or nil if the store write failed.
 func (nd *NotificationDispatcher) storeNotification(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, message string) *store.Notification {
+	return nd.storeNotificationWithAnchor(ctx, sub, evt, message, nil)
+}
+
+func (nd *NotificationDispatcher) storeNotificationWithAnchor(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, message string, periodAnchor *time.Time) *store.Notification {
 	effectiveStatus := notificationEventStatus(evt)
 
 	notif := &store.Notification{
@@ -785,9 +819,17 @@ func (nd *NotificationDispatcher) storeNotification(ctx context.Context, sub *st
 		Status:         strings.ToUpper(effectiveStatus),
 		Message:        message,
 		CreatedAt:      time.Now(),
+		ActivitySince:  periodAnchor,
 	}
 
 	if err := nd.store.CreateNotification(ctx, notif); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			nd.log.Debug("Skipping duplicate per-period notification already persisted by another replica",
+				"subscriptionID", sub.ID, "agent_id", evt.AgentID,
+				"subscriber", sub.SubscriberType+":"+sub.SubscriberID,
+				"status", notif.Status, "activity_since", notif.ActivitySince)
+			return nil
+		}
 		nd.log.Error("Failed to create notification",
 			"subscriptionID", sub.ID, "agent_id", evt.AgentID, "error", err)
 		return nil
