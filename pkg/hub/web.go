@@ -41,6 +41,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/httpcompress"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
@@ -1171,6 +1172,19 @@ func (ws *WebServer) adminEmails() []string {
 // that reports whether hub.conduit is on (the hub Server).
 type conduitEnabledProvider interface {
 	ConduitEnabled() bool
+}
+
+// experimentEnabledProvider is implemented by *Server (wired via
+// SetAccessSettingsProvider) for synchronous server-side experiment checks.
+type experimentEnabledProvider interface {
+	experimentEnabled(name string) bool
+}
+
+// voiceModeEnabled reports whether hub.voice_mode is enabled server-side.
+// Defaults to false (fail-closed) when no experiment provider is configured.
+func (ws *WebServer) voiceModeEnabled() bool {
+	p, ok := ws.accessSettings.(experimentEnabledProvider)
+	return ok && p.experimentEnabled(experiments.VoiceMode)
 }
 
 // publishConduitAuthzChanged announces a committed change that may revoke
@@ -2362,6 +2376,12 @@ func (ws *WebServer) detectWebAssets() bool {
 // session. Static assets keep their own headers (see serveStaticAsset).
 const perUserPageCacheControl = "no-store"
 
+// isPreAuthSPARoute reports whether path is a pre-auth or first-run setup
+// SPA page that must never receive microphone permissions.
+func isPreAuthSPARoute(path string) bool {
+	return path == "/login" || path == "/invite" || path == "/onboarding"
+}
+
 // spaHandler returns the SPA shell HTML for any route not matched by other handlers.
 func (ws *WebServer) spaHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -2396,6 +2416,11 @@ func (ws *WebServer) spaHandler() http.HandlerFunc {
 		setShellReportHeaders(w.Header())
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", perUserPageCacheControl)
+		if getWebSessionUser(r.Context()) != nil &&
+			!isPreAuthSPARoute(r.URL.Path) &&
+			ws.voiceModeEnabled() {
+			w.Header().Set("Permissions-Policy", webVoicePermissionsPolicy)
+		}
 		w.WriteHeader(http.StatusOK)
 
 		if ws.shellTmpl == nil {
@@ -5302,6 +5327,11 @@ func sessionString(session *sessions.Session, key string) string {
 // untrustedContentPermissionsPolicy replaces it on user- and agent-written
 // content and must deny everything this one denies.
 const webPermissionsPolicy = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+
+// webVoicePermissionsPolicy is emitted only on authenticated, non-pre-auth
+// top-level SPA shell HTML responses when hub.voice_mode is enabled
+// server-side. Every directive other than microphone stays denied.
+const webVoicePermissionsPolicy = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(self), payment=(), usb=()"
 
 // securityHeadersMiddleware adds security headers to all responses. Each
 // response gets its own script nonce (see web_csp.go); the SPA shell reads

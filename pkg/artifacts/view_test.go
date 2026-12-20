@@ -356,3 +356,51 @@ func TestViewRefusesFailedRemoteRows(t *testing.T) {
 		t.Errorf("failed remote row: %d, want 404", rec.Code)
 	}
 }
+
+// TestArtifactPermissionsPolicyDeniesMicrophone verifies that every artifact
+// response surface explicitly emits Permissions-Policy with microphone=() so
+// artifact responses never rely on inheriting Hub middleware headers.
+func TestArtifactPermissionsPolicyDeniesMicrophone(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.svc.SetViewKey(testViewKey)
+	files := bundle{
+		"index.html": []byte("<html><body>hello</body></html>"),
+		"notes.md":   []byte("# Notes\n\nSome {++added++} text.\n"),
+	}
+	pub := f.publishBundle(agentA, "/api/v1/artifacts", files.manifest("index.html"), files)
+	view, code := f.mintView(&agentA, pub.Artifact.ID, 1)
+	if code != http.StatusOK {
+		t.Fatalf("mintView: %d", code)
+	}
+	capPrefix := strings.TrimSuffix(view.URL, "index.html")
+
+	cases := []struct {
+		name   string
+		caller *principal
+		method string
+		path   string
+	}{
+		{"raw view GET", nil, http.MethodGet, capPrefix + "index.html"},
+		{"markdown view GET", nil, http.MethodGet, capPrefix + "notes.md"},
+		{"markdown view HEAD", nil, http.MethodHead, capPrefix + "notes.md"},
+		{"direct file read", &agentA, http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/files/notes.md"},
+		{"resolved file read", &agentA, http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/files/notes.md?resolve=accept"},
+		{"archive download", &agentA, http.MethodGet, "/api/v1/artifacts/" + pub.Artifact.ID + "/versions/1/archive"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := f.do(tc.caller, tc.method, tc.path, nil, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s %s: status %d", tc.method, tc.path, rec.Code)
+			}
+			pp := rec.Header().Get("Permissions-Policy")
+			if pp != artifactPermissionsPolicy {
+				t.Errorf("Permissions-Policy = %q, want %q", pp, artifactPermissionsPolicy)
+			}
+			if !strings.Contains(pp, "microphone=()") {
+				t.Errorf("Permissions-Policy missing microphone=(): %q", pp)
+			}
+		})
+	}
+}

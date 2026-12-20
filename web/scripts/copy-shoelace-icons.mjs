@@ -177,6 +177,8 @@ const USED_ICONS = [
   'list-check',
   'list-ul',
   'lock',
+  'mic',
+  'mic-mute',
   'microsoft',
   'microsoft-teams',
   'moon',

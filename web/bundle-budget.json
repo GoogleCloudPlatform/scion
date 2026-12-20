@@ -133,6 +133,25 @@
       "roots": ["src/client/main.ts"],
       "pathPattern": "src/components/pages/admin-(integrations|monitoring)-tabs\\.ts$",
       "allow": []
+    },
+    {
+      "$comment": "Voice Mode protocol, AudioWorklet, controller, and page view load lazily (ptone/scion#12200). Only the zero-dep event contract and lazy loader may enter main.ts, login, or home.",
+      "roots": [
+        "src/client/main.ts",
+        "src/components/pages/login.ts",
+        "src/components/pages/home.ts"
+      ],
+      "pathPattern": "src/(client/voice-|components/pages/voice\\.ts)",
+      "allow": [
+        {
+          "path": "src/client/voice-events.ts",
+          "reason": "Zero-dep event constants and mic-state snapshot types imported by header.ts."
+        },
+        {
+          "path": "src/client/voice-controller-loader.ts",
+          "reason": "Single-flight lazy loader and sync no-op teardown hook imported by main.ts."
+        }
+      ]
     }
   ]
 }

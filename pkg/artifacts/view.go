@@ -403,6 +403,14 @@ func (s *Service) handleView(w http.ResponseWriter, r *http.Request, segs []stri
 	s.serveRawView(w, r, b, segs[0], f)
 }
 
+// artifactPermissionsPolicy denies all sensitive browser capabilities on
+// artifact view, read, and archive responses so they never rely on
+// inheriting Hub security headers (e.g. on a standalone content host).
+const artifactPermissionsPolicy = "accelerometer=(), gyroscope=(), magnetometer=(), " +
+	"camera=(), microphone=(), geolocation=(), display-capture=(), " +
+	"usb=(), serial=(), hid=(), bluetooth=(), payment=(), " +
+	"publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=()"
+
 // serveRawView streams the stored file bytes under viewCSP.
 func (s *Service) serveRawView(w http.ResponseWriter, r *http.Request, b backend, capability string, f *File) {
 	ctx := r.Context()
@@ -410,6 +418,7 @@ func (s *Service) serveRawView(w http.ResponseWriter, r *http.Request, b backend
 	h.Set("Content-Type", responseContentType(f.MediaType))
 	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
 	h.Set("Content-Security-Policy", viewCSP(b.viewSourceHost(ctx), capability))
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "private, no-store")

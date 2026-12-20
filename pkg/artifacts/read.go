@@ -435,6 +435,7 @@ func serveResolved(w http.ResponseWriter, r *http.Request, b backend, f *File, m
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("Content-Security-Policy", fileCSP)
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	etag := `"sha256:` + f.SHA256 + `;` + name + `"`
 	h.Set("ETag", etag)
 	h.Set(HeaderResolve, name)
@@ -551,6 +552,7 @@ func serveFileTTL(w http.ResponseWriter, r *http.Request, b backend, f *File, ho
 		h.Set("Cache-Control", "private, no-cache")
 	}
 	h.Set("Content-Security-Policy", fileCSP)
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	if match := r.Header.Get("If-None-Match"); match != "" && match == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return

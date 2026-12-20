@@ -162,6 +162,7 @@ func TestGetFileStreamsLocal(t *testing.T) {
 			"X-Content-Type-Options":  "nosniff",
 			"Content-Disposition":     `inline; filename=design.md`,
 			"Content-Security-Policy": fileCSP,
+			"Permissions-Policy":      artifactPermissionsPolicy,
 			"Content-Length":          strconv.Itoa(len(body)),
 			"ETag":                    `"sha256:` + sha(body) + `"`,
 		} {
