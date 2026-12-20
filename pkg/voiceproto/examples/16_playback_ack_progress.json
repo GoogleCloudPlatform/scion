@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "playback.ack",
+  "epoch": 1,
+  "playback_id": "pb_01JREPLY000000000000000001",
+  "generation": 1,
+  "seq": 11,
+  "status": "progress",
+  "credit_grant": 12
+}

@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "session.hello",
+  "client_kind": "web",
+  "audio": {
+    "encoding": "pcm16",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_duration_ms": 20
+  },
+  "requested_credit_window": 12
+}

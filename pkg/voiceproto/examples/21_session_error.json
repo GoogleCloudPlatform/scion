@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "session.error",
+  "epoch": 1,
+  "code": "stale_epoch",
+  "message": "acknowledgment epoch 1 does not match active session epoch 2",
+  "recoverable": true
+}

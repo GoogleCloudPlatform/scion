@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "caption.update",
+  "epoch": 1,
+  "speaker": "assistant",
+  "span_id": "cap_01JCAP00000000000000000001",
+  "seq": 1,
+  "text": "Reply from build-red in project red: build failed in authz_test.go.",
+  "final": true,
+  "playback_id": "pb_01JREPLY000000000000000001",
+  "generation": 1
+}

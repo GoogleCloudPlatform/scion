@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "input.end",
+  "epoch": 1,
+  "utterance_id": "utt_01JUTT00000000000000000002",
+  "stream_id": 2,
+  "disposition": "discard",
+  "reason": "cancel"
+}

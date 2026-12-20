@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "type": "session.hello",
+  "session_id": "vs_01JVOICE000000000000000001",
+  "client_kind": "cli",
+  "audio": {
+    "encoding": "pcm16",
+    "sample_rate_hz": 24000,
+    "channels": 1,
+    "frame_duration_ms": 20
+  },
+  "requested_credit_window": 12,
+  "cursor": {
+    "playback_id": "pb_01JREPLY000000000000000001",
+    "generation": 2,
+    "last_acked_seq": 9,
+    "committed_seq": 10,
+    "buffered_seq": 11,
+    "completed_ids": [
+      "msg_01JPREV000000000000000000"
+    ],
+    "superseded_ids": [
+      "pb_01JOLD0000000000000000000"
+    ]
+  }
+}
