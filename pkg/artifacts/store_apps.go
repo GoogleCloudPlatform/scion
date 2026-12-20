@@ -766,6 +766,20 @@ func (s *sqlStore) ListEligibleAppTargets(ctx context.Context, now time.Time, li
 	return out, nil
 }
 
+// acquireSQLiteAppRequestWriteLock acquires SQLite's RESERVED write lock before
+// any SELECT inside a write transaction so concurrent writers wait via
+// busy_timeout instead of failing immediately with SQLITE_BUSY on a DEFERRED
+// SHARED->RESERVED upgrade. Matches store_blobs.go MarkBlobs.
+func (s *sqlStore) acquireSQLiteAppRequestWriteLock(ctx context.Context, tx *sql.Tx) error {
+	if s.dialect != dialectSQLite {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE artifact_app_requests SET revision = revision WHERE id = ?`, ""); err != nil {
+		return fmt.Errorf("artifacts: acquire sqlite app request write lock: %w", err)
+	}
+	return nil
+}
+
 // ClaimNextAppRequest implements Store. It serializes competing claims per
 // target agent (Postgres transaction advisory lock / SQLite write tx) and
 // enforces at most one active claimed head per target.
@@ -788,6 +802,8 @@ func (s *sqlStore) ClaimNextAppRequest(ctx context.Context, targetAgentID, runID
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", appTargetAdvisoryLockKey(targetAgentID)); err != nil {
 			return nil, fmt.Errorf("artifacts: lock app target: %w", err)
 		}
+	} else if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+		return nil, err
 	}
 
 	at := s.timeArg(now)
@@ -925,6 +941,10 @@ func (s *sqlStore) RecordAppRequestAmbiguousAttempt(ctx context.Context, request
 		return false, false, fmt.Errorf("artifacts: begin ambiguous app attempt: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+		return false, false, err
+	}
 
 	var (
 		state        string
@@ -1084,6 +1104,10 @@ func (s *sqlStore) ReserveAppRequestRelay(ctx context.Context, requestID, delive
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+		return false, 0, err
+	}
+
 	var (
 		state       string
 		rev         int
@@ -1095,8 +1119,12 @@ func (s *sqlStore) ReserveAppRequestRelay(ctx context.Context, requestID, delive
 		leaseUntil  dbTime
 		deadline    dbTime
 	)
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT state, revision, delivery_id, lease_id, claim_broker_id, claim_run_id, relay_lease_id, lease_until, deadline
-		FROM artifact_app_requests WHERE id = ?`), requestID).Scan(
+	reserveQ := `SELECT state, revision, delivery_id, lease_id, claim_broker_id, claim_run_id, relay_lease_id, lease_until, deadline
+		FROM artifact_app_requests WHERE id = ?`
+	if s.dialect == dialectPostgres {
+		reserveQ += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, s.rebind(reserveQ), requestID).Scan(
 		&state, &rev, &curDelivery, &curLease, &curBroker, &curRun, &curRelay, &leaseUntil, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, 0, ErrNotFound
@@ -1107,7 +1135,7 @@ func (s *sqlStore) ReserveAppRequestRelay(ctx context.Context, requestID, delive
 	if curDelivery != deliveryID {
 		return false, 0, ErrConflict
 	}
-	if state == AppRequestStateSent || state == AppRequestStateCompleted || state == AppRequestStateFailed {
+	if state == AppRequestStateSent || state == AppRequestStateCompleted {
 		return true, rev, nil
 	}
 	if state != AppRequestStateClaimed || !curLease.Valid || curLease.String != leaseID {
@@ -1158,11 +1186,18 @@ func (s *sqlStore) FetchAppRequestForOwner(ctx context.Context, artifactID, requ
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	req, err := scanAppRequest(tx.QueryRowContext(ctx, s.rebind(
-		`SELECT `+appRequestSelectCols+`
+	if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	fetchQ := `SELECT ` + appRequestSelectCols + `
 		FROM artifact_app_requests r
 		JOIN artifact_app_versions v ON v.version_id = r.version_id
-		WHERE r.artifact_id = ? AND r.id = ? AND r.target_agent_id = ?`),
+		WHERE r.artifact_id = ? AND r.id = ? AND r.target_agent_id = ?`
+	if s.dialect == dialectPostgres {
+		fetchQ += ` FOR UPDATE OF r`
+	}
+	req, err := scanAppRequest(tx.QueryRowContext(ctx, s.rebind(fetchQ),
 		artifactID, requestID, ownerAgentID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1220,6 +1255,10 @@ func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID,
 		return nil, false, fmt.Errorf("artifacts: begin respond app request: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+		return nil, false, err
+	}
 
 	// Acquire write lock on request row first (or artifact lock? Lock order
 	// artifact -> version -> request; locking request alone when not locking

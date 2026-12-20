@@ -417,3 +417,138 @@ func TestDispatcher_GetAppVersionTransientErrorDefersNotCancels(t *testing.T) {
 		t.Fatalf("expected 1 dispatch after recovery, got %d", len(ft.dispatched))
 	}
 }
+
+type perTargetClaimFaultStore struct {
+	artifacts.Store
+	failTarget string
+	err        error
+}
+
+func (s *perTargetClaimFaultStore) ClaimNextAppRequest(ctx context.Context, targetAgentID, runID, brokerID string, leaseTTL time.Duration, now time.Time) (*artifacts.AppRequest, error) {
+	if targetAgentID == s.failTarget {
+		return nil, s.err
+	}
+	return s.Store.ClaimNextAppRequest(ctx, targetAgentID, runID, brokerID, leaseTTL, now)
+}
+
+func seedAppArtifactForAgent(t *testing.T, st artifacts.Store, projectID, agentID string, now time.Time) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	v := &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}
+	if err := st.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Dashboard-" + agentID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, v, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("b", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := st.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	if _, _, err := st.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-" + agentID,
+		ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"kind":"enum","enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"kind":"string","type":"string","maxLength":2000}}}]}`,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+	return artID, verID
+}
+
+func TestDispatcher_DispatchEligibleOnceContinuesOnPerTargetError(t *testing.T) {
+	ctx := context.Background()
+	st := openTestArtifactStore(t)
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+
+	// Target "agent-a" sorts before "agent-b" in ListEligibleAppTargets.
+	artA, verA := seedAppArtifactForAgent(t, st, "proj-1", "agent-a", now)
+	artB, verB := seedAppArtifactForAgent(t, st, "proj-1", "agent-b", now)
+
+	_, _, err := st.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+		ArtifactID:        artA,
+		VersionID:         verA,
+		Seq:               1,
+		ProjectID:         "proj-1",
+		ViewerID:          "user-ada",
+		TargetAgentID:     "agent-a",
+		ManifestDigest:    "digest-agent-a",
+		AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+		OperationID:       uuid.NewString(),
+		IntentDigest:      "intent-a",
+		Action:            "explainVariance",
+		InputJSON:         `{"quarter":"Q4"}`,
+		Now:               now,
+	})
+	if err != nil {
+		t.Fatalf("admit agent-a: %v", err)
+	}
+	reqB, _, err := st.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+		ArtifactID:        artB,
+		VersionID:         verB,
+		Seq:               1,
+		ProjectID:         "proj-1",
+		ViewerID:          "user-ada",
+		TargetAgentID:     "agent-b",
+		ManifestDigest:    "digest-agent-b",
+		AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+		OperationID:       uuid.NewString(),
+		IntentDigest:      "intent-b",
+		Action:            "explainVariance",
+		InputJSON:         `{"quarter":"Q4"}`,
+		Now:               now,
+	})
+	if err != nil {
+		t.Fatalf("admit agent-b: %v", err)
+	}
+
+	faultSt := &perTargetClaimFaultStore{
+		Store:      st,
+		failTarget: "agent-a",
+		err:        errors.New("simulated per-target claim error"),
+	}
+	ft := &fakeTransport{
+		placement: TargetPlacement{Running: true, Compatible: true, RunID: "run-1", BrokerID: "broker-1"},
+		outcome:   DeliveryOutcome{Kind: DeliveryAccepted},
+	}
+	disp := NewDispatcher(Deps{
+		ArtifactStore:  func() artifacts.Store { return faultSt },
+		FeatureEnabled: func() bool { return true },
+		Transport:      ft,
+		Now:            func() time.Time { return now },
+	})
+
+	// DispatchEligibleOnce must log and continue past agent-a's error to
+	// dispatch agent-b, rather than returning early and starving agent-b.
+	if err := disp.DispatchEligibleOnce(ctx); err == nil {
+		t.Fatalf("expected non-nil firstErr from DispatchEligibleOnce, got nil")
+	}
+	if len(ft.dispatched) != 1 || ft.dispatched[0].AgentID != "agent-b" || ft.dispatched[0].RequestID != reqB.ID {
+		t.Fatalf("expected agent-b request %s to be dispatched despite agent-a error, got %+v", reqB.ID, ft.dispatched)
+	}
+}

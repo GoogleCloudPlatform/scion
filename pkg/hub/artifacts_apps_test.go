@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -565,6 +566,253 @@ func TestEvaluateAppInputMessagePolicies(t *testing.T) {
 			srv.messagePolicyGate.mu.Unlock()
 			assert.False(t, shadowStarted, "app policy evaluation must never start or enqueue shadow workers")
 			assert.Zero(t, shadowQueued, "app policy evaluation must enqueue zero shadow jobs")
+		})
+	}
+}
+
+func TestRevalidateDeferredAppViewer_HardenedUATAndCredentialKinds(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	enableArtifactsAppsForTest(t, srv)
+
+	projectA := uuid.NewString()
+	projectB := uuid.NewString()
+	agentA := uuid.NewString()
+	adminID := uuid.NewString()
+
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectA,
+		Name: "app-sec2-a",
+		Slug: "app-sec2-a-" + projectA[:8],
+	}))
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectB,
+		Name: "app-sec2-b",
+		Slug: "app-sec2-b-" + projectB[:8],
+	}))
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:          agentA,
+		Slug:        "analyst-a",
+		Name:        "analyst-a",
+		ProjectID:   projectA,
+		Phase:       "running",
+		MessageMode: store.MessageModeNone, // blocks UAT even for platform admin; unscoped session pierces
+	}))
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          adminID,
+		Email:       "admin-" + adminID[:8] + "@example.com",
+		DisplayName: "Platform Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}))
+	role, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-invoker-" + projectA[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: role.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      adminID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectA,
+		CreatedBy:        adminID,
+	})
+	require.NoError(t, err)
+
+	future := time.Now().UTC().Add(time.Hour)
+	past := time.Now().UTC().Add(-time.Minute)
+	validScopes := []string{"artifact:read", "artifact_app:invoke", "agent:message"}
+	validCeilingPerms := []string{"artifact.read", "artifact.app.invoke", "agent.message"}
+
+	// Create valid UAT for projectA, revoked UAT, expired UAT, and wrong-project UAT.
+	validTokID := uuid.NewString()
+	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
+		ID:                   validTokID,
+		UserID:               adminID,
+		Name:                 "valid-uat",
+		Prefix:               "scion_uat_valid",
+		KeyHash:              "hash-valid-" + validTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &future,
+	}))
+
+	revokedTokID := uuid.NewString()
+	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
+		ID:                   revokedTokID,
+		UserID:               adminID,
+		Name:                 "revoked-uat",
+		Prefix:               "scion_uat_rev",
+		KeyHash:              "hash-rev-" + revokedTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		Revoked:              true,
+		ExpiresAt:            &future,
+	}))
+
+	expiredTokID := uuid.NewString()
+	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
+		ID:                   expiredTokID,
+		UserID:               adminID,
+		Name:                 "expired-uat",
+		Prefix:               "scion_uat_exp",
+		KeyHash:              "hash-exp-" + expiredTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectA,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &past,
+	}))
+
+	wrongProjTokID := uuid.NewString()
+	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
+		ID:                   wrongProjTokID,
+		UserID:               adminID,
+		Name:                 "wrong-proj-uat",
+		Prefix:               "scion_uat_wp",
+		KeyHash:              "hash-wp-" + wrongProjTokID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectB,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeilingPerms,
+		ExpiresAt:            &future,
+	}))
+
+	// 1. Platform admin with unscoped session pierces MessageModeNone -> allowed.
+	ok, err := revalidateDeferredAppViewer(ctx, srv, projectA, agentA, artifacts.AppAuthoritySnapshot{
+		PrincipalKind:  artifacts.PrincipalKindUser,
+		PrincipalID:    adminID,
+		CredentialKind: "session",
+		ProjectID:      projectA,
+	})
+	require.NoError(t, err)
+	assert.True(t, ok, "unscoped platform admin session should pierce MessageModeNone")
+
+	// 2. Platform admin with scoped UAT must NOT widen to unscoped AuthenticatedUser
+	// and must NOT pierce MessageModeNone -> denied!
+	ok, err = revalidateDeferredAppViewer(ctx, srv, projectA, agentA, artifacts.AppAuthoritySnapshot{
+		PrincipalKind:    artifacts.PrincipalKindUser,
+		PrincipalID:      adminID,
+		CredentialKind:   string(CredentialKindUAT),
+		RevocableGrantID: validTokID,
+		ProjectID:        projectA,
+		ScopeCeiling:     validScopes,
+	})
+	require.NoError(t, err)
+	assert.False(t, ok, "scoped UAT for platform admin must not pierce MessageModeNone")
+
+	// Relax MessageMode to Project so we can verify UAT allow/deny conditions.
+	ag, err := st.GetAgent(ctx, agentA)
+	require.NoError(t, err)
+	ag.MessageMode = store.MessageModeProject
+	require.NoError(t, st.UpdateAgent(ctx, ag))
+
+	// 3. Valid UAT with permissive MessageMode -> allowed.
+	ok, err = revalidateDeferredAppViewer(ctx, srv, projectA, agentA, artifacts.AppAuthoritySnapshot{
+		PrincipalKind:    artifacts.PrincipalKindUser,
+		PrincipalID:      adminID,
+		CredentialKind:   string(CredentialKindUAT),
+		RevocableGrantID: validTokID,
+		ProjectID:        projectA,
+		ScopeCeiling:     validScopes,
+	})
+	require.NoError(t, err)
+	assert.True(t, ok, "valid UAT with matching project and scopes should be allowed")
+
+	// 4. Fail-closed cases: revoked UAT, expired UAT, wrong-project UAT,
+	// empty RevocableGrantID on UAT, missing scope ceiling, unknown/oauth CredentialKind.
+	denyCases := []struct {
+		name string
+		snap artifacts.AppAuthoritySnapshot
+	}{
+		{
+			name: "revoked_uat",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:    artifacts.PrincipalKindUser,
+				PrincipalID:      adminID,
+				CredentialKind:   string(CredentialKindUAT),
+				RevocableGrantID: revokedTokID,
+				ProjectID:        projectA,
+				ScopeCeiling:     validScopes,
+			},
+		},
+		{
+			name: "expired_uat",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:    artifacts.PrincipalKindUser,
+				PrincipalID:      adminID,
+				CredentialKind:   string(CredentialKindUAT),
+				RevocableGrantID: expiredTokID,
+				ProjectID:        projectA,
+				ScopeCeiling:     validScopes,
+			},
+		},
+		{
+			name: "wrong_project_uat",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:    artifacts.PrincipalKindUser,
+				PrincipalID:      adminID,
+				CredentialKind:   string(CredentialKindUAT),
+				RevocableGrantID: wrongProjTokID,
+				ProjectID:        projectA,
+				ScopeCeiling:     validScopes,
+			},
+		},
+		{
+			name: "uat_missing_grant_id",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:  artifacts.PrincipalKindUser,
+				PrincipalID:    adminID,
+				CredentialKind: string(CredentialKindUAT),
+				ProjectID:      projectA,
+				ScopeCeiling:   validScopes,
+			},
+		},
+		{
+			name: "uat_missing_invoke_scope",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:    artifacts.PrincipalKindUser,
+				PrincipalID:      adminID,
+				CredentialKind:   string(CredentialKindUAT),
+				RevocableGrantID: validTokID,
+				ProjectID:        projectA,
+				ScopeCeiling:     []string{"artifact:read", "agent:message"},
+			},
+		},
+		{
+			name: "unknown_credential_kind_oauth",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:  artifacts.PrincipalKindUser,
+				PrincipalID:    adminID,
+				CredentialKind: "oauth",
+				ProjectID:      projectA,
+			},
+		},
+		{
+			name: "empty_credential_kind",
+			snap: artifacts.AppAuthoritySnapshot{
+				PrincipalKind:  artifacts.PrincipalKindUser,
+				PrincipalID:    adminID,
+				CredentialKind: "",
+				ProjectID:      projectA,
+			},
+		},
+	}
+	for _, tc := range denyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed, rerr := revalidateDeferredAppViewer(ctx, srv, projectA, agentA, tc.snap)
+			require.NoError(t, rerr)
+			assert.False(t, allowed, "case %s must fail closed", tc.name)
 		})
 	}
 }
