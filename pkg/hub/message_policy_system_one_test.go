@@ -2010,7 +2010,7 @@ func TestMessagePolicySystemOne_TestRoute_LiveJudgmentRequiresManageBoundary(t *
 	})
 	require.NoError(t, err)
 
-	projAgentIdent := dcAgentIdentity(f.agent.ID, f.project.ID, AgentRoleBaseline)
+	projAgentIdent := dcAgentIdentity(f.sender.ID, f.project.ID, AgentRoleBaseline)
 
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
 	liveSample := &MessagePolicyTestSample{
