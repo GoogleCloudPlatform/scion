@@ -81,6 +81,10 @@ func resolveChatKindFlags(group, direct bool) (bool, bool) {
 	return group, direct
 }
 
+func chatBoolPtr(v bool) *bool {
+	return &v
+}
+
 func runTriggerChatEnable(cmd *cobra.Command, _ []string) error {
 	hubCtx, projectID, ctx, cancel, err := triggerHubContextFn()
 	if err != nil {
@@ -89,18 +93,15 @@ func runTriggerChatEnable(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	targetGroup, targetDirect := resolveChatKindFlags(triggerChatEnableGroup, triggerChatEnableDirect)
-	svc := hubCtx.Client.Triggers(projectID)
-
-	cur, err := svc.GetChatSources(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to read chat trigger sources: %w", err)
+	req := hubclient.PutChatTriggerSourcesRequest{}
+	if targetGroup {
+		req.Group = chatBoolPtr(true)
+	}
+	if targetDirect {
+		req.Direct = chatBoolPtr(true)
 	}
 
-	next := hubclient.PutChatTriggerSourcesRequest{
-		Group:  cur.Group || targetGroup,
-		Direct: cur.Direct || targetDirect,
-	}
-	updated, err := svc.PutChatSources(ctx, next)
+	updated, err := hubCtx.Client.Triggers(projectID).PutChatSources(ctx, req)
 	if err != nil {
 		return fmt.Errorf("failed to enable chat trigger sources: %w", err)
 	}
@@ -116,7 +117,7 @@ func runTriggerChatEnable(cmd *cobra.Command, _ []string) error {
 	if targetDirect {
 		_, _ = fmt.Fprintln(out, chatEnableDirectWarning)
 	}
-	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t\n", updated.Group, updated.Direct)
+	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t (direct active: %s)\n", updated.Group, updated.Direct, yesNo(updated.DirectActive))
 	return nil
 }
 
@@ -127,25 +128,21 @@ func runTriggerChatDisable(cmd *cobra.Command, _ []string) error {
 	}
 	defer cancel()
 
-	targetGroup, targetDirect := resolveChatKindFlags(triggerChatDisableGroup, triggerChatDisableDirect)
 	svc := hubCtx.Client.Triggers(projectID)
-
-	cur, err := svc.GetChatSources(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to read chat trigger sources: %w", err)
-	}
-
-	nextGroup := cur.Group && !targetGroup
-	nextDirect := cur.Direct && !targetDirect
+	bareDisable := !triggerChatDisableGroup && !triggerChatDisableDirect
 
 	var updated *hubclient.ChatTriggerSources
-	if !nextGroup && !nextDirect {
+	if bareDisable {
 		updated, err = svc.DeleteChatSources(ctx)
 	} else {
-		updated, err = svc.PutChatSources(ctx, hubclient.PutChatTriggerSourcesRequest{
-			Group:  nextGroup,
-			Direct: nextDirect,
-		})
+		req := hubclient.PutChatTriggerSourcesRequest{}
+		if triggerChatDisableGroup {
+			req.Group = chatBoolPtr(false)
+		}
+		if triggerChatDisableDirect {
+			req.Direct = chatBoolPtr(false)
+		}
+		updated, err = svc.PutChatSources(ctx, req)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to disable chat trigger sources: %w", err)
@@ -156,9 +153,9 @@ func runTriggerChatDisable(cmd *cobra.Command, _ []string) error {
 	}
 
 	out := cmd.OutOrStdout()
-	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t\n", updated.Group, updated.Direct)
-	if cur.Direct && !updated.Direct {
-		_, _ = fmt.Fprintln(out, "Direct-conversation trigger events and fires for this project have been purged.")
+	_, _ = fmt.Fprintf(out, "Chat trigger sources updated: group=%t direct=%t (direct active: %s)\n", updated.Group, updated.Direct, yesNo(updated.DirectActive))
+	if bareDisable || triggerChatDisableDirect {
+		_, _ = fmt.Fprintln(out, "Direct-conversation trigger events and fires for this project have been purged (if direct was previously enabled).")
 	}
 	return nil
 }
@@ -188,10 +185,10 @@ func runTriggerChatStatus(cmd *cobra.Command, _ []string) error {
 	}
 
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(w, "GROUP\tDIRECT\tUPDATED BY\tUPDATED AT"); err != nil {
+	if _, err := fmt.Fprintln(w, "GROUP\tDIRECT\tDIRECT ACTIVE\tUPDATED BY\tUPDATED AT"); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "%t\t%t\t%s\t%s\n", resp.Group, resp.Direct, updatedBy, updatedAt); err != nil {
+	if _, err := fmt.Fprintf(w, "%t\t%t\t%s\t%s\t%s\n", resp.Group, resp.Direct, yesNo(resp.DirectActive), updatedBy, updatedAt); err != nil {
 		return err
 	}
 	return w.Flush()

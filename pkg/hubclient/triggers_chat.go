@@ -25,18 +25,22 @@ import (
 
 // ChatTriggerSources represents the project-level chat trigger source switch
 // returned by GET/PUT/DELETE /api/v1/projects/{projectId}/trigger-sources/chat.
+// Group and Direct carry the stored flags unmasked; DirectActive reports
+// whether direct coverage is active on the Hub (stored Direct && experiment enabled).
 type ChatTriggerSources struct {
-	Group     bool       `json:"group"`
-	Direct    bool       `json:"direct"`
-	UpdatedBy string     `json:"updatedBy,omitempty"`
-	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
+	Group        bool       `json:"group"`
+	Direct       bool       `json:"direct"`
+	DirectActive bool       `json:"directActive"`
+	UpdatedBy    string     `json:"updatedBy,omitempty"`
+	UpdatedAt    *time.Time `json:"updatedAt,omitempty"`
 }
 
-// PutChatTriggerSourcesRequest is the full-replace request body for
+// PutChatTriggerSourcesRequest is the partial-update request body for
 // PUT /api/v1/projects/{projectId}/trigger-sources/chat.
+// Nil fields are omitted and left unchanged on the Hub; at least one field must be set.
 type PutChatTriggerSourcesRequest struct {
-	Group  bool `json:"group"`
-	Direct bool `json:"direct"`
+	Group  *bool `json:"group,omitempty"`
+	Direct *bool `json:"direct,omitempty"`
 }
 
 func (s *triggerService) chatSourcesPath() string {

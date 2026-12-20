@@ -29,6 +29,7 @@ import (
 
 func TestTriggerService_ChatSources(t *testing.T) {
 	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	boolPtr := func(v bool) *bool { return &v }
 	var seenMethod, seenPath string
 	var seenBody map[string]any
 
@@ -44,24 +45,27 @@ func TestTriggerService_ChatSources(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
-				Group:     true,
-				Direct:    false,
-				UpdatedBy: "user-uuid-1",
-				UpdatedAt: &now,
+				Group:        true,
+				Direct:       true,
+				DirectActive: false,
+				UpdatedBy:    "user-uuid-1",
+				UpdatedAt:    &now,
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
-				Group:     true,
-				Direct:    true,
-				UpdatedBy: "user-uuid-2",
-				UpdatedAt: &now,
+				Group:        true,
+				Direct:       true,
+				DirectActive: true,
+				UpdatedBy:    "user-uuid-2",
+				UpdatedAt:    &now,
 			})
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
-				Group:  false,
-				Direct: false,
+				Group:        false,
+				Direct:       false,
+				DirectActive: false,
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-exp-off/trigger-sources/chat":
 			w.WriteHeader(http.StatusBadRequest)
@@ -87,22 +91,31 @@ func TestTriggerService_ChatSources(t *testing.T) {
 	assert.Equal(t, http.MethodGet, seenMethod)
 	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
 	assert.True(t, got.Group)
-	assert.False(t, got.Direct)
+	assert.True(t, got.Direct)
+	assert.False(t, got.DirectActive)
 	assert.Equal(t, "user-uuid-1", got.UpdatedBy)
 	require.NotNil(t, got.UpdatedAt)
 	assert.True(t, got.UpdatedAt.Equal(now))
 
+	// Partial PUT sends only the specified field (direct omitted).
 	updated, err := c.Triggers("proj-1").PutChatSources(ctx, PutChatTriggerSourcesRequest{
-		Group:  true,
-		Direct: true,
+		Group: boolPtr(true),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodPut, seenMethod)
 	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
-	assert.Equal(t, map[string]any{"group": true, "direct": true}, seenBody)
+	assert.Equal(t, map[string]any{"group": true}, seenBody)
 	assert.True(t, updated.Group)
 	assert.True(t, updated.Direct)
+	assert.True(t, updated.DirectActive)
 	assert.Equal(t, "user-uuid-2", updated.UpdatedBy)
+
+	// Explicit direct=false omits group.
+	_, err = c.Triggers("proj-1").PutChatSources(ctx, PutChatTriggerSourcesRequest{
+		Direct: boolPtr(false),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"direct": false}, seenBody)
 
 	cleared, err := c.Triggers("proj-1").DeleteChatSources(ctx)
 	require.NoError(t, err)
@@ -110,12 +123,12 @@ func TestTriggerService_ChatSources(t *testing.T) {
 	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
 	assert.False(t, cleared.Group)
 	assert.False(t, cleared.Direct)
+	assert.False(t, cleared.DirectActive)
 	assert.Empty(t, cleared.UpdatedBy)
 	assert.Nil(t, cleared.UpdatedAt)
 
 	_, err = c.Triggers("proj-exp-off").PutChatSources(ctx, PutChatTriggerSourcesRequest{
-		Group:  false,
-		Direct: true,
+		Direct: boolPtr(true),
 	})
 	require.Error(t, err)
 	var apiErr *apiclient.APIError

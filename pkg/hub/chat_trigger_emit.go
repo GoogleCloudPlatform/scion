@@ -127,9 +127,8 @@ func (b *chatTokenBucket) previewRefill(now time.Time) (tokens float64, lastChec
 }
 
 // allow checks all applicable buckets in order (conv -> agent -> project)
-// before consuming any token (R-P3-4 / SEC3-5.1). Group events pass agentID == ""
-// and never touch agentBuckets. On denial, returns (false, scope) with zero
-// tokens consumed from any bucket.
+// before consuming any token. Group events pass agentID == "" and never touch
+// agentBuckets. On denial, returns (false, scope) with zero tokens consumed.
 func (l *chatTriggerRateLimiter) allow(convID, agentID, projectID string, now time.Time) (bool, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -324,22 +323,24 @@ func resolveChatTriggerAddressee(
 	return &rulefacts.AddresseeFacts{AgentIDs: []string{}, Basis: rulefacts.AddresseeBasisNone}
 }
 
-// emitChatTriggerEvent is the single R4-1 post-persist emission adapter for
-// group conversation posts (v1 §3.4, triggers-arch GO #2/#5):
-//   - Checks hub.triggers + hub.chat_triggers FIRST (zero store reads when off).
-//   - Enforces #9950 self-delivery skip from authenticated principals.
-//   - Checks active conversation binding ([D3]: project == conversation.project_id,
-//     kind == group).
-//   - Enforces per-conversation and per-project rate limits (S1 §4 constants).
+// emitChatTriggerEvent is the single post-persist emission adapter for group
+// and direct conversation posts:
+//   - Checks hub.triggers + hub.chat_triggers first (zero store reads when off).
+//   - Enforces self-delivery skip from authenticated principals.
+//   - Loads the conversation and checks the project-level chat trigger source
+//     switch keyed by conversation kind (group_enabled for project group
+//     conversations; hub.chat_triggers_direct + direct_enabled for native
+//     user->agent DMs with a live non-sealed peer agent in the project).
+//   - Enforces per-conversation, per-agent (DM), and per-project rate limits.
 //   - Builds rulefacts.Facts via FromMessage (fail-closed + content-free audit on error).
-//   - Persists bounded ProjectObjects(trigger_chat) snapshot ([D1]) + persisted
-//     Msg body ([D2]) + principal-derived origin into trigger_events and enqueues.
+//   - Persists bounded ProjectObjects(trigger_chat) snapshot + bounded persisted
+//     body + principal-derived origin into trigger_events and enqueues.
 func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInput) {
-	// Binding requirement #2: check experiment gate BEFORE any store read.
+	// Check experiment gate before any store read.
 	if s == nil || !s.chatTriggersEnabled() || s.store == nil {
 		return
 	}
-	// Dedup & #9950 self-delivery pre-checks BEFORE any store read.
+	// Dedup and self-delivery pre-checks before any store read.
 	if in.FanoutCopy || in.SelfDelivery {
 		return
 	}
@@ -347,7 +348,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		return
 	}
 
-	// #9950 self-delivery skip: computed once from authenticated principals, never from facts.
+	// Self-delivery skip: computed once from authenticated principals, never from facts.
 	if in.RecipientKind != "" && in.RecipientID != "" {
 		senderRef := messaging.PrincipalRef(in.SenderKind + ":" + in.SenderID)
 		recipientRef := messaging.PrincipalRef(in.RecipientKind + ":" + in.RecipientID)
@@ -356,7 +357,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		}
 	}
 
-	// Rev 4 §3: load conversation first (for both group and direct), map kind,
+	// Load conversation first (for both group and direct), map kind,
 	// and check the project-level singleton switch keyed by kind.
 	var (
 		conv           *store.Conversation
@@ -371,7 +372,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 	mappedKind = mapHubConversationKind(conv.Kind)
 	switch mappedKind {
 	case "group":
-		// [D3]: group conversations must carry matching conv.ProjectID.
+		// Group conversations must carry a matching conv.ProjectID.
 		if conv.ProjectID == nil || *conv.ProjectID != in.ProjectID {
 			return
 		}
@@ -387,11 +388,11 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 			return
 		}
 	case "direct":
-		// Ruling 3: check hub.chat_triggers_direct experiment BEFORE flag lookup.
+		// Check hub.chat_triggers_direct experiment before any project-source lookup.
 		if !chatDirectTriggersEnabled(s) {
 			return
 		}
-		// Non-native / bridge DMs are excluded in Phase 3 (SEC3-2.2).
+		// Non-native / bridge DMs are excluded from direct chat triggers.
 		if in.IsBridgeSender || mapHubConversationSurface(conv.Surface) != "native" {
 			return
 		}
@@ -406,7 +407,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
 			return
 		}
-		// Project-level switch lookup (Rev 4 §3 / SEC3R4-1.3).
+		// Check the project-level direct_enabled flag.
 		src, srcErr := s.store.GetChatTriggerProjectSource(ctx, in.ProjectID)
 		if srcErr != nil {
 			if !errors.Is(srcErr, store.ErrNotFound) && !errors.Is(srcErr, store.ErrInvalidInput) {
@@ -418,7 +419,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		if src == nil || !src.DirectEnabled {
 			return
 		}
-		// Load authoritative peer agent row fresh from store (SEC3-2.3, SEC3-2.4, SEC3-2.5).
+		// Load authoritative peer agent row fresh from store (must be live,
+		// non-sealed, in-project, and in good standing).
 		agent, agentErr := s.store.GetAgent(ctx, in.RecipientID)
 		if agentErr != nil {
 			if !errors.Is(agentErr, store.ErrNotFound) && !errors.Is(agentErr, store.ErrInvalidInput) {
@@ -445,11 +447,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		return
 	}
 
-	// [D3]: group conversations must carry matching conv.ProjectID; global DMs
-	// have conv.ProjectID == nil, and any project-scoped DM must match in.ProjectID.
-	if mappedKind == "group" && conv.ProjectID == nil {
-		return
-	}
+	// Global DMs have conv.ProjectID == nil; any project-scoped DM must belong
+	// to the same project as the peer agent.
 	if conv.ProjectID != nil && *conv.ProjectID != in.ProjectID {
 		return
 	}
@@ -654,8 +653,8 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		"attachments": in.AttachmentCount,
 	}
 	if facts.Message.Kind != rulefacts.KindReaction {
-		// Q6 / SEC3-3.1: bound payload body to rulefacts.MaxBodyBytes (16 KiB)
-		// matching facts.Message.Body for all chat trigger events.
+		// Bound payload body to rulefacts.MaxBodyBytes (16 KiB) matching
+		// facts.Message.Body for all chat trigger events.
 		payloadMap["body"] = facts.Message.Body
 	}
 	payloadBytes, _ := json.Marshal(payloadMap)

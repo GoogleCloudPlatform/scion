@@ -219,7 +219,7 @@ func captureStdoutForTriggerChatTest(t *testing.T, fn func() error) (string, err
 	return buf.String(), runErr
 }
 
-func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
+func TestTriggerChatEnableDisable_FlagCombinationsAndPartialPut(t *testing.T) {
 	origEG, origED := triggerChatEnableGroup, triggerChatEnableDirect
 	origDG, origDD := triggerChatDisableGroup, triggerChatDisableDirect
 	origFmt := outputFormat
@@ -232,26 +232,15 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 	}()
 	outputFormat = ""
 
-	type state struct {
-		group  bool
-		direct bool
-	}
-
-	t.Run("enable no flags sets both group and direct and prints both warnings", func(t *testing.T) {
-		st := state{group: false, direct: false}
+	t.Run("enable no flags sends PUT with both true (no GET) and prints both warnings", func(t *testing.T) {
 		var methods []string
-		var putReq hubclient.PutChatTriggerSourcesRequest
+		var rawBody map[string]any
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
 			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			case http.MethodPut:
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&putReq))
-				st.group, st.direct = putReq.Group, putReq.Direct
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rawBody))
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: true, Direct: true, DirectActive: true})
 		})
 
 		triggerChatEnableGroup, triggerChatEnableDirect = false, false
@@ -259,27 +248,22 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatEnableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatEnable(triggerChatEnableCmd, nil))
 
-		assert.Equal(t, []string{http.MethodGet, http.MethodPut}, methods)
-		assert.True(t, putReq.Group)
-		assert.True(t, putReq.Direct)
+		assert.Equal(t, []string{http.MethodPut}, methods, "enable must not perform GET-then-PUT")
+		assert.Equal(t, map[string]any{"group": true, "direct": true}, rawBody)
 		assert.Contains(t, buf.String(), chatEnableGroupWarning)
 		assert.Contains(t, buf.String(), chatEnableDirectWarning)
-		assert.Contains(t, buf.String(), "group=true direct=true")
+		assert.Contains(t, buf.String(), "group=true direct=true (direct active: yes)")
 	})
 
-	t.Run("enable --group preserves existing direct=true via RMW", func(t *testing.T) {
-		st := state{group: false, direct: true}
-		var putReq hubclient.PutChatTriggerSourcesRequest
+	t.Run("enable --group sends partial PUT {group:true} with direct omitted (no GET)", func(t *testing.T) {
+		var methods []string
+		var rawBody map[string]any
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
+			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			case http.MethodPut:
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&putReq))
-				st.group, st.direct = putReq.Group, putReq.Direct
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rawBody))
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: true, Direct: true, DirectActive: false})
 		})
 
 		triggerChatEnableGroup, triggerChatEnableDirect = true, false
@@ -287,25 +271,22 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatEnableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatEnable(triggerChatEnableCmd, nil))
 
-		assert.True(t, putReq.Group)
-		assert.True(t, putReq.Direct, "RMW must preserve direct=true")
+		assert.Equal(t, []string{http.MethodPut}, methods)
+		assert.Equal(t, map[string]any{"group": true}, rawBody)
 		assert.Contains(t, buf.String(), chatEnableGroupWarning)
 		assert.NotContains(t, buf.String(), chatEnableDirectWarning)
+		assert.Contains(t, buf.String(), "group=true direct=true (direct active: no)")
 	})
 
-	t.Run("enable --direct preserves existing group=true via RMW", func(t *testing.T) {
-		st := state{group: true, direct: false}
-		var putReq hubclient.PutChatTriggerSourcesRequest
+	t.Run("enable --direct sends partial PUT {direct:true} with group omitted (no GET)", func(t *testing.T) {
+		var methods []string
+		var rawBody map[string]any
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
+			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			case http.MethodPut:
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&putReq))
-				st.group, st.direct = putReq.Group, putReq.Direct
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rawBody))
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: true, Direct: true, DirectActive: true})
 		})
 
 		triggerChatEnableGroup, triggerChatEnableDirect = false, true
@@ -313,27 +294,21 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatEnableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatEnable(triggerChatEnableCmd, nil))
 
-		assert.True(t, putReq.Group, "RMW must preserve group=true")
-		assert.True(t, putReq.Direct)
+		assert.Equal(t, []string{http.MethodPut}, methods)
+		assert.Equal(t, map[string]any{"direct": true}, rawBody)
 		assert.NotContains(t, buf.String(), chatEnableGroupWarning)
 		assert.Contains(t, buf.String(), chatEnableDirectWarning)
 	})
 
-	t.Run("disable --direct preserves group=true via PUT and notes direct purge", func(t *testing.T) {
-		st := state{group: true, direct: true}
+	t.Run("disable --direct sends partial PUT {direct:false} with group omitted (no GET) and notes direct purge", func(t *testing.T) {
 		var methods []string
-		var putReq hubclient.PutChatTriggerSourcesRequest
+		var rawBody map[string]any
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
 			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			case http.MethodPut:
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&putReq))
-				st.group, st.direct = putReq.Group, putReq.Direct
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rawBody))
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: true, Direct: false, DirectActive: false})
 		})
 
 		triggerChatDisableGroup, triggerChatDisableDirect = false, true
@@ -341,28 +316,21 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatDisableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatDisable(triggerChatDisableCmd, nil))
 
-		assert.Equal(t, []string{http.MethodGet, http.MethodPut}, methods)
-		assert.True(t, putReq.Group, "disable --direct must preserve group=true")
-		assert.False(t, putReq.Direct)
-		assert.Contains(t, buf.String(), "group=true direct=false")
+		assert.Equal(t, []string{http.MethodPut}, methods)
+		assert.Equal(t, map[string]any{"direct": false}, rawBody)
+		assert.Contains(t, buf.String(), "group=true direct=false (direct active: no)")
 		assert.Contains(t, buf.String(), "purged")
 	})
 
-	t.Run("disable --group preserves direct=true via PUT and does not claim direct purge", func(t *testing.T) {
-		st := state{group: true, direct: true}
+	t.Run("disable --group sends partial PUT {group:false} with direct omitted (no GET) and does not claim direct purge", func(t *testing.T) {
 		var methods []string
-		var putReq hubclient.PutChatTriggerSourcesRequest
+		var rawBody map[string]any
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
 			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			case http.MethodPut:
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&putReq))
-				st.group, st.direct = putReq.Group, putReq.Direct
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: st.group, Direct: st.direct})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&rawBody))
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: false, Direct: true, DirectActive: false})
 		})
 
 		triggerChatDisableGroup, triggerChatDisableDirect = true, false
@@ -370,23 +338,19 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatDisableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatDisable(triggerChatDisableCmd, nil))
 
-		assert.Equal(t, []string{http.MethodGet, http.MethodPut}, methods)
-		assert.False(t, putReq.Group)
-		assert.True(t, putReq.Direct, "disable --group must preserve direct=true")
+		assert.Equal(t, []string{http.MethodPut}, methods)
+		assert.Equal(t, map[string]any{"group": false}, rawBody)
+		assert.Contains(t, buf.String(), "group=false direct=true (direct active: no)")
 		assert.NotContains(t, buf.String(), "purged")
 	})
 
-	t.Run("disable no flags calls DELETE when both end up false", func(t *testing.T) {
+	t.Run("bare disable sends DELETE directly (no GET)", func(t *testing.T) {
 		var methods []string
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
 			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: true, Direct: true})
-			case http.MethodDelete:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: false, Direct: false})
-			}
+			require.Equal(t, http.MethodDelete, r.Method)
+			_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: false, Direct: false, DirectActive: false})
 		})
 
 		triggerChatDisableGroup, triggerChatDisableDirect = false, false
@@ -394,32 +358,31 @@ func TestTriggerChatEnableDisable_FlagCombinationsAndRMW(t *testing.T) {
 		triggerChatDisableCmd.SetOut(&buf)
 		require.NoError(t, runTriggerChatDisable(triggerChatDisableCmd, nil))
 
-		assert.Equal(t, []string{http.MethodGet, http.MethodDelete}, methods)
-		assert.Contains(t, buf.String(), "group=false direct=false")
+		assert.Equal(t, []string{http.MethodDelete}, methods)
+		assert.Contains(t, buf.String(), "group=false direct=false (direct active: no)")
 		assert.Contains(t, buf.String(), "purged")
 	})
 
 	t.Run("enable --direct surfaces 400 experiment-off error verbatim", func(t *testing.T) {
 		const serverMsg = "Direct chat triggers require the hub.chat_triggers_direct experiment to be enabled"
+		var methods []string
 		withChatSourcesFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
+			methods = append(methods, r.Method)
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Method {
-			case http.MethodGet:
-				_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{Group: false, Direct: false})
-			case http.MethodPut:
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"error": map[string]any{
-						"code":    "validation_error",
-						"message": serverMsg,
-					},
-				})
-			}
+			require.Equal(t, http.MethodPut, r.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "validation_error",
+					"message": serverMsg,
+				},
+			})
 		})
 
 		triggerChatEnableGroup, triggerChatEnableDirect = false, true
 		err := runTriggerChatEnable(triggerChatEnableCmd, nil)
 		require.Error(t, err)
+		assert.Equal(t, []string{http.MethodPut}, methods)
 		assert.Contains(t, err.Error(), serverMsg)
 	})
 }
@@ -437,14 +400,15 @@ func TestTriggerChatStatus_TableAndJSON(t *testing.T) {
 		require.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hubclient.ChatTriggerSources{
-			Group:     true,
-			Direct:    false,
-			UpdatedBy: "11111111-1111-1111-1111-111111111111",
-			UpdatedAt: &ts,
+			Group:        true,
+			Direct:       true,
+			DirectActive: false,
+			UpdatedBy:    "11111111-1111-1111-1111-111111111111",
+			UpdatedAt:    &ts,
 		})
 	})
 
-	t.Run("table output", func(t *testing.T) {
+	t.Run("table output shows stored flags and direct active yes/no", func(t *testing.T) {
 		outputFormat = ""
 		var buf bytes.Buffer
 		triggerChatStatusCmd.SetOut(&buf)
@@ -452,14 +416,15 @@ func TestTriggerChatStatus_TableAndJSON(t *testing.T) {
 		out := buf.String()
 		assert.Contains(t, out, "GROUP")
 		assert.Contains(t, out, "DIRECT")
+		assert.Contains(t, out, "DIRECT ACTIVE")
 		assert.Contains(t, out, "UPDATED BY")
 		assert.Contains(t, out, "UPDATED AT")
 		assert.Contains(t, out, "true")
-		assert.Contains(t, out, "false")
+		assert.Contains(t, out, "no")
 		assert.Contains(t, out, "11111111-1111-1111-1111-111111111111")
 	})
 
-	t.Run("json output", func(t *testing.T) {
+	t.Run("json output includes directActive", func(t *testing.T) {
 		outputFormat = "json"
 		out, err := captureStdoutForTriggerChatTest(t, func() error {
 			return runTriggerChatStatus(triggerChatStatusCmd, nil)
@@ -468,7 +433,8 @@ func TestTriggerChatStatus_TableAndJSON(t *testing.T) {
 		var decoded hubclient.ChatTriggerSources
 		require.NoError(t, json.Unmarshal([]byte(out), &decoded))
 		assert.True(t, decoded.Group)
-		assert.False(t, decoded.Direct)
+		assert.True(t, decoded.Direct)
+		assert.False(t, decoded.DirectActive)
 		assert.Equal(t, "11111111-1111-1111-1111-111111111111", decoded.UpdatedBy)
 		require.NotNil(t, decoded.UpdatedAt)
 		assert.True(t, decoded.UpdatedAt.Equal(ts))

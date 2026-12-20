@@ -280,13 +280,14 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 
 	sourcesPathA := "/api/v1/projects/" + projA.ID + "/trigger-sources/chat"
 
-	// 1. Fresh project (missing row): GET returns 200 {group:false, direct:false} with updatedBy/updatedAt omitted (Ruling 5 / SEC3R4-4B).
+	// 1. Fresh project (missing row): GET returns 200 {group:false, direct:false, directActive:false} with updatedBy/updatedAt omitted (Ruling 5 / SEC3R4-4B).
 	rr := doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
 	require.Equal(t, http.StatusOK, rr.Code, "project-viewer GET must return 200; body=%s", rr.Body.String())
 	var rawMap map[string]any
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &rawMap))
 	assert.Equal(t, false, rawMap["group"])
 	assert.Equal(t, false, rawMap["direct"])
+	assert.Equal(t, false, rawMap["directActive"])
 	_, hasUpdatedBy := rawMap["updatedBy"]
 	_, hasUpdatedAt := rawMap["updatedAt"]
 	assert.False(t, hasUpdatedBy, "updatedBy must be omitted when no row exists")
@@ -332,7 +333,10 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodPut, sourcesPathA, projA.ID, []AgentTokenScope{ScopeProjectRead}, map[string]any{"group": true, "direct": false}).Code)
 	assert.Equal(t, http.StatusForbidden, doAgentReq(http.MethodDelete, sourcesPathA, projA.ID, []AgentTokenScope{ScopeProjectRead}, nil).Code)
 
-	// 4. Ruling 3 / SEC3R4-1C: PUT direct:true while hub.chat_triggers_direct is off -> 400 ValidationError naming experiment.
+	// 4. Empty-body PUT {} -> 400 (Addendum B); PUT direct:true while hub.chat_triggers_direct is off -> 400 ValidationError naming experiment.
+	rr = doChatTriggerOracleReq(t, srv, hubAdmin, http.MethodPut, sourcesPathA, map[string]any{})
+	assert.Equal(t, http.StatusBadRequest, rr.Code, "empty-body PUT {} must return 400; body=%s", rr.Body.String())
+
 	rr = doChatTriggerOracleReq(t, srv, hubAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
 	assert.Equal(t, http.StatusBadRequest, rr.Code, "PUT direct:true with experiment off must return 400; body=%s", rr.Body.String())
 	assert.Contains(t, rr.Body.String(), experiments.ChatTriggersDirect)
@@ -369,22 +373,16 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, audits, 1, "no-op PUT must not write a second audit record")
 
-	// 7. Enable hub.chat_triggers_direct, PUT {group:true, direct:true} as project-owner,
-	// verify GET reports direct:false when experiment is toggled off (Ruling 3).
-	setDirectExp(true)
-	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
-	require.Equal(t, http.StatusOK, rr.Code, "project-owner PUT {true,true} must succeed; body=%s", rr.Body.String())
-
-	setDirectExp(false)
-	rr = doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
-	require.Equal(t, http.StatusOK, rr.Code)
-	var clampedResp ChatTriggerSourcesResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &clampedResp))
-	assert.True(t, clampedResp.Group)
-	assert.False(t, clampedResp.Direct, "Ruling 3: GET must report direct:false while hub.chat_triggers_direct is off")
-	setDirectExp(true)
-
-	// 8. Ruling 2 / SEC3R4-1D per-kind purge matrix.
+	// 7. Addendum B partial-update & experiment-off contract:
+	// Enable hub.chat_triggers_direct, PUT {group:false, direct:true} as project-owner,
+	// seed direct + group events/fires, then toggle experiment off and verify:
+	//   - GET returns stored direct:true unmasked + directActive:false
+	//   - PUT {group:true} (absent direct) preserves direct=true, does NOT purge,
+	//     and writes an audit carrying only present "group":true plus before/after
+	//   - No-op PUT {group:true} writes no audit and does no purge
+	//   - PUT {direct:true} while experiment off returns 400 naming experiment
+	//   - Explicit PUT {direct:false} while experiment off purges direct data + audits
+	//   - DELETE while experiment off purges direct data iff stored true
 	seedChatEvFire := func(convID, convKind string) string {
 		ev := &store.TriggerEvent{
 			ID: uuid.NewString(), ProjectID: projA.ID, SourceKind: store.TriggerSourceKindChat,
@@ -397,6 +395,108 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 		require.NoError(t, s.CreateTriggerEvent(ctx, ev))
 		return ev.ID
 	}
+
+	setDirectExp(true)
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": false, "direct": true})
+	require.Equal(t, http.StatusOK, rr.Code, "project-owner PUT {false,true} must succeed; body=%s", rr.Body.String())
+	var activeResp ChatTriggerSourcesResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &activeResp))
+	assert.False(t, activeResp.Group)
+	assert.True(t, activeResp.Direct)
+	assert.True(t, activeResp.DirectActive)
+
+	grpEvOffID := seedChatEvFire(uuid.NewString(), "group")
+	dmEvOffID := seedChatEvFire(uuid.NewString(), "direct")
+
+	setDirectExp(false)
+	// GET is unmasked + directActive:false.
+	rr = doChatTriggerOracleReq(t, srv, viewer, http.MethodGet, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var unmaskedResp ChatTriggerSourcesResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &unmaskedResp))
+	assert.False(t, unmaskedResp.Group)
+	assert.True(t, unmaskedResp.Direct, "Addendum B: GET must return stored direct:true unmasked while experiment is off")
+	assert.False(t, unmaskedResp.DirectActive, "Addendum B: GET must report directActive:false while experiment is off")
+
+	// Partial PUT {group:true} while experiment off: preserves direct=true, NO purge, audit carries only present field.
+	auditsBeforePartial, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true})
+	require.Equal(t, http.StatusOK, rr.Code, "partial PUT {group:true} with experiment off must succeed; body=%s", rr.Body.String())
+	var afterPartialResp ChatTriggerSourcesResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &afterPartialResp))
+	assert.True(t, afterPartialResp.Group)
+	assert.True(t, afterPartialResp.Direct, "absent direct must be preserved")
+	assert.False(t, afterPartialResp.DirectActive)
+	storedAfterPartial, err := s.GetChatTriggerProjectSource(ctx, projA.ID)
+	require.NoError(t, err)
+	assert.True(t, storedAfterPartial.GroupEnabled)
+	assert.True(t, storedAfterPartial.DirectEnabled, "stored DirectEnabled must remain true")
+	_, err = s.GetTriggerEvent(ctx, dmEvOffID)
+	assert.NoError(t, err, "partial PUT {group:true} must NOT purge direct event")
+	_, err = s.GetTriggerEvent(ctx, grpEvOffID)
+	assert.NoError(t, err)
+
+	auditsAfterPartial, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	require.Len(t, auditsAfterPartial, len(auditsBeforePartial)+1)
+	var latestPartialAudit map[string]any
+	require.NoError(t, json.Unmarshal([]byte(auditsAfterPartial[len(auditsAfterPartial)-1].AfterSummary), &latestPartialAudit))
+	assert.Equal(t, true, latestPartialAudit["group"], "audit must carry present field group")
+	_, hasDirectInPartialAudit := latestPartialAudit["direct"]
+	assert.False(t, hasDirectInPartialAudit, "audit must omit absent field direct")
+	assert.Equal(t, true, latestPartialAudit["direct_before"])
+	assert.Equal(t, true, latestPartialAudit["direct_after"])
+
+	// Repeat partial PUT {group:true} -> no-op, silent (no new audit).
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"group": true})
+	require.Equal(t, http.StatusOK, rr.Code)
+	auditsAfterNoOp, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	assert.Len(t, auditsAfterNoOp, len(auditsAfterPartial), "no-op partial PUT must emit zero audit records")
+
+	// PUT {direct:true} while experiment off -> 400 naming experiment.
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"direct": true})
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Contains(t, rr.Body.String(), experiments.ChatTriggersDirect)
+
+	// Explicit PUT {direct:false} while experiment off -> honoured, purges direct data, preserves group, audits only "direct".
+	rr = doChatTriggerOracleReq(t, srv, projAdmin, http.MethodPut, sourcesPathA, map[string]any{"direct": false})
+	require.Equal(t, http.StatusOK, rr.Code, "explicit PUT {direct:false} with experiment off must succeed; body=%s", rr.Body.String())
+	_, err = s.GetTriggerEvent(ctx, dmEvOffID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "explicit PUT {direct:false} while experiment off must purge direct event")
+	_, err = s.GetTriggerEvent(ctx, grpEvOffID)
+	assert.NoError(t, err, "explicit PUT {direct:false} must preserve group event")
+	auditsAfterExplicitOff, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesUpdated, TargetID: projA.ID})
+	require.NoError(t, err)
+	require.Len(t, auditsAfterExplicitOff, len(auditsAfterNoOp)+1)
+	var latestExplicitOffAudit map[string]any
+	require.NoError(t, json.Unmarshal([]byte(auditsAfterExplicitOff[len(auditsAfterExplicitOff)-1].AfterSummary), &latestExplicitOffAudit))
+	assert.Equal(t, false, latestExplicitOffAudit["direct"])
+	_, hasGroupInExplicitOff := latestExplicitOffAudit["group"]
+	assert.False(t, hasGroupInExplicitOff)
+	assert.Equal(t, true, latestExplicitOffAudit["direct_before"])
+	assert.Equal(t, false, latestExplicitOffAudit["direct_after"])
+
+	// DELETE while experiment off with stored direct=true -> purges direct data, preserves group, deletes row.
+	setDirectExp(true)
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
+	require.Equal(t, http.StatusOK, rr.Code)
+	dmEvDelOffID := seedChatEvFire(uuid.NewString(), "direct")
+	setDirectExp(false)
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodDelete, sourcesPathA, nil)
+	require.Equal(t, http.StatusOK, rr.Code, "DELETE while experiment off must succeed; body=%s", rr.Body.String())
+	_, err = s.GetTriggerEvent(ctx, dmEvDelOffID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "DELETE while experiment off with stored direct=true must purge direct event")
+	_, err = s.GetTriggerEvent(ctx, grpEvOffID)
+	assert.NoError(t, err, "DELETE must preserve group event")
+	_, err = s.GetChatTriggerProjectSource(ctx, projA.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "DELETE must remove the project source row")
+
+	// 8. Ruling 2 / SEC3R4-1D per-kind purge matrix with experiment on.
+	setDirectExp(true)
+	rr = doChatTriggerOracleReq(t, srv, projOwner, http.MethodPut, sourcesPathA, map[string]any{"group": true, "direct": true})
+	require.Equal(t, http.StatusOK, rr.Code)
 	grpEvID := seedChatEvFire(uuid.NewString(), "group")
 	dmEv1ID := seedChatEvFire(uuid.NewString(), "direct")
 	dmEv2ID := seedChatEvFire(uuid.NewString(), "direct")
@@ -429,7 +529,7 @@ func TestChatTriggerSources_AuthzMatrix(t *testing.T) {
 	assert.NoError(t, err, "DELETE must preserve group event")
 	delAudits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{MutationType: mutationTypeChatTriggerSourcesDeleted, TargetID: projA.ID})
 	require.NoError(t, err)
-	require.Len(t, delAudits, 1)
+	require.Len(t, delAudits, 2)
 
 	// 9. Scoped UAT coverage (SEC3R4-1A & SEC3R4-4A).
 	if srv.uatService != nil {
@@ -868,16 +968,13 @@ func (a *hubChatSourceAuthorizerForTest) AuthorizeEventSource(ctx context.Contex
 	return authorizeChatEventSource(ctx, a.srv, ev)
 }
 
-// TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth promotes
-// the sec10048 H2 PoC and pins triggers-arch's H2 ruling:
-//  1. DELETE /api/v1/chat/topics/{topicId} purges chat_trigger_bindings, chat
-//     trigger_events (including facts), and trigger_fires, and authorizeChatEventSource
-//     returns false.
+// TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth verifies:
+//  1. DELETE /api/v1/chat/topics/{topicId} purges chat trigger_events (including
+//     facts) and trigger_fires, and authorizeChatEventSource returns false.
 //  2. DELETE /api/v1/conversations/{id} (with webChatStore enabled) purges the
 //     same rows and authorizeChatEventSource returns false.
-//  3. Backstops: if a conversation is soft-deleted while a binding row remains,
-//     authorizeChatEventSource refuses (false) AND trigger.RunMaintenance sweeps
-//     the orphan binding, events, and fires.
+//  3. Backstop: if a conversation is soft-deleted while the project chat source
+//     flag remains enabled, authorizeChatEventSource refuses (false).
 func TestChatTriggerDeleteTopic_PurgesBindingsEventsFiresAndRefusesAuth(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()

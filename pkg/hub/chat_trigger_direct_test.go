@@ -617,6 +617,36 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 	assert.Equal(t, int32(1), sourceReads.Load())
 	assert.Equal(t, int32(0), agentReads.Load(), "non-opted-in project exits before GetAgent")
 
+	// 2b. Group post with an existing project-source row {GroupEnabled:false, DirectEnabled:true}
+	// must emit zero events (kills the "emitter ignores group flag" mutant where only src == nil is checked).
+	directOnlyGroup := env.makeGroupConversation(t, env.projA.ID, "direct-only-grp", []*store.Agent{env.agentA}, []*store.User{env.owner}, false)
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: env.projA.ID, GroupEnabled: false, DirectEnabled: true, UpdatedBy: env.owner.ID,
+	}))
+	env.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: env.projA.ID, ConversationID: directOnlyGroup.ID, MessageID: uuid.NewString(),
+		Body: "group post while only direct is enabled", SenderKind: "user", SenderID: env.owner.ID,
+	})
+	grpOffPage, err := env.store.ListTriggerEvents(ctx, store.TriggerEventFilter{
+		ProjectID: env.projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: directOnlyGroup.ID,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, grpOffPage.Items, "group conversation must emit 0 events when row has GroupEnabled=false, DirectEnabled=true")
+
+	// Positive control: flipping GroupEnabled=true on the same row emits 1 event for the same group conversation.
+	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID: env.projA.ID, GroupEnabled: true, DirectEnabled: true, UpdatedBy: env.owner.ID,
+	}))
+	env.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: env.projA.ID, ConversationID: directOnlyGroup.ID, MessageID: uuid.NewString(),
+		Body: "group post after enabling group", SenderKind: "user", SenderID: env.owner.ID,
+	})
+	grpOnPage, err := env.store.ListTriggerEvents(ctx, store.TriggerEventFilter{
+		ProjectID: env.projA.ID, SourceKind: store.TriggerSourceKindChat, SourceID: directOnlyGroup.ID,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Len(t, grpOnPage.Items, 1, "positive control: group conversation must emit 1 event when GroupEnabled=true")
+
 	// 3. Enable direct_enabled on projA and test all negative emit gates.
 	require.NoError(t, env.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
 		ProjectID: env.projA.ID, GroupEnabled: true, DirectEnabled: true, UpdatedBy: env.owner.ID,
@@ -760,6 +790,35 @@ func TestChatTriggerDirect_EmitNegativeGates_And_StoreReadCounts(t *testing.T) {
 		RecipientKind: "agent", RecipientID: env.agentB.ID,
 	})
 	assert.Equal(t, 0, countDMEvents(), "agent-to-agent DM must emit 0 events")
+
+	// 3i. Delegate->agent DM -> 0 events under the existing user-only rule:
+	// the DM branch requires SenderKind=="user" and RecipientKind=="agent",
+	// and the DM-key parse requires a canonical agent+user pair.
+	delegateID := uuid.NewString()
+	delegateConv := &store.Conversation{
+		ID: uuid.NewString(), Kind: "direct", Surface: "native",
+		ExternalRef: "dm:agent:" + env.agentA.ID + ":delegate:" + delegateID, DriftState: "active",
+	}
+	require.NoError(t, env.store.CreateConversation(ctx, delegateConv))
+	require.NoError(t, env.store.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: delegateConv.ID,
+		PrincipalKind: "delegate", PrincipalID: delegateID, Role: "member", JoinedAt: time.Now().UTC(),
+	}))
+	require.NoError(t, env.store.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: uuid.NewString(), ConversationID: delegateConv.ID,
+		PrincipalKind: "agent", PrincipalID: env.agentA.ID, Role: "member", JoinedAt: time.Now().UTC(),
+	}))
+	env.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: env.projA.ID, ConversationID: delegateConv.ID, MessageID: uuid.NewString(),
+		Body: "delegate dm", SenderKind: "delegate", SenderID: delegateID,
+		RecipientKind: "agent", RecipientID: env.agentA.ID,
+	})
+	env.srv.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
+		ProjectID: env.projA.ID, ConversationID: dmConv.ID, MessageID: uuid.NewString(),
+		Body: "delegate sender on user-agent dm", SenderKind: "delegate", SenderID: delegateID,
+		RecipientKind: "agent", RecipientID: env.agentA.ID,
+	})
+	assert.Equal(t, 0, countDMEvents(), "delegate sender DM must emit 0 events under the user-only rule")
 }
 
 // TestChatTriggerDirect_PerAgentRateLimiter_CheckBeforeConsume verifies R-P3-4 / SEC3-5.1:
