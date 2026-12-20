@@ -28,13 +28,27 @@ export type KpiWindow = '24h' | '30d';
 
 export const DEFAULT_KPI_WINDOW: KpiWindow = '24h';
 
-/** Compact magnitude formatting: 1,234 stays exact below 10K, then 12.3K / 4.5M / 1.1B. */
-function compactMagnitude(value: number, prefix = ''): string {
+/**
+ * Compact magnitude formatting: exact below 10K, then 12.3K / 4.5M / 1.1B.
+ * Rounding that reaches 1000 of a unit promotes to the next unit.
+ */
+function compactMagnitude(value: number): string {
   const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${prefix}${(value / 1_000_000_000).toFixed(1)}B`;
-  if (abs >= 1_000_000) return `${prefix}${(value / 1_000_000).toFixed(1)}M`;
-  if (abs >= 10_000) return `${prefix}${(value / 1_000).toFixed(1)}K`;
-  return `${prefix}${formatNumber(value)}`;
+  if (abs < 10_000) return formatNumber(value);
+  const units: [number, string][] = [
+    [1_000, 'K'],
+    [1_000_000, 'M'],
+    [1_000_000_000, 'B'],
+  ];
+  for (let i = 0; i < units.length; i++) {
+    const [size, suffix] = units[i]!;
+    const next = units[i + 1];
+    if (next && abs >= next[0]) continue;
+    const scaled = Number((value / size).toFixed(1));
+    if (next && Math.abs(scaled) >= 1000) return `${(value / next[0]).toFixed(1)}${next[1]}`;
+    return `${scaled.toFixed(1)}${suffix}`;
+  }
+  return formatNumber(value);
 }
 
 /** Format an integer count with separators (below 10K) or compact notation (24.9K). */
@@ -49,9 +63,15 @@ export function formatKpiCount(value: number | null | undefined): string {
 export function formatCompactUsdMicros(micros: number): string {
   const dollars = micros / 1_000_000;
   const abs = Math.abs(dollars);
-  if (abs >= 1_000_000) return `$${(dollars / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `$${(dollars / 1_000).toFixed(1)}K`;
-  if (abs >= 10) return `$${Math.round(dollars)}`;
+  if (abs >= 1_000) {
+    const k = Number((dollars / 1_000).toFixed(1));
+    if (Math.abs(k) >= 1_000 || abs >= 1_000_000) return `$${(dollars / 1_000_000).toFixed(1)}M`;
+    return `$${k.toFixed(1)}K`;
+  }
+  if (abs >= 10) {
+    const r = Math.round(dollars);
+    return Math.abs(r) >= 1_000 ? '$1.0K' : `$${r}`;
+  }
   if (abs === 0) return '$0';
   return `$${dollars.toFixed(2)}`;
 }

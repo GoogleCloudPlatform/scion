@@ -956,8 +956,13 @@ export class ScionPageProjectDetail extends LitElement {
 
       .kpi-toggle-btn[aria-pressed='true'] {
         background: var(--scion-primary-50, #eff6ff);
-        color: var(--scion-primary, #3b82f6);
+        color: var(--scion-primary-700, #1d4ed8);
         font-weight: 600;
+      }
+
+      .kpi-toggle-btn:focus-visible {
+        outline: 2px solid var(--scion-primary-600, #2563eb);
+        outline-offset: -2px;
       }
 
       .kpi-link {
@@ -3158,12 +3163,22 @@ export class ScionPageProjectDetail extends LitElement {
         <div>Created: ${this.formatDate(created)}</div>
         <div>Updated: ${this.formatDate(updated)}</div>
       </div>
-      <span class="header-timestamps" data-testid="project-timestamps">${label}</span>
+      <span
+        class="header-timestamps"
+        data-testid="project-timestamps"
+        tabindex="0"
+        aria-label=${`${label}. Created: ${this.formatDate(created)}. Updated: ${this.formatDate(updated)}.`}
+        >${label}</span
+      >
     </sl-tooltip>`;
   }
 
   /** Token figure + partial flag for the selected KPI window. */
-  private kpiTokens(): { value: string; badge: TemplateResult | typeof nothing } | null {
+  private kpiTokens(): {
+    value: string;
+    badge: TemplateResult | typeof nothing;
+    allTime?: boolean;
+  } | null {
     if (this.kpiWindow === '24h') {
       const ms = this.metricsSummary;
       if (!ms) return null;
@@ -3219,6 +3234,7 @@ export class ScionPageProjectDetail extends LitElement {
       return {
         value: formatKpiCount(s.totalTokensInput + s.totalTokensOutput),
         badge: nothing,
+        allTime: true,
       };
     }
     return null;
@@ -3237,12 +3253,13 @@ export class ScionPageProjectDetail extends LitElement {
         ? formatKpiCount(this.sessionMetricsSummary.totalSessions)
         : null;
     const tokens = this.kpiTokens();
+    // The 24h usage request is snapped by the hub to whole UTC days, so the
+    // 24h cost may cover up to the current plus previous UTC day.
     const usage = is24h ? this.projectUsage24h : this.projectUsage;
     const cost =
       this.usageLedgerEnabled && this.pricingFlagEnabled && usage
         ? buildKpiCost(usage, { saturated: Boolean(usage.tokens.saturated) })
         : null;
-    const winLabel = is24h ? '24h' : '30d';
     const period = ms?.periodLabel;
     const showPeriodLabel =
       is24h && this.usageLedgerEnabled && Boolean(period) && period !== 'Last 24 hours';
@@ -3262,7 +3279,9 @@ export class ScionPageProjectDetail extends LitElement {
           : nothing}
         ${tokens
           ? html`<div class="kpi-item">
-              <span class="stat-label" data-testid="project-tokens-label">Tokens</span>
+              <span class="stat-label" data-testid="project-tokens-label"
+                >Tokens${tokens.allTime ? ' (all-time)' : ''}</span
+              >
               <span class="kpi-value" data-testid="project-tokens"
                 >${tokens.value}${tokens.badge}</span
               >
@@ -3274,7 +3293,10 @@ export class ScionPageProjectDetail extends LitElement {
               <span class="kpi-value" data-testid="project-est-cost"
                 >${cost.value}${cost.partial
                   ? html`<sl-tooltip content=${cost.tooltip ?? ''}
-                      ><sl-badge variant="warning" data-testid="project-est-cost-partial"
+                      ><sl-badge
+                        variant="warning"
+                        tabindex="0"
+                        data-testid="project-est-cost-partial"
                         >Partial</sl-badge
                       ></sl-tooltip
                     >`
@@ -3327,7 +3349,6 @@ export class ScionPageProjectDetail extends LitElement {
             : nothing}
         </div>
       </div>
-      <span hidden data-testid="project-kpi-window" data-window=${winLabel}></span>
     `;
   }
 

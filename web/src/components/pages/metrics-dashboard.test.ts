@@ -287,6 +287,21 @@ describe('scion-page-metrics — day-bucket zone', () => {
     }
   });
 
+  it('shows a single period-scoped Distinct Agents card and windowed moved labels', async () => {
+    element = await mountOnTab('sessions');
+    const root = element.shadowRoot!;
+    const labels = [...root.querySelectorAll('.stat-card .stat-label')].map((l) =>
+      l.textContent?.trim()
+    );
+    expect(labels.filter((l) => l?.startsWith('Distinct Agents'))).toEqual([
+      'Distinct Agents (7d)',
+    ]);
+    expect(labels).not.toContain('Unique Agents');
+    expect(labels).toContain('API Calls (7d)');
+    expect(labels).toContain('Total Sessions (7d)');
+    expect(root.querySelectorAll('[data-testid="metrics-summary-agents"]')).toHaveLength(1);
+  });
+
   it('labels with the reported zone, not the requested one, when the hub falls back to UTC', async () => {
     stubBrowserZone('America/Chicago');
     reportedZone = 'UTC';

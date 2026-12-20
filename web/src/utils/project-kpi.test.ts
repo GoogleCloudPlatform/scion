@@ -52,6 +52,10 @@ describe('formatKpiCount', () => {
     expect(formatKpiCount(28_782)).toBe('28.8K');
     expect(formatKpiCount(1_500_000)).toBe('1.5M');
     expect(formatKpiCount(2_000_000_000)).toBe('2.0B');
+    // Rounding that reaches 1000 of a unit promotes to the next unit.
+    expect(formatKpiCount(999_960)).toBe('1.0M');
+    expect(formatKpiCount(999_940)).toBe('999.9K');
+    expect(formatKpiCount(999_960_000)).toBe('1.0B');
   });
   it('renders unknown values as a dash', () => {
     expect(formatKpiCount(null)).toBe('—');
@@ -66,6 +70,9 @@ describe('formatCompactUsdMicros', () => {
     expect(formatCompactUsdMicros(768_400_000)).toBe('$768');
     expect(formatCompactUsdMicros(15_261_550_000)).toBe('$15.3K');
     expect(formatCompactUsdMicros(2_100_000_000_000)).toBe('$2.1M');
+    expect(formatCompactUsdMicros(999_960_000_000)).toBe('$1.0M');
+    expect(formatCompactUsdMicros(999_940_000_000)).toBe('$999.9K');
+    expect(formatCompactUsdMicros(999_600_000)).toBe('$1.0K');
   });
 });
 

@@ -408,4 +408,46 @@ describe('project-detail token total fix & measurement badges', () => {
     const el = await mountProjectDetail();
     expect(el.shadowRoot!.querySelector('[data-testid="project-est-cost-stat"]')).toBeNull();
   });
+
+  it('switches Sessions, Tokens and Est. Cost between the 24h and 30d windows', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    usageResponse = makeProjectUsage({
+      cost_usd_micros: 768_000_000,
+      cost_priced_subtotal_usd_micros: 768_000_000,
+      cost_unpriced_tokens: 0,
+      cost_unpriced_events: 0,
+    });
+    const el = await mountProjectDetail();
+    const pressed = (w: string) =>
+      el
+        .shadowRoot!.querySelector(`.kpi-toggle-btn[data-window="${w}"]`)
+        ?.getAttribute('aria-pressed');
+
+    expect(pressed('24h')).toBe('true');
+    expect(pressed('30d')).toBe('false');
+    expect(text(el, 'project-sessions')).toBe('2');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+    expect(text(el, 'project-est-cost')).toBe('~\$768');
+
+    await selectWindow(el, '30d');
+    expect(pressed('24h')).toBe('false');
+    expect(pressed('30d')).toBe('true');
+    expect(text(el, 'project-sessions-label')).toBe('Sessions (all-time)');
+    expect(text(el, 'project-sessions')).toBe('4');
+    expect(text(el, 'project-tokens')).toBe('60.0K');
+
+    await selectWindow(el, '24h');
+    expect(text(el, 'project-sessions')).toBe('2');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+  });
+
+  it('labels the ledger-off 30d token fallback as all-time and makes tooltips focusable', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, false);
+    const el = await mountProjectDetail();
+    await selectWindow(el, '30d');
+    expect(text(el, 'project-tokens-label')).toBe('Tokens (all-time)');
+    expect(q(el, 'project-timestamps')?.getAttribute('tabindex')).toBe('0');
+    expect(q(el, 'project-timestamps')?.getAttribute('aria-label')).toContain('Created:');
+  });
 });
