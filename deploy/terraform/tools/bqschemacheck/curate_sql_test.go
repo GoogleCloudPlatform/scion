@@ -473,8 +473,10 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 		{
 			name: "bounded_clustered_raw_reads",
 			required: []string{
-				"WHERE run_id IN UNNEST(candidate_run_ids)",
-				"WHERE run_id IN UNNEST(eligible_run_ids)",
+				"CREATE TEMP TABLE candidate_run_ids AS",
+				"WHERE run_id IN (SELECT run_id FROM candidate_run_ids)",
+				"CREATE TEMP TABLE eligible_run_ids AS",
+				"WHERE run_id IN (SELECT run_id FROM eligible_run_ids)",
 				"INTERVAL chunk_lookback_days DAY",
 			},
 		},
@@ -592,6 +594,79 @@ func TestCurateSQLDeclareOrdering(t *testing.T) {
 	}
 	if declareCount == 0 {
 		t.Fatal("expected at least one top-level DECLARE statement in curate.sql.tftpl")
+	}
+}
+
+// TestCurateSQLCandidateRunIDsTempTable ensures candidate_run_ids and
+// eligible_run_ids are materialized as TEMP TABLEs rather than DECLARE ARRAY
+// script variables (which hit BigQuery's 1 MiB script variable size limit).
+func TestCurateSQLCandidateRunIDsTempTable(t *testing.T) {
+	rendered := renderCurateSQL(t, "example-project", "example_dataset", "hub-1", "24", "30")
+	stripComments := regexp.MustCompile(`(?m)--.*$`)
+	execSQL := stripComments.ReplaceAllString(rendered, "")
+
+	forbidden := []struct {
+		name    string
+		pattern *regexp.Regexp
+	}{
+		{
+			name:    "DECLARE_candidate_run_ids_ARRAY",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+candidate_run_ids\b`),
+		},
+		{
+			name:    "SET_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bSET\s+candidate_run_ids\s*=`),
+		},
+		{
+			name:    "UNNEST_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bUNNEST\s*\(\s*candidate_run_ids\s*\)`),
+		},
+		{
+			name:    "DECLARE_eligible_run_ids_ARRAY",
+			pattern: regexp.MustCompile(`(?i)\bDECLARE\s+eligible_run_ids\b`),
+		},
+		{
+			name:    "SET_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bSET\s+eligible_run_ids\s*=`),
+		},
+		{
+			name:    "UNNEST_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bUNNEST\s*\(\s*eligible_run_ids\s*\)`),
+		},
+	}
+
+	for _, f := range forbidden {
+		if loc := f.pattern.FindString(execSQL); loc != "" {
+			t.Errorf("forbidden script-variable pattern %s found: %q", f.name, loc)
+		}
+	}
+
+	required := []struct {
+		name    string
+		pattern *regexp.Regexp
+	}{
+		{
+			name:    "CREATE_TEMP_TABLE_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bCREATE\s+TEMP\s+TABLE\s+candidate_run_ids\s+AS\b`),
+		},
+		{
+			name:    "SELECT_FROM_candidate_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bIN\s*\(\s*SELECT\s+run_id\s+FROM\s+candidate_run_ids\s*\)`),
+		},
+		{
+			name:    "CREATE_TEMP_TABLE_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bCREATE\s+TEMP\s+TABLE\s+eligible_run_ids\s+AS\b`),
+		},
+		{
+			name:    "SELECT_FROM_eligible_run_ids",
+			pattern: regexp.MustCompile(`(?i)\bIN\s*\(\s*SELECT\s+run_id\s+FROM\s+eligible_run_ids\s*\)`),
+		},
+	}
+
+	for _, r := range required {
+		if !r.pattern.MatchString(execSQL) {
+			t.Errorf("required temp-table pattern %s not found in rendered curate.sql.tftpl", r.name)
+		}
 	}
 }
 

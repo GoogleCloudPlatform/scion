@@ -13,9 +13,11 @@
 --      at the start of the script before CREATE TEMP FUNCTION or any other
 --      statement.
 --   2. Bounded & clustered raw reads (R1): candidate runs are discovered from
---      windowed partitions, materialized into ARRAY<STRING> script variables,
---      and read via IN UNNEST(...) (enabling cluster pruning on run_id) plus a
---      _PARTITIONTIME lookback bound of chunk_lookback_days.
+--      windowed partitions, materialized into TEMP TABLEs (candidate_run_ids,
+--      eligible_run_ids), and read via IN (SELECT run_id FROM ...) (enabling
+--      runtime cluster pruning on run_id without hitting BigQuery's 1 MiB
+--      script variable limit) plus a _PARTITIONTIME lookback bound of
+--      chunk_lookback_days.
 --   3. Timestamps (A1): RFC3339/RFC3339Nano strings are truncated to
 --      microseconds and parsed via SAFE.TIMESTAMP; unparseable timestamps
 --      quarantine the release (usage_records) or event (usage_events /
@@ -58,8 +60,6 @@ DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
 DECLARE min_ue_event_ts TIMESTAMP DEFAULT NULL;
 DECLARE min_le_event_ts TIMESTAMP DEFAULT NULL;
 
-DECLARE candidate_run_ids ARRAY<STRING> DEFAULT [];
-DECLARE eligible_run_ids ARRAY<STRING> DEFAULT [];
 DECLARE min_eligible_inv_pt TIMESTAMP DEFAULT NULL;
 DECLARE changed_run_ids ARRAY<STRING> DEFAULT [];
 
@@ -164,17 +164,15 @@ WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(rec_watermark, 
 SET max_inv_pt = (SELECT MAX(pt) FROM recent_inventory_runs WHERE pt IS NOT NULL);
 SET max_rec_pt = (SELECT MAX(pt) FROM recent_record_runs WHERE pt IS NOT NULL);
 
-CREATE TEMP TABLE candidate_runs AS
+CREATE TEMP TABLE candidate_run_ids AS
 SELECT DISTINCT run_id FROM recent_inventory_runs
 UNION DISTINCT
 SELECT DISTINCT run_id FROM recent_record_runs;
 
-SET candidate_run_ids = ARRAY(SELECT run_id FROM candidate_runs);
-
--- Deduplicate raw_run_inventories for candidate_run_ids using IN UNNEST(...)
--- (enabling cluster pruning on run_id) plus a bounded partition lookback, and
--- retain only releases strictly newer than run_release_active and not already
--- recorded in run_release_quarantine.
+-- Deduplicate raw_run_inventories for candidate_run_ids using a temp-table
+-- semi-join (avoiding BigQuery's 1 MiB script variable size limit) plus a
+-- bounded partition lookback, and retain only releases strictly newer than
+-- run_release_active and not already recorded in run_release_quarantine.
 CREATE TEMP TABLE eligible_inventories AS
 WITH deduped_inventories AS (
   SELECT
@@ -185,7 +183,7 @@ WITH deduped_inventories AS (
     final,
     _PARTITIONTIME AS inv_pt
   FROM `${project_id}.${dataset_id}.raw_run_inventories`
-  WHERE run_id IN UNNEST(candidate_run_ids)
+  WHERE run_id IN (SELECT run_id FROM candidate_run_ids)
     AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(max_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
     AND parser_version IS NOT NULL
     AND parser_version != ''
@@ -232,12 +230,15 @@ WHERE q.run_id IS NULL
     )
   );
 
-SET eligible_run_ids = ARRAY(SELECT DISTINCT run_id FROM eligible_inventories);
+CREATE TEMP TABLE eligible_run_ids AS
+SELECT DISTINCT run_id FROM eligible_inventories;
+
 SET min_eligible_inv_pt = (SELECT MIN(inv_pt) FROM eligible_inventories WHERE inv_pt IS NOT NULL);
 
--- Deduplicate raw_usage_records for eligible_run_ids using IN UNNEST(...)
--- (enabling cluster pruning on run_id, chunk_id) plus a bounded partition
--- lookback of chunk_lookback_days prior to the oldest eligible inventory.
+-- Deduplicate raw_usage_records for eligible_run_ids using a temp-table
+-- semi-join (avoiding BigQuery's 1 MiB script variable size limit) plus a
+-- bounded partition lookback of chunk_lookback_days prior to the oldest
+-- eligible inventory.
 -- Deduplicating on (run_id, parser_version, release_seq, chunk_id, row_ordinal)
 -- ensures at-least-once DTS loads or duplicate objects never inflate chunk
 -- counts or produce duplicate curated rows.
@@ -289,7 +290,7 @@ SELECT
   row_ordinal,
   trajectory_gcs_uri
 FROM `${project_id}.${dataset_id}.raw_usage_records`
-WHERE run_id IN UNNEST(eligible_run_ids)
+WHERE run_id IN (SELECT run_id FROM eligible_run_ids)
   AND (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(COALESCE(min_eligible_inv_pt, run_ts), INTERVAL chunk_lookback_days DAY))
   AND COALESCE(hub_id, target_hub_id) = target_hub_id
 QUALIFY ROW_NUMBER() OVER (

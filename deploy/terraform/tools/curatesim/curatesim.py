@@ -391,8 +391,6 @@ class CurateSimulator:
             "max_le_pt": ts,
             "min_ue_event_ts": ts,
             "min_le_event_ts": ts,
-            "candidate_run_ids": "['run-1']",
-            "eligible_run_ids": "['run-1']",
             "changed_run_ids": "['run-1']",
             "min_eligible_inv_pt": ts,
         }
@@ -443,8 +441,8 @@ class CurateSimulator:
             Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
             merge_targets.append(tgt_m.group(1))
 
-        assert temp_count == 14, f"Expected 14 temp tables, analyzed {temp_count}"
-        assert set_count == 14, f"Expected 14 SET statements, analyzed {set_count}"
+        assert temp_count == 15, f"Expected 15 temp tables, analyzed {temp_count}"
+        assert set_count == 12, f"Expected 12 SET statements, analyzed {set_count}"
         assert if_count >= 5, f"Expected >= 5 IF guards, analyzed {if_count}"
         assert len(merge_targets) == 7, f"Expected 7 MERGE statements, analyzed {len(merge_targets)}"
         print(
@@ -492,8 +490,6 @@ class CurateSimulator:
             "inv_watermark": ts_literal(inv_watermark),
             "rec_watermark": ts_literal(rec_watermark),
             "max_inv_pt": ts_literal(None),
-            "candidate_run_ids": sql_literal([]),
-            "eligible_run_ids": sql_literal([]),
             "min_eligible_inv_pt": ts_literal(None),
         }
 
@@ -509,7 +505,7 @@ class CurateSimulator:
             tables[name] = (cols, tc)
             return rows
 
-        # Execute the exact 12 release-swap temp-table queries extracted from curate.sql.tftpl.
+        # Execute the exact 13 release-swap temp-table queries extracted from curate.sql.tftpl.
         recent_inv = exec_temp("recent_inventory_runs")
         exec_temp("recent_record_runs")
 
@@ -517,11 +513,10 @@ class CurateSimulator:
         if inv_pts:
             vars_map["max_inv_pt"] = ts_literal(max(inv_pts))
 
-        cand_rows = exec_temp("candidate_runs")
-        vars_map["candidate_run_ids"] = sql_literal([r["run_id"] for r in cand_rows])
+        exec_temp("candidate_run_ids")
 
         elig_rows = exec_temp("eligible_inventories")
-        vars_map["eligible_run_ids"] = sql_literal(sorted({r["run_id"] for r in elig_rows}))
+        exec_temp("eligible_run_ids")
         elig_pts = [r["inv_pt"] for r in elig_rows if r["inv_pt"] is not None]
         if elig_pts:
             vars_map["min_eligible_inv_pt"] = ts_literal(min(elig_pts))
@@ -1154,6 +1149,23 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
     print("[PASS] Scenario 15 (O3b): idempotent re-run with active == best candidate yields empty changed_run_ids")
 
+    # Scenario 16: Empty candidate_run_ids temp table (no recent inventories or records)
+    s16 = sim.run_pass(
+        raw_inventories=[],
+        raw_records=[],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert s16["changed_run_ids"] == set()
+    assert s16["valid_releases"] == []
+    assert s16["quarantined_releases"] == []
+    assert len(s16["curated_usage_records"]) == 3
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s16["run_release_active"]] == [
+        ("run-1", "claude-1", 1)
+    ]
+    print("[PASS] Scenario 16: empty candidate_run_ids temp table is a clean no-op preserving active state")
+
 
 def main() -> int:
     ver = getattr(zetasql, "__version__", "unknown")
@@ -1167,7 +1179,7 @@ def main() -> int:
     sim = CurateSimulator(rendered)
     sim.verify_all_statements_analyze()
     run_scenarios(sim)
-    print("\nALL PER-STATEMENT ANALYSES AND 15 ZETASQL SCENARIOS PASSED.")
+    print("\nALL PER-STATEMENT ANALYSES AND 16 ZETASQL SCENARIOS PASSED.")
     return 0
 
 
