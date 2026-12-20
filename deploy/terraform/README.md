@@ -456,6 +456,21 @@ A deliberate failover test (`gcloud sql instances failover`) has **not**
 been run against this module set. `REGIONAL`'s automatic-failover behavior
 is Cloud SQL's own documented guarantee, not something re-verified here.
 
+### Changing flags on an existing shared instance
+
+`configurations/shared-infra` sets two PostgreSQL 16 database flags on the
+shared Cloud SQL instance (`modules/cloudsql-instance`), with different
+restart behavior when changed on a live instance:
+
+- **`cloudsql.iam_authentication`** (`sql_enable_iam_authentication`,
+  default `true`): dynamic flag — toggling it is an in-place patch with no
+  instance restart.
+- **`max_connections`** (`sql_max_connections`, default `200`): requires a
+  PostgreSQL server restart, which drops database connections for every hub
+  attached to the shared instance. **Schedule** any `sql_max_connections`
+  change as shared-infra maintenance rather than applying it while hubs have
+  active traffic.
+
 ## GKE deletion protection is Terraform-only
 
 Unlike Cloud SQL (`deletion_protection` + `settings.deletion_protection_enabled`)
