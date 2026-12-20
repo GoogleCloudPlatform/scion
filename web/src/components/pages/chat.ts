@@ -40,7 +40,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
-import { customElement, property, state, query } from 'lit/decorators.js';
+import { customElement, eventOptions, property, state, query } from 'lit/decorators.js';
 
 import type {
   PageData,
@@ -5524,6 +5524,45 @@ export class ScionPageChat extends LitElement {
 
   // ---- Mobile swipe navigation ----
 
+  /** Input types that do not accept text / caret dragging. */
+  private static readonly NON_TEXT_INPUT_TYPES = new Set([
+    'button',
+    'checkbox',
+    'color',
+    'file',
+    'hidden',
+    'image',
+    'radio',
+    'reset',
+    'submit',
+  ]);
+
+  /**
+   * True when a touch event's composed path originates inside an editable
+   * control (native `<textarea>`, text-like `<input>`, `[contenteditable]`, or
+   * Shoelace `<sl-textarea>` / `<sl-input>`). Horizontal drags inside these
+   * controls belong to text selection / caret dragging, never to panel swipes.
+   */
+  private isEditableTouchTarget(path: readonly EventTarget[]): boolean {
+    for (const node of path) {
+      if (!(node instanceof Element)) continue;
+      if (node instanceof HTMLTextAreaElement) return true;
+      if (node instanceof HTMLInputElement) {
+        const type = (node.type || 'text').toLowerCase();
+        if (!ScionPageChat.NON_TEXT_INPUT_TYPES.has(type)) return true;
+      }
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'sl-textarea' || tag === 'sl-input') return true;
+      if (node instanceof HTMLElement) {
+        if (node.isContentEditable) return true;
+        const ce = node.getAttribute('contenteditable');
+        if (ce !== null && ce.toLowerCase() !== 'false') return true;
+      }
+    }
+    return false;
+  }
+
+  @eventOptions({ passive: true })
   private handleTouchStart(e: TouchEvent): void {
     if (e.touches.length > 1) {
       this.abandonTouchForPinch();
@@ -5531,6 +5570,13 @@ export class ScionPageChat extends LitElement {
     }
     const touch = e.touches[0];
     if (!touch) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (this.isEditableTouchTarget(path)) {
+      this._touchStartTime = 0;
+      this._isSwiping = false;
+      this._touchScrollRoom = { rightward: false, leftward: false };
+      return;
+    }
     this._touchMulti = false;
     this._touchStartX = touch.clientX;
     this._touchStartY = touch.clientY;
@@ -5541,7 +5587,7 @@ export class ScionPageChat extends LitElement {
     // gesture, and only once it is at that end does the panel swipe apply.
     // Without the mobile panels there is no swipe, so nothing to measure.
     this._touchScrollRoom = this.isMobileViewport()
-      ? horizontalScrollRoom(e.composedPath())
+      ? horizontalScrollRoom(path)
       : { rightward: false, leftward: false };
   }
 
@@ -5580,6 +5626,7 @@ export class ScionPageChat extends LitElement {
     }
   }
 
+  @eventOptions({ passive: true })
   private handleTouchEnd(e: TouchEvent): void {
     if (this._touchMulti) {
       // A pinch ends only when its last finger lifts; until then a finger
@@ -5612,6 +5659,14 @@ export class ScionPageChat extends LitElement {
     } else {
       this.handleSwipeLeft();
     }
+  }
+
+  @eventOptions({ passive: true })
+  private handleTouchCancel(): void {
+    this._touchStartTime = 0;
+    this._isSwiping = false;
+    this._touchMulti = false;
+    this._touchScrollRoom = { rightward: false, leftward: false };
   }
 
   /**
@@ -7491,6 +7546,7 @@ export class ScionPageChat extends LitElement {
         @touchstart=${this.handleTouchStart}
         @touchmove=${this.handleTouchMove}
         @touchend=${this.handleTouchEnd}
+        @touchcancel=${this.handleTouchCancel}
         @mention-click=${this.handleMentionClick}
         @scroll=${this._handleV2PanelsScroll}
       >

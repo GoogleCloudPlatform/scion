@@ -1395,6 +1395,105 @@ describe('chat page — mobile swipe navigation', () => {
 
     expect(el.mobilePanel).toBe('center');
   });
+
+  it('ignores touches originating inside editable controls', () => {
+    vi.useFakeTimers();
+
+    const editableControls = (): HTMLElement[] => {
+      const textarea = document.createElement('textarea');
+      const textInput = document.createElement('input');
+      textInput.type = 'text';
+      const searchInput = document.createElement('input');
+      searchInput.type = 'search';
+      const editableDiv = document.createElement('div');
+      editableDiv.setAttribute('contenteditable', 'true');
+      const bareEditableDiv = document.createElement('div');
+      bareEditableDiv.setAttribute('contenteditable', '');
+      const slTextarea = document.createElement('sl-textarea');
+      const slInput = document.createElement('sl-input');
+      return [textarea, textInput, searchInput, editableDiv, bareEditableDiv, slTextarea, slInput];
+    };
+
+    for (const control of editableControls()) {
+      for (const dx of [-200, 200]) {
+        const el = createPageOnConversation();
+        el.isMobileLayout = true;
+        // Include a sideways scroller at its end in the path to verify that
+        // handleTouchMove also returns immediately without cancelling.
+        const scroller = dx < 0 ? wideScroller(500) : wideScroller(0);
+        const res = swipe(el, { dx, durationMs: 600, path: [control, scroller] });
+        expect(el.mobilePanel, `panel unchanged for ${control.tagName} (dx=${dx})`).toBe('center');
+        expect(res.moveCancelled, `move not cancelled for ${control.tagName} (dx=${dx})`).toBe(
+          false
+        );
+        expect(el._touchStartTime, `touch start unarmed for ${control.tagName} (dx=${dx})`).toBe(0);
+      }
+    }
+  });
+
+  it('still allows swipes starting on non-text inputs or contenteditable="false"', () => {
+    vi.useFakeTimers();
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const button = document.createElement('input');
+    button.type = 'button';
+    const nonEditable = document.createElement('div');
+    nonEditable.setAttribute('contenteditable', 'false');
+
+    for (const target of [checkbox, button, nonEditable]) {
+      const el = createPageOnConversation();
+      el.isMobileLayout = true;
+      swipe(el, { dx: -150, path: [target] });
+      expect(el.mobilePanel, `panel swipes for ${target.tagName}`).toBe('right');
+    }
+  });
+
+  it('clears active swipe and pinch state on touchcancel', () => {
+    vi.useFakeTimers();
+    const el = createPageOnConversation();
+    el.isMobileLayout = true;
+
+    const now = Date.now();
+    vi.setSystemTime(now);
+    el.handleTouchStart({
+      touches: [{ clientX: 200, clientY: 100 }],
+      composedPath: () => [wideScroller(0)],
+    });
+    el.handleTouchMove({
+      touches: [{ clientX: 350, clientY: 100 }],
+      cancelable: true,
+      preventDefault: () => {},
+    });
+    expect(el._touchStartTime).toBeGreaterThan(0);
+    expect(el._isSwiping).toBe(true);
+
+    el.handleTouchCancel();
+    expect(el._touchStartTime).toBe(0);
+    expect(el._isSwiping).toBe(false);
+    expect(el._touchMulti).toBe(false);
+    expect(el._touchScrollRoom).toEqual({ rightward: false, leftward: false });
+
+    // A stray touchend after touchcancel must not trigger a swipe.
+    vi.setSystemTime(now + 100);
+    el.handleTouchEnd({ changedTouches: [{ clientX: 350, clientY: 100 }] });
+    expect(el.mobilePanel).toBe('center');
+
+    // Also clears pinch state so the next single-finger gesture works.
+    el.handleTouchStart({
+      touches: [
+        { clientX: 200, clientY: 100 },
+        { clientX: 260, clientY: 100 },
+      ],
+      composedPath: () => [],
+    });
+    expect(el._touchMulti).toBe(true);
+    el.handleTouchCancel();
+    expect(el._touchMulti).toBe(false);
+
+    swipe(el, { dx: -150 });
+    expect(el.mobilePanel).toBe('right');
+  });
 });
 
 describe('chat page — DM mute toggle', () => {

@@ -22,7 +22,12 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { openChatRail, openGeneralThread, currentPanel } from './fixture.js';
-import { touchSwipe, touchScroll, assertNoHorizontalOverflow } from './helpers.js';
+import {
+  touchSwipe,
+  touchScroll,
+  assertNoHorizontalOverflow,
+  deepActiveElementTagName,
+} from './helpers.js';
 
 /** Swipe horizontally across the middle of the viewport. */
 async function swipeAcross(
@@ -125,4 +130,73 @@ test('a vertical touch-scroll inside any panel never changes the active panel', 
   expect(await currentPanel(page)).toBe('right');
   await touchScroll(page, w / 2, h / 2, 0, 300);
   expect(await currentPanel(page)).toBe('right');
+});
+
+test('long-pressing and dragging horizontally inside the composer textarea neither swipes panels nor blurs focus', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name === 'desktop-1440', 'swipe is mobile-only');
+
+  await openChatRail(page);
+  await openGeneralThread(page);
+  expect(await currentPanel(page)).toBe('center');
+
+  const slTextarea = page.locator('scion-chat-composer sl-textarea').first();
+  await slTextarea.evaluate((el) => (el as unknown as HTMLElement).focus());
+  await page.keyboard.type(
+    'First line of a multi-line message to test dragging the caret horizontally.\nSecond line of draft text.'
+  );
+  expect(await deepActiveElementTagName(page)).toBe('textarea');
+
+  const nativeTextarea = page.locator('scion-chat-composer sl-textarea textarea').first();
+  const touchAction = await nativeTextarea.evaluate((el) => getComputedStyle(el).touchAction);
+  expect(touchAction).toBe('auto');
+
+  const box = await nativeTextarea.boundingBox();
+  expect(box, 'composer textarea has a layout box').not.toBeNull();
+  const rect = box!;
+  const y = rect.y + rect.height / 2;
+
+  // 550ms long-press followed by a 200px horizontal drag inside the textarea
+  // (leftward, which would swipe to the members panel if not isolated).
+  const longPressAndDrag = async (startX: number, endX: number): Promise<void> => {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: startX, y }],
+      });
+      await page.waitForTimeout(550);
+      const steps = 15;
+      for (let i = 1; i <= steps; i++) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: startX + ((endX - startX) * i) / steps, y }],
+        });
+        await page.waitForTimeout(10);
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+    await page.waitForTimeout(400);
+  };
+
+  const leftDragStart = rect.x + Math.max(rect.width - 12, rect.width / 2);
+  await longPressAndDrag(leftDragStart, leftDragStart - 200);
+  expect(await currentPanel(page), 'horizontal drag inside textarea stays on center panel').toBe(
+    'center'
+  );
+  expect(
+    await deepActiveElementTagName(page),
+    'horizontal drag inside textarea keeps textarea focused'
+  ).toBe('textarea');
+
+  // Normal panel swipes outside the composer still work.
+  await swipeAcross(page, -150, { steps: 8, ms: 700 });
+  expect(await currentPanel(page), 'normal swipe outside composer moves to members panel').toBe(
+    'right'
+  );
+  await swipeAcross(page, 150, { steps: 8, ms: 700 });
+  expect(await currentPanel(page), 'normal swipe back returns to center panel').toBe('center');
 });
