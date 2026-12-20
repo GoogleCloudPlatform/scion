@@ -789,3 +789,86 @@ func TestPendingSecretStore_ValueRefsInUse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
+
+func TestPendingSecretStore_HeldRefs(t *testing.T) {
+	cs := newTestCompositeStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Invalid inputs are rejected with store.ErrInvalidInput.
+	invalid := []*store.PendingSecretHeldRef{
+		nil,
+		{PendingID: "", ValueRef: "gcpsm:projects/p/secrets/s", CreatedAt: now},
+		{PendingID: "p1", ValueRef: "", CreatedAt: now},
+		{PendingID: "p1", ValueRef: "plaintext-secret", CreatedAt: now},
+		{PendingID: "p1", ValueRef: "enc:v1:local-ciphertext", CreatedAt: now},
+		{PendingID: "p1", ValueRef: "gcpsm:projects/p/secrets/s", CreatedAt: time.Time{}},
+	}
+	for i, bad := range invalid {
+		err := cs.RecordPendingSecretHeldRef(ctx, bad)
+		assert.ErrorIs(t, err, store.ErrInvalidInput, "case %d", i)
+	}
+
+	// Valid external refs are recorded; duplicates are idempotent and preserve the first row.
+	oldTime := now.Add(-2 * time.Hour)
+	youngTime := now.Add(-10 * time.Minute)
+	refs := []store.PendingSecretHeldRef{
+		{PendingID: "p-1", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-01", CreatedAt: oldTime},
+		{PendingID: "p-2", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-02", CreatedAt: oldTime},
+		{PendingID: "p-3", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-03", CreatedAt: oldTime},
+		{PendingID: "p-4", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-04", CreatedAt: oldTime},
+		{PendingID: "p-5", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-05", CreatedAt: oldTime},
+		{PendingID: "p-young", ValueRef: "gcpsm:projects/p/secrets/scion-abc-pending-06", CreatedAt: youngTime},
+	}
+	for i := range refs {
+		require.NoError(t, cs.RecordPendingSecretHeldRef(ctx, &refs[i]))
+	}
+	// Duplicate value_ref is an idempotent no-op and keeps original PendingID.
+	require.NoError(t, cs.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: "drop-retry",
+		ValueRef:  refs[0].ValueRef,
+		CreatedAt: now,
+	}))
+
+	// Limit <= 0 returns empty.
+	empty, err := cs.ListPendingSecretHeldRefsOlderThan(ctx, now, "", 0)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+
+	// Keyset pagination over refs older than cutoff skips the young row and returns ascending order.
+	cutoff := now.Add(-time.Hour)
+	var got []store.PendingSecretHeldRef
+	after := ""
+	for {
+		page, err := cs.ListPendingSecretHeldRefsOlderThan(ctx, cutoff, after, 2)
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		got = append(got, page...)
+		after = page[len(page)-1].ValueRef
+		if len(page) < 2 {
+			break
+		}
+	}
+	require.Len(t, got, 5)
+	for i := range got {
+		assert.Equal(t, refs[i].PendingID, got[i].PendingID)
+		assert.Equal(t, refs[i].ValueRef, got[i].ValueRef)
+		if i > 0 {
+			assert.Less(t, got[i-1].ValueRef, got[i].ValueRef)
+		}
+	}
+
+	// Delete removes matching refs and is idempotent on absent or empty refs.
+	require.NoError(t, cs.DeletePendingSecretHeldRefs(ctx, []string{"", refs[0].ValueRef, refs[2].ValueRef, "gcpsm:projects/p/secrets/absent"}))
+	require.NoError(t, cs.DeletePendingSecretHeldRefs(ctx, []string{refs[0].ValueRef}))
+
+	remaining, err := cs.ListPendingSecretHeldRefsOlderThan(ctx, now, "", 20)
+	require.NoError(t, err)
+	var remRefs []string
+	for _, r := range remaining {
+		remRefs = append(remRefs, r.ValueRef)
+	}
+	assert.Equal(t, []string{refs[1].ValueRef, refs[3].ValueRef, refs[4].ValueRef, refs[5].ValueRef}, remRefs)
+}

@@ -127,6 +127,15 @@ func PendingValuePayload(valueRef string) (encryptedValue, secretRef string) {
 	return valueRef, ""
 }
 
+// PendingSecretHeldRef tracks an externally held pending secret reference
+// (e.g., "gcpsm:...") so orphaned values can be released without project-level
+// backend listing. It never stores secret plaintext or local ciphertext.
+type PendingSecretHeldRef struct {
+	PendingID string    `json:"-"`
+	ValueRef  string    `json:"-"`
+	CreatedAt time.Time `json:"-"`
+}
+
 // PendingSecretWriteResult is the outcome of CreateOrReplacePendingSecret.
 type PendingSecretWriteResult struct {
 	// Secret is the row as stored.
@@ -229,4 +238,20 @@ type PendingSecretStore interface {
 	// PendingSecretValueRefsInUse returns the subset of refs that some
 	// pending secret's value ref equals.
 	PendingSecretValueRefsInUse(ctx context.Context, refs []string) (map[string]bool, error)
+
+	// RecordPendingSecretHeldRef durably records an externally held pending
+	// secret reference (carrying the "gcpsm:" prefix) so unreferenced values
+	// can be swept without project-level backend listing. Rejects non-external
+	// references, empty fields, or zero timestamps with ErrInvalidInput.
+	// Recording an already-present value ref is an idempotent no-op.
+	RecordPendingSecretHeldRef(ctx context.Context, ref *PendingSecretHeldRef) error
+
+	// ListPendingSecretHeldRefsOlderThan returns up to limit held-ref rows
+	// with CreatedAt <= cutoff and ValueRef > afterValueRef, ordered by
+	// ValueRef ascending for keyset pagination.
+	ListPendingSecretHeldRefsOlderThan(ctx context.Context, cutoff time.Time, afterValueRef string, limit int) ([]PendingSecretHeldRef, error)
+
+	// DeletePendingSecretHeldRefs deletes the held-ref tracking rows matching
+	// refs. Deleting absent refs is an idempotent no-op.
+	DeletePendingSecretHeldRefs(ctx context.Context, refs []string) error
 }

@@ -608,11 +608,7 @@ func (s *Server) removeUserPendingSecrets(ctx context.Context, backend secret.Se
 		slog.Warn("user delete: failed to remove pending secrets", "user_id", userID, "error", err)
 		return false
 	}
-	for _, ref := range refs {
-		if err := backend.DropPending(ctx, ref); err != nil {
-			slog.Warn("user delete: releasing a pending secret value failed", "user_id", userID, "error", err)
-		}
-	}
+	dropPendingValuesWithBackend(ctx, backend, s.store, refs)
 	if len(refs) > 0 {
 		slog.Info("user delete: removed pending secrets", "user_id", userID, "count", len(refs))
 	}

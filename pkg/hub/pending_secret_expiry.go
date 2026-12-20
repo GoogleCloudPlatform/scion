@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -29,11 +30,14 @@ import (
 // (store.LockPendingSecretExpiry); a skipped tick is safe.
 //
 // The same tick releases held values no pending row references: a value
-// held for a write whose row was never inserted, or one whose row was
-// claimed by an approval that never finished. Only values the backend
-// lists as this hub's held pending values (ListHeldPending) are
-// considered, and only once they are older than pendingHeldValueGrace, so
-// a value held just before its row is inserted is never released.
+// held for a write whose row was never inserted, one whose row was claimed
+// by an approval that never finished, or one whose post-commit drop failed
+// transiently. Externally held references tracked in pending_secret_held_refs
+// are swept first via keyset pagination; ListHeldPending runs as a best-effort
+// fallback that logs once and skips subsequent ticks when denied under
+// hub-prefixed Secret Manager IAM. Only values older than
+// pendingHeldValueGrace are considered, so a value held just before its row
+// is inserted is never released.
 
 const (
 	// pendingSecretExpiryIntervalMinutes is how often the sweep runs.
@@ -96,20 +100,107 @@ func (s *Server) expirePendingSecrets(ctx context.Context, now time.Time) (int, 
 // that no pending row references and that were stored before now minus
 // pendingHeldValueGrace, logging a secret_pending_expire audit event
 // (actor system, reason unreferenced_value) for each. It returns how many
-// it released. A value with a row, a younger value, and anything the
-// backend does not list as a held pending value are left alone.
+// it released. A value with a row and a younger value are left alone.
+//
+// DB-tracked references in pending_secret_held_refs are swept first so
+// orphan cleanup works without project-level Secret Manager listing.
+// ListHeldPending runs afterward as a best-effort fallback; if it returns
+// *secret.PermissionError, the condition is logged once at Info and listing
+// is skipped for the rest of the process lifetime.
 func (s *Server) releaseUnreferencedPendingValues(ctx context.Context, now time.Time) (int, error) {
 	if s.secretBackend == nil {
 		return 0, nil
 	}
+	cutoff := now.Add(-pendingHeldValueGrace)
+	dbReleased, releasedSet, err := releaseDBTrackedPendingValues(ctx, s, cutoff)
+	if err != nil {
+		return dbReleased, err
+	}
+	listedReleased, err := releaseListedPendingValues(ctx, s, cutoff, releasedSet)
+	return dbReleased + listedReleased, err
+}
+
+// releaseDBTrackedPendingValues sweeps unreferenced refs from
+// pending_secret_held_refs older than cutoff using value_ref keyset
+// pagination so live pending rows and transient drop failures never stall
+// later batches.
+func releaseDBTrackedPendingValues(ctx context.Context, s *Server, cutoff time.Time) (int, map[string]struct{}, error) {
+	released := 0
+	releasedSet := make(map[string]struct{})
+	afterRef := ""
+	for {
+		rows, err := s.store.ListPendingSecretHeldRefsOlderThan(ctx, cutoff, afterRef, pendingSecretExpiryBatch)
+		if err != nil {
+			return released, releasedSet, err
+		}
+		if len(rows) == 0 {
+			return released, releasedSet, nil
+		}
+		afterRef = rows[len(rows)-1].ValueRef
+
+		refs := make([]string, len(rows))
+		for i, r := range rows {
+			refs[i] = r.ValueRef
+		}
+		inUse, err := s.store.PendingSecretValueRefsInUse(ctx, refs)
+		if err != nil {
+			return released, releasedSet, err
+		}
+
+		var dropped []string
+		for _, r := range rows {
+			if inUse[r.ValueRef] {
+				continue
+			}
+			if err := s.secretBackend.DropPending(ctx, r.ValueRef); err != nil {
+				slog.Warn("pending secret: releasing an unreferenced held value failed",
+					"pending_id", r.PendingID, "error", err)
+				continue
+			}
+			dropped = append(dropped, r.ValueRef)
+			releasedSet[r.ValueRef] = struct{}{}
+			s.auditPendingSecret(ctx, PendingSecretEventExpire, &store.PendingSecret{ID: r.PendingID},
+				PendingSecretActorSystem, "", pendingSecretOrphanedValue)
+			released++
+		}
+		if len(dropped) > 0 {
+			if err := s.store.DeletePendingSecretHeldRefs(ctx, dropped); err != nil {
+				slog.Warn("pending secret: removing held-value tracking rows failed",
+					"count", len(dropped), "error", err)
+			}
+		}
+		if len(rows) < pendingSecretExpiryBatch {
+			return released, releasedSet, nil
+		}
+	}
+}
+
+// releaseListedPendingValues runs the optional ListHeldPending fallback pass.
+// On *secret.PermissionError it logs once at Info, disables further listing
+// calls for this Server process, and returns nil error so DB-tracked cleanup
+// continues silently.
+func releaseListedPendingValues(ctx context.Context, s *Server, cutoff time.Time, alreadyReleased map[string]struct{}) (int, error) {
+	if s.pendingListDenied.Load() {
+		return 0, nil
+	}
 	held, err := s.secretBackend.ListHeldPending(ctx)
 	if err != nil {
+		var permErr *secret.PermissionError
+		if errors.As(err, &permErr) {
+			if s.pendingListDenied.CompareAndSwap(false, true) {
+				slog.Info("pending secret: backend listing of held values is not permitted; continuing with database-tracked orphan cleanup only",
+					"reason", permErr.Error())
+			}
+			return 0, nil
+		}
 		return 0, err
 	}
-	cutoff := now.Add(-pendingHeldValueGrace)
 	var candidates []secret.HeldPendingValue
 	for _, h := range held {
 		if h.Ref == "" || h.Created.IsZero() || h.Created.After(cutoff) {
+			continue
+		}
+		if _, done := alreadyReleased[h.Ref]; done {
 			continue
 		}
 		candidates = append(candidates, h)
@@ -126,6 +217,7 @@ func (s *Server) releaseUnreferencedPendingValues(ctx context.Context, now time.
 		return 0, err
 	}
 	released := 0
+	var droppedExternal []string
 	for _, h := range candidates {
 		if inUse[h.Ref] {
 			continue
@@ -135,9 +227,18 @@ func (s *Server) releaseUnreferencedPendingValues(ctx context.Context, now time.
 				"pending_id", h.PendingID, "error", err)
 			continue
 		}
+		if isExternalPendingRef(h.Ref) {
+			droppedExternal = append(droppedExternal, h.Ref)
+		}
 		s.auditPendingSecret(ctx, PendingSecretEventExpire, &store.PendingSecret{ID: h.PendingID},
 			PendingSecretActorSystem, "", pendingSecretOrphanedValue)
 		released++
+	}
+	if len(droppedExternal) > 0 {
+		if err := s.store.DeletePendingSecretHeldRefs(ctx, droppedExternal); err != nil {
+			slog.Warn("pending secret: removing held-value tracking rows failed",
+				"count", len(droppedExternal), "error", err)
+		}
 	}
 	return released, nil
 }

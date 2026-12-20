@@ -3743,6 +3743,31 @@ var (
 			},
 		},
 	}
+	// PendingSecretHeldRefsColumns holds the columns for the "pending_secret_held_refs" table.
+	PendingSecretHeldRefsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "pending_id", Type: field.TypeString},
+		{Name: "value_ref", Type: field.TypeString, Unique: true},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// PendingSecretHeldRefsTable holds the schema information for the "pending_secret_held_refs" table.
+	PendingSecretHeldRefsTable = &schema.Table{
+		Name:       "pending_secret_held_refs",
+		Columns:    PendingSecretHeldRefsColumns,
+		PrimaryKey: []*schema.Column{PendingSecretHeldRefsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "pendingsecretheldref_value_ref",
+				Unique:  true,
+				Columns: []*schema.Column{PendingSecretHeldRefsColumns[2]},
+			},
+			{
+				Name:    "pendingsecretheldref_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{PendingSecretHeldRefsColumns[3]},
+			},
+		},
+	}
 	// PersonalDelegatesColumns holds the columns for the "personal_delegates" table.
 	PersonalDelegatesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6609,6 +6634,7 @@ var (
 		NotificationsTable,
 		NotificationSubscriptionsTable,
 		PendingSecretsTable,
+		PendingSecretHeldRefsTable,
 		PersonalDelegatesTable,
 		PolicyBindingsTable,
 		PricingAliasesTable,
@@ -6921,6 +6947,9 @@ func init() {
 	}
 	PendingSecretsTable.Annotation = &entsql.Annotation{
 		Table: "pending_secrets",
+	}
+	PendingSecretHeldRefsTable.Annotation = &entsql.Annotation{
+		Table: "pending_secret_held_refs",
 	}
 	PersonalDelegatesTable.Annotation = &entsql.Annotation{
 		Table: "personal_delegates",

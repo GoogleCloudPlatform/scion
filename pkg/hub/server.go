@@ -2595,6 +2595,7 @@ type Server struct {
 	dispatcher        AgentDispatcher      // Optional dispatcher for co-located runtime broker
 	storage           storage.Storage      // Optional storage backend for templates
 	secretBackend     secret.SecretBackend // Optional secret backend
+	pendingListDenied atomic.Bool          // Set once ListHeldPending fails with PermissionError
 	agentTokenService *AgentTokenService   // Agent JWT token service
 	userTokenService  *UserTokenService    // User JWT token service
 	// downloadKeys sign skill file capability URLs (#1792); artifactViewKeys
@@ -6439,6 +6440,7 @@ func (s *Server) SetSecretBackend(b secret.SecretBackend) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.secretBackend = b
+	s.pendingListDenied.Store(false)
 }
 
 // GetSecretBackend returns the current secret backend.

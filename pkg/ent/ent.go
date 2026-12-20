@@ -104,6 +104,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecretheldref"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
@@ -318,6 +319,7 @@ func checkColumn(t, c string) error {
 			notification.Table:                  notification.ValidColumn,
 			notificationsubscription.Table:      notificationsubscription.ValidColumn,
 			pendingsecret.Table:                 pendingsecret.ValidColumn,
+			pendingsecretheldref.Table:          pendingsecretheldref.ValidColumn,
 			personaldelegate.Table:              personaldelegate.ValidColumn,
 			policybinding.Table:                 policybinding.ValidColumn,
 			pricingalias.Table:                  pricingalias.ValidColumn,

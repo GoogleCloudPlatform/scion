@@ -1146,3 +1146,179 @@ func TestPendingSecret_DeletionWithoutSecretBackend(t *testing.T) {
 	f.Server.dropPendingValues(ctx, []string{"enc:v1:test-value-ref", ""})
 	assert.Empty(t, f.drops.dropped)
 }
+
+// externalPredictBackend wraps a secret backend to simulate an external
+// Secret Manager pending holder that implements secret.PendingRefPredictor.
+type externalPredictBackend struct {
+	secret.SecretBackend
+	mu        sync.Mutex
+	values    map[string][]byte
+	holdErr   error
+	dropErr   error
+	onHold    func(id, ref string)
+	dropped   []string
+	dropFails []string
+}
+
+func newExternalPredictBackend(base secret.SecretBackend) *externalPredictBackend {
+	return &externalPredictBackend{
+		SecretBackend: base,
+		values:        make(map[string][]byte),
+	}
+}
+
+func (b *externalPredictBackend) PredictPendingRef(id string) (string, error) {
+	return "gcpsm:projects/test-project/secrets/scion-testhub-pending-" + id, nil
+}
+
+func (b *externalPredictBackend) HoldPending(_ context.Context, id string, value []byte) (string, error) {
+	ref, _ := b.PredictPendingRef(id)
+	if b.onHold != nil {
+		b.onHold(id, ref)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.holdErr != nil {
+		return "", b.holdErr
+	}
+	b.values[ref] = append([]byte(nil), value...)
+	return ref, nil
+}
+
+func (b *externalPredictBackend) ReadPending(_ context.Context, ref string) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.values[ref]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return append([]byte(nil), v...), nil
+}
+
+func (b *externalPredictBackend) DropPending(_ context.Context, ref string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.dropErr != nil {
+		b.dropFails = append(b.dropFails, ref)
+		return b.dropErr
+	}
+	delete(b.values, ref)
+	b.dropped = append(b.dropped, ref)
+	return nil
+}
+
+func (b *externalPredictBackend) ListHeldPending(context.Context) ([]secret.HeldPendingValue, error) {
+	return nil, nil
+}
+
+// TestPendingSecretsAPI_ExternalHeldRefLifecycle verifies end-to-end DB ledger
+// recording and cleanup for an external PendingRefPredictor backend across
+// pre-hold recording, HoldPending failure, store refusal, replacement,
+// approval, rejection, transient DropPending failure, restore-conflict drop,
+// user deletion, and project deletion.
+func TestPendingSecretsAPI_ExternalHeldRefLifecycle(t *testing.T) {
+	f := newPendingFixture(t, "pend-ext-life")
+	ctx := context.Background()
+	ext := newExternalPredictBackend(f.Server.secretBackend)
+	f.Server.SetSecretBackend(ext)
+
+	heldRefs := func() []string {
+		rows, err := f.Store.ListPendingSecretHeldRefsOlderThan(ctx, time.Now().Add(time.Hour), "", 100)
+		require.NoError(t, err)
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = r.ValueRef
+		}
+		return out
+	}
+
+	// 1. Pre-hold recording: ledger row is visible inside HoldPending before it returns.
+	var sawPreHold bool
+	ext.onHold = func(_ string, ref string) {
+		for _, r := range heldRefs() {
+			if r == ref {
+				sawPreHold = true
+			}
+		}
+	}
+	first := decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "EXT_KEY", userScopeWrite("val-1", false)))
+	assert.True(t, sawPreHold, "predicted ref must be recorded in pending_secret_held_refs before HoldPending")
+	firstRef := f.pendingRow(t, first.PendingID).ValueRef
+	assert.Contains(t, heldRefs(), firstRef)
+	ext.onHold = nil
+
+	// 2. HoldPending error cleans up the pre-recorded ledger row.
+	ext.holdErr = errors.New("sm create failed")
+	rec := agentPut(t, f.Server, f.AgentID, f.Token, "EXT_FAIL_HOLD", userScopeWrite("val-fail", false))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, []string{firstRef}, heldRefs(), "failed HoldPending must clean up its predicted ledger row")
+	ext.holdErr = nil
+
+	// 3. CreateOrReplacePendingSecret refusal (other agent holds key -> 409) cleans up the new ledger row.
+	rec = agentPut(t, f.Server, f.AgentB, f.TokenB, "EXT_KEY", userScopeWrite("val-other", false))
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, []string{firstRef}, heldRefs(), "store refusal must clean up the new ledger row")
+
+	// 4. Same-agent replacement drops old ref and deletes old ledger row.
+	second := decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "EXT_KEY", userScopeWrite("val-2", false)))
+	secondRef := f.pendingRow(t, second.PendingID).ValueRef
+	assert.Equal(t, []string{secondRef}, heldRefs())
+	assert.Contains(t, ext.dropped, firstRef)
+
+	// 5. Approval drops held ref and deletes ledger row.
+	rec = ownerRequest(t, f.Server, f.owner(), CredentialKindInteractive, http.MethodPost,
+		"/api/v1/pending-secrets/"+second.PendingID+"/approve", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Empty(t, heldRefs())
+
+	// 6. Rejection drops held ref and deletes ledger row.
+	rej := decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "EXT_REJ", userScopeWrite("val-rej", false)))
+	rejRef := f.pendingRow(t, rej.PendingID).ValueRef
+	assert.Equal(t, []string{rejRef}, heldRefs())
+	rec = ownerRequest(t, f.Server, f.owner(), CredentialKindInteractive, http.MethodPost,
+		"/api/v1/pending-secrets/"+rej.PendingID+"/reject", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Empty(t, heldRefs())
+
+	// 7. Transient DropPending failure during rejection still returns 200 and retains ledger row for sweep.
+	flaky := decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "EXT_FLAKY", userScopeWrite("val-flaky", false)))
+	flakyRef := f.pendingRow(t, flaky.PendingID).ValueRef
+	ext.dropErr = errors.New("transient sm error")
+	rec = ownerRequest(t, f.Server, f.owner(), CredentialKindInteractive, http.MethodPost,
+		"/api/v1/pending-secrets/"+flaky.PendingID+"/reject", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{flakyRef}, heldRefs(), "transient DropPending failure must retain ledger row for sweep retry")
+	ext.dropErr = nil
+	require.NoError(t, f.Store.DeletePendingSecretHeldRefs(ctx, []string{flakyRef}))
+
+	// 8. restoreClaimedPendingSecret on ErrAlreadyExists drops claimed ref and deletes its ledger row.
+	newer := decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "EXT_RESTORE", userScopeWrite("val-new", false)))
+	newerRef := f.pendingRow(t, newer.PendingID).ValueRef
+	staleClaimed := *f.pendingRow(t, newer.PendingID)
+	staleClaimed.ID = api.NewUUID()
+	staleClaimed.ValueRef = "gcpsm:projects/test-project/secrets/scion-testhub-pending-" + staleClaimed.ID
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: staleClaimed.ID, ValueRef: staleClaimed.ValueRef, CreatedAt: time.Now().UTC(),
+	}))
+	f.Server.restoreClaimedPendingSecret(ctx, &staleClaimed)
+	assert.Contains(t, ext.dropped, staleClaimed.ValueRef)
+	assert.Equal(t, []string{newerRef}, heldRefs())
+
+	// 9. Project deletion drops external pending refs and removes their ledger rows.
+	rec = doRequest(t, f.Server, http.MethodDelete, "/api/v1/projects/"+f.ProjectID+"?force=true", nil)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, rec.Code, rec.Body.String())
+	assert.Empty(t, heldRefs(), "project deletion must remove ledger rows after DropPending succeeds")
+
+	// 10. User deletion removes ledger rows on success and retains them on DropPending failure.
+	u1 := decodePendingResponse(t, agentPut(t, f.Server, f.AgentB, f.TokenB, "EXT_USER_DEL", userScopeWrite("val-u1", false)))
+	u1Ref := f.pendingRow(t, u1.PendingID).ValueRef
+	assert.Equal(t, []string{u1Ref}, heldRefs())
+	assert.True(t, f.Server.removeUserPendingSecrets(ctx, ext, f.UserID))
+	assert.Empty(t, heldRefs(), "user deletion must remove ledger rows after DropPending succeeds")
+
+	u2 := decodePendingResponse(t, agentPut(t, f.Server, f.AgentB, f.TokenB, "EXT_USER_DEL_FAIL", userScopeWrite("val-u2", false)))
+	u2Ref := f.pendingRow(t, u2.PendingID).ValueRef
+	ext.dropErr = errors.New("transient sm error")
+	assert.True(t, f.Server.removeUserPendingSecrets(ctx, ext, f.UserID))
+	assert.Equal(t, []string{u2Ref}, heldRefs(), "user deletion must retain ledger row when DropPending fails")
+}

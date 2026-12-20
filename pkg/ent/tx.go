@@ -196,6 +196,8 @@ type Tx struct {
 	NotificationSubscription *NotificationSubscriptionClient
 	// PendingSecret is the client for interacting with the PendingSecret builders.
 	PendingSecret *PendingSecretClient
+	// PendingSecretHeldRef is the client for interacting with the PendingSecretHeldRef builders.
+	PendingSecretHeldRef *PendingSecretHeldRefClient
 	// PersonalDelegate is the client for interacting with the PersonalDelegate builders.
 	PersonalDelegate *PersonalDelegateClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
@@ -543,6 +545,7 @@ func (tx *Tx) init() {
 	tx.Notification = NewNotificationClient(tx.config)
 	tx.NotificationSubscription = NewNotificationSubscriptionClient(tx.config)
 	tx.PendingSecret = NewPendingSecretClient(tx.config)
+	tx.PendingSecretHeldRef = NewPendingSecretHeldRefClient(tx.config)
 	tx.PersonalDelegate = NewPersonalDelegateClient(tx.config)
 	tx.PolicyBinding = NewPolicyBindingClient(tx.config)
 	tx.PricingAlias = NewPricingAliasClient(tx.config)

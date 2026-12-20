@@ -1267,6 +1267,10 @@ func (r *ReadOnlyStore) DeletePendingSecret(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeletePendingSecretHeldRefs(_ context.Context, _ []string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeletePendingSecretsByProject(_ context.Context, _ string) ([]string, error) {
 	return nil, ErrReadOnly
 }
@@ -4000,6 +4004,13 @@ func (r *ReadOnlyStore) ListPendingScheduledEvents(p0 context.Context) ([]store.
 	return r.inner.ListPendingScheduledEvents(p0)
 }
 
+func (r *ReadOnlyStore) ListPendingSecretHeldRefsOlderThan(p0 context.Context, p1 time.Time, p2 string, p3 int) ([]store.PendingSecretHeldRef, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListPendingSecretHeldRefsOlderThan(p0, p1, p2, p3)
+}
+
 func (r *ReadOnlyStore) ListPendingSecretScopeIDs(p0 context.Context, p1 string) ([]string, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4873,6 +4884,10 @@ func (r *ReadOnlyStore) RecordNotReady(_ context.Context, _ string, _ string, _ 
 }
 
 func (r *ReadOnlyStore) RecordNotificationDispatchAttempt(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RecordPendingSecretHeldRef(_ context.Context, _ *store.PendingSecretHeldRef) error {
 	return ErrReadOnly
 }
 
