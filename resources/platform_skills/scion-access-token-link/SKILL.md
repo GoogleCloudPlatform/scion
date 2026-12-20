@@ -87,6 +87,7 @@ Always include right next to the link:
   the form — nothing is created automatically, every field can be edited, and
   they must review the permissions and click **Create Token** themselves.
 
+<!-- scion:experiment hub.agent_secrets -->
 ## 5. User-Mediated Agent Deputization
 
 When an explicit human-directed task requires Hub permissions that your own
@@ -100,10 +101,12 @@ through **user-mediated deputization**:
   token across unrelated tasks.
 - **Shortest lifetime and distinct task metadata:** Recommend the narrowest
   individual scopes, a single-project boundary unless hub-wide access is
-  required, and the shortest practical expiry for the task. Give each deputized
-  task a distinct, descriptive `name` and `purpose` (without secrets or
-  reserved actor/credential labels). Hub API calls made with a UAT are audited
-  under the **minting user and token ID**, not the agent's own identity.
+  required, and the shortest practical expiry for the task (always set
+  `expiry=` explicitly in the link, since omitting it defaults to `90` days).
+  Give each deputized task a distinct, descriptive `name` and `purpose`
+  (without secrets or reserved actor/credential labels). Hub API calls made
+  with a UAT are audited under the **minting user and token ID**, not the
+  agent's own identity.
 - **Safe handoff (`on_demand` secret request):** Pair the prefilled
   `/profile/tokens?...` link with an `on_demand` secret request using
   `scion message --secret-request <KEY> --secret-description "..."` (see
@@ -116,30 +119,38 @@ through **user-mediated deputization**:
   receive a `secret-response` message, read the token inline per Hub API call
   against `<hubEndpoint>/api/v1/...` (from `SCION_HUB_ENDPOINT` or
   `scion whoami --format json`), pinning `--scope agent` so lookups cannot fall
-  back to a project-scoped secret of the same name:
+  back to a project-scoped secret of the same name. Pass the
+  `Authorization: Bearer` header via stdin (`curl -sS -K -`) with shell builtin
+  `printf` so the token does not appear in process arguments (`argv`):
 
   ```bash
-  curl -sS -H "Authorization: Bearer $(scion secret get --value --scope agent DEPUTIZED_HUB_TOKEN)" \
-    "${SCION_HUB_ENDPOINT%/}/api/v1/..."
+  printf 'header = "Authorization: Bearer %s"\n' \
+    "$(scion secret get --value --scope agent DEPUTIZED_HUB_TOKEN)" |
+    curl -sS -K - "${SCION_HUB_ENDPOINT%/}/api/v1/..."
   ```
 
   Never echo, print, log, write to disk (workspace, `/tmp`, or shared mounts),
   commit, or forward the token to other agents.
 - **Post-task cleanup:** Delete the agent-scoped secret as soon as the task
-  finishes, and remind the user that they can revoke the token immediately on
+  finishes or aborts (or withdraw an unfulfilled pending request with
+  `scion secret request withdraw DEPUTIZED_HUB_TOKEN` if cancelled beforehand),
+  and remind the user that they can revoke the token immediately on
   `/profile/tokens`:
 
   ```bash
   sciontool secret delete --scope agent DEPUTIZED_HUB_TOKEN
   ```
+<!-- scion:end-experiment -->
 
 ## Hard Rules
 
 - **Never put secrets, tokens, API keys, or sensitive values in URL parameters.**
   Query strings appear in browser history, chat logs, and redirects.
-- **Never ask the user to paste a created access token back into chat.** For
-  user-mediated agent deputization, always hand off the token through an
+- **Never ask the user to paste a created access token back into chat.**
+<!-- scion:experiment hub.agent_secrets -->
+  For user-mediated agent deputization, always hand off the token through an
   `on_demand` `--secret-request` and consume it inline with `--scope agent`.
+<!-- scion:end-experiment -->
 - **Never mint, widen, persist, forward, or silently reuse a deputized token
   across unrelated tasks.**
 - **Never claim the link creates a token automatically** or instruct the user
