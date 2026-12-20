@@ -41,6 +41,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/httpcompress"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
@@ -1173,11 +1174,6 @@ type conduitEnabledProvider interface {
 	ConduitEnabled() bool
 }
 
-// voiceModeExperimentName is the registered experiment name for Voice Mode
-// (hub.voice_mode). Referenced via experimentEnabledProvider so WebServer
-// evaluates it synchronously before flushing SPA shell headers.
-const voiceModeExperimentName = "hub.voice_mode"
-
 // experimentEnabledProvider is implemented by *Server (wired via
 // SetAccessSettingsProvider) for synchronous server-side experiment checks.
 type experimentEnabledProvider interface {
@@ -1188,7 +1184,7 @@ type experimentEnabledProvider interface {
 // Defaults to false (fail-closed) when no experiment provider is configured.
 func (ws *WebServer) voiceModeEnabled() bool {
 	p, ok := ws.accessSettings.(experimentEnabledProvider)
-	return ok && p.experimentEnabled(voiceModeExperimentName)
+	return ok && p.experimentEnabled(experiments.VoiceMode)
 }
 
 // publishConduitAuthzChanged announces a committed change that may revoke

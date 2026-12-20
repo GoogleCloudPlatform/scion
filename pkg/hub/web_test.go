@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging/loglevel"
@@ -796,7 +797,7 @@ func (f *fakeVoiceAccessSettings) UserAccessMode() string         { return "open
 func (f *fakeVoiceAccessSettings) DefaultUserRole() string        { return "member" }
 func (f *fakeVoiceAccessSettings) CustomDefaultRoleEnabled() bool { return false }
 func (f *fakeVoiceAccessSettings) experimentEnabled(name string) bool {
-	return name == voiceModeExperimentName && f.voiceEnabled
+	return name == experiments.VoiceMode && f.voiceEnabled
 }
 
 func TestVoiceModePermissionsPolicy(t *testing.T) {
@@ -889,6 +890,60 @@ func TestVoiceModePermissionsPolicy(t *testing.T) {
 			assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
 		}
 	})
+}
+
+func TestVoiceModePermissionsPolicy_RealServer(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "main.js"), []byte("console.log('ok');"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "favicon.ico"), []byte("ico"), 0o644))
+
+	srv := &Server{}
+	ws := newDevAuthWebServer(t, func(cfg *WebServerConfig) {
+		cfg.AssetsDir = dir
+	})
+	ws.SetAccessSettingsProvider(srv)
+	ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}), func(ctx context.Context) error { return nil })
+
+	cookies := devSignIn(t, ws)
+	h := ws.Handler()
+
+	doReq := func(path string, withSession bool) *http.Response {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+		if withSession {
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Result()
+	}
+
+	// Default-off: real *Server reports hub.voice_mode disabled -> microphone=() everywhere.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
+	for _, path := range []string{"/", "/chat", "/voice", "/login", "/invite", "/onboarding", "/assets/main.js", "/api/v1/health"} {
+		resp := doReq(path, true)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "off GET %s", path)
+	}
+
+	// Enabled on real *Server -> microphone=(self) + Cache-Control: no-store only on authenticated non-pre-auth shells.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	for _, path := range []string{"/", "/chat", "/voice"} {
+		resp := doReq(path, true)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "on GET %s", path)
+		assert.Equal(t, webVoicePermissionsPolicy, resp.Header.Get("Permissions-Policy"), "on GET %s", path)
+		assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"), "on GET %s", path)
+	}
+	for _, path := range []string{"/login", "/invite", "/onboarding", "/assets/main.js", "/favicon.ico", "/api/v1/health"} {
+		resp := doReq(path, true)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "on non-shell GET %s", path)
+	}
+	assert.Equal(t, webPermissionsPolicy, doReq("/voice", false).Header.Get("Permissions-Policy"), "on unauthenticated GET /voice")
 }
 
 func TestWebHealthz(t *testing.T) {
