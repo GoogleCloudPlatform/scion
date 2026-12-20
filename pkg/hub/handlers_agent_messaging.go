@@ -1073,6 +1073,11 @@ func validateDelegateDMReply(
 	asserted bool,
 	convRefResolved bool,
 ) (*store.PersonalDelegate, error) {
+	if convResult == nil {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"conversation is required", nil)
+		return nil, fmt.Errorf("nil conversation result")
+	}
 	if !s.experimentEnabled(experiments.VoiceMode) {
 		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
 			"Voice mode is not enabled on this hub", nil)

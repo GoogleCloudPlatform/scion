@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -259,35 +260,12 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ensure native direct conversation without touching webchat_dm.
-	conv, err := st.UpsertConversationByExternalRef(ctx, &store.Conversation{
-		Kind:        "direct",
-		Surface:     "native",
-		ExternalRef: dmKey,
-	})
+	// Resolve or create the native direct conversation and register both
+	// participants via pkg/messaging (without touching webchat_dm).
+	conv, err := messaging.ResolveOrCreateConversationByKey(ctx, st, slog.Default(), dmKey, "direct", nil, messaging.WithParticipants(st))
 	if err != nil {
 		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
 			"Failed to resolve delegate conversation", nil)
-		return
-	}
-	if err := st.EnsureParticipant(ctx, &store.ConversationParticipant{
-		ConversationID: conv.ID,
-		PrincipalKind:  "agent",
-		PrincipalID:    targetAgent.ID,
-		Role:           "member",
-	}); err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to register agent conversation participant", nil)
-		return
-	}
-	if err := st.EnsureParticipant(ctx, &store.ConversationParticipant{
-		ConversationID: conv.ID,
-		PrincipalKind:  PrincipalKind,
-		PrincipalID:    del.ID,
-		Role:           "member",
-	}); err != nil {
-		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
-			"Failed to register delegate conversation participant", nil)
 		return
 	}
 
@@ -303,7 +281,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 	storeMsg := &store.Message{
 		ID:                 msgID,
 		ProjectID:          targetAgent.ProjectID,
-		ConversationID:     conv.ID,
+		ConversationID:     conv.ConversationID,
 		Sender:             principalObj.Address(),
 		SenderID:           del.ID,
 		Recipient:          "agent:" + targetAgent.Slug,
@@ -332,7 +310,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 	// delegate principal (ExecutorKind="delegate", ExecutorID=del.ID).
 	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.message.send", "agent", targetAgent.ID, map[string]any{
 		"message_id":      storeMsg.ID,
-		"conversation_id": conv.ID,
+		"conversation_id": conv.ConversationID,
 		"project_id":      targetAgent.ProjectID,
 		"dm_key":          dmKey,
 	})
@@ -344,7 +322,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		SenderID:       del.ID,
 		Recipient:      "agent:" + targetAgent.Slug,
 		RecipientID:    targetAgent.ID,
-		ConversationID: conv.ID,
+		ConversationID: conv.ConversationID,
 		Msg:            req.Message,
 		Type:           messages.TypeInstruction,
 		Metadata:       cleanMeta,
@@ -358,7 +336,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteError(w, httpStatus, apierr.ErrCodeDeliveryFailed,
 			"Failed to dispatch delegate message to agent", map[string]any{
 				"messageId":      storeMsg.ID,
-				"conversationId": conv.ID,
+				"conversationId": conv.ConversationID,
 				"delegateId":     del.ID,
 				"dmKey":          dmKey,
 				"status":         "failed",
@@ -369,7 +347,7 @@ func (h *Handlers) HandleSendMessage(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, SendMessageResponse{
 		MessageID:      storeMsg.ID,
-		ConversationID: conv.ID,
+		ConversationID: conv.ConversationID,
 		DelegateID:     del.ID,
 		DMKey:          dmKey,
 		Status:         "sent",
