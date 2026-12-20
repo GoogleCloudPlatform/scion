@@ -1,0 +1,238 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+func TestVoiceDeps_CheckVoiceOrigin(t *testing.T) {
+	mkReq := func(host string, headers map[string]string, cookieBridged bool) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/v1/voice/ws", nil)
+		r.Host = host
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		if cookieBridged {
+			r = r.WithContext(authctx.WithCookieBridged(r.Context()))
+		}
+		return r
+	}
+
+	cases := []struct {
+		name string
+		req  *http.Request
+		want bool
+	}{
+		{
+			name: "browser_same_origin_cookie_bridged",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "https://hub.example.com", "Sec-Fetch-Site": "same-origin", "Authorization": "Bearer tok"}, true),
+			want: true,
+		},
+		{
+			name: "cli_explicit_bearer_no_origin_no_sfs",
+			req:  mkReq("hub.example.com", map[string]string{"Authorization": "Bearer tok"}, false),
+			want: true,
+		},
+		{
+			name: "reject_cross_site",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_unrecognized_sfs",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "https://hub.example.com", "Sec-Fetch-Site": "weird", "Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_null_origin",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-origin", "Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_same_site_mismatched_origin",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "https://other.example.com", "Sec-Fetch-Site": "same-site", "Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_same_origin_sfs_with_mismatched_origin_defense_in_depth",
+			req:  mkReq("hub.example.com", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "same-origin", "Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_cookie_bridged_without_origin",
+			req:  mkReq("hub.example.com", map[string]string{"Authorization": "Bearer tok"}, true),
+			want: false,
+		},
+		{
+			name: "reject_sfs_without_origin",
+			req:  mkReq("hub.example.com", map[string]string{"Sec-Fetch-Site": "same-origin", "Authorization": "Bearer tok"}, false),
+			want: false,
+		},
+		{
+			name: "reject_no_origin_no_bearer",
+			req:  mkReq("hub.example.com", nil, false),
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkVoiceOrigin(tc.req); got != tc.want {
+				t.Fatalf("checkVoiceOrigin() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVoiceDeps_AdmitAndRecheckStanding(t *testing.T) {
+	userRow := &store.User{
+		ID:                "u-human",
+		Email:             "alice@example.com",
+		DisplayName:       "Alice",
+		Status:            "active",
+		SessionGeneration: 5,
+	}
+	var lookupErr error
+
+	hs := &hubstorefakes.HookStore{
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if userRow != nil && userRow.ID == id {
+				cp := *userRow
+				return &cp, nil
+			}
+			return nil, store.ErrNotFound
+		},
+	}
+	srv := &Server{store: hs}
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	deps := voiceDeps{s: srv}
+
+	// 1. Unauthenticated -> 401
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	if res := deps.AdmitRequest(r); res.Status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", res.Status)
+	}
+
+	// 2. Non-human / scoped UAT -> 403
+	human := NewAuthenticatedUser("u-human", "alice@example.com", "Alice", "admin", string(ClientTypeWeb)).WithViewAsMember()
+	scopedUAT := NewScopedUserIdentity(human, "project-1", []string{"project:read"})
+	rUAT := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	rUAT = rUAT.WithContext(contextWithIdentity(rUAT.Context(), scopedUAT))
+	if res := deps.AdmitRequest(rUAT); res.Status != http.StatusForbidden {
+		t.Fatalf("scoped UAT status = %d, want 403", res.Status)
+	}
+
+	// 3. Hub JWT missing session_generation -> 401 (fail closed)
+	rNoGen := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	ctxNoGen := contextWithIdentity(rNoGen.Context(), human)
+	ctxNoGen = contextWithAuthType(ctxNoGen, AuthTypeJWT)
+	rNoGen = rNoGen.WithContext(ctxNoGen)
+	if res := deps.AdmitRequest(rNoGen); res.Status != http.StatusUnauthorized {
+		t.Fatalf("JWT missing session_generation status = %d, want 401", res.Status)
+	}
+
+	// 4. Valid human AuthenticatedUser with ViewAsMember + session_generation + expiry -> 200, live Identity preserved verbatim
+	exp := time.Now().Add(time.Hour)
+	rOK := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	ctxOK := contextWithIdentity(rOK.Context(), human)
+	ctxOK = contextWithAuthType(ctxOK, AuthTypeJWT)
+	ctxOK = authctx.WithSessionGeneration(ctxOK, 5)
+	ctxOK = authctx.WithTokenExpiry(ctxOK, exp)
+	rOK = rOK.WithContext(ctxOK)
+
+	admit := deps.AdmitRequest(rOK)
+	if admit.Status != http.StatusOK {
+		t.Fatalf("valid human admit status = %d, want 200 (code=%s msg=%s)", admit.Status, admit.Code, admit.Message)
+	}
+	preserved, ok := admit.Snapshot.Identity.(*AuthenticatedUser)
+	if !ok || !preserved.ViewAsMember() || preserved.ID() != "u-human" {
+		t.Fatalf("preserved Identity = %#v, want *AuthenticatedUser with ViewAsMember=true", admit.Snapshot.Identity)
+	}
+	if !admit.Snapshot.HasSessionGeneration || admit.Snapshot.SessionGeneration != 5 {
+		t.Fatalf("captured session_generation = (%d, %v), want (5, true)", admit.Snapshot.SessionGeneration, admit.Snapshot.HasSessionGeneration)
+	}
+
+	// 5. RecheckStanding matrix on the admitted snapshot
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingAllowed {
+		t.Fatalf("RecheckStanding(active) = %v, want StandingAllowed", got)
+	}
+
+	// Session generation bumped -> StandingRevoked
+	userRow.SessionGeneration = 6
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingRevoked {
+		t.Fatalf("RecheckStanding(gen bumped) = %v, want StandingRevoked", got)
+	}
+	userRow.SessionGeneration = 5
+
+	// Suspended -> StandingForbidden
+	userRow.Status = "suspended"
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingForbidden {
+		t.Fatalf("RecheckStanding(suspended) = %v, want StandingForbidden", got)
+	}
+	userRow.Status = "active"
+
+	// Store lookup fault -> StandingError (fail closed)
+	lookupErr = errors.New("db unavailable")
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingError {
+		t.Fatalf("RecheckStanding(store fault) = %v, want StandingError", got)
+	}
+	lookupErr = nil
+
+	// Deleted user -> StandingRevoked
+	savedRow := userRow
+	userRow = nil
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingRevoked {
+		t.Fatalf("RecheckStanding(deleted) = %v, want StandingRevoked", got)
+	}
+	userRow = savedRow
+
+	// Expired JWT -> StandingTokenExpired
+	expiredSnap := admit.Snapshot
+	expiredSnap.TokenExpiry = time.Now().Add(-time.Second)
+	if got := deps.RecheckStanding(context.Background(), expiredSnap); got != hubvoice.StandingTokenExpired {
+		t.Fatalf("RecheckStanding(expired) = %v, want StandingTokenExpired", got)
+	}
+
+	// Experiment toggled off -> StandingExperimentDisabled
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
+	if got := deps.RecheckStanding(context.Background(), admit.Snapshot); got != hubvoice.StandingExperimentDisabled {
+		t.Fatalf("RecheckStanding(experiment off) = %v, want StandingExperimentDisabled", got)
+	}
+}
+
+func TestVoiceWS_ExcludedFromPublicIngressAndContentHost(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	if _, ok := matchPublicIngressRoute(req, nil); ok {
+		t.Fatal("/api/v1/voice/ws must never match matchPublicIngressRoute")
+	}
+	if servesOnContentHost(req) {
+		t.Fatal("/api/v1/voice/ws must never match contentHostRouteFamilies")
+	}
+}

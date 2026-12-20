@@ -79,6 +79,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -3570,6 +3571,9 @@ type Server struct {
 	scimNowFn func() time.Time
 	// scimHandlers serves the /scim/v2/* provisioning endpoints (pkg/hub/scimserver).
 	scimHandlers *scimserver.SCIMHandlers
+	// voiceOnce / voiceHandler serve the shared Voice Mode WebSocket endpoint (pkg/hub/voice).
+	voiceOnce    sync.Once
+	voiceHandler *hubvoice.Handler
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
 	// on /scim/v2/* routes.
 	scimRateLimiter *scimRateLimiter
@@ -9962,6 +9966,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/jira/service-accounts/{id}", s.guarded("PUT /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJiraServiceAccount)))
 	s.mux.HandleFunc("DELETE /api/v1/jira/service-accounts/{id}", s.guarded("DELETE /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJiraServiceAccount)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts/{id}/verify", s.guarded("POST /api/v1/jira/service-accounts/{id}/verify", s.requireExperiment(experiments.JiraIntegration, s.handleVerifyJiraServiceAccount)))
+
+	// Voice Mode shared WebSocket endpoint (ptone/scion#12199).
+	// Gated behind hub.voice_mode; returns 404 before upgrade when disabled.
+	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
 
 	// SCIM 2.0 provisioning admin control plane (GoogleCloudPlatform/scion#6159).
 	// Gated behind hub.scim_provisioning; super-admin only (hub.scim.read / hub.scim.update).
