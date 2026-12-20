@@ -797,6 +797,16 @@ func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
 			wantMessage: "Project not found",
 		},
 		{
+			name: "project_bound_with_project_read_non_member",
+			identity: triggerTestUAT(t, nonMemberAuth, principal.TokenBoundary{
+				Kind:      principal.BoundaryKindProject,
+				ProjectID: projA,
+			}, "project:read", "trigger:create"),
+			wantStatus:  http.StatusNotFound,
+			wantCode:    apierr.ErrCodeNotFound,
+			wantMessage: "Project not found",
+		},
+		{
 			name: "project_bound_with_project_read",
 			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
 				Kind:      principal.BoundaryKindProject,
