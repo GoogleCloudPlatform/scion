@@ -25,21 +25,23 @@ import (
 // Default and minimum Hub DB usage-ledger retention windows (Tokenomics §4.2).
 // Explicit 0 means opt-in unlimited retention for any *_days field.
 const (
-	DefaultRetentionUsageEventsDays   = 45
-	MinRetentionUsageEventsDays       = 35
-	DefaultRetentionHourlyRollupsDays = 14
-	MinRetentionHourlyRollupsDays     = 1
-	DefaultRetentionDailyRollupsDays  = 365
-	MinRetentionDailyRollupsDays      = 90
-	DefaultRetentionScopeCountersDays = 90
-	MinRetentionScopeCountersDays     = 65
-	DefaultRetentionGroupRollupsDays  = 365
-	MinRetentionGroupRollupsDays      = 90
-	DefaultRetentionBudgetStateDays   = 90
-	MinRetentionBudgetStateDays       = 1
-	DefaultRetentionMeterHealthDays   = 30
-	MinRetentionMeterHealthDays       = 1
-	MinRetentionRunAttributionDays    = 365
+	DefaultRetentionUsageEventsDays           = 45
+	DefaultRetentionUsageEventsDaysWithExport = 7
+	MinRetentionUsageEventsDays               = 7
+	MinRetentionUsageEventsDaysWithoutExport  = 35
+	DefaultRetentionHourlyRollupsDays         = 14
+	MinRetentionHourlyRollupsDays             = 1
+	DefaultRetentionDailyRollupsDays          = 365
+	MinRetentionDailyRollupsDays              = 90
+	DefaultRetentionScopeCountersDays         = 90
+	MinRetentionScopeCountersDays             = 65
+	DefaultRetentionGroupRollupsDays          = 365
+	MinRetentionGroupRollupsDays              = 90
+	DefaultRetentionBudgetStateDays           = 90
+	MinRetentionBudgetStateDays               = 1
+	DefaultRetentionMeterHealthDays           = 30
+	MinRetentionMeterHealthDays               = 1
+	MinRetentionRunAttributionDays            = 365
 
 	DefaultRetentionSweepInterval = 24 * time.Hour
 	MinRetentionSweepInterval     = time.Minute
@@ -80,16 +82,44 @@ func DefaultResolvedTelemetryRetention() ResolvedTelemetryRetention {
 	}
 }
 
+// TelemetryRetentionResolveOptions controls runtime context that affects
+// usage_events retention defaults and floors.
+type TelemetryRetentionResolveOptions struct {
+	// AnalyticsExportEnabled reports whether GCS analytics export
+	// (tokenomics.analytics_export) is enabled. Short (< 35d) usage_events
+	// retention and the 7d default are gated exclusively on GCS export;
+	// Cloud Logging forwarding alone is not sufficient.
+	AnalyticsExportEnabled bool
+}
+
 // ResolveTelemetryRetention applies defaults to cfg (which may be nil) and
-// derives RunAttributionDays. Values below minimum (other than 0 = unlimited)
+// derives RunAttributionDays assuming GCS analytics export is not enabled
+// (default 45d, floor 35d). Values below minimum (other than 0 = unlimited)
 // are clamped to their minimums defensively; callers validating user input
 // should call ValidateTelemetryRetention first.
 func ResolveTelemetryRetention(cfg *api.TelemetryRetentionConfig) ResolvedTelemetryRetention {
+	return ResolveTelemetryRetentionWithOptions(cfg, TelemetryRetentionResolveOptions{})
+}
+
+// ResolveTelemetryRetentionWithOptions applies defaults and floors to cfg
+// (which may be nil) according to opts. When opts.AnalyticsExportEnabled is
+// true, usage_events_days defaults to 7 and allows values down to 7 (preserving
+// explicit operator overrides including 0 = unlimited). When false,
+// usage_events_days defaults to 45 and clamps non-zero values below 35 up to 35.
+func ResolveTelemetryRetentionWithOptions(cfg *api.TelemetryRetentionConfig, opts TelemetryRetentionResolveOptions) ResolvedTelemetryRetention {
+	usageEventsDefault := DefaultRetentionUsageEventsDays
+	usageEventsMin := MinRetentionUsageEventsDaysWithoutExport
+	if opts.AnalyticsExportEnabled {
+		usageEventsDefault = DefaultRetentionUsageEventsDaysWithExport
+		usageEventsMin = MinRetentionUsageEventsDays
+	}
+
 	out := DefaultResolvedTelemetryRetention()
+	out.UsageEventsDays = usageEventsDefault
 	if cfg == nil {
 		return out
 	}
-	out.UsageEventsDays = resolveRetentionDays(cfg.UsageEventsDays, DefaultRetentionUsageEventsDays, MinRetentionUsageEventsDays)
+	out.UsageEventsDays = resolveRetentionDays(cfg.UsageEventsDays, usageEventsDefault, usageEventsMin)
 	out.HourlyRollupsDays = resolveRetentionDays(cfg.HourlyRollupsDays, DefaultRetentionHourlyRollupsDays, MinRetentionHourlyRollupsDays)
 	out.DailyRollupsDays = resolveRetentionDays(cfg.DailyRollupsDays, DefaultRetentionDailyRollupsDays, MinRetentionDailyRollupsDays)
 	out.ScopeCountersDays = resolveRetentionDays(cfg.ScopeCountersDays, DefaultRetentionScopeCountersDays, MinRetentionScopeCountersDays)
@@ -137,13 +167,35 @@ func resolveRetentionDays(ptr *int, def, minVal int) int {
 // ValidateTelemetryRetention validates telemetry.retention.* values, rejecting
 // negative values, non-zero values below each table's minimum, invalid sweep
 // intervals, and out-of-range batch sizes. Explicit 0 on *_days fields is valid
-// (opt-in unlimited retention).
+// (opt-in unlimited retention). Allows usage_events_days down to
+// MinRetentionUsageEventsDays (7); runtime resolution and admin settings saves
+// enforce the >= 35d floor when tokenomics.analytics_export is disabled.
 func ValidateTelemetryRetention(cfg *api.TelemetryRetentionConfig) error {
+	return ValidateTelemetryRetentionWithExport(cfg, true)
+}
+
+// ValidateTelemetryRetentionWithExport validates telemetry.retention.* values
+// taking into account whether GCS analytics export (tokenomics.analytics_export)
+// is enabled. When analyticsExportEnabled is false, non-zero usage_events_days
+// below MinRetentionUsageEventsDaysWithoutExport (35) are rejected.
+func ValidateTelemetryRetentionWithExport(cfg *api.TelemetryRetentionConfig, analyticsExportEnabled bool) error {
 	if cfg == nil {
 		return nil
 	}
-	if err := validateRetentionDaysField("usage_events_days", cfg.UsageEventsDays, MinRetentionUsageEventsDays); err != nil {
-		return err
+	if analyticsExportEnabled {
+		if err := validateRetentionDaysField("usage_events_days", cfg.UsageEventsDays, MinRetentionUsageEventsDays); err != nil {
+			return err
+		}
+	} else if cfg.UsageEventsDays != nil {
+		v := *cfg.UsageEventsDays
+		if v < 0 {
+			return fmt.Errorf("telemetry.retention.usage_events_days: must be 0 (unlimited) or >= %d, got %d",
+				MinRetentionUsageEventsDaysWithoutExport, v)
+		}
+		if v > 0 && v < MinRetentionUsageEventsDaysWithoutExport {
+			return fmt.Errorf("telemetry.retention.usage_events_days: values below %d require tokenomics.analytics_export (GCS export) to be enabled, got %d",
+				MinRetentionUsageEventsDaysWithoutExport, v)
+		}
 	}
 	if err := validateRetentionDaysField("hourly_rollups_days", cfg.HourlyRollupsDays, MinRetentionHourlyRollupsDays); err != nil {
 		return err
@@ -199,10 +251,16 @@ func validateRetentionDaysField(name string, ptr *int, minVal int) error {
 // ValidateV1TelemetryRetention applies ValidateTelemetryRetention to a
 // settings-file (or hub telemetry section) V1TelemetryRetentionConfig.
 func ValidateV1TelemetryRetention(cfg *V1TelemetryRetentionConfig) error {
+	return ValidateV1TelemetryRetentionWithExport(cfg, true)
+}
+
+// ValidateV1TelemetryRetentionWithExport applies
+// ValidateTelemetryRetentionWithExport to a V1TelemetryRetentionConfig.
+func ValidateV1TelemetryRetentionWithExport(cfg *V1TelemetryRetentionConfig, analyticsExportEnabled bool) error {
 	if cfg == nil {
 		return nil
 	}
-	return ValidateTelemetryRetention(&api.TelemetryRetentionConfig{
+	return ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{
 		UsageEventsDays:   cfg.UsageEventsDays,
 		HourlyRollupsDays: cfg.HourlyRollupsDays,
 		DailyRollupsDays:  cfg.DailyRollupsDays,
@@ -212,5 +270,5 @@ func ValidateV1TelemetryRetention(cfg *V1TelemetryRetentionConfig) error {
 		MeterHealthDays:   cfg.MeterHealthDays,
 		SweepInterval:     cfg.SweepInterval,
 		BatchSize:         cfg.BatchSize,
-	})
+	}, analyticsExportEnabled)
 }

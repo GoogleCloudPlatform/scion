@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -286,6 +287,22 @@ func (s *Server) prepareBackfillLocked(ctx context.Context, uls usageLedgerHookS
 
 	return func() {
 		inserted, err := backfillFn(backfillCtx, myHubID)
+		if err == nil && backfillCtx.Err() == nil {
+			if preUp, ok := uls.(usageRetentionPreUpgradeBackfillStore); ok {
+				if legUpdated, bErr := preUp.BackfillRunAttributionLegacyUsage(backfillCtx); bErr != nil {
+					err = fmt.Errorf("backfill run_attribution.has_legacy_usage: %w", bErr)
+				} else if legUpdated > 0 {
+					slog.Info("tokenomics.usage_ledger: backfilled run_attribution.has_legacy_usage", "updated", legUpdated)
+				}
+				if err == nil {
+					if memberRows, bErr := preUp.BackfillUsageGroupMemberRollupsDaily(backfillCtx); bErr != nil {
+						err = fmt.Errorf("backfill usage_group_member_rollups_daily: %w", bErr)
+					} else if memberRows > 0 {
+						slog.Info("tokenomics.usage_ledger: backfilled usage_group_member_rollups_daily", "rows", memberRows)
+					}
+				}
+			}
+		}
 		ctxErr := backfillCtx.Err()
 		cancel()
 

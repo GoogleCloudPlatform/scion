@@ -96,7 +96,7 @@ func TestValidateTelemetryRetention(t *testing.T) {
 			MeterHealthDays:   intPtr(0),
 		}},
 		{name: "exact minimums", cfg: &api.TelemetryRetentionConfig{
-			UsageEventsDays:   intPtr(35),
+			UsageEventsDays:   intPtr(7),
 			HourlyRollupsDays: intPtr(1),
 			DailyRollupsDays:  intPtr(90),
 			ScopeCountersDays: intPtr(65),
@@ -104,7 +104,7 @@ func TestValidateTelemetryRetention(t *testing.T) {
 			SweepInterval:     "1m",
 			BatchSize:         intPtr(1),
 		}},
-		{name: "usage_events below min", cfg: &api.TelemetryRetentionConfig{UsageEventsDays: intPtr(34)}, wantErr: "usage_events_days"},
+		{name: "usage_events below min", cfg: &api.TelemetryRetentionConfig{UsageEventsDays: intPtr(6)}, wantErr: "usage_events_days"},
 		{name: "usage_events negative", cfg: &api.TelemetryRetentionConfig{UsageEventsDays: intPtr(-1)}, wantErr: "usage_events_days"},
 		{name: "hourly_rollups negative", cfg: &api.TelemetryRetentionConfig{HourlyRollupsDays: intPtr(-1)}, wantErr: "hourly_rollups_days"},
 		{name: "daily_rollups below min", cfg: &api.TelemetryRetentionConfig{DailyRollupsDays: intPtr(89)}, wantErr: "daily_rollups_days"},
@@ -154,15 +154,83 @@ func TestConvertV1TelemetryToAPI_PreservesRetentionNotEmittedToEnv(t *testing.T)
 	assert.Empty(t, env)
 }
 
+func TestResolveTelemetryRetentionWithOptions_ExportGate(t *testing.T) {
+	t.Run("without GCS analytics export defaults to 45d and clamps below 35d", func(t *testing.T) {
+		opts := TelemetryRetentionResolveOptions{AnalyticsExportEnabled: false}
+		assert.Equal(t, 45, ResolveTelemetryRetentionWithOptions(nil, opts).UsageEventsDays)
+		assert.Equal(t, 45, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{}, opts).UsageEventsDays)
+		assert.Equal(t, 0, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(0)}, opts).UsageEventsDays)
+		assert.Equal(t, 35, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(7)}, opts).UsageEventsDays)
+		assert.Equal(t, 35, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(34)}, opts).UsageEventsDays)
+		assert.Equal(t, 35, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(35)}, opts).UsageEventsDays)
+		assert.Equal(t, 60, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(60)}, opts).UsageEventsDays)
+	})
+
+	t.Run("with GCS analytics export defaults to 7d, allows 7d+, preserves operator overrides", func(t *testing.T) {
+		opts := TelemetryRetentionResolveOptions{AnalyticsExportEnabled: true}
+		assert.Equal(t, 7, ResolveTelemetryRetentionWithOptions(nil, opts).UsageEventsDays)
+		assert.Equal(t, 7, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{}, opts).UsageEventsDays)
+		assert.Equal(t, 0, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(0)}, opts).UsageEventsDays)
+		assert.Equal(t, 7, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(3)}, opts).UsageEventsDays)
+		assert.Equal(t, 7, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(7)}, opts).UsageEventsDays)
+		assert.Equal(t, 14, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(14)}, opts).UsageEventsDays)
+		assert.Equal(t, 45, ResolveTelemetryRetentionWithOptions(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(45)}, opts).UsageEventsDays)
+	})
+}
+
+func TestValidateTelemetryRetentionWithExport(t *testing.T) {
+	t.Run("without GCS analytics export rejects < 35d", func(t *testing.T) {
+		require.NoError(t, ValidateTelemetryRetentionWithExport(nil, false))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(0)}, false))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(35)}, false))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(45)}, false))
+
+		err := ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(7)}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "tokenomics.analytics_export")
+
+		err = ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(34)}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "tokenomics.analytics_export")
+
+		err = ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(-1)}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "usage_events_days")
+	})
+
+	t.Run("with GCS analytics export allows >= 7d and rejects < 7d", func(t *testing.T) {
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(0)}, true))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(7)}, true))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(14)}, true))
+		require.NoError(t, ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(35)}, true))
+
+		err := ValidateTelemetryRetentionWithExport(&api.TelemetryRetentionConfig{UsageEventsDays: intPtr(6)}, true)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "usage_events_days")
+	})
+}
+
 func TestLoadVersionedSettings_TelemetryRetentionValidation(t *testing.T) {
 	t.Run("below-minimum value is rejected on load", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
-			"schema_version: \"1\"\ntelemetry:\n  retention:\n    usage_events_days: 10\n",
+			"schema_version: \"1\"\ntelemetry:\n  retention:\n    usage_events_days: 6\n",
 		), 0644))
 		_, err := LoadVersionedSettings(dir)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "usage_events_days")
+	})
+
+	t.Run("7d loads cleanly and resolves to 7d with export or clamps to 35d without export", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(
+			"schema_version: \"1\"\ntelemetry:\n  retention:\n    usage_events_days: 7\n",
+		), 0644))
+		settings, err := LoadVersionedSettings(dir)
+		require.NoError(t, err)
+		apiRet := ConvertV1TelemetryToAPI(settings.Telemetry).Retention
+		assert.Equal(t, 7, ResolveTelemetryRetentionWithOptions(apiRet, TelemetryRetentionResolveOptions{AnalyticsExportEnabled: true}).UsageEventsDays)
+		assert.Equal(t, 35, ResolveTelemetryRetentionWithOptions(apiRet, TelemetryRetentionResolveOptions{AnalyticsExportEnabled: false}).UsageEventsDays)
 	})
 
 	t.Run("explicit zero loads and resolves to unlimited", func(t *testing.T) {

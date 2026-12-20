@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/meterhealth"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagerollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -873,9 +874,8 @@ scoped_agents AS (
 		rdFlagCond += " AND rd.billing_user_id = ?"
 		rdFlagArgs = append(rdFlagArgs, filter.BillingUserID)
 	}
-	// Args for has_usage_data (rdFlagCond) and has_legacy_only (ue =, ue <>, rd =, rd <>):
+	// Args for has_usage_data (rdFlagCond) and has_legacy_only (rd <>, rd =):
 	args = append(args, rdFlagArgs...)
-	args = append(args, store.UsageSourceLegacySessionMetrics, store.UsageSourceLegacySessionMetrics)
 	args = append(args, rdFlagArgs...)
 	args = append(args, store.UsageSourceLegacySessionMetrics)
 	args = append(args, rdFlagArgs...)
@@ -891,6 +891,8 @@ agent_mh AS (
 		sa.phase,
 		COALESCE(NULLIF(ra_cur.harness_config, ''), sa.agent_harness_config) AS harness_config,
 		ra_cur.created_at AS run_created_at,
+		COALESCE(ra_cur.usage_live_source, '') AS cur_usage_live_source,
+		CASE WHEN ra_cur.has_legacy_usage THEN 1 ELSE 0 END AS cur_has_legacy_usage,
 		MAX(mh.last_receipt_at) AS latest_receipt_at,
 		COALESCE(MAX(CASE
 			WHEN mh.last_receipt_at = (
@@ -913,7 +915,7 @@ agent_mh AS (
 		ON ra_cur.run_id = sa.run_id AND sa.run_id <> ''
 	LEFT JOIN meter_health mh
 		ON mh.agent_id = sa.agent_id_text AND mh.run_id = sa.run_id AND sa.run_id <> ''
-	GROUP BY sa.agent_id_text, sa.project_id_text, sa.run_id, sa.phase, ra_cur.harness_config, sa.agent_harness_config, ra_cur.created_at
+	GROUP BY sa.agent_id_text, sa.project_id_text, sa.run_id, sa.phase, ra_cur.harness_config, sa.agent_harness_config, ra_cur.created_at, ra_cur.usage_live_source, ra_cur.has_legacy_usage
 ),
 agent_flags AS (
 	SELECT
@@ -933,9 +935,7 @@ agent_flags AS (
 		am.has_schema_drift AS has_schema_drift,
 		CASE
 			WHEN am.run_id <> '' THEN
-				CASE WHEN EXISTS (
-					SELECT 1 FROM usage_events ue WHERE ue.agent_id = am.agent_id_text AND ue.run_id = am.run_id
-				) THEN 1 ELSE 0 END
+				CASE WHEN am.cur_usage_live_source <> '' OR am.cur_has_legacy_usage = 1 THEN 1 ELSE 0 END
 			WHEN EXISTS (
 				SELECT 1 FROM usage_rollups_daily rd WHERE %s
 			) THEN 1
@@ -943,13 +943,7 @@ agent_flags AS (
 		END AS has_usage_data,
 		CASE
 			WHEN am.run_id <> '' THEN
-				CASE WHEN NOT EXISTS (
-					SELECT 1 FROM usage_events ue
-					WHERE ue.agent_id = am.agent_id_text AND ue.run_id = am.run_id AND ue.usage_source <> ?
-				) AND EXISTS (
-					SELECT 1 FROM usage_events ue
-					WHERE ue.agent_id = am.agent_id_text AND ue.run_id = am.run_id AND ue.usage_source = ?
-				) THEN 1 ELSE 0 END
+				CASE WHEN am.cur_usage_live_source = '' AND am.cur_has_legacy_usage = 1 THEN 1 ELSE 0 END
 			WHEN NOT EXISTS (
 				SELECT 1 FROM usage_rollups_daily rd WHERE %s AND rd.events > 0 AND rd.usage_source <> ?
 			) AND EXISTS (
@@ -1160,35 +1154,29 @@ func (s *UsageLedgerStore) HasUsageEventsForRun(ctx context.Context, agentID, ru
 }
 
 // GetRunUsageSourceSummary implements store.UsageLedgerStore.GetRunUsageSourceSummary.
-// Uses two indexed EXISTS probes (legacy vs non-legacy) instead of scanning
-// every event of the run with GROUP BY (O3).
+// Reads durable run_attribution source flags (usage_live_source and
+// has_legacy_usage) rather than probing raw usage_events so measurement_status
+// remains accurate after raw usage_events older than 7 days are swept.
 func (s *UsageLedgerStore) GetRunUsageSourceSummary(ctx context.Context, agentID, runID string) (store.RunUsageSourceSummary, error) {
 	if agentID == "" || runID == "" {
 		return store.RunUsageSourceSummary{}, nil
 	}
-	hasLegacy, err := s.client.UsageEvent.Query().
+	row, err := s.client.RunAttribution.Query().
 		Where(
-			usageevent.AgentIDEQ(agentID),
-			usageevent.RunIDEQ(runID),
-			usageevent.UsageSourceEQ(store.UsageSourceLegacySessionMetrics),
+			runattribution.IDEQ(runID),
+			runattribution.AgentIDEQ(agentID),
 		).
-		Exist(ctx)
+		Select(runattribution.FieldUsageLiveSource, runattribution.FieldHasLegacyUsage).
+		Only(ctx)
 	if err != nil {
-		return store.RunUsageSourceSummary{}, mapError(err)
-	}
-	hasTrack1, err := s.client.UsageEvent.Query().
-		Where(
-			usageevent.AgentIDEQ(agentID),
-			usageevent.RunIDEQ(runID),
-			usageevent.UsageSourceNEQ(store.UsageSourceLegacySessionMetrics),
-		).
-		Exist(ctx)
-	if err != nil {
+		if ent.IsNotFound(err) {
+			return store.RunUsageSourceSummary{}, nil
+		}
 		return store.RunUsageSourceSummary{}, mapError(err)
 	}
 	return store.RunUsageSourceSummary{
-		HasTrack1Events: hasTrack1,
-		HasLegacyEvents: hasLegacy,
+		HasTrack1Events: row.UsageLiveSource != "",
+		HasLegacyEvents: row.HasLegacyUsage,
 	}, nil
 }
 

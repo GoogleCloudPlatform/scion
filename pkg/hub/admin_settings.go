@@ -947,7 +947,7 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Telemetry != nil && req.Telemetry.Retention != nil {
-		if err := config.ValidateV1TelemetryRetention(req.Telemetry.Retention); err != nil {
+		if err := config.ValidateV1TelemetryRetentionWithExport(req.Telemetry.Retention, s.experimentEnabled(experiments.TokenomicsAnalyticsExport)); err != nil {
 			writeSettingsFieldError(w, "telemetry.retention", err.Error())
 			return
 		}

@@ -692,12 +692,17 @@ func fillRunAttributionUsageLiveSourcesTx(ctx context.Context, client *ent.Clien
 		conflicts []string
 	}
 	byRun := make(map[string]*runLiveSourceCandidates)
+	legacyRuns := make(map[string]struct{})
 	for _, ev := range events {
 		if ev == nil || ev.RunID == "" {
 			continue
 		}
 		src := strings.TrimSpace(ev.UsageSource)
-		if src == "" || src == store.UsageSourceLegacySessionMetrics {
+		if src == "" {
+			continue
+		}
+		if src == store.UsageSourceLegacySessionMetrics {
+			legacyRuns[ev.RunID] = struct{}{}
 			continue
 		}
 		cand, ok := byRun[ev.RunID]
@@ -707,6 +712,22 @@ func fillRunAttributionUsageLiveSourcesTx(ctx context.Context, client *ent.Clien
 		}
 		if src != cand.first && !slices.Contains(cand.conflicts, src) {
 			cand.conflicts = append(cand.conflicts, src)
+		}
+	}
+	if len(legacyRuns) > 0 {
+		legacyRunIDs := make([]string, 0, len(legacyRuns))
+		for runID := range legacyRuns {
+			legacyRunIDs = append(legacyRunIDs, runID)
+		}
+		sort.Strings(legacyRunIDs)
+		if _, err := client.RunAttribution.Update().
+			Where(
+				runattribution.IDIn(legacyRunIDs...),
+				runattribution.HasLegacyUsageEQ(false),
+			).
+			SetHasLegacyUsage(true).
+			Save(ctx); err != nil {
+			return mapError(err)
 		}
 	}
 	if len(byRun) == 0 {
@@ -807,6 +828,88 @@ func runAttributionNotExists(sel *entsql.Selector) {
 // error at the end so the caller retries on the next reconcile).
 func (s *UsageLedgerStore) BackfillActiveRunAttributions(ctx context.Context, hubID string) (int, error) {
 	return s.backfillActiveRunAttributionsPaged(ctx, hubID, defaultRunAttributionBackfillPageSize)
+}
+
+// BackfillRunAttributionLegacyUsage implements store.UsageLedgerStore.BackfillRunAttributionLegacyUsage.
+// Idempotently backfills pre-upgrade run_attribution source columns from
+// retained usage_events:
+//  1. Sets has_legacy_usage=true where legacy_session_metrics events exist.
+//  2. Stamps usage_live_source from the earliest non-legacy usage_events row
+//     where usage_live_source is empty (never overwriting an already-stamped
+//     value).
+//
+// Ensures measurement_status probes remain accurate immediately on upgrade and
+// after 7d usage_events sweeps.
+func (s *UsageLedgerStore) BackfillRunAttributionLegacyUsage(ctx context.Context) (int64, error) {
+	const legacyQuery = `
+UPDATE run_attribution
+SET has_legacy_usage = ?
+WHERE has_legacy_usage = ?
+  AND EXISTS (
+	SELECT 1 FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source = ?
+  )`
+	const liveSourceQuery = `
+UPDATE run_attribution
+SET usage_live_source = (
+	SELECT ue.usage_source
+	FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source <> ''
+	  AND ue.usage_source <> ?
+	ORDER BY ue.received_at ASC, ue.event_id ASC
+	LIMIT 1
+)
+WHERE (usage_live_source IS NULL OR usage_live_source = '')
+  AND EXISTS (
+	SELECT 1 FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source <> ''
+	  AND ue.usage_source <> ?
+  )`
+	run := func(client *ent.Client) (int64, error) {
+		drv := client.Driver()
+		dialectName := drv.Dialect()
+
+		var resLegacy sql.Result
+		if err := drv.Exec(ctx, usageRebindSQL(dialectName, legacyQuery), []any{true, false, store.UsageSourceLegacySessionMetrics}, &resLegacy); err != nil {
+			return 0, mapError(err)
+		}
+		nLegacy, err := resLegacy.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+
+		var resLive sql.Result
+		if err := drv.Exec(ctx, usageRebindSQL(dialectName, liveSourceQuery), []any{store.UsageSourceLegacySessionMetrics, store.UsageSourceLegacySessionMetrics}, &resLive); err != nil {
+			return 0, mapError(err)
+		}
+		nLive, err := resLive.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+		return nLegacy + nLive, nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	n, err := run(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
 }
 
 func (s *UsageLedgerStore) backfillActiveRunAttributionsPaged(ctx context.Context, hubID string, pageSize int) (int, error) {

@@ -58,6 +58,8 @@ type RunAttribution struct {
 	MeteringWriterMode string `json:"metering_writer_mode,omitempty"`
 	// UsageLiveSource holds the value of the "usage_live_source" field.
 	UsageLiveSource string `json:"usage_live_source,omitempty"`
+	// HasLegacyUsage holds the value of the "has_legacy_usage" field.
+	HasLegacyUsage bool `json:"has_legacy_usage,omitempty"`
 	// CapturePolicy holds the value of the "capture_policy" field.
 	CapturePolicy string `json:"capture_policy,omitempty"`
 	// NoticeVersion holds the value of the "notice_version" field.
@@ -99,7 +101,7 @@ func (*RunAttribution) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case runattribution.FieldLabelsAtLaunch:
 			values[i] = new([]byte)
-		case runattribution.FieldBackfillExisting, runattribution.FieldLegalHold:
+		case runattribution.FieldHasLegacyUsage, runattribution.FieldBackfillExisting, runattribution.FieldLegalHold:
 			values[i] = new(sql.NullBool)
 		case runattribution.FieldGeneration:
 			values[i] = new(sql.NullInt64)
@@ -256,6 +258,12 @@ func (_m *RunAttribution) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.UsageLiveSource = value.String
 			}
+		case runattribution.FieldHasLegacyUsage:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field has_legacy_usage", values[i])
+			} else if value.Valid {
+				_m.HasLegacyUsage = value.Bool
+			}
 		case runattribution.FieldCapturePolicy:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field capture_policy", values[i])
@@ -398,6 +406,9 @@ func (_m *RunAttribution) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("usage_live_source=")
 	builder.WriteString(_m.UsageLiveSource)
+	builder.WriteString(", ")
+	builder.WriteString("has_legacy_usage=")
+	builder.WriteString(fmt.Sprintf("%v", _m.HasLegacyUsage))
 	builder.WriteString(", ")
 	builder.WriteString("capture_policy=")
 	builder.WriteString(_m.CapturePolicy)

@@ -146,6 +146,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagebudgetstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupbudgetseed"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegroupmemberrollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagegrouprollupdaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagerollupdaily"
@@ -1029,6 +1030,12 @@ var EntityTables = []EntityTable{
 		Table:   usagegroupbudgetseed.Table,
 		PK:      usagegroupbudgetseed.FieldID,
 		Columns: usagegroupbudgetseed.Columns,
+	},
+	{
+		Client:  "UsageGroupMemberRollupDaily",
+		Table:   usagegroupmemberrollupdaily.Table,
+		PK:      usagegroupmemberrollupdaily.FieldID,
+		Columns: usagegroupmemberrollupdaily.Columns,
 	},
 	{
 		Client:  "UsageGroupRollupDaily",

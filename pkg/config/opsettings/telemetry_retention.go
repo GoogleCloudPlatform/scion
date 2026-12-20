@@ -23,6 +23,14 @@ import (
 // ValidateTelemetryRetention applies config.ValidateV1TelemetryRetention to a
 // telemetry section document. With no retention object the document is valid.
 func ValidateTelemetryRetention(doc json.RawMessage) []config.ValidationError {
+	return ValidateTelemetryRetentionWithExport(doc, true)
+}
+
+// ValidateTelemetryRetentionWithExport applies
+// config.ValidateV1TelemetryRetentionWithExport to a telemetry section
+// document, enforcing the >= 35d usage_events_days floor when GCS analytics
+// export (tokenomics.analytics_export) is disabled.
+func ValidateTelemetryRetentionWithExport(doc json.RawMessage, analyticsExportEnabled bool) []config.ValidationError {
 	var ts TelemetrySettings
 	if err := json.Unmarshal(doc, &ts); err != nil {
 		return []config.ValidationError{{Message: "telemetry: " + err.Error()}}
@@ -30,7 +38,7 @@ func ValidateTelemetryRetention(doc json.RawMessage) []config.ValidationError {
 	if ts.Retention == nil {
 		return nil
 	}
-	if err := config.ValidateV1TelemetryRetention(ts.Retention); err != nil {
+	if err := config.ValidateV1TelemetryRetentionWithExport(ts.Retention, analyticsExportEnabled); err != nil {
 		return []config.ValidationError{{Path: "retention", Message: err.Error()}}
 	}
 	return nil

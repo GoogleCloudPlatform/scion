@@ -54,6 +54,8 @@ const (
 	FieldMeteringWriterMode = "metering_writer_mode"
 	// FieldUsageLiveSource holds the string denoting the usage_live_source field in the database.
 	FieldUsageLiveSource = "usage_live_source"
+	// FieldHasLegacyUsage holds the string denoting the has_legacy_usage field in the database.
+	FieldHasLegacyUsage = "has_legacy_usage"
 	// FieldCapturePolicy holds the string denoting the capture_policy field in the database.
 	FieldCapturePolicy = "capture_policy"
 	// FieldNoticeVersion holds the string denoting the notice_version field in the database.
@@ -102,6 +104,7 @@ var Columns = []string{
 	FieldLabelsAtLaunch,
 	FieldMeteringWriterMode,
 	FieldUsageLiveSource,
+	FieldHasLegacyUsage,
 	FieldCapturePolicy,
 	FieldNoticeVersion,
 	FieldBackfillExisting,
@@ -146,6 +149,8 @@ var (
 	DefaultMeteringWriterMode string
 	// DefaultUsageLiveSource holds the default value on creation for the "usage_live_source" field.
 	DefaultUsageLiveSource string
+	// DefaultHasLegacyUsage holds the default value on creation for the "has_legacy_usage" field.
+	DefaultHasLegacyUsage bool
 	// DefaultCapturePolicy holds the default value on creation for the "capture_policy" field.
 	DefaultCapturePolicy string
 	// DefaultNoticeVersion holds the default value on creation for the "notice_version" field.
@@ -261,6 +266,11 @@ func ByMeteringWriterMode(opts ...sql.OrderTermOption) OrderOption {
 // ByUsageLiveSource orders the results by the usage_live_source field.
 func ByUsageLiveSource(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUsageLiveSource, opts...).ToFunc()
+}
+
+// ByHasLegacyUsage orders the results by the has_legacy_usage field.
+func ByHasLegacyUsage(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHasLegacyUsage, opts...).ToFunc()
 }
 
 // ByCapturePolicy orders the results by the capture_policy field.

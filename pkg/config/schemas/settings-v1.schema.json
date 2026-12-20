@@ -3637,7 +3637,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 45,
-          "description": "Retention window in days for usage_events (min 35, or 0 for unlimited).",
+          "description": "Retention window in days for usage_events (min 7 and default 7 when tokenomics.analytics_export is enabled; otherwise min 35 and default 45; 0 for unlimited).",
           "x-since": "1"
         },
         "hourly_rollups_days": {
@@ -3665,7 +3665,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 365,
-          "description": "Retention window in days for usage_group_rollups_daily (min 90, or 0 for unlimited; always preserves active windows).",
+          "description": "Retention window in days for usage_group_rollups_daily and usage_group_member_rollups_daily (min 90, or 0 for unlimited; always preserves active windows).",
           "x-since": "1"
         },
         "budget_state_days": {

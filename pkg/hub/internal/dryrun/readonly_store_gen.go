@@ -147,7 +147,15 @@ func (r *ReadOnlyStore) BackfillOrigin(_ context.Context) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) BackfillRunAttributionLegacyUsage(_ context.Context) (int64, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) BackfillRunIntent(_ context.Context) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) BackfillUsageGroupMemberRollupsDaily(_ context.Context) (int64, error) {
 	return 0, ErrReadOnly
 }
 
@@ -5466,6 +5474,10 @@ func (r *ReadOnlyStore) SweepUsageBudgetStateBatch(_ context.Context, _ time.Tim
 }
 
 func (r *ReadOnlyStore) SweepUsageEventsBatch(_ context.Context, _ time.Time, _ *store.UsageExportCursor, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepUsageGroupMemberRollupsDailyBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
 
