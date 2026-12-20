@@ -104,24 +104,39 @@ itself is installed:
 
 **Two-step first install (the general case).**
 
-1. Apply with `iap_oauth_client_id` unset. The backend service is created with
-   IAP on, which uses the project's Google-managed OAuth client.
-2. Discover the client ID, read-only. In the console, open Security ->
-   Identity-Aware Proxy, find the `<hub>-hub-backend` backend service, and read
-   its OAuth client. Google Auth Platform -> Clients also lists it. (The
-   `gcloud alpha iap oauth-clients list` convenience command described in
-   `../../README.md`, "IAP OAuth client", may also work, but it announces its
-   own shutdown, so don't rely on it.)
+1. Apply with `iap_oauth_client_id` unset. The backend service
+   (`<hub>-hub-backend`) is created with IAP enabled using a Google-managed
+   OAuth client.
+2. Discover the client ID, read-only. It cannot be fetched programmatically:
+   `gcloud compute backend-services describe <hub>-hub-backend --global`
+   returns an empty `oauth2ClientId` for Google-managed IAP, and the IAP
+   OAuth Admin API has been shut down (see `../../README.md`, "IAP OAuth
+   client").
+   - In the Console, open **Security -> Identity-Aware Proxy**, locate
+     `<hub>-hub-backend`, and check its OAuth client (also listed under
+     **Google Auth Platform -> Clients**).
+   - **If multiple clients are listed** (observed in projects that already
+     run another IAP-protected hub), confirm which client belongs to
+     `<hub>-hub-backend` by reading the `client_id` query parameter from the
+     load balancer's IAP `302` redirect once DNS is pointed at `lb_ip` and
+     the managed certificate is `ACTIVE` (see "DNS" below):
+     ```bash
+     curl -sS -D - -o /dev/null https://<hostname>/ | grep -i '^location:'
+     ```
+     Copy `client_id=<id>.apps.googleusercontent.com` from the
+     `https://accounts.google.com/o/oauth2/...` `Location` header (or open
+     `https://<hostname>/` in an incognito browser window and read
+     `client_id` from the Google sign-in URL).
 3. Set `iap_oauth_client_id = "<id>.apps.googleusercontent.com"` in the tfvars
    and apply again. That apply installs the hub.
 
-**A single-apply install may be possible.** The Google-managed client is per
-project. If the project already runs IAP-protected hubs, the operator may
-already know the client ID, for example from an existing hub's tfvars. Setting
-it on the first apply should then install the hub in one go. This is possible
-but not guaranteed: confirm the ID shown on this hub's backend service after
-the apply matches what you set. The operator verifies this path on the first
-live install.
+**Single-apply install (verify afterward).** Do not assume a project has only
+one Google-managed IAP OAuth client: multiple clients have been observed in
+**Google Auth Platform -> Clients** on projects running more than one
+IAP-protected hub. If you already have a candidate client ID from an existing
+hub in the same project and set it on the first apply, confirm afterward via
+the IAP `302` redirect above that `<hub>-hub-backend` actually uses that ID;
+if it differs, update `iap_oauth_client_id` and apply again.
 
 **Do not unset it later.** With the release gated on this variable, going back
 to null plans a **destroy** of the hub's `helm_release`.
