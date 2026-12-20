@@ -30,9 +30,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { apiFetch } from '../../client/api.js';
 import { FakeEventSource } from '../../client/__fixtures__/agent-store-harness.js';
 import {
-  participantsFilterStorageKey,
-  saveParticipantsFilterPref,
-} from '../../client/chat-participants-filter-pref.js';
+  legacyParticipantsFilterStorageKey,
+  membersPrefStorageKey,
+  saveChatMembersPref,
+} from '../../client/chat-members-pref.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -293,12 +294,8 @@ describe('chat page participants filter & mention candidates', () => {
     expect(deferred).toHaveLength(1);
     expect(deferred[0].url).toBe('/api/v1/conversations/conv-1');
 
-    // Pre-enable conv-2 and conv-3 so switching conversations immediately
-    // triggers participant loads for each.
-    saveParticipantsFilterPref('', 'project:p1:topic:design', true);
-    saveParticipantsFilterPref('', 'project:p1:topic:ops', true);
-
-    // Switch to conv-2 before conv-1 resolves.
+    // Switch to conv-2 before conv-1 resolves (the chat-mode-level toggle stays
+    // on across conversations and immediately loads conv-2's participants).
     page.v2Conversation = {
       ...page.v2Conversation,
       conversationKey: 'project:p1:topic:design',
@@ -371,7 +368,6 @@ describe('chat page participants filter & mention candidates', () => {
     ]);
 
     mode = 'reject';
-    saveParticipantsFilterPref('', 'project:p1:topic:other', true);
     page.v2Conversation = {
       ...page.v2Conversation,
       conversationKey: 'project:p1:topic:other',
@@ -414,7 +410,6 @@ describe('chat page participants filter & mention candidates', () => {
       peerName: 'Ada',
     };
     await page.updateComplete;
-    toggleParticipantsFilter(page, true);
     await flushMicrotasks();
     await page.updateComplete;
     expect(calls).toEqual([]);
@@ -496,7 +491,7 @@ describe('chat page participants filter & mention candidates', () => {
     expect(afterOff.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
   });
 
-  it('keeps different conversations independent and preserves default off for unvisited conversations', async () => {
+  it('applies both participants-only and sort across conversations and survives reload as one per-user preference', async () => {
     installApiRouter((url) => {
       if (url.endsWith('/conv-1')) {
         return new Response(
@@ -516,13 +511,43 @@ describe('chat page participants filter & mention candidates', () => {
       );
     });
 
+    // Seed legacy per-conversation key to verify it is ignored on read and
+    // dropped on first write.
+    const legacyKey = legacyParticipantsFilterStorageKey('u1')!;
+    const prefKey = membersPrefStorageKey('u1')!;
+    localStorage.setItem(legacyKey, JSON.stringify(['project:p1:topic:general']));
+
     const page = await mountPage({ userId: 'u1' });
+    const rail = page.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail.updateComplete;
+    // Legacy key is ignored: defaults remain off + alpha.
+    expect(rail.showOnlyParticipants).toBe(false);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(localStorage.getItem(legacyKey)).not.toBeNull();
+
+    // Change sort to activity and enable participants-only in conv-1.
+    const menu = rail.shadowRoot?.querySelector('sl-menu');
+    const activityItem = rail.shadowRoot?.querySelector('sl-menu-item[value="activity"]');
+    menu?.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: activityItem }, bubbles: true })
+    );
     toggleParticipantsFilter(page, true);
     await flushMicrotasks();
     await page.updateComplete;
-    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1']);
+    await rail.updateComplete;
 
-    // Switching to conv-2 (no stored choice) resets to default off.
+    expect(localStorage.getItem(legacyKey)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(prefKey) ?? '{}')).toEqual({
+      sort: 'activity',
+      showOnlyParticipants: true,
+    });
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1']);
+    expect(await autocompleteSlugs(page)).toEqual(['@coder', '@ada', '@grace']);
+
+    // Switching to conv-2 keeps both participants-only and activity sort,
+    // filtering rail and @ autocomplete to conv-2's participants.
     page.v2Conversation = {
       ...page.v2Conversation,
       conversationKey: 'project:p1:topic:design',
@@ -531,23 +556,48 @@ describe('chat page participants filter & mention candidates', () => {
     };
     await flushMicrotasks();
     await page.updateComplete;
-    const rail = page.shadowRoot?.querySelector('scion-chat-members') as any;
     await rail.updateComplete;
-    expect(rail.showOnlyParticipants).toBe(false);
-    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
+    expect(rail.showOnlyParticipants).toBe(true);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="activity"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a3']);
+    expect(await autocompleteSlugs(page)).toEqual(['@tester', '@ada', '@grace']);
 
-    // Switching back to conv-1 restores on and re-filters.
-    page.v2Conversation = {
-      ...page.v2Conversation,
+    // Reloading directly into conv-2 restores both settings and @ restriction.
+    document.body.innerHTML = '';
+    const reloaded = await mountPage({
+      userId: 'u1',
+      conversationKey: 'project:p1:topic:design',
+      conversationId: 'conv-2',
+    });
+    await flushMicrotasks();
+    await reloaded.updateComplete;
+    const reloadedRail = reloaded.shadowRoot?.querySelector('scion-chat-members') as any;
+    await reloadedRail.updateComplete;
+    expect(reloadedRail.showOnlyParticipants).toBe(true);
+    expect(
+      reloadedRail.shadowRoot
+        ?.querySelector('sl-menu-item[value="activity"]')
+        ?.hasAttribute('checked')
+    ).toBe(true);
+    expect(reloaded.getMentionAgents().map((a: any) => a.id)).toEqual(['a3']);
+    expect(await autocompleteSlugs(reloaded)).toEqual(['@tester', '@ada', '@grace']);
+
+    // Turning participants-only off in conv-2 applies back in conv-1 too.
+    toggleParticipantsFilter(reloaded, false);
+    await reloaded.updateComplete;
+    reloaded.v2Conversation = {
+      ...reloaded.v2Conversation,
       conversationKey: 'project:p1:topic:general',
       conversationId: 'conv-1',
       threadName: 'general',
     };
     await flushMicrotasks();
-    await page.updateComplete;
-    await rail.updateComplete;
-    expect(rail.showOnlyParticipants).toBe(true);
-    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a1']);
+    await reloaded.updateComplete;
+    await reloadedRail.updateComplete;
+    expect(reloadedRail.showOnlyParticipants).toBe(false);
+    expect(reloaded.getMentionAgents().map((a: any) => a.id)).toEqual(['a1', 'a2', 'a3']);
   });
 
   it('does not leak one user choice to another user in the same browser', async () => {
@@ -587,6 +637,41 @@ describe('chat page participants filter & mention candidates', () => {
     expect(user2Page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
   });
 
+  it('loads stored sort and filter once user ID hydrates after mounting without a user', async () => {
+    installApiRouter(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'conv-1',
+            participants: [{ principalKind: 'agent', principalId: 'a2' }],
+          }),
+          { status: 200 }
+        )
+    );
+    saveChatMembersPref('u1', { sort: 'activity', showOnlyParticipants: true });
+
+    // Mount before pageData.user hydrates: defaults apply and nothing is written.
+    const page = await mountPage();
+    const rail = page.shadowRoot?.querySelector('scion-chat-members') as any;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(false);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')
+    ).toBe(true);
+
+    // Hydrate pageData.user: stored preferences load instead of defaults sticking.
+    page.pageData = { user: { id: 'u1' } };
+    await flushMicrotasks();
+    await page.updateComplete;
+    await rail.updateComplete;
+    expect(rail.showOnlyParticipants).toBe(true);
+    expect(
+      rail.shadowRoot?.querySelector('sl-menu-item[value="activity"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(page.getMentionAgents().map((a: any) => a.id)).toEqual(['a2']);
+    expect(await autocompleteSlugs(page)).toEqual(['@reviewer', '@ada', '@grace']);
+  });
+
   it('falls back to default off without errors when storage is corrupt or unavailable', async () => {
     installApiRouter(
       () =>
@@ -602,7 +687,7 @@ describe('chat page participants filter & mention candidates', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     // Corrupt JSON in localStorage.
-    localStorage.setItem(participantsFilterStorageKey('u1'), '{corrupt json');
+    localStorage.setItem(membersPrefStorageKey('u1')!, '{corrupt json');
     const corruptPage = await mountPage({ userId: 'u1' });
     await flushMicrotasks();
     await corruptPage.updateComplete;
@@ -613,7 +698,7 @@ describe('chat page participants filter & mention candidates', () => {
     document.body.innerHTML = '';
 
     // Storage throws on getItem and setItem for the preference key.
-    const prefKey = participantsFilterStorageKey('u1');
+    const prefKey = membersPrefStorageKey('u1')!;
     const origGetItem = localStorage.getItem.bind(localStorage);
     vi.spyOn(localStorage, 'getItem').mockImplementation((key: string) => {
       if (key === prefKey) throw new Error('storage unavailable');

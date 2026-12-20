@@ -48,6 +48,11 @@ import { navigateTo } from '../../../client/main.js';
 import { openTerminal, terminalHref, agentGraphHref } from '../../../client/open-terminal.js';
 import { touchMenuItemStyles } from '../touch-styles.js';
 import { RECENT_USERS_LIMIT } from '../../../client/user-directory.js';
+import {
+  loadChatMembersPref,
+  saveChatMembersPref,
+  type MemberSort,
+} from '../../../client/chat-members-pref.js';
 import { LongPressController, type LongPressPoint } from './long-press.js';
 import {
   MenuFocus,
@@ -331,7 +336,9 @@ export class ScionChatMembers extends LitElement {
   @state() private peopleQuery = '';
 
   /** Sort mode: 'alpha' sorts A-Z by display name, 'activity' sorts by recent activity. */
-  @state() private memberSort: 'alpha' | 'activity' = 'alpha';
+  @state() private memberSort: MemberSort = 'alpha';
+  /** The `currentUserId` that `memberSort` was last restored for. */
+  private _prefRestoredFor: string | null = null;
 
   /** Sections folded down to their heading, persisted per user. */
   @state() private collapsedSections = new Set<MembersSection>();
@@ -775,6 +782,10 @@ export class ScionChatMembers extends LitElement {
       this._collapseRestoredFor = this.currentUserId;
       this.collapsedSections = loadCollapsedSections(this.currentUserId);
     }
+    if (this._prefRestoredFor !== this.currentUserId) {
+      this._prefRestoredFor = this.currentUserId;
+      this.memberSort = loadChatMembersPref(this.currentUserId).sort;
+    }
   }
 
   /** Fold or unfold a section and remember the choice. */
@@ -1101,6 +1112,7 @@ export class ScionChatMembers extends LitElement {
     const value = detail?.item?.getAttribute('value');
     if (value === 'alpha' || value === 'activity') {
       this.memberSort = value;
+      saveChatMembersPref(this.currentUserId, { sort: value });
     } else if (value === 'participants-only') {
       this.showOnlyParticipants = !this.showOnlyParticipants;
       this.dispatchEvent(

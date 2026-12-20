@@ -180,10 +180,7 @@ import {
   takeChatScrollAnchor,
   type ChatScrollAnchor,
 } from '../shared/chat/chat-scroll-anchor.js';
-import {
-  loadParticipantsFilterPref,
-  saveParticipantsFilterPref,
-} from '../../client/chat-participants-filter-pref.js';
+import { loadChatMembersPref, saveChatMembersPref } from '../../client/chat-members-pref.js';
 import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 
 /**
@@ -725,7 +722,6 @@ export class ScionPageChat extends LitElement {
   @state() private v2ParticipantAgentIds: ReadonlySet<string> | null = null;
   private _participantsLoadSeq = 0;
   private _participantsLoadedForKey = '';
-  private _participantsFilterLoadedKey: string | null = null;
   private _participantsFilterLoadedUser: string | null = null;
   @state() private v2MembersExpanded = true;
 
@@ -2366,20 +2362,13 @@ export class ScionPageChat extends LitElement {
       const filter = this.urlMessageFilter();
       if (this.centerMessageFilter !== filter) this.centerMessageFilter = filter;
     }
-    // Restore the per-user, per-conversation "Show only participants" toggle
-    // before render so switching conversations or hydrating user data never
-    // flashes the wrong state.
-    const filterConvKey = this.v2Conversation?.conversationKey || '';
+    // Restore the per-user, chat-mode-level "Show only participants" toggle
+    // before render so hydrating or switching user data never flashes the
+    // wrong state.
     const filterUserId = this.pageData?.user?.id || '';
-    if (
-      filterConvKey !== this._participantsFilterLoadedKey ||
-      filterUserId !== this._participantsFilterLoadedUser
-    ) {
-      this._participantsFilterLoadedKey = filterConvKey;
+    if (filterUserId !== this._participantsFilterLoadedUser) {
       this._participantsFilterLoadedUser = filterUserId;
-      const restored = filterConvKey
-        ? loadParticipantsFilterPref(filterUserId, filterConvKey)
-        : false;
+      const restored = loadChatMembersPref(filterUserId).showOnlyParticipants;
       if (this.v2ShowOnlyParticipants !== restored) {
         this.v2ShowOnlyParticipants = restored;
         if (!restored) {
@@ -8915,10 +8904,7 @@ export class ScionPageChat extends LitElement {
   ): void => {
     const next = Boolean(e.detail?.showOnlyParticipants);
     this.v2ShowOnlyParticipants = next;
-    const convKey = this.v2Conversation?.conversationKey;
-    if (convKey) {
-      saveParticipantsFilterPref(this.pageData?.user?.id || '', convKey, next);
-    }
+    saveChatMembersPref(this.pageData?.user?.id || '', { showOnlyParticipants: next });
     if (next) {
       void this.loadConversationParticipants(this.v2Conversation);
     } else {
