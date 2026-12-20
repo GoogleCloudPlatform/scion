@@ -32,8 +32,9 @@ one turn when details are missing):
    `SCION_HUB_ENDPOINT`. Because listing other projects is unavailable in agent
    mode, ask the user when targeting a different project.
 4. **Lifetime:** How long should the token last? Recommend the shortest
-   practical preset (`7` or `30` days by default) and ask for explicit
-   justification before recommending `180` or `365` days.
+   preset that fits the task (`10m` or `1h` by default for single-task agent
+   deputization; `1d`, `7`, or `30` days for longer automation) and ask for
+   explicit justification before recommending `180` or `365` days.
 5. **Optional metadata:** A short descriptive `name`, optional `purpose`, and
    optional non-sensitive `label` pairs (for example `env=staging`).
 
@@ -47,7 +48,8 @@ boundary constraints.
   over broad manage aliases (`agent:manage`, `skill:manage`, etc.) unless full
   resource management is genuinely needed.
 - Never include administrative, destructive, or unrelated scopes "just in case".
-- Prefer **short expiry** (`7` or `30` days).
+- Prefer **short expiry** (`10m` or `1h` for single-task agent deputization;
+  `1d`, `7`, or `30` days for longer automation).
 
 ## 3. Build the Prefilled URL
 
@@ -62,7 +64,7 @@ Determine the Hub base URL from `SCION_HUB_ENDPOINT` or `hubEndpoint` in
 | `project` | Project UUID or slug | Omit when `boundary=hub`. |
 | `scopes` | Comma-separated scope/alias IDs | Deduplicated, max 64 entries (e.g. `agent:list,agent:read`). |
 | `name` | String | Optional; max 128 UTF-8 bytes, single-line, no secrets. |
-| `expiry` | `7`, `30`, `90`, `180`, or `365` | Preset days only; defaults to `90`. |
+| `expiry` | `10m`, `1h`, `1d`, `7`, `30`, `90`, `180`, or `365` | Allow-listed presets only (10 minutes to 365 days); defaults to `1d`. |
 | `purpose` | String | Optional; max 128 UTF-8 bytes, single-line, no secrets. |
 | `label` | Repeatable `key=value` | Optional; max 8 labels; key `^[a-z][a-z0-9_.-]{0,31}$` (no `scion.`, `hub.`, `x-`, or reserved actor/credential keys); value ≤64 bytes. |
 
@@ -101,8 +103,9 @@ through **user-mediated deputization**:
   token across unrelated tasks.
 - **Shortest lifetime and distinct task metadata:** Recommend the narrowest
   individual scopes, a single-project boundary unless hub-wide access is
-  required, and the shortest practical expiry for the task (always set
-  `expiry=` explicitly in the link, since omitting it defaults to `90` days).
+  required, and the shortest practical expiry for the task (`10m` or `1h` by
+  default for single-task deputization, or `1d` for longer tasks; always set
+  `expiry=` explicitly in the link, since omitting it defaults to `1d`).
   Give each deputized task a distinct, descriptive `name` and `purpose`
   (without secrets or reserved actor/credential labels). Hub API calls made
   with a UAT are audited under the **minting user and token ID**, not the

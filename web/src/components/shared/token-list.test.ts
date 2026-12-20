@@ -1520,4 +1520,138 @@ describe('scion-token-list — URL prefill (ptone/scion#12193)', () => {
       'Dropped prefilled scopes because no project is selected to verify eligibility'
     );
   });
+
+  it('orders expiration presets shortest-to-longest and renders human-readable labels in the Prefill Review Summary', async () => {
+    const cases: Array<{ preset: string; expectedLabel: string; longLifetime: boolean }> = [
+      { preset: '10m', expectedLabel: '10 minutes', longLifetime: false },
+      { preset: '1h', expectedLabel: '1 hour', longLifetime: false },
+      { preset: '1d', expectedLabel: '1 day', longLifetime: false },
+      { preset: '7', expectedLabel: '7 days', longLifetime: false },
+      { preset: '180', expectedLabel: '180 days', longLifetime: true },
+      { preset: '365', expectedLabel: '365 days', longLifetime: true },
+    ];
+
+    for (const tc of cases) {
+      const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+      el.prefill = {
+        boundary: 'project',
+        project: 'alpha',
+        scopes: ['agent:read'],
+        name: `tok-${tc.preset}`,
+        expiry: tc.preset,
+        labels: [],
+        drops: [],
+      };
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          baseFetch({
+            projects: () => jsonResponse({ projects: PROJECTS }),
+            scopes: () =>
+              jsonResponse(fullEligibleResponse({ kind: 'project', projectId: 'proj-alpha-id' })),
+          })
+        )
+      );
+
+      document.body.appendChild(el);
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect((el as any).createDialogOpen).toBe(true);
+      });
+
+      const sr = el.shadowRoot!;
+      const options = Array.from(
+        sr.querySelectorAll('sl-select[label="Expires in"] sl-option')
+      ).map((opt) => ({
+        value: opt.getAttribute('value'),
+        text: opt.textContent?.trim(),
+      }));
+      expect(options).toEqual([
+        { value: '10m', text: '10 minutes' },
+        { value: '1h', text: '1 hour' },
+        { value: '1d', text: '1 day' },
+        { value: '7', text: '7 days' },
+        { value: '30', text: '30 days' },
+        { value: '90', text: '90 days' },
+        { value: '180', text: '180 days' },
+        { value: '365', text: '365 days (maximum)' },
+      ]);
+
+      const expirySummary = sr.querySelector('[data-testid="prefill-summary-expiry"]')!;
+      expect(expirySummary.querySelector('span')?.textContent?.trim()).toBe(tc.expectedLabel);
+      if (tc.longLifetime) {
+        expect(expirySummary.textContent).toContain('Long lifetime');
+      } else {
+        expect(expirySummary.textContent).not.toContain('Long lifetime');
+      }
+
+      el.remove();
+    }
+  });
+
+  it('computes exact future expiresAt at submit time for 10m, 1h, 1d, and 7d presets', async () => {
+    const cases: Array<{ preset: string; durationMs: number }> = [
+      { preset: '10m', durationMs: 10 * 60 * 1000 },
+      { preset: '1h', durationMs: 60 * 60 * 1000 },
+      { preset: '1d', durationMs: 24 * 60 * 60 * 1000 },
+      { preset: '7', durationMs: 7 * 24 * 60 * 60 * 1000 },
+    ];
+
+    for (const tc of cases) {
+      const openTime = new Date('2026-12-20T12:00:00.000Z').getTime();
+      const submitTime = openTime + 5 * 60 * 1000; // 5 minutes spent reviewing dialog
+      let currentNow = openTime;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+
+      const submittedBodies: Array<Record<string, unknown>> = [];
+      const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+      el.prefill = {
+        boundary: 'project',
+        project: 'alpha',
+        scopes: ['agent:read'],
+        name: `submit-${tc.preset}`,
+        expiry: tc.preset,
+        labels: [],
+        drops: [],
+      };
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          baseFetch({
+            projects: () => jsonResponse({ projects: PROJECTS }),
+            scopes: () =>
+              jsonResponse(fullEligibleResponse({ kind: 'project', projectId: 'proj-alpha-id' })),
+            create: (init) => {
+              const raw = typeof init?.body === 'string' ? init.body : '{}';
+              submittedBodies.push(JSON.parse(raw) as Record<string, unknown>);
+              return jsonResponse({ token: 'scion_pat_created_value' });
+            },
+          })
+        )
+      );
+
+      document.body.appendChild(el);
+      await vi.waitFor(async () => {
+        await el.updateComplete;
+        expect((el as any).createDialogOpen).toBe(true);
+        expect((el as any).createScopes.has('agent:read')).toBe(true);
+      });
+
+      // Advance clock to submit time before submitting so expiresAt reflects submit time, not open time.
+      currentNow = submitTime;
+      const form = el.shadowRoot!.querySelector('form.dialog-form')!;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+      await vi.waitFor(() => {
+        expect(submittedBodies).toHaveLength(1);
+      });
+
+      expect(submittedBodies[0].expiresAt).toBe(new Date(submitTime + tc.durationMs).toISOString());
+
+      nowSpy.mockRestore();
+      el.remove();
+    }
+  });
 });

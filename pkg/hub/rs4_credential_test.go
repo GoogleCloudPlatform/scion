@@ -1511,6 +1511,145 @@ func TestRS4_CrossProjectMembershipDenied(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUATProjectForbidden, "cross-project: member of A must not mint for B")
 }
 
+func TestRS4_SubDayExpiryPresetsAndBounds(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	projectID := tid("rs4-subday-proj")
+	ownerID := tid("rs4-subday-owner")
+	rs4Project(t, s, projectID, ownerID)
+
+	mintCtx := rs4MintContext(ownerID)
+
+	presets := []struct {
+		name     string
+		duration time.Duration
+	}{
+		{"10m", 10 * time.Minute},
+		{"1h", time.Hour},
+		{"1d", 24 * time.Hour},
+	}
+
+	t.Run("service accepts 10m 1h 1d and rejects after expiry", func(t *testing.T) {
+		origNow := srv.uatService.nowFunc
+		t.Cleanup(func() { srv.uatService.nowFunc = origNow })
+
+		for _, tc := range presets {
+			t.Run(tc.name, func(t *testing.T) {
+				baseTime := time.Now().UTC().Truncate(time.Second)
+				currentTime := baseTime
+				srv.uatService.nowFunc = func() time.Time { return currentTime }
+
+				exp := baseTime.Add(tc.duration)
+				plaintext, tok, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+					UserID:    ownerID,
+					Name:      "preset-" + tc.name,
+					Boundary:  TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+					Scopes:    []string{"agent:read"},
+					ExpiresAt: &exp,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, tok.ExpiresAt)
+				assert.True(t, tok.ExpiresAt.Equal(exp), "stored expiresAt=%v, want %v", tok.ExpiresAt, exp)
+
+				// Valid just before expiry.
+				currentTime = exp.Add(-time.Second)
+				ident, err := srv.uatService.ValidateToken(ctx, plaintext)
+				require.NoError(t, err)
+				assert.Equal(t, tok.ID, ident.CredentialID())
+
+				// Rejected immediately after expiry.
+				currentTime = exp.Add(time.Second)
+				_, err = srv.uatService.ValidateToken(ctx, plaintext)
+				assert.ErrorIs(t, err, ErrUATExpired)
+			})
+		}
+	})
+
+	t.Run("service rejects past, exact-now, and over-max expiry", func(t *testing.T) {
+		origNow := srv.uatService.nowFunc
+		t.Cleanup(func() { srv.uatService.nowFunc = origNow })
+
+		baseTime := time.Now().UTC().Truncate(time.Second)
+		srv.uatService.nowFunc = func() time.Time { return baseTime }
+
+		past := baseTime.Add(-time.Minute)
+		_, _, err := srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+			UserID:    ownerID,
+			Name:      "past-expiry",
+			Boundary:  TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+			Scopes:    []string{"agent:read"},
+			ExpiresAt: &past,
+		})
+		assert.ErrorIs(t, err, ErrUATExpiryPast)
+
+		exactNow := baseTime
+		_, _, err = srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+			UserID:    ownerID,
+			Name:      "equal-now-expiry",
+			Boundary:  TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+			Scopes:    []string{"agent:read"},
+			ExpiresAt: &exactNow,
+		})
+		assert.ErrorIs(t, err, ErrUATExpiryPast)
+
+		tooLong := baseTime.Add(store.UATMaxExpiry + time.Minute)
+		_, _, err = srv.uatService.CreateTokenWithParams(mintCtx, CreateTokenParams{
+			UserID:    ownerID,
+			Name:      "over-max-expiry",
+			Boundary:  TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+			Scopes:    []string{"agent:read"},
+			ExpiresAt: &tooLong,
+		})
+		assert.ErrorIs(t, err, ErrUATExpiryTooLong)
+	})
+
+	t.Run("HTTP POST /api/v1/auth/tokens accepts sub-day presets and rejects out-of-range expiry", func(t *testing.T) {
+		rs4AddProjectRole(t, s, DevUserID, projectID, store.ProjectRoleOwner)
+
+		for _, tc := range presets {
+			exp := time.Now().UTC().Add(tc.duration).Truncate(time.Second)
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+				"name":      "http-" + tc.name,
+				"projectId": projectID,
+				"scopes":    []string{"agent:read"},
+				"expiresAt": exp.Format(time.RFC3339),
+			})
+			require.Equal(t, http.StatusCreated, rec.Code, "preset %s body=%s", tc.name, rec.Body.String())
+
+			var resp struct {
+				Token      string `json:"token"`
+				AccessInfo struct {
+					ExpiresAt string `json:"expiresAt"`
+				} `json:"accessToken"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.NotEmpty(t, resp.Token)
+			parsedExp, err := time.Parse(time.RFC3339, resp.AccessInfo.ExpiresAt)
+			require.NoError(t, err)
+			assert.True(t, parsedExp.Equal(exp), "HTTP expiresAt=%v, want %v", parsedExp, exp)
+		}
+
+		// Past timestamp rejected with 400.
+		pastRec := doRequest(t, srv, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name":      "http-past",
+			"projectId": projectID,
+			"scopes":    []string{"agent:read"},
+			"expiresAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+		})
+		assert.Equal(t, http.StatusBadRequest, pastRec.Code)
+
+		// >365d timestamp rejected with 400.
+		overRec := doRequest(t, srv, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name":      "http-over-max",
+			"projectId": projectID,
+			"scopes":    []string{"agent:read"},
+			"expiresAt": time.Now().UTC().Add(store.UATMaxExpiry + time.Hour).Format(time.RFC3339),
+		})
+		assert.Equal(t, http.StatusBadRequest, overRec.Code)
+	})
+}
+
 // ---------------------------------------------------------------------------
 // O1: Document TOCTOU acceptability
 // ---------------------------------------------------------------------------
