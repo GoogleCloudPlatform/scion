@@ -181,6 +181,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/messaging":                               "hub-admin:messaging",
 	"/api/v1/admin/experiments":                             "hub-admin:experiments",
 	"/api/v1/admin/profiling":                               "hub-admin:profiling",
+	"/api/v1/admin/branding/normalize-asset":                "hub-admin:branding-normalize-asset",
 	"/api/v1/admin/chat-retention":                          "hub-admin:chat-retention",
 	"/api/v1/admin/decision-retention":                      "hub-admin:decision-retention",
 	"/api/v1/admin/system-one/adapters":                     "hub-admin:system-one",

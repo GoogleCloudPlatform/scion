@@ -64,6 +64,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
+	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
@@ -9788,6 +9789,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/server-config/schema", s.guarded("/api/v1/admin/server-config/schema", s.handleAdminServerConfigSchema))
 	s.mux.HandleFunc("/api/v1/admin/server-config/sections/", s.guarded("/api/v1/admin/server-config/sections/", s.handleAdminServerConfigSectionReset))
 	s.mux.HandleFunc("/api/v1/admin/server-config", s.guarded("/api/v1/admin/server-config", s.handleAdminServerConfig))
+	s.mux.HandleFunc("/api/v1/admin/branding/normalize-asset", s.guarded("/api/v1/admin/branding/normalize-asset", hubbranding.HandleNormalizeAsset))
 
 	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete).
 	avatarsHandler := avatars.NewHandlers(avatarsDeps{s})

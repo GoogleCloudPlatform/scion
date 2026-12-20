@@ -2222,7 +2222,21 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	allValidationErrors := make(map[string][]config.ValidationError)
 	tlsTouched := telemetryTLSTouched(rawBody)
 	for secName, doc := range sectionDocs {
-		errs := opsettings.Validate(secName, doc)
+		var errs []config.ValidationError
+		if secName == opsettings.BrandingSectionName {
+			var bs opsettings.BrandingSettings
+			if err := json.Unmarshal(doc, &bs); err == nil {
+				if normErrs := config.NormalizeBrandingAssets(&bs.BrandingConfig); len(normErrs) > 0 {
+					errs = normErrs
+				} else if normalizedDoc, mErr := json.Marshal(&bs); mErr == nil {
+					doc = normalizedDoc
+					sectionDocs[secName] = normalizedDoc
+				}
+			}
+		}
+		if len(errs) == 0 {
+			errs = opsettings.Validate(secName, doc)
+		}
 		if secName == "telemetry" {
 			errs = append(errs, telemetryTLSSaveErrors(doc, tlsTouched, slog.Default())...)
 			errs = append(errs, opsettings.ValidateTelemetryRetention(doc)...)

@@ -233,6 +233,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/server-config/schema":         "admin",         // Server config schema
 	"/api/v1/admin/server-config/sections/":      "admin",         // Server config section reset
 	"/api/v1/admin/server-config":                "admin",         // Server config
+	"/api/v1/admin/branding/normalize-asset":     "admin",         // Branding image upload normalisation (session only)
 	"/api/v1/admin/project-defaults":             "admin",         // Project defaults
 	"/api/v1/admin/agents/reset-auth-all":        "admin",         // Reset all agent auth
 	"/api/v1/admin/gcp-quota":                    "admin",         // GCP quota management

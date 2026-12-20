@@ -1169,6 +1169,12 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonHostOperations,
 	},
+	"/api/v1/admin/branding/normalize-asset": {
+		Pattern: "/api/v1/admin/branding/normalize-asset", RouteID: "admin.branding.normalizeAsset",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
 	// Chat message retention settings (DB-only "chat_retention" section,
 	// behind hub.chat_retention). Session only: the window decides what is
 	// deleted, irreversibly, across every user's history.

@@ -409,6 +409,7 @@
 - [hub.federatedworkloads.register](#hubfederatedworkloadsregister) — Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required
 - [hub.messaging.update](#hubmessagingupdate) — Read and update messaging configuration switches
 - [hub.profiling.update](#hubprofilingupdate) — Read and update the profiling switches (session only)
+- [hub.branding.normalizeasset](#hubbrandingnormalizeasset) — Normalise an uploaded branding logo or icon image (session only)
 - [hub.chatretention.update](#hubchatretentionupdate) — Read and update the chat message retention settings (session only)
 - [hub.decisionretention.update](#hubdecisionretentionupdate) — Read and update the settled-decision retention settings (session only)
 - [hub.experiments.update](#hubexperimentsupdate) — Read and update hub-wide experiment overrides
@@ -15857,6 +15858,38 @@
 ### Tests
 
 - `pkg/hub:TestAdminProfiling_TokenRefused`
+
+---
+
+## hub.branding.normalizeasset
+
+**Domain:** hub
+
+**Description:** Normalise an uploaded branding logo or icon image (session only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/branding/normalize-asset` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.config.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBrandingNormalizeAsset_AuthzAndTokenRefused`
 
 ---
 

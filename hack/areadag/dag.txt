@@ -23,6 +23,7 @@ leaf        auditevent
 leaf        auth
 leaf        authctx
 leaf        authzop                 # tests import permissions
+leaf        branding                # branding image upload normalisation
 leaf        brokersettings
 leaf        capacityplan
 leaf        eventfeed

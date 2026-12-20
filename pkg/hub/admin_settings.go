@@ -1468,6 +1468,20 @@ func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interf
 		writeSettingsFieldError(w, config.BrandingSectionKey, fmt.Sprintf("invalid branding settings in settings.yaml: %v", mErr))
 		return false
 	}
+	var brandCfg config.BrandingConfig
+	if uErr := json.Unmarshal(brandDoc, &brandCfg); uErr == nil {
+		if normErrs := config.NormalizeBrandingAssets(&brandCfg); len(normErrs) > 0 {
+			writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, normErrs), nil)
+			return false
+		}
+		if normalizedDoc, nmErr := json.Marshal(&brandCfg); nmErr == nil {
+			var normalizedMap map[string]interface{}
+			if uErr2 := json.Unmarshal(normalizedDoc, &normalizedMap); uErr2 == nil {
+				hubMap["branding"] = normalizedMap
+				brandDoc = normalizedDoc
+			}
+		}
+	}
 	if errs := opsettings.Validate(opsettings.BrandingSectionName, brandDoc); len(errs) > 0 {
 		writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, errs), nil)
 		return false
