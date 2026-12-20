@@ -15,41 +15,78 @@
  */
 
 /**
- * Runtime adapter mapping Phase 2's canonical Hub API shape
+ * Runtime adapter mapping the canonical Hub API shape
  * (`ResolvedAgentAvatar`: `{ family, version, body, palette }`) to the
- * `<scion-agent-avatar>` renderer props (`family`, `body`, `finish`).
+ * `<scion-agent-avatar>` renderer props (`family`, `version`, `body`, `finish`).
  *
- * Kept free of fixture/catalog data so importing it in production pages does
- * not bloat the main bundle.
+ * Supports built-in Pocket Bots as well as dynamically loaded portable family
+ * packs and template-bundled single portraits.
  */
 
 import type { ResolvedAgentAvatar } from '../../../shared/types.js';
 import { getBranding } from '../../../client/branding.js';
-import { isPocketBotBodyId, POCKET_BOT_BODIES } from './pocket-bots.js';
-import { isPocketBotFinishId } from './pocket-bots-palettes.js';
-import type { AgentAvatarAssignment, PocketBotFinishId } from './types.js';
+import {
+  compileAvatarPackManifest,
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  type AvatarPackManifest,
+} from './manifest.js';
+import type { AgentAvatarAssignment } from './types.js';
 
 /**
  * Resolve a Hub-supplied `ResolvedAgentAvatar` into a renderable assignment
  * for `<scion-agent-avatar>`. Returns `null` when the avatar is absent or
- * belongs to an unsupported family/body so callers cleanly fall back to the
- * existing icon or initials UI.
+ * belongs to an uninstalled/unsupported pack/body so callers cleanly fall back
+ * to the existing icon or initials UI.
  */
 export function resolveRenderableAvatar(
   avatar: ResolvedAgentAvatar | null | undefined
 ): AgentAvatarAssignment | null {
-  if (!avatar || avatar.family !== 'pocket-bots') {
+  if (!avatar || !avatar.family || !avatar.body) {
     return null;
   }
-  if (!isPocketBotBodyId(avatar.body)) {
+  if (avatar.manifest) {
+    const inlinePack = compileAvatarPackManifest(avatar.manifest as AvatarPackManifest);
+    if (!inlinePack) {
+      return null;
+    }
+    const bodyDef = inlinePack.bodies[avatar.body] ?? inlinePack.bodies[inlinePack.bodyIds[0]];
+    if (!bodyDef) {
+      return null;
+    }
+    const finish =
+      avatar.palette && inlinePack.palettes[avatar.palette]
+        ? avatar.palette
+        : bodyDef.defaultFinish;
+    return {
+      family: inlinePack.packId,
+      version: inlinePack.contentVersion,
+      body: bodyDef.id,
+      finish,
+      manifest: avatar.manifest,
+    };
+  }
+  const pack = getCompiledAvatarPack(avatar.family, avatar.version);
+  if (!pack) {
+    // Trigger background catalog hydration when an installed custom pack is
+    // referenced before the catalog has loaded.
+    if (avatar.family !== 'pocket-bots') {
+      void ensureAvatarCatalogLoaded();
+    }
     return null;
   }
-  const finish: PocketBotFinishId = isPocketBotFinishId(avatar.palette)
-    ? avatar.palette
-    : POCKET_BOT_BODIES[avatar.body].defaultFinish;
+  const bodyDef = pack.bodies[avatar.body];
+  if (!bodyDef) {
+    return null;
+  }
+  const finish =
+    avatar.palette && pack.palettes[avatar.palette] ? avatar.palette : bodyDef.defaultFinish;
   return {
-    family: 'pocket-bots',
-    body: avatar.body,
+    family: pack.packId,
+    ...(pack.packId !== 'pocket-bots' || pack.contentVersion !== '1'
+      ? { version: pack.contentVersion }
+      : {}),
+    body: bodyDef.id,
     finish,
   };
 }

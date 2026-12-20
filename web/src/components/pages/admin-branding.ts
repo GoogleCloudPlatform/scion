@@ -51,12 +51,13 @@ import {
   settingsErrorStyles,
 } from '../shared/settings-error-views.js';
 import {
-  AGENT_AVATAR_OPTIONS,
   ASSET_SLOTS,
   BRANDING_KOANF_PREFIX,
   BRANDING_PRESETS,
   CUSTOM_FONT_SENTINEL,
   DEFAULT_ACCENT_PICKER_COLOR,
+  buildAgentAvatarOptions,
+  isValidAgentAvatarSelection,
   FONT_SANS_OPTIONS,
   HEX_COLOR_RE,
   MAX_BRAND_NAME_RUNES,
@@ -112,6 +113,12 @@ import {
 } from './admin-branding-contrast.js';
 import './admin-branding-preview.js';
 import './admin-branding-palette.js';
+import '../shared/avatars/agent-avatar.js';
+import {
+  refreshAvatarCatalog,
+  type AvatarPackStageResult,
+  type InstalledAvatarPack,
+} from '../shared/avatars/manifest.js';
 import type {
   PaletteOpenChangeDetail,
   PaletteScaleChangeDetail,
@@ -195,6 +202,13 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private slotUploadErrors: Record<string, string> = {};
   @state() private presetMenuOpen = false;
   @state() private presetUndoBackup: PresetUndoBackup | null = null;
+
+  @state() private installedAvatarPacks: InstalledAvatarPack[] = [];
+  @state() private packImportJson = '';
+  @state() private packStageResult: AvatarPackStageResult | null = null;
+  @state() private packBusy = false;
+  @state() private packError: string | null = null;
+  @state() private packMessage: string | null = null;
 
   private brandingRevision: number | null = null;
   private sectionKoanfPathsPromise: Promise<Record<string, string[]> | undefined> | null = null;
@@ -1292,6 +1306,94 @@ export class ScionPageAdminBranding extends LitElement {
       color: var(--scion-warning-text, #92400e);
       border-color: var(--scion-warning-border, #fcd34d);
     }
+
+    .avatar-packs-panel {
+      margin-top: 1.25rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--scion-border);
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .avatar-packs-heading {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .avatar-packs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .avatar-pack-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.625rem 0.75rem;
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      flex-wrap: wrap;
+    }
+
+    .avatar-pack-info {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      min-width: 0;
+    }
+
+    .avatar-pack-title {
+      font-weight: 600;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .avatar-pack-meta {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .avatar-pack-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .avatar-pack-import {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+      padding: 0.875rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+    }
+
+    .avatar-pack-preview-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.625rem;
+      padding: 0.5rem 0;
+    }
+
+    .avatar-pack-preview-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.5rem;
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.75rem;
+      color: var(--scion-text-secondary);
+    }
   `;
 
   // --- Lifecycle ---
@@ -1311,7 +1413,110 @@ export class ScionPageAdminBranding extends LitElement {
   }
 
   private async initialize(): Promise<void> {
-    await Promise.all([this.loadPermissions(), this.loadData(true)]);
+    await Promise.all([this.loadPermissions(), this.loadData(true), this.loadAvatarPacks()]);
+  }
+
+  private async loadAvatarPacks(): Promise<void> {
+    try {
+      const res = await apiFetch('/api/v1/admin/avatar-packs');
+      if (!res.ok) return;
+      const data = (await res.json()) as { packs?: InstalledAvatarPack[] };
+      this.installedAvatarPacks = Array.isArray(data.packs) ? data.packs : [];
+    } catch {
+      // Non-fatal: built-in Pocket Bots remains selectable.
+    }
+  }
+
+  private async handleStageAvatarPack(): Promise<void> {
+    const raw = this.packImportJson.trim();
+    if (!raw) {
+      this.packError = 'Paste or upload a versioned avatar pack manifest JSON first.';
+      return;
+    }
+    this.packBusy = true;
+    this.packError = null;
+    this.packMessage = null;
+    this.packStageResult = null;
+    try {
+      const res = await apiFetch('/api/v1/admin/avatar-packs/stage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: raw,
+      });
+      const data = (await res.json()) as AvatarPackStageResult;
+      this.packStageResult = data;
+      if (!res.ok || !data.valid) {
+        const first = data.errors?.[0];
+        this.packError = first
+          ? `Validation failed (${first.path}): ${first.message}`
+          : 'Avatar pack validation failed.';
+      }
+    } catch {
+      this.packError = 'Failed to stage avatar pack.';
+    } finally {
+      this.packBusy = false;
+    }
+  }
+
+  private async handleInstallStagedPack(): Promise<void> {
+    const stageId = this.packStageResult?.stageId;
+    if (!stageId) return;
+    this.packBusy = true;
+    this.packError = null;
+    this.packMessage = null;
+    try {
+      const res = await apiFetch('/api/v1/admin/avatar-packs/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stageId }),
+      });
+      if (!res.ok) {
+        this.packError = await extractApiError(res, 'Failed to install avatar pack');
+        return;
+      }
+      const data = (await res.json()) as { idempotent?: boolean; pack?: InstalledAvatarPack };
+      this.packMessage = data.idempotent
+        ? `Pack ${data.pack?.packId ?? ''}@${data.pack?.contentVersion ?? ''} was already installed (identical content).`
+        : `Installed pack ${data.pack?.displayName ?? ''} (${data.pack?.packId ?? ''}@${data.pack?.contentVersion ?? ''}).`;
+      this.packStageResult = null;
+      this.packImportJson = '';
+      await Promise.all([this.loadAvatarPacks(), refreshAvatarCatalog()]);
+    } catch {
+      this.packError = 'Failed to install avatar pack.';
+    } finally {
+      this.packBusy = false;
+    }
+  }
+
+  private async handleDeleteAvatarPack(packId: string, version: string): Promise<void> {
+    this.packBusy = true;
+    this.packError = null;
+    this.packMessage = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/admin/avatar-packs/${encodeURIComponent(packId)}?version=${encodeURIComponent(version)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        this.packError = await extractApiError(res, 'Failed to delete avatar pack');
+        return;
+      }
+      this.packMessage = `Removed ${packId}@${version}. Existing assignments are preserved and fall back gracefully.`;
+      await Promise.all([this.loadAvatarPacks(), refreshAvatarCatalog()]);
+    } catch {
+      this.packError = 'Failed to delete avatar pack.';
+    } finally {
+      this.packBusy = false;
+    }
+  }
+
+  private async handleAvatarPackFileSelect(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    this.packImportJson = await file.text();
+    input.value = '';
+    await this.handleStageAvatarPack();
   }
 
   private async loadPermissions(): Promise<void> {
@@ -2722,13 +2927,15 @@ export class ScionPageAdminBranding extends LitElement {
               ?disabled=${!this.canEdit || this.saving}
               @sl-change=${(e: Event) => {
                 const v = (e.target as HTMLSelectElement).value;
-                const next: BrandAgentAvatars = v === 'pocket-bots' || v === 'mix' ? v : 'off';
+                const next: BrandAgentAvatars = isValidAgentAvatarSelection(v) ? v : 'off';
                 this.updateField('agent_avatars', next);
               }}
             >
-              ${AGENT_AVATAR_OPTIONS.map(
-                (opt) => html`<sl-option value=${opt.value}>${opt.label}</sl-option>`
-              )}
+              ${buildAgentAvatarOptions(
+                this.installedAvatarPacks
+                  .filter((p) => p.kind === 'family')
+                  .map((p) => ({ packId: p.packId, displayName: p.displayName }))
+              ).map((opt) => html`<sl-option value=${opt.value}>${opt.label}</sl-option>`)}
             </sl-select>
             <span class="hint">
               Choose Off for stock icons, a named avatar family, or Mix across installed families.
@@ -2774,6 +2981,8 @@ export class ScionPageAdminBranding extends LitElement {
             )}
           </div>
         </div>
+
+        ${this.renderPortableAvatarPacks()}
       </section>
 
       <!-- Group 4: Logos & Icons -->
@@ -2968,6 +3177,172 @@ export class ScionPageAdminBranding extends LitElement {
           </sl-button>
         </div>
       </sl-dialog>
+    `;
+  }
+
+  private renderPortableAvatarPacks(): TemplateResult {
+    const staged = this.packStageResult;
+    const stagedManifest = staged?.valid ? staged.manifest : undefined;
+
+    return html`
+      <div class="avatar-packs-panel" data-testid="portable-avatar-packs">
+        <h3 class="avatar-packs-heading">Installed Portable Avatar Packs</h3>
+
+        ${this.packMessage
+          ? html`<div class="status-message success" role="status">${this.packMessage}</div>`
+          : nothing}
+        ${this.packError
+          ? html`<div class="status-message error" role="alert">${this.packError}</div>`
+          : nothing}
+
+        <div class="avatar-packs-list">
+          ${this.installedAvatarPacks.map(
+            (pack) => html`
+              <div class="avatar-pack-row" data-pack-id=${pack.packId}>
+                <div class="avatar-pack-info">
+                  <span class="avatar-pack-title">
+                    ${pack.displayName}
+                    <span class="mode-pill">${pack.packId}@${pack.contentVersion}</span>
+                    ${pack.builtin
+                      ? html`<span class="mode-pill">Built-in</span>`
+                      : html`<span class="mode-pill">${pack.kind}</span>`}
+                  </span>
+                  <span class="avatar-pack-meta">
+                    ${pack.bodies.length} bodies × ${pack.palettes.length} palettes
+                    ${pack.author ? ` · ${pack.author}` : ''}
+                    ${pack.license ? ` · ${pack.license}` : ''}
+                  </span>
+                </div>
+                <div class="avatar-pack-actions">
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    href=${`/api/v1/avatars/packs/${encodeURIComponent(pack.packId)}/export?version=${encodeURIComponent(pack.contentVersion)}`}
+                    download=${`${pack.packId}-${pack.contentVersion}.scion-avatar-pack.json`}
+                  >
+                    <sl-icon slot="prefix" name="download"></sl-icon>
+                    Export
+                  </sl-button>
+                  ${!pack.builtin && this.canEdit
+                    ? html`
+                        <sl-button
+                          size="small"
+                          variant="danger"
+                          outline
+                          ?disabled=${this.packBusy}
+                          @click=${() =>
+                            void this.handleDeleteAvatarPack(pack.packId, pack.contentVersion)}
+                        >
+                          <sl-icon slot="prefix" name="trash"></sl-icon>
+                          Remove
+                        </sl-button>
+                      `
+                    : nothing}
+                </div>
+              </div>
+            `
+          )}
+        </div>
+
+        ${this.canEdit
+          ? html`
+              <div class="avatar-pack-import" data-testid="avatar-pack-import">
+                <div class="field-label-row">
+                  <span class="field-label-text"
+                    >Import Portable Pack (Stage → Preview → Install)</span
+                  >
+                  <label>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      style="display:none"
+                      ?disabled=${this.packBusy}
+                      @change=${(e: Event) => void this.handleAvatarPackFileSelect(e)}
+                    />
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      ?disabled=${this.packBusy}
+                      @click=${(e: Event) => {
+                        const label = (e.currentTarget as HTMLElement).closest('label');
+                        label?.querySelector<HTMLInputElement>('input[type="file"]')?.click();
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="upload"></sl-icon>
+                      Upload JSON
+                    </sl-button>
+                  </label>
+                </div>
+                <textarea
+                  aria-label="Avatar pack manifest JSON"
+                  rows="4"
+                  placeholder="Paste a format_version: 1 avatar pack manifest JSON..."
+                  style="width:100%;font-family:var(--scion-font-mono);font-size:0.75rem;padding:0.5rem;border:1px solid var(--scion-border);border-radius:var(--scion-radius);background:var(--scion-surface);color:var(--scion-text);box-sizing:border-box;"
+                  .value=${this.packImportJson}
+                  ?disabled=${this.packBusy}
+                  @input=${(e: Event) => {
+                    this.packImportJson = (e.target as HTMLTextAreaElement).value;
+                    this.packStageResult = null;
+                  }}
+                ></textarea>
+                <div class="avatar-pack-actions">
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    ?loading=${this.packBusy}
+                    @click=${() => void this.handleStageAvatarPack()}
+                  >
+                    Validate &amp; Preview
+                  </sl-button>
+                  ${staged?.valid && staged.stageId
+                    ? html`
+                        <sl-button
+                          size="small"
+                          variant="primary"
+                          ?loading=${this.packBusy}
+                          @click=${() => void this.handleInstallStagedPack()}
+                        >
+                          <sl-icon slot="prefix" name="check-circle"></sl-icon>
+                          ${staged.duplicate ? 'Confirm Idempotent Install' : 'Install Pack'}
+                        </sl-button>
+                      `
+                    : nothing}
+                </div>
+                ${stagedManifest
+                  ? html`
+                      <div data-testid="avatar-pack-stage-preview">
+                        <span class="avatar-pack-meta">
+                          Preview: <strong>${stagedManifest.display_name}</strong>
+                          (${stagedManifest.pack_id}@${stagedManifest.content_version},
+                          ${stagedManifest.bodies.length} bodies × ${stagedManifest.palettes.length}
+                          palettes)
+                        </span>
+                        <div class="avatar-pack-preview-grid">
+                          ${stagedManifest.bodies.slice(0, 8).map(
+                            (b) => html`
+                              <div class="avatar-pack-preview-card">
+                                <scion-agent-avatar
+                                  family=${stagedManifest.pack_id}
+                                  version=${stagedManifest.content_version}
+                                  body=${b.id}
+                                  finish=${b.default_palette}
+                                  .manifest=${stagedManifest}
+                                  placement="conversation"
+                                  size="48"
+                                  state="static"
+                                ></scion-agent-avatar>
+                                <span>${b.name}</span>
+                              </div>
+                            `
+                          )}
+                        </div>
+                      </div>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
+      </div>
     `;
   }
 }

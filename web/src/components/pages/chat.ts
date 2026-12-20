@@ -3369,7 +3369,8 @@ export class ScionPageChat extends LitElement {
         latest.avatar?.family !== m.avatar?.family ||
         latest.avatar?.version !== m.avatar?.version ||
         latest.avatar?.body !== m.avatar?.body ||
-        latest.avatar?.palette !== m.avatar?.palette
+        latest.avatar?.palette !== m.avatar?.palette ||
+        latest.avatar?.manifest !== m.avatar?.manifest
       );
     });
     const existingRosterIds =
@@ -7939,8 +7940,10 @@ export class ScionPageChat extends LitElement {
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
                         family=${contextHero.avatar.family}
+                        version=${contextHero.avatar.version ?? ''}
                         body=${contextHero.avatar.body}
                         finish=${contextHero.avatar.finish}
+                        .manifest=${contextHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
@@ -7954,8 +7957,10 @@ export class ScionPageChat extends LitElement {
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
                         family=${contextHero.avatar.family}
+                        version=${contextHero.avatar.version ?? ''}
                         body=${contextHero.avatar.body}
                         finish=${contextHero.avatar.finish}
+                        .manifest=${contextHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
@@ -8006,8 +8011,10 @@ export class ScionPageChat extends LitElement {
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
                         family=${dmTitleHero.avatar.family}
+                        version=${dmTitleHero.avatar.version ?? ''}
                         body=${dmTitleHero.avatar.body}
                         finish=${dmTitleHero.avatar.finish}
+                        .manifest=${dmTitleHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
@@ -8028,8 +8035,10 @@ export class ScionPageChat extends LitElement {
                       ? html`<scion-agent-avatar
                           class="conv-hero-avatar"
                           family=${groupTitleHero.avatar.family}
+                          version=${groupTitleHero.avatar.version ?? ''}
                           body=${groupTitleHero.avatar.body}
                           finish=${groupTitleHero.avatar.finish}
+                          .manifest=${groupTitleHero.avatar.manifest ?? null}
                           placement="conversation"
                           size=${groupHeroSize}
                           state="static"

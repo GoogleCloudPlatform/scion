@@ -73,14 +73,14 @@ import type {
   TelemetryConfig,
 } from '../../shared/types.js';
 import './avatars/agent-avatar.js';
+import { getBranding } from '../../client/branding.js';
 import {
-  POCKET_BOT_BODIES,
-  POCKET_BOT_BODY_IDS,
-  isPocketBotBodyId,
-} from './avatars/pocket-bots.js';
-import { POCKET_BOT_FINISH_IDS, POCKET_BOT_FINISHES } from './avatars/pocket-bots-palettes.js';
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  getInstalledFamilyPacks,
+  subscribeAvatarCatalog,
+} from './avatars/manifest.js';
 import { resolveRenderableAvatar } from './avatars/resolve.js';
-import type { PocketBotBodyId, PocketBotFinishId } from './avatars/types.js';
 import {
   emptyAgentSecretRow,
   isAgentSecretRowEmpty,
@@ -1015,7 +1015,13 @@ export class ScionAgentConfigForm extends LitElement {
   @state() private autoExpose: AutoExposeDraft | null = null;
   @state() private envEntries: EnvEntry[] | null = null;
   @state() private labelEntries: Array<{ key: string; value: string }> | null = null;
-  @state() private avatarDraft: { body: PocketBotBodyId; palette: PocketBotFinishId } | null = null;
+  @state() private avatarDraft: {
+    family: string;
+    version?: string;
+    body: string;
+    palette: string;
+  } | null = null;
+  private unsubscribeAvatarCatalog: (() => void) | null = null;
   @state() private mcpServersDraft: Record<string, AgentMCPServerConfig> | null = null;
   @state() private mcpServersErrors: string[] = [];
   @state() private skillRows: Array<{ uri: string; error?: string | undefined }> = [];
@@ -1320,7 +1326,10 @@ export class ScionAgentConfigForm extends LitElement {
         case 'avatar': {
           if (this.avatarDraft) {
             out.avatar = {
-              family: 'pocket-bots',
+              family: this.avatarDraft.family,
+              ...(this.avatarDraft.version && this.avatarDraft.family !== 'pocket-bots'
+                ? { version: this.avatarDraft.version }
+                : {}),
               body: this.avatarDraft.body,
               palette: this.avatarDraft.palette,
             };
@@ -1497,6 +1506,8 @@ export class ScionAgentConfigForm extends LitElement {
     super.disconnectedCallback();
     this.unsubscribeGcp?.();
     this.unsubscribeGcp = null;
+    this.unsubscribeAvatarCatalog?.();
+    this.unsubscribeAvatarCatalog = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
       window.removeEventListener('pagehide', this.boundOnPageHide);
@@ -2025,53 +2036,122 @@ export class ScionAgentConfigForm extends LitElement {
    * Never suspend toggle: switches between "never" and "auto" (T0 metadata,
    * immediate in any phase).
    */
+  private selectAvatarFamily(familyId: string): void {
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || pack.bodyIds.length === 0) return;
+    const firstBody = pack.bodies[pack.bodyIds[0]];
+    const palette = firstBody.defaultFinish || pack.paletteIds[0] || '';
+    const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === firstBody.id &&
+      existing.finish === palette
+    ) {
+      this.avatarDraft = null;
+    } else {
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body: firstBody.id,
+        palette,
+      };
+    }
+    this.emitChange();
+  }
+
   private selectAvatarBody(body: string): void {
     if (!body) {
       this.avatarDraft = null;
       this.emitChange();
       return;
     }
-    if (!isPocketBotBodyId(body)) return;
     const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
-    const palette: PocketBotFinishId =
-      this.avatarDraft?.palette ?? existing?.finish ?? POCKET_BOT_BODIES[body].defaultFinish;
-    if (existing && existing.body === body && existing.finish === palette) {
+    const familyId = this.avatarDraft?.family ?? existing?.family ?? 'pocket-bots';
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || !pack.bodies[body]) return;
+    const bodyDef = pack.bodies[body];
+    const currentPal = this.avatarDraft?.palette ?? existing?.finish ?? '';
+    const palette = currentPal && pack.palettes[currentPal] ? currentPal : bodyDef.defaultFinish;
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === body &&
+      existing.finish === palette
+    ) {
       this.avatarDraft = null;
     } else {
-      this.avatarDraft = { body, palette };
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body,
+        palette,
+      };
     }
     this.emitChange();
   }
 
-  private selectAvatarFinish(palette: PocketBotFinishId): void {
+  private selectAvatarFinish(palette: string): void {
     const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
-    const body: PocketBotBodyId = this.avatarDraft?.body ?? existing?.body ?? 'pip';
-    if (existing && existing.body === body && existing.finish === palette) {
+    const familyId = this.avatarDraft?.family ?? existing?.family ?? 'pocket-bots';
+    const pack = getCompiledAvatarPack(familyId);
+    if (!pack || !pack.palettes[palette]) return;
+    const body = this.avatarDraft?.body ?? existing?.body ?? pack.bodyIds[0] ?? 'pip';
+    if (
+      existing &&
+      existing.family === pack.packId &&
+      existing.body === body &&
+      existing.finish === palette
+    ) {
       this.avatarDraft = null;
     } else {
-      this.avatarDraft = { body, palette };
+      this.avatarDraft = {
+        family: pack.packId,
+        version: pack.contentVersion,
+        body,
+        palette,
+      };
     }
     this.emitChange();
   }
 
   private renderAvatar(off: boolean, id: string): TemplateResult {
+    if (!this.unsubscribeAvatarCatalog) {
+      this.unsubscribeAvatarCatalog = subscribeAvatarCatalog(() => this.requestUpdate());
+      void ensureAvatarCatalogLoaded();
+    }
+    const branding = getBranding();
+    const hubAvatarsOff = !branding?.agentAvatars || branding.agentAvatars === 'off';
+    const families = getInstalledFamilyPacks();
     const existing = this.mode === 'edit' ? resolveRenderableAvatar(this.editValues.avatar) : null;
-    const activeBody: PocketBotBodyId | '' = this.avatarDraft?.body ?? existing?.body ?? '';
-    const activeFinish: PocketBotFinishId | '' =
-      this.avatarDraft?.palette ?? existing?.finish ?? '';
+    const activeFamily =
+      this.avatarDraft?.family ??
+      existing?.family ??
+      (branding?.agentAvatars &&
+      branding.agentAvatars !== 'off' &&
+      branding.agentAvatars !== 'mix' &&
+      getCompiledAvatarPack(branding.agentAvatars)
+        ? branding.agentAvatars
+        : 'pocket-bots');
+    const pack = getCompiledAvatarPack(activeFamily) ?? getCompiledAvatarPack('pocket-bots')!;
+    const activeBody = this.avatarDraft?.body ?? existing?.body ?? '';
+    const activeFinish = this.avatarDraft?.palette ?? existing?.finish ?? '';
     const autoLabel = this.mode === 'edit' && existing ? 'Keep current' : 'Auto (assigned by Hub)';
+    const activeBodyDef = activeBody ? pack.bodies[activeBody] : undefined;
 
     return html`
       <div class="avatar-picker" data-testid="avatar-picker">
         <div
           class="avatar-preview ${activeBody ? 'has-avatar' : ''}"
-          title=${activeBody ? POCKET_BOT_BODIES[activeBody].name : autoLabel}
+          title=${activeBodyDef ? activeBodyDef.name : autoLabel}
         >
           ${activeBody && activeFinish
             ? html`<scion-agent-avatar
-                family="pocket-bots"
+                family=${pack.packId}
+                version=${pack.contentVersion}
                 body=${activeBody}
                 finish=${activeFinish}
+                .manifest=${!this.avatarDraft && existing?.manifest ? existing.manifest : null}
                 placement="conversation"
                 size="56"
                 state="static"
@@ -2079,6 +2159,23 @@ export class ScionAgentConfigForm extends LitElement {
             : html`<sl-icon name="cpu" aria-hidden="true"></sl-icon>`}
         </div>
         <div class="avatar-picker-controls">
+          ${families.length > 1
+            ? html`
+                <sl-select
+                  label="Family"
+                  size="small"
+                  hoist
+                  .value=${pack.packId}
+                  ?disabled=${off}
+                  @sl-change=${(e: Event) =>
+                    this.selectAvatarFamily((e.target as HTMLElement & { value: string }).value)}
+                >
+                  ${families.map(
+                    (fam) => html`<sl-option value=${fam.packId}>${fam.displayName}</sl-option>`
+                  )}
+                </sl-select>
+              `
+            : nothing}
           <sl-select
             id=${id}
             label="Character"
@@ -2090,13 +2187,12 @@ export class ScionAgentConfigForm extends LitElement {
               this.selectAvatarBody((e.target as HTMLElement & { value: string }).value)}
           >
             <sl-option value="">${autoLabel}</sl-option>
-            ${POCKET_BOT_BODY_IDS.map(
-              (bodyId) =>
-                html`<sl-option value=${bodyId}>${POCKET_BOT_BODIES[bodyId].name}</sl-option>`
+            ${pack.bodyIds.map(
+              (bodyId) => html`<sl-option value=${bodyId}>${pack.bodies[bodyId].name}</sl-option>`
             )}
           </sl-select>
           <div class="avatar-finish-row" role="group" aria-label="Avatar finish">
-            ${POCKET_BOT_FINISH_IDS.map(
+            ${pack.paletteIds.map(
               (finishId) => html`
                 <button
                   type="button"
@@ -2107,14 +2203,20 @@ export class ScionAgentConfigForm extends LitElement {
                 >
                   <span
                     class="avatar-finish-dot"
-                    style="background:${POCKET_BOT_FINISHES[finishId].enamel}"
+                    style="background:${pack.palettes[finishId].enamel}"
                     aria-hidden="true"
                   ></span>
-                  <span>${POCKET_BOT_FINISHES[finishId].label}</span>
+                  <span>${pack.palettes[finishId].label}</span>
                 </button>
               `
             )}
           </div>
+          ${hubAvatarsOff
+            ? html`<span class="hint" data-testid="avatar-picker-hub-off">
+                Hub agent avatars are currently Off in Appearance settings. Selections are saved and
+                will appear once avatars are enabled.
+              </span>`
+            : nothing}
         </div>
       </div>
     `;

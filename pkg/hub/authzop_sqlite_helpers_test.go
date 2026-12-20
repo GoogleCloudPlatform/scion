@@ -1398,6 +1398,8 @@ func opPatternOverrides(f idFixtures) map[overrideKey]map[string]string {
 // before the method switch.
 func patternOverrides(f idFixtures) map[string]map[string]string {
 	return map[string]map[string]string{
+		// --- avatar packs ---
+		"/api/v1/avatars/packs/{id}/export": {"id": "pocket-bots"},
 		// --- artifact family ---
 		"/api/v1/artifacts/{id}":                                {"id": f.artifact},
 		"/api/v1/artifacts/{id}/files/{path}":                   {"id": f.artifact, "path": "live.md"},

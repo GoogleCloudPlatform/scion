@@ -2824,8 +2824,10 @@ export class ScionPageAgentDetail extends LitElement {
           ? html`<scion-agent-avatar
               slot="icon"
               family=${resolvedAvatar.family}
+              version=${resolvedAvatar.version ?? ''}
               body=${resolvedAvatar.body}
               finish=${resolvedAvatar.finish}
+              .manifest=${resolvedAvatar.manifest ?? null}
               placement="hero"
               size="88"
               state="static"

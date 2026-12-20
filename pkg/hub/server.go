@@ -9763,6 +9763,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/server-config/schema", s.guarded("/api/v1/admin/server-config/schema", s.handleAdminServerConfigSchema))
 	s.mux.HandleFunc("/api/v1/admin/server-config/sections/", s.guarded("/api/v1/admin/server-config/sections/", s.handleAdminServerConfigSectionReset))
 	s.mux.HandleFunc("/api/v1/admin/server-config", s.guarded("/api/v1/admin/server-config", s.handleAdminServerConfig))
+
+	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete).
+	avatarsHandler := avatars.NewHandlers(avatarsDeps{s})
+	s.mux.HandleFunc("GET /api/v1/avatars/catalog", s.guarded("GET /api/v1/avatars/catalog", avatarsHandler.HandleCatalog))
+	s.mux.HandleFunc("GET /api/v1/avatars/packs/{id}/export", s.guarded("GET /api/v1/avatars/packs/{id}/export", avatarsHandler.HandlePackExport))
+	s.mux.HandleFunc("GET /api/v1/admin/avatar-packs", s.guarded("GET /api/v1/admin/avatar-packs", avatarsHandler.HandleAdminPacks))
+	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/stage", s.guarded("POST /api/v1/admin/avatar-packs/stage", avatarsHandler.HandleAdminStage))
+	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/install", s.guarded("POST /api/v1/admin/avatar-packs/install", avatarsHandler.HandleAdminInstall))
+	s.mux.HandleFunc("DELETE /api/v1/admin/avatar-packs/{id}", s.guarded("DELETE /api/v1/admin/avatar-packs/{id}", avatarsHandler.HandleAdminPackByID))
 	s.mux.HandleFunc("/api/v1/admin/project-defaults", s.guarded("/api/v1/admin/project-defaults", s.handleAdminProjectDefaults))
 	s.mux.HandleFunc("/api/v1/admin/messaging", s.guarded("/api/v1/admin/messaging", s.handleAdminMessaging))
 	s.mux.HandleFunc("/api/v1/admin/experiments", s.guarded("/api/v1/admin/experiments", s.handleAdminExperiments))

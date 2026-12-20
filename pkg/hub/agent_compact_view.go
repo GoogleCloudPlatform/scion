@@ -489,6 +489,63 @@ func setAgentListAvatars(ctx context.Context, s *Server, agents []AgentWithCapab
 	}
 }
 
+// avatarsDeps implements avatars.Deps as a live view over *Server without
+// adding top-level (*Server) methods.
+type avatarsDeps struct {
+	s *Server
+}
+
+var _ avatars.Deps = avatarsDeps{}
+
+func (d avatarsDeps) AvatarService() *avatars.Service { return d.s.avatarService }
+
+func (d avatarsDeps) RequireAuthenticated(w http.ResponseWriter, r *http.Request) (avatars.CallerIdentity, bool) {
+	identity := GetIdentityFromContext(r.Context())
+	if identity == nil {
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
+		return avatars.CallerIdentity{}, false
+	}
+	user, ok := identity.(UserIdentity)
+	if !ok {
+		Forbidden(w)
+		return avatars.CallerIdentity{}, false
+	}
+	return avatars.CallerIdentity{UserID: user.ID(), Email: user.Email()}, true
+}
+
+func (d avatarsDeps) requireAdminPermission(w http.ResponseWriter, r *http.Request, action Action, permission string) (avatars.CallerIdentity, bool) {
+	identity := GetIdentityFromContext(r.Context())
+	if identity == nil {
+		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
+		return avatars.CallerIdentity{}, false
+	}
+	user, ok := identity.(UserIdentity)
+	if !ok || d.s.authzService == nil {
+		Forbidden(w)
+		return avatars.CallerIdentity{}, false
+	}
+	decision := d.s.authzService.Decide(r.Context(), AuthzRequest{
+		Principal:  principalContextForIdentity(user),
+		Credential: credentialContextForIdentity(user),
+		Resource:   Resource{Type: "hub", ID: "hub"},
+		Action:     action,
+		Permission: permission,
+	})
+	if !decision.Allowed {
+		Forbidden(w)
+		return avatars.CallerIdentity{}, false
+	}
+	return avatars.CallerIdentity{UserID: user.ID(), Email: user.Email()}, true
+}
+
+func (d avatarsDeps) RequireAdminRead(w http.ResponseWriter, r *http.Request) (avatars.CallerIdentity, bool) {
+	return d.requireAdminPermission(w, r, ActionRead, "hub.config.read")
+}
+
+func (d avatarsDeps) RequireAdminWrite(w http.ResponseWriter, r *http.Request) (avatars.CallerIdentity, bool) {
+	return d.requireAdminPermission(w, r, ActionUpdate, "hub.config.update")
+}
+
 // writeAgentList writes a fully built agent list response in the requested
 // view. It is the last step of every agent list response on both
 // endpoints: everything that decides membership, order, cursors, counts,

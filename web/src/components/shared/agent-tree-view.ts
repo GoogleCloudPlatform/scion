@@ -1671,8 +1671,10 @@ export class ScionAgentTreeView extends LitElement {
               ? html`<scion-agent-avatar
                   class="node-avatar"
                   family=${resolvedAvatar.family}
+                  version=${resolvedAvatar.version ?? ''}
                   body=${resolvedAvatar.body}
                   finish=${resolvedAvatar.finish}
+                  .manifest=${resolvedAvatar.manifest ?? null}
                   placement="graph"
                   size="20"
                   state="static"

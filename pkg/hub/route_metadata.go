@@ -1423,6 +1423,38 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 
 	// -------------------------------------------------------------------------
+	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete)
+	// -------------------------------------------------------------------------
+	"GET /api/v1/avatars/catalog": {
+		Pattern: "GET /api/v1/avatars/catalog", RouteID: "avatars.catalog",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/avatars/packs/{id}/export": {
+		Pattern: "GET /api/v1/avatars/packs/{id}/export", RouteID: "avatars.packs.export",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/admin/avatar-packs": {
+		Pattern: "GET /api/v1/admin/avatar-packs", RouteID: "admin.avatarPacks.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"POST /api/v1/admin/avatar-packs/stage": {
+		Pattern: "POST /api/v1/admin/avatar-packs/stage", RouteID: "admin.avatarPacks.stage",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+	"POST /api/v1/admin/avatar-packs/install": {
+		Pattern: "POST /api/v1/admin/avatar-packs/install", RouteID: "admin.avatarPacks.install",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+	"DELETE /api/v1/admin/avatar-packs/{id}": {
+		Pattern: "DELETE /api/v1/admin/avatar-packs/{id}", RouteID: "admin.avatarPacks.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
+
+	// -------------------------------------------------------------------------
 	// Hub admin: Role management (PR-C1). The route guard checks role.read
 	// on the hub-level role records for every method, so a hub-boundary
 	// token needs role:read; every write method is checked again inline with

@@ -71,8 +71,20 @@ const CURATED_FONT_VALUES = new Set(FONT_SANS_OPTIONS.map((o) => o.value));
 
 export type BrandAttribution = 'shown' | 'hidden';
 export type BrandCorners = 'default' | 'square' | 'rounded';
-export type BrandAgentAvatars = 'off' | 'pocket-bots' | 'mix';
+export type BrandAgentAvatars = 'off' | 'pocket-bots' | 'mix' | (string & {});
 export type BrandAgentAvatarMotion = 'enabled' | 'disabled';
+
+const AGENT_AVATAR_PACK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isValidAgentAvatarSelection(value: string | undefined | null): boolean {
+  if (!value) return false;
+  return (
+    value === 'off' ||
+    value === 'pocket-bots' ||
+    value === 'mix' ||
+    AGENT_AVATAR_PACK_SLUG_RE.test(value)
+  );
+}
 
 export interface AgentAvatarOption {
   value: BrandAgentAvatars;
@@ -84,6 +96,23 @@ export const AGENT_AVATAR_OPTIONS: readonly AgentAvatarOption[] = [
   { value: 'pocket-bots', label: 'Pocket Bots' },
   { value: 'mix', label: 'Mix (all installed families)' },
 ];
+
+export function buildAgentAvatarOptions(
+  installedFamilies: ReadonlyArray<{ packId: string; displayName: string }>
+): AgentAvatarOption[] {
+  const options: AgentAvatarOption[] = [
+    { value: 'off', label: 'Off (stock initials & icons)' },
+    { value: 'pocket-bots', label: 'Pocket Bots' },
+  ];
+  const seen = new Set<string>(['off', 'pocket-bots', 'mix']);
+  for (const fam of installedFamilies) {
+    if (!fam.packId || seen.has(fam.packId)) continue;
+    seen.add(fam.packId);
+    options.push({ value: fam.packId, label: fam.displayName || fam.packId });
+  }
+  options.push({ value: 'mix', label: 'Mix (all installed families)' });
+  return options;
+}
 
 export type LogoSlotKey = 'light' | 'dark';
 export type IconSlotKey =
@@ -538,10 +567,9 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
     attribution: raw.attribution === 'hidden' ? 'hidden' : 'shown',
     corners: raw.corners === 'square' || raw.corners === 'rounded' ? raw.corners : 'default',
     font_sans: raw.font_sans && raw.font_sans.trim() !== '' ? raw.font_sans : 'default',
-    agent_avatars:
-      raw.agent_avatars === 'pocket-bots' || raw.agent_avatars === 'mix'
-        ? raw.agent_avatars
-        : 'off',
+    agent_avatars: isValidAgentAvatarSelection(raw.agent_avatars)
+      ? (raw.agent_avatars as BrandAgentAvatars)
+      : 'off',
     agent_avatar_motion: raw.agent_avatar_motion === 'disabled' ? 'disabled' : 'enabled',
     accent_color: raw.accent_color ?? '',
     palette_mode:

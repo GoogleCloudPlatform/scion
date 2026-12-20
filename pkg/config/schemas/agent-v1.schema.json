@@ -169,6 +169,19 @@
       },
       "x-since": "1"
     },
+    "avatar": {
+      "type": "object",
+      "description": "Optional template-level agent avatar: either a pinned installed pack entry (family, optional version, body, palette) or a bundled single-portrait manifest (portrait).",
+      "properties": {
+        "family": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "body": { "type": "string" },
+        "palette": { "type": "string" },
+        "portrait": { "type": "object" }
+      },
+      "additionalProperties": false,
+      "x-since": "1"
+    },
     "agent_instructions": {
       "type": "string",
       "description": "Agent instructions for harness-agnostic templates."

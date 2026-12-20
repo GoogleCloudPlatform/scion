@@ -34,6 +34,8 @@ type AgentAvatar struct {
 	Source string `json:"source,omitempty"`
 	// SlotRank holds the value of the "slot_rank" field.
 	SlotRank int `json:"slot_rank,omitempty"`
+	// InlineManifest holds the value of the "inline_manifest" field.
+	InlineManifest string `json:"inline_manifest,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -48,7 +50,7 @@ func (*AgentAvatar) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case agentavatar.FieldSlotRank:
 			values[i] = new(sql.NullInt64)
-		case agentavatar.FieldFamily, agentavatar.FieldVersion, agentavatar.FieldBody, agentavatar.FieldPalette, agentavatar.FieldSource:
+		case agentavatar.FieldFamily, agentavatar.FieldVersion, agentavatar.FieldBody, agentavatar.FieldPalette, agentavatar.FieldSource, agentavatar.FieldInlineManifest:
 			values[i] = new(sql.NullString)
 		case agentavatar.FieldCreatedAt, agentavatar.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -123,6 +125,12 @@ func (_m *AgentAvatar) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SlotRank = int(value.Int64)
 			}
+		case agentavatar.FieldInlineManifest:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field inline_manifest", values[i])
+			} else if value.Valid {
+				_m.InlineManifest = value.String
+			}
 		case agentavatar.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created_at", values[i])
@@ -194,6 +202,9 @@ func (_m *AgentAvatar) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("slot_rank=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SlotRank))
+	builder.WriteString(", ")
+	builder.WriteString("inline_manifest=")
+	builder.WriteString(_m.InlineManifest)
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

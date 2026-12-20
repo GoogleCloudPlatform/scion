@@ -403,6 +403,7 @@
 - [hub.authreset.reissueall](#hubauthresetreissueall) — Re-issue every agent's role scopes from its delegator's current authority (dispatched from POST /api/v1/admin/agents/reset-auth-all when reissue_scopes is set; dry run by default; hub super-admin only)
 - [hub.config.read](#hubconfigread) — Read server configuration, schema, and pricing catalog/overrides/aliases
 - [hub.config.update](#hubconfigupdate) — Update server configuration sections. The route guard checks hub.config.read, so a token needs hub_config:read and hub_config:update, and writes configuration keys only
+- [hub.avatars.catalog](#hubavatarscatalog) — Read installed portable avatar pack catalog metadata and export portable avatar pack manifests for rendering and reuse
 - [hub.federatedworkloads.list](#hubfederatedworkloadslist) — List registered federated workloads or read one by ID. Gated by federation.project_visitors. Requires hub.config.read on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read
 - [hub.federatedworkloads.register](#hubfederatedworkloadsregister) — Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required
 - [hub.messaging.update](#hubmessagingupdate) — Read and update messaging configuration switches
@@ -15580,6 +15581,7 @@
 | http_route | GET | `/api/v1/admin/pricing/catalog` |
 | http_route | POST | `/api/v1/admin/pricing/quote` |
 | http_route | GET | `/api/v1/admin/pricing/export` |
+| http_route | GET | `/api/v1/admin/avatar-packs` |
 
 **Principals:** `user`
 
@@ -15622,6 +15624,9 @@
 | http_route | PUT | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | DELETE | `/api/v1/admin/pricing/aliases/{id}` |
 | http_route | POST | `/api/v1/admin/pricing/import` |
+| http_route | POST | `/api/v1/admin/avatar-packs/stage` |
+| http_route | POST | `/api/v1/admin/avatar-packs/install` |
+| http_route | DELETE | `/api/v1/admin/avatar-packs/{id}` |
 
 **Principals:** `user`
 
@@ -15640,6 +15645,41 @@
 ### Tests
 
 - `pkg/hub:TestServerConfigUpdate_AuthorityKeysRefuseTokens`
+
+---
+
+## hub.avatars.catalog
+
+**Domain:** hub
+
+**Description:** Read installed portable avatar pack catalog metadata and export portable avatar pack manifests for rendering and reuse
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/avatars/catalog` |
+| http_route | GET | `/api/v1/avatars/packs/{id}/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit_self` (self filter `none`; pinned by `TestAvatarPacks_TwoHubRoundTripAndPermissions`)
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAvatarPacks_TwoHubRoundTripAndPermissions`
+
+### Exemptions
+
+- **authentication_only:** Reads Hub-installed non-secret declarative avatar pack catalog and portable exports needed by authenticated UI surfaces (scope: installed declarative avatar pack catalog and exports only) — waives: `base_permission`
 
 ---
 

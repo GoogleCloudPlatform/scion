@@ -18,6 +18,26 @@ export { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
 export { computePhaseOffset } from './phase-offset.js';
 export { resolveRenderableAvatar, isHubAvatarMotionEnabled } from './resolve.js';
 export {
+  AVATAR_PACK_FORMAT_VERSION,
+  applyAvatarCatalogPayload,
+  compileAvatarPackManifest,
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  getInstalledAvatarPacks,
+  getInstalledFamilyPacks,
+  refreshAvatarCatalog,
+  registerAvatarPackManifest,
+  resetAvatarPackRegistry,
+  subscribeAvatarCatalog,
+  type AvatarPackKind,
+  type AvatarPackManifest,
+  type AvatarPackStageResult,
+  type AvatarPackValidationIssue,
+  type CompiledAvatarPack,
+  type InstalledAvatarPack,
+  type TemplateAvatarPreview,
+} from './manifest.js';
+export {
   POCKET_BOT_BODIES,
   POCKET_BOT_BODY_IDS,
   getPocketBotBody,

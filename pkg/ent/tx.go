@@ -56,6 +56,8 @@ type Tx struct {
 	ApiKey *ApiKeyClient
 	// AppSnapshot is the client for interacting with the AppSnapshot builders.
 	AppSnapshot *AppSnapshotClient
+	// AvatarPack is the client for interacting with the AvatarPack builders.
+	AvatarPack *AvatarPackClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -471,6 +473,7 @@ func (tx *Tx) init() {
 	tx.AllowListEntry = NewAllowListEntryClient(tx.config)
 	tx.ApiKey = NewApiKeyClient(tx.config)
 	tx.AppSnapshot = NewAppSnapshotClient(tx.config)
+	tx.AvatarPack = NewAvatarPackClient(tx.config)
 	tx.BrokerDispatch = NewBrokerDispatchClient(tx.config)
 	tx.BrokerJoinToken = NewBrokerJoinTokenClient(tx.config)
 	tx.BrokerReportedRun = NewBrokerReportedRunClient(tx.config)

@@ -42,6 +42,13 @@ import {
   POCKET_BOT_FINISHES,
   POCKET_BOT_MATERIALS,
 } from './pocket-bots-palettes.js';
+import {
+  compileAvatarPackManifest,
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  subscribeAvatarCatalog,
+  type AvatarPackManifest,
+} from './manifest.js';
 import type {
   AvatarFinishPalette,
   AvatarPlacement,
@@ -49,7 +56,6 @@ import type {
   AvatarVariant,
   PaintRef,
   PocketBotBodyDefinition,
-  PocketBotFinishId,
   SvgPrimitive,
 } from './types.js';
 
@@ -126,20 +132,31 @@ function normalizeSize(size: number): number {
 
 @customElement('scion-agent-avatar')
 export class ScionAgentAvatar extends LitElement {
-  /** Avatar family identifier (Phase 1 supports `'pocket-bots'`). */
+  /** Avatar family identifier (built-in `'pocket-bots'` or any installed pack ID). */
   @property({ type: String })
   family = 'pocket-bots';
+
+  /** Optional pinned pack content version (e.g. `'1'`, `'1.0.0'`). */
+  @property({ type: String })
+  version = '';
+
+  /**
+   * Optional inline declarative pack manifest (used for staging/template
+   * preview before installation). Validated and compiled on the fly.
+   */
+  @property({ attribute: false })
+  manifest: unknown = null;
 
   /** Body identifier within the family (e.g. `'pip'`, `'fin'`, `'rotor'`). */
   @property({ type: String })
   body = 'pip';
 
   /**
-   * Finish palette identifier (`'jade' | 'copper' | 'sky' | 'iris' | 'honey'`).
+   * Finish palette identifier (e.g. `'jade'`, `'copper'`, or custom pack palette ID).
    * Defaults to the body's curated default finish when empty or invalid.
    */
   @property({ type: String })
-  finish: PocketBotFinishId | '' = '';
+  finish = '';
 
   /**
    * Explicit rendering variant (`'flat'` | `'shaded'`). When omitted, derived
@@ -201,6 +218,7 @@ export class ScionAgentAvatar extends LitElement {
 
   private mediaQuery: MediaQueryList | null = null;
   private viewportObserved = false;
+  private unsubscribeCatalog: (() => void) | null = null;
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
@@ -230,12 +248,23 @@ export class ScionAgentAvatar extends LitElement {
       this.reducedMotion = this.mediaQuery.matches;
       this.mediaQuery.addEventListener?.('change', this.handleReducedMotionChange);
     }
+    this.unsubscribeCatalog = subscribeAvatarCatalog(() => {
+      if (this.family !== 'pocket-bots' && !this.manifest) {
+        this.requestUpdate();
+      }
+    });
+    if (this.family !== 'pocket-bots' && !this.manifest) {
+      void ensureAvatarCatalogLoaded();
+    }
     this.syncViewportObserver();
   }
 
   protected override updated(changedProperties: PropertyValues<this>): void {
     if (changedProperties.has('animated')) {
       this.syncViewportObserver();
+    }
+    if (changedProperties.has('family') && this.family !== 'pocket-bots' && !this.manifest) {
+      void ensureAvatarCatalogLoaded();
     }
   }
 
@@ -244,6 +273,10 @@ export class ScionAgentAvatar extends LitElement {
     if (this.mediaQuery) {
       this.mediaQuery.removeEventListener?.('change', this.handleReducedMotionChange);
       this.mediaQuery = null;
+    }
+    if (this.unsubscribeCatalog) {
+      this.unsubscribeCatalog();
+      this.unsubscribeCatalog = null;
     }
     if (this.viewportObserved) {
       unobserveAvatarViewport(this);
@@ -750,7 +783,7 @@ export class ScionAgentAvatar extends LitElement {
   }
 
   private renderGradientDefs(palette: AvatarFinishPalette): SVGTemplateResult {
-    const layers: ReadonlyArray<readonly [string, readonly string[]]> = [
+    const defaultLayers: ReadonlyArray<readonly [string, readonly string[]]> = [
       ['case', [palette.light, palette.enamel, palette.enamel, palette.shadow, palette.rim]],
       ['trim', [palette.enamel, palette.shadow, palette.rim]],
       ['glass', POCKET_BOT_MATERIALS.glassStops],
@@ -760,8 +793,31 @@ export class ScionAgentAvatar extends LitElement {
 
     return svg`
       <defs>
-        ${layers.map(
-          ([key, stops]) => svg`
+        ${defaultLayers.map(([key, defaultStops]) => {
+          const customStops = palette.gradients?.[key];
+          if (customStops && customStops.length >= 2) {
+            return svg`
+              <linearGradient
+                id="${this.instanceId}-${key}"
+                x1="0.25"
+                y1="0"
+                x2="0.6"
+                y2="1"
+              >
+                ${customStops.map(
+                  (st) => svg`
+                    <stop
+                      offset="${st.offset.toFixed(3)}"
+                      stop-color="${st.color}"
+                      stop-opacity=${st.opacity ?? nothing}
+                    />
+                  `
+                )}
+              </linearGradient>
+            `;
+          }
+          const denom = Math.max(1, defaultStops.length - 1);
+          return svg`
             <linearGradient
               id="${this.instanceId}-${key}"
               x1="0.25"
@@ -769,17 +825,17 @@ export class ScionAgentAvatar extends LitElement {
               x2="0.6"
               y2="1"
             >
-              ${stops.map(
+              ${defaultStops.map(
                 (color, idx) => svg`
                   <stop
-                    offset="${(idx / (stops.length - 1)).toFixed(3)}"
+                    offset="${(idx / denom).toFixed(3)}"
                     stop-color="${color}"
                   />
                 `
               )}
             </linearGradient>
-          `
-        )}
+          `;
+        })}
       </defs>
     `;
   }
@@ -859,13 +915,14 @@ export class ScionAgentAvatar extends LitElement {
         `;
       case 'mirror': {
         const inner = this.renderPrimitiveList(prim.primitives, bodyDef, palette, shaded, compact);
+        const gesture = bodyDef.gesture;
         const wrapHalf = (content: SVGTemplateResult[]): SVGTemplateResult => {
-          if (prim.mirrorPart && prim.mirrorPart === bodyDef.gesture.part) {
+          if (gesture && prim.mirrorPart && prim.mirrorPart === gesture.part) {
             return svg`
               <g
-                class="gesture-part gesture-${bodyDef.gesture.preset}"
+                class="gesture-part gesture-${gesture.preset}"
                 data-part=${prim.mirrorPart}
-                style="transform-origin: ${bodyDef.gesture.origin}"
+                style="transform-origin: ${gesture.origin}"
               >
                 ${content}
               </g>
@@ -891,10 +948,11 @@ export class ScionAgentAvatar extends LitElement {
     compact: boolean
   ): SVGTemplateResult[] {
     const output: SVGTemplateResult[] = [];
+    const gesture = bodyDef.gesture;
     let i = 0;
     while (i < primitives.length) {
       const prim = primitives[i];
-      if (prim.part && prim.part === bodyDef.gesture.part) {
+      if (gesture && prim.part && prim.part === gesture.part) {
         const group: SvgPrimitive[] = [prim];
         let j = i + 1;
         while (j < primitives.length && primitives[j].part === prim.part) {
@@ -907,9 +965,9 @@ export class ScionAgentAvatar extends LitElement {
         if (rendered.length > 0) {
           output.push(svg`
             <g
-              class="gesture-part gesture-${bodyDef.gesture.preset}"
+              class="gesture-part gesture-${gesture.preset}"
               data-part=${prim.part}
-              style="transform-origin: ${bodyDef.gesture.origin}"
+              style="transform-origin: ${gesture.origin}"
             >
               ${rendered}
             </g>
@@ -932,7 +990,10 @@ export class ScionAgentAvatar extends LitElement {
     palette: AvatarFinishPalette,
     shaded: boolean,
     compact: boolean
-  ): SVGTemplateResult {
+  ): SVGTemplateResult | typeof nothing {
+    if (bodyDef.face.panel === 'none') {
+      return nothing;
+    }
     const { x, y, width, height, rx } = bodyDef.face;
     const lensPaint = bodyDef.pale ? '@light' : '@glass';
 
@@ -1001,8 +1062,12 @@ export class ScionAgentAvatar extends LitElement {
     shaded: boolean,
     compact: boolean
   ): SVGTemplateResult {
-    const { y, width, height } = bodyDef.face;
-    const pupil = bodyDef.pale ? palette.rim : palette.eyes;
+    const { y, width, height, pigment } = bodyDef.face;
+    const pupil = pigment
+      ? this.resolvePaint(pigment, palette, false)
+      : bodyDef.pale
+        ? palette.rim
+        : palette.eyes;
     const ey = y + height * 0.45;
     const mouthY = y + height * 0.73;
     const isAlert = this.state === 'active';
@@ -1145,9 +1210,45 @@ export class ScionAgentAvatar extends LitElement {
     `;
   }
 
-  override render() {
+  private resolveDefinition(): {
+    familyId: string;
+    bodyDef: PocketBotBodyDefinition;
+    palette: AvatarFinishPalette;
+  } {
+    if (this.manifest) {
+      const compiled = compileAvatarPackManifest(this.manifest as AvatarPackManifest);
+      if (compiled) {
+        const bodyDef =
+          (this.body && compiled.bodies[this.body]) || compiled.bodies[compiled.bodyIds[0]];
+        const palette =
+          (this.finish && compiled.palettes[this.finish]) ||
+          compiled.palettes[bodyDef.defaultFinish] ||
+          compiled.palettes[compiled.paletteIds[0]];
+        return { familyId: compiled.packId, bodyDef, palette };
+      }
+    }
+    if (this.family && this.family !== 'pocket-bots') {
+      const compiled = getCompiledAvatarPack(this.family, this.version || undefined);
+      if (compiled) {
+        const bodyDef =
+          (this.body && compiled.bodies[this.body]) || compiled.bodies[compiled.bodyIds[0]];
+        const palette =
+          (this.finish && compiled.palettes[this.finish]) ||
+          compiled.palettes[bodyDef.defaultFinish] ||
+          compiled.palettes[compiled.paletteIds[0]];
+        return { familyId: compiled.packId, bodyDef, palette };
+      }
+    }
     const bodyDef = getPocketBotBody(this.body);
-    const palette = getPocketBotFinish(this.finish) ?? POCKET_BOT_FINISHES[bodyDef.defaultFinish];
+    const palette =
+      getPocketBotFinish(this.finish) ??
+      getPocketBotFinish(bodyDef.defaultFinish) ??
+      POCKET_BOT_FINISHES.jade;
+    return { familyId: 'pocket-bots', bodyDef, palette };
+  }
+
+  override render() {
+    const { familyId, bodyDef, palette } = this.resolveDefinition();
     const resolvedVariant = resolveAvatarVariant(this.variant, this.placement);
     const shaded = resolvedVariant === 'shaded';
     const safeSize = normalizeSize(this.size);
@@ -1181,12 +1282,12 @@ export class ScionAgentAvatar extends LitElement {
         width=${safeSize}
         height=${safeSize}
         viewBox=${viewBox}
-        data-family=${this.family}
+        data-family=${familyId}
         data-body=${bodyDef.id}
         data-finish=${palette.id}
         data-variant=${resolvedVariant}
         data-state=${this.state}
-        data-gesture=${bodyDef.gesture.preset}
+        data-gesture=${bodyDef.gesture?.preset ?? 'none'}
         role=${this.decorative ? nothing : 'img'}
         aria-label=${this.decorative ? nothing : accessibleLabel}
         aria-hidden=${this.decorative ? 'true' : nothing}
@@ -1217,6 +1318,19 @@ export class ScionAgentAvatar extends LitElement {
                 compact
               )}
             </g>
+            ${shaded && bodyDef.heroLayers?.length
+              ? svg`
+                  <g class="layer-hero" data-layer="hero">
+                    ${this.renderPrimitiveList(
+                      bodyDef.heroLayers,
+                      bodyDef,
+                      palette,
+                      shaded,
+                      compact
+                    )}
+                  </g>
+                `
+              : nothing}
           </g>
         </g>
         ${this.renderErrorMark(safeSize)}

@@ -1333,8 +1333,10 @@ export class ScionChatMembers extends LitElement {
           ${resolvedAvatar
             ? html`<scion-agent-avatar
                 family=${resolvedAvatar.family}
+                version=${resolvedAvatar.version ?? ''}
                 body=${resolvedAvatar.body}
                 finish=${resolvedAvatar.finish}
+                .manifest=${resolvedAvatar.manifest ?? null}
                 placement="rail"
                 size="28"
                 state=${railState}

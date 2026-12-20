@@ -4846,8 +4846,10 @@ export class ScionChatMessage extends LitElement {
                     ? html`<div class="avatar-portrait${this.senderDeleted ? ' deleted' : ''}">
                         <scion-agent-avatar
                           family=${resolvedAvatar.family}
+                          version=${resolvedAvatar.version ?? ''}
                           body=${resolvedAvatar.body}
                           finish=${resolvedAvatar.finish}
+                          .manifest=${resolvedAvatar.manifest ?? null}
                           placement="message"
                           size="35"
                           state="static"

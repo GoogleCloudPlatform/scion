@@ -1861,9 +1861,24 @@ func TestBrandingAgentAvatars_DefaultsValidationAndPublic(t *testing.T) {
 		t.Fatalf("unexpected PublicBranding for mix + motion disabled: %+v", pubMix)
 	}
 
-	// 5. Invalid values fail closed with malformed fallback.
-	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "unknown-pack"}); len(errs) == 0 || !fallback.Malformed {
+	// 5. Custom installed pack slug is accepted as a valid pack identifier.
+	customPack, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "field-notes"})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(field-notes) errors = %v", errs)
+	}
+	if !customPack.AgentAvatarsEnabled() || customPack.AgentAvatars != "field-notes" {
+		t.Errorf("unexpected resolved custom pack branding: %+v", customPack)
+	}
+	if pubCustom := customPack.Public(); pubCustom == nil || pubCustom.AgentAvatars != "field-notes" {
+		t.Fatalf("unexpected PublicBranding for custom pack: %+v", pubCustom)
+	}
+
+	// 6. Invalid values fail closed with malformed fallback.
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "INVALID PACK!"}); len(errs) == 0 || !fallback.Malformed {
 		t.Errorf("expected malformed fallback for invalid agent_avatars, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatars: "../escape"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for path-like agent_avatars, got errs=%v malformed=%v", errs, fallback.Malformed)
 	}
 	if fallback, errs := ResolveBranding(&BrandingConfig{AgentAvatarMotion: "fast"}); len(errs) == 0 || !fallback.Malformed {
 		t.Errorf("expected malformed fallback for invalid agent_avatar_motion, got errs=%v malformed=%v", errs, fallback.Malformed)

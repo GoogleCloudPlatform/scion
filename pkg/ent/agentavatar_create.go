@@ -88,6 +88,20 @@ func (_c *AgentAvatarCreate) SetNillableSlotRank(v *int) *AgentAvatarCreate {
 	return _c
 }
 
+// SetInlineManifest sets the "inline_manifest" field.
+func (_c *AgentAvatarCreate) SetInlineManifest(v string) *AgentAvatarCreate {
+	_c.mutation.SetInlineManifest(v)
+	return _c
+}
+
+// SetNillableInlineManifest sets the "inline_manifest" field if the given value is not nil.
+func (_c *AgentAvatarCreate) SetNillableInlineManifest(v *string) *AgentAvatarCreate {
+	if v != nil {
+		_c.SetInlineManifest(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *AgentAvatarCreate) SetCreatedAt(v time.Time) *AgentAvatarCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -307,6 +321,10 @@ func (_c *AgentAvatarCreate) createSpec() (*AgentAvatar, *sqlgraph.CreateSpec) {
 		_spec.SetField(agentavatar.FieldSlotRank, field.TypeInt, value)
 		_node.SlotRank = value
 	}
+	if value, ok := _c.mutation.InlineManifest(); ok {
+		_spec.SetField(agentavatar.FieldInlineManifest, field.TypeString, value)
+		_node.InlineManifest = value
+	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(agentavatar.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
@@ -466,6 +484,24 @@ func (u *AgentAvatarUpsert) UpdateSlotRank() *AgentAvatarUpsert {
 // AddSlotRank adds v to the "slot_rank" field.
 func (u *AgentAvatarUpsert) AddSlotRank(v int) *AgentAvatarUpsert {
 	u.Add(agentavatar.FieldSlotRank, v)
+	return u
+}
+
+// SetInlineManifest sets the "inline_manifest" field.
+func (u *AgentAvatarUpsert) SetInlineManifest(v string) *AgentAvatarUpsert {
+	u.Set(agentavatar.FieldInlineManifest, v)
+	return u
+}
+
+// UpdateInlineManifest sets the "inline_manifest" field to the value that was provided on create.
+func (u *AgentAvatarUpsert) UpdateInlineManifest() *AgentAvatarUpsert {
+	u.SetExcluded(agentavatar.FieldInlineManifest)
+	return u
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (u *AgentAvatarUpsert) ClearInlineManifest() *AgentAvatarUpsert {
+	u.SetNull(agentavatar.FieldInlineManifest)
 	return u
 }
 
@@ -648,6 +684,27 @@ func (u *AgentAvatarUpsertOne) AddSlotRank(v int) *AgentAvatarUpsertOne {
 func (u *AgentAvatarUpsertOne) UpdateSlotRank() *AgentAvatarUpsertOne {
 	return u.Update(func(s *AgentAvatarUpsert) {
 		s.UpdateSlotRank()
+	})
+}
+
+// SetInlineManifest sets the "inline_manifest" field.
+func (u *AgentAvatarUpsertOne) SetInlineManifest(v string) *AgentAvatarUpsertOne {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.SetInlineManifest(v)
+	})
+}
+
+// UpdateInlineManifest sets the "inline_manifest" field to the value that was provided on create.
+func (u *AgentAvatarUpsertOne) UpdateInlineManifest() *AgentAvatarUpsertOne {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.UpdateInlineManifest()
+	})
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (u *AgentAvatarUpsertOne) ClearInlineManifest() *AgentAvatarUpsertOne {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.ClearInlineManifest()
 	})
 }
 
@@ -999,6 +1056,27 @@ func (u *AgentAvatarUpsertBulk) AddSlotRank(v int) *AgentAvatarUpsertBulk {
 func (u *AgentAvatarUpsertBulk) UpdateSlotRank() *AgentAvatarUpsertBulk {
 	return u.Update(func(s *AgentAvatarUpsert) {
 		s.UpdateSlotRank()
+	})
+}
+
+// SetInlineManifest sets the "inline_manifest" field.
+func (u *AgentAvatarUpsertBulk) SetInlineManifest(v string) *AgentAvatarUpsertBulk {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.SetInlineManifest(v)
+	})
+}
+
+// UpdateInlineManifest sets the "inline_manifest" field to the value that was provided on create.
+func (u *AgentAvatarUpsertBulk) UpdateInlineManifest() *AgentAvatarUpsertBulk {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.UpdateInlineManifest()
+	})
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (u *AgentAvatarUpsertBulk) ClearInlineManifest() *AgentAvatarUpsertBulk {
+	return u.Update(func(s *AgentAvatarUpsert) {
+		s.ClearInlineManifest()
 	})
 }
 

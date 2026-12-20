@@ -40,17 +40,18 @@ var _ store.AgentAvatarStore = (*AgentAvatarStore)(nil)
 
 func entAgentAvatarToStore(row *ent.AgentAvatar) *store.AgentAvatar {
 	return &store.AgentAvatar{
-		ID:        row.ID.String(),
-		AgentID:   row.AgentID.String(),
-		ProjectID: row.ProjectID.String(),
-		Family:    row.Family,
-		Version:   row.Version,
-		Body:      row.Body,
-		Palette:   row.Palette,
-		Source:    row.Source,
-		SlotRank:  row.SlotRank,
-		CreatedAt: row.CreatedAt.UTC(),
-		UpdatedAt: row.UpdatedAt.UTC(),
+		ID:             row.ID.String(),
+		AgentID:        row.AgentID.String(),
+		ProjectID:      row.ProjectID.String(),
+		Family:         row.Family,
+		Version:        row.Version,
+		Body:           row.Body,
+		Palette:        row.Palette,
+		Source:         row.Source,
+		SlotRank:       row.SlotRank,
+		InlineManifest: row.InlineManifest,
+		CreatedAt:      row.CreatedAt.UTC(),
+		UpdatedAt:      row.UpdatedAt.UTC(),
 	}
 }
 
@@ -143,6 +144,7 @@ func (s *AgentAvatarStore) CreateAgentAvatar(ctx context.Context, avatar *store.
 		SetPalette(avatar.Palette).
 		SetSource(src).
 		SetSlotRank(avatar.SlotRank).
+		SetInlineManifest(avatar.InlineManifest).
 		SetCreatedAt(now).
 		SetUpdatedAt(now)
 	if avatar.ID != "" {
@@ -203,6 +205,7 @@ func (s *AgentAvatarStore) UpsertAgentAvatar(ctx context.Context, avatar *store.
 		SetPalette(avatar.Palette).
 		SetSource(src).
 		SetSlotRank(avatar.SlotRank).
+		SetInlineManifest(avatar.InlineManifest).
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {

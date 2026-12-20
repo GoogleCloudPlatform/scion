@@ -61,6 +61,12 @@ func (AgentAvatar) Fields() []ent.Field {
 			Default("auto"),
 		field.Int("slot_rank").
 			Default(0),
+		// inline_manifest stores a validated canonical single-portrait manifest
+		// JSON scoped strictly to this agent row when created from a template's
+		// bundled portrait, avoiding any write to the Hub-global avatar_packs
+		// catalog.
+		field.Text("inline_manifest").
+			Optional(),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable(),

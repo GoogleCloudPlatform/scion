@@ -77,9 +77,11 @@ describe('Pocket Bots catalog and body definitions', () => {
     const presets = new Set<string>();
     for (const bodyId of POCKET_BOT_BODY_IDS) {
       const def = POCKET_BOT_BODIES[bodyId];
-      expect(def.gesture.part.length).toBeGreaterThan(0);
-      expect(def.gesture.preset.length).toBeGreaterThan(0);
-      presets.add(def.gesture.preset);
+      const gesture = def.gesture!;
+      expect(gesture).toBeDefined();
+      expect(gesture.part.length).toBeGreaterThan(0);
+      expect(gesture.preset.length).toBeGreaterThan(0);
+      presets.add(gesture.preset);
 
       const el = await mountAvatar({
         body: bodyId,
@@ -95,14 +97,13 @@ describe('Pocket Bots catalog and body definitions', () => {
       expect(svgEl?.querySelector('[data-layer="face"]')).not.toBeNull();
       expect(svgEl?.querySelector('[data-layer="eyes"]')).not.toBeNull();
 
-      const gestureNodes = svgEl?.querySelectorAll(`[data-part="${def.gesture.part}"]`);
+      const gestureNodes = svgEl?.querySelectorAll(`[data-part="${gesture.part}"]`);
+      expect(gestureNodes?.length ?? 0, `${bodyId} gesture part ${gesture.part}`).toBeGreaterThan(
+        0
+      );
       expect(
-        gestureNodes?.length ?? 0,
-        `${bodyId} gesture part ${def.gesture.part}`
-      ).toBeGreaterThan(0);
-      expect(
-        svgEl?.querySelector(`.gesture-${def.gesture.preset}`),
-        `${bodyId} gesture class .gesture-${def.gesture.preset}`
+        svgEl?.querySelector(`.gesture-${gesture.preset}`),
+        `${bodyId} gesture class .gesture-${gesture.preset}`
       ).not.toBeNull();
 
       el.remove();

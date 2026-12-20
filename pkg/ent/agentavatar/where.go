@@ -95,6 +95,11 @@ func SlotRank(v int) predicate.AgentAvatar {
 	return predicate.AgentAvatar(sql.FieldEQ(FieldSlotRank, v))
 }
 
+// InlineManifest applies equality check predicate on the "inline_manifest" field. It's identical to InlineManifestEQ.
+func InlineManifest(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldEQ(FieldInlineManifest, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.AgentAvatar {
 	return predicate.AgentAvatar(sql.FieldEQ(FieldCreatedAt, v))
@@ -548,6 +553,81 @@ func SlotRankLT(v int) predicate.AgentAvatar {
 // SlotRankLTE applies the LTE predicate on the "slot_rank" field.
 func SlotRankLTE(v int) predicate.AgentAvatar {
 	return predicate.AgentAvatar(sql.FieldLTE(FieldSlotRank, v))
+}
+
+// InlineManifestEQ applies the EQ predicate on the "inline_manifest" field.
+func InlineManifestEQ(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldEQ(FieldInlineManifest, v))
+}
+
+// InlineManifestNEQ applies the NEQ predicate on the "inline_manifest" field.
+func InlineManifestNEQ(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldNEQ(FieldInlineManifest, v))
+}
+
+// InlineManifestIn applies the In predicate on the "inline_manifest" field.
+func InlineManifestIn(vs ...string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldIn(FieldInlineManifest, vs...))
+}
+
+// InlineManifestNotIn applies the NotIn predicate on the "inline_manifest" field.
+func InlineManifestNotIn(vs ...string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldNotIn(FieldInlineManifest, vs...))
+}
+
+// InlineManifestGT applies the GT predicate on the "inline_manifest" field.
+func InlineManifestGT(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldGT(FieldInlineManifest, v))
+}
+
+// InlineManifestGTE applies the GTE predicate on the "inline_manifest" field.
+func InlineManifestGTE(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldGTE(FieldInlineManifest, v))
+}
+
+// InlineManifestLT applies the LT predicate on the "inline_manifest" field.
+func InlineManifestLT(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldLT(FieldInlineManifest, v))
+}
+
+// InlineManifestLTE applies the LTE predicate on the "inline_manifest" field.
+func InlineManifestLTE(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldLTE(FieldInlineManifest, v))
+}
+
+// InlineManifestContains applies the Contains predicate on the "inline_manifest" field.
+func InlineManifestContains(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldContains(FieldInlineManifest, v))
+}
+
+// InlineManifestHasPrefix applies the HasPrefix predicate on the "inline_manifest" field.
+func InlineManifestHasPrefix(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldHasPrefix(FieldInlineManifest, v))
+}
+
+// InlineManifestHasSuffix applies the HasSuffix predicate on the "inline_manifest" field.
+func InlineManifestHasSuffix(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldHasSuffix(FieldInlineManifest, v))
+}
+
+// InlineManifestIsNil applies the IsNil predicate on the "inline_manifest" field.
+func InlineManifestIsNil() predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldIsNull(FieldInlineManifest))
+}
+
+// InlineManifestNotNil applies the NotNil predicate on the "inline_manifest" field.
+func InlineManifestNotNil() predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldNotNull(FieldInlineManifest))
+}
+
+// InlineManifestEqualFold applies the EqualFold predicate on the "inline_manifest" field.
+func InlineManifestEqualFold(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldEqualFold(FieldInlineManifest, v))
+}
+
+// InlineManifestContainsFold applies the ContainsFold predicate on the "inline_manifest" field.
+func InlineManifestContainsFold(v string) predicate.AgentAvatar {
+	return predicate.AgentAvatar(sql.FieldContainsFold(FieldInlineManifest, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

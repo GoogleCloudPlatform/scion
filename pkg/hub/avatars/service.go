@@ -20,7 +20,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -41,51 +43,149 @@ type AgentRef struct {
 // agent create or edit/update.
 type ExplicitRequest struct {
 	Family  string `json:"family"`
+	Version string `json:"version,omitempty"`
 	Body    string `json:"body"`
 	Palette string `json:"palette"`
 }
 
-// Service owns stable, atomic project-wide agent avatar assignment.
+// Service owns stable, atomic project-wide agent avatar assignment, portable
+// family pack staging/install/export, and template avatar resolution.
 type Service struct {
-	store   store.AgentAvatarStore
-	catalog *Catalog
+	store     store.AgentAvatarStore
+	packStore store.AvatarPackStore
+
+	mu            sync.RWMutex
+	catalog       *Catalog
+	staticCatalog bool
+	catalogLoaded bool
+	staged        map[string]*stagedPack
 }
 
 // NewService constructs an avatar assignment Service. When catalog is nil,
-// DefaultCatalog() (built-in Pocket Bots) is used.
+// DefaultCatalog() (built-in Pocket Bots plus any installed packs from
+// AvatarPackStore) is used. If st also implements store.AvatarPackStore, it is
+// automatically wired for persistent pack management.
 func NewService(st store.AgentAvatarStore, catalog *Catalog) *Service {
+	var ps store.AvatarPackStore
+	if p, ok := st.(store.AvatarPackStore); ok {
+		ps = p
+	}
+	static := catalog != nil
 	if catalog == nil {
 		catalog = DefaultCatalog()
 	}
 	return &Service{
-		store:   st,
-		catalog: catalog,
+		store:         st,
+		packStore:     ps,
+		catalog:       catalog,
+		staticCatalog: static,
+		staged:        make(map[string]*stagedPack),
 	}
 }
 
-// Catalog returns the service's installed avatar catalog.
+// SetPackStore explicitly attaches an AvatarPackStore (useful when tests pass
+// separate AgentAvatarStore and AvatarPackStore instances).
+func (s *Service) SetPackStore(ps store.AvatarPackStore) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.packStore = ps
+	s.catalogLoaded = false
+	s.mu.Unlock()
+}
+
+// Catalog returns the service's current in-memory installed avatar catalog.
 func (s *Service) Catalog() *Catalog {
 	if s == nil {
 		return DefaultCatalog()
 	}
-	return s.catalog
+	s.mu.RLock()
+	cat := s.catalog
+	s.mu.RUnlock()
+	if cat == nil {
+		return DefaultCatalog()
+	}
+	return cat
+}
+
+// liveCatalog ensures installed DB packs have been loaded at least once before
+// returning the active Catalog.
+func (s *Service) liveCatalog(ctx context.Context) *Catalog {
+	if s == nil {
+		return DefaultCatalog()
+	}
+	s.mu.RLock()
+	loaded := s.catalogLoaded || s.staticCatalog || s.packStore == nil
+	cat := s.catalog
+	s.mu.RUnlock()
+	if loaded && cat != nil {
+		return cat
+	}
+	if err := s.RefreshCatalog(ctx); err != nil {
+		slog.WarnContext(ctx, "avatars: failed to load installed avatar packs; using current catalog", "error", err)
+	}
+	return s.Catalog()
+}
+
+// RefreshCatalog reloads all installed custom packs from AvatarPackStore and
+// rebuilds the unified immutable Catalog (built-in Pocket Bots + installed packs).
+func (s *Service) RefreshCatalog(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	ps := s.packStore
+	static := s.staticCatalog
+	s.mu.RUnlock()
+	if static || ps == nil {
+		return nil
+	}
+
+	rows, err := ps.ListAvatarPacks(ctx)
+	if err != nil {
+		return err
+	}
+	entries := make([]PackEntry, 0, 1+len(rows))
+	entries = append(entries, BuiltinPocketBotsEntry())
+	for _, row := range rows {
+		m, canonical, hash, issues := ParseAndValidateManifest([]byte(row.ManifestJSON), ValidateManifestOptions{})
+		if len(issues) > 0 || m == nil {
+			slog.WarnContext(ctx, "avatars: skipping stored avatar pack with invalid manifest",
+				"pack_id", row.PackID, "version", row.ContentVersion, "issues", len(issues))
+			continue
+		}
+		entries = append(entries, PackEntryFromManifest(m, canonical, hash, false))
+	}
+	next := NewCatalogFromPacks(entries...)
+
+	s.mu.Lock()
+	s.catalog = next
+	s.catalogLoaded = true
+	s.mu.Unlock()
+	return nil
 }
 
 // ValidateExplicit validates req against the installed catalog without writing
 // to the store.
 func (s *Service) ValidateExplicit(req ExplicitRequest) (*store.ResolvedAgentAvatar, error) {
-	return s.Catalog().ValidateSelection(req.Family, req.Body, req.Palette)
+	return s.liveCatalog(context.Background()).ValidateSelectionWithVersion(req.Family, req.Version, req.Body, req.Palette)
 }
 
 // SetExplicit validates and persists an explicit avatar assignment for agentID
 // in projectID. Deliberately fixed portraits may repeat an already-used combo
 // by claiming the next available slot_rank atomically.
 func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, req ExplicitRequest) (*store.ResolvedAgentAvatar, error) {
-	resolved, err := s.ValidateExplicit(req)
+	cat := s.liveCatalog(ctx)
+	resolved, err := cat.ValidateSelectionWithVersion(req.Family, req.Version, req.Body, req.Palette)
 	if err != nil {
 		return nil, err
 	}
-	if s == nil || s.store == nil || projectID == "" || agentID == "" {
+	return s.persistFixedAssignment(ctx, projectID, agentID, resolved, store.AgentAvatarSourceExplicit, "")
+}
+
+func (s *Service) persistFixedAssignment(ctx context.Context, projectID, agentID string, resolved *store.ResolvedAgentAvatar, source, inlineManifest string) (*store.ResolvedAgentAvatar, error) {
+	if s == nil || s.store == nil || projectID == "" || agentID == "" || resolved == nil {
 		return resolved, nil
 	}
 
@@ -94,7 +194,7 @@ func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, re
 			return nil, ctx.Err()
 		}
 
-		// Idempotency check: if agent already holds this exact explicit combo, no write needed.
+		// Idempotency check: if agent already holds this exact combo & source, no write needed.
 		existingRows, err := s.store.ListAgentAvatarsByAgentIDs(ctx, []string{agentID})
 		if err != nil {
 			return nil, err
@@ -104,7 +204,8 @@ func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, re
 				row.Body == resolved.Body &&
 				row.Palette == resolved.Palette &&
 				row.Version == resolved.Version &&
-				row.Source == store.AgentAvatarSourceExplicit {
+				row.Source == source &&
+				row.InlineManifest == inlineManifest {
 				return resolved, nil
 			}
 		}
@@ -125,14 +226,15 @@ func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, re
 		slotRank := firstFreeSlot(usedSlots)
 
 		record := &store.AgentAvatar{
-			AgentID:   agentID,
-			ProjectID: projectID,
-			Family:    resolved.Family,
-			Version:   resolved.Version,
-			Body:      resolved.Body,
-			Palette:   resolved.Palette,
-			Source:    store.AgentAvatarSourceExplicit,
-			SlotRank:  slotRank,
+			AgentID:        agentID,
+			ProjectID:      projectID,
+			Family:         resolved.Family,
+			Version:        resolved.Version,
+			Body:           resolved.Body,
+			Palette:        resolved.Palette,
+			Source:         source,
+			SlotRank:       slotRank,
+			InlineManifest: inlineManifest,
 		}
 		err = s.store.UpsertAgentAvatar(ctx, record)
 		if err == nil {
@@ -143,7 +245,7 @@ func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, re
 		}
 		return nil, err
 	}
-	return nil, fmt.Errorf("avatar explicit assignment conflict after %d retries", maxAssignRetries)
+	return nil, fmt.Errorf("avatar fixed assignment conflict after %d retries", maxAssignRetries)
 }
 
 // ResolveForAgent resolves (or atomically assigns) the active avatar for one
@@ -170,11 +272,12 @@ func (s *Service) ResolveForAgents(ctx context.Context, selection string, agents
 	if selection == "" || selection == config.AgentAvatarsOff {
 		return nil, nil
 	}
+	cat := s.liveCatalog(ctx)
 	if selection == config.AgentAvatarsMix {
-		if len(s.catalog.Families()) == 0 {
+		if len(cat.Families()) == 0 {
 			return nil, nil
 		}
-	} else if !s.catalog.HasFamily(selection) {
+	} else if !cat.HasFamily(selection) {
 		// Selected family pack is missing or inaccessible: fall back cleanly
 		// while preserving any stored references.
 		return nil, nil
@@ -210,7 +313,7 @@ func (s *Service) ResolveForAgents(ctx context.Context, selection string, agents
 
 	for _, ref := range unique {
 		rows := byAgent[ref.ID]
-		avatar, handled := s.resolveFromStored(selection, rows)
+		avatar, handled := resolveFromStored(cat, selection, rows)
 		if handled {
 			if avatar != nil {
 				resolved[ref.ID] = avatar
@@ -236,7 +339,7 @@ func (s *Service) ResolveForAgents(ctx context.Context, selection string, agents
 		if ctx.Err() != nil {
 			return resolved, ctx.Err()
 		}
-		av, err := s.assignAtomically(ctx, selection, ref)
+		av, err := s.assignAtomically(ctx, cat, selection, ref)
 		if err != nil {
 			return resolved, err
 		}
@@ -251,17 +354,52 @@ func (s *Service) ResolveForAgents(ctx context.Context, selection string, agents
 // without mutating the store. handled==true means either a valid portrait was
 // resolved (avatar!=nil) or a stored reference points to a missing/inaccessible
 // pack and must fall back to nil while preserving the stored row.
-func (s *Service) resolveFromStored(selection string, rows []*store.AgentAvatar) (avatar *store.ResolvedAgentAvatar, handled bool) {
+func resolveFromStored(cat *Catalog, selection string, rows []*store.AgentAvatar) (avatar *store.ResolvedAgentAvatar, handled bool) {
 	if len(rows) == 0 {
 		return nil, false
 	}
+
+	// Check for an active template-origin assignment (takes priority over the
+	// Hub's default family when avatars are on, unless superseded by a newer
+	// explicit user selection).
+	var latestTemplate *store.AgentAvatar
+	var latestExplicit *store.AgentAvatar
+	for _, row := range rows {
+		switch row.Source {
+		case store.AgentAvatarSourceTemplate:
+			if latestTemplate == nil || row.UpdatedAt.After(latestTemplate.UpdatedAt) {
+				latestTemplate = row
+			}
+		case store.AgentAvatarSourceExplicit:
+			if latestExplicit == nil || row.UpdatedAt.After(latestExplicit.UpdatedAt) {
+				latestExplicit = row
+			}
+		}
+	}
+
 	if selection != config.AgentAvatarsMix {
+		// In named-family mode:
+		// 1. If the agent has a template assignment (and no newer explicit edit
+		//    in the selected family), honor the template portrait if installed.
+		if latestTemplate != nil {
+			superseded := latestExplicit != nil && latestExplicit.Family == selection && latestExplicit.UpdatedAt.After(latestTemplate.UpdatedAt)
+			if !superseded {
+				if latestTemplate.InlineManifest != "" {
+					if av := resolveInlinePortraitRow(latestTemplate); av != nil {
+						return av, true
+					}
+				} else if cat.HasComboVersion(latestTemplate.Family, latestTemplate.Version, latestTemplate.Body, latestTemplate.Palette) {
+					return rowToResolved(latestTemplate), true
+				}
+			}
+		}
+		// 2. Existing row in the selected family.
 		for _, row := range rows {
 			if row.Family == selection {
-				if s.catalog.HasCombo(row.Family, row.Body, row.Palette) {
+				if cat.HasComboVersion(row.Family, row.Version, row.Body, row.Palette) {
 					return rowToResolved(row), true
 				}
-				// Stored reference in this family points to missing body/palette:
+				// Stored reference in this family points to missing pack/version/body/palette:
 				// fall back cleanly while preserving the stored row.
 				return nil, true
 			}
@@ -270,41 +408,47 @@ func (s *Service) resolveFromStored(selection string, rows []*store.AgentAvatar)
 	}
 
 	// Mix mode priority:
-	// 1. Most recently updated explicit assignment (falls back if its pack is missing).
-	var latestExplicit *store.AgentAvatar
-	for _, row := range rows {
-		if row.Source == store.AgentAvatarSourceExplicit {
-			if latestExplicit == nil || row.UpdatedAt.After(latestExplicit.UpdatedAt) {
-				latestExplicit = row
-			}
-		}
-	}
-	if latestExplicit != nil {
-		if s.catalog.HasCombo(latestExplicit.Family, latestExplicit.Body, latestExplicit.Palette) {
+	// 1. Most recently updated explicit assignment (unless a newer template row exists).
+	if latestExplicit != nil && (latestTemplate == nil || !latestTemplate.UpdatedAt.After(latestExplicit.UpdatedAt)) {
+		if cat.HasComboVersion(latestExplicit.Family, latestExplicit.Version, latestExplicit.Body, latestExplicit.Palette) {
 			return rowToResolved(latestExplicit), true
 		}
 		return nil, true
 	}
 
-	// 2. Earliest mix-origin assignment (restores prior mix choice when switching back).
+	// 2. Template portrait assignment.
+	if latestTemplate != nil {
+		if latestTemplate.InlineManifest != "" {
+			if av := resolveInlinePortraitRow(latestTemplate); av != nil {
+				return av, true
+			}
+			return nil, true
+		}
+		if cat.HasComboVersion(latestTemplate.Family, latestTemplate.Version, latestTemplate.Body, latestTemplate.Palette) {
+			return rowToResolved(latestTemplate), true
+		}
+		return nil, true
+	}
+
+	// 3. Earliest mix-origin assignment (restores prior mix choice when switching back).
 	for _, row := range rows {
 		if row.Source == store.AgentAvatarSourceMix {
-			if s.catalog.HasCombo(row.Family, row.Body, row.Palette) {
+			if cat.HasComboVersion(row.Family, row.Version, row.Body, row.Palette) {
 				return rowToResolved(row), true
 			}
 			return nil, true
 		}
 	}
 
-	// 3. Earliest compatible installed-family assignment (preserves compatible
+	// 4. Earliest compatible installed-family assignment (preserves compatible
 	//    assignments when switching from a named family to mix).
 	for _, row := range rows {
-		if s.catalog.HasCombo(row.Family, row.Body, row.Palette) {
+		if cat.HasComboVersion(row.Family, row.Version, row.Body, row.Palette) {
 			return rowToResolved(row), true
 		}
 	}
 
-	// 4. All stored rows reference missing/inaccessible packs: fall back to nil
+	// 5. All stored rows reference missing/inaccessible packs: fall back to nil
 	//    while preserving stored rows for restoration.
 	return nil, true
 }
@@ -326,16 +470,16 @@ type candidate struct {
 	palette string
 }
 
-func (s *Service) assignAtomically(ctx context.Context, selection string, ref AgentRef) (*store.ResolvedAgentAvatar, error) {
+func (s *Service) assignAtomically(ctx context.Context, cat *Catalog, selection string, ref AgentRef) (*store.ResolvedAgentAvatar, error) {
 	var families []Family
 	var queryFamily string
 	source := store.AgentAvatarSourceAuto
 	if selection == config.AgentAvatarsMix {
-		families = s.catalog.Families()
+		families = cat.Families()
 		queryFamily = ""
 		source = store.AgentAvatarSourceMix
 	} else {
-		fam, ok := s.catalog.Family(selection)
+		fam, ok := cat.Family(selection)
 		if !ok {
 			return nil, nil
 		}
@@ -363,7 +507,7 @@ func (s *Service) assignAtomically(ctx context.Context, selection string, ref Ag
 				agentRows = append(agentRows, row)
 			}
 		}
-		if av, handled := s.resolveFromStored(selection, agentRows); handled {
+		if av, handled := resolveFromStored(cat, selection, agentRows); handled {
 			return av, nil
 		}
 
@@ -392,7 +536,7 @@ func (s *Service) assignAtomically(ctx context.Context, selection string, ref Ag
 			// Re-check this agent's rows first before retrying with a new candidate.
 			existing, qErr := s.store.ListAgentAvatarsByAgentIDs(ctx, []string{ref.ID})
 			if qErr == nil {
-				if av, handled := s.resolveFromStored(selection, existing); handled {
+				if av, handled := resolveFromStored(cat, selection, existing); handled {
 					return av, nil
 				}
 			}
@@ -492,5 +636,24 @@ func rowToResolved(row *store.AgentAvatar) *store.ResolvedAgentAvatar {
 		Version: row.Version,
 		Body:    row.Body,
 		Palette: row.Palette,
+	}
+}
+
+func resolveInlinePortraitRow(row *store.AgentAvatar) *store.ResolvedAgentAvatar {
+	if row == nil || row.InlineManifest == "" {
+		return nil
+	}
+	m, _, _, issues := ParseAndValidateManifest([]byte(row.InlineManifest), ValidateManifestOptions{
+		RequireKindPortrait: true,
+	})
+	if len(issues) > 0 || m == nil {
+		return nil
+	}
+	return &store.ResolvedAgentAvatar{
+		Family:   row.Family,
+		Version:  row.Version,
+		Body:     row.Body,
+		Palette:  row.Palette,
+		Manifest: m,
 	}
 }
