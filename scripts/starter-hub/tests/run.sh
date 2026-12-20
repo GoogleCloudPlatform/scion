@@ -1498,7 +1498,8 @@ EOF
     assert_eq "0600" "$(settings_mode "${VM_SCION}/settings.yaml")" "merged settings.yaml is 0600"
     assert_contains "$(cat "${VM_SCION}/settings.yaml")" "db_path: /srv/tg.db" "operator server.plugins survives --full"
     assert_contains "$(cat "${VM_SCION}/settings.yaml")" "backend: nats" "operator message_broker survives --full"
-    assert_contains "$(cat "${VM_SCION}/settings.yaml")" "active_profile: local" "generated active_profile wins"
+    assert_contains "$(cat "${VM_SCION}/settings.yaml")" "key: local-docker" "generated server.broker.instances is present"
+    assert_contains "$(cat "${VM_SCION}/settings.yaml")" "type: docker" "generated local-docker runtime_target.type is present"
     assert_eq "0" "$(settings_tmp_count)" "uploaded and merged temp files removed after merge"
 
     # 3. Broken YAML in existing settings.yaml: non-zero exit, warning, existing untouched.

@@ -495,6 +495,9 @@ func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Id
 		Apply: func(b *store.RuntimeBroker, created bool) {
 			b.Status = store.BrokerStatusOnline
 			b.ConnectionState = "connected"
+			if instID := s.InstanceID(); instID != "" {
+				b.ConnectedHubID = &instID
+			}
 			b.Endpoint = o.Endpoint
 			b.AutoProvide = o.AutoProvide
 			b.LastHeartbeat = time.Now()

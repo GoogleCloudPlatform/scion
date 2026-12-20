@@ -56,19 +56,9 @@ stringData:
     #
     # The session secret is not here and does not belong here: it arrives as an
     # environment variable from its own Secret.
-    active_profile: default
     image_registry: us-docker.pkg.dev/example-project/example-repo
-    profiles:
-      default:
-        runtime: kubernetes
     project_defaults:
       default_scratchpad: false
-    runtimes:
-      kubernetes:
-        gke: true
-        list_all_namespaces: false
-        namespace: scion-system
-        type: kubernetes
     schema_version: "1"
     server:
       auth:
@@ -80,6 +70,13 @@ stringData:
       broker:
         auto_provide: true
         host: 127.0.0.1
+        instances:
+        - key: kubernetes
+          name: Kubernetes
+          runtime_target:
+            gke: true
+            namespace: scion-system
+            type: kubernetes
         port: 9800
       database:
         conn_max_idle_time: 5m
@@ -157,6 +154,45 @@ data:
   # go back to false in the same change - tests/chart-integrity.sh section E
   # asserts exactly that pairing, in both directions.
   SCION_REQUIRE_STABLE_SIGNING_KEY: "true"
+---
+# Source: scion-hub/templates/rbac-clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: scion-scion-hub-scion-system-agents
+  labels:
+    helm.sh/chart: scion-hub-0.1.0
+    app.kubernetes.io/name: scion-hub
+    app.kubernetes.io/instance: scion
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: scion
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+---
+# Source: scion-hub/templates/rbac-clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: scion-scion-hub-scion-system-agents
+  labels:
+    helm.sh/chart: scion-hub-0.1.0
+    app.kubernetes.io/name: scion-hub
+    app.kubernetes.io/instance: scion
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: scion
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: scion-scion-hub-scion-system-agents
+subjects:
+  - kind: ServiceAccount
+    name: scion-scion-hub
+    namespace: scion-system
 ---
 # Source: scion-hub/templates/rbac-role.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -276,7 +312,7 @@ spec:
       annotations:
         scion.dev/hub-id: "ci-minimal"
         checksum/env-config: ea416bbbb984f5095e4169c5d94629b33d80b85936a2b7d88c9529e7f98c3256
-        checksum/settings: acbf0eb962d224092ab73c6b4d3446822357cefdeda4d3c6903c63e7fcd76276
+        checksum/settings: 838a04cff3de0ab767cafa106812ed8051fabef56a0bd585a6d076b3ee21e4c7
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

@@ -2631,7 +2631,7 @@ config.existingSecret, where the settings file is the operator's but the
 environment is still the chart's.
 */}}
 {{- if eq $name "SCION_ACTIVE_PROFILE" }}
-{{- fail "hub.extraEnv may not set SCION_ACTIVE_PROFILE: the hub loads SCION_* environment variables over settings.yaml (LoadVersionedSettings, pkg/config/settings_v1.go), so it would replace active_profile and change which profile's image_registry the hub resolves, without the chart's registry check seeing it. Set active_profile through config.extra instead; the chart renders active_profile: default, so changing it there is refused as a collision until the chart supports it." }}
+{{- fail "hub.extraEnv may not set SCION_ACTIVE_PROFILE: hosted profiles (active_profile, profiles, runtimes) are retired in favor of flat server.broker.instances, and SCION_ACTIVE_PROFILE would override settings.yaml past the chart's settings validation." }}
 {{- end }}
 {{- /*
 SCION_SERVER_HUB_CONDUIT_INTERNAL* (internal_listen, internal_advertise and the
@@ -2758,10 +2758,9 @@ the same runtimes.kubernetes.namespace.
   hub.name                           ->  server.hub.hub_name
   hub.preStopSleepSeconds            ->  server.hub.conduit.shutdown_grace
   hub.terminationGracePeriodSeconds  ->  server.hub.conduit.shutdown_grace
-  rbac.agentNamespace                ->  runtimes.kubernetes.namespace
+  rbac.agentNamespace                ->  server.broker.instances.runtime_target.namespace
   replicaCount                       ->  server.hub.ha
-  runtime.listAllNamespaces          ->  runtimes.kubernetes.list_all_namespaces
-  runtime.namespace                  ->  runtimes.kubernetes.namespace
+  runtime.namespace                  ->  server.broker.instances.runtime_target.namespace
 {{- end }}
 
 {{/*
@@ -3152,14 +3151,14 @@ Present is not enough; it has to be the value that stops migration, as a string.
 {{- if ne (dig "schema_version" "" $doc) "1" }}
 {{- fail (printf "rendered settings.yaml must carry schema_version: \"1\" as a string, got %s. Without it the hub's lazy auto-migration can fire during operation, and it replaces the file with os.Rename, which returns EBUSY against the subPath mount this file is delivered through." (include "scion-hub.diagValue" (dig "schema_version" "" $doc))) }}
 {{- end }}
-{{- if not (dig "active_profile" "" $doc) }}
-{{- fail "rendered settings.yaml must set a non-empty top-level active_profile" }}
+{{- if hasKey $doc "active_profile" }}
+{{- fail "rendered settings.yaml must not carry top-level active_profile: hosted profiles are retired; configure server.broker.instances instead" }}
 {{- end }}
-{{- if not (dig "profiles" "" $doc) }}
-{{- fail "rendered settings.yaml must carry a non-empty top-level profiles map" }}
+{{- if hasKey $doc "profiles" }}
+{{- fail "rendered settings.yaml must not carry top-level profiles: hosted profiles are retired; configure server.broker.instances instead" }}
 {{- end }}
-{{- if not (dig "runtimes" "" $doc) }}
-{{- fail "rendered settings.yaml must carry a non-empty top-level runtimes map" }}
+{{- if hasKey $doc "runtimes" }}
+{{- fail "rendered settings.yaml must not carry top-level runtimes: hosted profiles are retired; configure server.broker.instances instead" }}
 {{- end }}
 
 {{- /*
@@ -3240,6 +3239,24 @@ places any of them at the top level parses, installs, and is silently not read.
 {{- end }}
 {{- if not (kindIs "map" (get $doc "server")) }}
 {{- fail (printf "rendered settings.yaml has a top-level server: key that is not a map (%v). The hub tests raw[\"server\"] != nil (loadServerFromSettingsFile, pkg/config/hub_config.go), so an empty or nulled server section reads as no settings file at all: every server setting is lost, and --config - reserved by Phase 0, live there, and silently accepted and ignored only while this chart emits this key as a map - returns to live as a sole-source substitution in loadGlobalConfigFromSettings or as an overlay in loadGlobalConfigLegacy. Same consequence as omitting the key entirely; see the comment above this check." (get $doc "server")) }}
+{{- end }}
+{{- $brokerInstances := dig "server" "broker" "instances" (list) $doc }}
+{{- if or (not (kindIs "slice" $brokerInstances)) (eq (len $brokerInstances) 0) }}
+{{- fail "rendered settings.yaml must carry a non-empty server.broker.instances list" }}
+{{- end }}
+{{- range $idx, $inst := $brokerInstances }}
+{{- if not (kindIs "map" $inst) }}
+{{- fail (printf "rendered settings.yaml server.broker.instances[%d] must be a map" $idx) }}
+{{- end }}
+{{- if not (dig "key" "" $inst) }}
+{{- fail (printf "rendered settings.yaml server.broker.instances[%d] must set a non-empty key" $idx) }}
+{{- end }}
+{{- if not (dig "name" "" $inst) }}
+{{- fail (printf "rendered settings.yaml server.broker.instances[%d] must set a non-empty name" $idx) }}
+{{- end }}
+{{- if not (dig "runtime_target" "type" "" $inst) }}
+{{- fail (printf "rendered settings.yaml server.broker.instances[%d] must set a non-empty runtime_target.type" $idx) }}
+{{- end }}
 {{- end }}
 {{- range $key := list "notification_channels" "message_broker" "native_chat" "plugins" "scheduler" "github_app" }}
 {{- if hasKey $doc $key }}
@@ -4008,16 +4025,16 @@ module's settings template writes them.
 {{- end }}
 {{- $server = set $server "project_storage" $ps }}
 {{- end }}
-{{- $doc := dict "schema_version" "1" "active_profile" "default" "server" $server }}
+{{- $doc := dict "schema_version" "1" "server" $server }}
 {{- if .Values.agents.imageRegistry }}
 {{- $doc = set $doc "image_registry" .Values.agents.imageRegistry }}
 {{- end }}
 {{- /*
-runtimes.kubernetes.gke, from runtime.gke. Absent from the values (which only
---skip-schema-validation with a replaced runtime map can produce) means true,
-the value this key had while it was hardcoded. A non-boolean is refused here as
-well as in the schema: a string "false" would render as a string the hub reads
-as no value at all.
+server.broker.instances[0].runtime_target.gke, from runtime.gke. Absent from
+the values (which only --skip-schema-validation with a replaced runtime map can
+produce) means true, the value this key had while it was hardcoded. A
+non-boolean is refused here as well as in the schema: a string "false" would
+render as a string the hub reads as no value at all.
 */}}
 {{- $gke := true }}
 {{- if hasKey .Values.runtime "gke" }}
@@ -4039,16 +4056,15 @@ as no value at all.
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $k8sRuntime := dict
+{{- $k8sTarget := dict
     "type" "kubernetes"
     "namespace" (include "scion-hub.agentNamespace" .)
-    "gke" $gke
-    "list_all_namespaces" .Values.runtime.listAllNamespaces }}
+    "gke" $gke }}
 {{- if $sharedDirStorageClass }}
-{{- $k8sRuntime = set $k8sRuntime "shared_dir_storage_class" $sharedDirStorageClass }}
+{{- $k8sTarget = set $k8sTarget "shared_dir_storage_class" $sharedDirStorageClass }}
 {{- end }}
-{{- $doc = set $doc "profiles" (dict "default" (dict "runtime" "kubernetes")) }}
-{{- $doc = set $doc "runtimes" (dict "kubernetes" $k8sRuntime) }}
+{{- $brokerOut := index $server "broker" }}
+{{- $_ := set $brokerOut "instances" (list (dict "key" "kubernetes" "name" "Kubernetes" "runtime_target" $k8sTarget)) }}
 {{- /*
 Default project_defaults.default_scratchpad to false when the Kubernetes runtime
 has neither shared project storage (NFS / shared volume) nor a configured
@@ -4099,6 +4115,20 @@ in a fresh project to fail trying to claim a PVC with no StorageClass.
 {{- $extraWS := index $extraServer "workspace_storage" }}
 {{- if and (kindIs "map" $extraWS) (eq (lower (trim (toString (dig "backend" "" $extraWS)))) "nfs") }}
 {{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- $extraBroker := index $extraServer "broker" }}
+{{- if kindIs "map" $extraBroker }}
+{{- $extraInstances := index $extraBroker "instances" }}
+{{- if kindIs "slice" $extraInstances }}
+{{- range $extraInst := $extraInstances }}
+{{- if kindIs "map" $extraInst }}
+{{- $extraInstSC := dig "runtime_target" "shared_dir_storage_class" "" $extraInst }}
+{{- if and (kindIs "string" $extraInstSC) (ne (trim $extraInstSC) "") }}
+{{- $extraSharedDirStorage = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -4164,14 +4194,13 @@ the settings file is the operator's, and the hub's own check still applies.
 Runs after the document assertions so that a more specific refusal about the
 same render is reported first.
 */}}
-{{- $activeProfile := toString (dig "active_profile" "" $doc) }}
 {{- $registryFromSettings := toString (dig "image_registry" "" $doc) }}
-{{- $profilesDoc := dig "profiles" (dict) $doc }}
-{{- if kindIs "map" $profilesDoc }}
-{{- $profileDoc := index $profilesDoc $activeProfile }}
-{{- if kindIs "map" $profileDoc }}
-{{- $profileRegistry := toString (dig "image_registry" "" $profileDoc) }}
-{{- if $profileRegistry }}{{- $registryFromSettings = $profileRegistry }}{{- end }}
+{{- $instancesDoc := dig "server" "broker" "instances" (list) $doc }}
+{{- if and (not $registryFromSettings) (kindIs "slice" $instancesDoc) (gt (len $instancesDoc) 0) }}
+{{- $firstInst := index $instancesDoc 0 }}
+{{- if kindIs "map" $firstInst }}
+{{- $instRegistry := toString (dig "agent_defaults" "image_registry" "" $firstInst) }}
+{{- if $instRegistry }}{{- $registryFromSettings = $instRegistry }}{{- end }}
 {{- end }}
 {{- end }}
 {{- $registryFromEnv := false }}

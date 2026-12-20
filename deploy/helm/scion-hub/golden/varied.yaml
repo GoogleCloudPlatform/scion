@@ -58,19 +58,9 @@ stringData:
     #
     # The session secret is not here and does not belong here: it arrives as an
     # environment variable from its own Secret.
-    active_profile: default
     image_registry: us-docker.pkg.dev/example-project/example-repo
-    profiles:
-      default:
-        runtime: kubernetes
     project_defaults:
       default_scratchpad: false
-    runtimes:
-      kubernetes:
-        gke: true
-        list_all_namespaces: true
-        namespace: ci-varied-agents
-        type: kubernetes
     schema_version: "1"
     server:
       auth:
@@ -82,6 +72,13 @@ stringData:
       broker:
         auto_provide: true
         host: 127.0.0.1
+        instances:
+        - key: kubernetes
+          name: Kubernetes
+          runtime_target:
+            gke: true
+            namespace: ci-varied-agents
+            type: kubernetes
         port: 9800
       database:
         conn_max_idle_time: 3m
@@ -173,6 +170,10 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: scion
 rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
@@ -277,7 +278,7 @@ spec:
       annotations:
         scion.dev/hub-id: "ci-varied"
         checksum/env-config: 14944c83819b7d8576cd6593e78529e9a0acccfbdb6a0095cf28efb662fd1b85
-        checksum/settings: 7e2d9aedc133f1301c2193e0a955788b069804186ccaceae30cd8e0aff24624d
+        checksum/settings: eccb592749ac58d2eb57be92b82a348a04d2c39d1b5003b05724d15837604998
     spec:
       serviceAccountName: scion-scion-hub
       terminationGracePeriodSeconds: 45

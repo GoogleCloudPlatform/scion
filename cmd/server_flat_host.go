@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerownership"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerregistration"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostlimits"
@@ -340,6 +341,29 @@ type colocatedFlatActivator struct {
 	endpoint    string
 	autoProvide bool
 	hubEndpoint string
+	// allowHostedRolloutTakeover permits a hosted co-located hub pod running a
+	// stateless API-backed target (kubernetes or cloudrun, never docker) to
+	// supersede an online embedded flat row from a previous pod during a
+	// rolling update within flatColocatedActiveWindow. The local advisory file
+	// lock still fails closed for same-host concurrent processes.
+	allowHostedRolloutTakeover bool
+}
+
+func hostedRolloutTakeoverAllowed(allow bool, c brokerhost.Candidate, existing *store.RuntimeBroker) bool {
+	if !allow || existing == nil || c.Identity == nil || c.Instance.RuntimeTarget == nil {
+		return false
+	}
+	targetType := c.Instance.RuntimeTarget.Type
+	if targetType != brokeridentity.TargetTypeKubernetes && targetType != brokeridentity.TargetTypeCloudRun {
+		return false
+	}
+	if !existing.IsFlat() || existing.RuntimeTarget == nil {
+		return false
+	}
+	if existing.RuntimeTarget.ID != c.Identity.RuntimeTarget.ID || existing.RuntimeTarget.Type != c.Identity.RuntimeTarget.Type {
+		return false
+	}
+	return existing.Labels[brokerownership.LabelBrokerRole] == brokerownership.BrokerRoleEmbedded
 }
 
 func (a *colocatedFlatActivator) currentTime() time.Time {
@@ -411,9 +435,23 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 						priorOwner.hubID == thisHubID)
 				deadLocalPrior := localLockFree && priorOwner.matchesRow(existing)
 				if !sameHub && !deadLocalPrior {
-					return nil, brokerhost.WithReason(reasonColocatedInstanceInUse,
-						fmt.Errorf("flat Runtime Broker instance %q (%s) is already online on another active server process (last heartbeat %s ago); co-located flat mode requires a single server process per instance ID",
-							c.Instance.Key, brokerID, age.Truncate(time.Second)))
+					if hostedRolloutTakeoverAllowed(a.allowHostedRolloutTakeover, c, existing) {
+						prevHubID := ""
+						if existing.ConnectedHubID != nil {
+							prevHubID = *existing.ConnectedHubID
+						}
+						slog.Info("Hosted rollout takeover of embedded flat Runtime Broker",
+							"instance", c.Instance.Key,
+							"broker_id", brokerID,
+							"previous_hub_instance_id", prevHubID,
+							"new_hub_instance_id", thisHubID,
+							"heartbeat_age", age.Truncate(time.Second),
+						)
+					} else {
+						return nil, brokerhost.WithReason(reasonColocatedInstanceInUse,
+							fmt.Errorf("flat Runtime Broker instance %q (%s) is already online on another active server process (last heartbeat %s ago); co-located flat mode requires a single server process per instance ID",
+								c.Instance.Key, brokerID, age.Truncate(time.Second)))
+					}
 				}
 			}
 		}
@@ -716,15 +754,25 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 			colocatedLocks.Stop(context.Background())
 		}
 	}()
+	deterministicSeed := ""
+	allowHostedRolloutTakeover := false
+	if mode == brokerhost.ModeColocated && hostedMode && p.hubSrv != nil {
+		if hubID := strings.TrimSpace(p.hubSrv.HubID()); hubID != "" {
+			deterministicSeed = hubID
+			allowHostedRolloutTakeover = true
+		}
+	}
+
 	if mode == brokerhost.ModeColocated {
 		colocatedLocks = &colocatedFlatLocks{}
 		activator = &colocatedFlatActivator{
-			hubSrv:      p.hubSrv,
-			globalDir:   p.globalDir,
-			locks:       colocatedLocks,
-			endpoint:    rhEndpoint,
-			autoProvide: p.autoProvide,
-			hubEndpoint: hubEndpointForRH,
+			hubSrv:                     p.hubSrv,
+			globalDir:                  p.globalDir,
+			locks:                      colocatedLocks,
+			endpoint:                   rhEndpoint,
+			autoProvide:                p.autoProvide,
+			hubEndpoint:                hubEndpointForRH,
+			allowHostedRolloutTakeover: allowHostedRolloutTakeover,
 		}
 		keys := make([]string, 0, len(p.instances))
 		for _, inst := range p.instances {
@@ -816,18 +864,19 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 		hubEndpointSrc: p.hubEndpointSrc,
 	})
 	host, err := brokerhost.New(brokerhost.Config{
-		GlobalDir:          p.globalDir,
-		Instances:          p.instances,
-		Mode:               mode,
-		LegacyIDs:          legacyRuntimeBrokerIDs(cfg, p.settings, vsBroker, p.globalDir),
-		Precondition:       activation.precondition,
-		NewRuntime:         activation.newRuntime,
-		ProbeScope:         flatScopeProber,
-		Activator:          activator,
-		BuildServer:        buildServer,
-		OwnershipPreflight: flatOwnershipPreflight,
-		OwnershipKeys:      flatOwnershipKeys,
-		Services:           hostServices,
+		GlobalDir:                 p.globalDir,
+		Instances:                 p.instances,
+		Mode:                      mode,
+		LegacyIDs:                 legacyRuntimeBrokerIDs(cfg, p.settings, vsBroker, p.globalDir),
+		DeterministicIdentitySeed: deterministicSeed,
+		Precondition:              activation.precondition,
+		NewRuntime:                activation.newRuntime,
+		ProbeScope:                flatScopeProber,
+		Activator:                 activator,
+		BuildServer:               buildServer,
+		OwnershipPreflight:        flatOwnershipPreflight,
+		OwnershipKeys:             flatOwnershipKeys,
+		Services:                  hostServices,
 		Listener: brokerhost.ListenerConfig{
 			Host:         cfg.RuntimeBroker.Host,
 			Port:         cfg.RuntimeBroker.Port,
