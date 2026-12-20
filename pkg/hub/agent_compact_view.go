@@ -505,10 +505,12 @@ func (d avatarsDeps) RequireAuthenticated(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
 		return avatars.CallerIdentity{}, false
 	}
-	if user, ok := identity.(UserIdentity); ok {
-		return avatars.CallerIdentity{UserID: user.ID(), Email: user.Email()}, true
+	user, ok := identity.(UserIdentity)
+	if !ok {
+		Forbidden(w)
+		return avatars.CallerIdentity{}, false
 	}
-	return avatars.CallerIdentity{UserID: identity.ID()}, true
+	return avatars.CallerIdentity{UserID: user.ID(), Email: user.Email()}, true
 }
 
 func (d avatarsDeps) requireAdminPermission(w http.ResponseWriter, r *http.Request, action Action, permission string) (avatars.CallerIdentity, bool) {

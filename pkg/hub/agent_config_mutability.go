@@ -209,6 +209,9 @@ var agentEditFields = []agentEditField{
 	// A template key: the hub reads it from the template's snapshot at
 	// create (ptone/scion#4222). An agent's mode is the top-level messageMode.
 	{Key: "config.message_mode", Tier: EditTierImmutable, LockedReason: "Set the agent's message mode with messageMode."},
+	// A template key: the hub reads it from the template's snapshot at
+	// create. An agent's avatar is updated via the top-level avatar field.
+	{Key: "config.avatar", Tier: EditTierImmutable, LockedReason: "Set the agent's avatar with avatar."},
 }
 
 // agentEditFieldByKey indexes agentEditFields by wire key.
