@@ -1234,6 +1234,7 @@ test_slice5() {
   # Key pipeline properties
   assert_contains "uses hashicorp/terraform:1.9.8" "${yaml_content}" "hashicorp/terraform:1.9.8"
   assert_contains "sets CLOUD_LOGGING_ONLY for custom CD service account compatibility" "${yaml_content}" "CLOUD_LOGGING_ONLY"
+  assert_contains "sets E2_HIGHCPU_32 worker machineType for hub-gke Go build and harness image matrix" "${yaml_content}" "machineType: 'E2_HIGHCPU_32'"
   assert_contains "has resolve-and-check-noop step" "${yaml_content}" "id: 'resolve-and-check-noop'"
   assert_contains "has checkout-release-tag step" "${yaml_content}" "id: 'checkout-release-tag'"
   assert_contains "has build-images step" "${yaml_content}" "id: 'build-images'"
@@ -1288,6 +1289,10 @@ func main() {
 			fmt.Fprintf(os.Stderr, "incomplete step %+v\n", s)
 			os.Exit(1)
 		}
+	}
+	if mt, _ := cfg.Options["machineType"].(string); mt != "E2_HIGHCPU_32" {
+		fmt.Fprintf(os.Stderr, "expected options.machineType E2_HIGHCPU_32, got %q\n", mt)
+		os.Exit(1)
 	}
 }
 GOEOF
