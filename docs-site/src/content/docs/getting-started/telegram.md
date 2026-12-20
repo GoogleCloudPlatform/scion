@@ -97,7 +97,7 @@ entirely from the browser — no config files to edit.
 2. In the left sidebar, open the **Admin** section and click **Integrations** (the
    plug 🔌 icon). This takes you to `/admin/integrations`.
 3. Find **telegram** in the list:
-   - If it appears under **Available Integrations**, click **Install** first, then open it.
+   - If it appears under **Messaging Integrations**, click **Install** first, then open it.
    - Otherwise, click the **telegram** row to open its detail page
      (`/admin/integrations/telegram`).
 
