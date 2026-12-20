@@ -99,6 +99,10 @@ type CommandHandler struct {
 	mode          string
 	leadTemplates string
 
+	// keys is the /key subscription connector; nil when keys_url or
+	// keys_token_file is unset.
+	keys *keyBroker
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry
@@ -269,6 +273,9 @@ func (h *CommandHandler) HandleCommand(msg *TGMessage) bool {
 		return true
 	case "/notifications":
 		h.handleNotifications(msg)
+		return true
+	case "/key":
+		h.handleKey(msg)
 		return true
 	default:
 		return false

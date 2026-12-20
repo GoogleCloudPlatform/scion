@@ -320,6 +320,7 @@ var standaloneEnvKeys = []string{
 	"api_base_url", "agent_cache_ttl", "send_queue_size",
 	"send_min_delay", "project_notify_statuses",
 	"transport_mode", "transport_audience",
+	"keys_url", "keys_token_file",
 }
 
 var errPollRejected = errors.New("HA/standalone Telegram requires webhook mode; inbound_mode=poll is not supported")

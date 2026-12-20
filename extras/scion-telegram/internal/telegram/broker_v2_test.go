@@ -148,6 +148,7 @@ type fakeTGServerV2 struct {
 	mu                sync.Mutex
 	sentMessages      []sendMessageWithKeyboardRequest
 	editedTexts       []editMessageTextRequest
+	deletedMessages   []deleteMessageRequest
 	editedMarkups     []editMessageReplyMarkupRequest
 	answeredCallbacks []answerCallbackQueryRequest
 	nextSendMessageID int64
@@ -240,6 +241,14 @@ func newFakeTGServerV2(t *testing.T) *fakeTGServerV2 {
 					Text:      req.Text,
 				}),
 			})
+
+		case "/bottest-token/deleteMessage":
+			var req deleteMessageRequest
+			json.NewDecoder(r.Body).Decode(&req)
+			f.mu.Lock()
+			f.deletedMessages = append(f.deletedMessages, req)
+			f.mu.Unlock()
+			json.NewEncoder(w).Encode(apiResponse{OK: true, Result: mustJSONRawV2(t, true)})
 
 		case "/bottest-token/editMessageText":
 			var req editMessageTextRequest

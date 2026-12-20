@@ -269,6 +269,19 @@ plugins:
 
 In standalone mode the same setting is read from `TELEGRAM_PROJECT_NOTIFY_STATUSES`.
 
+### Connecting a Personal Subscription (`/key`)
+
+In a direct chat with the bot, a registered user can connect their own Claude or ChatGPT subscription through a key broker service (requires `keys_url` and `keys_token_file`). Each request carries `Authorization: Bearer <broker token>` and the linked Scion user's e-mail in the header named by `keys_person_header` (default `X-Person-Email`).
+
+| Command | Effect |
+|---|---|
+| `/key` | Shows which subscriptions are connected |
+| `/key chatgpt` | Starts the ChatGPT device login: the bot sends a link and code, then reports when the login completes |
+| `/key claude` | Asks for the output of `claude setup-token` in the next message (within 10 minutes). The message is deleted at once and never forwarded to agents; any `/` command cancels the wait |
+| `/key off claude`, `/key off chatgpt` | Disconnects the subscription |
+
+In groups `/key` is refused. Any message containing `sk-ant-` is deleted in every chat and never forwarded to agents (with a wait active, or as `/key claude sk-ant-…` in a direct chat, it is stored as the Claude key).
+
 ## Troubleshooting
 
 ### Messages not delivered to agents
@@ -349,6 +362,9 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `mode` | No | — | `/new` bot mode: `main` refuses lead templates and never requests the `full` role; `lead` only starts the project's lead agent (`/new <project> <question>`) with the `full` role. Unset keeps the generic `/new`. Falls back to `SCION_TELEGRAM_MODE` |
 | `lead_templates` | No | — | Lead template and runtime broker per project, as `project=template:broker` pairs separated by commas. Used by `mode` `main` and `lead`. Falls back to `SCION_TELEGRAM_LEAD_TEMPLATES` |
 | `template_brokers` | No | — | Runtime broker per template for `/new`, as `template=broker` pairs separated by commas (see `SCION_TELEGRAM_TEMPLATE_BROKERS`) |
+| `keys_url` | No | — | Base URL of the key broker (e.g. `http://127.0.0.1:19423`). With `keys_token_file` it enables `/key`; otherwise `/key` answers that the feature is unavailable. See [Connecting a Personal Subscription](#connecting-a-personal-subscription-key) |
+| `keys_token_file` | No | — | Path to the file holding the key-broker bearer token. Both keys fall back to the env vars `SCION_TELEGRAM_KEYS_URL` and `SCION_TELEGRAM_KEYS_TOKEN_FILE` when empty (config wins) |
+| `keys_person_header` | No | `X-Person-Email` | Name of the request header that carries the linked user's email to the key broker |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
@@ -411,6 +427,7 @@ Standalone mode runs the Telegram broker as an independent service with Postgres
 | `TELEGRAM_HUB_URL` | No | — | Hub API URL for inbound message delivery |
 | `TELEGRAM_HMAC_KEY` | No | — | HMAC key for hub authentication |
 | `TELEGRAM_BROKER_ID` | No | — | Broker identifier for HMAC signing |
+| `TELEGRAM_KEYS_URL`, `TELEGRAM_KEYS_TOKEN_FILE` | No | — | Same as `keys_url` and `keys_token_file` |
 | `TELEGRAM_PROJECT_NOTIFY_STATUSES` | No | — | Per-project notification status filter (same format as `project_notify_statuses`) |
 | `GRPC_PORT` | No | `50051` | gRPC server listen port |
 
