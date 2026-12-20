@@ -327,4 +327,25 @@ func TestBrokerAppReference_HubConnectionIdentityConsistency(t *testing.T) {
 	if hubACalls.Load() != 2 || hubBCalls.Load() != 0 {
 		t.Fatalf("expected hub-a=2 hub-b=0, got hub-a=%d hub-b=%d", hubACalls.Load(), hubBCalls.Load())
 	}
+
+	// 4. Multi-Hub broker with active HMAC auth middleware (permissive mode):
+	// an unauthenticated request carrying X-Scion-Hub-Connection: hub-b must be
+	// rejected with 403 and zero callbacks.
+	mw := NewMultiKeyBrokerAuthMiddleware(true, 5*time.Minute, true)
+	mw.UpdateKeys([]secretKeyEntry{
+		{hubName: "hub-a", secretKey: []byte("secret-a-0123456789abcdef")},
+		{hubName: "hub-b", secretKey: []byte("secret-b-0123456789abcdef")},
+	})
+	srv.brokerAuthMiddleware.Store(mw)
+
+	reqUnauthSpoof := httptest.NewRequest(http.MethodPost, "/api/v1/agents/owner-agent/app-reference?projectId=proj-1", bytes.NewReader(body))
+	reqUnauthSpoof.Header.Set("X-Scion-Hub-Connection", "hub-b")
+	wUnauthSpoof := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wUnauthSpoof, reqUnauthSpoof)
+	if wUnauthSpoof.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated multi-hub header spoof status = %d, want 403", wUnauthSpoof.Code)
+	}
+	if hubACalls.Load() != 2 || hubBCalls.Load() != 0 {
+		t.Fatalf("expected hub-a=2 hub-b=0 after unauthenticated spoof, got hub-a=%d hub-b=%d", hubACalls.Load(), hubBCalls.Load())
+	}
 }

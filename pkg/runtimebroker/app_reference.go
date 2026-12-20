@@ -46,6 +46,12 @@ func (s *Server) resolveOriginatingHubConnForAppReference(r *http.Request) (*Hub
 	}
 	connName := authName
 	if connName == "" {
+		// When HMAC broker auth is active (even in permissive mode), never
+		// let an unauthenticated request pick a Hub connection via the
+		// X-Scion-Hub-Connection header on a multi-Hub broker.
+		if s.loadBrokerMiddleware() != nil && len(s.hubConnections) > 1 && headerName != "" {
+			return nil, false
+		}
 		connName = headerName
 	}
 	if connName != "" {
