@@ -152,10 +152,10 @@ func TestBuiltinTemplates_ScionTutor(t *testing.T) {
 
 func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
 	var designer *BundledResource
-	for i := range BuiltinTemplates() {
-		tmpl := BuiltinTemplates()[i]
+	for _, tmpl := range BuiltinTemplates() {
 		if tmpl.Name == "agent-designer" {
-			designer = &tmpl
+			tCopy := tmpl
+			designer = &tCopy
 			break
 		}
 	}
@@ -247,6 +247,7 @@ func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
 		"references/porting.md",
 		"--decisions-file",
 		"scion templates sync",
+		"scion templates show",
 		"sciontool status idle",
 		"schema_version",
 		"explicit_workspace",
@@ -259,9 +260,9 @@ func TestBuiltinTemplates_AgentDesigner(t *testing.T) {
 		}
 	}
 
-	// Ensure no legacy terminology, staging fork names, or internal paths leak into the bundled template.
+	// Ensure no legacy terminology, staging fork names, internal paths, or nonexistent CLI subcommands leak into the bundled template.
 	allText := strings.ToLower(cfg + "\n" + agentsMD + "\n" + skillMD)
-	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/"} {
+	for _, forbidden := range []string{"grove", "ptone/scion", "/scion-volumes/", "templates get"} {
 		if strings.Contains(allText, forbidden) {
 			t.Errorf("agent-designer template contains forbidden token %q", forbidden)
 		}
@@ -740,6 +741,18 @@ func TestPlatformSkillsFS_TeamCreationPortingReferences(t *testing.T) {
 	}
 	if len(skillMDs) != 1 || skillMDs[0] != "team-creation/SKILL.md" {
 		t.Errorf("expected exactly one SKILL.md under team-creation/, got %v", skillMDs)
+	}
+
+	mechData, err := fs.ReadFile(fsys, "team-creation/references/template-mechanics.md")
+	if err != nil {
+		t.Fatalf("reading embedded team-creation/references/template-mechanics.md: %v", err)
+	}
+	mechText := strings.ToLower(string(mechData))
+	if !strings.Contains(mechText, "scion templates show") {
+		t.Errorf("team-creation/references/template-mechanics.md missing expected `scion templates show` command")
+	}
+	if strings.Contains(mechText, "templates get") {
+		t.Errorf("team-creation/references/template-mechanics.md references nonexistent `templates get` subcommand")
 	}
 }
 
