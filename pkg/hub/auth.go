@@ -1033,6 +1033,9 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					// claim), for consumers that re-check later.
 					ctx = authctx.WithSessionGeneration(ctx, rowGen)
 				}
+				if claims.Expiry != nil {
+					ctx = authctx.WithTokenExpiry(ctx, claims.Expiry.Time())
+				}
 				if cfg.Debug {
 					log.Debug("User authenticated", "user_id", user.ID())
 				}

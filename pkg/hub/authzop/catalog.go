@@ -274,6 +274,7 @@ var Catalog = concatOperations(
 	testIdentityOperations,
 	agentDelegationOperations,
 	agentDelegationManagementOperations,
+	voiceOperations,
 )
 
 // EntryPointExemptions documents routes and entry points that do not map to

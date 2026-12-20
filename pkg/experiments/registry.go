@@ -666,6 +666,12 @@ const NeverSuspend = "lifecycle.never_suspend"
 // items without affecting agent startup reporting or persistence.
 const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
+// VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws)
+// and Voice Mode web UI surfaces (ptone/scion#12179, ptone/scion#12199).
+// Default off: while off, GET /api/v1/voice/ws returns 404 before upgrade and
+// active sessions close with 4404 if toggled off mid-stream.
+const VoiceMode = "hub.voice_mode"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2094,6 +2100,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#6858",
 		Owner:       "version-skew-owner",
 		ReviewBy:    "2027-06-14",
+	},
+	{
+		Name:        VoiceMode,
+		Title:       "Voice Mode",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws) and Voice Mode UI surfaces (ptone/scion#12179). While off, the endpoint returns 404 before upgrade.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12179",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-19",
 	},
 }
 
