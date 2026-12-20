@@ -87,6 +87,15 @@ const (
 	// full without a ceiling violation; minted alongside ScopeProjectArtifactWrite
 	// when the source ceiling allows artifact.request_review.
 	ScopeProjectArtifactRequestReview AgentTokenScope = "project:artifact:request_review"
+	// ScopeProjectArtifactAppPublish allows the agent to opt an HTML artifact
+	// version it owns in its own project into interactive app mode during
+	// finalize (artifact.app.publish, ptone/scion#12159). Ceiling-optional so
+	// existing agents and legacy ceilings keep ordinary publication.
+	ScopeProjectArtifactAppPublish AgentTokenScope = "project:artifact:app:publish"
+	// ScopeProjectArtifactAppRespond allows the owning agent to fetch active
+	// interactive app requests delivered to it and submit typed responses
+	// (artifact.app.respond, ptone/scion#12159). Ceiling-optional.
+	ScopeProjectArtifactAppRespond AgentTokenScope = "project:artifact:app:respond"
 	// ScopeSystemOneEvaluate allows the agent to run standalone System One
 	// evaluations in its own opted-in project (system_one.evaluate,
 	// ptone/scion#10138). Ceiling-optional (ceilingOptionalRoleScopes) so legacy

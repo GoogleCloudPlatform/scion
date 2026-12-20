@@ -4645,6 +4645,10 @@ func (r *ReadOnlyStore) Ping(p0 context.Context) error {
 	return r.inner.Ping(p0)
 }
 
+func (r *ReadOnlyStore) PrepareAppDispatch(_ context.Context, _ string, _ string) (store.PrepareAppDispatchResult, error) {
+	return store.PrepareAppDispatchResult{}, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PrepareOrHoldMessage(_ context.Context, _ string, _ string, _ int, _ store.HoldQueueMode, _ time.Duration) (store.PrepareOrHoldResult, error) {
 	return store.PrepareOrHoldResult{}, ErrReadOnly
 }

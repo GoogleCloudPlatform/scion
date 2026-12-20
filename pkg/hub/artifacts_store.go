@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -211,8 +212,27 @@ func (s *Server) artifactsHandler() http.Handler {
 		htmlCoord.ServeChanges(w, r, req)
 	})
 	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
+	appDisp := artifactapps.NewDispatcher(artifactapps.Deps{
+		ArtifactStore:  s.ArtifactStore,
+		FeatureEnabled: func() bool { return s.experimentEnabled(experiments.ArtifactsApps) },
+		Transport:      newArtifactAppTransport(s),
+		RevalidateViewer: func(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
+			return revalidateDeferredAppViewer(ctx, s, projectID, ownerAgentID, snap)
+		},
+		EvaluatePolicy: func(ctx context.Context, projectID, ownerAgentID, action, canonicalInputJSON string, snap artifacts.AppAuthoritySnapshot) error {
+			targetAgent, err := s.store.GetAgent(ctx, ownerAgentID)
+			if err != nil {
+				return artifacts.ErrAppPolicyDenied
+			}
+			return evaluateAppInputMessagePolicies(ctx, s, projectID, snap.PrincipalID, ownerAgentID, targetAgent.Slug, action, canonicalInputJSON)
+		},
+		OnRequestChanged: svc.NotifyAppRequestChanged,
+		Logger:           s.artifactLog(),
+	})
+	svc.SetAppHost(newArtifactAppHost(s))
 	s.mu.Lock()
 	s.artifactHTMLCoord = htmlCoord
+	s.artifactAppDisp = appDisp
 	s.mu.Unlock()
 	svc.SetLogger(s.artifactLog)
 	// Share-link reads are rate limited per client, read through the
@@ -284,6 +304,9 @@ const artifactReapBatch = 500
 func (s *Server) startArtifactReaper(ctx context.Context) {
 	if coord := getArtifactHTMLCoord(s); coord != nil {
 		coord.StartNoticeWorker(ctx, artifacthtml.DefaultNoticeDrainInterval)
+	}
+	if disp := s.ArtifactAppDispatcher(); disp != nil {
+		go disp.Run(ctx)
 	}
 	go func() {
 		// The sponsor backfill runs once at start, so artifacts of agents
@@ -496,6 +519,50 @@ func agentCanCreateAttachment(ctx context.Context, s *Server) bool {
 // SecretKeyArtifactViewKey is the secret key name of the key that signs
 // artifact view capabilities. It is separate from every other hub key.
 const SecretKeyArtifactViewKey = "artifact_view_signing_key"
+
+// SecretKeyArtifactAppBindingKey is the secret key name of the dedicated key
+// that signs short-lived interactive artifact app adapter bindings
+// (ptone/scion#12159). It is separate from SecretKeyArtifactViewKey and every
+// other hub signing key.
+const SecretKeyArtifactAppBindingKey = "artifact_app_binding_signing_key"
+
+// initArtifactAppBindingKey loads or creates the dedicated interactive app
+// binding signing key under Hub key management (keyring mode or secret
+// backend). It refuses missing keys on deployments that require stable keys
+// and records its source in the signing-key census.
+func initArtifactAppBindingKey(ctx context.Context, s *Server) error {
+	if s.keyringManaged() {
+		keys, err := s.managedCapabilityKeys(SecretKeyArtifactAppBindingKey)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.artifactAppBindingKeys = keys
+		s.mu.Unlock()
+		return nil
+	}
+	key, err := s.ensureSigningKey(ctx, SecretKeyArtifactAppBindingKey, nil)
+	if err == nil && len(key) == 0 {
+		err = fmt.Errorf("artifact app binding key resolved to an empty value")
+	}
+	if err != nil {
+		_, isGCPBackend := s.secretBackend.(*secret.GCPBackend)
+		if isGCPBackend || s.config.RequireStableSigningKey {
+			return fmt.Errorf("artifact app binding key: %w", err)
+		}
+		slog.Warn("Artifact app binding key could not be loaded or persisted; using an ephemeral in-memory key "+
+			"(app bindings will not verify on other replicas or after restart)", "error", err)
+		key = make([]byte, 32)
+		if _, rerr := rand.Read(key); rerr != nil {
+			return fmt.Errorf("generate ephemeral artifact app binding key: %w", rerr)
+		}
+		s.recordSigningKeySource(SecretKeyArtifactAppBindingKey, signingKeySourceEphemeral)
+	}
+	s.mu.Lock()
+	s.artifactAppBindingKeys = fixedCapabilityKeys(key)
+	s.mu.Unlock()
+	return nil
+}
 
 // initArtifactViewKey loads or creates the artifact view capability key,
 // with the same stable-key policy as the download signing key: required

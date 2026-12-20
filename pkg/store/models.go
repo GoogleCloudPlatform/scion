@@ -1709,6 +1709,11 @@ type BrokerCapabilities struct {
 	// The hub refuses to dispatch an app-bound project's agent to a broker
 	// without it (412 app_broker_unsupported).
 	AppSnapshots bool `json:"appSnapshots,omitempty"`
+	// ArtifactAppReferenceV1 indicates the broker implements the typed
+	// POST /api/v1/agents/{agent}/app-reference endpoint and Conduit-only
+	// deliver-app-reference callback for interactive artifact apps
+	// (ptone/scion#12159).
+	ArtifactAppReferenceV1 bool `json:"artifact_app_reference_v1,omitempty"`
 	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
 	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
 	// "azuredevops", "bitbucket"; ptone/scion#1421). When scm.multi_provider is
@@ -2978,6 +2983,22 @@ type PrepareOrHoldResult struct {
 	HoldUntil    *time.Time
 	HoldLaunchID string
 	HoldKind     string
+}
+
+// PrepareAppDispatchResult reports the atomic target-readiness and hold check
+// performed by PrepareAppDispatch under lockAgentForHold -> lockHoldMarker
+// without creating or modifying any chat messages or hold markers.
+type PrepareAppDispatchResult struct {
+	AgentID         string
+	ProjectID       string
+	RuntimeBrokerID string
+	RunID           string
+	Phase           string
+	Running         bool
+	Ready           bool
+	Held            bool
+	HoldReason      string
+	HoldUntil       *time.Time
 }
 
 // MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319,

@@ -118,6 +118,7 @@ var infraPayloadValidators = map[string]func(string) error{
 	SecretKeyUserSigningKey:        validateSigningKeyPayload,
 	SecretKeyDownloadSigningKey:    validateSigningKeyPayload,
 	SecretKeyArtifactViewKey:       validateSigningKeyPayload,
+	SecretKeyArtifactAppBindingKey: validateSigningKeyPayload,
 	SecretKeyAttachmentDeliveryKey: validateSigningKeyPayload,
 	SecretKeyListCursorKey:         validateSigningKeyPayload,
 	SecretKeyPortViewKey:           validateSigningKeyPayload,

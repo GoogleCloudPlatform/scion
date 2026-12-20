@@ -1265,6 +1265,16 @@ func seedAllTablesSQLiteSource(t *testing.T, ctx context.Context, path string) a
 			`INSERT INTO artifact_html_notice (delivery_id, operation_id, artifact_id, actor_kind, actor_ref, recipient_kind, recipient_ref, comment_ids_json, viewed_seq, state, attempt_count, next_attempt_at, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			[]any{"html-notice-p1", "op-p1", seed.artifactID, "user", seed.user2ID.String(), "user", seed.user1ID.String(), `["html-comment-p1"]`, 1, "pending", 0, tsArt, tsArt, tsArt},
 		},
+		{
+			"artifact_app_versions",
+			`INSERT INTO artifact_app_versions (version_id, artifact_id, seq, project_id, owner_agent_id, manifest_digest, contract_json, enabled_at, disabled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{seed.versionID, seed.artifactID, 1, seed.projectRef, seed.agentID.String(), strings.Repeat("b", 64), `{"version":1,"actions":[]}`, tsArt, nil},
+		},
+		{
+			"artifact_app_requests",
+			`INSERT INTO artifact_app_requests (id, version_id, artifact_id, viewer_id, target_agent_id, authority_snapshot, operation_id, intent_digest, action, input_json, state, revision, delivery_id, attempt_count, next_attempt_at, created_at, deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{"app-req-p1", seed.versionID, seed.artifactID, seed.user2ID.String(), seed.agentID.String(), "viewer", "app-op-p1", strings.Repeat("c", 64), "submit", `{}`, "queued", 1, "app-deliv-p1", 0, tsArt, tsArt, tsArt},
+		},
 	}
 	for _, s := range artifactSeeds {
 		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {

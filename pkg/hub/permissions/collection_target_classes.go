@@ -108,6 +108,9 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"artifact.create":         {TargetClassKindProjectScoped},
 	"artifact.read":           {TargetClassKindProjectScoped},
 	"artifact.request_review": {TargetClassKindProjectScoped},
+	"artifact.app.publish":    {TargetClassKindProjectScoped},
+	"artifact.app.invoke":     {},
+	"artifact.app.respond":    {},
 	"artifact.update":         {}, "artifact.delete": {}, "artifact.manage": {}, "artifact.steward": {},
 
 	// skill.* — create/create_global/list/register are CapabilityScope;

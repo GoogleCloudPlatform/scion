@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dispatchmetrics"
@@ -102,6 +103,12 @@ func (c *HTTPRuntimeBrokerClient) MessageAgent(ctx context.Context, brokerID, br
 // agentkeys.BrokerClient.
 func (c *HTTPRuntimeBrokerClient) ExecuteKeys(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, req agentkeys.BrokerRequest) (agentkeys.BrokerResult, error) {
 	return c.transport.ExecuteKeys(ctx, brokerID, brokerEndpoint, agentSlug, req)
+}
+
+// DispatchArtifactAppReference dispatches a typed app-reference request to a
+// runtime broker directly over HTTP. Implements artifactapps.AppReferenceBrokerClient.
+func (c *HTTPRuntimeBrokerClient) DispatchArtifactAppReference(ctx context.Context, brokerID, brokerEndpoint, agentSlug string, ref artifactapps.AppReferenceDelivery) (artifactapps.DeliveryOutcome, error) {
+	return c.transport.DispatchArtifactAppReference(ctx, brokerID, brokerEndpoint, agentSlug, ref)
 }
 
 // HasPromptResponse is the response from the has-prompt action.

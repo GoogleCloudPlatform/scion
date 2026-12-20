@@ -2763,6 +2763,14 @@ type MessageHoldStore interface {
 	// non-Conduit path).
 	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode, maxBufferAge time.Duration) (PrepareOrHoldResult, error)
 
+	// PrepareAppDispatch atomically inspects agentID under lockAgentForHold
+	// followed by lockHoldMarker in a single transaction, checking exact
+	// project match (when projectID != ""), running/ready state, live run,
+	// idle suspension, governance AgentHold, active delivery holds, active
+	// redrive drains, and earlier held chat messages. It never reads or
+	// modifies chat message rows or clears hold markers.
+	PrepareAppDispatch(ctx context.Context, agentID, projectID string) (PrepareAppDispatchResult, error)
+
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and
 	// clears the single-use no_session proof stamp, moves the row from

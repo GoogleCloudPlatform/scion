@@ -833,6 +833,28 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 			`finalizing a review needs the version it was started from: send {"base": <seq>}`)
 		return
 	}
+	var appDecl *AppVersionDecl
+	if freq.App {
+		if !s.appFeatureEnabled(ctx) {
+			writeError(w, http.StatusNotFound, "experiment_disabled", "interactive artifact apps are not enabled")
+			return
+		}
+		if v.Kind != VersionKindPublish {
+			writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode cannot be enabled on review versions")
+			return
+		}
+		callerKind, callerRef, callerHome, ok := s.host.Principal(ctx)
+		if !ok || a.ScopeKind != ScopeKindProject || a.OwnerKind != PrincipalKindAgent ||
+			callerKind != PrincipalKindAgent || callerRef != a.OwnerRef || callerHome != a.ScopeRef ||
+			v.CreatedByKind != PrincipalKindAgent || v.CreatedByRef != a.OwnerRef {
+			writeError(w, http.StatusForbidden, "forbidden", "app mode requires the owning agent publishing into its own project")
+			return
+		}
+		if !s.host.Authorize(ctx, a.ScopeRef, PermissionAppPublish) || !s.host.Authorize(ctx, a.ScopeRef, PermissionAppRespond) {
+			writeError(w, http.StatusForbidden, "forbidden", "app mode requires artifact.app.publish and artifact.app.respond permissions")
+			return
+		}
+	}
 	validatedGrants, grantActor, grantAuthority, ok := s.validateFinalizeGrants(w, r, b, a, v, freq.Grants)
 	if !ok {
 		return
@@ -874,6 +896,54 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
 				fmt.Sprintf("file %q exceeds the current %d byte limit", f.Path, lim.MaxFileBytes))
 			return
+		}
+	}
+	if freq.App {
+		var manifestFile *File
+		var entryFile *File
+		for i := range files {
+			f := files[i]
+			if f.Origin == FileOriginRemote {
+				writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode does not allow remote entries")
+				return
+			}
+			if f.Path == v.EntryPath {
+				cp := f
+				entryFile = &cp
+			}
+			if f.Path == AppManifestFilename {
+				cp := f
+				manifestFile = &cp
+			}
+		}
+		if entryFile == nil || entryFile.MediaType != "text/html" {
+			writeError(w, http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded HTML entry")
+			return
+		}
+		if manifestFile == nil || manifestFile.Origin != FileOriginUpload {
+			writeError(w, http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded local scion-app.json manifest")
+			return
+		}
+		if manifestFile.Size > MaxAppManifestBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "scion-app.json exceeds 64 KiB limit")
+			return
+		}
+		rawManifest, rerr := readBoundedBlob(ctx, b, manifestFile.SHA256, MaxAppManifestBytes)
+		if rerr != nil {
+			slog.ErrorContext(ctx, "artifacts: read app manifest blob failed", "error", rerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not read scion-app.json")
+			return
+		}
+		_, digest, contractJSON, verr := ParseAndValidateAppManifest(rawManifest, v.EntryPath)
+		if verr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_app_manifest", verr.Error())
+			return
+		}
+		appDecl = &AppVersionDecl{
+			ProjectID:      a.ScopeRef,
+			OwnerAgentID:   a.OwnerRef,
+			ManifestDigest: digest,
+			ContractJSON:   contractJSON,
 		}
 	}
 	// Before claiming/committing a review, check whether a user-suspended
@@ -929,7 +999,15 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 			priorWasReview = true
 		}
 	}
-	updated, finEffects, err := b.store.FinalizeVersionWithEffects(work, a.ID, seq, claim, extra, base)
+	var (
+		updated    *Artifact
+		finEffects FinalizeEffects
+	)
+	if appDecl != nil {
+		updated, finEffects, err = b.store.FinalizeVersionWithApp(work, a.ID, seq, claim, extra, base, appDecl)
+	} else {
+		updated, finEffects, err = b.store.FinalizeVersionWithEffects(work, a.ID, seq, claim, extra, base)
+	}
 	if errors.Is(err, ErrStaleBase) {
 		// A version was published between the review check and now.
 		s.discardStaleReview(w, r, b, a, seq, claim)

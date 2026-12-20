@@ -39,6 +39,7 @@ export interface HTMLAnchor {
   suffix?: string | undefined;
   startOffset?: number | undefined;
   endOffset?: number | undefined;
+  quoteConsent?: boolean | undefined;
 }
 
 export interface HTMLReviewTarget {

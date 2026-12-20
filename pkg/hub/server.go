@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
@@ -2603,6 +2604,7 @@ type Server struct {
 	// one fixed legacy key otherwise (capability_keys.go).
 	downloadKeys           capabilityKeys
 	artifactViewKeys       capabilityKeys
+	artifactAppBindingKeys capabilityKeys
 	artifactLinkCipher     artifacts.LinkTokenCipher
 	attachmentDeliveryKeys capabilityKeys
 	// portViewKeys sign page view capabilities (port_view.go): a
@@ -3040,6 +3042,7 @@ type Server struct {
 	artifactStore      artifacts.Store
 	artifactStoreState artifactStoreState
 	artifactHTMLCoord  *artifacthtml.Coordinator
+	artifactAppDisp    *artifactapps.Dispatcher
 	// artifactBlobSweeper keeps the blob sweep's position between passes
 	// of the artifact maintenance loop (its only user).
 	artifactBlobSweeper artifacts.BlobSweeper
@@ -4386,6 +4389,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize the dedicated artifact share-link token KEK cipher.
 	if err := initArtifactLinkTokenCipher(ctx, srv); err != nil {
+		return nil, err
+	}
+
+	// Initialize the dedicated interactive artifact app binding signing key (ptone/scion#12159).
+	if err := initArtifactAppBindingKey(ctx, srv); err != nil {
 		return nil, err
 	}
 

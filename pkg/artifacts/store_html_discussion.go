@@ -160,18 +160,19 @@ func (e *HTMLSubmitConflictError) Unwrap() error { return e.Cause }
 
 // HTMLAnchor is the immutable anchor stored on a thread or pending root item.
 type HTMLAnchor struct {
-	Kind        string           `json:"kind"`
-	File        string           `json:"file"`
-	Tag         string           `json:"tag,omitempty"`
-	Label       string           `json:"label,omitempty"`
-	Excerpt     string           `json:"excerpt,omitempty"`
-	ElementPath []int            `json:"elementPath,omitempty"`
-	Point       *HTMLAnchorPoint `json:"point,omitempty"`
-	Quote       string           `json:"quote,omitempty"`
-	Prefix      string           `json:"prefix,omitempty"`
-	Suffix      string           `json:"suffix,omitempty"`
-	StartOffset *int             `json:"startOffset,omitempty"`
-	EndOffset   *int             `json:"endOffset,omitempty"`
+	Kind         string           `json:"kind"`
+	File         string           `json:"file"`
+	Tag          string           `json:"tag,omitempty"`
+	Label        string           `json:"label,omitempty"`
+	Excerpt      string           `json:"excerpt,omitempty"`
+	ElementPath  []int            `json:"elementPath,omitempty"`
+	Point        *HTMLAnchorPoint `json:"point,omitempty"`
+	Quote        string           `json:"quote,omitempty"`
+	Prefix       string           `json:"prefix,omitempty"`
+	Suffix       string           `json:"suffix,omitempty"`
+	StartOffset  *int             `json:"startOffset,omitempty"`
+	EndOffset    *int             `json:"endOffset,omitempty"`
+	QuoteConsent bool             `json:"quoteConsent,omitempty"`
 }
 
 // AssociateHTMLThreadTagInput is passed to Store.AssociateHTMLThreadTag for the

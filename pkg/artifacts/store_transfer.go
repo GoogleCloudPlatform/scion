@@ -205,6 +205,10 @@ func (s *sqlStore) TransferOwner(ctx context.Context, artifactID string, opts Tr
 		}
 	}
 
+	if err := s.invalidateArtifactAppsTx(ctx, tx, artifactID, now); err != nil {
+		return nil, TransferResult{}, err
+	}
+
 	detail := map[string]any{
 		"from":            PrincipalRef(ownerKind, ownerRef),
 		"to":              toPrincipalRef,

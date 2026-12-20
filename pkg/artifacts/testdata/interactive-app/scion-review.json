@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "tag": "variance-q4",
+      "file": "index.html",
+      "label": "Explain variance"
+    }
+  ]
+}

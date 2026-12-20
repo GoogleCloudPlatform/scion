@@ -52,7 +52,7 @@ func TestScopesForRole_ReadOnly(t *testing.T) {
 
 func TestScopesForRole_Baseline(t *testing.T) {
 	scopes := ScopesForRole(AgentRoleBaseline)
-	require.Len(t, scopes, 9)
+	require.Len(t, scopes, 11)
 
 	// Must include these scopes
 	assert.Contains(t, scopes, ScopeProjectRead)
@@ -63,6 +63,8 @@ func TestScopesForRole_Baseline(t *testing.T) {
 	assert.Contains(t, scopes, ScopeProjectArtifactRead)
 	assert.Contains(t, scopes, ScopeProjectArtifactWrite)
 	assert.Contains(t, scopes, ScopeProjectArtifactRequestReview)
+	assert.Contains(t, scopes, ScopeProjectArtifactAppPublish)
+	assert.Contains(t, scopes, ScopeProjectArtifactAppRespond)
 	assert.Contains(t, scopes, ScopeSystemOneEvaluate)
 
 	// Must NOT include elevated scopes
@@ -75,9 +77,11 @@ func TestScopesForRole_Baseline(t *testing.T) {
 
 func TestScopesForRole_Full(t *testing.T) {
 	scopes := ScopesForRole(AgentRoleFull)
-	require.Len(t, scopes, 16)
+	require.Len(t, scopes, 18)
 	assert.Contains(t, scopes, ScopeProjectArtifactWrite)
 	assert.Contains(t, scopes, ScopeProjectArtifactRequestReview)
+	assert.Contains(t, scopes, ScopeProjectArtifactAppPublish)
+	assert.Contains(t, scopes, ScopeProjectArtifactAppRespond)
 	assert.Contains(t, scopes, ScopeSystemOneEvaluate)
 
 	// Must include everything in baseline
@@ -188,6 +192,8 @@ func TestScopesForRole_RoleReadOnlyHasOnlyReadAndSelfStatus(t *testing.T) {
 		ScopeAgentTokenRefresh, ScopeAgentSAAssign, ScopeProjectSecretRead,
 		ScopeProjectTemplateWrite, ScopeProjectSkillWrite, ScopeAgentSetMessageMode, ScopeProjectArtifactWrite,
 		ScopeProjectArtifactRequestReview,
+		ScopeProjectArtifactAppPublish,
+		ScopeProjectArtifactAppRespond,
 	} {
 		assert.NotContains(t, scopes, s)
 	}

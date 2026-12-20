@@ -91,6 +91,7 @@ export interface ComputeHTMLOverlayInput {
   hoveredThreadId: string | null;
   hoveredPendingId: string | null;
   showFeedback: boolean;
+  appVersion?: boolean | undefined;
 }
 
 export interface HTMLReviewPanelStateSnapshot {
@@ -215,6 +216,13 @@ export interface HTMLReviewBridgeCallbacks {
 export interface HTMLReviewBridgeLike {
   setAllowedFiles(files: Iterable<string>): void;
   attach(iframe: HTMLIFrameElement, themeChoice?: HTMLReviewThemeChoice): boolean;
+  attachSharedPort?(
+    port: MessagePort,
+    mountId: string,
+    generation: number,
+    themeChoice?: HTMLReviewThemeChoice
+  ): void;
+  handleSharedMessage?(e: MessageEvent): void;
   setTheme(choice: HTMLReviewThemeChoice): void;
   enable(): void;
   disable(): void;

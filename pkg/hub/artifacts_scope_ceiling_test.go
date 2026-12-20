@@ -169,6 +169,8 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 		ScopeProjectArtifactRead:          true,
 		ScopeProjectArtifactWrite:         true,
 		ScopeProjectArtifactRequestReview: true,
+		ScopeProjectArtifactAppPublish:    true,
+		ScopeProjectArtifactAppRespond:    true,
 		ScopeProjectSkillWrite:            true,
 		ScopeSystemOneEvaluate:            true,
 	}
@@ -179,6 +181,8 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectArtifactRead:          true,
 			ScopeProjectArtifactWrite:         true,
 			ScopeProjectArtifactRequestReview: true,
+			ScopeProjectArtifactAppPublish:    true,
+			ScopeProjectArtifactAppRespond:    true,
 			ScopeProjectSkillWrite:            true,
 			ScopeSystemOneEvaluate:            true,
 			ScopeProjectTemplateWrite:         true,
@@ -194,6 +198,8 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectArtifactRead:          true,
 			ScopeProjectArtifactWrite:         false,
 			ScopeProjectArtifactRequestReview: true,
+			ScopeProjectArtifactAppPublish:    true,
+			ScopeProjectArtifactAppRespond:    true,
 			ScopeProjectSkillWrite:            true,
 			ScopeSystemOneEvaluate:            true,
 		}

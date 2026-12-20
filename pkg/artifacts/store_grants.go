@@ -477,6 +477,9 @@ func (s *sqlStore) moveArtifact(ctx context.Context, tx *sql.Tx, artifactID stri
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET scope_ref = ? WHERE id = ?`), scope, artifactID); err != nil {
 		return fmt.Errorf("artifacts: move: %w", err)
 	}
+	if err := s.invalidateArtifactAppsTx(ctx, tx, artifactID, now); err != nil {
+		return err
+	}
 	// The old home loses its grant: a move is not a share.
 	var dropped string
 	err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM artifact_grant

@@ -427,6 +427,8 @@ var legacyEntryConsumers = map[string]legacyEntryConsumer{
 		"behind keyringManaged()"},
 	"ensureSigningKey@pkg/hub/artifacts_store.go:(*Server).initArtifactViewKey": {1, consumerLegacyOnly,
 		"behind keyringManaged()"},
+	"ensureSigningKey@pkg/hub/artifacts_store.go:initArtifactAppBindingKey": {1, consumerLegacyOnly,
+		"behind keyringManaged()"},
 	"ensureSigningKey@pkg/hub/port_view.go:(*Server).initPortViewKey": {1, consumerLegacyOnly,
 		"behind keyringManaged()"},
 	"ensureSigningKey@pkg/hub/list_cursor_sealer.go:(*Server).initListCursorSealer": {1, consumerLegacyOnly,

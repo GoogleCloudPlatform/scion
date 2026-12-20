@@ -61,6 +61,16 @@ const (
 	// PermissionRequestReview allows requesting reviews on artifacts
 	// (ptone/scion#9296).
 	PermissionRequestReview = "artifact.request_review"
+	// PermissionAppPublish allows opting an HTML artifact version into
+	// interactive app mode during finalize (ptone/scion#12159).
+	PermissionAppPublish = "artifact.app.publish"
+	// PermissionAppInvoke allows an authenticated local human project member
+	// to load bindings, invoke declared app actions, and read/wait on their
+	// own private requests (ptone/scion#12159). Never agent-callable.
+	PermissionAppInvoke = "artifact.app.invoke"
+	// PermissionAppRespond allows an owning agent to fetch active app
+	// requests delivered to it and submit typed responses (ptone/scion#12159).
+	PermissionAppRespond = "artifact.app.respond"
 )
 
 // Host is the service's only view of the system it runs in. It answers

@@ -199,6 +199,7 @@ var ProjectTargetApplicability = map[string]bool{
 	"artifact.read": true, "artifact.create": true, "artifact.update": true,
 	"artifact.delete": true, "artifact.manage": true, "artifact.steward": true,
 	"artifact.request_review": true,
+	"artifact.app.publish":    true, "artifact.app.invoke": true, "artifact.app.respond": true,
 
 	// scheduled_event.* — always scoped to a project.
 	"scheduled_event.read": true, "scheduled_event.list": true, "scheduled_event.create": true,
@@ -297,6 +298,9 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"artifact.update": {BoundaryKindProject, BoundaryKindHub}, "artifact.delete": {BoundaryKindProject, BoundaryKindHub},
 	"artifact.manage": {BoundaryKindProject, BoundaryKindHub}, "artifact.steward": {BoundaryKindProject, BoundaryKindHub},
 	"artifact.request_review": {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.publish":    {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.invoke":     {BoundaryKindProject, BoundaryKindHub},
+	"artifact.app.respond":    {BoundaryKindProject, BoundaryKindHub},
 	"template.create":         {BoundaryKindProject, BoundaryKindHub}, "template.read": {BoundaryKindProject, BoundaryKindHub},
 	"template.update": {BoundaryKindProject, BoundaryKindHub}, "template.delete": {BoundaryKindProject, BoundaryKindHub},
 	"template.list":          {BoundaryKindProject, BoundaryKindHub},
@@ -501,6 +505,9 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"artifact.update": {TargetClassKindProjectScoped}, "artifact.delete": {TargetClassKindProjectScoped},
 	"artifact.manage": {TargetClassKindProjectScoped}, "artifact.steward": {TargetClassKindProjectScoped},
 	"artifact.request_review": {TargetClassKindProjectScoped},
+	"artifact.app.publish":    {TargetClassKindProjectScoped},
+	"artifact.app.invoke":     {TargetClassKindProjectScoped},
+	"artifact.app.respond":    {TargetClassKindProjectScoped},
 
 	// skill.* — read/list support both project and global catalog classes;
 	// create/update/delete are project-scoped only; register is a hub-level

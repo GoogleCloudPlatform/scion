@@ -163,6 +163,7 @@ func TestLegacyChainsWithholdOnlyOptionalRoleScopes(t *testing.T) {
 	// withheld scopes checked below.
 	assert.Equal(t, map[string]bool{
 		"artifact.create": true, "artifact.read": true, "artifact.update": true, "artifact.delete": true, "artifact.request_review": true,
+		"artifact.app.publish": true, "artifact.app.respond": true,
 		"skill.create": true, "skill.update": true,
 		"system_one.evaluate": true,
 		"hub.federation.read": true, "hub.federation.update": true, "hub.teams_manifest.update": true,

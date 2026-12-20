@@ -153,6 +153,18 @@ type Service struct {
 	// sponsorReviewSkips counts automatic review grants the policy refused
 	// or could not decide (SponsorReviewSkips; sponsor_review.go).
 	sponsorReviewSkips atomic.Int64
+
+	// appHost provides Hub-owned interactive artifact app hooks (apps.go).
+	appHost  AppHost
+	appWaits *appWaitTracker
+}
+
+// SetAppHost wires the Hub-owned interactive artifact app host hooks.
+func (s *Service) SetAppHost(h AppHost) {
+	s.appHost = h
+	if s.appWaits == nil {
+		s.appWaits = newAppWaitTracker()
+	}
 }
 
 // Backend is what a request needs from the service's environment: the
@@ -727,6 +739,37 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMentionsCheck(w, r, id)
+	case len(segs) == 3 && segs[1] == appSegment && segs[2] == "load":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == appSegment && segs[2] == "requests":
+		switch {
+		case r.Method == http.MethodPost, isRead(r.Method):
+			s.handleApp(w, r, id, segs[2:])
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPost)
+		}
+	case len(segs) == 4 && segs[1] == appSegment && segs[2] == "requests":
+		if !isRead(r.Method) {
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
+	case len(segs) == 5 && segs[1] == appSegment && segs[2] == "requests" && segs[4] == "wait":
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
+	case len(segs) == 5 && segs[1] == appSegment && segs[2] == "requests" && segs[4] == "response":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == htmlDiscussionSegment:
 		if !isRead(r.Method) {
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)

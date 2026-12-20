@@ -47,6 +47,7 @@ var (
 	artifactPublishReview    string
 	artifactPublishOf        string
 	artifactPublishExpiresIn string
+	artifactPublishApp       bool
 	artifactGetOut           string
 	artifactGetForce         bool
 	artifactGetClean         bool
@@ -68,9 +69,9 @@ names one version.
 Artifacts require a hub with artifacts enabled.
 
 Commands:
-  scion artifact publish <file|dir> [--title] [--key] [--note] [--entry] [--expires-in]
+  scion artifact publish <file|dir> [--title] [--key] [--note] [--entry] [--expires-in] [--app]
   scion artifact publish scion://attachment/<id> [--title] [--project] [--key] [--note] [--expires-in]
-  scion artifact publish <file|dir> --version-of <ref> [--note]
+  scion artifact publish <file|dir> --version-of <ref> [--note] [--app]
   scion artifact publish <file|dir> --review <ref> [--note]
   scion artifact get <ref> [--out <path>] [--clean|--accept] [--kind publish]
   scion artifact versions <ref>                List an artifact's versions
@@ -78,6 +79,7 @@ Commands:
   scion artifact list [--mine] [--all]         List the artifacts you can read
   scion artifact drafts [list|pull|rm]         Manage your saved review drafts
   scion artifact view <ref> [--check] [--show-link]
+  scion artifact app [get|respond]             Fetch and respond to interactive app requests
   scion artifact share <ref> [--ttl 7d]        Create a share link (users only)
   scion artifact grants <ref> [--add|--remove] List or change grants (users only)
   scion artifact transfer <ref> --to <agent>   Transfer ownership to an agent (users only)
@@ -146,11 +148,18 @@ made again against the new version. A single file reviews the entry file
 of the current version; the other files of a bundle are carried over
 unchanged.
 
+With --app, the publisher explicitly opts into interactive artifact app mode:
+the hub validates the bundle's local scion-app.json manifest on finalize and
+enables typed app actions for that version. App mode is never inferred from
+filenames, requires a folder bundle with an HTML entry file, and cannot be
+combined with --review or attachment references.
+
 Examples:
   scion artifact publish design.md
   scion artifact publish report.md --title "Q3 report"
   scion artifact publish design.md --key design --note "round 2"
   scion artifact publish ./site --entry index.html --title "Q3 site"
+  scion artifact publish ./dashboard --entry index.html --app --title "Variance dashboard"
   scion artifact publish plan.md --version-of scion://artifact/5f1c2d3e-...
   scion artifact publish plan.md --review scion://artifact/5f1c2d3e-...
   scion artifact publish scion://attachment/5f1c2d3e-... --title "Screenshot" --key shot`,
@@ -197,9 +206,12 @@ func publishArtifactCmd(cmd *cobra.Command, settings *config.Settings, client hu
 	opts := bundlePublishOptions{
 		Title: artifactPublishTitle, Key: artifactPublishKey, Note: artifactPublishNote,
 		Entry: artifactPublishEntry, Scope: artifactPublishScope(settings),
-		ExpiresIn: artifactPublishExpiresIn,
+		ExpiresIn: artifactPublishExpiresIn, App: artifactPublishApp,
 	}
 	if artifacts.IsAttachmentRef(file) {
+		if opts.App {
+			return errors.New("--app cannot be used with an attachment reference")
+		}
 		if artifactPublishReview != "" || artifactPublishOf != "" {
 			return errors.New("--review and --version-of cannot be used with an attachment reference")
 		}
@@ -221,6 +233,9 @@ func publishArtifactCmd(cmd *cobra.Command, settings *config.Settings, client hu
 	if artifactPublishReview != "" && artifactPublishOf != "" {
 		return errors.New("--review and --version-of cannot be used together")
 	}
+	if opts.App && artifactPublishReview != "" {
+		return errors.New("--app cannot be used with --review")
+	}
 	if opts.ExpiresIn != "" {
 		if artifactPublishReview != "" || artifactPublishOf != "" {
 			return errors.New("--expires-in does not apply with --review or --version-of")
@@ -239,8 +254,11 @@ func publishArtifactCmd(cmd *cobra.Command, settings *config.Settings, client hu
 		}
 		return publishVersionOf(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, artifactPublishOf, opts)
 	}
+	if opts.App && info.Mode().IsRegular() {
+		return errors.New("--app requires a folder bundle containing an HTML entry file and scion-app.json; inline single-file publish is not supported")
+	}
 	linkBase := resolveHubPublicURL(ctx, client, endpoint)
-	if info.Mode().IsRegular() && opts.Key == "" && opts.Note == "" && opts.Entry == "" {
+	if info.Mode().IsRegular() && !opts.App && opts.Key == "" && opts.Note == "" && opts.Entry == "" {
 		return publishArtifactWith(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, opts.Title, opts.Scope, opts.ExpiresIn)
 	}
 	return publishBundle(ctx, client.Artifacts(), cmd.OutOrStdout(), cmd.ErrOrStderr(), linkBase, file, opts)
@@ -326,6 +344,7 @@ func init() {
 	artifactPublishCmd.Flags().StringVar(&artifactPublishOf, "version-of", "", "Publish as the next version of the artifact with this reference")
 	artifactPublishCmd.Flags().StringVar(&artifactPublishReview, "review", "", "Publish as a review (CriticMarkup marks only) of the artifact with this reference")
 	artifactPublishCmd.Flags().StringVar(&artifactPublishExpiresIn, "expires-in", "", "Set artifact retention at publish time, e.g. 720h, 30d, or never (for agents: at least 24h, and never or longer than the hub default only when default retention is 0)")
+	artifactPublishCmd.Flags().BoolVar(&artifactPublishApp, "app", false, "Opt in to interactive artifact app mode by validating scion-app.json on finalize (requires an HTML bundle)")
 	artifactGetCmd.Flags().StringVarP(&artifactGetOut, "out", "o", "", "Write to this file or directory instead of stdout")
 	artifactGetCmd.Flags().BoolVar(&artifactGetForce, "force", false, "Replace files that already exist under --out")
 	artifactGetCmd.Flags().BoolVar(&artifactGetClean, "clean", false, "Reject every CriticMarkup mark in text files (the reviewed baseline)")

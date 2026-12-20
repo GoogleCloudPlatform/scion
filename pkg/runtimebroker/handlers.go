@@ -492,8 +492,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			// Installation-only GitHub token host-env passthrough guard (ptone/scion#8058).
 			GitHubTokenInstallationOnly: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
-			HubGHCredentialRef: true,
-			AppSnapshots:       appSnapshotsSupported(rt),
+			HubGHCredentialRef:     true,
+			AppSnapshots:           appSnapshotsSupported(rt),
+			ArtifactAppReferenceV1: true,
 			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
 			GitSSHKey: true,
 			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).
@@ -4019,6 +4020,8 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, p
 		s.sendMessage(w, r, id, projectID)
 	case api.AgentActionKeys:
 		s.sendKeys(w, r, id, projectID)
+	case api.AgentActionAppReference:
+		s.deliverAppReference(w, r, id, projectID)
 	case api.AgentActionExec:
 		s.execCommand(w, r, id, projectID)
 	case api.AgentActionResetAuth:

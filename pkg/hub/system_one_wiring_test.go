@@ -946,6 +946,7 @@ func TestSystemOneNamedSecret_FallbackMatrixTypeChecksAndScopeIsolation(t *testi
 			SecretKeyAgentSigningKey,
 			SecretKeyDownloadSigningKey,
 			SecretKeyArtifactViewKey,
+			SecretKeyArtifactAppBindingKey,
 			SecretKeyAttachmentDeliveryKey,
 			SecretKeyPortViewKey,
 			SecretKeyListCursorKey,

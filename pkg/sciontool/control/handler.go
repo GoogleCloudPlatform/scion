@@ -83,7 +83,9 @@ func New(opts Options) *Handler {
 		w.WriteHeader(http.StatusAccepted)
 	})
 	if opts.Deliver != nil {
-		h.add(RouteDeliverMessage, newDeliverRoute(*opts.Deliver).serve)
+		dr := newDeliverRoute(*opts.Deliver)
+		h.add(RouteDeliverMessage, dr.serve)
+		h.add(agentcontrol.RouteDeliverAppReference, dr.serveAppReference)
 	}
 	if opts.Exec != nil {
 		e := newExecRoute(*opts.Exec)

@@ -1260,7 +1260,15 @@ func (s *Service) handleCreateHTMLPending(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "internal", "could not validate target")
 			return
 		}
-		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx)
+		isAppVersion := false
+		if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
+			isAppVersion = true
+		} else if !errors.Is(aerr, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+			writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+			return
+		}
+		clean, errCode, errMsg := validateHTMLAnchor(*req.Anchor, files, idx, isAppVersion)
 		if errCode != "" {
 			writeError(w, http.StatusBadRequest, errCode, errMsg)
 			return
@@ -1395,11 +1403,25 @@ func (s *Service) handleUpdateHTMLPending(w http.ResponseWriter, r *http.Request
 				writeError(w, http.StatusConflict, "anchor_mismatch", "target element tag does not exist in the requested version")
 				return
 			}
+			isAppVersion := false
+			if _, aerr := b.store.GetAppVersion(ctx, a.ID, v.Seq); aerr == nil {
+				isAppVersion = true
+			} else if !errors.Is(aerr, ErrNotFound) {
+				slog.ErrorContext(ctx, "artifacts: check app version status failed", "error", aerr)
+				writeError(w, http.StatusInternalServerError, "internal", "could not verify app version status")
+				return
+			}
 			excerpt := existing.InitialAnchor.Excerpt
 			if existing.Anchor != nil {
 				excerpt = existing.Anchor.Excerpt
 			}
-			if req.Excerpt != nil {
+			if isAppVersion {
+				if req.Excerpt != nil && strings.TrimSpace(*req.Excerpt) != "" {
+					writeError(w, http.StatusBadRequest, "invalid_anchor", "live excerpts are not allowed on app versions")
+					return
+				}
+				excerpt = ""
+			} else if req.Excerpt != nil {
 				if !utf8.ValidString(*req.Excerpt) || strings.ContainsRune(*req.Excerpt, 0) || utf8.RuneCountInString(*req.Excerpt) > maxHTMLAnchorExcerptRunes {
 					writeError(w, http.StatusBadRequest, "invalid_anchor", "anchor excerpt is invalid or too long")
 					return
@@ -2000,7 +2022,7 @@ func htmlThreadAttachment(t HTMLThread, viewedSeq int, idx *ValidatedHTMLIndex) 
 	return "detached", "local_anchor"
 }
 
-func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HTMLAnchor, string, string) {
+func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex, isAppVersion bool) (HTMLAnchor, string, string) {
 	htmlFiles := make(map[string]bool, len(files))
 	for _, f := range files {
 		if f.MediaType == "text/html" {
@@ -2016,8 +2038,15 @@ func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HT
 	if !utf8.ValidString(a.Label) || strings.ContainsRune(a.Label, 0) || utf8.RuneCountInString(a.Label) > MaxHTMLReviewLabelRunes {
 		return HTMLAnchor{}, "invalid_anchor", "anchor label is invalid or too long"
 	}
+	if isAppVersion && strings.TrimSpace(a.Excerpt) != "" {
+		return HTMLAnchor{}, "invalid_anchor", "live excerpts are not allowed on app versions"
+	}
 	cleanExcerpt := plaintext.Clean(a.Excerpt, maxHTMLAnchorExcerptRunes)
 	cleanLabel := plaintext.Clean(a.Label, MaxHTMLReviewLabelRunes)
+	if isAppVersion {
+		cleanExcerpt = ""
+		cleanLabel = ""
+	}
 
 	validateElementPath := func(path []int) (bool, []int) {
 		if len(path) > MaxHTMLAnchorElementPathDepth {
@@ -2077,6 +2106,9 @@ func validateHTMLAnchor(a HTMLAnchor, files []File, idx *ValidatedHTMLIndex) (HT
 		}, "", ""
 
 	case "text":
+		if isAppVersion && !a.QuoteConsent {
+			return HTMLAnchor{}, "quote_consent_required", "text quote anchors on app versions require explicit quoteConsent"
+		}
 		okPath, cleanPath := validateElementPath(a.ElementPath)
 		if !okPath {
 			return HTMLAnchor{}, "invalid_anchor", "elementPath must have at most 64 non-negative child indices"
