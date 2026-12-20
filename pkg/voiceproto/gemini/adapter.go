@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -792,6 +793,10 @@ func (a *Adapter) clearCaches() {
 	a.missingAudioOrder = nil
 }
 
+func removeOrderKey(order []string, key string) []string {
+	return slices.DeleteFunc(order, func(k string) bool { return k == key })
+}
+
 func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	if refID == "" || len(pcm) == 0 {
 		return
@@ -803,7 +808,10 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	copy(cp, pcm)
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	delete(a.missingAudio, refID)
+	if a.missingAudio[refID] {
+		delete(a.missingAudio, refID)
+		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
+	}
 	if prev, exists := a.audioCache[refID]; exists {
 		a.audioCacheBytes -= len(prev)
 		clear(prev)
@@ -835,6 +843,7 @@ func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 	if ok {
 		a.audioCacheBytes -= len(pcm)
 		delete(a.audioCache, refID)
+		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	return pcm, ok
 }
@@ -849,6 +858,7 @@ func (a *Adapter) markMissingAudio(refID string) {
 		a.audioCacheBytes -= len(prev)
 		clear(prev)
 		delete(a.audioCache, refID)
+		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	if !a.missingAudio[refID] {
 		a.missingAudioOrder = append(a.missingAudioOrder, refID)
@@ -870,6 +880,7 @@ func (a *Adapter) takeMissingAudio(refID string) bool {
 	ok := a.missingAudio[refID]
 	if ok {
 		delete(a.missingAudio, refID)
+		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
 	}
 	return ok
 }

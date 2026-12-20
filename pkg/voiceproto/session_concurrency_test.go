@@ -175,6 +175,26 @@ func TestSession_PCM16BufferingCommitAndDiscard(t *testing.T) {
 	if sess.HasActiveInput() {
 		t.Fatal("activeInput should be cleared after buffer limit violation")
 	}
+	// Verify talking state was also released so subsequent delayed replies are not blocked.
+	_, _ = sess.DrainOutbound()
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg_after_overflow",
+		Sender:    "build-red",
+		Project:   "red",
+		Summary:   "Build ready.",
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply after buffer overflow: %v", err)
+	}
+	afterMsgs, _ := sess.DrainOutbound()
+	sawPlayback := false
+	for _, m := range afterMsgs {
+		if ps, ok := m.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindReply {
+			sawPlayback = true
+		}
+	}
+	if !sawPlayback {
+		t.Fatal("expected delayed reply playback after utterance buffer overflow released talking state")
+	}
 
 	// 4. DiscardActiveInput zeroes and clears buffered PCM16 immediately.
 	if err := sess.HandleInputStart(InputStartMessage{

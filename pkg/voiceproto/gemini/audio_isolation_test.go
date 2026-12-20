@@ -341,4 +341,27 @@ func TestConfig_TLSEnforcementAndBounds(t *testing.T) {
 	if _, ok := a.takeCachedAudio("r2"); ok {
 		t.Fatal("expected Close() to clear audioCache")
 	}
+
+	// Repeated put/take cycles must keep audioCacheOrder and missingAudioOrder bounded.
+	for i := range 100 {
+		key := "cycle_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26)))
+		a.putCachedAudio(key, []byte{1, 2, 3, 4})
+		if _, ok := a.takeCachedAudio(key); !ok {
+			t.Fatalf("expected cached audio for %s", key)
+		}
+		a.markMissingAudio(key)
+		if !a.takeMissingAudio(key) {
+			t.Fatalf("expected missing audio marker for %s", key)
+		}
+	}
+	a.stateMu.Lock()
+	gotAudioOrderLen := len(a.audioCacheOrder)
+	gotMissingOrderLen := len(a.missingAudioOrder)
+	a.stateMu.Unlock()
+	if gotAudioOrderLen != 0 {
+		t.Fatalf("audioCacheOrder leaked %d stale entries after put/take cycles", gotAudioOrderLen)
+	}
+	if gotMissingOrderLen != 0 {
+		t.Fatalf("missingAudioOrder leaked %d stale entries after mark/take cycles", gotMissingOrderLen)
+	}
 }

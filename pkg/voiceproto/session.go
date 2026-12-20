@@ -732,6 +732,7 @@ func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	}
 	if s.maxUtteranceBytes > 0 && s.activeInput.ByteCount+int64(len(frame.Payload)) > s.maxUtteranceBytes {
 		s.clearActiveInputLocked()
+		s.talking = false
 		return errors.New("input utterance audio buffer limit exceeded")
 	}
 

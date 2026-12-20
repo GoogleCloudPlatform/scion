@@ -419,7 +419,6 @@ func (d voiceDeps) SubscribeReplyWakes(ownerUserID string) (<-chan hubvoice.Repl
 				}:
 				case <-done:
 					return
-				default:
 				}
 			}
 		}
