@@ -744,6 +744,7 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 
 	// Collect target channel IDs via dynamic routing.
 	var channelIDs []string
+	var route string
 	var dmChannelID string
 	var dmRecipientDiscordID string
 
@@ -752,11 +753,13 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	// routing so replies land in the same channel/thread as the original.
 	if discordThreadID != "" {
 		channelIDs = append(channelIDs, discordThreadID)
+		route = "thread"
 	}
 
 	// Priority 1: Direct channel ID from metadata.
 	if len(channelIDs) == 0 && metadataChannelID != "" {
 		channelIDs = append(channelIDs, metadataChannelID)
+		route = "metadata"
 	}
 
 	// Priority 1b: Per-user subscription notifications always go to the
@@ -775,6 +778,7 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 		dmChannelID = chID
 		dmRecipientDiscordID = discordUserID
 		channelIDs = append(channelIDs, chID)
+		route = "notification_dm"
 	}
 
 	// Priority 2: Look up via ConversationContext for the recipient.
@@ -784,6 +788,9 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 			ccSlug = strings.TrimPrefix(msg.Sender, "agent:")
 		}
 		channelIDs = b.resolveRecipientChannels(ctx, msg.Recipient, msg.RecipientID, projectID, ccSlug)
+		if len(channelIDs) > 0 {
+			route = "conversation_context"
+		}
 	}
 
 	// Priority 2b: a direct message with no stored channel goes to the
@@ -796,6 +803,7 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 		dmChannelID = chID
 		dmRecipientDiscordID = discordUserID
 		channelIDs = append(channelIDs, chID)
+		route = "direct_dm"
 	}
 
 	// Priority 3: Broadcast to all ChannelLinks for the project. Never
@@ -809,6 +817,9 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 			if link.Active {
 				channelIDs = append(channelIDs, link.ChannelID)
 			}
+		}
+		if len(channelIDs) > 0 {
+			route = "broadcast"
 		}
 	}
 
@@ -999,7 +1010,12 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 			b.log.Error("Failed to send Discord message",
 				"channel_id", channelID, "error", err)
 			errs = append(errs, err)
+			continue
 		}
+		b.log.Debug("Delivered outbound Discord message",
+			"type", msg.Type,
+			"route", route,
+			"channel_id", channelID)
 	}
 	return errors.Join(errs...)
 }
