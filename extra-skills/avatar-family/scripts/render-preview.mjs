@@ -23,13 +23,13 @@
  * containing:
  *   1. Shaded hero sheet (88 px on light & dark surfaces across all bodies and palettes)
  *   2. Compact collision review (16 px and 28 px matrix across bodies × palettes on light & dark surfaces)
- *   3. Six-state motion preview (static, idle, active, suspended, waiting, error at 28 px with per-body gestures)
+ *   3. Six-state motion preview (static, idle, active, suspended, waiting, error at 36 px flat rail and 56 px shaded conversation header with per-body gestures)
  *
  * All metadata is strictly HTML-escaped and all SVG output is built solely from
  * validated declarative primitives (zero raw SVG passthrough or inline scripts).
  *
  * Usage:
- *   node extra-skills/avatar-family/scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]
+ *   node scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]
  */
 
 import fs from 'node:fs';
@@ -389,9 +389,9 @@ const AVATAR_MOTION_CSS = `
 
 .avatar.motion-enabled.state-idle .character { animation: avatar-breathe 5.2s ease-in-out var(--avatar-phase, 0s) infinite; }
 .avatar.motion-enabled.state-idle .eye { animation: avatar-blink 5.2s linear var(--avatar-phase, 0s) infinite; }
-.avatar.motion-enabled.state-active .slide { animation: avatar-shift 2s ease-in-out var(--avatar-phase, 0s) infinite; }
+.avatar.motion-enabled.state-active .slide { animation: avatar-shift 2.5s ease-in-out var(--avatar-phase, 0s) infinite; }
 .avatar.motion-enabled.state-active .character { animation: avatar-bounce 0.5s ease-in-out var(--avatar-phase, 0s) infinite; }
-.avatar.motion-enabled.state-active .eye { animation: avatar-glance 2s ease-in-out var(--avatar-phase, 0s) infinite; }
+.avatar.motion-enabled.state-active .eye { animation: avatar-glance 2.5s ease-in-out var(--avatar-phase, 0s) infinite; }
 .avatar.motion-enabled.state-suspended .character { transform-origin: center bottom; animation: avatar-rest 4s ease-in-out var(--avatar-phase, 0s) infinite; }
 .avatar.motion-enabled.state-waiting .character { animation: avatar-tilt 3.2s ease-in-out var(--avatar-phase, 0s) infinite; }
 .avatar.motion-enabled.state-error .character { animation: avatar-nudge 3.6s ease-in-out var(--avatar-phase, 0s) infinite; }
@@ -421,7 +421,7 @@ const AVATAR_MOTION_CSS = `
 
 @keyframes avatar-breathe { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-2px) scale(1.025); } }
 @keyframes avatar-blink { 0%, 9%, 13%, 100% { transform: scaleY(1); } 11% { transform: scaleY(0.12); } }
-@keyframes avatar-shift { 0%, 100% { transform: translateX(-4px); } 50% { transform: translateX(4px); } }
+@keyframes avatar-shift { 0%, 100% { transform: translateX(-8px); } 50% { transform: translateX(8px); } }
 @keyframes avatar-bounce { 0%, 100% { transform: translateY(1px); } 50% { transform: translateY(-3px); } }
 @keyframes avatar-glance { 0%, 100% { transform: translate(-3px, -1px); } 50% { transform: translate(3px, -1px); } }
 @keyframes avatar-rest { 0%, 100% { transform: scaleY(0.94); } 50% { transform: scaleY(1); } }
@@ -544,44 +544,54 @@ export function buildPreviewHtml(manifest) {
     })
     .join('');
 
-  // 3. Six-State Motion Preview (28 px rail viewBox across static, idle, active, suspended, waiting, error)
+  // 3. Six-State Motion Preview (36 px flat rail + 56 px shaded conversation header with -8 -8 116 116 viewBox)
   const motionHeaderCells = RAIL_STATES.map((st) => `<th>${escapeHtml(st)}</th>`).join('');
-  const motionSections = ['light', 'dark']
-    .map((surface) => {
-      const rows = manifest.bodies
-        .map((body) => {
-          const palette = paletteById.get(body.default_palette) || manifest.palettes[0];
-          const cells = RAIL_STATES.map((state) => {
-            const svgStr = renderAvatarSvg({
-              packId: manifest.pack_id,
-              body,
-              palette,
-              size: 28,
-              shaded: false,
-              state,
-              animated: state !== 'static',
-              railViewBox: true,
-              instanceId: nextId(),
-            });
-            return `<td><div class="motion-cell">${svgStr}</div></td>`;
-          }).join('');
-          const gestureInfo = body.gesture
-            ? `<code>${escapeHtml(body.gesture.preset)}</code> on <code>${escapeHtml(body.gesture.part)}</code>`
-            : '<em>shared baseline</em>';
+  const motionSpecs = [
+    { label: '36 px Flat Rail Motion', size: 36, shaded: false },
+    { label: '56 px Shaded Conversation Motion', size: 56, shaded: true },
+  ];
+  const motionSections = motionSpecs
+    .map(({ label, size, shaded }) => {
+      const variant = shaded ? 'shaded' : 'flat';
+      const surfaceBlocks = ['light', 'dark']
+        .map((surface) => {
+          const rows = manifest.bodies
+            .map((body) => {
+              const palette = paletteById.get(body.default_palette) || manifest.palettes[0];
+              const cells = RAIL_STATES.map((state) => {
+                const svgStr = renderAvatarSvg({
+                  packId: manifest.pack_id,
+                  body,
+                  palette,
+                  size,
+                  shaded,
+                  state,
+                  animated: state !== 'static',
+                  railViewBox: true,
+                  instanceId: nextId(),
+                });
+                return `<td><div class="motion-cell">${svgStr}</div></td>`;
+              }).join('');
+              const gestureInfo = body.gesture
+                ? `<code>${escapeHtml(body.gesture.preset)}</code> on <code>${escapeHtml(body.gesture.part)}</code>`
+                : '<em>shared baseline</em>';
+              return (
+                `<tr>` +
+                `<th scope="row">${escapeHtml(body.name)} <code>${escapeHtml(body.id)}</code><div class="gesture-sub">${gestureInfo}</div></th>` +
+                `${cells}` +
+                `</tr>`
+              );
+            })
+            .join('');
           return (
-            `<tr>` +
-            `<th scope="row">${escapeHtml(body.name)} <code>${escapeHtml(body.id)}</code><div class="gesture-sub">${gestureInfo}</div></th>` +
-            `${cells}` +
-            `</tr>`
+            `<div class="surface-block surface-${surface}" data-section="motion" data-surface="${surface}" data-variant="${variant}" data-size="${size}">` +
+            `<h3>${label} · ${surface === 'light' ? 'Light Surface' : 'Dark Surface'}</h3>` +
+            `<div class="table-wrap"><table class="matrix-table motion-table"><thead><tr><th>Body &amp; Gesture</th>${motionHeaderCells}</tr></thead><tbody>${rows}</tbody></table></div>` +
+            `</div>`
           );
         })
         .join('');
-      return (
-        `<div class="surface-block surface-${surface}" data-section="motion" data-surface="${surface}">` +
-        `<h3>28 px Rail Motion · ${surface === 'light' ? 'Light Surface' : 'Dark Surface'}</h3>` +
-        `<div class="table-wrap"><table class="matrix-table motion-table"><thead><tr><th>Body &amp; Gesture</th>${motionHeaderCells}</tr></thead><tbody>${rows}</tbody></table></div>` +
-        `</div>`
-      );
+      return `<div class="motion-group" data-motion-variant="${variant}" data-motion-size="${size}">${surfaceBlocks}</div>`;
     })
     .join('');
 
@@ -675,7 +685,7 @@ export function buildPreviewHtml(manifest) {
 <nav class="sheet-nav">
   <a href="#hero-sheet">1. Shaded Hero Sheet (88 px)</a>
   <a href="#collision-review">2. Compact Collision Review (16 px &amp; 28 px)</a>
-  <a href="#motion-preview">3. Six-State Motion Preview (28 px)</a>
+  <a href="#motion-preview">3. Six-State Motion Preview (36 px Rail &amp; 56 px Shaded)</a>
   <label class="pause-label" for="pause-motion">Pause / resume motion</label>
 </nav>
 <main>
@@ -686,12 +696,12 @@ export function buildPreviewHtml(manifest) {
   </section>
   <section id="collision-review" class="review-section">
     <h2>2. Compact Collision Review (16 px &amp; 28 px)</h2>
-    <p class="section-note">Scan rows and columns at 16 px (detail primitives omitted) and 28 px (flat rail) on light and dark surfaces to catch look-alike body/palette pairs.</p>
+    <p class="section-note">Scan rows and columns at 16 px (detail primitives omitted) and 28 px (flat compact) on light and dark surfaces to catch look-alike body/palette pairs.</p>
     ${collisionSections}
   </section>
   <section id="motion-preview" class="review-section">
-    <h2>3. Six-State Motion Preview (28 px)</h2>
-    <p class="section-note">Verify all six rail states (static, idle, active, suspended, waiting, error) and per-body active gestures stay within the 28 px rail bounds (-8 -8 116 116 viewBox).</p>
+    <h2>3. Six-State Motion Preview (36 px Flat Rail &amp; 56 px Shaded Conversation Header)</h2>
+    <p class="section-note">Verify all six states (static, idle, active, suspended, waiting, error) and per-body active gestures stay within the padded motion bounds (-8 -8 116 116 viewBox) for both the 36 px flat rail and 56 px shaded conversation headers, including hero_layers / hero_only alignment.</p>
     ${motionSections}
   </section>
 </main>
@@ -742,14 +752,14 @@ function runCli() {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      'Usage: node extra-skills/avatar-family/scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]'
+      'Usage: node scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]'
     );
     process.exit(0);
   }
   if (args.error) {
     console.error(`Error: ${args.error}`);
     console.error(
-      'Usage: node extra-skills/avatar-family/scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]'
+      'Usage: node scripts/render-preview.mjs <pack.json> <out-dir> [--allow-builtin] [--portrait]'
     );
     process.exit(2);
   }
