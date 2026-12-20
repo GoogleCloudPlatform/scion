@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
@@ -40,6 +41,12 @@ const (
 	// DefaultEndpointURL is the Gemini Live BidiGenerateContent WebSocket endpoint.
 	// Credentials are supplied strictly via server-side HTTP headers, never in the URL.
 	DefaultEndpointURL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+	// CanonicalHost is the canonical Google Gemini Live API host.
+	CanonicalHost = "generativelanguage.googleapis.com"
+
+	// MaxModelLength caps configured Gemini Live model identifiers.
+	MaxModelLength = 128
 
 	// DefaultCredentialEnvVar is the server-side environment variable used by
 	// EnvCredentialLookup when no custom env var name is supplied.
@@ -227,6 +234,44 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// ValidateModel checks that a non-empty Gemini model identifier uses only safe
+// identifier characters (ASCII letters, digits, '.', '_', '-', ':') and fits
+// within MaxModelLength. An empty string is valid and selects DefaultModel.
+func ValidateModel(model string) error {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > MaxModelLength {
+		return fmt.Errorf("%w: model length %d exceeds maximum %d", ErrInvalidConfig, len(trimmed), MaxModelLength)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':' {
+			continue
+		}
+		return fmt.Errorf("%w: model contains invalid character %q", ErrInvalidConfig, c)
+	}
+	return nil
+}
+
+// IsCanonicalEndpointURL reports whether rawURL is a valid wss:// URL targeting
+// the canonical Gemini Live host with no embedded credentials or query keys.
+func IsCanonicalEndpointURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "wss" || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if parsed.Query().Has("key") || parsed.Query().Has("api_key") {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), CanonicalHost)
+}
+
 // Validate checks configuration invariants and returns a normalized copy.
 func (c Config) normalized() (Config, error) {
 	out := c
@@ -254,8 +299,21 @@ func (c Config) normalized() (Config, error) {
 	if parsed.Query().Has("key") || parsed.Query().Has("api_key") {
 		return Config{}, fmt.Errorf("%w: endpoint url must not pass credentials in query parameters", ErrInvalidConfig)
 	}
+	if out.RequireTLS {
+		hostname := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+		if hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") {
+			return Config{}, fmt.Errorf("%w: loopback host %q is not permitted when TLS is required", ErrInvalidConfig, hostname)
+		}
+		if ip := net.ParseIP(hostname); ip != nil && ssrfclient.IsBlockedPrivateOrLocal(ip) {
+			return Config{}, fmt.Errorf("%w: endpoint host %q is in a blocked private, loopback, or link-local range", ErrInvalidConfig, hostname)
+		}
+	}
 
-	if strings.TrimSpace(out.Model) == "" {
+	out.Model = strings.TrimSpace(out.Model)
+	if err := ValidateModel(out.Model); err != nil {
+		return Config{}, err
+	}
+	if out.Model == "" {
 		out.Model = DefaultModel
 	}
 	if strings.TrimSpace(out.ThinkingLevel) == "" {

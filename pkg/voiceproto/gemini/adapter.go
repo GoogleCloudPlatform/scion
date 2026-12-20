@@ -29,6 +29,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
@@ -78,11 +79,25 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
+	dialer := &websocket.Dialer{
+		HandshakeTimeout: norm.TurnTimeout,
+	}
+	if norm.RequireTLS {
+		// Enforce dial-time SSRF protection (blocking private, loopback,
+		// link-local/metadata, and special ranges, and dialing the validated
+		// IP directly to close DNS-rebinding windows) and disable env proxies.
+		transport := ssrfclient.NewTransport(ssrfclient.Config{
+			Dialer: &net.Dialer{
+				Timeout:   norm.TurnTimeout,
+				KeepAlive: 30 * time.Second,
+			},
+		})
+		dialer.Proxy = nil
+		dialer.NetDialContext = transport.DialContext
+	}
 	return &Adapter{
-		cfg: norm,
-		dialer: &websocket.Dialer{
-			HandshakeTimeout: norm.TurnTimeout,
-		},
+		cfg:          norm,
+		dialer:       dialer,
 		audioCache:   make(map[string][]byte),
 		missingAudio: make(map[string]bool),
 		synthSem:     make(chan struct{}, norm.MaxConcurrentSyntheses),
