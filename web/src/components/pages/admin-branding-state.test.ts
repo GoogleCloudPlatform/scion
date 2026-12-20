@@ -66,6 +66,7 @@ describe('admin-branding-state', () => {
         font_sans: 'default',
         agent_avatars: 'off',
         agent_avatar_motion: 'enabled',
+        agent_badges: 'off',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -180,6 +181,7 @@ describe('admin-branding-state', () => {
         font_sans: 'default',
         agent_avatars: 'off',
         agent_avatar_motion: 'enabled',
+        agent_badges: 'off',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -573,6 +575,35 @@ describe('admin-branding-state', () => {
       );
       expect('agent_avatars' in resetLocked).toBe(false);
       expect(resetLocked.agent_avatar_motion).toBe('');
+    });
+
+    it('defaults, diffs, and resets agent_badges independently', () => {
+      const def = defaultBrandingFormState();
+      expect(def.agent_badges).toBe('off');
+      expect(hasAnyConfiguredBranding(def, false)).toBe(false);
+
+      const loaded = brandingFromConfig({ agent_badges: 'on' });
+      expect(loaded.agent_badges).toBe('on');
+      expect(hasAnyConfiguredBranding(loaded, false)).toBe(true);
+
+      const badgesOn = { ...def, agent_badges: 'on' as const };
+      expect(buildBrandingDiff(badgesOn, def, new Set())).toEqual({
+        agent_badges: 'on',
+      });
+
+      // Resetting back to default emits '' to clear stored override.
+      expect(buildBrandingDiff(def, loaded, new Set())).toEqual({
+        agent_badges: '',
+      });
+
+      const resetAll = buildFileModeResetPayload(new Set(), false);
+      expect(resetAll.agent_badges).toBe('');
+
+      const resetLocked = buildFileModeResetPayload(
+        new Set(['server.hub.branding.agent_badges']),
+        false
+      );
+      expect('agent_badges' in resetLocked).toBe(false);
     });
   });
 });

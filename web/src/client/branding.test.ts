@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PublicBranding } from '../shared/types.js';
 import {
+  agentBadgesEnabled,
   applyBranding,
   BRANDING_STYLE_ID,
   BRANDING_UPDATED_EVENT,
@@ -376,5 +377,28 @@ describe('branding state & runtime DOM sync', () => {
 
     applyBranding(derivedBranding);
     expect(getBranding()?.paletteMode).toBe('derived');
+  });
+
+  it('reports agentBadgesEnabled() from PublicBranding.agentBadges (default off)', () => {
+    applyBranding(null);
+    expect(agentBadgesEnabled()).toBe(false);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      agentBadges: 'off',
+    });
+    expect(agentBadgesEnabled()).toBe(false);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      agentBadges: 'on',
+    });
+    expect(agentBadgesEnabled()).toBe(true);
   });
 });

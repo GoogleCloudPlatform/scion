@@ -1884,3 +1884,56 @@ func TestBrandingAgentAvatars_DefaultsValidationAndPublic(t *testing.T) {
 		t.Errorf("expected malformed fallback for invalid agent_avatar_motion, got errs=%v malformed=%v", errs, fallback.Malformed)
 	}
 }
+
+func TestBrandingAgentBadges_DefaultsValidationAndPublic(t *testing.T) {
+	// 1. Default stock branding has agent badges off and is not customized.
+	def := DefaultResolvedBranding()
+	if def.AgentBadges != AgentBadgesOff {
+		t.Errorf("default AgentBadges = %q, want %q", def.AgentBadges, AgentBadgesOff)
+	}
+	if def.AgentBadgesEnabled() {
+		t.Error("default AgentBadgesEnabled() = true, want false")
+	}
+	if def.IsCustomized() {
+		t.Error("default branding must not be customized")
+	}
+	if pub := def.Public(); pub != nil {
+		t.Errorf("default Public() = %+v, want nil", pub)
+	}
+
+	// 2. Explicit "off" resolves cleanly and is not customized.
+	off, errs := ResolveBranding(&BrandingConfig{AgentBadges: AgentBadgesOff})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(off) errors: %v", errs)
+	}
+	if off.AgentBadgesEnabled() {
+		t.Error("expected AgentBadgesEnabled() false when off")
+	}
+	if off.IsCustomized() {
+		t.Error("explicit off must not be customized")
+	}
+	if pub := off.Public(); pub != nil {
+		t.Errorf("explicit off Public() = %+v, want nil", pub)
+	}
+
+	// 3. Turning agent badges on customizes PublicBranding.
+	on, errs := ResolveBranding(&BrandingConfig{AgentBadges: AgentBadgesOn})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(on) errors: %v", errs)
+	}
+	if !on.AgentBadgesEnabled() {
+		t.Error("expected AgentBadgesEnabled() true when on")
+	}
+	if !on.IsCustomized() {
+		t.Error("expected IsCustomized() true when agent_badges is on")
+	}
+	pub := on.Public()
+	if pub == nil || pub.AgentBadges != AgentBadgesOn {
+		t.Fatalf("unexpected PublicBranding for agent_badges=on: %+v", pub)
+	}
+
+	// 4. Invalid values fail closed with malformed fallback.
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentBadges: "always"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for invalid agent_badges, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+}

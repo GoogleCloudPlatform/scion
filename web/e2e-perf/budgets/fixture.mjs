@@ -229,7 +229,6 @@ export function buildFixture() {
           'tokenomics.token_budgets': false,
           'tokenomics.trajectory_capture': false,
           'tokenomics.usage_ledger': false,
-          'web.agent_badges': false,
           'web.agent_edit': true,
           'web.artifact_manage_access': true,
           'web.chat_reactions': false,

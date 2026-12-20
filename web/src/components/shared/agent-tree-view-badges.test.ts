@@ -15,16 +15,27 @@
  */
 
 /**
- * Agent badges on the graph node (web.agent_badges, ptone/scion#5503): with
- * the experiment on, each node's name line starts with `scion-agent-badges`
- * built from the agent's harnessVendor and modelSize; with it off the node
- * markup is unchanged (a bare name, no badges element).
+ * Agent badges on the graph node (ptone/scion#5503, ptone/scion#12252): with
+ * the Appearance `agent_badges` setting on, each node's name line starts with
+ * `scion-agent-badges` built from the agent's harnessVendor and modelSize;
+ * with it off the node markup is unchanged (a bare name, no badges element).
  */
 
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import './agent-tree-view.js';
 import type { ScionAgentTreeView } from './agent-tree-view.js';
+import { applyBranding } from '../../client/branding.js';
 import type { Agent } from '../../shared/types.js';
+
+function setBadges(mode: 'on' | 'off'): void {
+  applyBranding({
+    name: 'Scion',
+    shortName: 'Scion',
+    attribution: 'shown',
+    themeColor: '#1e293b',
+    agentBadges: mode,
+  });
+}
 
 beforeAll(() => {
   const store = new Map<string, string>();
@@ -63,11 +74,11 @@ function node(el: ScionAgentTreeView, id: string): HTMLElement {
 describe('scion-agent-tree-view agent badges', () => {
   afterEach(() => {
     document.body.innerHTML = '';
-    delete window.__SCION_FEATURES__;
+    applyBranding(null);
   });
 
   it('puts the badges before the name on each node when on', async () => {
-    window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+    setBadges('on');
     const el = await mount([
       agent('a1', { harnessVendor: 'anthropic', modelSize: 'medium' }),
       agent('a2', { harnessVendor: 'copilot' }),
@@ -87,7 +98,7 @@ describe('scion-agent-tree-view agent badges', () => {
   });
 
   it('updates a node in place when a live update changes its fields', async () => {
-    window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+    setBadges('on');
     const el = await mount([agent('a1', { harnessVendor: 'google', modelSize: 'large' })]);
     const before = node(el, 'a1').querySelector('scion-agent-badges');
 
@@ -100,7 +111,7 @@ describe('scion-agent-tree-view agent badges', () => {
   });
 
   it('leaves the node unchanged when off', async () => {
-    window.__SCION_FEATURES__ = { 'web.agent_badges': false };
+    setBadges('off');
     const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
     const n = node(el, 'a1');

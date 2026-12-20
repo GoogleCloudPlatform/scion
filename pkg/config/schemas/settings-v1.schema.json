@@ -4197,6 +4197,12 @@
           "description": "Independent motion preference for animated agent avatar loops ('enabled', default when avatars are on, or 'disabled').",
           "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARMOTION"
         },
+        "agent_badges": {
+          "type": "string",
+          "enum": ["off", "on"],
+          "description": "Hub-wide agent badges visibility ('off' by default, or 'on' to show harness vendor marks and model size chips on agent cards, table rows, and graph nodes).",
+          "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTBADGES"
+        },
         "logo": {
           "type": "object",
           "description": "Light and dark theme brand logo URIs.",

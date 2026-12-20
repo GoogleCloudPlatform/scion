@@ -15,13 +15,13 @@
  */
 
 /**
- * Agent badges on the /agents page (web.agent_badges, ptone/scion#5503):
+ * Agent badges on the /agents page (ptone/scion#5503, ptone/scion#12252):
  * the grid card and the table row show `scion-agent-badges` in place of the
- * cpu icon while the experiment is on, built from the list row's
- * harnessVendor and modelSize, and an agent that arrives by SSE gets its
- * badges from the event with no request. With the experiment off nothing
- * changes. Exercises the real `stateManager`; only `fetch`, `localStorage`
- * and `EventSource` are faked.
+ * cpu icon while the Appearance `agent_badges` setting is on, built from the
+ * list row's harnessVendor and modelSize, and an agent that arrives by SSE
+ * gets its badges from the event with no request. With the setting off
+ * nothing changes. Exercises the real `stateManager`; only `fetch`,
+ * `localStorage` and `EventSource` are faked.
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
@@ -29,10 +29,21 @@ vi.mock('../../utils/toast.js', () => ({ showToast: vi.fn() }));
 
 import './agents.js';
 import type { ScionPageAgents } from './agents.js';
+import { applyBranding } from '../../client/branding.js';
 import { stateManager } from '../../client/state.js';
 import type { Agent } from '../../shared/types.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
+
+function setBadges(mode: 'on' | 'off'): void {
+  applyBranding({
+    name: 'Scion',
+    shortName: 'Scion',
+    attribution: 'shown',
+    themeColor: '#1e293b',
+    agentBadges: mode,
+  });
+}
 
 /** happy-dom has no EventSource; setScope opens one. */
 class FakeEventSource extends EventTarget {
@@ -141,7 +152,7 @@ describe('scion-page-agents agent badges', () => {
 
   afterEach(() => {
     document.body.querySelectorAll('scion-page-agents').forEach((n) => n.remove());
-    delete window.__SCION_FEATURES__;
+    applyBranding(null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -149,7 +160,7 @@ describe('scion-page-agents agent badges', () => {
 
   for (const view of ['grid', 'list'] as const) {
     it(`${view}: shows the badges from the row's fields in place of the cpu icon when on`, async () => {
-      window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+      setBadges('on');
       localStorage.setItem('scion-view-agents', view);
       const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
@@ -163,7 +174,7 @@ describe('scion-page-agents agent badges', () => {
     });
 
     it(`${view}: keeps the cpu icon and creates no badges when off`, async () => {
-      window.__SCION_FEATURES__ = { 'web.agent_badges': false };
+      setBadges('off');
       localStorage.setItem('scion-view-agents', view);
       const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
@@ -191,7 +202,7 @@ describe('scion-page-agents agent badges', () => {
   });
 
   it('an SSE-created agent shows its badges with no request, and a status event clears its size', async () => {
-    window.__SCION_FEATURES__ = { 'web.agent_badges': true };
+    setBadges('on');
     const el = await mount([agent('a1')]);
     expect(requests.length).toBe(1);
 

@@ -46,6 +46,9 @@ const BRANDING_SCHEMA = {
         'server.hub.branding.attribution',
         'server.hub.branding.corners',
         'server.hub.branding.font_sans',
+        'server.hub.branding.agent_avatars',
+        'server.hub.branding.agent_avatar_motion',
+        'server.hub.branding.agent_badges',
         'server.hub.branding.accent_color',
         'server.hub.branding.logo.light',
         'server.hub.branding.logo.dark',
@@ -1111,5 +1114,34 @@ describe('scion-page-admin-branding', () => {
     expect(query(element, '[data-preset-trigger-name]')?.textContent?.trim()).toContain(
       '+1 override'
     );
+  });
+
+  it('toggles and saves agent_badges on the Appearance page', async () => {
+    const handler = createHandler();
+    element = await mountPage(handler);
+
+    const group = query<HTMLInputElement>(element, '[data-field="agent_badges"]');
+    expect(group?.value).toBe('off');
+
+    group!.value = 'on';
+    group!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await element.updateComplete;
+
+    expect(query(element, '[data-save-btn]')?.hasAttribute('disabled')).toBe(false);
+    query<HTMLElement>(element, '[data-save-btn]')!.click();
+    await element.updateComplete;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(handler.puts.length).toBe(1);
+    expect(handler.puts[0]).toEqual({
+      expected_revisions: { branding: 4 },
+      server: {
+        hub: {
+          branding: {
+            agent_badges: 'on',
+          },
+        },
+      },
+    });
   });
 });

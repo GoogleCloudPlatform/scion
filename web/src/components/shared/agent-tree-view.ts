@@ -77,7 +77,7 @@ import './quick-message-dialog.js';
 import './avatars/agent-avatar.js';
 import { resolveAgentAvatarState, resolveRenderableAvatar } from './avatars/resolve.js';
 import { agentBadges } from './agent-badges.js';
-import { AGENT_BADGES_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
+import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 import { terminalHref } from '../../client/open-terminal.js';
 import {
   READINESS_MARKS,
@@ -623,9 +623,9 @@ export class ScionAgentTreeView extends LitElement {
     }
 
     /*
-     * Agent badges (web.agent_badges): the vendor mark and size chip sit
-     * before the name on the name line. Because the mode icon lives on the
-     * top row with the avatar, the name row uses the full card width.
+     * Agent badges: the vendor mark and size chip sit before the name on the
+     * name line. Because the mode icon lives on the top row with the avatar,
+     * the name row uses the full card width.
      */
     .node .name-row {
       display: flex;
@@ -835,6 +835,10 @@ export class ScionAgentTreeView extends LitElement {
     }
   `;
 
+  private readonly boundOnBrandingUpdated = (): void => {
+    this.requestUpdate();
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
     // Register listeners before reading optional storage so a restricted-storage
@@ -843,6 +847,7 @@ export class ScionAgentTreeView extends LitElement {
     // Wheel needs passive:false so we can preventDefault (prevent page zoom/scroll).
     this.addEventListener('wheel', this.boundOnWheel, { passive: false });
     window.addEventListener('keydown', this.boundOnKeyDown);
+    window.addEventListener(BRANDING_UPDATED_EVENT, this.boundOnBrandingUpdated);
     try {
       this.showUsers = localStorage.getItem('scion-graph-show-users') === 'true';
     } catch {
@@ -854,6 +859,7 @@ export class ScionAgentTreeView extends LitElement {
     super.disconnectedCallback();
     this.removeEventListener('wheel', this.boundOnWheel);
     window.removeEventListener('keydown', this.boundOnKeyDown);
+    window.removeEventListener(BRANDING_UPDATED_EVENT, this.boundOnBrandingUpdated);
     this.endPan();
     cancelAnimationFrame(this.wheelZoomFrame);
     this.wheelZoomFrame = 0;
@@ -1311,8 +1317,8 @@ export class ScionAgentTreeView extends LitElement {
 
   override render() {
     const agents = this.agents;
-    // Read once per render, not per node (web.agent_badges, ptone/scion#5503).
-    const badgesOn = isFeatureEnabled(AGENT_BADGES_FLAG);
+    // Read once per render, not per node (ptone/scion#5503, #12252).
+    const badgesOn = agentBadgesEnabled();
     if (agents.length === 0) {
       // An empty graph is ready once its empty state is on screen.
       if (readinessMarkPending(READINESS_MARKS.graph)) {
