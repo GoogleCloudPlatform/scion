@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1998,6 +1999,59 @@ func TestAutoWake_RoutedInbound(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
 		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
 		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("validation failure refuses without waking idle-suspended primary", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "invalid metadata",
+				Type:      messages.TypeInstruction,
+				Metadata: map[string]string{
+					strings.Repeat("k", messages.MaxMetadataKeySize+1): "v",
+				},
+			},
+		})
+
+		assert.Equal(t, http.StatusBadGateway, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "validation failed")
+		assert.Empty(t, disp.getStartCalls(), "failed validation must not wake idle-suspended target")
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("conversation resolution failure refuses without waking idle-suspended primary", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Surface:      "slack",
+			ExternalRef:  "dm:agent:123:user:456",
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "bad external ref",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeConversationNotResolved)
+		assert.Empty(t, disp.getStartCalls(), "failed conversation resolution must not wake idle-suspended target")
 		assert.Empty(t, disp.getMessageCalls())
 		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
 	})

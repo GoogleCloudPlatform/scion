@@ -452,49 +452,19 @@ func (s *Server) dispatchRoutedRecipient(
 		return result
 	}
 
-	// --- Phase check / auto-wake ---
-	// An agent the hub suspended (suspend_reason idle or stalled, with
-	// lifecycle.idle_suspend on and no hold) is woken automatically through
-	// the shared auto-wake helper (auto_wake.go). For non-auto-wake targets,
-	// the phase check runs before dispatcher availability so a stopped or
-	// user-suspended target still answers 409 even when no dispatcher is set.
+	// --- Phase check / dispatcher availability ---
+	// For non-auto-wake targets, the phase check runs before dispatcher
+	// availability so a stopped or user-suspended target still answers 409
+	// even when no dispatcher is set. Auto-wake targets defer the actual
+	// wake until after message validation and conversation resolution below.
 	var dispatcher AgentDispatcher
-	wakeStillInitializing := false
-	if s.autoWakeModeOf(agent) != autoWakeNone {
+	autoWake := s.autoWakeModeOf(agent) != autoWakeNone
+	if autoWake {
 		dispatcher = s.GetDispatcher()
 		if dispatcher == nil {
 			result.Status = "error"
 			result.Error = "no dispatcher available"
 			return result
-		}
-		if ctx.Err() != nil {
-			result.Status = "error"
-			result.Error = requestEndedRefusal().dmError().Message
-			return result
-		}
-		if params.beforeWake != nil {
-			params.beforeWake()
-		}
-		var cancelWakeSend context.CancelFunc
-		ctx, cancelWakeSend = detachDMWakeSend(ctx)
-		defer cancelWakeSend()
-		endWakeDelivery := s.beginWakeDelivery(agent.ID)
-		defer endWakeDelivery()
-		wakeCtx := withWakeResumeCause(ctx, WakeResumeCause{Sender: wakeSenderLabel(params.sender)})
-		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(wakeCtx, agent)
-		if dmErr != nil {
-			result.Status = routedStatusForDMError(dmErr)
-			result.Error = dmErr.Message
-			return result
-		}
-		if awaitErr != nil {
-			dmErr := startInProgressDMError(agent, awaitErr)
-			result.Status = routedStatusForDMError(dmErr)
-			result.Error = dmErr.Message
-			return result
-		}
-		if stillInit {
-			wakeStillInitializing = true
 		}
 	} else {
 		if agent.IdleSuspendClaimActive {
@@ -591,10 +561,6 @@ func (s *Server) dispatchRoutedRecipient(
 		return result
 	}
 
-	// --- Allocate message UUID ---
-	msgID := api.NewUUID()
-	result.MessageID = msgID
-
 	// --- Conversation resolution ---
 	// Phase 11 (explicit surface + external_ref) takes precedence over Phase 5.
 	var effectiveConv *messaging.ConversationResult
@@ -650,6 +616,46 @@ func (s *Server) dispatchRoutedRecipient(
 			return result
 		}
 	}
+
+	// --- Auto-wake ---
+	// Runs after authorization, hold check, structured validation, and
+	// conversation resolution, immediately before delivery.
+	wakeStillInitializing := false
+	if autoWake {
+		if ctx.Err() != nil {
+			result.Status = "error"
+			result.Error = requestEndedRefusal().dmError().Message
+			return result
+		}
+		if params.beforeWake != nil {
+			params.beforeWake()
+		}
+		var cancelWakeSend context.CancelFunc
+		ctx, cancelWakeSend = detachDMWakeSend(ctx)
+		defer cancelWakeSend()
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
+		wakeCtx := withWakeResumeCause(ctx, WakeResumeCause{Sender: wakeSenderLabel(params.sender)})
+		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(wakeCtx, agent)
+		if dmErr != nil {
+			result.Status = routedStatusForDMError(dmErr)
+			result.Error = dmErr.Message
+			return result
+		}
+		if awaitErr != nil {
+			dmErr := startInProgressDMError(agent, awaitErr)
+			result.Status = routedStatusForDMError(dmErr)
+			result.Error = dmErr.Message
+			return result
+		}
+		if stillInit {
+			wakeStillInitializing = true
+		}
+	}
+
+	// --- Allocate message UUID ---
+	msgID := api.NewUUID()
+	result.MessageID = msgID
 
 	// --- Render delivery envelope ---
 	renderInput := messaging.RenderDeliveryInput{
