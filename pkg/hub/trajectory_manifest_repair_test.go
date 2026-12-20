@@ -129,20 +129,19 @@ func TestTrajectoryManifestRepair_SingletonOneReplicaPerTick(t *testing.T) {
 	}
 }
 
-type trajRetentionHookStore struct {
-	*hubstorefakes.HookStore
+type trajRetentionSweepFake struct {
 	onSweepSegments func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 	onSweepHarvests func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
-func (s *trajRetentionHookStore) SweepTrajectorySegmentsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+func (s *trajRetentionSweepFake) SweepTrajectorySegmentsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	if s.onSweepSegments != nil {
 		return s.onSweepSegments(ctx, cutoff, batchSize)
 	}
 	return 0, nil
 }
 
-func (s *trajRetentionHookStore) SweepTrajectoryHarvestsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+func (s *trajRetentionSweepFake) SweepTrajectoryHarvestsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	if s.onSweepHarvests != nil {
 		return s.onSweepHarvests(ctx, cutoff, batchSize)
 	}
@@ -155,13 +154,19 @@ func TestTrajectoryRetention_SingletonOneReplicaPerTick(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	block := make(chan struct{})
 
-	storeA := &trajRetentionHookStore{
-		HookStore: &hubstorefakes.HookStore{
-			OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
-				ok, release := lock.try(key)
-				return ok, release, nil
-			},
+	lockStoreA := &hubstorefakes.HookStore{
+		OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+			ok, release := lock.try(key)
+			return ok, release, nil
 		},
+	}
+	lockStoreB := &hubstorefakes.HookStore{
+		OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+			ok, release := lock.try(key)
+			return ok, release, nil
+		},
+	}
+	sweepA := &trajRetentionSweepFake{
 		onSweepSegments: func(_ context.Context, _ time.Time, _ int) (int64, error) {
 			runs.Add(1)
 			entered <- struct{}{}
@@ -169,23 +174,17 @@ func TestTrajectoryRetention_SingletonOneReplicaPerTick(t *testing.T) {
 			return 0, nil
 		},
 	}
-	storeB := &trajRetentionHookStore{
-		HookStore: &hubstorefakes.HookStore{
-			OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
-				ok, release := lock.try(key)
-				return ok, release, nil
-			},
-		},
+	sweepB := &trajRetentionSweepFake{
 		onSweepSegments: func(_ context.Context, _ time.Time, _ int) (int64, error) {
 			runs.Add(1)
 			return 0, nil
 		},
 	}
 
-	schedA := NewScheduler(storeA, slog.New(slog.DiscardHandler))
-	schedB := NewScheduler(storeB, slog.New(slog.DiscardHandler))
-	registerTrajectoryRetention(schedA, storeA, time.Now)
-	registerTrajectoryRetention(schedB, storeB, time.Now)
+	schedA := NewScheduler(lockStoreA, slog.New(slog.DiscardHandler))
+	schedB := NewScheduler(lockStoreB, slog.New(slog.DiscardHandler))
+	registerTrajectoryRetention(schedA, sweepA, time.Now)
+	registerTrajectoryRetention(schedB, sweepB, time.Now)
 
 	require.Len(t, schedA.recurring, 1)
 	require.Len(t, schedB.recurring, 1)

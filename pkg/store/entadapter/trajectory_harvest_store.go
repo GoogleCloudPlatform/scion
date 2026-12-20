@@ -240,12 +240,11 @@ WHERE id IN (
 	  AND th.pending_bytes = 0
 	  AND th.usage_events_pending = 0
 	  AND th.created_at < ?
-	  AND NOT EXISTS (
+	  AND (th.run_id = '' OR NOT EXISTS (
 		SELECT 1 FROM trajectory_segments ts
-		WHERE th.run_id <> ''
-		  AND ts.agent_id = th.agent_id
+		WHERE ts.agent_id = th.agent_id
 		  AND ts.run_id = th.run_id
-	  )
+	  ))
 	ORDER BY th.created_at ASC, th.id ASC
 	LIMIT ?
 )`
