@@ -16,7 +16,10 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -65,6 +68,53 @@ func (s *Server) HasChatIntegrationSecret(ctx context.Context, name string) bool
 	}
 	val, err := s.store.GetSecretValue(ctx, name, store.ScopeHub, s.hubID)
 	return err == nil && val != ""
+}
+
+// deleteChatIntegrationSecrets removes all hub-scoped secret rows associated
+// with the named chat integration (from config.PluginSecretKeyMap). Missing
+// secrets are ignored so deletion is idempotent and retry-safe.
+func deleteChatIntegrationSecrets(ctx context.Context, s *Server, name string) (int, error) {
+	keyMap := config.PluginSecretKeyMap[name]
+	if len(keyMap) == 0 {
+		return 0, nil
+	}
+
+	seen := make(map[string]struct{}, len(keyMap))
+	secretKeys := make([]string, 0, len(keyMap))
+	for _, mapping := range keyMap {
+		secretKey := mapping.SecretKey
+		if secretKey == "" {
+			continue
+		}
+		if _, dup := seen[secretKey]; dup {
+			continue
+		}
+		seen[secretKey] = struct{}{}
+		secretKeys = append(secretKeys, secretKey)
+	}
+	sort.Strings(secretKeys)
+
+	deleted := 0
+	var errs []error
+	for _, secretKey := range secretKeys {
+		var err error
+		if s.secretBackend != nil {
+			err = s.secretBackend.Delete(ctx, secretKey, store.ScopeHub, s.hubID)
+		} else if s.store != nil {
+			err = s.store.DeleteSecret(ctx, secretKey, store.ScopeHub, s.hubID)
+		} else {
+			continue
+		}
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("delete secret %s: %w", secretKey, err))
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
 }
 
 // ChatSecretDescription returns a human-readable description for a chat secret key.

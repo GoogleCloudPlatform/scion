@@ -71,7 +71,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 
 	// /api/v1/admin/integrations/
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/available", methods: []string{http.MethodGet}},
-	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}", methods: []string{http.MethodGet, http.MethodDelete}},
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}/config", methods: []string{http.MethodPut}},
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}/restart", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/admin/integrations/", pattern: "/api/v1/admin/integrations/{name}/disable", methods: []string{http.MethodPost}},

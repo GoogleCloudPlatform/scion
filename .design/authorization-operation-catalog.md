@@ -433,6 +433,7 @@
 - [hub.integrations.read](#hubintegrationsread) — Read integration configurations, the available-integrations list, integration health and integration update status
 - [hub.integrations.update](#hubintegrationsupdate) — Update an integration's settings, restart, disable, or enable an integration. The route guard checks hub.integrations.read, so a token needs hub_integrations:read and hub_integrations:update. A config update that sets secrets or any settings key outside the configuration set requires an interactive session
 - [hub.integrations.install](#hubintegrationsinstall) — Install an integration and start an integration update; both build and install code on the hub host, so an interactive session only
+- [hub.integrations.delete](#hubintegrationsdelete) — Remove or unregister an installed chat integration; deletes Hub-managed host files, Hub-scoped secrets, and broker HMAC credentials, so an interactive session only
 - [hub.teamsmanifest.read](#hubteamsmanifestread) — Read Teams integration manifest
 - [hub.metrics.read](#hubmetricsread) — Read metrics dashboard data
 - [hub.usage.read](#hubusageread) — Read hub-wide Track 1 token usage summary and aggregate meter health across all projects (behind tokenomics.usage_ledger). Distinct from /api/v1/usage/me (quota usage)
@@ -16663,6 +16664,46 @@
 ### Tests
 
 - `pkg/hub:TestIntegrationInstall_SessionOnlyForTokens`
+
+---
+
+## hub.integrations.delete
+
+**Domain:** hub
+
+**Description:** Remove or unregister an installed chat integration; deletes Hub-managed host files, Hub-scoped secrets, and broker HMAC credentials, so an interactive session only
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/admin/integrations/{name}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.integrations.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `integration.delete`
+- **Context Fields:** actor_id
+- **Before Fields:** name, self_managed, force, active_conversations, trigger_bindings, secrets_deleted, broker_revoked, config_removed, binary_removed
+- **Atomic:** No
+- **Non-Atomic Justification:** Removal spans host filesystem files, secrets backend, runtime broker identity, and settings.yaml; the audit record is written synchronously via emitMutationAuditSync after cleanup completes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestIntegrationDelete_SessionOnlyForTokens`
 
 ---
 

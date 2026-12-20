@@ -189,3 +189,44 @@ func TestPostgresConfigProvider_ImplementsInterface(t *testing.T) {
 	client := enttest.NewClient(t)
 	var _ config.IntegrationConfigProvider = pgprovider.NewPostgresConfigProvider(client, "test")
 }
+
+func TestPostgresConfigProvider_Delete(t *testing.T) {
+	if !enttest.Active() {
+		t.Skip("requires Postgres backend; set SCION_TEST_POSTGRES_URL and build with -tags integration")
+	}
+	client := enttest.NewClient(t)
+	p := pgprovider.NewPostgresConfigProvider(client, "telegram")
+	other := pgprovider.NewPostgresConfigProvider(client, "discord")
+	ctx := context.Background()
+
+	if err := p.Save(ctx, map[string]string{"inbound_mode": "polling"}); err != nil {
+		t.Fatalf("Save(telegram) failed: %v", err)
+	}
+	if err := other.Save(ctx, map[string]string{"guild_id": "123"}); err != nil {
+		t.Fatalf("Save(discord) failed: %v", err)
+	}
+
+	if err := p.Delete(ctx); err != nil {
+		t.Fatalf("Delete(telegram) failed: %v", err)
+	}
+	// Idempotent second delete.
+	if err := p.Delete(ctx); err != nil {
+		t.Fatalf("second Delete(telegram) failed: %v", err)
+	}
+
+	loaded, err := p.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load(telegram) after delete failed: %v", err)
+	}
+	if len(loaded) != 0 {
+		t.Errorf("expected empty config after delete, got %v", loaded)
+	}
+
+	otherCfg, err := other.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load(discord) failed: %v", err)
+	}
+	if otherCfg["guild_id"] != "123" {
+		t.Errorf("expected discord config untouched, got %v", otherCfg)
+	}
+}

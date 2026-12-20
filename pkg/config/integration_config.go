@@ -721,6 +721,87 @@ func AddPluginToMessageBrokerTypes(pluginName string) error {
 	return writeSettingsFileAtomic(lock, settingsPath, out)
 }
 
+// RemovePluginFromSettings removes server.plugins.broker.<pluginName> and
+// strips pluginName from server.message_broker.types in the global
+// settings.yaml in a single locked read-modify-write cycle. It is idempotent:
+// if settings.yaml does not exist or does not reference pluginName, it returns
+// nil without modifying disk.
+func RemovePluginFromSettings(pluginName string) error {
+	globalDir, err := GetGlobalDir()
+	if err != nil {
+		return fmt.Errorf("resolve global dir: %w", err)
+	}
+
+	settingsPath := filepath.Join(globalDir, "settings.yaml")
+
+	lock, err := LockSettingsDir(globalDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	data, err := readSettingsFileSafe(globalDir, settingsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read settings file: %w", err)
+	}
+
+	var raw map[string]interface{}
+	if err := unmarshalSettingsYAML(data, &raw); err != nil {
+		return fmt.Errorf("parse settings file: %w", err)
+	}
+	if raw == nil {
+		return nil
+	}
+
+	server, _ := raw["server"].(map[string]interface{})
+	if server == nil {
+		return nil
+	}
+
+	changed := false
+
+	if plugins, _ := server["plugins"].(map[string]interface{}); plugins != nil {
+		if broker, _ := plugins["broker"].(map[string]interface{}); broker != nil {
+			if _, exists := broker[pluginName]; exists {
+				delete(broker, pluginName)
+				changed = true
+			}
+		}
+	}
+
+	if mb, _ := server["message_broker"].(map[string]interface{}); mb != nil {
+		if existing, ok := mb["types"]; ok {
+			if arr, ok := existing.([]interface{}); ok {
+				filtered := make([]interface{}, 0, len(arr))
+				for _, v := range arr {
+					if s, ok := v.(string); ok && s == pluginName {
+						changed = true
+						continue
+					}
+					filtered = append(filtered, v)
+				}
+				if changed {
+					mb["types"] = filtered
+				}
+			}
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+
+	out, err := yamlv3.Marshal(raw)
+	if err != nil {
+		return fmt.Errorf("marshal settings: %w", err)
+	}
+
+	return writeSettingsFileAtomic(lock, settingsPath, out)
+}
+
 // CreatePluginConfigFile creates an empty config file for a newly installed
 // plugin. Plugin defaults live in each plugin itself and are not written into
 // the stored config file at install time.
