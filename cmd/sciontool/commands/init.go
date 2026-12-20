@@ -1356,6 +1356,16 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Error("Refusing git SSH configuration: %v", err)
 	}
 
+	// Ensure fallback git user.name and user.email in <agentHome>/.gitconfig
+	// across all workspace modes without clobbering existing config or explicit
+	// GIT_AUTHOR_* / GIT_COMMITTER_* env vars. Skipped in interactive shell
+	// execution containers.
+	if !shellIsolation {
+		if err := configureGitIdentityWithPolicy(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop, initEnvPolicy); err != nil {
+			log.Error("Refusing git identity configuration: %v", err)
+		}
+	}
+
 	if shellIsolation {
 		// In shell execution containers, remove any stale ~/.scion/scion-env
 		// (so .zshrc never re-injects stripped SCION_* control vars) and seed
@@ -4639,24 +4649,6 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		return fmt.Errorf("git checkout failed: %s", sanitizeGitOutput(string(out), token))
 	}
 
-	// Configure git identity
-	gitConfigs := []struct {
-		key, value string
-	}{
-		{"user.name", fmt.Sprintf("Scion Agent (%s)", agentName)},
-		{"user.email", "agent@scion.dev"},
-	}
-	for _, cfg := range gitConfigs {
-		cfgCmd, err := newInitGitCommand("-C", workspacePath, "config", cfg.key, cfg.value)
-		if err != nil {
-			return fmt.Errorf("failed to set git config %s: %w", cfg.key, err)
-		}
-		setupGitCmd(cfgCmd)
-		if err := procreap.RunManaged(cfgCmd); err != nil {
-			return fmt.Errorf("failed to set git config %s: %w", cfg.key, err)
-		}
-	}
-
 	// Pin origin to the credential-free URL (defensive; the remote never carried a
 	// credential, and ongoing auth is the credential helper configured below).
 	sanitizeCmd, err := newInitGitCommand("-C", workspacePath, "remote", "set-url", "origin", normalizeCloneURL(cloneURL))
@@ -5118,18 +5110,6 @@ func configureSharedWorkspaceGitWithPolicy(agentHome string, uid, gid int, requi
 		}
 	}
 
-	// Configure git identity for the agent
-	agentName := os.Getenv("SCION_AGENT_NAME")
-	if agentName == "" {
-		agentName = "unknown"
-	}
-	configs := []struct{ key, value string }{
-		{"user.name", fmt.Sprintf("Scion Agent (%s)", agentName)},
-		{"user.email", "agent@scion.dev"},
-	}
-	for _, cfg := range configs {
-		runGitConfig(cfg.key, cfg.value)
-	}
 	return nil
 }
 
@@ -5415,6 +5395,8 @@ var blockClaudeDebugAfterEnsureForTest func(debugDir string)
 var scionEnvVarPrefixes = []string{
 	"SCION_",
 	"GITHUB_TOKEN",
+	"GIT_AUTHOR_",
+	"GIT_COMMITTER_",
 }
 
 // writeEnvFileAfterWriteForTest is a test-only seam (see its call site in

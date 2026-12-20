@@ -1945,13 +1945,6 @@ func cloneSharedWorkspace(workspacePath, cloneURL, branch, token string, h HostG
 		return &GitError{Kind: gitErr.Kind, RemoteHost: gitErr.RemoteHost, Message: fmt.Sprintf("git clone failed: %s", sanitized)}
 	}
 
-	if err := gitConfig(workspacePath, "user.name", "Scion"); err != nil {
-		return fmt.Errorf("failed to configure git user.name: %w", err)
-	}
-	if err := gitConfig(workspacePath, "user.email", "agent@scion.dev"); err != nil {
-		return fmt.Errorf("failed to configure git user.email: %w", err)
-	}
-
 	// Pin remote.origin.url to the clean clone URL. The token was never in the
 	// URL, so this is belt-and-braces; a failure to assert it is FATAL rather
 	// than logged, so a credential can never be left in the shared .git/config.

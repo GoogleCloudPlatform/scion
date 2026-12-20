@@ -3397,6 +3397,7 @@ func TestConfigureSharedWorkspaceGit_NeverConsultsPATHForGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 
 	agentHome := t.TempDir()
 	if err := configureSharedWorkspaceGit(agentHome, 0, 0, false); err != nil {
@@ -3412,8 +3413,8 @@ func TestConfigureSharedWorkspaceGit_NeverConsultsPATHForGit(t *testing.T) {
 	// "git" the ordinary way, through $PATH.
 	t.Setenv("PATH", realPath)
 	gitconfigPath := filepath.Join(agentHome, ".gitconfig")
-	if got := gitConfigGet(t, gitconfigPath, "user.email"); got != "agent@scion.dev" {
-		t.Errorf("user.email = %q, want agent@scion.dev (the real, resolved git must still have run)", got)
+	if got := gitConfigGet(t, gitconfigPath, "credential.https://github.com.helper"); got == "" {
+		t.Errorf("credential.https://github.com.helper = %q, want non-empty (the real, resolved git must still have run)", got)
 	}
 }
 
@@ -3463,6 +3464,7 @@ func TestConfigureSharedWorkspaceGit_RunsUnderActiveReaperWithoutECHILD(t *testi
 
 	// log.Init() runs first because the logger's lazy initialization is not concurrency-safe.
 	log.Init()
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 
 	// runGitConfig only logs a failed git config call, so record failures
 	// through the hook. The hook is set before any goroutine starts and
@@ -3520,7 +3522,7 @@ func TestConfigureSharedWorkspaceGit_RunsUnderActiveReaperWithoutECHILD(t *testi
 	}
 	wg.Wait()
 
-	const wantLine = "email = agent@scion.dev"
+	const wantLine = "useHttpPath = true"
 	for i, got := range gotContents {
 		if errs[i] != nil {
 			t.Errorf("iteration %d: %v", i, errs[i])
@@ -3540,6 +3542,7 @@ func TestConfigureSharedWorkspaceGit_RunsUnderActiveReaperWithoutECHILD(t *testi
 // rewrite: git config --file edits the file in place, so a key this
 // function never touches keeps its value.
 func TestConfigureSharedWorkspaceGit_PreservesExistingUnrelatedKeys(t *testing.T) {
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 	agentHome := t.TempDir()
 	gitconfigPath := filepath.Join(agentHome, ".gitconfig")
 	if err := os.WriteFile(gitconfigPath, []byte("[foo]\n\tbar = baz\n"), 0o644); err != nil {
@@ -3553,8 +3556,8 @@ func TestConfigureSharedWorkspaceGit_PreservesExistingUnrelatedKeys(t *testing.T
 	if got := gitConfigGet(t, gitconfigPath, "foo.bar"); got != "baz" {
 		t.Errorf("foo.bar = %q, want baz (pre-existing unrelated key lost)", got)
 	}
-	if got := gitConfigGet(t, gitconfigPath, "user.email"); got != "agent@scion.dev" {
-		t.Errorf("user.email = %q, want agent@scion.dev", got)
+	if got := gitConfigGet(t, gitconfigPath, "credential.https://github.com.helper"); got == "" {
+		t.Errorf("credential.https://github.com.helper = %q, want non-empty", got)
 	}
 }
 
@@ -3562,6 +3565,7 @@ func TestConfigureSharedWorkspaceGit_PreservesExistingUnrelatedKeys(t *testing.T
 // configureSharedWorkspaceGit twice in a row (e.g. across a restart)
 // produces the same stable content.
 func TestConfigureSharedWorkspaceGit_IdempotentOnSecondRun(t *testing.T) {
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 	agentHome := t.TempDir()
 	gitconfigPath := filepath.Join(agentHome, ".gitconfig")
 
@@ -3592,6 +3596,7 @@ func TestConfigureSharedWorkspaceGit_IdempotentOnSecondRun(t *testing.T) {
 // resolves and rewrites its target in place, the same as any other command
 // the workload could run against its own file.
 func TestConfigureSharedWorkspaceGit_SymlinkPreservedAndWrittenThrough(t *testing.T) {
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 	agentHome := t.TempDir()
 	store := filepath.Join(t.TempDir(), "dotfiles")
 	if err := os.Mkdir(store, 0o700); err != nil {
@@ -3624,7 +3629,7 @@ func TestConfigureSharedWorkspaceGit_SymlinkPreservedAndWrittenThrough(t *testin
 	if err != nil {
 		t.Fatalf("read real gitconfig (the symlink's target): %v", err)
 	}
-	if !strings.Contains(string(realData), "agent@scion.dev") {
+	if !strings.Contains(string(realData), "useHttpPath = true") {
 		t.Errorf("the symlink's target was not written through: %q", realData)
 	}
 }
@@ -3635,6 +3640,7 @@ func TestConfigureSharedWorkspaceGit_SymlinkPreservedAndWrittenThrough(t *testin
 // (used throughout this function) follows it like any other directory a
 // legitimate deployment might reach through a symlinked mount.
 func TestConfigureSharedWorkspaceGit_SymlinkedHomeAncestorWorks(t *testing.T) {
+	t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 	real := t.TempDir()
 	parent := t.TempDir()
 	linked := filepath.Join(parent, "home-link")
@@ -3651,8 +3657,8 @@ func TestConfigureSharedWorkspaceGit_SymlinkedHomeAncestorWorks(t *testing.T) {
 	}
 
 	gitconfigPath := filepath.Join(real, "agent", ".gitconfig")
-	if got := gitConfigGet(t, gitconfigPath, "user.email"); got != "agent@scion.dev" {
-		t.Errorf("user.email = %q, want agent@scion.dev (install through a symlinked ancestor must succeed)", got)
+	if got := gitConfigGet(t, gitconfigPath, "credential.https://github.com.helper"); got == "" {
+		t.Errorf("credential.https://github.com.helper = %q, want non-empty (install through a symlinked ancestor must succeed)", got)
 	}
 }
 
@@ -3859,6 +3865,7 @@ func TestConfigureSharedWorkspaceGit_FollowsSupervisorDropDecision(t *testing.T)
 			}
 
 			// Git-config side: what identity does the .gitconfig write use?
+			t.Setenv(api.EnvGitTokenRemote, "github.com/org/shared")
 			agentHome := t.TempDir()
 			gitErr := configureSharedWorkspaceGit(agentHome, tc.uid, tc.gid, tc.enforced)
 			gitGot := self
@@ -3884,8 +3891,8 @@ func TestConfigureSharedWorkspaceGit_FollowsSupervisorDropDecision(t *testing.T)
 				t.Errorf("git config outcome = %s, supervisor outcome = %s: .gitconfig would be written under a different identity than the harness runs as", gitGot, supGot)
 			}
 			if gitGot == self {
-				if got := gitConfigGet(t, filepath.Join(agentHome, ".gitconfig"), "user.email"); got != "agent@scion.dev" {
-					t.Errorf("user.email = %q, want agent@scion.dev", got)
+				if got := gitConfigGet(t, filepath.Join(agentHome, ".gitconfig"), "credential.https://github.com.helper"); got == "" {
+					t.Errorf("credential.https://github.com.helper = %q, want non-empty", got)
 				}
 			}
 		})
@@ -3911,9 +3918,6 @@ func TestConfigureSharedWorkspaceGit_UsablePairWritesConfig(t *testing.T) {
 				t.Fatalf("configureSharedWorkspaceGit: %v", err)
 			}
 			gitconfig := filepath.Join(agentHome, ".gitconfig")
-			if got := gitConfigGet(t, gitconfig, "user.email"); got != "agent@scion.dev" {
-				t.Errorf("user.email = %q, want agent@scion.dev", got)
-			}
 			if got := gitConfigGet(t, gitconfig, "credential.https://github.com.helper"); got == "" {
 				t.Error("credential helper not written")
 			}
