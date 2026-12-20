@@ -122,16 +122,16 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 						localPhase := state.Phase(info.Phase)
 						staleTerminal := localPhase == state.PhaseError || localPhase == state.PhaseStopped ||
 							localPhase == state.PhaseHalted || localPhase == state.PhaseSuspended
-						if !runtimeRunning && !(runningPod && staleTerminal) {
-							agents[i].Phase = info.Phase
-						} else if runningPod {
+						if runningPod && staleTerminal {
 							agents[i].Phase = string(state.PhaseRunning)
+						} else if !runtimeRunning {
+							agents[i].Phase = info.Phase
 						}
-						if !(staleTerminal && (runtimeRunning || runningPod)) {
+						if staleTerminal && (runtimeRunning || runningPod) {
+							info.Detail = nil
+						} else {
 							agents[i].Activity = info.Activity
 							agents[i].InitRunID = info.InitRunID
-						} else {
-							info.Detail = nil
 						}
 					}
 					if agents[i].Template == "" {
