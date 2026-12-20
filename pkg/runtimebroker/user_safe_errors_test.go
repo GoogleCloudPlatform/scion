@@ -630,7 +630,7 @@ func TestUserSafeErrors_ReprovisionRefused_PathFree409AndLogsWarn(t *testing.T) 
 		name           string
 		err            error
 		wantInMessage  string
-		wantInWarnLog  string
+		wantInWarnLog  []string
 		forbidInLog    string
 		forbidInClient []string
 	}{
@@ -641,7 +641,7 @@ func TestUserSafeErrors_ReprovisionRefused_PathFree409AndLogsWarn(t *testing.T) 
 				Reason: `agent "reprov-1" has no existing git clone; reincarnate does not create or recreate the workspace`,
 			},
 			wantInMessage:  "has no existing git clone",
-			wantInWarnLog:  brokerPath,
+			wantInWarnLog:  []string{brokerPath, "has no existing git clone"},
 			forbidInClient: []string{brokerPath, "/"},
 		},
 		{
@@ -651,7 +651,7 @@ func TestUserSafeErrors_ReprovisionRefused_PathFree409AndLogsWarn(t *testing.T) 
 				Reason: "agent home is a symbolic link; it cannot be reset",
 			},
 			wantInMessage:  "agent home is a symbolic link",
-			wantInWarnLog:  "/var/lib/scion/broker-host/agents/reprov-1/home",
+			wantInWarnLog:  []string{"/var/lib/scion/broker-host/agents/reprov-1/home", "agent home is a symbolic link"},
 			forbidInClient: []string{"/var/lib/scion", "/"},
 		},
 		{
@@ -662,7 +662,7 @@ func TestUserSafeErrors_ReprovisionRefused_PathFree409AndLogsWarn(t *testing.T) 
 				Err:    fmt.Errorf("stat %s: permission denied Authorization: Bearer %s", brokerPath, rawSecret),
 			},
 			wantInMessage:  "workspace path could not be resolved",
-			wantInWarnLog:  "permission denied",
+			wantInWarnLog:  []string{"workspace path could not be resolved", "permission denied"},
 			forbidInLog:    rawSecret,
 			forbidInClient: []string{brokerPath, rawSecret, "/"},
 		},
@@ -714,8 +714,10 @@ func TestUserSafeErrors_ReprovisionRefused_PathFree409AndLogsWarn(t *testing.T) 
 			if !strings.Contains(logged, "level=WARN") {
 				t.Errorf("expected WARN log record, got: %s", logged)
 			}
-			if !strings.Contains(logged, tc.wantInWarnLog) {
-				t.Errorf("expected WARN log to carry %q, got: %s", tc.wantInWarnLog, logged)
+			for _, want := range tc.wantInWarnLog {
+				if !strings.Contains(logged, want) {
+					t.Errorf("expected WARN log to carry %q, got: %s", want, logged)
+				}
 			}
 			if tc.forbidInLog != "" && strings.Contains(logged, tc.forbidInLog) {
 				t.Errorf("WARN log must redact %q: %s", tc.forbidInLog, logged)

@@ -2252,7 +2252,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 					}
 					cause := re.Error()
 					if re.Err != nil {
-						cause = re.Err.Error()
+						cause = cause + ": " + re.Err.Error()
 					}
 					logAttrs = append(logAttrs, "error", sanitizeFailureCause(cause))
 				} else {
