@@ -100,6 +100,15 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 	admin, member := profilingTestUsers(t, st)
 	jpegRaw := makeHubTestJPEG(t, 400, 400)
 
+	adminToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		admin.ID, admin.Email, admin.DisplayName, admin.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	memberToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		member.ID, member.Email, member.DisplayName, member.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+
 	// 1. Anonymous caller -> 401.
 	{
 		body, ct := buildBrandNormalizeMultipart(t, config.BrandSlotIcon192, "icon.jpg", "image/jpeg", jpegRaw)
@@ -115,7 +124,7 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 		body, ct := buildBrandNormalizeMultipart(t, config.BrandSlotIcon192, "icon.jpg", "image/jpeg", jpegRaw)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", body)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-Test-User-ID", member.ID)
+		req.Header.Set("Authorization", "Bearer "+memberToken)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
@@ -140,7 +149,7 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 		body, ct := buildBrandNormalizeMultipart(t, config.BrandSlotIcon192, "icon.jpg", "image/jpeg", jpegRaw)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", body)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-Test-User-ID", admin.ID)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -160,7 +169,7 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 		body, ct := buildBrandNormalizeMultipart(t, config.BrandSlotLogoLight, "bomb.png", "image/png", bomb)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", body)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-Test-User-ID", admin.ID)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
@@ -172,7 +181,7 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 		body, ct := buildBrandNormalizeMultipart(t, config.BrandSlotLogoLight, "big.png", "image/png", oversize)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", body)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-Test-User-ID", admin.ID)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
