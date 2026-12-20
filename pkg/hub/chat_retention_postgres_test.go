@@ -237,7 +237,7 @@ func TestChatRetention_Postgres_DeletedConversationsAndAttachments(t *testing.T)
 	attFail := attach(l1)
 
 	cfg := opsettings.DefaultChatRetentionConfig()
-	cfg.Enabled, cfg.PauseMS = true, 0
+	cfg.Enabled, cfg.MessagesRetentionDays, cfg.PauseMS = true, 0, 0
 	sw := newChatRetentionSweeper(cs.ChatRetention())
 	blobs := &fakeChatRetentionBlobs{fail: map[string]bool{attFail: true}}
 	sw.attachments = blobs
@@ -430,7 +430,7 @@ func TestChatRetention_Postgres_DeleteTopicSweep(t *testing.T) {
 	require.NotNil(t, cDel, "conversations.deleted_at must be set by DeleteTopic")
 
 	cfg := opsettings.DefaultChatRetentionConfig()
-	cfg.Enabled, cfg.PauseMS = true, 0
+	cfg.Enabled, cfg.MessagesRetentionDays, cfg.PauseMS = true, 0, 0
 	sw := newChatRetentionSweeper(cs.ChatRetention())
 	res, err := sw.RunTick(ctx, newChatRetentionPolicy(true, cfg, now.Add(35*day)))
 	require.NoError(t, err)

@@ -245,22 +245,26 @@ func TestChatRetention_SweepSQLite(t *testing.T) {
 	assert.NotContains(t, policy+counts, "hello")
 }
 
-// TestChatRetention_GatingSQLite: with the experiment off or enabled off
-// the handler deletes nothing and records no run. With no window it runs
-// only the deleted-conversation purge, so an old message of a live
-// conversation is kept (the run is recorded).
+// TestChatRetention_GatingSQLite: with the experiment off, enabled off, or a
+// malformed section, the handler deletes nothing and records no run. With an
+// absent section and the experiment on, the shipped 90-day default runs. With
+// an explicit keep-forever document (enabled true, no window), only the
+// deleted-conversation purge runs so an old message of a live conversation is
+// kept (the run is recorded).
 func TestChatRetention_GatingSQLite(t *testing.T) {
 	tests := []struct {
 		name       string
 		experiment bool
 		doc        string
+		kept       bool
 		runs       int
 	}{
-		{"experiment off", false, `{"enabled":true,"messages_retention_days":30}`, 0},
-		{"enabled off", true, `{"enabled":false,"messages_retention_days":30}`, 0},
-		{"window null", true, `{"enabled":true}`, 1},
-		{"section absent", true, ``, 0},
-		{"malformed section fails closed", true, `{"enabled":true,"messages_retention_days":3}`, 0},
+		{"experiment off", false, `{"enabled":true,"messages_retention_days":30}`, true, 0},
+		{"experiment off section absent", false, ``, true, 0},
+		{"enabled off", true, `{"enabled":false,"messages_retention_days":30}`, true, 0},
+		{"window null", true, `{"enabled":true}`, true, 1},
+		{"section absent uses 90-day default", true, ``, false, 1},
+		{"malformed section fails closed", true, `{"enabled":true,"messages_retention_days":3}`, true, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -268,10 +272,79 @@ func TestChatRetention_GatingSQLite(t *testing.T) {
 			setChatRetentionSettings(t, f.srv, tt.experiment, tt.doc)
 			id := f.message(chatRetentionSeed{created: time.Now().Add(-400 * 24 * time.Hour)})
 			f.srv.chatRetentionHandler()(f.ctx)
-			assert.True(t, f.exists(id))
+			assert.Equal(t, tt.kept, f.exists(id))
 			assert.Equal(t, tt.runs, f.count(`SELECT COUNT(*) FROM chat_retention_runs`))
 		})
 	}
+}
+
+// TestChatRetention_DefaultWindowAndChildTablesSQLite verifies that an
+// unconfigured hub (absent chat_retention section) enforces the shipped
+// 90-day default window, purges all message child tables and unlinked
+// attachments with zero orphans, and remains overridable and disableable per
+// deployment.
+func TestChatRetention_DefaultWindowAndChildTablesSQLite(t *testing.T) {
+	t.Run("default 90-day window purges old messages and all child tables", func(t *testing.T) {
+		f := newChatRetentionHubFixture(t)
+		setChatRetentionSettings(t, f.srv, true, "")
+		now := time.Now().UTC()
+		conv := api.NewUUID()
+
+		oldID := f.message(chatRetentionSeed{created: now.Add(-91 * 24 * time.Hour), channel: "web", conv: conv})
+		pendingOldID := f.message(chatRetentionSeed{created: now.Add(-95 * 24 * time.Hour), channel: "web", conv: conv, state: store.MessageDispatchPending})
+		keptID := f.message(chatRetentionSeed{created: now.Add(-89 * 24 * time.Hour), channel: "web", conv: conv})
+
+		f.srv.chatRetentionHandler()(f.ctx)
+
+		assert.False(t, f.exists(oldID), "message older than 90 days must be purged under default config")
+		assert.True(t, f.exists(pendingOldID), "pending message older than 90 days must be kept")
+		assert.True(t, f.exists(keptID), "message within 90 days must be kept under default config")
+		assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
+		for _, table := range []string{
+			"message_addressees", "webchat_message_ext", "webchat_mention", "webchat_message_attachment",
+			"webchat_message_star", "webchat_message_reaction", "webchat_message_reaction_rev",
+			"webchat_reaction_event", "webchat_message_recipient",
+		} {
+			assert.Equal(t, 2, f.count(`SELECT COUNT(*) FROM `+table), "child table %s keeps only surviving messages", table)
+		}
+
+		run, err := f.crs.LatestChatRetentionRun(f.ctx, store.ChatRetentionTriggerSweep, now.Add(-time.Hour))
+		require.NoError(t, err)
+		require.NotNil(t, run)
+		assert.Equal(t, opsettings.ChatRetentionDefaultMessagesRetentionDays, run.Policy.MessagesRetentionDays)
+		assert.Equal(t, opsettings.ChatRetentionDefaultGraceDays, run.Policy.DeletedConversationGraceDays)
+		assert.Equal(t, store.ChatRetentionCounts{
+			Main: 1, Addressees: 1, Mentions: 1, Stars: 1, Reactions: 1, ReactionRevs: 1, ReactionEvents: 1, MessageRecipients: 1, Ext: 1, Attachments: 1, UnlinkedAttachments: 1,
+		}, run.Counts[f.project.ID])
+	})
+
+	t.Run("explicit deployment override replaces 90-day default", func(t *testing.T) {
+		f := newChatRetentionHubFixture(t)
+		setChatRetentionSettings(t, f.srv, true, `{"enabled":true,"messages_retention_days":15,"deleted_conversation_grace_days":20,"sweep":{"pause_ms":0}}`)
+		now := time.Now().UTC()
+
+		olderThan15 := f.message(chatRetentionSeed{created: now.Add(-20 * 24 * time.Hour), channel: "web"})
+		newerThan15 := f.message(chatRetentionSeed{created: now.Add(-10 * 24 * time.Hour), channel: "web"})
+
+		f.srv.chatRetentionHandler()(f.ctx)
+
+		assert.False(t, f.exists(olderThan15), "20-day-old message purged under 15-day override")
+		assert.True(t, f.exists(newerThan15), "10-day-old message kept under 15-day override")
+		assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
+	})
+
+	t.Run("explicit disable overrides 90-day default", func(t *testing.T) {
+		f := newChatRetentionHubFixture(t)
+		setChatRetentionSettings(t, f.srv, true, `{"enabled":false}`)
+		now := time.Now().UTC()
+
+		veryOld := f.message(chatRetentionSeed{created: now.Add(-400 * 24 * time.Hour), channel: "web"})
+
+		f.srv.chatRetentionHandler()(f.ctx)
+
+		assert.True(t, f.exists(veryOld), "explicit enabled=false disables default 90-day purge")
+		assert.Zero(t, f.count(`SELECT COUNT(*) FROM chat_retention_runs`))
+	})
 }
 
 // TestChatRetention_ConcurrentWritesSQLite: sends, stars and replies on

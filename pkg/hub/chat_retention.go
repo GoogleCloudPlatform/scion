@@ -137,12 +137,12 @@ func newChatRetentionPolicy(experimentOn bool, cfg opsettings.ChatRetentionConfi
 }
 
 // chatRetentionConfig returns the resolved chat_retention section, or the
-// disabled default without DB-backed operational settings.
+// disabled config without DB-backed operational settings.
 func (s *Server) chatRetentionConfig() opsettings.ChatRetentionConfig {
 	if ops := s.GetOperationalSettings(); ops != nil {
 		return ops.ChatRetention()
 	}
-	return opsettings.DefaultChatRetentionConfig()
+	return opsettings.DisabledChatRetentionConfig()
 }
 
 // chatRetentionPolicyAt takes the policy snapshot at now.
