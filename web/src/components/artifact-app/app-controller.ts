@@ -31,6 +31,7 @@ import {
   AppApiError,
   createArtifactAppRequest,
   generateOperationId,
+  getArtifactAppRequest,
   isTerminalAppRequestState,
   loadArtifactApp,
   safeAppErrorMessage,
@@ -50,6 +51,8 @@ import {
 } from './app-bridge.js';
 import type { AppPendingProposal } from './app-confirm-dialog.js';
 
+export type AppDiagnosticCode = '' | 'helper_timeout' | 'app_channel_unsupported';
+
 export interface ArtifactAppStateSnapshot {
   mounted: boolean;
   artifactId: string;
@@ -61,6 +64,9 @@ export interface ArtifactAppStateSnapshot {
   actions: AppActionContract[];
   bridgeReady: boolean;
   bridgeTimedOut: boolean;
+  appSupported: boolean;
+  reviewSupported: boolean;
+  diagnostic: AppDiagnosticCode;
   bindingExpired: boolean;
   pendingProposal: AppPendingProposal | null;
   submitting: boolean;
@@ -104,6 +110,9 @@ export class ArtifactAppController {
 
   private bridgeReady = false;
   private bridgeTimedOut = false;
+  private appSupported = false;
+  private reviewSupported = false;
+  private diagnostic: AppDiagnosticCode = '';
   private bindingExpired = false;
 
   private reviewGestureBlocking = false;
@@ -144,6 +153,9 @@ export class ArtifactAppController {
       actions: this.actions,
       bridgeReady: this.bridgeReady,
       bridgeTimedOut: this.bridgeTimedOut,
+      appSupported: this.appSupported,
+      reviewSupported: this.reviewSupported,
+      diagnostic: this.diagnostic,
       bindingExpired: this.bindingExpired,
       pendingProposal: this.pendingProposal,
       submitting: this.submitting,
@@ -361,6 +373,77 @@ export class ArtifactAppController {
   }
 
   /**
+   * Refreshes an expired app binding via a fresh POST /load without auto-replaying
+   * any previous proposal.
+   */
+  async refreshBinding(): Promise<void> {
+    if (!this.artifactId || !this.mountId || !this.isCurrentVersion) return;
+    const expectedMount = this.mountId;
+    const expectedGen = this.generation;
+    this.statusError = '';
+    this.emit();
+    try {
+      const res = await loadArtifactApp(this.artifactId, {
+        seq: this.seq,
+        mountId: expectedMount,
+        surface: 'web',
+      });
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      this.applyLoadResponse(res, expectedMount, expectedGen);
+    } catch (err) {
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      this.statusError = safeAppErrorMessage(code);
+      if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
+        this.appEnabled = false;
+        this.binding = '';
+      }
+      this.emit();
+    }
+  }
+
+  /**
+   * Manually refreshes the status of an already-accepted request by ID
+   * (MR-03: check accepted status before offering a new action) and resumes
+   * long-polling if still in progress.
+   */
+  async refreshActiveRequestStatus(): Promise<void> {
+    const req = this.activeRequest;
+    if (!req || !this.artifactId) return;
+    const expectedArtifact = this.artifactId;
+    const expectedReqId = req.id;
+    const expectedMount = this.mountId;
+    const expectedGen = this.generation;
+    this.statusError = '';
+    this.emit();
+    try {
+      const latest = await getArtifactAppRequest(expectedArtifact, expectedReqId);
+      if (
+        this.artifactId !== expectedArtifact ||
+        this.activeRequest?.id !== expectedReqId ||
+        this.mountId !== expectedMount ||
+        this.generation !== expectedGen
+      ) {
+        return;
+      }
+      this.activeRequest = latest;
+      this.emit();
+      if (!isTerminalAppRequestState(latest.state) && this.panelOpen && !this.polling) {
+        void this.pollActiveRequest();
+      }
+    } catch (err) {
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      const code = err instanceof AppApiError ? err.code : 'request_failed';
+      this.statusError = safeAppErrorMessage(code);
+      if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
+        this.appEnabled = false;
+        this.binding = '';
+      }
+      this.emit();
+    }
+  }
+
+  /**
    * Invalidates the active mount, closes the port, clears the binding from
    * trusted memory, stops polling, and clears pending proposals.
    */
@@ -382,6 +465,9 @@ export class ArtifactAppController {
     this.bindingExpiresAtMs = 0;
     this.bridgeReady = false;
     this.bridgeTimedOut = false;
+    this.appSupported = false;
+    this.reviewSupported = false;
+    this.diagnostic = '';
     this.bindingExpired = false;
     this.pendingProposal = null;
     this.submitting = false;
@@ -558,8 +644,15 @@ export class ArtifactAppController {
     if (this.mountId !== mountId || this.generation !== gen) return;
     this.ownerDisplayName = res.ownerDisplayName ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
-    this.appEnabled = Boolean(res.enabled && res.binding && this.isCurrentVersion);
-    this.appVersionDetected = this.appEnabled || this.ownerDisplayName !== '';
+    this.appEnabled = Boolean(
+      res.enabled &&
+      res.binding &&
+      this.isCurrentVersion &&
+      !this.bridgeTimedOut &&
+      (!this.bridgeReady || this.appSupported)
+    );
+    this.appVersionDetected =
+      Boolean(res.enabled) || this.ownerDisplayName !== '' || this.actions.length > 0;
     this.binding = this.appEnabled && res.binding ? res.binding : '';
     this.bindingExpired = false;
     this.clearBindingTimer();
@@ -605,8 +698,13 @@ export class ArtifactAppController {
     if (ev.mountId !== this.mountId || ev.generation !== this.generation) return;
     this.bridgeReady = true;
     this.bridgeTimedOut = false;
+    this.appSupported = ev.appSupported;
+    this.reviewSupported = ev.reviewSupported;
     if (!ev.appSupported) {
       this.appEnabled = false;
+      this.diagnostic = 'app_channel_unsupported';
+    } else {
+      this.diagnostic = '';
     }
     this.emit();
   }
@@ -615,7 +713,13 @@ export class ArtifactAppController {
     if (mountId !== this.mountId || gen !== this.generation) return;
     this.bridgeReady = false;
     this.bridgeTimedOut = true;
+    this.appSupported = false;
+    this.reviewSupported = false;
     this.appEnabled = false;
+    this.diagnostic = 'helper_timeout';
+    if (this.appVersionDetected) {
+      this.panelOpen = true;
+    }
     if (this.pendingProposal) {
       this.cancelPendingProposal('ready_timeout');
     } else {

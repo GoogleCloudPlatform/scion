@@ -1088,6 +1088,19 @@ export class ScionPageArtifactDetail extends LitElement {
         outline: 2px solid var(--scion-primary);
         outline-offset: 2px;
       }
+      .app-mode-toggle.mode-use {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+      }
+      .app-mode-toggle.mode-comment-paused {
+        border-color: var(--scion-border);
+        color: var(--scion-text-muted);
+        background: var(--scion-bg-subtle);
+      }
+      .app-mode-toggle.mode-unavailable {
+        border-color: var(--scion-border);
+        color: var(--scion-text-muted);
+      }
       .html-review-layout.expanded {
         display: flex;
         flex: 1;
@@ -5073,6 +5086,7 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private openHtmlMobileRail(triggerEl?: HTMLElement | null): void {
+    this.appController?.cancelPendingProposal('mode_change');
     if (!this.htmlMobileRailOpen) {
       const candidate =
         triggerEl ??
@@ -5505,6 +5519,7 @@ export class ScionPageArtifactDetail extends LitElement {
                   </span>
                 </div>
                 <div class="html-expanded-actions">
+                  ${this.renderAppModeControl(v)}
                   ${canComment
                     ? html`<sl-button
                         size="small"
@@ -5587,6 +5602,7 @@ export class ScionPageArtifactDetail extends LitElement {
                 ${this.viewExpired
                   ? nothing
                   : html`<span class="buttons">
+                      ${this.renderAppModeControl(v)}
                       ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
                         ? html`<sl-button
                             size="small"
@@ -5768,11 +5784,15 @@ export class ScionPageArtifactDetail extends LitElement {
               .appEnabled=${this.appState.appEnabled}
               .bridgeReady=${this.appState.bridgeReady}
               .bridgeTimedOut=${this.appState.bridgeTimedOut}
+              .appSupported=${this.appState.appSupported}
+              .diagnostic=${this.appState.diagnostic}
               .bindingExpired=${this.appState.bindingExpired}
               .activeRequest=${this.appState.activeRequest}
               .polling=${this.appState.polling}
               .statusError=${this.appState.statusError}
-              @app-panel-close=${(): void => this.appController?.closePanel()}
+              @app-panel-close=${this.onAppPanelClose}
+              @app-panel-retry=${(): void => void this.appController?.refreshActiveRequestStatus()}
+              @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
             ></scion-app-panel>`
           : nothing}
         ${this.appState?.pendingProposal
@@ -5782,6 +5802,7 @@ export class ScionPageArtifactDetail extends LitElement {
               .submitting=${this.appState.submitting}
               .unavailableRetry=${this.appState.unavailableRetry}
               .errorMessage=${this.appState.dialogError}
+              .returnFocusTo=${this.getAppFocusReturnTarget()}
               @app-confirm-submit=${(): void => void this.appController?.confirmProposal()}
               @app-confirm-retry=${(): void => void this.appController?.manualRetryProposal()}
               @app-confirm-cancel=${(): void =>
@@ -6040,7 +6061,11 @@ export class ScionPageArtifactDetail extends LitElement {
       (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null);
     if (iframe) {
       this.htmlFrameEl = iframe;
-      if (this.isAppBundleCandidate(v)) {
+      const canShareAppPort =
+        this.isAppBundleCandidate(v) &&
+        !this.appState?.bridgeTimedOut &&
+        !(this.appState?.bridgeReady && !this.appState.reviewSupported);
+      if (canShareAppPort) {
         this.appController?.cancelPendingProposal('mode_change');
         if (this.appController) {
           this.appController.setReviewBridge(bridge, true);
@@ -6049,6 +6074,7 @@ export class ScionPageArtifactDetail extends LitElement {
           void this.mountArtifactApp(iframe, v);
         }
       } else {
+        this.appController?.cancelPendingProposal('mode_change');
         bridge.attach(iframe, this.htmlReviewTheme);
       }
     }
@@ -6146,6 +6172,71 @@ export class ScionPageArtifactDetail extends LitElement {
     return v.files.some((f) => !isRemoteFile(f) && f.path === 'scion-app.json');
   }
 
+  private renderAppModeControl(v: ArtifactVersion) {
+    const app = this.appState;
+    if (!app || (!app.appVersionDetected && !app.bridgeTimedOut && !app.diagnostic)) {
+      return nothing;
+    }
+    const commentGestureActive = this.htmlReviewArmed || Boolean(this.htmlTextSelection);
+    let modeState = 'use';
+    let modeClass = 'mode-use';
+    let label = 'Use · App';
+    if (commentGestureActive) {
+      modeState = 'comment-paused';
+      modeClass = 'mode-comment-paused';
+      label = 'Use paused (Commenting)';
+    } else if (app.bridgeTimedOut || app.diagnostic) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App · Unavailable';
+    } else if (!app.isCurrentVersion) {
+      modeState = 'history-only';
+      modeClass = 'mode-unavailable';
+      label = `App · History (v${v.seq})`;
+    } else if (!app.appEnabled) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App';
+    }
+
+    return html`<button
+      type="button"
+      class="html-toggle-btn app-mode-toggle ${modeClass}"
+      aria-pressed=${app.panelOpen ? 'true' : 'false'}
+      data-app-mode-indicator=${modeState}
+      @click=${this.onToggleAppPanel}
+    >
+      <sl-icon name="lightning-charge"></sl-icon>
+      ${label}
+    </button>`;
+  }
+
+  private getAppFocusReturnTarget(): HTMLElement | null {
+    return (
+      (this.shadowRoot?.querySelector('.app-mode-toggle') as HTMLElement | null) ??
+      (this.shadowRoot?.querySelector('.html-review-toggle') as HTMLElement | null) ??
+      (this.shadowRoot?.querySelector(
+        '.entry-bar button, .entry-bar sl-button'
+      ) as HTMLElement | null)
+    );
+  }
+
+  private onToggleAppPanel = (): void => {
+    if (!this.appController || !this.appState) return;
+    if (this.appState.panelOpen) {
+      this.appController.closePanel();
+    } else {
+      this.appController.openPanel();
+    }
+  };
+
+  private onAppPanelClose = (): void => {
+    this.appController?.closePanel();
+    void this.updateComplete.then(() => {
+      this.getAppFocusReturnTarget()?.focus();
+    });
+  };
+
   private async mountArtifactApp(iframe: HTMLIFrameElement, v: ArtifactVersion): Promise<void> {
     const gen = ++this.appMountGen;
     const artifactId = this.data?.artifact.id ?? '';
@@ -6158,7 +6249,22 @@ export class ScionPageArtifactDetail extends LitElement {
     }
     if (!this.appController) {
       this.appController = loaded.createController((snap) => {
+        const prevTimedOut = this.appState?.bridgeTimedOut ?? false;
         this.appState = snap;
+        if (
+          snap.bridgeTimedOut &&
+          !prevTimedOut &&
+          this.htmlReviewOpen &&
+          this.htmlBridge &&
+          this.htmlFrameEl &&
+          !this.htmlHelperReady
+        ) {
+          // Older review-only helper (scion-review-helper.js) never acknowledges
+          // scion.app.v1:bootstrap. Detach the dead shared port and fall back to
+          // standalone scion.review.v1 bootstrap so HTML review keeps working cleanly.
+          this.appController?.setReviewBridge(null, false);
+          this.htmlBridge.attach(this.htmlFrameEl, this.htmlReviewTheme);
+        }
       });
     }
     await this.appController.mount(iframe, {

@@ -218,6 +218,7 @@ export class ScionHtmlReviewPanel extends LitElement {
   } | null = null;
   private scopedListScrollTop = 0;
   private scopedLastFocusedThreadId: string | null = null;
+  private targetChoiceReturnFocusEl: HTMLElement | null = null;
 
   @query('scion-review-note-dialog') private noteDialog?: ScionReviewNoteDialog;
   @query('scion-review-submit-dialog') private submitDialog?: ScionReviewSubmitDialog;
@@ -508,6 +509,12 @@ export class ScionHtmlReviewPanel extends LitElement {
       font-size: 0.8125rem;
       color: var(--scion-text-secondary);
       overflow-wrap: anywhere;
+    }
+    .disclosure-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text-muted);
+      margin-top: 0.25rem;
     }
     .quote-changed-badge {
       font-size: 0.75rem;
@@ -814,6 +821,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       this.activeThread = null;
       this.quoteChanged = false;
       this.targetChoice = null;
+      this.targetChoiceReturnFocusEl = null;
       this.clearTargetScope(false);
       this.initialLoadDone = false;
       this.teardownLive();
@@ -1026,12 +1034,46 @@ export class ScionHtmlReviewPanel extends LitElement {
   }
 
   private async focusTargetChoice(): Promise<void> {
+    const active =
+      this.shadowRoot?.activeElement instanceof HTMLElement
+        ? this.shadowRoot.activeElement
+        : typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    if (active && !active.closest('.card.choice')) {
+      this.targetChoiceReturnFocusEl = active;
+    }
     await this.updateComplete;
     const choiceCard = this.shadowRoot?.querySelector('.card.choice') as HTMLElement | null;
     choiceCard?.scrollIntoView({ block: 'nearest' });
     const firstBtn = choiceCard?.querySelector('sl-button, button') as HTMLElement | null;
     firstBtn?.focus();
   }
+
+  private dismissTargetChoice(restoreFocus = true): void {
+    const returnEl = this.targetChoiceReturnFocusEl;
+    this.targetChoiceReturnFocusEl = null;
+    this.targetChoice = null;
+    if (!restoreFocus) return;
+    void this.updateComplete.then(() => {
+      if (returnEl && returnEl.isConnected) {
+        returnEl.focus();
+        return;
+      }
+      const fallback = this.shadowRoot?.querySelector(
+        '.toolbar sl-button, .toolbar button'
+      ) as HTMLElement | null;
+      fallback?.focus();
+    });
+  }
+
+  private onTargetChoiceKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dismissTargetChoice(true);
+    }
+  };
 
   private async focusSelectionNotice(): Promise<void> {
     await this.updateComplete;
@@ -2433,16 +2475,26 @@ export class ScionHtmlReviewPanel extends LitElement {
   private renderTargetChoice(): TemplateResult | typeof nothing {
     const choice = this.targetChoice;
     if (!choice) return nothing;
+    const isQuoteConsent = Boolean(choice.disclosureQuote);
     return html`
-      <div class="card choice" role="region" aria-label=${choice.heading}>
+      <div
+        class="card choice"
+        role="region"
+        aria-label=${choice.heading}
+        ?data-quote-consent-card=${isQuoteConsent}
+        @keydown=${this.onTargetChoiceKeyDown}
+      >
         <div class="card-head">
           <span class="card-target">${choice.heading}</span>
         </div>
         <p class="notice-msg">${choice.description}</p>
         ${choice.disclosureQuote
-          ? html`<blockquote class="quote-block" data-quote-disclosure-preview>
-              ${choice.disclosureQuote}
-            </blockquote>`
+          ? html`
+              <div class="disclosure-label">Proposed quote to disclose outside the frame:</div>
+              <blockquote class="quote-block" data-quote-disclosure-preview>
+                ${choice.disclosureQuote}
+              </blockquote>
+            `
           : nothing}
         <div class="card-actions">
           ${choice.options.map(
@@ -2450,8 +2502,11 @@ export class ScionHtmlReviewPanel extends LitElement {
               <sl-button
                 size="small"
                 variant="default"
+                ?data-quote-approve=${isQuoteConsent && Boolean(opt.quote)}
+                ?data-quote-decline=${isQuoteConsent && !opt.quote}
                 @click=${() => {
                   this.targetChoice = null;
+                  this.targetChoiceReturnFocusEl = null;
                   void this.composeNewRoot(opt.anchor, opt.badge, opt.quote);
                 }}
               >
@@ -2462,8 +2517,9 @@ export class ScionHtmlReviewPanel extends LitElement {
           <sl-button
             size="small"
             variant="text"
+            ?data-quote-cancel=${isQuoteConsent}
             @click=${() => {
-              this.targetChoice = null;
+              this.dismissTargetChoice(true);
             }}
           >
             Cancel
