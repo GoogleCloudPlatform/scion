@@ -35,6 +35,7 @@ export interface TokenPrefillLabel {
 export interface TokenPrefill {
   boundary: PrefillBoundaryKind;
   project?: string | undefined;
+  projectSpecified?: boolean | undefined;
   scopes: string[];
   name?: string | undefined;
   expiry: string;
@@ -84,7 +85,7 @@ const MAX_PROJECT_PARAM_BYTES = 128;
 
 const LABEL_KEY_PATTERN = /^[a-z][a-z0-9_.-]{0,31}$/;
 const LABEL_VALUE_PATTERN = /^[A-Za-z0-9 _.:/@+=,-]*$/;
-const SCOPE_ID_PATTERN = /^[a-z][a-z0-9_.-]*:[a-z][a-z0-9_.-]*$/;
+const SCOPE_ID_PATTERN = /^[a-z][a-z0-9_.-]*:[A-Za-z][A-Za-z0-9_.-]*$/;
 const UNSAFE_RUNE_PATTERN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 const RESERVED_LABEL_PREFIXES = ['scion.', 'hub.', 'x-'] as const;
@@ -282,11 +283,13 @@ export function parseTokenPrefillFromSearch(search: string): ParsedTokenPrefillR
 
   // project
   let project: string | undefined;
+  let projectSpecified = false;
   const projectRaw = takeSingleValue(params, 'project', drops);
   if (projectRaw !== undefined) {
     if (boundary === 'hub') {
       drops.push('Project ignored for hub boundary');
     } else {
+      projectSpecified = true;
       const trimmed = projectRaw.trim();
       if (
         !trimmed ||
@@ -457,6 +460,7 @@ export function parseTokenPrefillFromSearch(search: string): ParsedTokenPrefillR
     prefill: {
       boundary,
       project,
+      projectSpecified,
       scopes,
       name,
       expiry,

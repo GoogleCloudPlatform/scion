@@ -48,6 +48,7 @@ describe('token-prefill parser and validators', () => {
       expect(prefill).toEqual({
         boundary: 'project',
         project: undefined,
+        projectSpecified: false,
         scopes: [],
         name: undefined,
         expiry: '90',
@@ -225,6 +226,40 @@ describe('token-prefill parser and validators', () => {
     expect(resolvePrefillProject('beta', projects)).toBeNull();
     // Missing -> null
     expect(resolvePrefillProject('missing', projects)).toBeNull();
+  });
+
+  it('accepts mixed-case ASCII action segments in scope IDs via comma-separated and repeated params', () => {
+    const comma = parseTokenPrefillFromSearch('?scopes=group:addMember,group:removeMember');
+    expect(comma.prefill!.scopes).toEqual(['group:addMember', 'group:removeMember']);
+    expect(comma.prefill!.drops).toEqual([]);
+
+    const repeated = parseTokenPrefillFromSearch(
+      '?scopes=group:addMember&scopes=group:removeMember,agent:read'
+    );
+    expect(repeated.prefill!.scopes).toEqual([
+      'group:addMember',
+      'group:removeMember',
+      'agent:read',
+    ]);
+    expect(repeated.prefill!.drops).toEqual([]);
+  });
+
+  it('marks projectSpecified=true even when an explicit project parameter is rejected as invalid', () => {
+    const secretProject = parseTokenPrefillFromSearch(
+      '?project=scion_pat_secret&scopes=agent:list'
+    );
+    expect(secretProject.prefill!.project).toBeUndefined();
+    expect(secretProject.prefill!.projectSpecified).toBe(true);
+    expect(secretProject.prefill!.drops).toContain('Project could not be preselected');
+
+    const emptyProject = parseTokenPrefillFromSearch('?project=&scopes=agent:list');
+    expect(emptyProject.prefill!.project).toBeUndefined();
+    expect(emptyProject.prefill!.projectSpecified).toBe(true);
+    expect(emptyProject.prefill!.drops).toContain('Project could not be preselected');
+
+    const hubWithProject = parseTokenPrefillFromSearch('?boundary=hub&project=my-app');
+    expect(hubWithProject.prefill!.project).toBeUndefined();
+    expect(hubWithProject.prefill!.projectSpecified).toBe(false);
   });
 
   it('validates helper predicates accurately', () => {

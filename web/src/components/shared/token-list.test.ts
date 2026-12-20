@@ -1472,4 +1472,52 @@ describe('scion-token-list — URL prefill (ptone/scion#12193)', () => {
     expect((el as any).prefilledFromLink).toBe(false);
     expect((el as any).prefillDrops).toEqual([]);
   });
+
+  it('does not auto-select sole project or prefill scopes when an explicit project parameter was rejected as invalid', async () => {
+    const soleProject = [{ id: 'proj-only-id', name: 'Only Project', slug: 'only' }];
+    const el = document.createElement('scion-token-list') as InstanceType<typeof ScionTokenList>;
+    el.prefill = {
+      boundary: 'project',
+      project: undefined,
+      projectSpecified: true,
+      scopes: ['agent:read'],
+      expiry: '30',
+      labels: [],
+      drops: ['Project could not be preselected'],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        baseFetch({
+          projects: () => jsonResponse({ projects: soleProject }),
+          scopes: (url) => {
+            if (url.includes('projectId=proj-only-id')) {
+              return jsonResponse(
+                fullEligibleResponse({ kind: 'project', projectId: 'proj-only-id' })
+              );
+            }
+            return jsonResponse(CATALOG_RESPONSE);
+          },
+        })
+      )
+    );
+
+    document.body.appendChild(el);
+    await vi.waitFor(async () => {
+      await el.updateComplete;
+      expect((el as any).createDialogOpen).toBe(true);
+      expect((el as any).prefillDrops.length).toBeGreaterThanOrEqual(2);
+    });
+
+    expect((el as any).createProjectId).toBe('');
+    expect((el as any).createScopes.size).toBe(0);
+    const dropsText = el.shadowRoot!.querySelector(
+      '[data-testid="prefill-drops-notice"]'
+    )!.textContent!;
+    expect(dropsText).toContain('Project could not be preselected');
+    expect(dropsText).toContain(
+      'Dropped prefilled scopes because no project is selected to verify eligibility'
+    );
+  });
 });

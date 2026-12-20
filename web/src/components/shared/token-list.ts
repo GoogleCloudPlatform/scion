@@ -2035,7 +2035,7 @@ export class ScionTokenList extends LitElement {
         } else {
           drops.push('Project could not be preselected');
         }
-      } else if (this.projects.length === 1) {
+      } else if (!prefill.projectSpecified && this.projects.length === 1) {
         projectId = this.projects[0].id;
       }
     }

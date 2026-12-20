@@ -72,6 +72,8 @@ func TestAccessTokenLinkSkill_ScopeVocabularyMatchesRegistry(t *testing.T) {
 	}
 
 	scopeTokenRe := regexp.MustCompile("`([a-z][a-z0-9_]*:[A-Za-z][A-Za-z0-9_]*)`")
+	// Keep in sync with SCOPE_ID_PATTERN in web/src/components/shared/token-prefill.ts.
+	clientScopeIDRe := regexp.MustCompile(`^[a-z][a-z0-9_.-]*:[A-Za-z][A-Za-z0-9_.-]*$`)
 	matches := scopeTokenRe.FindAllStringSubmatch(scopesText, -1)
 	if len(matches) == 0 {
 		t.Fatalf("no scope tokens found in references/scopes.md")
@@ -86,6 +88,9 @@ func TestAccessTokenLinkSkill_ScopeVocabularyMatchesRegistry(t *testing.T) {
 		seen[id] = true
 		if !validOptions[id] {
 			t.Errorf("references/scopes.md references unknown or unoffered UAT scope/alias %q", id)
+		}
+		if !clientScopeIDRe.MatchString(id) {
+			t.Errorf("references/scopes.md scope/alias %q does not match client SCOPE_ID_PATTERN", id)
 		}
 	}
 
