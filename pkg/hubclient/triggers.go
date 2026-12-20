@@ -93,6 +93,15 @@ type TriggerService interface {
 
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
+
+	// GetChatSources returns the project's chat trigger source enablement status.
+	GetChatSources(ctx context.Context) (*ChatTriggerSources, error)
+
+	// PutChatSources replaces the project's chat trigger source flags (group and direct).
+	PutChatSources(ctx context.Context, req PutChatTriggerSourcesRequest) (*ChatTriggerSources, error)
+
+	// DeleteChatSources disables both group and direct chat trigger sources for the project.
+	DeleteChatSources(ctx context.Context) (*ChatTriggerSources, error)
 }
 
 // TriggerEventService handles read-only trigger event operations scoped to a project.
