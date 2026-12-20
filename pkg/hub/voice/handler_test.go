@@ -894,6 +894,73 @@ func TestVoiceWS_LimitsAndBounds(t *testing.T) {
 		expectCloseCode(t, conn, websocket.ClosePolicyViolation)
 	})
 
+	t.Run("mismatched_input_end_keeps_utterance_cap_armed", func(t *testing.T) {
+		deps := newFakeDeps()
+		cfg := DefaultConfig()
+		cfg.MaxUtteranceBytes = 100
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V:          voiceproto.ProtocolVersion,
+			Type:       voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI,
+			Audio:      voiceproto.DefaultAudioFormat(),
+		})
+		ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputStart,
+			Epoch:       ready.Epoch,
+			UtteranceID: "utt-real",
+			StreamID:    1,
+			Trigger:     voiceproto.TriggerPTT,
+			Audio:       voiceproto.DefaultAudioFormat(),
+		})
+
+		// First 60 bytes are within the 100-byte cap.
+		bin1, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version:  voiceproto.ProtocolVersion,
+			Kind:     voiceproto.FrameKindInput,
+			StreamID: 1,
+			Epoch:    ready.Epoch,
+			Sequence: 0,
+			Payload:  make([]byte, 60),
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin1); err != nil {
+			t.Fatalf("WriteMessage(bin1): %v", err)
+		}
+
+		// Mismatched input.end must NOT reset utterance accounting while utt-real remains open.
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputEnd,
+			Epoch:       ready.Epoch,
+			UtteranceID: "utt-wrong",
+			StreamID:    99,
+			Disposition: voiceproto.InputDispositionDiscard,
+			Reason:      voiceproto.InputEndCancel,
+		})
+
+		// Next 60 bytes on stream 1 push cumulative total to 120 > 100 -> must close 1008.
+		bin2, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version:  voiceproto.ProtocolVersion,
+			Kind:     voiceproto.FrameKindInput,
+			StreamID: 1,
+			Epoch:    ready.Epoch,
+			Sequence: 1,
+			Payload:  make([]byte, 60),
+		})
+		_ = conn.WriteMessage(websocket.BinaryMessage, bin2)
+		expectCloseCode(t, conn, websocket.ClosePolicyViolation)
+	})
+
 	t.Run("control_rate_limit_1008", func(t *testing.T) {
 		deps := newFakeDeps()
 		cfg := DefaultConfig()

@@ -253,6 +253,13 @@ func (s *Session) Generation() uint64 {
 	return s.generation
 }
 
+// HasActiveInput reports whether an input utterance stream is currently open.
+func (s *Session) HasActiveInput() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeInput != nil
+}
+
 // OutboundMessages returns a snapshot of all control messages emitted by the Hub.
 func (s *Session) OutboundMessages() []Message {
 	s.mu.Lock()

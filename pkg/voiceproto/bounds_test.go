@@ -254,3 +254,78 @@ func TestSession_HandleInputFrameAndDrainOutbound(t *testing.T) {
 		t.Fatal("expected pending reply-3 to be retained")
 	}
 }
+
+func TestSimulator_HistoryBounds(t *testing.T) {
+	ctx := context.Background()
+
+	// Explicit small cap bounds both SimDispatcher and SimProvider history.
+	disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "sim-agent", Project: "sim-project", Allowed: true}})
+	disp.SetMaxHistory(5)
+	prov := NewSimProvider()
+	prov.SetMaxHistory(5)
+
+	for i := range 20 {
+		reqID := fmt.Sprintf("req-%02d", i)
+		rec, err := disp.Dispatch(ctx, DispatchRequest{
+			RequestID:   reqID,
+			TargetHint:  "sim-agent",
+			ProjectHint: "sim-project",
+			Body:        "hello",
+		})
+		if err != nil {
+			t.Fatalf("Dispatch(%s): %v", reqID, err)
+		}
+		if _, err := prov.RespondToReceipt(ctx, fmt.Sprintf("call-%02d", i), ToolResultMessage{
+			V:         ProtocolVersion,
+			Type:      TypeToolResult,
+			Epoch:     1,
+			RequestID: reqID,
+			Outcome:   rec.Outcome,
+			MessageID: rec.MessageID,
+			Recipient: rec.Recipient,
+			Project:   rec.Project,
+		}); err != nil {
+			t.Fatalf("RespondToReceipt(%s): %v", reqID, err)
+		}
+	}
+
+	if got := len(disp.SentDMs()); got != 5 {
+		t.Fatalf("len(SentDMs) = %d, want 5", got)
+	}
+	if disp.SentDMs()[0].RequestID != "req-15" || disp.SentDMs()[4].RequestID != "req-19" {
+		t.Fatalf("SentDMs retained range = [%s..%s], want [req-15..req-19]", disp.SentDMs()[0].RequestID, disp.SentDMs()[4].RequestID)
+	}
+	disp.mu.Lock()
+	byReqLen := len(disp.byRequestID)
+	countsLen := len(disp.dispatchCallCounts)
+	orderLen := len(disp.requestOrder)
+	disp.mu.Unlock()
+	if byReqLen != 5 || countsLen != 5 || orderLen != 5 {
+		t.Fatalf("dispatcher map/order sizes = (%d, %d, %d), want (5, 5, 5)", byReqLen, countsLen, orderLen)
+	}
+
+	prov.mu.Lock()
+	obsLen := len(prov.receiptsObserved)
+	firstObs := prov.receiptsObserved[0].RequestID
+	lastObs := prov.receiptsObserved[obsLen-1].RequestID
+	prov.mu.Unlock()
+	if obsLen != 5 || firstObs != "req-15" || lastObs != "req-19" {
+		t.Fatalf("provider receiptsObserved = len %d [%s..%s], want len 5 [req-15..req-19]", obsLen, firstObs, lastObs)
+	}
+
+	// DefaultMaxSimHistory applies without explicit SetMaxHistory call.
+	defDisp := NewSimDispatcher([]DirectoryAgent{{AgentID: "sim-agent", Project: "sim-project", Allowed: true}})
+	for i := range DefaultMaxSimHistory + 40 {
+		if _, err := defDisp.Dispatch(ctx, DispatchRequest{
+			RequestID:   fmt.Sprintf("def-%04d", i),
+			TargetHint:  "sim-agent",
+			ProjectHint: "sim-project",
+			Body:        "hello",
+		}); err != nil {
+			t.Fatalf("default Dispatch(%d): %v", i, err)
+		}
+	}
+	if got := len(defDisp.SentDMs()); got != DefaultMaxSimHistory {
+		t.Fatalf("default len(SentDMs) = %d, want %d", got, DefaultMaxSimHistory)
+	}
+}

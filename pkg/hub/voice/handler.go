@@ -458,11 +458,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						return
 					}
 				}
-				utterance.Reset()
 				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
+					if !rec.Session.HasActiveInput() {
+						utterance.Reset()
+					}
 					_ = flushOutbound(rec.Session)
 					continue
 				}
+				utterance.Reset()
 
 			case voiceproto.PlaybackAckMessage:
 				_ = rec.Session.HandlePlaybackAck(connCtx, m)

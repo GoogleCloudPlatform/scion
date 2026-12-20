@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -234,5 +235,73 @@ func TestVoiceWS_ExcludedFromPublicIngressAndContentHost(t *testing.T) {
 	}
 	if servesOnContentHost(req) {
 		t.Fatal("/api/v1/voice/ws must never match contentHostRouteFamilies")
+	}
+}
+
+func TestVoiceDeps_ExternalBearerTokenExpiryPropagated(t *testing.T) {
+	kp := newGCVTestKeyPair("voice-eb-kid")
+	endpoints := newTestEndpoints(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(gcvJWKSJSON(kp))
+		}),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected tokeninfo call") }),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected userinfo call") }),
+	)
+	defer endpoints.close()
+
+	userStore := newFakeUserStore()
+	extStore := newMemExtIDStore()
+	resolver := NewGoogleIdentityResolver(userStore, extStore, alwaysAuthorized, nil, slog.Default())
+	cfg := newExternalBearerConfig(t, newTestValidator(endpoints), resolver)
+
+	wantExp := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	claims := validIDTokenClaims()
+	claims["aud"] = externalBearerTestAudience
+	claims["exp"] = wantExp.Unix()
+	token := signIDToken(kp, claims)
+
+	srv := &Server{}
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	deps := voiceDeps{s: srv}
+
+	var capturedExp time.Time
+	var capturedHasExp bool
+	var capturedAdmit hubvoice.AdmitResult
+	handlerReached := false
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerReached = true
+		capturedExp, capturedHasExp = authctx.TokenExpiry(r.Context())
+		capturedAdmit = deps.AdmitRequest(r)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/voice/ws", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	if handled := serveExternalBearer(rec, req, next, req.Context(), token, cfg, slog.Default()); !handled {
+		t.Fatal("expected serveExternalBearer to handle valid Google ID token")
+	}
+	if !handlerReached {
+		t.Fatalf("downstream handler not reached (status=%d body=%s)", rec.Code, rec.Body.String())
+	}
+	if !capturedHasExp || !capturedExp.Equal(wantExp) {
+		t.Fatalf("authctx.TokenExpiry = (%v, %v), want (%v, true)", capturedExp, capturedHasExp, wantExp)
+	}
+	if capturedAdmit.Status != http.StatusOK {
+		t.Fatalf("AdmitRequest status = %d, want 200", capturedAdmit.Status)
+	}
+	if !capturedAdmit.Snapshot.HasTokenExpiry || !capturedAdmit.Snapshot.TokenExpiry.Equal(wantExp) {
+		t.Fatalf("AuthSnapshot token expiry = (%v, %v), want (%v, true)", capturedAdmit.Snapshot.TokenExpiry, capturedAdmit.Snapshot.HasTokenExpiry, wantExp)
+	}
+	if got := deps.RecheckStanding(context.Background(), capturedAdmit.Snapshot); got != hubvoice.StandingAllowed {
+		t.Fatalf("RecheckStanding(before expiry) = %v, want StandingAllowed", got)
+	}
+
+	expiredSnap := capturedAdmit.Snapshot
+	expiredSnap.TokenExpiry = time.Now().Add(-time.Second)
+	if got := deps.RecheckStanding(context.Background(), expiredSnap); got != hubvoice.StandingTokenExpired {
+		t.Fatalf("RecheckStanding(after expiry) = %v, want StandingTokenExpired", got)
 	}
 }

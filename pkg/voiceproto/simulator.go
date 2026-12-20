@@ -109,6 +109,10 @@ type SentDM struct {
 	Body      string
 }
 
+// DefaultMaxSimHistory bounds in-memory history retained by SimDispatcher and
+// SimProvider so long-lived simulator sessions cannot grow unboundedly.
+const DefaultMaxSimHistory = 256
+
 // SimDispatcher is a deterministic, in-memory Hub dispatcher for CI and unit tests.
 // It supports clear, ambiguous, denied, and unknown outcomes, plus strict
 // idempotency by RequestID.
@@ -116,12 +120,14 @@ type SimDispatcher struct {
 	mu                 sync.Mutex
 	agents             []DirectoryAgent
 	byRequestID        map[string]DispatchReceipt
+	requestOrder       []string
 	unknownRequests    map[string]DispatchRequest
 	sentDMs            []SentDM
 	nextMsgSeq         int
 	forceUnknownByReq  map[string]bool
 	reconcileAsByReq   map[string]DispatchReceipt
 	dispatchCallCounts map[string]int
+	maxHistory         int
 }
 
 // NewSimDispatcher creates a deterministic dispatcher populated with the given agents.
@@ -135,7 +141,20 @@ func NewSimDispatcher(agents []DirectoryAgent) *SimDispatcher {
 		forceUnknownByReq:  make(map[string]bool),
 		reconcileAsByReq:   make(map[string]DispatchReceipt),
 		dispatchCallCounts: make(map[string]int),
+		maxHistory:         DefaultMaxSimHistory,
 	}
+}
+
+// SetMaxHistory overrides the maximum retained request and DM history entries.
+// Values <= 0 reset to DefaultMaxSimHistory.
+func (d *SimDispatcher) SetMaxHistory(n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if n <= 0 {
+		n = DefaultMaxSimHistory
+	}
+	d.maxHistory = n
+	d.pruneHistoryLocked()
 }
 
 // ForceUnknown configures the dispatcher to return ToolOutcomeUnknown for a given
@@ -175,8 +194,9 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 			Project:   req.ProjectHint,
 			Reason:    "hub delivery status unknown; pending reconciliation",
 		}
-		d.byRequestID[req.RequestID] = rec
+		d.recordReceiptLocked(req.RequestID, rec)
 		d.unknownRequests[req.RequestID] = req
+		d.pruneHistoryLocked()
 		return rec, nil
 	}
 
@@ -189,7 +209,7 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 			Project:   req.ProjectHint,
 			Reason:    fmt.Sprintf("no accessible agent matched %q", req.TargetHint),
 		}
-		d.byRequestID[req.RequestID] = rec
+		d.recordReceiptLocked(req.RequestID, rec)
 		return rec, nil
 	}
 
@@ -208,7 +228,7 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 			Candidates: cands,
 			Reason:     "multiple matching agents; clarification required",
 		}
-		d.byRequestID[req.RequestID] = rec
+		d.recordReceiptLocked(req.RequestID, rec)
 		return rec, nil
 	}
 
@@ -221,13 +241,13 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 			Project:   target.Project,
 			Reason:    fmt.Sprintf("permission denied for %s in project %s", target.AgentID, target.Project),
 		}
-		d.byRequestID[req.RequestID] = rec
+		d.recordReceiptLocked(req.RequestID, rec)
 		return rec, nil
 	}
 
 	d.nextMsgSeq++
 	msgID := fmt.Sprintf("msg_sim_%04d", d.nextMsgSeq)
-	d.sentDMs = append(d.sentDMs, SentDM{
+	d.appendSentDMLocked(SentDM{
 		RequestID: req.RequestID,
 		MessageID: msgID,
 		Recipient: target.AgentID,
@@ -241,7 +261,7 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 		Recipient: target.AgentID,
 		Project:   target.Project,
 	}
-	d.byRequestID[req.RequestID] = rec
+	d.recordReceiptLocked(req.RequestID, rec)
 	return rec, nil
 }
 
@@ -268,7 +288,7 @@ func (d *SimDispatcher) Reconcile(_ context.Context, requestID string) (Dispatch
 			resolved.MessageID = fmt.Sprintf("msg_sim_%04d", d.nextMsgSeq)
 		}
 		req := d.unknownRequests[requestID]
-		d.sentDMs = append(d.sentDMs, SentDM{
+		d.appendSentDMLocked(SentDM{
 			RequestID: requestID,
 			MessageID: resolved.MessageID,
 			Recipient: resolved.Recipient,
@@ -278,6 +298,46 @@ func (d *SimDispatcher) Reconcile(_ context.Context, requestID string) (Dispatch
 	}
 	d.byRequestID[requestID] = resolved
 	return resolved, nil
+}
+
+func (d *SimDispatcher) recordReceiptLocked(requestID string, rec DispatchReceipt) {
+	if _, exists := d.byRequestID[requestID]; !exists {
+		d.requestOrder = append(d.requestOrder, requestID)
+	}
+	d.byRequestID[requestID] = rec
+	d.pruneHistoryLocked()
+}
+
+func (d *SimDispatcher) appendSentDMLocked(dm SentDM) {
+	d.sentDMs = append(d.sentDMs, dm)
+	if d.maxHistory > 0 && len(d.sentDMs) > d.maxHistory {
+		drop := len(d.sentDMs) - d.maxHistory
+		copy(d.sentDMs, d.sentDMs[drop:])
+		d.sentDMs = d.sentDMs[:d.maxHistory]
+	}
+}
+
+func (d *SimDispatcher) pruneHistoryLocked() {
+	if d.maxHistory <= 0 {
+		return
+	}
+	if len(d.requestOrder) > d.maxHistory {
+		drop := len(d.requestOrder) - d.maxHistory
+		for _, oldID := range d.requestOrder[:drop] {
+			delete(d.byRequestID, oldID)
+			delete(d.unknownRequests, oldID)
+			delete(d.dispatchCallCounts, oldID)
+			delete(d.forceUnknownByReq, oldID)
+			delete(d.reconcileAsByReq, oldID)
+		}
+		copy(d.requestOrder, d.requestOrder[drop:])
+		d.requestOrder = d.requestOrder[:d.maxHistory]
+	}
+	if len(d.sentDMs) > d.maxHistory {
+		drop := len(d.sentDMs) - d.maxHistory
+		copy(d.sentDMs, d.sentDMs[drop:])
+		d.sentDMs = d.sentDMs[:d.maxHistory]
+	}
 }
 
 // SentDMs returns a copy of all logical DMs persisted by the dispatcher.
@@ -338,6 +398,7 @@ type SimProvider struct {
 	nextToolCallSeq  int
 	toolCallsCreated int
 	receiptsObserved []ToolResultMessage
+	maxHistory       int
 }
 
 // NewSimProvider creates a deterministic provider simulator.
@@ -345,6 +406,23 @@ func NewSimProvider() *SimProvider {
 	return &SimProvider{
 		routes:           make(map[string]ProviderToolCall),
 		failSpeechForRef: make(map[string]error),
+		maxHistory:       DefaultMaxSimHistory,
+	}
+}
+
+// SetMaxHistory overrides the maximum number of observed receipts retained in memory.
+// Values <= 0 reset to DefaultMaxSimHistory.
+func (p *SimProvider) SetMaxHistory(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n <= 0 {
+		n = DefaultMaxSimHistory
+	}
+	p.maxHistory = n
+	if len(p.receiptsObserved) > p.maxHistory {
+		drop := len(p.receiptsObserved) - p.maxHistory
+		copy(p.receiptsObserved, p.receiptsObserved[drop:])
+		p.receiptsObserved = p.receiptsObserved[:p.maxHistory]
 	}
 }
 
@@ -411,6 +489,11 @@ func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (Pr
 func (p *SimProvider) RespondToReceipt(_ context.Context, _ string, receipt ToolResultMessage) (SpokenResponse, error) {
 	p.mu.Lock()
 	p.receiptsObserved = append(p.receiptsObserved, receipt)
+	if p.maxHistory > 0 && len(p.receiptsObserved) > p.maxHistory {
+		drop := len(p.receiptsObserved) - p.maxHistory
+		copy(p.receiptsObserved, p.receiptsObserved[drop:])
+		p.receiptsObserved = p.receiptsObserved[:p.maxHistory]
+	}
 	p.mu.Unlock()
 
 	switch receipt.Outcome {

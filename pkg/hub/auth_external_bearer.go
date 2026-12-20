@@ -22,11 +22,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -185,8 +187,9 @@ func (k externalBearerKind) metricLabel() ExternalBearerKind {
 // before classification succeeds, or before the validated identity's
 // IsServiceAccount is known, records unknown rather than guessing.
 type externalBearerAttempt struct {
-	kind      ExternalBearerKind
-	principal ExternalBearerPrincipal
+	kind        ExternalBearerKind
+	principal   ExternalBearerPrincipal
+	tokenExpiry time.Time
 }
 
 // recordExternalBearer records one external-bearer outcome, nil-safe against
@@ -364,6 +367,9 @@ func serveExternalBearer(w http.ResponseWriter, r *http.Request, next http.Handl
 	ctx = contextWithIdentity(ctx, user)
 	ctx = contextWithCredentialContext(ctx, credentialContextForIdentity(user))
 	ctx = contextWithAuthType(ctx, AuthTypeExternalBearer)
+	if !attempt.tokenExpiry.IsZero() {
+		ctx = authctx.WithTokenExpiry(ctx, attempt.tokenExpiry)
+	}
 	if cfg.Debug {
 		log.Debug("External bearer authenticated", "user_id", user.ID())
 	}
@@ -455,6 +461,9 @@ func authenticateExternalBearer(ctx context.Context, r *http.Request, token stri
 		attempt.principal = ExternalBearerPrincipalServiceAccount
 	} else {
 		attempt.principal = ExternalBearerPrincipalUser
+	}
+	if !id.UpstreamExpiry.IsZero() {
+		attempt.tokenExpiry = id.UpstreamExpiry
 	}
 
 	policy := ResolvePolicy{}
