@@ -201,6 +201,10 @@ type BrokerCapabilities struct {
 	// parameter and retains agent files with 409 capture_pending when
 	// unshipped trajectory capture remains (ptone/scion#10610).
 	CaptureHold bool `json:"captureHold,omitempty"`
+	// StartEnvGather indicates this broker supports live env-gather evaluation
+	// (gatherEnv, checkEnvOnly, availableAsNeededKeys) on POST /start and
+	// POST /restart (ptone/scion#6101, ptone/scion#6109).
+	StartEnvGather bool `json:"startEnvGather,omitempty"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.

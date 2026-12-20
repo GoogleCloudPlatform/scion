@@ -413,6 +413,8 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			caps.GitSSHKey = true
 		case "capturehold", "capture_hold":
 			caps.CaptureHold = true
+		case "startenvgather", "start_env_gather":
+			caps.StartEnvGather = true
 		}
 	}
 	return caps

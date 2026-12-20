@@ -208,6 +208,20 @@ func (d *HTTPAgentDispatcher) sendStart(ctx context.Context, agent *store.Agent,
 	return d.client.StartAgent(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 }
 
+// sendStartWithGather seals resolvedEnv, initFirewall policy, and Hub identity
+// and sends the start with env-gather / check-env-only support when the client
+// implements startEnvGatherBrokerClient (ptone/scion#6101, ptone/scion#6109).
+func (d *HTTPAgentDispatcher) sendStartWithGather(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	if gc, ok := d.client.(startEnvGatherBrokerClient); ok {
+		sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
+		d.sealStartInitFirewall(&extras)
+		sealStartHubIdentity(&extras)
+		return gc.StartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	}
+	resp, err := d.sendStart(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	return resp, nil, err
+}
+
 // sendRestart seals resolvedEnv, initFirewall policy, and Hub identity and
 // sends the restart.
 func (d *HTTPAgentDispatcher) sendRestart(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, error) {

@@ -195,6 +195,7 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		GitSSHKey:                    c.GitSSHKey,
 		SCMSkillProviders:            append([]string(nil), c.SCMSkillProviders...),
 		CaptureHold:                  c.CaptureHold,
+		StartEnvGather:               c.StartEnvGather,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
 	}

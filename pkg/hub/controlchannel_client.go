@@ -113,6 +113,13 @@ func (c *ControlChannelBrokerClient) CreateAgent(ctx context.Context, brokerID, 
 
 // StartAgent starts an agent via control channel.
 func (c *ControlChannelBrokerClient) StartAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, error) {
+	extras.GatherEnv = false
+	extras.CheckEnvOnly = false
+	resp, _, err := c.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	return resp, err
+}
+
+func (c *ControlChannelBrokerClient) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	_ = brokerEndpoint
 	path := fmt.Sprintf("/api/v1/agents/%s/start", url.PathEscape(agentID))
 	if projectID != "" {
@@ -168,21 +175,28 @@ func (c *ControlChannelBrokerClient) StartAgent(ctx context.Context, brokerID, b
 		var err error
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal request: %w (%w)", err, errStartRequestNotSent)
+			return nil, nil, fmt.Errorf("failed to marshal request: %w (%w)", err, errStartRequestNotSent)
 		}
 	}
 
 	resp, err := c.doRequest(ctx, brokerID, "POST", path, "", body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var result RemoteAgentResponse
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, nil
+	if !extras.GatherEnv && !extras.CheckEnvOnly {
+		var result RemoteAgentResponse
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, nil, nil
+		}
+		return &result, nil, nil
 	}
 
-	return &result, nil
+	agentResp, envReqs, err := decodeStartGatherResponse(resp.Body, extras.GatherEnv, extras.CheckEnvOnly)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to decode start gather response: %w", err)
+	}
+	return agentResp, envReqs, nil
 }
 
 // StopAgent stops an agent via control channel.
@@ -960,6 +974,21 @@ func (c *HybridBrokerClient) StartAgent(ctx context.Context, brokerID, brokerEnd
 		return c.httpClient.StartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 	default:
 		return nil, ErrLifecycleDeferred
+	}
+}
+
+func (c *HybridBrokerClient) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	case routeHTTP:
+		if gc, ok := c.httpClient.(startEnvGatherBrokerClient); ok {
+			return gc.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		}
+		resp, err := c.httpClient.StartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		return resp, nil, err
+	default:
+		return nil, nil, ErrLifecycleDeferred
 	}
 }
 

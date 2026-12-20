@@ -291,7 +291,39 @@ func (t *brokerHTTPTransport) CreateAgent(ctx context.Context, brokerID, brokerE
 	return &result, nil
 }
 
+// decodeStartGatherResponse disambiguates HTTP 202 Accepted payloads from
+// broker POST /start and POST /restart when GatherEnv or CheckEnvOnly was sent
+// (ptone/scion#6101, ptone/scion#6109).
+func decodeStartGatherResponse(body []byte, gatherEnv, checkEnvOnly bool) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	if checkEnvOnly {
+		var envReqs RemoteEnvRequirementsResponse
+		if err := json.Unmarshal(body, &envReqs); err != nil {
+			return nil, nil, err
+		}
+		return nil, &envReqs, nil
+	}
+	var agentResp RemoteAgentResponse
+	agentErr := json.Unmarshal(body, &agentResp)
+	if gatherEnv {
+		var envReqs RemoteEnvRequirementsResponse
+		if envErr := json.Unmarshal(body, &envReqs); envErr == nil && len(envReqs.Needs) > 0 && agentResp.Agent == nil && !agentResp.LaunchPending {
+			return nil, &envReqs, nil
+		}
+	}
+	if agentErr != nil {
+		return nil, nil, agentErr
+	}
+	return &agentResp, nil, nil
+}
+
 func (t *brokerHTTPTransport) StartAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, error) {
+	extras.GatherEnv = false
+	extras.CheckEnvOnly = false
+	resp, _, err := t.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	return resp, err
+}
+
+func (t *brokerHTTPTransport) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/start", strings.TrimSuffix(brokerEndpoint, "/"), url.PathEscape(agentID))
 	if projectID != "" {
 		endpoint += "?projectId=" + url.QueryEscape(projectID)
@@ -345,24 +377,36 @@ func (t *brokerHTTPTransport) StartAgent(ctx context.Context, brokerID, brokerEn
 		var err error
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal request: %w (%w)", err, errStartRequestNotSent)
+			return nil, nil, fmt.Errorf("failed to marshal request: %w (%w)", err, errStartRequestNotSent)
 		}
 	}
 
 	resp, err := t.doRequest(ctx, brokerID, http.MethodPost, endpoint, body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return nil, brokerHTTPError(brokerID, resp)
+		return nil, nil, brokerHTTPError(brokerID, resp)
 	}
 
-	var result RemoteAgentResponse
-	if err := t.decodeResponseWithSnippet(brokerID, resp, &result); err != nil {
-		return nil, err
+	if !extras.GatherEnv && !extras.CheckEnvOnly {
+		var result RemoteAgentResponse
+		if err := t.decodeResponseWithSnippet(brokerID, resp, &result); err != nil {
+			return nil, nil, err
+		}
+		return &result, nil, nil
 	}
-	return &result, nil
+
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+	agentResp, envReqs, err := decodeStartGatherResponse(rawBody, extras.GatherEnv, extras.CheckEnvOnly)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return agentResp, envReqs, nil
 }
 
 func (t *brokerHTTPTransport) StopAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, runID string) error {

@@ -501,6 +501,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			SCMSkillProviders: SCMSkillProviders(),
 			// Custody hold on captureHold deletes (ptone/scion#10610).
 			CaptureHold: true,
+			// Live env-gather evaluation on POST /start and POST /restart (ptone/scion#6101, ptone/scion#6109).
+			StartEnvGather: true,
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),
@@ -1510,11 +1512,6 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 	var hydratedTemplatePath, hydratedHCPath string
 	var tplHydrated, hcHydrated bool
 	if req.GatherEnv && !req.NoAuth && !isShellCreateRequest(req) {
-		// Build a preliminary merged env for env-gather evaluation. Shared
-		// with extractRequiredEnvKeys's own requestEnv so both checks start
-		// from the identical presence-aware base (see buildRequestEnv).
-		env := buildRequestEnv(req)
-
 		// Hydrate a Hub-managed template before extracting required keys.
 		// launch's own dispatch path (start_context.go) does the same
 		// hydration and replaces opts.Template with the result before
@@ -1579,7 +1576,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		required, secretInfo, alternatives, settingsEnv, hostedErr := s.extractRequiredEnvKeysChecked(req, hydratedTemplatePath, hydratedHCPath)
+		envResp, hostedErr := s.evaluateEnvRequirements(req, attemptKey, hydratedTemplatePath, hydratedHCPath)
 		// A member-written harness config refused on a hosted broker is
 		// answered before any of its env is evaluated against this host.
 		if re, ok := hostedConfigRefusalFrom(hostedErr); ok {
@@ -1587,115 +1584,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeHostedConfigRefusalDetails(w, re, nil)
 			return
 		}
-		// Fold in the settings/harness-config-directory env
-		// extractRequiredEnvKeys resolved (its withDir, minus whatever
-		// requestEnv already decided — see settingsEnvSatisfied there), but
-		// only to fill genuine gaps: env above is requestEnv, which already
-		// reflects what outranks settings/dir for the pod, so an existing
-		// entry — even an empty one — must not be overwritten here.
-		for k, v := range settingsEnv {
-			if _, exists := env[k]; !exists {
-				env[k] = v
-			}
-		}
-		if s.config.Debug {
-			s.envSecretLog.Debug("Env-gather: evaluating env completeness",
-				"gatherEnv", req.GatherEnv,
-				"projectPath", req.ProjectPath,
-				"requiredKeys", len(required),
-				"required", required,
-			)
-		}
-		if len(required) > 0 {
-			// Build lookup set of keys satisfied by resolved secrets
-			secretTargets := make(map[string]struct{})
-			for _, s := range req.ResolvedSecrets {
-				if s.Type == "environment" || s.Type == "" {
-					target := s.Target
-					if target == "" {
-						target = s.Name
-					}
-					if target != "" {
-						secretTargets[target] = struct{}{}
-					}
-				}
-				if s.Type == "file" {
-					secretTargets[s.Name] = struct{}{}
-				}
-			}
-
-			if s.config.Debug {
-				targetKeys := make([]string, 0, len(secretTargets))
-				for k := range secretTargets {
-					targetKeys = append(targetKeys, k)
-				}
-				s.envSecretLog.Debug("Env-gather: resolved secret targets available",
-					"secretTargetKeys", targetKeys,
-					"resolvedSecretsCount", len(req.ResolvedSecrets),
-				)
-			}
-
-			var hubHas, needs []string
-			for _, key := range required {
-				val, hasVal := env[key]
-				if hasVal && val != "" {
-					hubHas = append(hubHas, key)
-				} else if _, fromSecret := secretTargets[key]; fromSecret {
-					hubHas = append(hubHas, key)
-				} else {
-					needs = append(needs, key)
-				}
-			}
-
-			if len(needs) > 0 {
-				if s.config.Debug {
-					s.envSecretLog.Debug("Env-gather: returning 202 with requirements",
-						"required", required,
-						"hubHas", hubHas,
-						"needs", needs,
-					)
-				}
-
-				// Build SecretInfo for needed keys only
-				var respSecretInfo map[string]api.SecretKeyInfo
-				for _, key := range needs {
-					if info, ok := secretInfo[key]; ok {
-						if respSecretInfo == nil {
-							respSecretInfo = make(map[string]api.SecretKeyInfo)
-						}
-						respSecretInfo[key] = info
-					}
-				}
-
-				// Build alternatives for needed keys only
-				var respAlternatives map[string][]string
-				for _, key := range needs {
-					if alts, ok := alternatives[key]; ok {
-						if respAlternatives == nil {
-							respAlternatives = make(map[string][]string)
-						}
-						respAlternatives[key] = alts
-					}
-				}
-
-				resp := EnvRequirementsResponse{
-					AgentID:      attemptKey,
-					Required:     required,
-					HubHas:       hubHas,
-					Needs:        needs,
-					SecretInfo:   respSecretInfo,
-					Alternatives: respAlternatives,
-				}
-				writeJSON(w, http.StatusAccepted, resp)
-				return
-			}
-
-			if s.config.Debug {
-				s.envSecretLog.Debug("Env-gather: all required keys satisfied, proceeding with start",
-					"required", required,
-					"hubHas", hubHas,
-				)
-			}
+		if envResp != nil && len(envResp.Needs) > 0 {
+			writeJSON(w, http.StatusAccepted, *envResp)
+			return
 		}
 	}
 
@@ -4207,6 +4098,13 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		WakeReadyHoldSeconds   int                   `json:"wakeReadyHoldSeconds,omitempty"`
 		InitFirewall           *RemoteInitFirewall   `json:"initFirewall,omitempty"`
 		AppSnapshot            *api.AppSnapshotMount `json:"appSnapshot,omitempty"`
+		// GatherEnv asks the broker to evaluate required env completeness and
+		// return 202 EnvRequirementsResponse when required keys are missing,
+		// before touching the container or agent dir (ptone/scion#6101).
+		GatherEnv bool `json:"gatherEnv,omitempty"`
+		// AvailableAsNeededKeys lists authorized as_needed env/secret target
+		// names the Hub can resolve in pass 2, for broker auth auto-detection.
+		AvailableAsNeededKeys []string `json:"availableAsNeededKeys,omitempty"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := readJSONWithLimit(w, r, defaultMaxJSONBodyBytes, &startReq); err != nil {
@@ -4600,6 +4498,54 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		if err := s.checkHostedRequestConfig(func() string { return resolvedRuntimeType }, startReq.InlineConfig); err != nil {
 			span.SetStatus(codes.Error, hostedguard.ErrorCode)
 			writeHostedConfigRefusal(w, err)
+			return
+		}
+	}
+
+	// Live env-gather evaluation (ptone/scion#6101): runs after all admission
+	// guards and before stopping any previous runtime container, mutating
+	// scion-agent.json, or starting the agent.
+	if startReq.GatherEnv && !startReq.NoAuth {
+		envResp, gatherErr := s.evaluateStartEnvGather(ctx, startEnvGatherInput{
+			AgentID:               id,
+			ProjectID:             projectID,
+			ProjectPath:           opts.ProjectPath,
+			Profile:               opts.Profile,
+			RuntimeType:           resolvedRuntimeType,
+			SharedWorkspace:       opts.SharedWorkspace,
+			NoAuth:                startReq.NoAuth,
+			AvailableAsNeededKeys: startReq.AvailableAsNeededKeys,
+			ResolvedEnv:           opts.Env,
+			ResolvedSecrets:       opts.ResolvedSecrets,
+			InlineConfig:          startReq.InlineConfig,
+			HarnessConfig:         startReq.HarnessConfig,
+			HarnessConfigID:       startReq.HarnessConfigID,
+			HarnessConfigHash:     startReq.HarnessConfigHash,
+			TemplateName:          startReq.TemplateName,
+			TemplateID:            startReq.TemplateID,
+			TemplateHash:          startReq.TemplateHash,
+			StartOpts:             opts,
+		})
+		if gatherErr != nil {
+			if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
+				return
+			}
+			if re, ok := hostedConfigRefusalFrom(gatherErr); ok {
+				span.SetStatus(codes.Error, hostedguard.ErrorCode)
+				writeHostedConfigRefusalDetails(w, re, nil)
+				return
+			}
+			if errors.Is(gatherErr, config.ErrAgentStateDirUnavailable) {
+				span.SetStatus(codes.Error, gatherErr.Error())
+				writeError(w, http.StatusConflict, ErrCodeConflict, gatherErr.Error(), nil)
+				return
+			}
+			span.SetStatus(codes.Error, gatherErr.Error())
+			RuntimeError(w, gatherErr.Error())
+			return
+		}
+		if envResp != nil && len(envResp.Needs) > 0 {
+			writeJSON(w, http.StatusAccepted, *envResp)
 			return
 		}
 	}
@@ -7841,6 +7787,246 @@ func buildRequestEnv(req CreateAgentRequest) map[string]string {
 		}
 	}
 	return env
+}
+
+// evaluateEnvRequirements runs extractRequiredEnvKeysChecked and computes the
+// EnvRequirementsResponse (Required, HubHas, Needs, SecretInfo, Alternatives)
+// shared by createAgent, startAgent, and restartAgent (ptone/scion#6101).
+// A non-nil error is returned only when hosted-broker harness-config policy
+// refuses a member-written harness config.
+func (s *Server) evaluateEnvRequirements(req CreateAgentRequest, attemptKey, hydratedTemplatePath, hydratedHCPath string) (*EnvRequirementsResponse, error) {
+	// Build a preliminary merged env for env-gather evaluation. Shared
+	// with extractRequiredEnvKeys's own requestEnv so both checks start
+	// from the identical presence-aware base (see buildRequestEnv).
+	env := buildRequestEnv(req)
+
+	required, secretInfo, alternatives, settingsEnv, hostedErr := s.extractRequiredEnvKeysChecked(req, hydratedTemplatePath, hydratedHCPath)
+	if hostedErr != nil {
+		return nil, hostedErr
+	}
+	// Fold in the settings/harness-config-directory env
+	// extractRequiredEnvKeys resolved (its withDir, minus whatever
+	// requestEnv already decided — see settingsEnvSatisfied there), but
+	// only to fill genuine gaps: env above is requestEnv, which already
+	// reflects what outranks settings/dir for the pod, so an existing
+	// entry — even an empty one — must not be overwritten here.
+	for k, v := range settingsEnv {
+		if _, exists := env[k]; !exists {
+			env[k] = v
+		}
+	}
+	if s.config.Debug {
+		s.envSecretLog.Debug("Env-gather: evaluating env completeness",
+			"gatherEnv", req.GatherEnv,
+			"projectPath", req.ProjectPath,
+			"requiredKeys", len(required),
+			"required", required,
+		)
+	}
+	resp := &EnvRequirementsResponse{
+		AgentID:  attemptKey,
+		Required: required,
+	}
+	if len(required) == 0 {
+		return resp, nil
+	}
+
+	// Build lookup set of keys satisfied by resolved secrets.
+	secretTargets := make(map[string]struct{})
+	for _, sec := range req.ResolvedSecrets {
+		if sec.Type == "environment" || sec.Type == "" {
+			target := sec.Target
+			if target == "" {
+				target = sec.Name
+			}
+			if target != "" {
+				secretTargets[target] = struct{}{}
+			}
+		}
+		if sec.Type == "file" {
+			secretTargets[sec.Name] = struct{}{}
+		}
+	}
+
+	if s.config.Debug {
+		targetKeys := make([]string, 0, len(secretTargets))
+		for k := range secretTargets {
+			targetKeys = append(targetKeys, k)
+		}
+		s.envSecretLog.Debug("Env-gather: resolved secret targets available",
+			"secretTargetKeys", targetKeys,
+			"resolvedSecretsCount", len(req.ResolvedSecrets),
+		)
+	}
+
+	var hubHas, needs []string
+	for _, key := range required {
+		val, hasVal := env[key]
+		if hasVal && val != "" {
+			hubHas = append(hubHas, key)
+		} else if _, fromSecret := secretTargets[key]; fromSecret {
+			hubHas = append(hubHas, key)
+		} else {
+			needs = append(needs, key)
+		}
+	}
+	resp.HubHas = hubHas
+	resp.Needs = needs
+
+	if len(needs) > 0 {
+		if s.config.Debug {
+			s.envSecretLog.Debug("Env-gather: returning 202 with requirements",
+				"required", required,
+				"hubHas", hubHas,
+				"needs", needs,
+			)
+		}
+		for _, key := range needs {
+			if info, ok := secretInfo[key]; ok {
+				if resp.SecretInfo == nil {
+					resp.SecretInfo = make(map[string]api.SecretKeyInfo)
+				}
+				resp.SecretInfo[key] = info
+			}
+			if alts, ok := alternatives[key]; ok {
+				if resp.Alternatives == nil {
+					resp.Alternatives = make(map[string][]string)
+				}
+				resp.Alternatives[key] = alts
+			}
+		}
+		return resp, nil
+	}
+
+	if s.config.Debug {
+		s.envSecretLog.Debug("Env-gather: all required keys satisfied, proceeding with start",
+			"required", required,
+			"hubHas", hubHas,
+		)
+	}
+	return resp, nil
+}
+
+// startEnvGatherInput carries the resolved start/restart context needed to
+// evaluate required env completeness before touching the agent container or
+// mutating scion-agent.json (ptone/scion#6101, ptone/scion#6109).
+type startEnvGatherInput struct {
+	AgentID               string
+	ProjectID             string
+	ProjectPath           string
+	Profile               string
+	RuntimeType           string
+	SharedWorkspace       bool
+	NoAuth                bool
+	AvailableAsNeededKeys []string
+	ResolvedEnv           map[string]string
+	ResolvedSecrets       []api.ResolvedSecret
+	InlineConfig          *api.ScionConfig
+	HarnessConfig         string
+	HarnessConfigID       string
+	HarnessConfigHash     string
+	TemplateName          string
+	TemplateID            string
+	TemplateHash          string
+	StartOpts             api.StartOptions
+}
+
+// evaluateStartEnvGather evaluates required env completeness for a broker
+// start or restart request. When the agent's on-disk directory exists, it
+// layers InlineConfig over scion-agent.json in memory (without mutating disk)
+// to obtain the effective HarnessConfig, AuthSelectedType, and Env. When the
+// agent directory is missing, it fails closed with ErrAgentStateDirUnavailable
+// for non-reprovisionable shared-workspace starts and otherwise evaluates
+// against the hydrated template and harness-config that on-the-fly
+// ProvisionAgent will use.
+func (s *Server) evaluateStartEnvGather(ctx context.Context, in startEnvGatherInput) (*EnvRequirementsResponse, error) {
+	if in.NoAuth || in.HarnessConfig == config.ShellHarnessConfigName {
+		return nil, nil
+	}
+
+	needsProvision, needsProvErr := agent.AgentNeedsProvision(ctx, in.StartOpts)
+	if needsProvErr == nil && needsProvision {
+		if in.SharedWorkspace && !isKubernetesRuntimeName(in.RuntimeType) && in.RuntimeType != "substrate" {
+			return nil, fmt.Errorf("%w: agent %q has no broker-side state directory; re-create the agent", config.ErrAgentStateDirUnavailable, in.AgentID)
+		}
+	}
+
+	synthCfg := &CreateAgentConfig{
+		Profile:           in.Profile,
+		HarnessConfig:     in.HarnessConfig,
+		HarnessConfigID:   in.HarnessConfigID,
+		HarnessConfigHash: in.HarnessConfigHash,
+		Template:          in.TemplateName,
+		TemplateID:        in.TemplateID,
+		TemplateHash:      in.TemplateHash,
+	}
+
+	// Build merged env: on-disk scion-agent.json / InlineConfig env forms the
+	// lower layer (preserving empty passthrough markers), and Hub-resolved
+	// opts.Env overlays non-empty values (or absent keys) on top.
+	mergedEnv := make(map[string]string, len(in.ResolvedEnv))
+	if !needsProvision && in.ProjectPath != "" {
+		if loaded, err := readAgentScionConfig(in.AgentID, in.ProjectPath, in.SharedWorkspace); err == nil && loaded.cfg != nil {
+			effective := *loaded.cfg
+			if in.InlineConfig != nil {
+				effective = *config.MergeScionConfig(&effective, in.InlineConfig)
+				if len(in.InlineConfig.ClearedFields) > 0 {
+					s.applyClearedFields(ctx, &effective, in.ProjectPath, loaded.projectDir, filepath.Dir(loaded.path), in.AgentID, in.InlineConfig.ClearedFields)
+				}
+			}
+			if synthCfg.HarnessConfig == "" && effective.HarnessConfig != "" {
+				synthCfg.HarnessConfig = effective.HarnessConfig
+			}
+			if effective.AuthSelectedType != "" {
+				synthCfg.HarnessAuth = effective.AuthSelectedType
+			}
+			for k, v := range effective.Env {
+				mergedEnv[k] = v
+			}
+		}
+	} else if in.InlineConfig != nil {
+		if synthCfg.HarnessConfig == "" && in.InlineConfig.HarnessConfig != "" {
+			synthCfg.HarnessConfig = in.InlineConfig.HarnessConfig
+		}
+		if in.InlineConfig.AuthSelectedType != "" {
+			synthCfg.HarnessAuth = in.InlineConfig.AuthSelectedType
+		}
+		for k, v := range in.InlineConfig.Env {
+			mergedEnv[k] = v
+		}
+	}
+
+	if synthCfg.HarnessConfig == config.ShellHarnessConfigName {
+		return nil, nil
+	}
+
+	for k, v := range in.ResolvedEnv {
+		if existing, exists := mergedEnv[k]; !exists || existing == "" || v != "" {
+			mergedEnv[k] = v
+		}
+	}
+
+	synthReq := CreateAgentRequest{
+		ID:                    in.AgentID,
+		Name:                  in.AgentID,
+		ProjectID:             in.ProjectID,
+		ProjectPath:           in.ProjectPath,
+		Config:                synthCfg,
+		InlineConfig:          in.InlineConfig,
+		ResolvedEnv:           mergedEnv,
+		ResolvedSecrets:       in.ResolvedSecrets,
+		GatherEnv:             true,
+		AvailableAsNeededKeys: in.AvailableAsNeededKeys,
+		NoAuth:                in.NoAuth,
+	}
+
+	hydratedTemplatePath := in.StartOpts.Template
+	if hydratedTemplatePath == "" {
+		hydratedTemplatePath = in.StartOpts.TemplateEnvSource
+	}
+	hydratedHCPath := in.StartOpts.HarnessConfigPath
+
+	return s.evaluateEnvRequirements(synthReq, in.AgentID, hydratedTemplatePath, hydratedHCPath)
 }
 
 // rawSettingsHarnessEnv returns the resolved harness-config env

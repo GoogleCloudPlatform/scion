@@ -627,6 +627,11 @@ type BrokerCapabilities struct {
 	// unshipped trajectory capture remains (ptone/scion#10610;
 	// store.BrokerCapabilities.CaptureHold is its counterpart).
 	CaptureHold bool `json:"captureHold,omitempty"`
+	// StartEnvGather indicates the broker supports live env-gather evaluation
+	// (gatherEnv, checkEnvOnly, availableAsNeededKeys) on POST /start and
+	// POST /restart (ptone/scion#6101, ptone/scion#6109;
+	// store.BrokerCapabilities.StartEnvGather is its counterpart).
+	StartEnvGather bool `json:"startEnvGather,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY, the node env
 	// layer of image_registry that beats every settings value for agents
 	// this broker runs (ptone/scion#3916). It is a node configuration value

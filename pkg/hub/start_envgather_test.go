@@ -1,0 +1,234 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type startGatherCall struct {
+	resolvedEnv map[string]string
+	extras      StartExtras
+}
+
+// startGatherBrokerClient wraps mockRuntimeBrokerClient to implement
+// startEnvGatherBrokerClient for Phase 1 start env-gather tests.
+type startGatherBrokerClient struct {
+	*mockRuntimeBrokerClient
+	startCalls          []startGatherCall
+	startWithGatherFunc func(ctx context.Context, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+}
+
+func (c *startGatherBrokerClient) StartAgentWithGather(
+	ctx context.Context,
+	brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug,
+	harnessConfig, harnessConfigID, harnessConfigHash string,
+	resolvedEnv map[string]string,
+	resolvedSecrets []ResolvedSecret,
+	inlineConfig *api.ScionConfig,
+	sharedDirs []api.SharedDir,
+	sharedWorkspace, resume bool,
+	extras StartExtras,
+) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	envCopy := make(map[string]string, len(resolvedEnv))
+	for k, v := range resolvedEnv {
+		envCopy[k] = v
+	}
+	c.startCalls = append(c.startCalls, startGatherCall{
+		resolvedEnv: envCopy,
+		extras:      extras,
+	})
+	if c.startWithGatherFunc != nil {
+		return c.startWithGatherFunc(ctx, envCopy, extras)
+	}
+	resp, err := c.mockRuntimeBrokerClient.StartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	return resp, nil, err
+}
+
+func enableStartEnvGather(t *testing.T, m *ldFixture) *startGatherBrokerClient {
+	t.Helper()
+	if m.broker.Capabilities == nil {
+		m.broker.Capabilities = &store.BrokerCapabilities{}
+	}
+	m.broker.Capabilities.StartEnvGather = true
+	require.NoError(t, m.store.UpdateRuntimeBroker(context.Background(), m.broker))
+	gc := &startGatherBrokerClient{mockRuntimeBrokerClient: m.client}
+	m.d.client = gc
+	return gc
+}
+
+func TestStartAgent_EnvGather_Pass2ResolvesAsNeededAndPersistsKeys(t *testing.T) {
+	m := newLDFixture(t, "start-gather-pass2", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "my-gcp-proj", store.ScopeProject)
+	m.asNeededSecret(t, "GOOGLE_CLOUD_LOCATION", "us-central1", store.ScopeProject)
+
+	gc.startWithGatherFunc = func(_ context.Context, env map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		if env["GOOGLE_CLOUD_PROJECT"] == "" || env["GOOGLE_CLOUD_REGION"] == "" {
+			return nil, &RemoteEnvRequirementsResponse{
+				AgentID: m.agent.Slug,
+				Needs:   []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"},
+				Alternatives: map[string][]string{
+					"GOOGLE_CLOUD_REGION": {"CLOUD_ML_REGION", "GOOGLE_CLOUD_LOCATION"},
+				},
+			}, nil
+		}
+		return &RemoteAgentResponse{
+			Agent: &RemoteAgentInfo{ID: m.agent.ID, Slug: m.agent.Slug, Name: m.agent.Name, Phase: string(state.PhaseRunning)},
+		}, nil, nil
+	}
+
+	err := m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
+	require.NoError(t, err)
+	require.Len(t, gc.startCalls, 2, "expected pass 1 gather + pass 2 replay")
+
+	// Pass 1 carried GatherEnv and both authorized AvailableAsNeededKeys.
+	assert.True(t, gc.startCalls[0].extras.GatherEnv)
+	assert.Contains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GOOGLE_CLOUD_PROJECT")
+	assert.Contains(t, gc.startCalls[0].extras.AvailableAsNeededKeys, "GOOGLE_CLOUD_LOCATION")
+	assert.Empty(t, gc.startCalls[0].resolvedEnv["GOOGLE_CLOUD_PROJECT"])
+	assert.Empty(t, gc.startCalls[0].resolvedEnv["GOOGLE_CLOUD_REGION"])
+
+	// Pass 2 reused the same RunID and delivered both canonical keys.
+	assert.Equal(t, gc.startCalls[0].extras.RunID, gc.startCalls[1].extras.RunID)
+	assert.Equal(t, "my-gcp-proj", gc.startCalls[1].resolvedEnv["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "us-central1", gc.startCalls[1].resolvedEnv["GOOGLE_CLOUD_REGION"])
+
+	// Persisted AppliedConfig.GatheredAsNeededKeys records key names only (no values).
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloaded.AppliedConfig)
+	assert.Equal(t, "GOOGLE_CLOUD_PROJECT", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_PROJECT"])
+	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_REGION"])
+	assert.Equal(t, "GOOGLE_CLOUD_REGION", reloaded.AppliedConfig.GatheredAsNeededKeys["GOOGLE_CLOUD_LOCATION"])
+}
+
+func TestStartAgent_EnvGather_MissingEnvShortCircuitsAndRevertsRunID(t *testing.T) {
+	m := newLDFixture(t, "start-gather-missing", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	m.agent.Phase = string(state.PhaseStopped)
+	require.NoError(t, m.store.UpdateAgent(context.Background(), m.agent))
+	_, err := m.store.SetAgentRunID(context.Background(), m.agent.ID, "prior-run-123", nil)
+	require.NoError(t, err)
+	m.agent.RunID = "prior-run-123"
+
+	gc.startWithGatherFunc = func(_ context.Context, _ map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: m.agent.Slug,
+			Needs:   []string{"ANTHROPIC_API_KEY"},
+		}, nil
+	}
+
+	err = m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
+	var stillMissing *ErrEnvStillMissing
+	require.ErrorAs(t, err, &stillMissing)
+	assert.Equal(t, []string{"ANTHROPIC_API_KEY"}, stillMissing.Requirements.Needs)
+	// Short-circuited: no wasted 2nd broker round-trip when nothing resolved.
+	assert.Len(t, gc.startCalls, 1)
+	assert.True(t, isConfirmedStartNotActedOnError(err))
+
+	// RunID was reverted back to prior-run-123.
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "prior-run-123", reloaded.RunID)
+}
+
+func TestStartAgent_EnvGather_OlderBrokerOmitsGatherFields(t *testing.T) {
+	m := newLDFixture(t, "start-gather-older-broker", ldOptions{})
+	// Broker does NOT advertise StartEnvGather.
+	m.broker.Capabilities = &store.BrokerCapabilities{StartEnvGather: false}
+	require.NoError(t, m.store.UpdateRuntimeBroker(context.Background(), m.broker))
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "my-gcp-proj", store.ScopeProject)
+
+	gc := &startGatherBrokerClient{mockRuntimeBrokerClient: m.client}
+	m.d.client = gc
+
+	err := m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
+	require.NoError(t, err)
+	// Fell back to single-pass sendStart (not StartAgentWithGather).
+	assert.Empty(t, gc.startCalls)
+	assert.True(t, m.client.startCalled)
+	assert.False(t, m.client.lastStartExtras.GatherEnv)
+	assert.Empty(t, m.client.lastStartExtras.AvailableAsNeededKeys)
+}
+
+func TestStartAgent_EnvGather_BlockedGitHubKeyReturnsError(t *testing.T) {
+	m := newLDFixture(t, "start-gather-blocked-gh", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+	m.broker.Capabilities.GitHubTokenInstallationOnly = true
+	require.NoError(t, m.store.UpdateRuntimeBroker(context.Background(), m.broker))
+
+	m.agent.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+	require.NoError(t, m.store.UpdateAgent(context.Background(), m.agent))
+
+	gc.startWithGatherFunc = func(_ context.Context, _ map[string]string, _ StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		return nil, &RemoteEnvRequirementsResponse{
+			AgentID: m.agent.Slug,
+			Needs:   []string{"GITHUB_TOKEN"},
+		}, nil
+	}
+
+	err := m.d.DispatchAgentStart(context.Background(), m.agent, "hello", false)
+	require.True(t, errors.Is(err, ErrBrokerRequestedBlockedGitHubEnv), "got err=%v", err)
+	assert.True(t, isConfirmedStartNotActedOnError(err))
+}
+
+func TestWriteEnvStillMissingError_Maps422And502(t *testing.T) {
+	srv, _ := testServer(t)
+	ag := &store.Agent{ID: "ag-1", Slug: "ag-1", Name: "ag-1"}
+
+	// 422 missing_env_vars with structured envGather payload.
+	w := httptest.NewRecorder()
+	handled := writeEnvStillMissingError(context.Background(), srv, w, ag, &ErrEnvStillMissing{
+		Requirements: &RemoteEnvRequirementsResponse{
+			AgentID: "ag-1",
+			Needs:   []string{"ANTHROPIC_API_KEY"},
+		},
+	})
+	require.True(t, handled)
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	errObj, _ := body["error"].(map[string]any)
+	assert.Equal(t, ErrCodeMissingEnvVars, errObj["code"])
+	details, _ := errObj["details"].(map[string]any)
+	envGather, _ := details["envGather"].(map[string]any)
+	require.NotNil(t, envGather)
+	needs, _ := envGather["needs"].([]any)
+	assert.True(t, slices.Contains(needs, any("ANTHROPIC_API_KEY")))
+
+	// 502 on ErrBrokerRequestedBlockedGitHubEnv.
+	w2 := httptest.NewRecorder()
+	handled2 := writeEnvStillMissingError(context.Background(), srv, w2, ag, ErrBrokerRequestedBlockedGitHubEnv)
+	require.True(t, handled2)
+	assert.Equal(t, http.StatusBadGateway, w2.Code)
+}

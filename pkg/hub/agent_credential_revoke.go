@@ -325,6 +325,12 @@ func isConfirmedStartNotActedOnError(err error) bool {
 	if errors.Is(err, errBrokerRecordUnreadable) {
 		return true
 	}
+	// An env-gather failure on start/restart happens before the broker
+	// touches the container or agent dir (ptone/scion#6101).
+	var envStillMissing *ErrEnvStillMissing
+	if errors.As(err, &envStillMissing) || errors.Is(err, ErrBrokerRequestedBlockedGitHubEnv) {
+		return true
+	}
 	// A flat Runtime Broker refusal is raised before anything is sent.
 	var refusal *RuntimeTargetRefusal
 	if errors.As(err, &refusal) {
