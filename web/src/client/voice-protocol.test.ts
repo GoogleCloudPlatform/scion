@@ -1,0 +1,325 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  BINARY_FRAME_HEADER_SIZE,
+  FrameFlags,
+  FrameKind,
+  MAX_AUDIO_FRAME_PAYLOAD_BYTES,
+  MAX_CURSOR_IDS,
+  VOICE_PROTOCOL_VERSION,
+  bytesPerFrame,
+  decodeAudioFrame,
+  decodeServerMessage,
+  defaultAudioFormat,
+  encodeAudioFrame,
+  encodeClientMessage,
+  samplesPerFrame,
+} from './voice-protocol.js';
+
+describe('voice-protocol binary audio frames', () => {
+  it('encodes and decodes a 36-byte big-endian input frame byte-for-byte', () => {
+    const payload = new Uint8Array([0x01, 0x02, 0x7f, 0x80, 0xff, 0x00]);
+    const buf = encodeAudioFrame({
+      version: VOICE_PROTOCOL_VERSION,
+      kind: FrameKind.Input,
+      flags: FrameFlags.None,
+      streamId: 7,
+      epoch: 3,
+      generation: 0,
+      sequence: 42,
+      payload,
+    });
+
+    expect(buf.byteLength).toBe(BINARY_FRAME_HEADER_SIZE + payload.byteLength);
+    const raw = new Uint8Array(buf);
+    // Magic "VM"
+    expect(raw[0]).toBe(0x56);
+    expect(raw[1]).toBe(0x4d);
+    expect(raw[2]).toBe(1);
+    expect(raw[3]).toBe(FrameKind.Input);
+
+    const view = new DataView(buf);
+    expect(view.getUint32(4, false)).toBe(7);
+    expect(view.getBigUint64(8, false)).toBe(3n);
+    expect(view.getBigUint64(16, false)).toBe(0n);
+    expect(view.getBigUint64(24, false)).toBe(42n);
+    expect(view.getUint32(32, false)).toBe(payload.byteLength);
+
+    const decoded = decodeAudioFrame(buf);
+    expect(decoded.version).toBe(1);
+    expect(decoded.kind).toBe(FrameKind.Input);
+    expect(decoded.flags).toBe(0);
+    expect(decoded.streamId).toBe(7);
+    expect(decoded.epoch).toBe(3);
+    expect(decoded.generation).toBe(0);
+    expect(decoded.sequence).toBe(42);
+    expect(Array.from(decoded.payload)).toEqual(Array.from(payload));
+  });
+
+  it('encodes and decodes a playback frame with Cue and EndOfStream flags', () => {
+    const buf = encodeAudioFrame({
+      version: 1,
+      kind: FrameKind.Playback,
+      flags: FrameFlags.EndOfStream | FrameFlags.Cue,
+      streamId: 12,
+      epoch: 5,
+      generation: 9,
+      sequence: 100,
+      payload: new Uint8Array(960),
+    });
+
+    const decoded = decodeAudioFrame(buf);
+    expect(decoded.kind).toBe(FrameKind.Playback);
+    expect(decoded.flags).toBe(FrameFlags.EndOfStream | FrameFlags.Cue);
+    expect(decoded.generation).toBe(9);
+    expect(decoded.payload.byteLength).toBe(960);
+  });
+
+  it('rejects invalid input/playback frame invariants', () => {
+    // Input frame with non-zero generation
+    expect(() =>
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Input,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 1,
+        sequence: 0,
+        payload: new Uint8Array(4),
+      })
+    ).toThrow(/generation 0/);
+
+    // Input frame with Cue flag
+    expect(() =>
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Input,
+        flags: FrameFlags.Cue,
+        streamId: 1,
+        epoch: 1,
+        generation: 0,
+        sequence: 0,
+        payload: new Uint8Array(4),
+      })
+    ).toThrow(/cue flag/i);
+
+    // Playback frame with generation 0
+    expect(() =>
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Playback,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 0,
+        sequence: 0,
+        payload: new Uint8Array(4),
+      })
+    ).toThrow(/generation >= 1/);
+
+    // Oversized payload
+    expect(() =>
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Input,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 0,
+        sequence: 0,
+        payload: new Uint8Array(MAX_AUDIO_FRAME_PAYLOAD_BYTES + 1),
+      })
+    ).toThrow(/exceeds max/);
+  });
+
+  it('rejects malformed binary wire buffers', () => {
+    expect(() => decodeAudioFrame(new Uint8Array(10))).toThrow(/too short/);
+
+    const badMagic = new Uint8Array(BINARY_FRAME_HEADER_SIZE);
+    badMagic[0] = 0x00;
+    expect(() => decodeAudioFrame(badMagic)).toThrow(/magic/);
+
+    const valid = new Uint8Array(
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Playback,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 1,
+        sequence: 0,
+        payload: new Uint8Array(4),
+      })
+    );
+    // Set reserved high bit
+    valid[3] |= 0x10;
+    expect(() => decodeAudioFrame(valid)).toThrow(/reserved/);
+
+    // Length mismatch
+    const truncated = new Uint8Array(
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Playback,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 1,
+        sequence: 0,
+        payload: new Uint8Array(8),
+      })
+    ).slice(0, BINARY_FRAME_HEADER_SIZE + 4);
+    expect(() => decodeAudioFrame(truncated)).toThrow(/length mismatch/);
+  });
+
+  it('computes default 24kHz 20ms PCM16 frame dimensions', () => {
+    const fmt = defaultAudioFormat();
+    expect(samplesPerFrame(fmt)).toBe(480);
+    expect(bytesPerFrame(fmt)).toBe(960);
+  });
+});
+
+describe('voice-protocol JSON control envelopes', () => {
+  it('encodes strict session.hello matching pkg/voiceproto/examples/01_session_hello.json', () => {
+    const encoded = encodeClientMessage({
+      v: 1,
+      type: 'session.hello',
+      client_kind: 'web',
+      audio: defaultAudioFormat(),
+      requested_credit_window: 12,
+    });
+    expect(JSON.parse(encoded)).toEqual({
+      v: 1,
+      type: 'session.hello',
+      client_kind: 'web',
+      audio: {
+        encoding: 'pcm16',
+        sample_rate_hz: 24000,
+        channels: 1,
+        frame_duration_ms: 20,
+      },
+      requested_credit_window: 12,
+    });
+  });
+
+  it('bounds cursor arrays to MAX_CURSOR_IDS and rejects invalid input.end combinations', () => {
+    const manyIds = Array.from({ length: MAX_CURSOR_IDS + 20 }, (_, i) => `pb_${i}`);
+    const encoded = encodeClientMessage({
+      v: 1,
+      type: 'session.hello',
+      session_id: 'vs_1',
+      client_kind: 'web',
+      audio: defaultAudioFormat(),
+      cursor: {
+        last_acked_seq: 3,
+        committed_seq: 4,
+        buffered_seq: 5,
+        completed_ids: manyIds,
+      },
+    });
+    const parsed = JSON.parse(encoded) as { cursor: { completed_ids: string[] } };
+    expect(parsed.cursor.completed_ids).toHaveLength(MAX_CURSOR_IDS);
+    expect(parsed.cursor.completed_ids[0]).toBe('pb_20');
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'input.end',
+        epoch: 1,
+        utterance_id: 'utt_1',
+        stream_id: 1,
+        disposition: 'commit',
+        reason: 'cancel',
+      })
+    ).toThrow(/discard disposition/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'input.end',
+        epoch: 1,
+        utterance_id: 'utt_1',
+        stream_id: 1,
+        disposition: 'commit',
+        reason: 'transport_lost',
+      })
+    ).toThrow(/discard disposition/);
+  });
+
+  it('decodes golden Hub -> Client envelopes from pkg/voiceproto/examples/', () => {
+    const ready = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_01JVOICE000000000000000001',
+        epoch: 2,
+        audio: {
+          encoding: 'pcm16',
+          sample_rate_hz: 24000,
+          channels: 1,
+          frame_duration_ms: 20,
+        },
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 1,
+        reconciled: true,
+        resume_from_seq: 12,
+      })
+    );
+    expect(ready.type).toBe('session.ready');
+
+    const receipt = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_1',
+        utterance_id: 'utt_1',
+        outcome: 'accepted',
+        message_id: 'msg_1',
+        recipient: 'build-red',
+        project: 'red',
+      })
+    );
+    expect(receipt.type).toBe('tool.result');
+
+    const card = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_reply_1',
+        sender: 'build-red',
+        project: 'red',
+        summary: 'Build failed in pkg/hub/authz_test.go.',
+        link: '/projects/red/conversations/dm-build-red#msg_reply_1',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+    expect(card.type).toBe('reply.card');
+
+    expect(() => decodeServerMessage('not-json')).toThrow(/Invalid JSON/);
+    expect(() => decodeServerMessage(JSON.stringify({ v: 2, type: 'session.ready' }))).toThrow(
+      /version/
+    );
+    expect(() => decodeServerMessage(JSON.stringify({ v: 1, type: 'unknown.msg' }))).toThrow(
+      /Unknown/
+    );
+  });
+});

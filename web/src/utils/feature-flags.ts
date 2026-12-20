@@ -859,6 +859,19 @@ export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
 
 /**
+ * Voice Mode (hub.voice_mode, ptone/scion#12200): gates the push-to-talk
+ * Voice view (/voice) and header mode switcher entry. Presentation only:
+ * the hub enforces `hub.voice_mode` on GET /api/v1/voice/ws and on
+ * server-side Permissions-Policy headers. Default OFF.
+ */
+export const VOICE_MODE_FLAG = 'hub.voice_mode';
+
+/** Whether Voice Mode UI surfaces are enabled in this session. */
+export function voiceModeEnabled(): boolean {
+  return isFeatureEnabled(VOICE_MODE_FLAG);
+}
+
+/**
  * Welcome project (hub.welcome_project): the Welcome project step of the
  * workstation setup wizard. Presentation only: the hub checks the
  * experiment on the welcome preview, install and skip routes. Default OFF.

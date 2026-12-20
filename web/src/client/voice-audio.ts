@@ -1,0 +1,304 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Browser microphone capture and AudioWorklet playback engine.
+ *
+ * Loads the AudioWorklet strictly from same-origin bundled assets ('self')
+ * with zero blob:/data: URLs, stops every MediaStreamTrack immediately on
+ * teardown, and classifies permission vs unsupported-hardware errors cleanly.
+ */
+
+import { browserPath } from './navigation.js';
+import { samplesPerFrame, type AudioFormat } from './voice-protocol.js';
+
+export type VoiceAudioErrorCode = 'permission_denied' | 'unsupported_hardware' | 'worklet_failed';
+
+export class VoiceAudioError extends Error {
+  readonly code: VoiceAudioErrorCode;
+
+  constructor(code: VoiceAudioErrorCode, message: string) {
+    super(message);
+    this.name = 'VoiceAudioError';
+    this.code = code;
+  }
+}
+
+export interface VoiceAudioCaptureSession {
+  /** Stops all MediaStreamTracks and disconnects audio graph nodes immediately. */
+  stop(): void;
+}
+
+export interface VoiceAudioEngine {
+  /** Acquires the user's microphone stream (no outbound frames emitted yet). */
+  acquireMicrophone(): Promise<MediaStream>;
+  /** Stops every track on a MediaStream synchronously. */
+  stopMediaStream(stream: MediaStream | null | undefined): void;
+  /** Connects an already-acquired MediaStream to the same-origin capture AudioWorklet. */
+  startCaptureWorklet(
+    stream: MediaStream,
+    format: AudioFormat,
+    onPcmFrame: (pcm: Uint8Array) => void
+  ): Promise<VoiceAudioCaptureSession>;
+  /** Queues a decoded PCM16 playback frame into the same-origin playback AudioWorklet. */
+  enqueuePlaybackFrame(
+    generation: number,
+    seq: number,
+    pcm: Uint8Array,
+    format: AudioFormat,
+    onRendered: (generation: number, seq: number) => void
+  ): Promise<void>;
+  /** Immediately flushes queued playback audio and advances the generation floor. */
+  flushPlayback(minGeneration: number): void;
+  /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
+  dispose(): void;
+}
+
+/** Resolves the same-origin URL of the bundled AudioWorklet module. */
+export function resolveVoiceWorkletUrl(): string {
+  const workletPath = import.meta.env.DEV
+    ? '/src/client/voice-audio-worklet.ts'
+    : '/assets/voice-audio-worklet.js';
+  return browserPath(workletPath);
+}
+
+/** Classifies a getUserMedia error into a user-actionable VoiceAudioError. */
+export function classifyMediaError(err: unknown): VoiceAudioError {
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+    return new VoiceAudioError(
+      'permission_denied',
+      'Microphone access is blocked. Allow microphone permission for this site in your browser settings and try again.'
+    );
+  }
+  if (
+    name === 'NotFoundError' ||
+    name === 'DevicesNotFoundError' ||
+    name === 'NotReadableError' ||
+    name === 'OverconstrainedError'
+  ) {
+    return new VoiceAudioError(
+      'unsupported_hardware',
+      'No usable microphone was found. Check your audio input device and browser permissions.'
+    );
+  }
+  return new VoiceAudioError(
+    'unsupported_hardware',
+    err instanceof Error ? err.message : 'Unable to access microphone.'
+  );
+}
+
+export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
+  private audioCtx: AudioContext | null = null;
+  private workletLoadPromise: Promise<void> | null = null;
+  private playbackNode: AudioWorkletNode | null = null;
+  private onRenderedCallback: ((generation: number, seq: number) => void) | null = null;
+
+  async acquireMicrophone(): Promise<MediaStream> {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      throw new VoiceAudioError(
+        'unsupported_hardware',
+        'This browser does not support microphone capture (getUserMedia unavailable).'
+      );
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+    } catch (err) {
+      throw classifyMediaError(err);
+    }
+  }
+
+  stopMediaStream(stream: MediaStream | null | undefined): void {
+    if (!stream) return;
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Best-effort track teardown.
+      }
+    }
+  }
+
+  async startCaptureWorklet(
+    stream: MediaStream,
+    format: AudioFormat,
+    onPcmFrame: (pcm: Uint8Array) => void
+  ): Promise<VoiceAudioCaptureSession> {
+    const ctx = await this.ensureAudioContextWithWorklet();
+    const source = ctx.createMediaStreamSource(stream);
+    const captureNode = new AudioWorkletNode(ctx, 'scion-voice-capture', {
+      numberOfInputs: 1,
+      numberOfOutputs: 0,
+      channelCount: 1,
+      processorOptions: {
+        targetSampleRateHz: format.sample_rate_hz,
+        samplesPerFrame: samplesPerFrame(format),
+      },
+    });
+
+    let stopped = false;
+    captureNode.port.onmessage = (event: MessageEvent) => {
+      if (stopped) return;
+      const data = event.data as { type?: string; pcm?: ArrayBuffer };
+      if (data?.type === 'pcm' && data.pcm instanceof ArrayBuffer) {
+        onPcmFrame(new Uint8Array(data.pcm));
+      }
+    };
+
+    source.connect(captureNode);
+
+    return {
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        captureNode.port.onmessage = null;
+        try {
+          captureNode.port.postMessage({ type: 'stop' });
+        } catch {
+          // Ignore closed port.
+        }
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore already-disconnected source.
+        }
+        try {
+          captureNode.disconnect();
+        } catch {
+          // Ignore already-disconnected node.
+        }
+        this.stopMediaStream(stream);
+      },
+    };
+  }
+
+  async enqueuePlaybackFrame(
+    generation: number,
+    seq: number,
+    pcm: Uint8Array,
+    format: AudioFormat,
+    onRendered: (generation: number, seq: number) => void
+  ): Promise<void> {
+    const ctx = await this.ensureAudioContextWithWorklet();
+    this.onRenderedCallback = onRendered;
+    if (!this.playbackNode) {
+      const node = new AudioWorkletNode(ctx, 'scion-voice-playback', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: {
+          sourceSampleRateHz: format.sample_rate_hz,
+        },
+      });
+      node.port.onmessage = (event: MessageEvent) => {
+        const msg = event.data as { type?: string; generation?: number; seq?: number };
+        if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
+          this.onRenderedCallback?.(msg.generation, msg.seq);
+        }
+      };
+      node.connect(ctx.destination);
+      this.playbackNode = node;
+    }
+
+    const copy = new Uint8Array(pcm.byteLength);
+    copy.set(pcm);
+    this.playbackNode.port.postMessage(
+      {
+        type: 'frame',
+        generation,
+        seq,
+        pcm: copy.buffer,
+        sourceSampleRateHz: format.sample_rate_hz,
+      },
+      [copy.buffer]
+    );
+  }
+
+  flushPlayback(minGeneration: number): void {
+    if (!this.playbackNode) return;
+    try {
+      this.playbackNode.port.postMessage({ type: 'flush', minGeneration });
+    } catch {
+      // Ignore closed port.
+    }
+  }
+
+  dispose(): void {
+    if (this.playbackNode) {
+      this.playbackNode.port.onmessage = null;
+      try {
+        this.playbackNode.disconnect();
+      } catch {
+        // Ignore already-disconnected node.
+      }
+      this.playbackNode = null;
+    }
+    this.onRenderedCallback = null;
+    this.workletLoadPromise = null;
+    if (this.audioCtx) {
+      const ctx = this.audioCtx;
+      this.audioCtx = null;
+      void ctx.close().catch(() => undefined);
+    }
+  }
+
+  private async ensureAudioContextWithWorklet(): Promise<AudioContext> {
+    if (typeof AudioContext === 'undefined') {
+      throw new VoiceAudioError(
+        'unsupported_hardware',
+        'This browser does not support Web Audio playback/capture (AudioContext unavailable).'
+      );
+    }
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext();
+    }
+    if (this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume();
+    }
+    if (!this.audioCtx.audioWorklet) {
+      throw new VoiceAudioError(
+        'unsupported_hardware',
+        'This browser does not support AudioWorklet.'
+      );
+    }
+    if (!this.workletLoadPromise) {
+      const ctx = this.audioCtx;
+      this.workletLoadPromise = ctx.audioWorklet
+        .addModule(resolveVoiceWorkletUrl())
+        .catch((err) => {
+          this.workletLoadPromise = null;
+          throw new VoiceAudioError(
+            'worklet_failed',
+            `Failed to load same-origin audio processor: ${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+    }
+    await this.workletLoadPromise;
+    return this.audioCtx;
+  }
+}
