@@ -1624,6 +1624,7 @@ func (s *Server) activateInstalledIntegration(ctx context.Context, mgr Integrati
 		AuthType:      entry.AuthType,
 		AuthAudience:  entry.AuthAudience,
 		Surface:       entry.Surface,
+		EnvAllowlist:  entry.EnvAllowlist,
 	}, pluginsDir)
 }
 

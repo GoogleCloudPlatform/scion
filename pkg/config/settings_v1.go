@@ -2021,6 +2021,11 @@ type V1PluginEntry struct {
 	// Hub keeps the plugin's configuration and secrets intact but does not
 	// start or wire the plugin into the event bus until re-enabled.
 	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty" koanf:"disabled"`
+
+	// EnvAllowlist lists additional Hub process environment variable names
+	// (names only, never values) passed through to a hub-managed plugin
+	// subprocess on top of the minimal base environment.
+	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"env_allowlist,omitempty" koanf:"env_allowlist"`
 }
 
 // V1TestIdentitiesConfig is server.hub.test_identities in the versioned

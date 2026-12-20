@@ -129,6 +129,11 @@ type PluginEntry struct {
 	// Disabled marks the plugin as administratively disabled so LoadAll and
 	// DiscoverPlugins skip starting it while preserving its configuration.
 	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty" koanf:"disabled"`
+
+	// EnvAllowlist lists additional Hub process environment variable names
+	// (names only, never values) passed through to a hub-managed plugin
+	// subprocess on top of the minimal base environment.
+	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"env_allowlist,omitempty" koanf:"env_allowlist"`
 }
 
 // ResolvedDeploymentMode returns the deployment mode for this entry,

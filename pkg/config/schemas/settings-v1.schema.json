@@ -3932,6 +3932,14 @@
         "disabled": {
           "type": "boolean",
           "description": "When true, the plugin is kept configured but not started or wired into the event bus until re-enabled."
+        },
+        "env_allowlist": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "description": "Optional allowlist of Hub process environment variable names (names only, never values) passed through to a hub-managed plugin subprocess in addition to the minimal base environment (PATH, HOME, TMPDIR, TZ, LANG, LC_ALL, LC_CTYPE, SSL_CERT_FILE, SSL_CERT_DIR)."
         }
       },
       "additionalProperties": false

@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
@@ -46,10 +47,11 @@ type DiscoveredPlugin struct {
 	Path         string // absolute path to the binary (empty for self-managed plugins)
 	ExplicitPath bool   // true when Path came from an explicit PluginEntry.Path setting
 	Config       map[string]string
-	FromConfig   bool   // true if found via settings, false if auto-discovered
-	SelfManaged  bool   // true if the plugin manages its own process lifecycle
-	Address      string // RPC address for self-managed plugins
-	Surface      string // optional declared conversation surface (e.g. "slack")
+	FromConfig   bool     // true if found via settings, false if auto-discovered
+	SelfManaged  bool     // true if the plugin manages its own process lifecycle
+	Address      string   // RPC address for self-managed plugins
+	Surface      string   // optional declared conversation surface (e.g. "slack")
+	EnvAllowlist []string // additional Hub env var names passed to hub-managed subprocesses
 }
 
 // DiscoverPlugins finds all available plugins from settings configuration and
@@ -99,6 +101,7 @@ func DiscoverPlugins(cfg PluginsConfig, pluginsDir string, logger *slog.Logger) 
 			Config:       entry.Config,
 			FromConfig:   true,
 			Surface:      entry.Surface,
+			EnvAllowlist: slices.Clone(entry.EnvAllowlist),
 		})
 	}
 

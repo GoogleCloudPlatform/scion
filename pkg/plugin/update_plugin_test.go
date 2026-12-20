@@ -471,7 +471,10 @@ func TestUpdatePlugin_ShutdownDuringBuild_AbortsCleanly(t *testing.T) {
 
 		cfg := PluginsConfig{
 			Broker: map[string]PluginEntry{
-				"fake": {Config: map[string]string{"token": "shutdown-race"}},
+				"fake": {
+					Config:       map[string]string{"token": "shutdown-race"},
+					EnvAllowlist: []string{supervisorPidDirEnv},
+				},
 			},
 		}
 		require.NoError(t, mgr.LoadAll(cfg, pluginsDir))
@@ -544,7 +547,10 @@ func TestUpdatePlugin_ShutdownDuringBuild_AbortsCleanly(t *testing.T) {
 
 		cfg := PluginsConfig{
 			Broker: map[string]PluginEntry{
-				"fake": {Config: map[string]string{"token": "unload-race"}},
+				"fake": {
+					Config:       map[string]string{"token": "unload-race"},
+					EnvAllowlist: []string{supervisorPidDirEnv},
+				},
 			},
 		}
 		require.NoError(t, mgr.LoadAll(cfg, pluginsDir))

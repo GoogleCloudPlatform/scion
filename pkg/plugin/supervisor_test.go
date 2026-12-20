@@ -83,12 +83,13 @@ func TestMain(m *testing.M) {
 // told and reports it in its HealthCheck details: pid, the configured
 // "token", the subscribed patterns and the number of Configure calls.
 type fakeBroker struct {
-	mu         sync.Mutex
-	token      string
-	configures int
-	subs       map[string]bool
-	published  int
-	block      chan struct{}
+	mu           sync.Mutex
+	token        string
+	configures   int
+	subs         map[string]bool
+	published    int
+	block        chan struct{}
+	checkEnvKeys []string
 	// closed is set by Close and makes Subscribe and Publish fail, as in
 	// the real chat plugins (a closed broker stays closed).
 	closed bool
@@ -110,6 +111,11 @@ func (f *fakeBroker) Configure(cfg map[string]string) error {
 		return errors.New("configure refused")
 	}
 	f.token = cfg["token"]
+	if rawKeys := cfg["check_env_keys"]; rawKeys != "" {
+		f.checkEnvKeys = strings.Split(rawKeys, ",")
+	} else {
+		f.checkEnvKeys = nil
+	}
 	return nil
 }
 
@@ -181,12 +187,21 @@ func (f *fakeBroker) HealthCheck() (*HealthStatus, error) {
 		subs = append(subs, s)
 	}
 	sort.Strings(subs)
-	return &HealthStatus{Status: "healthy", Details: map[string]string{
+	details := map[string]string{
 		"pid":        strconv.Itoa(os.Getpid()),
 		"token":      f.token,
 		"subs":       strings.Join(subs, ","),
 		"configures": strconv.Itoa(f.configures),
-	}}, nil
+	}
+	for _, k := range f.checkEnvKeys {
+		if v, ok := os.LookupEnv(k); ok {
+			details["env_present:"+k] = "1"
+			details["env_val:"+k] = v
+		} else {
+			details["env_present:"+k] = "0"
+		}
+	}
+	return &HealthStatus{Status: "healthy", Details: details}, nil
 }
 
 // severSockets shuts down every socket of this process, which ends the
@@ -303,8 +318,9 @@ func newHubManagedFixtureWithInterval(t *testing.T, interval time.Duration) *hub
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	require.NoError(t, fx.m.LoadOne(PluginTypeBroker, "fake", PluginEntry{
-		Path:   exe,
-		Config: map[string]string{"token": "boot"},
+		Path:         exe,
+		Config:       map[string]string{"token": "boot"},
+		EnvAllowlist: []string{supervisorHelperEnv, supervisorPidDirEnv},
 	}, ""))
 
 	fx.m.SetBrokerConfigProvider(func(_ context.Context, name string) (map[string]string, error) {

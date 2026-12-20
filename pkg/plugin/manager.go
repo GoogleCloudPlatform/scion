@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -260,6 +261,7 @@ func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir
 		Config:       entry.Config,
 		FromConfig:   true,
 		Surface:      entry.Surface,
+		EnvAllowlist: slices.Clone(entry.EnvAllowlist),
 	})
 }
 
@@ -340,15 +342,18 @@ func (m *Manager) loadPluginWithConfig(dp DiscoveredPlugin, cfg map[string]strin
 	if dp.SelfManaged {
 		client = m.loadSelfManagedPlugin(dp, protocolVersion, pluginMap)
 	} else {
+		cmd := exec.Command(dp.Path)
+		cmd.Env = buildPluginEnv(dp.Name, dp.EnvAllowlist, os.LookupEnv, m.logger)
 		client = goplugin.NewClient(&goplugin.ClientConfig{
 			HandshakeConfig: goplugin.HandshakeConfig{
 				ProtocolVersion:  protocolVersion,
 				MagicCookieKey:   MagicCookieKey,
 				MagicCookieValue: MagicCookieValue,
 			},
-			Plugins: pluginMap,
-			Cmd:     exec.Command(dp.Path),
-			Logger:  newHclogAdapter(m.logger, m.stopping.Load),
+			Plugins:     pluginMap,
+			Cmd:         cmd,
+			SkipHostEnv: true,
+			Logger:      newHclogAdapter(m.logger, m.stopping.Load),
 		})
 	}
 
