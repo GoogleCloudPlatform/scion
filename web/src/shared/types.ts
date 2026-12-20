@@ -1540,6 +1540,14 @@ export interface Template {
   files?: TemplateFileInfo[];
   /** Read-only snapshot of the template's own scion-agent.yaml; see TemplateAgentConfig. */
   agentConfig?: TemplateAgentConfig;
+  /** Preview of the template's optional declared avatar, populated on GET /api/v1/templates/{id}. */
+  avatarPreview?: {
+    mode: 'portrait' | 'pack_ref';
+    resolved?: ResolvedAgentAvatar;
+    manifest?: unknown;
+    warnings?: string[];
+    hubOff?: boolean;
+  };
   /** Creation and last-update times, as the hub sends them. */
   created?: string;
   updated?: string;

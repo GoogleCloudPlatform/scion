@@ -20,9 +20,13 @@
  * vector primitive and named-part gesture model without executable payloads.
  */
 
-export type AvatarFamilyId = 'pocket-bots';
+export type AvatarFamilyId = string;
 
 export type PocketBotFinishId = 'jade' | 'copper' | 'sky' | 'iris' | 'honey';
+
+export type AvatarPaletteId = string;
+
+export type AvatarBodyId = string;
 
 export type PocketBotBodyId =
   | 'pip'
@@ -96,10 +100,19 @@ export type PaintRef =
   | 'highlight';
 
 /**
- * Palette role values for a single finish.
+ * Single stop in an optional custom palette linearGradient override.
+ */
+export interface AvatarGradientStop {
+  readonly offset: number;
+  readonly color: string;
+  readonly opacity?: number;
+}
+
+/**
+ * Palette role values for a single finish (built-in or portable pack).
  */
 export interface AvatarFinishPalette {
-  readonly id: PocketBotFinishId;
+  readonly id: AvatarPaletteId;
   readonly label: string;
   /** Light specular enamel highlight. */
   readonly light: string;
@@ -111,6 +124,8 @@ export interface AvatarFinishPalette {
   readonly rim: string;
   /** Display phosphor eye/mouth glow tone. */
   readonly eyes: string;
+  /** Optional custom gradient stops keyed by role (`case`, `trim`, `glass`, `light`, `lamp`). */
+  readonly gradients?: Readonly<Record<string, readonly AvatarGradientStop[]>>;
 }
 
 /**
@@ -212,7 +227,9 @@ export type SvgPrimitive =
 
 /**
  * Display/screen geometry from which the renderer builds the flat or shaded
- * face panel, eyes, and expression mouth.
+ * face panel, eyes, and expression mouth. When `panel === 'none'`, the visor
+ * frame is omitted and eyes/mouth are anchored directly to this box using
+ * `pigment` (or contrast-safe default).
  */
 export interface PocketBotFaceGeometry {
   readonly x: number;
@@ -220,6 +237,8 @@ export interface PocketBotFaceGeometry {
   readonly width: number;
   readonly height: number;
   readonly rx: number;
+  readonly panel?: 'visor' | 'none';
+  readonly pigment?: PaintRef;
 }
 
 /**
@@ -234,12 +253,12 @@ export interface PocketBotGestureBinding {
 }
 
 /**
- * Complete declarative definition of one Pocket Bot body.
+ * Complete declarative definition of one avatar body (built-in or portable pack).
  */
 export interface PocketBotBodyDefinition {
-  readonly id: PocketBotBodyId;
+  readonly id: AvatarBodyId;
   readonly name: string;
-  readonly defaultFinish: PocketBotFinishId;
+  readonly defaultFinish: AvatarPaletteId;
   readonly description: string;
   readonly expression: PocketBotExpression;
   /** True when the bot uses a light display panel with dark eyes (Dot, Luma, Echo). */
@@ -252,16 +271,19 @@ export interface PocketBotBodyDefinition {
   readonly backAccessories: readonly SvgPrimitive[];
   /** Accessories drawn in front of the shell and face (gleams, vents, visors, lamps). */
   readonly frontAccessories: readonly SvgPrimitive[];
-  /** Character-specific gesture active during the `active` rail state. */
-  readonly gesture: PocketBotGestureBinding;
+  /** Optional hero-only highlight/reflection layers rendered only in shaded mode. */
+  readonly heroLayers?: readonly SvgPrimitive[];
+  /** Optional character-specific gesture active during the `active` rail state. */
+  readonly gesture?: PocketBotGestureBinding;
 }
 
 /**
- * Resolved avatar assignment record suitable for local fixtures and future
+ * Resolved avatar assignment record suitable for local fixtures and
  * Hub-provided agent avatar metadata.
  */
 export interface AgentAvatarAssignment {
   readonly family: AvatarFamilyId;
-  readonly body: PocketBotBodyId;
-  readonly finish: PocketBotFinishId;
+  readonly version?: string;
+  readonly body: AvatarBodyId;
+  readonly finish: AvatarPaletteId;
 }
