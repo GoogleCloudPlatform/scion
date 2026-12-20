@@ -20,6 +20,7 @@ import (
 	"context"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,4 +84,59 @@ func TestSystemAudioProvider_CommandSelection(t *testing.T) {
 		assert.Equal(t, "/usr/bin/aplay", bin)
 		assert.Contains(t, args, "S16_LE")
 	})
+}
+
+func TestCmdPlaybackStream_FlushAndCloseUnblockStalledWriter(t *testing.T) {
+	sleepBin, err := exec.LookPath("sleep")
+	require.NoError(t, err, "sleep binary required on unix")
+
+	for _, op := range []string{"flush", "close"} {
+		t.Run(op, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			stream, err := startCmdPlayback(ctx, sleepBin, []string{"30"})
+			require.NoError(t, err)
+			defer func() { _ = stream.Close() }()
+
+			// Pump 8 KiB chunks until the OS pipe buffer fills and WriteFrame blocks.
+			chunk := make([]byte, 8192)
+			writeDone := make(chan error, 1)
+			go func() {
+				for i := 0; i < 64; i++ {
+					if err := stream.WriteFrame(ctx, chunk); err != nil {
+						writeDone <- err
+						return
+					}
+				}
+				writeDone <- nil
+			}()
+
+			// Give the writer goroutine enough time to fill the 64 KiB pipe and block.
+			time.Sleep(50 * time.Millisecond)
+
+			stopDone := make(chan error, 1)
+			go func() {
+				if op == "flush" {
+					stopDone <- stream.Flush()
+				} else {
+					stopDone <- stream.Close()
+				}
+			}()
+
+			select {
+			case err := <-stopDone:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s blocked behind stalled WriteFrame", op)
+			}
+
+			select {
+			case err := <-writeDone:
+				require.Error(t, err, "stalled WriteFrame should unblock with an error after %s", op)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("WriteFrame did not unblock after %s", op)
+			}
+		})
+	}
 }

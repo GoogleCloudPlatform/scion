@@ -1225,3 +1225,159 @@ func TestTerminalUI_SanitizesUntrustedControlAndBidi(t *testing.T) {
 		})
 	}
 }
+
+type blockingPlaybackProvider struct {
+	started  chan struct{}
+	flushed  atomic.Int32
+	closed   atomic.Int32
+	active   atomic.Int32
+	unblock  chan struct{}
+	stopOnce sync.Once
+}
+
+func (p *blockingPlaybackProvider) OpenCapture(context.Context, voiceproto.AudioFormat) (CaptureStream, error) {
+	return nil, ErrAudioUnavailable
+}
+
+func (p *blockingPlaybackProvider) OpenPlayback(context.Context, voiceproto.AudioFormat) (PlaybackStream, error) {
+	p.active.Add(1)
+	return &blockingPlaybackStream{parent: p}, nil
+}
+
+type blockingPlaybackStream struct {
+	parent    *blockingPlaybackProvider
+	closeOnce sync.Once
+}
+
+func (s *blockingPlaybackStream) WriteFrame(ctx context.Context, _ []byte) error {
+	select {
+	case s.parent.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.parent.unblock:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *blockingPlaybackStream) Flush() error {
+	s.parent.flushed.Add(1)
+	s.parent.stopOnce.Do(func() { close(s.parent.unblock) })
+	return nil
+}
+
+func (s *blockingPlaybackStream) Close() error {
+	s.closeOnce.Do(func() {
+		s.parent.stopOnce.Do(func() { close(s.parent.unblock) })
+		s.parent.active.Add(-1)
+		s.parent.closed.Add(1)
+	})
+	return nil
+}
+
+func TestPlayback_StalledWriterUnblocksOnCancelAndClose(t *testing.T) {
+	for _, op := range []string{"cancel_playback", "client_close"} {
+		t.Run(op, func(t *testing.T) {
+			upgrader := websocket.Upgrader{
+				CheckOrigin:  func(*http.Request) bool { return true },
+				Subprotocols: []string{VoiceSubprotocol},
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+
+				_, _, _ = conn.ReadMessage() // hello
+				ready, _ := voiceproto.MarshalMessage(voiceproto.SessionReadyMessage{
+					V:                  voiceproto.ProtocolVersion,
+					Type:               voiceproto.TypeSessionReady,
+					SessionID:          "stall-sess",
+					Epoch:              1,
+					Audio:              voiceproto.DefaultAudioFormat(),
+					CreditWindowFrames: 12,
+					IdleTimeoutMs:      60000,
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, ready)
+
+				pbStart, _ := voiceproto.MarshalMessage(voiceproto.PlaybackStartMessage{
+					V:          voiceproto.ProtocolVersion,
+					Type:       voiceproto.TypePlaybackStart,
+					Epoch:      1,
+					PlaybackID: "pb-stall",
+					StreamID:   5,
+					Generation: 1,
+					Kind:       voiceproto.PlaybackKindReply,
+					Audio:      voiceproto.DefaultAudioFormat(),
+					StartSeq:   0,
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, pbStart)
+
+				frameBytes, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+					Version:    voiceproto.ProtocolVersion,
+					Kind:       voiceproto.FrameKindPlayback,
+					StreamID:   5,
+					Epoch:      1,
+					Generation: 1,
+					Sequence:   0,
+					Payload:    make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()),
+				})
+				_ = conn.WriteMessage(websocket.BinaryMessage, frameBytes)
+
+				for {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}))
+			defer srv.Close()
+
+			wsURL, err := BuildWebSocketURL(srv.URL, DefaultVoiceWSPath)
+			require.NoError(t, err)
+			audio := &blockingPlaybackProvider{
+				started: make(chan struct{}, 1),
+				unblock: make(chan struct{}),
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			client, err := Connect(ctx, Config{
+				WSURL: wsURL,
+				Audio: audio,
+			})
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			// Wait until readLoop is blocked inside PlaybackStream.WriteFrame.
+			select {
+			case <-audio.started:
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for WriteFrame to block")
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				if op == "cancel_playback" {
+					done <- client.CancelPlayback("user_stop")
+				} else {
+					done <- client.Close()
+				}
+			}()
+
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s blocked behind stalled PlaybackStream.WriteFrame", op)
+			}
+
+			assert.GreaterOrEqual(t, audio.flushed.Load(), int32(1))
+			assert.Equal(t, int32(1), audio.closed.Load())
+			assert.Equal(t, int32(0), audio.active.Load())
+		})
+	}
+}

@@ -243,14 +243,25 @@ type playbackHandle struct {
 
 func (p *playbackHandle) writeFrame(ctx context.Context, seq int64, payload []byte) error {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	stream := p.stream
+	p.mu.Unlock()
+
+	// Write outside p.mu so stop(true) can flush and close a stalled output
+	// stream without deadlocking against an in-progress WriteFrame.
+	if stream != nil {
+		if err := stream.WriteFrame(ctx, payload); err != nil {
+			return err
+		}
+	}
+
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return io.ErrClosedPipe
-	}
-	if p.stream != nil {
-		if err := p.stream.WriteFrame(ctx, payload); err != nil {
-			return err
-		}
 	}
 	if seq > p.lastAcked {
 		p.lastAcked = seq

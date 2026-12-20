@@ -170,11 +170,13 @@ func (s *cmdCaptureStream) Close() error {
 }
 
 type cmdPlaybackStream struct {
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	closed bool
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func startCmdPlayback(ctx context.Context, bin string, args []string) (*cmdPlaybackStream, error) {
@@ -201,11 +203,16 @@ func (s *cmdPlaybackStream) WriteFrame(ctx context.Context, pcm []byte) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return io.ErrClosedPipe
 	}
-	_, err := s.stdin.Write(pcm)
+	stdin := s.stdin
+	s.mu.Unlock()
+
+	// Perform the pipe write without holding s.mu so Flush/Close can kill the
+	// subprocess and close stdin immediately if the player stops draining.
+	_, err := stdin.Write(pcm)
 	return err
 }
 
@@ -216,26 +223,25 @@ func (s *cmdPlaybackStream) Flush() error {
 }
 
 func (s *cmdPlaybackStream) Close() error {
-	s.mu.Lock()
-	if s.closed {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		stdin := s.stdin
 		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	s.cancel()
-	_ = s.stdin.Close()
-	if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
-	cmd := s.cmd
-	s.mu.Unlock()
 
-	err := cmd.Wait()
-	if err != nil && !errors.Is(err, context.Canceled) {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return err
+		s.cancel()
+		if s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
 		}
-	}
-	return nil
+		_ = stdin.Close()
+
+		err := s.cmd.Wait()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				s.closeErr = err
+			}
+		}
+	})
+	return s.closeErr
 }
