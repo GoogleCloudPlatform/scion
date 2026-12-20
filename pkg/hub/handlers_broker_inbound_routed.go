@@ -452,22 +452,21 @@ func (s *Server) dispatchRoutedRecipient(
 		return result
 	}
 
-	// --- Dispatcher availability ---
-	// Check before auto-wake and conversation resolution to avoid waking or
-	// creating orphan conversation rows when no dispatcher is available.
-	dispatcher := s.GetDispatcher()
-	if dispatcher == nil {
-		result.Status = "error"
-		result.Error = "no dispatcher available"
-		return result
-	}
-
 	// --- Phase check / auto-wake ---
 	// An agent the hub suspended (suspend_reason idle or stalled, with
 	// lifecycle.idle_suspend on and no hold) is woken automatically through
-	// the shared auto-wake helper (auto_wake.go).
+	// the shared auto-wake helper (auto_wake.go). For non-auto-wake targets,
+	// the phase check runs before dispatcher availability so a stopped or
+	// user-suspended target still answers 409 even when no dispatcher is set.
+	var dispatcher AgentDispatcher
 	wakeStillInitializing := false
 	if s.autoWakeModeOf(agent) != autoWakeNone {
+		dispatcher = s.GetDispatcher()
+		if dispatcher == nil {
+			result.Status = "error"
+			result.Error = "no dispatcher available"
+			return result
+		}
 		if ctx.Err() != nil {
 			result.Status = "error"
 			result.Error = requestEndedRefusal().dmError().Message
@@ -506,6 +505,15 @@ func (s *Server) dispatchRoutedRecipient(
 		if phase := state.Phase(agent.Phase); phase != state.PhaseRunning {
 			result.Status = "not_running"
 			result.Error = fmt.Sprintf("agent is %s", agent.Phase)
+			return result
+		}
+		// --- Dispatcher availability ---
+		// Check before conversation resolution to avoid creating orphan
+		// conversation rows when no dispatcher is available.
+		dispatcher = s.GetDispatcher()
+		if dispatcher == nil {
+			result.Status = "error"
+			result.Error = "no dispatcher available"
 			return result
 		}
 	}
