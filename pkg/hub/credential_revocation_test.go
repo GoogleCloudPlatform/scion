@@ -377,7 +377,7 @@ func TestPurgeExpiredAgentCredentials(t *testing.T) {
 	require.NoError(t, s.CreateAgentCredential(ctx, activeCred))
 
 	// Purge expired credentials
-	n, err := s.PurgeExpiredAgentCredentials(ctx, time.Now().Add(-1*time.Hour))
+	n, err := s.PurgeExpiredAgentCredentials(ctx, time.Now().Add(-1*time.Hour), 100)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "should purge exactly 1 expired credential")
 

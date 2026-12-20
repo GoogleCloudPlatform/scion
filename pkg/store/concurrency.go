@@ -422,6 +422,11 @@ const (
 	// claiming hub instance is no longer live.
 	LockMaintenanceClaimReaper AdvisoryLockKey = 0x5C100043
 
+	// LockAgentCredentialPurge guards the hourly purge of expired
+	// agent_credentials rows past the post-expiry retention grace window
+	// (ptone/scion#12281), ensuring at most one replica purges batches per tick.
+	LockAgentCredentialPurge AdvisoryLockKey = 0x5C100044
+
 	// LockLowVolumeRetention guards the hourly retention sweeper for
 	// low-volume event/history tables (command_runs, command_requests,
 	// artifact_event, broker_dispatch; ptone/scion#12279).

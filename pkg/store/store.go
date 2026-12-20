@@ -5897,9 +5897,11 @@ type AgentCredentialStore interface {
 	// UpdateAgentCredentialLastSeen updates the last_seen_at timestamp.
 	UpdateAgentCredentialLastSeen(ctx context.Context, id string, lastSeen time.Time) error
 
-	// PurgeExpiredAgentCredentials removes expired credentials older than cutoff.
+	// PurgeExpiredAgentCredentials removes up to limit expired credentials
+	// whose expires_at is strictly before cutoff. A non-positive limit uses
+	// a safe default batch size.
 	// Returns the number of credentials purged.
-	PurgeExpiredAgentCredentials(ctx context.Context, cutoff time.Time) (int, error)
+	PurgeExpiredAgentCredentials(ctx context.Context, cutoff time.Time, limit int) (int, error)
 
 	// HasAgentCredentialForRun reports whether a credential row records a
 	// token the hub issued to agentID for runID (revoked or not). An empty

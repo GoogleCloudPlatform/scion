@@ -165,6 +165,7 @@ var SecurityMutationSymbols = map[string]string{
 	"CreateAgentCredential":         "mint-credential",
 	"RevokeAgentCredential":         "revoke-authority",
 	"RevokeAgentCredentialsByAgent": "revoke-authority",
+	"PurgeExpiredAgentCredentials":  "delete-resource",
 
 	// Agent delegation (.design/agent-delegation.md §18.2): grant issuance,
 	// delegated credential exchange, grant and credential revocation, and
@@ -660,6 +661,7 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/agent_scope_reissue.go", Function: "commitScopeReissue", Symbol: "RevokeAgentCredentialsByAgent", OperationID: "hub.authreset.reissue"},
 	{File: "pkg/hub/agent_credential_revoke.go", Function: "revokeAgentCredentials", Symbol: "RevokeAgentCredentialsByAgent", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Shared revoke helper (reached via revokeAgentCredentialsBestEffort) called from create/launch dispatch and handler cleanup paths that are themselves already route-guarded, and from the broker-HMAC-authenticated launch report endpoint; mirrors the existing delete and suspend revoke exemptions", Scope: "pkg/hub/agent_credential_revoke.go"}},
 	{File: "pkg/hub/agent_credential_revoke.go", Function: "revokeAgentCredentialBestEffort", Symbol: "RevokeAgentCredential", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Agent token refresh, agent-JWT auth; old credential revoked on refresh", Scope: "pkg/hub/agent_credential_revoke.go"}},
+	{File: "pkg/hub/agent_credential_revoke.go", Function: "newAgentCredentialPurgeHandlerWithLimits", Symbol: "PurgeExpiredAgentCredentials", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Scheduled deletion of expired agent credential rows whose expires_at is past the post-expiry retention grace window; expired credentials are already refused at verification, so the deletion changes no authorization outcome", Scope: "pkg/hub/agent_credential_revoke.go"}},
 	{File: "pkg/hub/agent_lifecycle_tx.go", Function: "agentHardDeleteWork", Symbol: "RevokeAgentCredentialsByAgent", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hard-delete transaction helper: revokes every active credential of the agent in the same FinalizeAgentDeletion transaction that removes its row; reached only from hardDeleteAgentTx (delete engine finalize and env-gather recreate), compensateAgentCreate and deleteFailedCreateRow, each of which is already route-guarded; only narrows access", Scope: "pkg/hub/agent_lifecycle_tx.go"}},
 	{File: "pkg/hub/agent_lifecycle_tx.go", Function: "agentHardDeleteWork", Symbol: "DeleteSecretsByScope", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Hard-delete transaction helper: deletes agent-scoped secret rows in the same FinalizeAgentDeletion transaction that removes the agent row (ptone/scion#8743)", Scope: "pkg/hub/agent_lifecycle_tx.go"}},
 

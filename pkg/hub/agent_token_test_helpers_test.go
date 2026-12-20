@@ -215,11 +215,17 @@ func (m *memAgentCredentialStore) UpdateAgentCredentialLastSeen(_ context.Contex
 	return nil
 }
 
-func (m *memAgentCredentialStore) PurgeExpiredAgentCredentials(_ context.Context, cutoff time.Time) (int, error) {
+func (m *memAgentCredentialStore) PurgeExpiredAgentCredentials(_ context.Context, cutoff time.Time, limit int) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if limit <= 0 {
+		limit = agentCredentialPurgeBatchSize
+	}
 	n := 0
 	for id, c := range m.byID {
+		if n >= limit {
+			break
+		}
 		if c.ExpiresAt.Before(cutoff) {
 			delete(m.byID, id)
 			delete(m.byHash, c.TokenJTIHash)

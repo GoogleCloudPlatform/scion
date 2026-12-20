@@ -346,3 +346,89 @@ func isConfirmedStartNotActedOnError(err error) bool {
 	}
 	return false
 }
+
+const (
+	// agentCredentialPurgeRetention is how long an expired agent_credentials
+	// row is retained past its expires_at before the hourly sweeper removes
+	// it (ptone/scion#12281). Matches agentDelegatedCredentialRetention and
+	// comfortably exceeds JWT leeway and broker run-adoption quiet periods.
+	agentCredentialPurgeRetention = 24 * time.Hour
+
+	// agentCredentialPurgeBatchSize caps rows deleted per store call so
+	// draining a backlog does not hold long locks or time out.
+	agentCredentialPurgeBatchSize = 1000
+
+	// agentCredentialPurgeMaxBatchesPerTick bounds work per hourly tick; any
+	// remaining backlog drains across subsequent ticks.
+	agentCredentialPurgeMaxBatchesPerTick = 20
+
+	// agentCredentialPurgeTickTimeout bounds the wall time of one tick.
+	agentCredentialPurgeTickTimeout = 30 * time.Second
+)
+
+// newAgentCredentialPurgeHandler returns the recurring singleton job handler
+// that purges expired agent_credentials rows whose expires_at is more than
+// agentCredentialPurgeRetention in the past, in bounded batches.
+func newAgentCredentialPurgeHandler(credStore store.AgentCredentialStore, clock func() time.Time) func(ctx context.Context) {
+	return newAgentCredentialPurgeHandlerWithLimits(
+		credStore,
+		clock,
+		agentCredentialPurgeRetention,
+		agentCredentialPurgeBatchSize,
+		agentCredentialPurgeMaxBatchesPerTick,
+		agentCredentialPurgeTickTimeout,
+	)
+}
+
+func newAgentCredentialPurgeHandlerWithLimits(
+	credStore store.AgentCredentialStore,
+	clock func() time.Time,
+	retention time.Duration,
+	batchSize int,
+	maxBatches int,
+	tickTimeout time.Duration,
+) func(ctx context.Context) {
+	if clock == nil {
+		clock = time.Now
+	}
+	if retention <= 0 {
+		retention = agentCredentialPurgeRetention
+	}
+	if batchSize <= 0 {
+		batchSize = agentCredentialPurgeBatchSize
+	}
+	if maxBatches <= 0 {
+		maxBatches = agentCredentialPurgeMaxBatchesPerTick
+	}
+	if tickTimeout <= 0 {
+		tickTimeout = agentCredentialPurgeTickTimeout
+	}
+	return func(ctx context.Context) {
+		if credStore == nil {
+			return
+		}
+		tickCtx, cancel := context.WithTimeout(ctx, tickTimeout)
+		defer cancel()
+
+		cutoff := clock().UTC().Add(-retention)
+		totalPurged := 0
+		for batch := 0; batch < maxBatches; batch++ {
+			if err := tickCtx.Err(); err != nil {
+				slog.Error("Scheduler: agent credential purge stopped", "error", err, "count", totalPurged, "cutoff", cutoff)
+				return
+			}
+			n, err := credStore.PurgeExpiredAgentCredentials(tickCtx, cutoff, batchSize)
+			if err != nil {
+				slog.Error("Scheduler: agent credential purge failed", "error", err, "count", totalPurged, "cutoff", cutoff)
+				return
+			}
+			totalPurged += n
+			if n < batchSize {
+				break
+			}
+		}
+		if totalPurged > 0 {
+			slog.Info("Scheduler: purged expired agent credentials", "count", totalPurged, "cutoff", cutoff)
+		}
+	}
+}
