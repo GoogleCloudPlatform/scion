@@ -18,32 +18,50 @@
  * Component tests for the "Show only participants" toggle in <scion-chat-members>.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('../../../client/main.js', () => import('../../../client/__fixtures__/main-stub.js'));
 
 import './chat-members.js';
 import type { ScionChatMembers, ChatAgentMember, ChatHumanMember } from './chat-members.js';
+import {
+  legacyParticipantsFilterStorageKey,
+  membersPrefStorageKey,
+  saveChatMembersPref,
+} from '../../../client/chat-members-pref.js';
 
 function human(id: string, displayName: string): ChatHumanMember {
   return { id, kind: 'user', displayName };
 }
 
-function agent(id: string, displayName: string): ChatAgentMember {
-  return { id, kind: 'agent', displayName, slug: displayName.toLowerCase(), phase: 'running' };
+function agent(id: string, displayName: string, lastActivityEvent?: string): ChatAgentMember {
+  return {
+    id,
+    kind: 'agent',
+    displayName,
+    slug: displayName.toLowerCase(),
+    phase: 'running',
+    ...(lastActivityEvent ? { lastActivityEvent } : {}),
+  };
 }
 
 async function mount(
   opts: {
+    currentUserId?: string;
     showOnlyParticipants?: boolean;
     participantAgentIds?: ReadonlySet<string> | null;
     defaultAgentSlug?: string;
+    agents?: ChatAgentMember[];
   } = {}
 ): Promise<ScionChatMembers> {
   const el = document.createElement('scion-chat-members') as ScionChatMembers;
-  el.currentUserId = 'me';
+  el.currentUserId = opts.currentUserId ?? 'me';
   el.humans = [human('u1', 'Ada'), human('u2', 'Grace')];
-  el.agents = [agent('a1', 'Coder'), agent('a2', 'Reviewer'), agent('a3', 'Tester')];
+  el.agents = opts.agents ?? [
+    agent('a1', 'Coder', '2026-01-01T00:00:00Z'),
+    agent('a2', 'Reviewer', '2026-01-03T00:00:00Z'),
+    agent('a3', 'Tester', '2026-01-02T00:00:00Z'),
+  ];
   if (opts.showOnlyParticipants !== undefined) el.showOnlyParticipants = opts.showOnlyParticipants;
   if (opts.participantAgentIds !== undefined) el.participantAgentIds = opts.participantAgentIds;
   if (opts.defaultAgentSlug !== undefined) el.defaultAgentSlug = opts.defaultAgentSlug;
@@ -74,9 +92,14 @@ function selectMenuItem(el: ScionChatMembers, value: string): void {
 }
 
 describe('scion-chat-members "Show only participants" toggle', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.innerHTML = '';
+    localStorage.clear();
   });
 
   it('renders the checkbox item in the sort menu consistent with neighbor items, unchecked by default', async () => {
@@ -182,5 +205,51 @@ describe('scion-chat-members "Show only participants" toggle', () => {
       'Thread default'
     );
     expect(renderedNames(el)).toEqual(['Ada', 'Grace', 'Coder', 'Reviewer']);
+  });
+
+  it('persists sort order per user across remounts and preserves showOnlyParticipants in the same entry', async () => {
+    saveChatMembersPref('me', { showOnlyParticipants: true });
+    localStorage.setItem(
+      legacyParticipantsFilterStorageKey('me'),
+      JSON.stringify(['project:p1:topic:general'])
+    );
+
+    const first = await mount();
+    expect(renderedNames(first)).toEqual(['Ada', 'Grace', 'Coder', 'Reviewer', 'Tester']);
+
+    selectMenuItem(first, 'activity');
+    await first.updateComplete;
+    expect(renderedNames(first)).toEqual(['Ada', 'Grace', 'Reviewer', 'Tester', 'Coder']);
+    expect(JSON.parse(localStorage.getItem(membersPrefStorageKey('me')) ?? '{}')).toEqual({
+      sort: 'activity',
+      showOnlyParticipants: true,
+    });
+    // First write drops the old per-conversation key.
+    expect(localStorage.getItem(legacyParticipantsFilterStorageKey('me'))).toBeNull();
+
+    // Remounting restores 'activity' sort order.
+    document.body.innerHTML = '';
+    const reloaded = await mount();
+    expect(
+      reloaded.shadowRoot?.querySelector('sl-menu-item[value="activity"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(renderedNames(reloaded)).toEqual(['Ada', 'Grace', 'Reviewer', 'Tester', 'Coder']);
+
+    // Another user in the same browser gets the default alphabetical sort.
+    reloaded.currentUserId = 'other';
+    await reloaded.updateComplete;
+    expect(
+      reloaded.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(renderedNames(reloaded)).toEqual(['Ada', 'Grace', 'Coder', 'Reviewer', 'Tester']);
+  });
+
+  it('falls back to alphabetical sort when stored preference is corrupt', async () => {
+    localStorage.setItem(membersPrefStorageKey('me'), '{not json');
+    const el = await mount();
+    expect(
+      el.shadowRoot?.querySelector('sl-menu-item[value="alpha"]')?.hasAttribute('checked')
+    ).toBe(true);
+    expect(renderedNames(el)).toEqual(['Ada', 'Grace', 'Coder', 'Reviewer', 'Tester']);
   });
 });
