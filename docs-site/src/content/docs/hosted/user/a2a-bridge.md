@@ -94,7 +94,7 @@ The A2A bridge can be built from source and is typically installed and managed v
 ### Step 1: Install via Admin UI (Recommended)
 1. Log in to the Scion Web Dashboard as an administrator.
 2. Navigate to **Admin > Integrations** in the sidebar.
-3. Locate **A2A Bridge** under the **Available Integrations** list. Its description reads: *"External service — installed separately, managed via admin UI"*.
+3. Locate **A2A Bridge** under the **Messaging Integrations** list. Its description reads: *"External service — installed separately, managed via admin UI"*.
 4. Click **Install**.
 5. The Hub registers the bridge as a `self_managed` plugin under `settings.yaml` and displays detailed setup instructions, including the location of the generated operator bootstrap config template (e.g., `~/.scion/scion-a2a-bridge.yaml`) and the startup command.
 

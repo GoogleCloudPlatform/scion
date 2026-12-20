@@ -50,7 +50,7 @@ With Workstation mode running (`scion server start`), configure the Discord plug
 1. Open the web dashboard at `http://127.0.0.1:8080`.
 2. In the left sidebar, open the **Admin** section and click **Integrations** (the plug 🔌 icon). This takes you to `/admin/integrations`.
 3. Find **discord** in the list:
-   - If it appears under **Available Integrations**, click **Install** first.
+   - If it appears under **Messaging Integrations**, click **Install** first.
    - Otherwise, click the **discord** row to open its detail page (`/admin/integrations/discord`).
 4. Enter your credentials under **Integration Settings**:
    - **Bot Token**: Paste the token copied from Step 1.

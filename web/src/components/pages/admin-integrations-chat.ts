@@ -1532,7 +1532,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
         ? html`
             <div class="header" style="margin-top: 2rem;">
               <sl-icon name="download"></sl-icon>
-              <h1 style="font-size: 1.25rem;">Available Integrations</h1>
+              <h1 style="font-size: 1.25rem;">Messaging Integrations</h1>
             </div>
             <p class="header-description">
               These integrations can be installed from source. After installing, configure secrets

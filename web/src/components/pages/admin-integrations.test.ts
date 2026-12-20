@@ -1785,3 +1785,74 @@ describe('Admin integrations — runtime disable and enable', () => {
     expect(el.shadowRoot?.textContent ?? '').toContain('Integration enabled');
   });
 });
+
+describe('scion-admin-integrations-chat — installable integrations heading', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-integrations-chat.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+  });
+
+  it('titles the installable integrations section "Messaging Integrations"', async () => {
+    Object.defineProperty(window, 'location', {
+      value: { pathname: '/admin/integrations/chat' },
+      writable: true,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        if (path === '/api/v1/admin/integrations/available') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify([
+                { name: 'slack', platform: 'slack' },
+                { name: 'a2a-bridge', platform: 'a2a' },
+              ]),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (path === '/api/v1/admin/integrations') {
+          return Promise.resolve(
+            new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    document.body.appendChild(el);
+    element = el;
+
+    await vi.waitFor(() => {
+      const headings = Array.from(el.shadowRoot?.querySelectorAll('h1') ?? []).map((h) =>
+        h.textContent?.trim()
+      );
+      expect(headings).toContain('Messaging Integrations');
+    });
+
+    const headings = Array.from(el.shadowRoot?.querySelectorAll('h1') ?? []).map((h) =>
+      h.textContent?.trim()
+    );
+    expect(headings).not.toContain('Available Integrations');
+  });
+});
