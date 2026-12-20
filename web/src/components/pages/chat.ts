@@ -1749,14 +1749,16 @@ export class ScionPageChat extends LitElement {
 
     /* Right-hand agent context (agent status badge + project/agent breadcrumb),
        rendered immediately left of the terminal icon for both agent DMs and
-       group conversations with a default agent. Shrinks well before the
-       conversation title so the title stays readable at narrow widths. */
+       group conversations with a default agent. A large flex-shrink ensures
+       the breadcrumb absorbs overflow without taking even a subpixel from
+       .conv-title while breadcrumb text can still shrink, while still
+       letting .conv-title ellipsize once the context reaches its minimum. */
     .conv-agent-context {
       display: flex;
       align-items: center;
       gap: 0.375rem;
       margin-left: auto;
-      flex: 0 100 auto;
+      flex: 0 99999 auto;
       min-width: 0;
       overflow: hidden;
     }

@@ -604,6 +604,33 @@ test.describe('agent DM header on 1280x800 desktop', () => {
     for (const b of m.buttons) {
       expect(b.right, `${b.label} ends inside the header`).toBeLessThanOrEqual(m.right + 0.5);
     }
+
+    // Even with a much longer project breadcrumb slug (wider overflow than
+    // default font metrics), the breadcrumb absorbs the overflow and the
+    // agent slug still loses zero pixels.
+    await page.locator('.v2-thread-header .conv-crumb .conv-text').evaluate((el) => {
+      el.textContent =
+        'an-extraordinarily-long-project-slug-to-stress-flexbox-overflow-across-font-metrics-0123456789';
+    });
+    const stressed = await measureHeader(page);
+    expect(
+      stressed.name!.truncated,
+      'agent slug stays untruncated under heavy breadcrumb overflow'
+    ).toBe(false);
+    expect(stressed.crumb!.truncated, 'long project breadcrumb absorbs the overflow').toBe(true);
+  });
+
+  test('still ellipsizes a very long agent name without pushing buttons off-screen', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-1440', 'the viewport is fixed by this test');
+    await openAgentDM(page, LONG_AGENT_NAME, TEST_AVATAR);
+    const m = await measureHeader(page);
+    expectOneLine(m.name, 'the agent name');
+    expect(m.name!.truncated, 'very long agent name truncates with ellipsis').toBe(true);
+    for (const b of m.buttons) {
+      expect(b.right, `${b.label} ends inside the header`).toBeLessThanOrEqual(m.right + 0.5);
+    }
   });
 });
 
