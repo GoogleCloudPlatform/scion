@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -34,7 +35,7 @@ func TestProjectGitIdentity_CRUDAndLegacyNormalization(t *testing.T) {
 	ctx := context.Background()
 
 	proj := &store.Project{
-		ID:   "proj-gi-crud",
+		ID:   api.NewUUID(),
 		Name: "Git Identity CRUD",
 		Slug: "git-identity-crud",
 	}
@@ -121,7 +122,7 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 	require.NoError(t, s.CreateUser(ctx, human))
 
 	proj := &store.Project{
-		ID:   "proj-gi-dispatch",
+		ID:   api.NewUUID(),
 		Name: "Git Identity Dispatch",
 		Slug: "git-identity-dispatch",
 		GitIdentity: &store.GitIdentityConfig{
@@ -130,11 +131,11 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 	}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
-	disp := srv.dispatcher.(*HTTPAgentDispatcher)
+	disp := NewHTTPAgentDispatcherWithClient(s, nil, false, slog.Default())
 
 	t.Run("delegator_subagent_uses_root_human_and_explicit_env_outranks", func(t *testing.T) {
 		agent := &store.Agent{
-			ID:        "agent-sub-1",
+			ID:        api.NewUUID(),
 			Slug:      "agent-sub-1",
 			Name:      "Sub Agent",
 			ProjectID: proj.ID,
@@ -160,7 +161,7 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 	t.Run("template_overrides_project_and_restart_picks_up_project_update", func(t *testing.T) {
 		// Agent with template custom config overrides project delegator.
 		agentWithTpl := &store.Agent{
-			ID:        "agent-tpl-1",
+			ID:        api.NewUUID(),
 			Slug:      "agent-tpl-1",
 			Name:      "Template Agent",
 			ProjectID: proj.ID,
@@ -182,7 +183,7 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 
 		// Agent without template config picks up project updates live on restart (buildStartEnv).
 		agentPlain := &store.Agent{
-			ID:        "agent-plain-1",
+			ID:        api.NewUUID(),
 			Slug:      "agent-plain-1",
 			Name:      "Plain Agent",
 			ProjectID: proj.ID,
@@ -214,7 +215,7 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 		require.NoError(t, s.UpdateProject(ctx, proj))
 
 		headless := &store.Agent{
-			ID:        "agent-headless-1",
+			ID:        api.NewUUID(),
 			Slug:      "agent-headless-1",
 			Name:      "Headless Trigger Agent",
 			ProjectID: proj.ID,
