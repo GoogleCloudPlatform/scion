@@ -112,7 +112,7 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 	ctx := context.Background()
 
 	human := &store.User{
-		ID:          "user-root-human",
+		ID:          api.NewUUID(),
 		Email:       "alice@example.com",
 		DisplayName: "Alice Root",
 		Role:        store.UserRoleMember,

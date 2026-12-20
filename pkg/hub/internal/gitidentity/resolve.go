@@ -126,7 +126,7 @@ func resolveDelegator(ctx context.Context, in Input) (map[string]string, error) 
 	}
 
 	user, err := in.Users.GetUser(ctx, candidateID)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 		warn(in.Logger, ctx, in.Agent, "no_human_delegator")
 		return nil, nil
 	}
