@@ -549,6 +549,8 @@ Trigger presets compile validated event types, CEL match rules, and subject poli
 | `scion trigger preset show <id>` | Inspect a preset's description, supported action kinds, and field schema (types, defaults, enums). |
 | `scion trigger preset apply <id>` | Compile a preset on the Hub and create a trigger (or preview with `--dry-run`). |
 
+When using a scoped user access token, `scion trigger preset apply` (and `POST /api/v1/trigger-presets/compile` with `project_id`) requires `project:read` in addition to `trigger:create` (and any action-specific trigger scope).
+
 Built-in GitHub presets:
 
 | Preset ID | Matches |

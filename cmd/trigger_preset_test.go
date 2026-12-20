@@ -787,3 +787,57 @@ func TestTriggerPresetApplyDryRun_SendsLinkedProjectID(t *testing.T) {
 	})
 	assert.Equal(t, "proj-1", seen.ProjectID)
 }
+
+func TestTriggerPresetCLI_ApplyCompileErrorRendering(t *testing.T) {
+	cases := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantErr    string
+	}{
+		{
+			name:       "403_missing_required_scope_golden",
+			statusCode: http.StatusForbidden,
+			body:       `{"error":{"code":"forbidden","message":"Missing required scope: project:read"}}`,
+			wantErr: "failed to compile trigger preset: forbidden: Missing required scope: project:read (status: 403)\n" +
+				"Mint the token with project:read in addition to trigger:create",
+		},
+		{
+			name:       "404_not_found_unchanged",
+			statusCode: http.StatusNotFound,
+			body:       `{"error":{"code":"not_found","message":"Project not found"}}`,
+			wantErr:    "failed to compile trigger preset: not_found: Project not found (status: 404)",
+		},
+		{
+			name:       "403_other_message_unchanged",
+			statusCode: http.StatusForbidden,
+			body:       `{"error":{"code":"forbidden","message":"Forbidden"}}`,
+			wantErr:    "failed to compile trigger preset: forbidden: Forbidden (status: 403)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					_ = json.NewEncoder(w).Encode([]hubclient.TriggerPreset{})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					w.WriteHeader(tc.statusCode)
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "test-trigger"
+			triggerPresetApplyAgent = "lead"
+			triggerPresetApplyMessage = "Handle event"
+			err := runTriggerPresetApply(triggerPresetApplyCmd, []string{"github.command"})
+			require.Error(t, err)
+			assert.Equal(t, tc.wantErr, err.Error())
+		})
+	}
+}

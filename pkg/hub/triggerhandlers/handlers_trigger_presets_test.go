@@ -704,3 +704,130 @@ func TestTriggerPresets_DetachFormOnlyPatchAndRevisionConflict(t *testing.T) {
 	assert.Equal(t, storedBefore.InitiatorAttribution, storedAfterDetach.InitiatorAttribution)
 	assert.Equal(t, author.ID, storedAfterDetach.InitiatorPrincipalID)
 }
+
+func TestTriggerPresets_CompileScopedTokenProjectReadDenial(t *testing.T) {
+	deps := newTestDeps(t)
+	svc := New(deps)
+	s := deps.Store()
+	ctx := context.Background()
+	deps.setGitHubTriggersExperiment(true)
+
+	member, memberAuth := createUserForTriggerTest(t, s, "preset-scoped-member", store.UserRoleMember)
+	_, nonMemberAuth := createUserForTriggerTest(t, s, "preset-scoped-nonmember", store.UserRoleMember)
+
+	projA := hubtestutil.TID("preset-proj-a")
+	projB := hubtestutil.TID("preset-proj-b")
+	for _, p := range []struct {
+		id   string
+		name string
+	}{
+		{projA, "preset-proj-a"},
+		{projB, "preset-proj-b"},
+	} {
+		require.NoError(t, s.CreateProject(ctx, &store.Project{
+			ID:        p.id,
+			Name:      p.name,
+			Slug:      p.name,
+			CreatedBy: member.ID,
+			Created:   time.Now().UTC(),
+			Updated:   time.Now().UTC(),
+		}))
+		bindProjectRoleForTriggerTest(t, s, p.id, member.ID, store.ProjectRoleMember)
+	}
+
+	compileBody, err := json.Marshal(map[string]any{
+		"preset":     "github.command",
+		"fields":     map[string]any{"command": "review"},
+		"project_id": projA,
+	})
+	require.NoError(t, err)
+
+	// Reference 404 body for a nonexistent project to verify anti-enumeration parity.
+	missingBody, err := json.Marshal(map[string]any{
+		"preset":     "github.command",
+		"fields":     map[string]any{"command": "review"},
+		"project_id": hubtestutil.TID("preset-proj-missing"),
+	})
+	require.NoError(t, err)
+	missingRec := doTriggerRawReq(t, deps, svc, memberAuth, http.MethodPost, "/api/v1/trigger-presets/compile", missingBody)
+	require.Equal(t, http.StatusNotFound, missingRec.Code)
+	wantNotFoundBody := missingRec.Body.String()
+
+	cases := []struct {
+		name        string
+		identity    principal.Identity
+		wantStatus  int
+		wantCode    string
+		wantMessage string
+	}{
+		{
+			name: "project_bound_without_project_read",
+			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
+				Kind:      principal.BoundaryKindProject,
+				ProjectID: projA,
+			}, "trigger:create"),
+			wantStatus:  http.StatusForbidden,
+			wantCode:    apierr.ErrCodeForbidden,
+			wantMessage: "Missing required scope: project:read",
+		},
+		{
+			name: "hub_boundary_without_project_read",
+			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
+				Kind: principal.BoundaryKindHub,
+			}, "trigger:create"),
+			wantStatus:  http.StatusNotFound,
+			wantCode:    apierr.ErrCodeNotFound,
+			wantMessage: "Project not found",
+		},
+		{
+			name: "other_project_bound_without_project_read",
+			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
+				Kind:      principal.BoundaryKindProject,
+				ProjectID: projB,
+			}, "trigger:create"),
+			wantStatus:  http.StatusNotFound,
+			wantCode:    apierr.ErrCodeNotFound,
+			wantMessage: "Project not found",
+		},
+		{
+			name:        "non_member_session",
+			identity:    nonMemberAuth,
+			wantStatus:  http.StatusNotFound,
+			wantCode:    apierr.ErrCodeNotFound,
+			wantMessage: "Project not found",
+		},
+		{
+			name: "project_bound_with_project_read",
+			identity: triggerTestUAT(t, memberAuth, principal.TokenBoundary{
+				Kind:      principal.BoundaryKindProject,
+				ProjectID: projA,
+			}, "project:read", "trigger:create"),
+			wantStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := doTriggerRawReq(t, deps, svc, tc.identity, http.MethodPost, "/api/v1/trigger-presets/compile", compileBody)
+			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
+
+			if tc.wantStatus == http.StatusOK {
+				var compiled hubclient.CompiledTriggerPreset
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &compiled))
+				assert.Equal(t, "github.command", compiled.Form.Preset)
+				return
+			}
+
+			var env struct {
+				Error apiclient.APIError `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &env), rr.Body.String())
+			assert.Equal(t, tc.wantCode, env.Error.Code)
+			assert.Equal(t, tc.wantMessage, env.Error.Message)
+
+			if tc.wantStatus == http.StatusNotFound {
+				assert.Equal(t, wantNotFoundBody, rr.Body.String(), "404 body must stay byte-identical to nonexistent project")
+			}
+		})
+	}
+}
