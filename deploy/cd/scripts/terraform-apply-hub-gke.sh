@@ -100,6 +100,10 @@ TF_LOG_FILE="${WORKSPACE_DIR}/terraform-step.log"
 TF_RC_FILE="${WORKSPACE_DIR}/terraform-step.rc"
 TF_LAST_RC=0
 
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
 trap 'rm -f "${PLAN_FILE}" "${TF_LOG_FILE}" "${TF_RC_FILE}"' EXIT
 
 run_tf_captured() {
@@ -111,6 +115,9 @@ run_tf_captured() {
     printf '%s\n' "${sub_rc}" > "${TF_RC_FILE}"
   ) | tee "${TF_LOG_FILE}"
   TF_LAST_RC="$(cat "${TF_RC_FILE}")"
+  case "${TF_LAST_RC}" in
+    ''|*[!0-9]*) TF_LAST_RC=1 ;;
+  esac
 }
 
 # Narrow match for the first-apply standalone NEG controller race on this hub's

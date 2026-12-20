@@ -1050,6 +1050,12 @@ case "${sub}" in
     ;;
   plan)
     if [ -n "${plan_out}" ]; then
+      if [ -n "${MOCK_TF_PLAN_SLEEP_READY_FILE:-}" ]; then
+        printf 'mock-tfplan\n' > "${plan_out}"
+        printf 'ready\n' > "${MOCK_TF_PLAN_SLEEP_READY_FILE}"
+        sleep 30
+        exit 0
+      fi
       if [ -n "${MOCK_TF_PLAN_COUNT_FILE:-}" ]; then
         cnt=0
         if [ -f "${MOCK_TF_PLAN_COUNT_FILE}" ]; then
@@ -1337,6 +1343,94 @@ PY
     sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
   assert_eq "404 on different NEG exits immediately with original exit code" "${rc}" "6"
   assert_eq "404 on different NEG does not retry (1 apply)" "$(cat "${apply_cnt_file}")" "1"
+
+  # 8. SIGTERM during plan cleans up hub.tfplan, terraform-step.log, and terraform-step.rc under POSIX sh
+  local sig_ready="${d}/tf-sig-ready"
+  rm -f "${sig_ready}" "${d}/workspace/hub.tfplan" "${d}/workspace/terraform-step.log" "${d}/workspace/terraform-step.rc"
+  local sig_check=""
+  sig_check="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_SLEEP_READY_FILE="${sig_ready}" \
+    SKIP_WRITE_DEPLOYED=true \
+    python3 - "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" "${sig_ready}" "${d}/workspace" <<'PY'
+import os, signal, subprocess, sys, time
+
+script, ready_file, ws = sys.argv[1], sys.argv[2], sys.argv[3]
+p = subprocess.Popen(
+    ["sh", script],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+deadline = time.time() + 10.0
+while not os.path.exists(ready_file):
+    if p.poll() is not None:
+        print(f"EARLY_EXIT:{p.returncode}")
+        sys.exit(0)
+    if time.time() > deadline:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        print("TIMEOUT")
+        sys.exit(0)
+    time.sleep(0.05)
+
+os.killpg(p.pid, signal.SIGTERM)
+rc = p.wait(timeout=10)
+leftovers = [
+    name for name in ("hub.tfplan", "terraform-step.log", "terraform-step.rc")
+    if os.path.exists(os.path.join(ws, name))
+]
+print(f"rc={rc} leftovers={','.join(leftovers)}")
+PY
+  )"
+  assert_eq "SIGTERM during plan cleans up plan/log/rc files and exits 143" "${sig_check}" "rc=143 leftovers="
+
+  # 9. Empty or non-numeric terraform-step.rc fails closed with exit 1 and no shell Illegal number error
+  local rc_stub_bin="${d}/rc-stub-bin"
+  mkdir -p "${rc_stub_bin}"
+  local real_cat
+  real_cat="$(command -v cat)"
+  cat >"${rc_stub_bin}/cat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == *"terraform-step.rc" ]]; then
+  printf '%s' "\${MOCK_RC_FILE_CONTENT:-}"
+  exit 0
+fi
+exec "${real_cat}" "\$@"
+EOF
+  chmod +x "${rc_stub_bin}/cat"
+
+  local rc_out=""
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "empty terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "empty terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "empty terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "empty terraform-step.rc on plan unexpectedly ran apply"
+  fi
+
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="not-a-number" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "non-numeric terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "non-numeric terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "non-numeric terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "non-numeric terraform-step.rc on plan unexpectedly ran apply"
+  fi
 }
 
 test_slice4
