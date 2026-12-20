@@ -7844,7 +7844,7 @@ export class ScionPageChat extends LitElement {
    */
   private renderHeaderAgentContext(
     conv: V2ConversationState,
-    groupHero: { avatar: AgentAvatarAssignment; seed: string } | null,
+    contextHero: { avatar: AgentAvatarAssignment; seed: string } | null,
     heroSize: number
   ): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
@@ -7911,31 +7911,31 @@ export class ScionPageChat extends LitElement {
           ${agentName
             ? agentHref
               ? html`<a class="conv-agent-crumb" href=${agentHref} title=${agentName}>
-                  ${groupHero
+                  ${contextHero
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
-                        family=${groupHero.avatar.family}
-                        body=${groupHero.avatar.body}
-                        finish=${groupHero.avatar.finish}
+                        family=${contextHero.avatar.family}
+                        body=${contextHero.avatar.body}
+                        finish=${contextHero.avatar.finish}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
-                        phase-seed=${groupHero.seed}
+                        phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
                 </a>`
               : html`<span class="conv-agent-crumb" title=${agentName}>
-                  ${groupHero
+                  ${contextHero
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
-                        family=${groupHero.avatar.family}
-                        body=${groupHero.avatar.body}
-                        finish=${groupHero.avatar.finish}
+                        family=${contextHero.avatar.family}
+                        body=${contextHero.avatar.body}
+                        finish=${contextHero.avatar.finish}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
-                        phase-seed=${groupHero.seed}
+                        phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
                   <span class="conv-text">${agentName}</span>
@@ -7951,12 +7951,17 @@ export class ScionPageChat extends LitElement {
     const conv = this.v2Conversation;
     const compact = this.isHeaderCompact(conv);
     const heroSize = compact ? 40 : 56;
+    const groupHeroSize = compact ? 24 : 28;
     const hero = this.resolveConversationHero(conv);
     // On desktop DMs, render the 56 px hero beside the DM title; in compact
-    // headers (mobile/narrow center), place the 40 px hero in the wrapped
+    // DM headers (mobile/narrow center), place the 40 px hero in the wrapped
     // agent-context row so Row 1 keeps room for the title and toolbar icons.
-    const titleHero = conv.isDM && !compact ? hero : null;
-    const contextHero = !conv.isDM || compact ? hero : null;
+    // For group conversations with a dedicated agent, render a smaller static
+    // portrait immediately to the right of the `# conversation-name` title
+    // and keep the agent breadcrumb icon-only.
+    const dmTitleHero = conv.isDM && !compact ? hero : null;
+    const groupTitleHero = !conv.isDM ? hero : null;
+    const contextHero = conv.isDM && compact ? hero : null;
 
     // The header renders for every open conversation, not only once the name
     // has resolved: on a deep link or reload the name arrives from the topic
@@ -7973,16 +7978,16 @@ export class ScionPageChat extends LitElement {
                       name="person"
                       style="font-size: var(--chat-fs-lg); color: var(--scion-text-muted)"
                     ></sl-icon>`
-                  : titleHero
+                  : dmTitleHero
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
-                        family=${titleHero.avatar.family}
-                        body=${titleHero.avatar.body}
-                        finish=${titleHero.avatar.finish}
+                        family=${dmTitleHero.avatar.family}
+                        body=${dmTitleHero.avatar.body}
+                        finish=${dmTitleHero.avatar.finish}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
-                        phase-seed=${titleHero.seed}
+                        phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
                 <span class="conv-text">${conv.peerName}</span>
@@ -7995,6 +8000,19 @@ export class ScionPageChat extends LitElement {
                       <span class="hash">#</span>
                       <span class="conv-text">${conv.threadName}</span>
                     </span>
+                    ${groupTitleHero
+                      ? html`<scion-agent-avatar
+                          class="conv-hero-avatar"
+                          family=${groupTitleHero.avatar.family}
+                          body=${groupTitleHero.avatar.body}
+                          finish=${groupTitleHero.avatar.finish}
+                          placement="conversation"
+                          size=${groupHeroSize}
+                          state="static"
+                          ?animated=${false}
+                          phase-seed=${groupTitleHero.seed}
+                        ></scion-agent-avatar>`
+                      : nothing}
                   </div>`
                 : nothing}
             `}
