@@ -2557,7 +2557,7 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 
 type boundIntegrationState struct {
 	ActiveConversations int
-	TriggerBindings     int
+	TriggerSources      int
 }
 
 func integrationSurface(name string, entry *config.V1PluginEntry) string {
@@ -2594,16 +2594,20 @@ func chatLinkProviderForPlugin(name string) (chatlinkcode.Provider, bool) {
 	}
 }
 
-// countBoundIntegrationState counts active Hub conversations and chat trigger
-// bindings associated with an external chat surface. Active conversations are
-// non-deleted, non-archived rows with drift_state == "active" (or empty).
-// Trigger bindings are chat_trigger_bindings rows attached to any non-deleted
-// conversation on that surface.
+// countBoundIntegrationState counts active Hub conversations and enabled
+// project-level chat trigger sources associated with an external chat surface.
+// Active conversations are non-deleted, non-archived rows with
+// drift_state == "active" (or empty). Trigger sources count distinct projects
+// that have an active conversation on this surface whose kind (group/direct)
+// is enabled in chat_trigger_project_sources.
 func countBoundIntegrationState(ctx context.Context, s *Server, surface string) (boundIntegrationState, error) {
 	var state boundIntegrationState
 	if s.store == nil || !isExternalConversationSurface(surface) {
 		return state, nil
 	}
+
+	projectSources := make(map[string]*store.ChatTriggerProjectSource)
+	boundTriggerProjects := make(map[string]struct{})
 
 	opts := store.ListOptions{Limit: 200, SkipTotalCount: true}
 	for {
@@ -2616,18 +2620,36 @@ func countBoundIntegrationState(ctx context.Context, s *Server, surface string) 
 		}
 		for i := range page.Items {
 			conv := &page.Items[i]
-			if conv.ArchivedAt == nil && (conv.DriftState == "" || conv.DriftState == "active") {
-				state.ActiveConversations++
+			isActive := conv.ArchivedAt == nil && (conv.DriftState == "" || conv.DriftState == "active")
+			if !isActive {
+				continue
 			}
-			binding, bErr := s.store.GetChatTriggerBindingByConversation(ctx, conv.ID)
-			if bErr != nil {
-				if errors.Is(bErr, store.ErrNotFound) {
-					continue
+			state.ActiveConversations++
+			if conv.ProjectID == nil || *conv.ProjectID == "" {
+				continue
+			}
+			projID := *conv.ProjectID
+			if _, alreadyCounted := boundTriggerProjects[projID]; alreadyCounted {
+				continue
+			}
+			src, cached := projectSources[projID]
+			if !cached {
+				var sErr error
+				src, sErr = s.store.GetChatTriggerProjectSource(ctx, projID)
+				if sErr != nil {
+					if errors.Is(sErr, store.ErrNotFound) {
+						projectSources[projID] = nil
+						continue
+					}
+					return state, sErr
 				}
-				return state, bErr
+				projectSources[projID] = src
 			}
-			if binding != nil {
-				state.TriggerBindings++
+			if src == nil {
+				continue
+			}
+			if (conv.Kind == "group" && src.GroupEnabled) || (conv.Kind == "direct" && src.DirectEnabled) {
+				boundTriggerProjects[projID] = struct{}{}
 			}
 		}
 		if page.NextCursor == "" || page.NextCursor == opts.Cursor {
@@ -2635,6 +2657,7 @@ func countBoundIntegrationState(ctx context.Context, s *Server, surface string) 
 		}
 		opts.Cursor = page.NextCursor
 	}
+	state.TriggerSources = len(boundTriggerProjects)
 	return state, nil
 }
 
@@ -2701,10 +2724,11 @@ func removeIntegrationRegularFile(dirPath, fileName string) (bool, error) {
 // the settings.yaml + message_broker.types entries last so any partial failure
 // remains retryable via DELETE.
 //
-// If active Hub conversations or chat trigger bindings exist for the
-// integration's surface and ?force=true is not set, it returns 409 Conflict
-// describing the bound state. With ?force=true, the integration is removed
-// while preserving bound conversations, messages, and trigger bindings.
+// If active Hub conversations or enabled project chat trigger sources exist
+// for the integration's surface and ?force=true is not set, it returns
+// 409 Conflict describing the bound state. With ?force=true, the integration is
+// removed while preserving bound conversations, messages, and chat trigger
+// project source configuration.
 func handleDeleteIntegration(s *Server, w http.ResponseWriter, r *http.Request, name string) {
 	if !plugin.IsValidPluginName(name) {
 		NotFound(w, "integration")
@@ -2762,15 +2786,15 @@ func handleDeleteIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if (bound.ActiveConversations > 0 || bound.TriggerBindings > 0) && !force {
+	if (bound.ActiveConversations > 0 || bound.TriggerSources > 0) && !force {
 		writeError(w, http.StatusConflict, ErrCodeConflict,
-			fmt.Sprintf("Integration %q has active bound chat state (%d active conversation(s), %d trigger binding(s)); pass ?force=true to remove the integration while preserving chat history and trigger bindings",
-				name, bound.ActiveConversations, bound.TriggerBindings),
+			fmt.Sprintf("Integration %q has active bound chat state (%d active conversation(s), %d chat trigger source(s)); pass ?force=true to remove the integration while preserving chat history and chat trigger sources",
+				name, bound.ActiveConversations, bound.TriggerSources),
 			map[string]interface{}{
 				"integration":          name,
 				"surface":              surface,
 				"active_conversations": bound.ActiveConversations,
-				"trigger_bindings":     bound.TriggerBindings,
+				"trigger_sources":      bound.TriggerSources,
 				"force_required":       true,
 			})
 		return
@@ -2881,7 +2905,7 @@ func handleDeleteIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		"self_managed":         selfManaged,
 		"force":                force,
 		"active_conversations": bound.ActiveConversations,
-		"trigger_bindings":     bound.TriggerBindings,
+		"trigger_sources":      bound.TriggerSources,
 		"secrets_deleted":      secretsDeleted,
 		"broker_revoked":       brokerRevoked,
 		"config_removed":       configRemoved,
@@ -2911,7 +2935,7 @@ func handleDeleteIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		"forced":       force,
 		"preserved": map[string]int{
 			"active_conversations": bound.ActiveConversations,
-			"trigger_bindings":     bound.TriggerBindings,
+			"trigger_sources":      bound.TriggerSources,
 		},
 	})
 }

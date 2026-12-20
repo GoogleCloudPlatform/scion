@@ -836,7 +836,7 @@ var hubOperations = []OperationSpec{
 		AuditObligation: &AuditObligation{
 			EventType:              "integration.delete",
 			ContextFields:          []string{"actor_id"},
-			BeforeFields:           []string{"name", "self_managed", "force", "active_conversations", "trigger_bindings", "secrets_deleted", "broker_revoked", "config_removed", "binary_removed"},
+			BeforeFields:           []string{"name", "self_managed", "force", "active_conversations", "trigger_sources", "secrets_deleted", "broker_revoked", "config_removed", "binary_removed"},
 			Atomic:                 false,
 			NonAtomicJustification: "Removal spans host filesystem files, secrets backend, runtime broker identity, and settings.yaml; the audit record is written synchronously via emitMutationAuditSync after cleanup completes",
 		},

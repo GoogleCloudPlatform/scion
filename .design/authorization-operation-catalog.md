@@ -16695,7 +16695,7 @@
 
 - **Event Type:** `integration.delete`
 - **Context Fields:** actor_id
-- **Before Fields:** name, self_managed, force, active_conversations, trigger_bindings, secrets_deleted, broker_revoked, config_removed, binary_removed
+- **Before Fields:** name, self_managed, force, active_conversations, trigger_sources, secrets_deleted, broker_revoked, config_removed, binary_removed
 - **Atomic:** No
 - **Non-Atomic Justification:** Removal spans host filesystem files, secrets backend, runtime broker identity, and settings.yaml; the audit record is written synchronously via emitMutationAuditSync after cleanup completes
 

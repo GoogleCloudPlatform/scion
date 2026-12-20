@@ -562,7 +562,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
   @state() private removeError: string | null = null;
   @state() private removeConflict: {
     activeConversations: number;
-    triggerBindings: number;
+    triggerSources: number;
     message: string;
   } | null = null;
 
@@ -1404,7 +1404,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
             message?: string;
             details?: {
               active_conversations?: number;
-              trigger_bindings?: number;
+              trigger_sources?: number;
               force_required?: boolean;
             };
           };
@@ -1420,14 +1420,14 @@ export class ScionAdminIntegrationsChat extends LitElement {
             typeof payload.error.details.active_conversations === 'number'
               ? payload.error.details.active_conversations
               : 0;
-          const triggerBindings =
-            typeof payload.error.details.trigger_bindings === 'number'
-              ? payload.error.details.trigger_bindings
+          const triggerSources =
+            typeof payload.error.details.trigger_sources === 'number'
+              ? payload.error.details.trigger_sources
               : 0;
           const message =
             payload.error.message ||
-            'Active bound chat state exists for this integration. Confirm force removal to proceed while preserving chat history and trigger bindings.';
-          this.removeConflict = { activeConversations, triggerBindings, message };
+            'Active bound chat state exists for this integration. Confirm force removal to proceed while preserving chat history and chat trigger sources.';
+          this.removeConflict = { activeConversations, triggerSources, message };
           return;
         }
         this.removeConflict = null;
@@ -2635,7 +2635,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
                     </li>
                   `}
               <li>
-                Historical Hub conversations, messages, and chat trigger bindings remain readable.
+                Historical Hub conversations, messages, and chat trigger sources remain readable.
               </li>
             </ul>
           </div>
@@ -2646,9 +2646,9 @@ export class ScionAdminIntegrationsChat extends LitElement {
                   <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                   <strong>Active bound chat state found:</strong>
                   ${this.removeConflict.activeConversations} active conversation(s) and
-                  ${this.removeConflict.triggerBindings} trigger binding(s). Confirming
+                  ${this.removeConflict.triggerSources} chat trigger source(s). Confirming
                   <strong>${forceLabel}</strong> will ${actionLabel.toLowerCase()} this integration
-                  while keeping conversations, messages, and trigger bindings readable.
+                  while keeping conversations, messages, and chat trigger sources readable.
                 </sl-alert>
               `
             : nothing}

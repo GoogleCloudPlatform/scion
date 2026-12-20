@@ -2058,12 +2058,12 @@ describe('Admin integrations — remove and unregister dialog', () => {
                   error: {
                     code: 'conflict',
                     message:
-                      'Integration "telegram" has active bound chat state (3 active conversation(s), 2 trigger binding(s)); pass ?force=true to remove',
+                      'Integration "telegram" has active bound chat state (3 active conversation(s), 2 chat trigger source(s)); pass ?force=true to remove',
                     details: {
                       integration: 'telegram',
                       surface: 'telegram',
                       active_conversations: 3,
-                      trigger_bindings: 2,
+                      trigger_sources: 2,
                       force_required: true,
                     },
                   },
@@ -2139,7 +2139,7 @@ describe('Admin integrations — remove and unregister dialog', () => {
     });
     expect(dialog()!.hasAttribute('open')).toBe(true);
     expect(conflictAlert()!.textContent ?? '').toContain('3 active conversation(s)');
-    expect(conflictAlert()!.textContent ?? '').toContain('2 trigger binding(s)');
+    expect(conflictAlert()!.textContent ?? '').toContain('2 chat trigger source(s)');
     expect(confirmBtn()!.textContent?.trim()).toBe('Force Remove');
     expect(navEvents).toEqual([]);
 

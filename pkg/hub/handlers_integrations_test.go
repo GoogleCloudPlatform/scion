@@ -4207,10 +4207,12 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 
 	projID := uuid.NewString()
 	require.NoError(t, st.CreateProject(ctx, &store.Project{ID: projID, Name: "Force Proj", Slug: "force-proj"}))
+	siblingProjID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{ID: siblingProjID, Name: "Sibling Proj", Slug: "sibling-proj"}))
 
-	// Create 1 active telegram conversation + 1 message + 1 chat_trigger_binding,
+	// Create 1 active telegram group conversation + 1 message + enabled group chat trigger source,
 	// plus 1 archived telegram conversation (should not count as active),
-	// plus 1 active sibling-surface (discord) conversation + message + trigger binding.
+	// plus 1 active sibling-surface (discord) conversation + message + enabled group chat trigger source.
 	activeConvID := uuid.NewString()
 	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
 		ID:          activeConvID,
@@ -4232,11 +4234,10 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 		Type:           "instruction",
 	})
 	require.NoError(t, err)
-	require.NoError(t, st.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projID,
-		ConversationID: activeConvID,
-		BoundBy:        adminID,
+	require.NoError(t, st.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:    projID,
+		GroupEnabled: true,
+		UpdatedBy:    adminID,
 	}))
 
 	archivedAt := time.Now().UTC()
@@ -4254,7 +4255,7 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	siblingConvID := uuid.NewString()
 	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
 		ID:          siblingConvID,
-		ProjectID:   &projID,
+		ProjectID:   &siblingProjID,
 		Kind:        "group",
 		Surface:     "discord",
 		ExternalRef: "discord-chan-200",
@@ -4262,7 +4263,7 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	}))
 	require.NoError(t, st.CreateMessage(ctx, &store.Message{
 		ID:             uuid.NewString(),
-		ProjectID:      projID,
+		ProjectID:      siblingProjID,
 		ConversationID: siblingConvID,
 		Sender:         "user:" + adminID,
 		SenderID:       adminID,
@@ -4271,11 +4272,10 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 		Msg:            "sibling discord history",
 		Type:           "instruction",
 	}))
-	require.NoError(t, st.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projID,
-		ConversationID: siblingConvID,
-		BoundBy:        adminID,
+	require.NoError(t, st.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:    siblingProjID,
+		GroupEnabled: true,
+		UpdatedBy:    adminID,
 	}))
 
 	// Bound state on telegram and discord must NOT block deleting an unrelated
@@ -4298,11 +4298,11 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
 	assert.Contains(t, errResp.Error.Message, "force=true")
 	assert.Equal(t, float64(1), errResp.Error.Details["active_conversations"])
-	assert.Equal(t, float64(1), errResp.Error.Details["trigger_bindings"])
+	assert.Equal(t, float64(1), errResp.Error.Details["trigger_sources"])
 	assert.Equal(t, true, errResp.Error.Details["force_required"])
 	assert.True(t, mgr.HasPlugin("broker", "telegram"), "409 guard must not unload plugin")
 
-	// With force=true -> 200 OK, integration removed, chat history and trigger binding preserved.
+	// With force=true -> 200 OK, integration removed, chat history and chat trigger source preserved.
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram?force=true", nil)
 	req = req.WithContext(integSessionContext(req.Context(), admin))
 	rr = httptest.NewRecorder()
@@ -4311,7 +4311,7 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.False(t, mgr.HasPlugin("broker", "telegram"))
 
-	// Bound telegram conversation, message, and trigger binding are preserved readable.
+	// Bound telegram conversation, message, and chat trigger project source are preserved readable.
 	gotConv, err := st.GetConversation(ctx, activeConvID)
 	require.NoError(t, err)
 	assert.Equal(t, "telegram", gotConv.Surface)
@@ -4319,11 +4319,11 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs.Items, 1)
 	assert.Equal(t, "keep this history readable", msgs.Items[0].Msg)
-	gotBinding, err := st.GetChatTriggerBindingByConversation(ctx, activeConvID)
+	gotSource, err := st.GetChatTriggerProjectSource(ctx, projID)
 	require.NoError(t, err)
-	assert.Equal(t, activeConvID, gotBinding.ConversationID)
+	assert.True(t, gotSource.GroupEnabled)
 
-	// Sibling-surface (discord) conversation, message, and trigger binding survive untouched.
+	// Sibling-surface (discord) conversation, message, and chat trigger project source survive untouched.
 	gotSiblingConv, err := st.GetConversation(ctx, siblingConvID)
 	require.NoError(t, err)
 	assert.Equal(t, "discord", gotSiblingConv.Surface)
@@ -4331,9 +4331,9 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, siblingMsgs.Items, 1)
 	assert.Equal(t, "sibling discord history", siblingMsgs.Items[0].Msg)
-	gotSiblingBinding, err := st.GetChatTriggerBindingByConversation(ctx, siblingConvID)
+	gotSiblingSource, err := st.GetChatTriggerProjectSource(ctx, siblingProjID)
 	require.NoError(t, err)
-	assert.Equal(t, siblingConvID, gotSiblingBinding.ConversationID)
+	assert.True(t, gotSiblingSource.GroupEnabled)
 
 	// Audit record notes force=true.
 	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
