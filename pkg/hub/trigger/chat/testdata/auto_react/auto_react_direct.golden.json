@@ -1,0 +1,50 @@
+{
+  "match": {
+    "types": [
+      "chat.message.text"
+    ],
+    "rules": [
+      {
+        "dialect": "cel",
+        "expr": "event.message.context.conversation.kind == \"direct\" \u0026\u0026 event.type == \"chat.message.text\" \u0026\u0026 event.attributes.origin == \"user\" \u0026\u0026 event.attributes.addressee_basis != \"none\" \u0026\u0026 size(event.message.body) \u003e= 2 \u0026\u0026 size(event.message.body) \u003c= 4000"
+      },
+      {
+        "dialect": "system_one",
+        "expr": "{\"dialect\":\"system_one\",\"spec\":{\"version\":1,\"form\":\"portable\",\"binding\":{\"instance\":\"fast-classifier\"},\"questions\":[{\"id\":\"reaction_kind\",\"type\":\"choice\",\"instructions\":\"Choose at most one quick emoji reaction for the addressed assistant to place on this user message, or choose 'none' to stay silent. React selectively: choose 'none' whenever the message is a question, complaint, error report, ambiguous, or does not clearly fit a single category.\",\"options\":[{\"id\":\"ack\",\"description\":\"Clear task assignment, direct instruction, explicit go-ahead ('ship it', 'go ahead'), or concise status update where a 👍 acknowledgement fits naturally.\"},{\"id\":\"agree\",\"description\":\"Warm thanks, appreciation, or strong positive endorsement of the assistant's work ('thanks!', 'love this', 'worked great') where ❤️ fits naturally.\"},{\"id\":\"humor\",\"description\":\"Unmistakable joke, pun, or lighthearted playful banter directed at the assistant where 😄 fits naturally (not sarcasm or frustrated dry humor).\"},{\"id\":\"none\",\"description\":\"No reaction. Use for questions, debugging/logs, technical debate, negative/frustrated tone, ambiguous replies, or any message where reacting would be noisy or tone-deaf.\",\"abstain\":true}]}],\"output\":{\"question\":\"reaction_kind\",\"match\":[\"ack\",\"agree\",\"humor\"]}},\"inputs\":[\"event.message.body\",\"event.message.context.conversation.kind\"],\"on_oversize\":\"reject\"}"
+      }
+    ]
+  },
+  "subject": {
+    "mode": "reuse",
+    "expr": "event.subject"
+  },
+  "form": {
+    "preset": "chat.auto_react",
+    "version": 2,
+    "fields": {
+      "conversation_kind": "direct",
+      "instance": "fast-classifier",
+      "reactions": "core",
+      "strict_direct_address": "false",
+      "subject_mode": "reuse"
+    }
+  },
+  "suggested_action": {
+    "type": "react",
+    "by_answer": {
+      "ack": "👍",
+      "agree": "❤️",
+      "humor": "😄"
+    }
+  },
+  "suggested_actions": [
+    {
+      "type": "react",
+      "by_answer": {
+        "ack": "👍",
+        "agree": "❤️",
+        "humor": "😄"
+      }
+    }
+  ]
+}

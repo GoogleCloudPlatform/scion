@@ -65,6 +65,10 @@ const (
 	ReactionsSetCoreLooking   = "core_looking"
 	ReactionsSetAll           = "all"
 
+	ConversationKindAny    = "any"
+	ConversationKindGroup  = "group"
+	ConversationKindDirect = "direct"
+
 	DialectCEL       = "cel"
 	DialectSystemOne = "system_one"
 
@@ -82,13 +86,14 @@ const (
 )
 
 var (
-	eventTypeEnumValues   = []string{EventTypeMessageText, EventTypeMessageAny}
-	subjectModeEnumValues = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
-	reactionsEnumValues   = []string{ReactionsSetCore, ReactionsSetCoreCelebrate, ReactionsSetCoreLooking, ReactionsSetAll}
-	boolEnumValues        = []string{"false", "true"}
-	defaultActionKinds    = []string{ActionKindMessage, ActionKindDispatchAgent}
-	autoReactActionKinds  = []string{ActionKindReact}
-	autoReactInputs       = []string{"event.message.body", "event.message.context.conversation.kind"}
+	eventTypeEnumValues        = []string{EventTypeMessageText, EventTypeMessageAny}
+	subjectModeEnumValues      = []string{SubjectModeReuse, SubjectModeSkip, SubjectModeNew}
+	reactionsEnumValues        = []string{ReactionsSetCore, ReactionsSetCoreCelebrate, ReactionsSetCoreLooking, ReactionsSetAll}
+	conversationKindEnumValues = []string{ConversationKindAny, ConversationKindGroup, ConversationKindDirect}
+	boolEnumValues             = []string{"false", "true"}
+	defaultActionKinds         = []string{ActionKindMessage, ActionKindDispatchAgent}
+	autoReactActionKinds       = []string{ActionKindReact}
+	autoReactInputs            = []string{"event.message.body", "event.message.context.conversation.kind"}
 )
 
 // Preset describes a server-side chat trigger rule preset schema.
@@ -311,7 +316,7 @@ func Presets() []Preset {
 			Source:      "chat",
 			Version:     PresetAutoReactVersion,
 			Title:       "Auto-React (System One)",
-			Description: "Classify addressed user messages in bound group conversations and react with a curated emoji per category, abstaining when no reaction fits.",
+			Description: "Classify addressed user messages in enabled project chat conversations and react with a curated emoji per category, abstaining when no reaction fits.",
 			Fields: []PresetField{
 				{
 					Name:     "instance",
@@ -337,7 +342,15 @@ func Presets() []Preset {
 					Name:     "conversation_id",
 					Type:     FieldTypeString,
 					Required: false,
-					Help:     "Optional bound conversation UUID (or conv:<uuid>) to restrict matching to one bound conversation; omit to match any bound conversation in the project.",
+					Help:     "Optional conversation UUID (or conv:<uuid>) to restrict matching to one conversation; omit to match any enabled conversation in the project.",
+				},
+				{
+					Name:     "conversation_kind",
+					Type:     FieldTypeEnum,
+					Enum:     append([]string(nil), conversationKindEnumValues...),
+					Default:  ConversationKindAny,
+					Required: false,
+					Help:     "Filter by conversation kind: any (default, matches both group and direct conversations), group, or direct.",
 				},
 				{
 					Name:     "strict_direct_address",
@@ -557,6 +570,9 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 	convID, cErrs := readOptionalConversationID(fields)
 	fieldErrs = append(fieldErrs, cErrs...)
 
+	convKind, ckErrs := readEnumField(fields, allowed["conversation_kind"])
+	fieldErrs = append(fieldErrs, ckErrs...)
+
 	strictDirect, strictErrs := readEnumField(fields, allowed["strict_direct_address"])
 	fieldErrs = append(fieldErrs, strictErrs...)
 
@@ -574,9 +590,12 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 	includeLooking := reactions == ReactionsSetCoreLooking || reactions == ReactionsSetAll
 
 	// Element 0: CEL prefilter (cost & loop guard).
-	celClauses := make([]string, 0, 7)
+	celClauses := make([]string, 0, 8)
 	if convID != "" {
 		celClauses = append(celClauses, fmt.Sprintf("event.message.context.conversation.id == %s", celStringLiteral(convID)))
+	}
+	if convKind != ConversationKindAny {
+		celClauses = append(celClauses, fmt.Sprintf("event.message.context.conversation.kind == %s", celStringLiteral(convKind)))
 	}
 	celClauses = append(celClauses,
 		`event.type == "chat.message.text"`,
@@ -692,6 +711,9 @@ func compileAutoReactPreset(fields map[string]any, allowed map[string]PresetFiel
 	}
 	if convID != "" {
 		canonicalFields["conversation_id"] = convID
+	}
+	if convKind != ConversationKindAny {
+		canonicalFields["conversation_kind"] = convKind
 	}
 
 	// Fail-closed: SuggestedAction carries by_answer and NO emoji fallback.
