@@ -391,7 +391,7 @@ These built-in roles bundle common permissions for human users:
 | Role | Description |
 |------|-------------|
 | `super-admin` | Full platform administrator with all permissions (System Role). |
-| `hub-admin` | Hub administrator with scopeable admin permissions (System Role). |
+| `hub-admin` | Hub administrator with scopeable admin permissions (System Role). Does not include `agent.list` or `agent.read` hub-wide; see [Hub-wide read-only agent visibility](#hub-wide-read-only-agent-visibility). |
 | `hub-member` | Standard user; read access to directory resources, can create their own projects and register Runtime Brokers (`broker.create`) (System Role). |
 | `hub-viewer` | Read-only access to directory resources (System Role). |
 | `global-catalog-author` | Creates and maintains global catalog skills and templates. Grants exactly the six global catalog permissions (`skill.create_global`, `skill.update_global`, `skill.delete_global`, `template.create_global`, `template.update_global`, `template.delete_global`) and nothing on project- or user-scoped records. Seeded without a binding; an operator grants it deliberately (System Role). See [Global catalog authoring](#global-catalog-authoring). |
@@ -502,6 +502,64 @@ Every user has one **hub role**: `admin`, `member` or `viewer`. It is shown in *
 - The UI hides controls the user's hub role does not allow. For example, a viewer does not see **Create Project**.
 
 `server.auth.default_user_role` is not the same setting as `server.federation.trusted_issuers[].default_role`, which sets the role for users who authenticate with federated OIDC tokens.
+
+### Hub-wide read-only agent visibility
+
+By design, the built-in `hub-admin` role holds `project.list` and `project.read` at `system` scope, but does **not** hold `agent.list` or `agent.read`. A hub admin who is not a member of a project cannot list or view agents in that project (`GET /api/v1/agents` omits them, `GET /api/v1/agents/{id}` returns `403`, and `GET /api/v1/projects/{id}/agents` returns `404`). Only `super-admin` has hub-wide agent visibility by default.
+
+To grant hub-wide read-only agent visibility (for example, to hub admins who need routine inventory checks across projects without `super-admin` privileges), create a custom `system`-scoped role containing `agent.list` and `agent.read`, and bind it to the users or groups who need it. Both permissions are required: `agent.list` resolves hub-wide list scope on `GET /api/v1/agents` and gates `GET /api/v1/projects/{id}/agents`, and both list endpoints filter returned rows against `agent.read`.
+
+:::note[Who can create and bind this role]
+Creating a custom role and creating a role binding both enforce `CanDelegate`: the caller must already hold every permission in the role at `system` scope. Because `hub-admin` does not hold `agent.list` or `agent.read`, a `super-admin` must create and bind this role using an interactive sign-in (web session or CLI login). User Access Tokens are refused for `system`-scoped role definitions and `system`-scoped role bindings.
+:::
+
+#### Creating and assigning the role
+
+There is no dedicated CLI subcommand for custom roles or role bindings; use the Web Dashboard or the Hub HTTP API:
+
+- **Web Dashboard:**
+  1. As a `super-admin`, open **Admin > Roles** (`/admin/roles`) and select **Create Role**. Set the scope to `system`, enter a name (for example, `hub-agent-viewer`), and select `agent.list` and `agent.read`.
+  2. Open **Admin > Role Bindings** (`/admin/role-bindings`) and select **Assign Role** (or open the new role at `/admin/roles/{id}` and select **Add Binding**). Select `hub-agent-viewer`, set scope to `system`, and bind it to a user or a group.
+- **Hub HTTP API:**
+  1. Create the role with `POST /api/v1/admin/roles`:
+
+     ```json
+     {
+       "name": "hub-agent-viewer",
+       "description": "Read-only hub-wide agent list and status view",
+       "scopeType": "system",
+       "permissions": ["agent.list", "agent.read"]
+     }
+     ```
+
+  2. Bind the returned role `id` to a user (by UUID or email) or a group (by UUID or slug) with `POST /api/v1/admin/role-bindings` (optional `notBefore` and `expiresAt` RFC 3339 timestamps can time-bound the grant):
+
+     ```json
+     {
+       "roleDefinitionId": "<role-id>",
+       "principalType": "user",
+       "principalId": "admin@example.com",
+       "scopeType": "system",
+       "scopeId": ""
+     }
+     ```
+
+     Agent principals and test identities cannot hold `system`-scoped role bindings.
+
+#### What the holder can and cannot do
+
+Holding a `system`-scoped binding with `agent.list` and `agent.read` grants read-only visibility across all projects on the Hub:
+
+- **Allowed:**
+  - List agents across all projects (`GET /api/v1/agents` and `GET /api/v1/projects/{id}/agents`) and view individual agent status and metadata (`GET /api/v1/agents/{id}` and `GET /api/v1/projects/{projectId}/agents/{id}`).
+  - Read other `agent.read`-gated views: runtime logs and Cloud Logging entries/streams (`/logs`, `/cloud-logs`, `/cloud-logs/stream`), workspace sync status (`GET /api/v1/agents/{id}/workspace`), exposed port listings (`GET /api/v1/agents/{id}/ports`), session metrics (`/metrics/summary`, `/api/v1/metrics/session/{id}`), Track 1 usage summaries (`/usage`), and agent-scoped secret metadata when `hub.agent_secrets` is enabled (`GET /api/v1/secrets?scope=agent&scopeId=<agentID>`; secret values are never returned to humans).
+  - Read agent message history endpoints (`/messages`, `/message-logs`) for messages the holder themselves sent or received.
+  - Use a hub-bounded [User Access Token](/scion/hosted/user/personal-access-tokens/) carrying `agent:list` and `agent:read` to call those same read endpoints.
+- **Not allowed (unless granted by another role):**
+  - **No terminal, exec, or screen access:** cannot attach to a PTY, run `exec`, send keystrokes (`POST /:id/keys`), submit environment values (`POST /:id/env`), read saved suspend screens (`GET /:id/screen`), reset harness auth (`POST /:id/reset-auth`), or read full agent message history. All of these require `agent.attach`.
+  - **No environment variable values or credentials:** persisted agent environment variables in `GET /api/v1/agents` and `GET /api/v1/agents/{id}` are redacted unless the caller holds `agent.attach`, and secret values are never readable.
+  - **No workspace file access or mutations:** cannot sync workspace files (`POST /:id/workspace/sync-from` or `sync-to`, requires `agent.update`), update agent configuration or labels (`agent.update`), start/stop/suspend/restart/restore/reincarnate agents (`agent.lifecycle`), delete agents (`agent.delete`), send messages (`agent.message`), or open/tunnel forwarded ports (`agent.port_access`).
+  - **No project metadata by itself:** this role grants only agent permissions. Users who are not already `hub-admin` do not gain `project.list` or `project.read` from it.
 
 ### Tiered Agent Authorization Roles
 
