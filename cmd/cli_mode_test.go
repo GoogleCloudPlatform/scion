@@ -1126,3 +1126,31 @@ func TestAgentModeGatedSubcommandCLI(t *testing.T) {
 	assert.Contains(t, res.stdout, "show")
 	assert.NotContains(t, res.stdout, "scion project service-accounts list")
 }
+
+// TestLiveCommand_HumanOnly verifies ptone/scion#12198: "scion live" is
+// human-mode only (agentAllowed: false). It exists in human mode and is
+// removed/refused in agent mode.
+func TestLiveCommand_HumanOnly(t *testing.T) {
+	assert.False(t, agentAllowed["live"], "agentAllowed must NOT contain live")
+
+	real := resolveCommandPath(rootCmd, "live")
+	require.NotNil(t, real, "live must exist in the real command tree in human mode")
+
+	// Agent mode removes live and reports unavailable when invoked.
+	agentRoot := &cobra.Command{Use: "scion"}
+	agentRoot.AddCommand(cloneCommandForModeExec(real))
+	t.Setenv("SCION_CLI_MODE", "agent")
+	applyModeRestrictions(agentRoot, resolveMode())
+	assert.Nil(t, resolveCommandPath(agentRoot, "live"), "live must be removed in agent mode")
+	err := agentModeGatedInvocationError(agentRoot, []string{"live"})
+	require.Error(t, err)
+	assert.True(t, isAgentModeUnavailableError(err))
+	assert.Contains(t, err.Error(), `command "scion live" is not available in agent mode`)
+
+	// Human mode retains live.
+	humanRoot := &cobra.Command{Use: "scion"}
+	humanRoot.AddCommand(cloneCommandForModeExec(real))
+	t.Setenv("SCION_CLI_MODE", "human")
+	applyModeRestrictions(humanRoot, resolveMode())
+	assert.NotNil(t, resolveCommandPath(humanRoot, "live"), "live must remain available in human mode")
+}
