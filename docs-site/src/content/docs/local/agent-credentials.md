@@ -135,12 +135,13 @@ Scion resolves an agent's harness auth method in two phases: **explicit settings
 
 An explicit auth method always wins over auto-detection. From highest to lowest precedence:
 
-1. **Agent `harnessAuth`** — set on the create/start request (`--harness-auth` or `config.harnessAuth`, persisted as `auth_selectedType` in `scion-agent.json`).
+1. **Agent `harnessAuth`** — set on the create/start request (`--harness-auth`, top-level `harnessAuth`, or `config.auth_selectedType`, persisted as `auth_selectedType` in `scion-agent.json`).
    - When left unset at agent creation on a Hub, the Hub fills `harnessAuth` from the **project default** annotation `scion.io/default-harness-auth` (configured in **Project Settings > Configuration > Auth & Security**), and if that is also unset, from the **Hub operational default** `agent_defaults.default_harness_auth`. Because these populate `harnessAuth` at create time, they outrank template, profile, and settings values below.
 2. **Template `auth_selectedType`** — declared in the template's `scion-agent.yaml` / `scion-agent.json`.
 3. **Profile override `auth_selected_type`** — `profiles.<name>.harness_overrides.<harness>.auth_selected_type` (or `agent_defaults.harness_overrides.<harness>.auth_selected_type` on a flat instance).
 4. **Settings `auth_selected_type`** — `harness_configs.<name>.auth_selected_type` in `settings.yaml`.
-5. **Harness-config directory `config.yaml`** — `auth_selected_type` in the resolved harness-config bundle itself (if set).
+
+Bundled harness-config `config.yaml` files leave `auth_selected_type` unset, so items 1–4 apply as listed above. If a custom harness-config bundle's `config.yaml` sets `auth_selected_type`, provisioning merges it ahead of `settings.yaml` `harness_configs` and profile `harness_overrides` (while Runtime Broker preflight lets profile `harness_overrides` override it).
 
 ### 2. Auto-detection order (when no explicit method is set)
 
