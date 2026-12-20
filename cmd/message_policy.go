@@ -85,10 +85,10 @@ agent paths (agent_dm, group_post, group_set, mention_fanout, mention_delivery),
 scheduled deliveries, user-originated sends, and inbound external
 bridges are NOT evaluated.
 
-In agent mode, read-only inspection ('list' and 'get') and dry-run sample
-evaluation ('test') are available; policy authoring, updates, deletion, and
-decision log queries ('create', 'update', 'delete', and 'decisions') are
-human-mode operations requiring project owner/admin or Hub admin permissions.`,
+In agent mode, read-only inspection ('list' and 'get') and sample evaluation
+('test') are available; policy authoring, updates, deletion, and decision log
+queries ('create', 'update', 'delete', and 'decisions') are human-mode
+operations requiring project owner/admin or Hub admin permissions.`,
 		// Args/Run make this command Runnable so cobra validates subcommand
 		// names, as for "scion artifact" and "scion hub": an unrecognized
 		// subcommand, including one removed in agent mode (create, update,
