@@ -140,3 +140,27 @@ func TestCmdPlaybackStream_FlushAndCloseUnblockStalledWriter(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemAudioProvider_StartFailureReturnsUntypedNil(t *testing.T) {
+	p := &SystemAudioProvider{
+		lookPath: func(name string) (string, error) {
+			if name == "rec" || name == "play" {
+				return "/nonexistent/scion-voice-missing-" + name, nil
+			}
+			return "", exec.ErrNotFound
+		},
+	}
+
+	capStream, err := p.OpenCapture(context.Background(), voiceproto.DefaultAudioFormat())
+	require.ErrorIs(t, err, ErrAudioUnavailable)
+	assert.True(t, capStream == nil, "OpenCapture must return untyped nil interface on start failure")
+
+	pbStream, err := p.OpenPlayback(context.Background(), voiceproto.DefaultAudioFormat())
+	require.ErrorIs(t, err, ErrAudioUnavailable)
+	assert.True(t, pbStream == nil, "OpenPlayback must return untyped nil interface on start failure")
+
+	// Also verify playbackHandle degrades cleanly when stream is nil.
+	pb := &playbackHandle{stream: pbStream}
+	require.NoError(t, pb.writeFrame(context.Background(), 0, make([]byte, 32)))
+	pb.stop(true)
+}

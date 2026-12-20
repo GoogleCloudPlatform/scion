@@ -1087,6 +1087,9 @@ func (c *Client) handlePlaybackStart(m voiceproto.PlaybackStartMessage) {
 
 	stream, err := c.audio.OpenPlayback(c.runCtx, m.Audio)
 	if err != nil {
+		// Clear stream explicitly so even a non-nil/typed-nil interface
+		// returned alongside an error degrades cleanly without panicking.
+		stream = nil
 		// Degrade gracefully when playback hardware is unsupported/missing:
 		// cards and captions continue to work while audio output is skipped.
 		if c.callbacks.OnAudioError != nil {

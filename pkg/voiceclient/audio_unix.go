@@ -60,7 +60,11 @@ func (p *SystemAudioProvider) OpenCapture(ctx context.Context, format voiceproto
 	if !ok {
 		return nil, fmt.Errorf("%w: no supported capture tool found in PATH (tried rec, parec, arecord)", ErrAudioUnavailable)
 	}
-	return startCmdCapture(ctx, bin, args, format.BytesPerFrame())
+	s, err := startCmdCapture(ctx, bin, args, format.BytesPerFrame())
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // OpenPlayback starts a raw signed-16-bit little-endian PCM playback subprocess.
@@ -72,7 +76,11 @@ func (p *SystemAudioProvider) OpenPlayback(ctx context.Context, format voiceprot
 	if !ok {
 		return nil, fmt.Errorf("%w: no supported playback tool found in PATH (tried play, paplay, aplay)", ErrAudioUnavailable)
 	}
-	return startCmdPlayback(ctx, bin, args)
+	s, err := startCmdPlayback(ctx, bin, args)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (p *SystemAudioProvider) captureCommand(f voiceproto.AudioFormat) (string, []string, bool) {
