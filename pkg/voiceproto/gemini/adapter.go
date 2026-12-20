@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -534,7 +535,7 @@ func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	deadline := a.effectiveDeadline(ctx)
+	deadline, fromCtx := a.effectiveDeadline(ctx)
 	if err := a.conn.SetWriteDeadline(deadline); err != nil {
 		a.resetConnLocked()
 		return err
@@ -544,10 +545,7 @@ func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
 	stopWatch()
 	if err != nil {
 		a.resetConnLocked()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
+		return classifyIOError(ctx, err, fromCtx)
 	}
 	return nil
 }
@@ -559,7 +557,7 @@ func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error
 	if err := ctx.Err(); err != nil {
 		return serverEnvelope{}, err
 	}
-	deadline := a.effectiveDeadline(ctx)
+	deadline, fromCtx := a.effectiveDeadline(ctx)
 	if err := a.conn.SetReadDeadline(deadline); err != nil {
 		a.resetConnLocked()
 		return serverEnvelope{}, err
@@ -570,20 +568,30 @@ func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error
 	stopWatch()
 	if err != nil {
 		a.resetConnLocked()
-		if ctx.Err() != nil {
-			return serverEnvelope{}, ctx.Err()
-		}
-		return serverEnvelope{}, err
+		return serverEnvelope{}, classifyIOError(ctx, err, fromCtx)
 	}
 	return env, nil
 }
 
-func (a *Adapter) effectiveDeadline(ctx context.Context) time.Time {
+func (a *Adapter) effectiveDeadline(ctx context.Context) (time.Time, bool) {
 	d := time.Now().Add(a.cfg.TurnTimeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(d) {
-		return ctxDeadline
+		return ctxDeadline, true
 	}
-	return d
+	return d, false
+}
+
+func classifyIOError(ctx context.Context, err error, deadlineFromCtx bool) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if deadlineFromCtx {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return context.DeadlineExceeded
+		}
+	}
+	return err
 }
 
 // watchContextCancel forces any blocked ReadJSON/WriteJSON to unblock promptly
