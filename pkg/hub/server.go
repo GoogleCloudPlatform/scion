@@ -8614,6 +8614,10 @@ func (s *Server) registerSchedulerHandlers() {
 	// by hub.agent_delegation, so rows issued before the experiment was
 	// turned off are still cleaned up.
 	s.scheduler.RegisterRecurringSingleton("agent-delegated-credential-purge", 60, store.LockAgentDelegatedCredentialPurge, s.agentDelegatedCredentialPurgeHandler(time.Now))
+	// Hourly: an expired agent credential is already refused at use; this
+	// deletes rows past the post-expiry retention grace window in bounded
+	// batches (ptone/scion#12281).
+	s.scheduler.RegisterRecurringSingleton("agent-credential-purge", 60, store.LockAgentCredentialPurge, newAgentCredentialPurgeHandler(s.store, time.Now))
 	// Hourly: a pending secret past its expiry is already treated as gone
 	// on every path; this deletes its row and releases its held value.
 	s.registerPendingSecretExpiry(s.scheduler)

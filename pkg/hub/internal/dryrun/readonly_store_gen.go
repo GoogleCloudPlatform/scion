@@ -4735,7 +4735,7 @@ func (r *ReadOnlyStore) PurgeDeletedAgentsByID(_ context.Context, _ []string, _ 
 	return 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) PurgeExpiredAgentCredentials(_ context.Context, _ time.Time) (int, error) {
+func (r *ReadOnlyStore) PurgeExpiredAgentCredentials(_ context.Context, _ time.Time, _ int) (int, error) {
 	return 0, ErrReadOnly
 }
 

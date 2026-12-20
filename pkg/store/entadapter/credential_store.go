@@ -183,10 +183,34 @@ func (s *AgentCredentialStore) DeleteAgentCredentialsByProject(ctx context.Conte
 	return n, nil
 }
 
-// PurgeExpiredAgentCredentials removes expired credentials older than cutoff.
-func (s *AgentCredentialStore) PurgeExpiredAgentCredentials(ctx context.Context, cutoff time.Time) (int, error) {
-	n, err := s.client.AgentCredential.Delete().
+// defaultAgentCredentialPurgeBatchSize is the fallback batch size used when
+// PurgeExpiredAgentCredentials is called with a non-positive limit.
+const defaultAgentCredentialPurgeBatchSize = 1000
+
+// PurgeExpiredAgentCredentials removes up to limit expired credentials whose
+// expires_at is strictly before cutoff.
+func (s *AgentCredentialStore) PurgeExpiredAgentCredentials(ctx context.Context, cutoff time.Time, limit int) (int, error) {
+	cutoff = cutoff.UTC()
+	if limit <= 0 {
+		limit = defaultAgentCredentialPurgeBatchSize
+	}
+
+	ids, err := s.client.AgentCredential.Query().
 		Where(agentcredential.ExpiresAtLT(cutoff)).
+		Limit(limit).
+		IDs(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	n, err := s.client.AgentCredential.Delete().
+		Where(
+			agentcredential.IDIn(ids...),
+			agentcredential.ExpiresAtLT(cutoff),
+		).
 		Exec(ctx)
 	if err != nil {
 		return 0, mapError(err)
