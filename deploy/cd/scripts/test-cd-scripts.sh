@@ -1326,6 +1326,9 @@ GOEOF
     assert_contains "README documents DowngradeFloor & rollback" "${readme}" "DowngradeFloor"
     assert_contains "README documents operator roles/artifactregistry.admin prerequisite" "${readme}" "roles/artifactregistry.admin"
     assert_contains "README documents --gcs-source-staging-dir for custom-SA local builds submit" "${readme}" "--gcs-source-staging-dir"
+    assert_contains "README Step 5 documents 2nd-gen --repository connection" "${readme}" "--repository projects/<project_id>/locations/us-central1/connections/"
+    assert_contains "README Step 5 documents --confirm-1st-gen-github-connected for 1st-gen triggers" "${readme}" "--confirm-1st-gen-github-connected"
+    assert_not_contains "README Step 5 does not instruct external operators to link GoogleCloudPlatform/scion via 1st-gen" "${readme}" "--github-owner GoogleCloudPlatform"
   else
     fail "missing deploy/cd/README.md"
   fi
@@ -1424,8 +1427,72 @@ fi
 if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
   exit 1
 fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "create" ]]; then
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" ]]; then
+    mkdir -p "${MOCK_SETUP_STATE_DIR}"
+    touch "${MOCK_SETUP_STATE_DIR}/sa-created-${4}"
+  fi
+  exit 0
+fi
 if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  sa_email="${4:-}"
+  sa_name="${sa_email%@*}"
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -f "${MOCK_SETUP_STATE_DIR}/sa-created-${sa_name}" ]]; then
+    if [[ -n "${MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL:-}" ]]; then
+      cnt_f="${MOCK_SETUP_STATE_DIR}/sa-desc-cnt-${sa_name}"
+      cnt=0
+      [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+      cnt=$((cnt + 1))
+      printf '%s\n' "${cnt}" > "${cnt_f}"
+      if [[ ${cnt} -le ${MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL} ]]; then
+        echo "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account" >&2
+        exit 1
+      fi
+    fi
+    exit 0
+  fi
   exit 1
+fi
+if [[ "$*" == *"add-iam-policy-binding"* ]]; then
+  if [[ "${MOCK_SETUP_IAM_BIND_MODE:-ok}" == "permission_denied" ]]; then
+    echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) PERMISSION_DENIED: Permission denied" >&2
+    exit 1
+  fi
+  if [[ "${MOCK_SETUP_IAM_BIND_MODE:-ok}" == "bucket_not_found" ]]; then
+    echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) HTTPError 404: The specified bucket does not exist." >&2
+    exit 1
+  fi
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -n "${MOCK_SETUP_CD_IAM_FAIL_UNTIL:-}" && "${1:-}" == "storage" && "${2:-}" == "buckets" ]]; then
+    cnt_f="${MOCK_SETUP_STATE_DIR}/cd-iam-cnt"
+    cnt=0
+    [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+    cnt=$((cnt + 1))
+    printf '%s\n' "${cnt}" > "${cnt_f}"
+    if [[ ${cnt} -le ${MOCK_SETUP_CD_IAM_FAIL_UNTIL} ]]; then
+      echo "ERROR: (gcloud.storage.buckets.add-iam-policy-binding) HTTPError 400: Service account cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com does not exist." >&2
+      exit 1
+    fi
+  fi
+  if [[ -n "${MOCK_SETUP_STATE_DIR:-}" && -n "${MOCK_SETUP_SCHED_IAM_FAIL_UNTIL:-}" && "$*" == *"cdha-cd-scheduler@"* ]]; then
+    cnt_f="${MOCK_SETUP_STATE_DIR}/sched-iam-cnt"
+    cnt=0
+    [[ -f "${cnt_f}" ]] && cnt="$(cat "${cnt_f}")"
+    cnt=$((cnt + 1))
+    printf '%s\n' "${cnt}" > "${cnt_f}"
+    if [[ ${cnt} -le ${MOCK_SETUP_SCHED_IAM_FAIL_UNTIL} ]]; then
+      echo "ERROR: (gcloud.projects.add-iam-policy-binding) INVALID_ARGUMENT: Service account cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com does not exist." >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  if [[ "${MOCK_SETUP_CB_REPO_MODE:-ok}" == "not_found" ]]; then
+    echo "ERROR: (gcloud.builds.repositories.describe) NOT_FOUND: Repository not found" >&2
+    exit 1
+  fi
+  echo "${4:-}"
+  exit 0
 fi
 if [[ "${1:-}" == "artifacts" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
   case "${MOCK_SETUP_AR_DESCRIBE_MODE:-ok}" in
@@ -1495,8 +1562,11 @@ EOF
 
   # (a) 1st-gen GitHub + multi-arch _AGENT_PLATFORMS=linux/amd64,linux/arm64 + custom branch
   local jsonl_1st="${setup_stub}/calls-1st.jsonl"
+  local state_1st="${setup_stub}/state-1st"
+  rm -rf "${state_1st}" && mkdir -p "${state_1st}"
   : > "${jsonl_1st}"
-  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_1st}" \
+  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_1st}" "MOCK_SETUP_STATE_DIR=${state_1st}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1506,6 +1576,7 @@ EOF
       --agent-platforms "linux/amd64,linux/arm64" \
       --github-owner GoogleCloudPlatform \
       --github-repo scion \
+      --confirm-1st-gen-github-connected \
       --trigger-branch release-main >/dev/null
 
   local r1_r2_1st_check=""
@@ -1561,8 +1632,11 @@ PY
 
   # (b) 2nd-gen --repository trigger sends empty {} RunBuildTriggerRequest body
   local jsonl_2nd="${setup_stub}/calls-2nd.jsonl"
+  local state_2nd="${setup_stub}/state-2nd"
+  rm -rf "${state_2nd}" && mkdir -p "${state_2nd}"
   : > "${jsonl_2nd}"
-  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_2nd}" \
+  env "PATH=${setup_stub}/bin:${PATH}" "MOCK_SETUP_ARGV_JSONL=${jsonl_2nd}" "MOCK_SETUP_STATE_DIR=${state_2nd}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1664,8 +1738,12 @@ PY
 
   # (f) AR repo NOT_FOUND (before shared-infra is applied) passes preflight cleanly
   : > "${jsonl_pf}"
+  local state_pf="${setup_stub}/state-pf"
+  rm -rf "${state_pf}" && mkdir -p "${state_pf}"
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_pf}" \
+    "MOCK_SETUP_STATE_DIR=${state_pf}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     "MOCK_SETUP_AR_DESCRIBE_MODE=not_found" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -1677,9 +1755,12 @@ PY
 
   # (g) AR API not yet enabled on fresh project (SERVICE_DISABLED / "has not been used") passes preflight cleanly
   : > "${jsonl_pf}"
+  rm -rf "${state_pf}" && mkdir -p "${state_pf}"
   rc=0
   pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
     "MOCK_SETUP_ARGV_JSONL=${jsonl_pf}" \
+    "MOCK_SETUP_STATE_DIR=${state_pf}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     "MOCK_SETUP_AR_DESCRIBE_MODE=service_disabled" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
@@ -1697,7 +1778,7 @@ PY
   local no_py_curl_log="${TMP_ROOT}/setup-no-py-curl.log"
   mkdir -p "${no_py_bin}"
   local req_tool req_path
-  for req_tool in bash env dirname mktemp cat rm grep; do
+  for req_tool in bash env dirname mktemp cat rm grep touch; do
     req_path="$(command -v "${req_tool}")"
     ln -sf "${req_path}" "${no_py_bin}/${req_tool}"
   done
@@ -1716,7 +1797,15 @@ fi
 if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
   exit 1
 fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "create" ]]; then
+  touch "${MOCK_NO_PY_STATE_DIR:?}/sa-${4}"
+  exit 0
+fi
 if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  sa_name="${4%@*}"
+  if [[ -f "${MOCK_NO_PY_STATE_DIR:?}/sa-${sa_name}" ]]; then
+    exit 0
+  fi
   exit 1
 fi
 exit 0
@@ -1728,12 +1817,16 @@ printf 'curl %s\n' "$*" >> "${MOCK_NO_PY_CURL_LOG:?}"
 exit 1
 EOF
   chmod +x "${no_py_bin}/curl"
+  local no_py_state="${TMP_ROOT}/setup-no-py-state"
+  mkdir -p "${no_py_state}"
   : > "${no_py_gcloud_log}"
   : > "${no_py_curl_log}"
   rc=0
   pf_out="$(env "PATH=${no_py_bin}" \
     "MOCK_NO_PY_GCLOUD_LOG=${no_py_gcloud_log}" \
     "MOCK_NO_PY_CURL_LOG=${no_py_curl_log}" \
+    "MOCK_NO_PY_STATE_DIR=${no_py_state}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
     bash "${SCRIPT_DIR}/setup-cd.sh" \
       --project my-prod-proj \
       --region us-central1 \
@@ -1745,6 +1838,184 @@ EOF
   assert_eq "preflight missing python3 skips testIamPermissions curl calls" "$(cat "${no_py_curl_log}")" ""
   assert_contains "preflight missing python3 still inspects AR repository via gcloud" "$(cat "${no_py_gcloud_log}")" "gcloud artifacts repositories describe cdha-scion"
   assert_contains "setup-cd.sh proceeds to enable APIs when python3 is absent" "$(cat "${no_py_gcloud_log}")" "gcloud services enable"
+
+  # (i) IAM propagation race (#12243): both CD deployer SA and Scheduler SA wait for describe
+  #     visibility and retry transient "Service account ... does not exist" IAM binding errors.
+  local jsonl_prop="${setup_stub}/calls-prop.jsonl"
+  local state_prop="${setup_stub}/state-prop"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_prop}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_prop}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_SA_DESCRIBE_FAIL_UNTIL=2" \
+    "MOCK_SETUP_CD_IAM_FAIL_UNTIL=2" \
+    "MOCK_SETUP_SCHED_IAM_FAIL_UNTIL=2" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner my-org \
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
+  assert_eq "setup-cd.sh succeeds after transient SA describe and IAM binding propagation races" "${rc}" "0"
+  assert_contains "logs wait for newly created CD SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com'"
+  assert_contains "logs wait for newly created Scheduler SA propagation" "${pf_out}" "Waiting for newly created service account 'cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com'"
+  assert_contains "logs IAM binding propagation retry warning" "${pf_out}" "IAM binding hit transient service-account propagation error"
+  assert_eq "CD deployer bucket IAM binding retried 3 times (2 failures + 1 success)" "$(cat "${state_prop}/cd-iam-cnt")" "3"
+  assert_eq "Scheduler SA IAM bindings ran 4 times (2 failures + 2 successful bindings)" "$(cat "${state_prop}/sched-iam-cnt")" "4"
+
+  # (j) Non-transient IAM binding errors (PERMISSION_DENIED, bucket not found) fail fast without retrying
+  local jsonl_nontrans="${setup_stub}/calls-nontrans.jsonl"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_IAM_BIND_MODE=permission_denied" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "non-transient PERMISSION_DENIED propagates error" "${pf_out}" "PERMISSION_DENIED"
+    assert_not_contains "non-transient PERMISSION_DENIED does not retry" "${pf_out}" "retrying in"
+  else
+    fail "setup-cd.sh did not fail on PERMISSION_DENIED IAM binding"
+  fi
+
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_IAM_BIND_MODE=bucket_not_found" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=5" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "non-transient bucket-not-found propagates error" "${pf_out}" "bucket does not exist"
+    assert_not_contains "non-transient bucket-not-found does not retry as SA propagation" "${pf_out}" "retrying in"
+  else
+    fail "setup-cd.sh did not fail on bucket-not-found IAM binding"
+  fi
+
+  # (k) Persistent SA propagation failure exhausts IAM_PROPAGATION_MAX_ATTEMPTS and fails
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_nontrans}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_nontrans}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_CD_IAM_FAIL_UNTIL=99" \
+    "IAM_PROPAGATION_MAX_ATTEMPTS=3" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_eq "persistent SA propagation error stops after IAM_PROPAGATION_MAX_ATTEMPTS" "$(cat "${state_prop}/cd-iam-cnt")" "3"
+    assert_contains "persistent SA propagation error surfaces gcloud error" "${pf_out}" "does not exist"
+  else
+    fail "setup-cd.sh did not fail when SA propagation error persisted"
+  fi
+
+  # (l) Unconfirmed 1st-gen GitHub repo (#12244): fails closed BEFORE any GCP mutation, trigger, or scheduler job
+  local jsonl_cb="${setup_stub}/calls-cb.jsonl"
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner GoogleCloudPlatform \
+      --github-repo scion 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "1st-gen without confirmation fails closed with NOT_FOUND guidance" "${pf_out}" "Cloud Build has no public API to verify whether 1st-gen GitHub repository"
+    assert_contains "1st-gen without confirmation recommends --repository 2nd-gen" "${pf_out}" "--repository"
+    assert_contains "1st-gen without confirmation names --confirm-1st-gen-github-connected" "${pf_out}" "--confirm-1st-gen-github-connected"
+    assert_eq "1st-gen without confirmation makes zero gcloud mutations" "$(cat "${jsonl_cb}")" ""
+  else
+    fail "setup-cd.sh did not fail closed for unconfirmed 1st-gen --github-owner/--github-repo"
+  fi
+
+  # (m) --confirm-1st-gen-github-connected without --github-owner/--github-repo fails fast
+  rc=0
+  pf_out="$(bash "${SCRIPT_DIR}/setup-cd.sh" \
+    --project my-prod-proj \
+    --region us-central1 \
+    --shared-prefix cdha \
+    --hub-name cdha-gke-1 \
+    --confirm-1st-gen-github-connected \
+    --dry-run 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "--confirm-1st-gen-github-connected requires --github-owner and --github-repo" "${pf_out}" "requires --github-owner and --github-repo"
+  else
+    fail "setup-cd.sh accepted --confirm-1st-gen-github-connected without --github-owner/--github-repo"
+  fi
+
+  # (n) 1st-gen with explicit --confirm-1st-gen-github-connected succeeds without calling any undocumented API
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --github-owner my-org \
+      --github-repo scion \
+      --confirm-1st-gen-github-connected 2>&1)" || rc=$?
+  assert_eq "1st-gen with explicit confirmation proceeds cleanly" "${rc}" "0"
+  assert_contains "1st-gen with explicit confirmation creates trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
+
+  # (o) 2nd-gen --repository NOT_FOUND fails fast before creating trigger or scheduler job
+  rm -rf "${state_prop}" && mkdir -p "${state_prop}"
+  : > "${jsonl_cb}"
+  rc=0
+  pf_out="$(env "PATH=${setup_stub}/bin:${PATH}" \
+    "MOCK_SETUP_ARGV_JSONL=${jsonl_cb}" \
+    "MOCK_SETUP_STATE_DIR=${state_prop}" \
+    "MOCK_SETUP_CB_REPO_MODE=not_found" \
+    "IAM_PROPAGATION_RETRY_DELAY=0" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "projects/my-prod-proj/locations/us-central1/connections/gh/repositories/missing" 2>&1)" || rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    assert_contains "2nd-gen missing repo fails with actionable guidance" "${pf_out}" "could not be verified in project"
+    assert_not_contains "2nd-gen missing repo does not create broken trigger" "$(cat "${jsonl_cb}")" '"triggers", "create"'
+    assert_not_contains "2nd-gen missing repo does not create broken scheduler job" "$(cat "${jsonl_cb}")" '"scheduler", "jobs", "create"'
+  else
+    fail "setup-cd.sh did not fail when 2nd-gen --repository was missing"
+  fi
 
   # R4 end-to-end: editing hub.tfvars on an already-deployed tag triggers TF apply
   # with ZERO docker buildx rebuilds, updates tfvars_sha256, and re-converges on next run!
