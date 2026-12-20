@@ -119,6 +119,7 @@ func TestShellAgentPatch_S7_EveryFieldTable(t *testing.T) {
 		{field: "config.persistence", configKey: "persistence", body: `{"config":{"persistence":"ephemeral"}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.substrate", configKey: "substrate", body: `{"config":{"substrate":{"source_tag":"warm-main"}}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.clone_depth", configKey: "clone_depth", body: `{"config":{"clone_depth":"full"}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
+		{field: "config.sparse_paths", configKey: "sparse_paths", body: `{"config":{"sparse_paths":["services/api"]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.agent_plugins", configKey: "agent_plugins", body: `{"config":{"agent_plugins":[{"path":"p"}]}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.branch", configKey: "branch", body: `{"config":{"branch":"other"}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},
 		{field: "config.explicit_workspace", configKey: "explicit_workspace", body: `{"config":{"explicit_workspace":true}}`, adminStatus: http.StatusForbidden, ownerStatus: http.StatusBadRequest},

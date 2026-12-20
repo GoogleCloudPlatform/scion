@@ -275,6 +275,7 @@ profiles:
 | `shared_dir_size` | string | (Kubernetes) Size for each shared-dir PVC created under this profile. Same precedence as `shared_dir_storage_class`. |
 | `safe_to_evict` | bool | (Kubernetes) Safe-to-evict setting for agent pods created under this profile. Wins over the runtime entry's value; an agent's inline config `kubernetes.safeToEvict` wins over this (a template's value is ignored). |
 | `clone_depth` | string or int | Git clone depth for clone-per-agent workspaces of agents under this profile: `full` for a full (non-shallow) clone, or an integer N from 1 to 999999999 for a clone of depth N. A template or agent `clone_depth` wins over this. Unset (absent, null or empty) keeps the default shallow (depth 1) clone. Applies only when the workspace is cloned (a new agent, or a recreated workspace). |
+| `sparse_paths` | list of strings | Cone-mode sparse-checkout directory paths for `clone-per-agent` workspaces of agents under this profile (repository-relative directory paths). A template or agent `sparse_paths` wins over this. Unset (absent, null or empty) checks out the full working tree. Applies only when the workspace is cloned. Sparse-checkout is a working-tree/performance/scope-focus feature, not an access-control boundary for agents with git remote access. |
 | `kubernetes_service_account_mappings` | map | (Kubernetes) Per-profile override of the runtime entry's `kubernetes_service_account_mappings`: for each service account email listed here, this ServiceAccount name wins over the runtime entry's. Other emails fall through to the runtime entry. Read from global settings only. |
 | `kubernetes_block_service_account` | string | (Kubernetes) Per-profile override of the runtime entry's `kubernetes_block_service_account`. Read from global settings only. |
 | `node_selector` | map | (Kubernetes) Operator-owned `nodeSelector` (`map[string]string`) layered over the runtime entry's `node_selector` per key (a profile may repeat `scion.dev/pool` with the same value or omit it, but cannot change it). Set at the profile level, not under `resources`. See [Runtime Broker instance placement](/scion/reference/server-config/#runtime-broker-instance-placement). |
@@ -294,7 +295,12 @@ profiles:
   gke:
     runtime: gke-autopilot
     clone_depth: full
+    sparse_paths:
+      - services/api
+      - pkg/shared
 ```
+
+**Sparse paths.** The first source that sets a non-empty `sparse_paths` list wins: the agent's or template's `sparse_paths`, then the agent's profile (or flat Runtime Broker instance `agent_defaults.sparse_paths`). When non-empty in `clone-per-agent` mode, the container fetches with `--filter=blob:none` and runs `git sparse-checkout set --cone -- <paths...>` before checking out the agent's branch (`scion/<agent-name>`), so only root files and the listed directory subtrees are materialized while commits and pushes work unchanged. Sparse-checkout is a working-tree, performance, and scope-focus feature, not an access-control boundary for agents with git remote access.
 
 **Agent timezone.** Profiles do not set the `TZ` of a Hub-dispatched agent: a `TZ` in a profile's `harness_overrides` env is not used (profiles have no `env` key). The Hub-level default is `agent_defaults.default_timezone` (in `settings.yaml`, the top-level `default_timezone` key). For the full order and pins, see [Times and Timezones](/scion/reference/times-and-timezones/#agent-tz-hub-dispatched-agents).
 

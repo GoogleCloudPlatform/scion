@@ -51,6 +51,7 @@ func legacyAgentDefaultsSettings() *VersionedSettings {
 			Resources:            &api.ResourceSpec{Requests: api.ResourceList{Memory: "7777Mi"}},
 			Secrets:              []api.RequiredSecret{{Key: "PROFILE_SECRET"}},
 			CloneDepth:           "7",
+			SparsePaths:          []string{"legacy/profile"},
 			HarnessOverrides: map[string]V1HarnessOverride{
 				"claude": {Image: "profile-image:v7", ImagePullPolicy: "Never", User: "profile-user", AuthSelectedType: "auth-file",
 					Env: map[string]string{"PROFILE_EMPTY": ""}, Resources: &api.ResourceSpec{Limits: api.ResourceList{CPU: "7"}}},
@@ -74,8 +75,9 @@ func fullAgentDefaults() *V1InstanceAgentDefaults {
 				Resources: &api.ResourceSpec{Limits: api.ResourceList{CPU: "2"}}},
 			"gemini": {Env: map[string]string{"OTHER_HC_EMPTY": "", "OTHER_HC_SET": "x"}},
 		},
-		Secrets:    []api.RequiredSecret{{Key: "INSTANCE_SECRET", Description: "instance secret", Type: "environment", AlternativeEnvKeys: []string{"ALT"}}},
-		CloneDepth: "full",
+		Secrets:     []api.RequiredSecret{{Key: "INSTANCE_SECRET", Description: "instance secret", Type: "environment", AlternativeEnvKeys: []string{"ALT"}}},
+		CloneDepth:  "full",
+		SparsePaths: []string{"services/api"},
 	}
 }
 
@@ -109,6 +111,9 @@ func TestFlatAgentDefaults_EveryAccessorReadsOnlyPolicy(t *testing.T) {
 		}
 		if got, src := view.ResolveCloneDepthWithSource(profile); got != "full" || src != base+".clone_depth" {
 			t.Errorf("ResolveCloneDepthWithSource(%q) = (%q, %q)", profile, got, src)
+		}
+		if got, src := view.ResolveSparsePathsWithSource(profile); len(got) != 1 || got[0] != "services/api" || src != base+".sparse_paths" {
+			t.Errorf("ResolveSparsePathsWithSource(%q) = (%v, %q)", profile, got, src)
 		}
 		if got := view.ProfileHarnessOverrideImage(profile, "claude"); got != "instance-image:v2" {
 			t.Errorf("ProfileHarnessOverrideImage(%q) = %q", profile, got)
@@ -405,6 +410,9 @@ func mutateAgentDefaults(d *V1InstanceAgentDefaults) {
 	ho.Resources.Limits.CPU = "99"
 	d.HarnessOverrides["claude"] = V1HarnessOverride{Image: "changed"}
 	d.HarnessOverrides["new"] = V1HarnessOverride{}
+	if len(d.SparsePaths) > 0 {
+		d.SparsePaths[0] = "changed"
+	}
 }
 
 const agentDefaultsInstanceYAML = `schema_version: "1"
@@ -453,6 +461,8 @@ server:
               type: environment
               alternative_env_keys: [ALT]
           clone_depth: full
+          sparse_paths:
+            - services/api
 `
 
 // agent_defaults loads strictly, mirrors into the server config, converts
@@ -479,7 +489,8 @@ func TestRuntimeBrokerInstances_AgentDefaultsRoundTrip(t *testing.T) {
 		t.Fatalf("server config mirror: got %+v", gc.RuntimeBroker.Instances)
 	}
 	if got := gc.RuntimeBroker.Instances[0].AgentDefaults; got.ImageRegistry != "registry.example/instance" ||
-		got.CloneDepth != "full" || got.HarnessOverrides["claude"].Image != "instance-image:v2" {
+		got.CloneDepth != "full" || len(got.SparsePaths) != 1 || got.SparsePaths[0] != "services/api" ||
+		got.HarnessOverrides["claude"].Image != "instance-image:v2" {
 		t.Fatalf("server config mirror: got %+v", got)
 	}
 	if !reflect.DeepEqual(RuntimeBrokerInstancesToGlobal(strict), gc.RuntimeBroker.Instances) {
@@ -504,7 +515,7 @@ func TestRuntimeBrokerInstances_AgentDefaultsConversionDeepCopies(t *testing.T) 
 	if g := global[0].AgentDefaults; g.Volumes[0].Source != "/inst" || g.Resources.Requests.CPU != "500m" ||
 		g.Secrets[0].AlternativeEnvKeys[0] != "ALT" || g.HarnessOverrides["claude"].Env["SHARED"] != "from-instance" ||
 		g.HarnessOverrides["claude"].Volumes[0].Source != "/ho" || g.HarnessOverrides["claude"].Resources.Limits.CPU != "2" ||
-		len(g.HarnessOverrides) != 2 {
+		len(g.HarnessOverrides) != 2 || len(g.SparsePaths) != 1 || g.SparsePaths[0] != "services/api" {
 		t.Fatalf("the server-config form shares state with the settings form: %+v", g)
 	}
 	mutateAgentDefaults(sharingV1View(global[0].AgentDefaults))
@@ -517,7 +528,7 @@ func TestRuntimeBrokerInstances_AgentDefaultsConversionDeepCopies(t *testing.T) 
 // shares its maps, slices and pointers, so mutateAgentDefaults can change
 // the mirror in place.
 func sharingV1View(a *InstanceAgentDefaultsConfig) *V1InstanceAgentDefaults {
-	return &V1InstanceAgentDefaults{Volumes: a.Volumes, Resources: a.Resources, HarnessOverrides: a.HarnessOverrides, Secrets: a.Secrets}
+	return &V1InstanceAgentDefaults{Volumes: a.Volumes, Resources: a.Resources, HarnessOverrides: a.HarnessOverrides, Secrets: a.Secrets, SparsePaths: a.SparsePaths}
 }
 
 // An unknown key anywhere in agent_defaults (the block, a harness override,

@@ -77,6 +77,7 @@ var wantEditTier = map[string]EditTier{
 	"branch":                           EditTierImmutable,
 	"config.branch":                    EditTierImmutable,
 	"config.clone_depth":               EditTierImmutable,
+	"config.sparse_paths":              EditTierImmutable,
 	"config.explicit_workspace":        EditTierImmutable,
 	"config.empty_per_agent_workspace": EditTierImmutable,
 	"config.persistence":               EditTierImmutable,

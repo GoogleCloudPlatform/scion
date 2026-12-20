@@ -207,6 +207,29 @@ func ValidateSettings(data []byte, schemaVersion string) ([]ValidationError, err
 		errs = append(errs, RuntimeBrokerInstanceDuplicateKeys(vs.Server.Broker.Instances)...)
 		errs = append(errs, RuntimeBrokerInstanceSharedDirSizes(vs.Server.Broker.Instances)...)
 		errs = append(errs, RuntimeBrokerInstanceCloudRunServiceAccounts(vs.Server.Broker.Instances)...)
+		profileNames := make([]string, 0, len(vs.Profiles))
+		for name := range vs.Profiles {
+			profileNames = append(profileNames, name)
+		}
+		sort.Strings(profileNames)
+		for _, name := range profileNames {
+			if spErr := api.ValidateSparsePaths(vs.Profiles[name].SparsePaths); spErr != nil {
+				errs = append(errs, ValidationError{
+					Path:    "profiles." + name + ".sparse_paths",
+					Message: spErr.Error(),
+				})
+			}
+		}
+		for i, inst := range vs.Server.Broker.Instances {
+			if inst.AgentDefaults != nil {
+				if spErr := api.ValidateSparsePaths(inst.AgentDefaults.SparsePaths); spErr != nil {
+					errs = append(errs, ValidationError{
+						Path:    fmt.Sprintf("server.broker.instances[%d].agent_defaults.sparse_paths", i),
+						Message: spErr.Error(),
+					})
+				}
+			}
+		}
 	}
 	return errs, nil
 }
@@ -254,7 +277,19 @@ func SettingsWarnings(data []byte, schemaVersion string) []string {
 // ValidateAgentConfig validates raw agent config data (YAML or JSON) against
 // the embedded JSON Schema for the given schema version.
 func ValidateAgentConfig(data []byte, schemaVersion string) ([]ValidationError, error) {
-	return validateAgainstSchema(data, schemaVersion, agentSchemaFiles)
+	errs, err := validateAgainstSchema(data, schemaVersion, agentSchemaFiles)
+	if err != nil || schemaVersion != "1" {
+		return errs, err
+	}
+	var cfg struct {
+		SparsePaths []string `yaml:"sparse_paths"`
+	}
+	if unmarshalSettingsYAML(data, &cfg) == nil {
+		if spErr := api.ValidateSparsePaths(cfg.SparsePaths); spErr != nil {
+			errs = append(errs, ValidationError{Path: "sparse_paths", Message: spErr.Error()})
+		}
+	}
+	return errs, nil
 }
 
 // jsonSchemaPropNode indexes the declared object properties, array item

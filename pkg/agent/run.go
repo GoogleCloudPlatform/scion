@@ -950,6 +950,22 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			slog.Debug("Start: resolved clone_depth", "agent", opts.Name, "depth", *gc.Depth)
 		}
 		opts.GitClone = gc
+
+		var spIn sparsePathsInput
+		if finalScionCfg != nil {
+			spIn.Template = finalScionCfg.SparsePaths
+		}
+		spIn.Profile, spIn.ProfileSource = settings.ResolveSparsePathsWithSource(cdProfile)
+		gc, err = applySparsePaths(opts.GitClone, opts.Env, spIn)
+		if err != nil {
+			return nil, err
+		}
+		if gc != opts.GitClone && len(gc.SparsePaths) > 0 {
+			slog.Debug("Start: resolved sparse_paths", "agent", opts.Name, "sparse_paths", gc.SparsePaths)
+		}
+		opts.GitClone = gc
+	} else if opts.Env != nil {
+		delete(opts.Env, api.EnvGitSparsePaths)
 	}
 
 	warnings := templateEnvWarns.Warnings()

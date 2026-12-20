@@ -626,6 +626,14 @@ type ScionConfig struct {
 	// shallow clone of depth 1.
 	CloneDepth CloneDepth `json:"clone_depth,omitempty" yaml:"clone_depth,omitempty"`
 
+	// SparsePaths restricts a clone-per-agent workspace to a cone-mode sparse
+	// checkout of the listed repository-relative directory paths (plus root
+	// files per git sparse-checkout cone mode). Overrides a profile's
+	// sparse_paths. Empty keeps the profile value, else a full working tree.
+	// Note: sparse-checkout is a working-tree/performance/scope-focus feature,
+	// not an access-control boundary for agents with git remote access.
+	SparsePaths []string `json:"sparse_paths,omitempty" yaml:"sparse_paths,omitempty"`
+
 	Secrets []RequiredSecret `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 
 	// Skills declares skill references to resolve at provision time.
@@ -1190,9 +1198,10 @@ func ClassifyEnvKey(classifications map[string]EnvKind, key string) (EnvKind, bo
 // When present, the runtime skips local worktree creation and workspace
 // mounting — sciontool clones the repo inside the container at startup.
 type GitCloneConfig struct {
-	URL    string `json:"url"`              // HTTPS clone URL (without credentials)
-	Branch string `json:"branch,omitempty"` // Branch to clone (default: main)
-	Depth  *int   `json:"depth,omitempty"`  // Clone depth (nil/omitted = shallow depth 1, 0 = full clone, >0 = that depth)
+	URL         string   `json:"url"`                   // HTTPS clone URL (without credentials)
+	Branch      string   `json:"branch,omitempty"`      // Branch to clone (default: main)
+	Depth       *int     `json:"depth,omitempty"`       // Clone depth (nil/omitted = shallow depth 1, 0 = full clone, >0 = that depth)
+	SparsePaths []string `json:"sparsePaths,omitempty"` // Cone-mode sparse-checkout directory paths for clone-per-agent workspaces
 
 	// TokenRemote is the project's recorded git remote (the hub's
 	// project.GitRemote, host/owner/repo), set by the hub on every dispatch
