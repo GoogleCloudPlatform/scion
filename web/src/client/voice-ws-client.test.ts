@@ -327,4 +327,49 @@ describe('VoiceWSClient', () => {
     await expect(client.connect()).rejects.toThrow('ws_init_failed');
     expect(client.connectionState).toBe('disconnected');
   });
+
+  it('parameterizes sendInputStart trigger and omits manual Reconnect copy from close messages', async () => {
+    expect(classifyVoiceClose(1000, '', 'idle_timeout').userMessage).not.toMatch(/reconnect/i);
+    expect(classifyVoiceClose(1000, '').userMessage).not.toMatch(/reconnect/i);
+    expect(classifyVoiceClose(1006, '').userMessage).not.toMatch(/reconnect/i);
+
+    let sock: FakeWebSocket | null = null;
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          sock = new FakeWebSocket(url, protocols);
+          return sock as unknown as WebSocket;
+        },
+      }
+    );
+
+    const p = client.connect();
+    sock!.triggerOpen();
+    sock!.triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_trig',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await p;
+    sock!.sent = [];
+
+    expect(client.sendInputStart('u_ptt', 1)).toBe(true);
+    expect(client.sendInputStart('u_toggle', 2, 'toggle')).toBe(true);
+    expect(client.sendInputStart('u_hotword', 3, 'hotword')).toBe(true);
+
+    const triggers = sock!.sent.map(
+      (raw) => (JSON.parse(raw as string) as { trigger: string }).trigger
+    );
+    expect(triggers).toEqual(['ptt', 'toggle', 'hotword']);
+  });
 });

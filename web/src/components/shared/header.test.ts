@@ -65,6 +65,20 @@ import type { User } from '../../shared/types.js';
 import { apiFetch } from '../../client/api.js';
 import { stateManager } from '../../client/state.js';
 import { setViewModeShortcutsEnabled } from '../../client/view-mode-shortcuts.js';
+import { VOICE_MODE_FLAG } from '../../utils/feature-flags.js';
+import {
+  publishVoiceChromeSnapshot,
+  resetVoiceEventsStateForTests,
+  setVoiceCapabilities,
+  setVoicePreferences,
+} from '../../client/voice-events.js';
+import './voice-mic-button.js';
+import type { ScionVoiceMicButton } from './voice-mic-button.js';
+import {
+  loadVoiceController,
+  resetVoiceLoaderForTests,
+  type VoiceControllerModule,
+} from '../../client/voice-controller-loader.js';
 
 describe('projectIdFromDashboardPath', () => {
   it('extracts the project ID from /projects/:id', () => {
@@ -2309,5 +2323,265 @@ describe('account avatar rendering', () => {
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent?.trim()).toBe('P');
     expect(trigger?.querySelector('img')).toBeNull();
+  });
+});
+
+describe('Voice Mode global toolbar mic control (VM-3A-toolbar)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    resetVoiceEventsStateForTests();
+    resetVoiceLoaderForTests();
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+  });
+
+  function installMockVoiceModule() {
+    const beginPushToTalk = vi.fn(() => Promise.resolve());
+    const endPushToTalk = vi.fn();
+    const toggleTalk = vi.fn(() => Promise.resolve());
+    const cancelActiveInput = vi.fn();
+    const micOff = vi.fn();
+    const teardownVoiceController = vi.fn();
+    const mockMod = {
+      getVoiceController: () => ({
+        beginPushToTalk,
+        endPushToTalk,
+        toggleTalk,
+        cancelActiveInput,
+        micOff,
+      }),
+      teardownVoiceController,
+    } as unknown as VoiceControllerModule;
+    return {
+      mockMod,
+      beginPushToTalk,
+      endPushToTalk,
+      toggleTalk,
+      cancelActiveInput,
+      micOff,
+      preload: () => loadVoiceController(() => Promise.resolve(mockMod)),
+    };
+  }
+
+  async function getVoiceHost(el: ScionHeader): Promise<ScionVoiceMicButton | null> {
+    await el.updateComplete;
+    const host = el.shadowRoot!.querySelector<ScionVoiceMicButton>('scion-voice-mic-button');
+    if (host) await host.updateComplete;
+    return host;
+  }
+
+  it('renders a single native mic button + adjacent status dot when hub.voice_mode is enabled (including cold entry via /chat) and hides when disabled', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: false });
+    const hiddenEl = await mountHeader({ currentPath: '/chat' });
+    expect(await getVoiceHost(hiddenEl)).toBeNull();
+
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    const host = await getVoiceHost(hiddenEl);
+    expect(host).not.toBeNull();
+    const buttons = host!.shadowRoot!.querySelectorAll<HTMLButtonElement>('.voice-mic-btn');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].tagName).toBe('BUTTON');
+    expect(host!.shadowRoot!.querySelectorAll('.voice-status-dot')).toHaveLength(1);
+
+    // Runtime Hub disable removes the toolbar control immediately
+    setServerFlags({ [VOICE_MODE_FLAG]: false });
+    expect(await getVoiceHost(hiddenEl)).toBeNull();
+  });
+
+  it('maps D-12 icon, dot, aria-label, title, and aria-pressed across disconnected, connected, local listening, capturing, and unavailable states', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    const el = await mountHeader({ currentPath: '/chat' });
+    const host = (await getVoiceHost(el))!;
+    const getBtn = () => host.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!;
+    const getIcon = () => getBtn().querySelector('sl-icon')!.getAttribute('name');
+    const getDot = () =>
+      host.shadowRoot!.querySelector<HTMLElement>('.voice-status-dot')!.dataset.dotState;
+
+    // 1. Disconnected, mic off -> slashed mic-mute + gray (disconnected) dot
+    publishVoiceChromeSnapshot({
+      micState: 'mic_off',
+      connectionState: 'disconnected',
+      localListening: false,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getIcon()).toBe('mic-mute');
+    expect(getDot()).toBe('disconnected');
+    expect(getBtn().getAttribute('aria-pressed')).toBe('false');
+    expect(getBtn().getAttribute('aria-label')).toContain('Disconnected');
+    expect(getBtn().getAttribute('title')).toContain('Hold or press Space to talk');
+
+    // 2. Connected, mic off -> slashed mic-mute + green (connected) dot
+    publishVoiceChromeSnapshot({
+      micState: 'mic_off',
+      connectionState: 'connected',
+      localListening: false,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getIcon()).toBe('mic-mute');
+    expect(getDot()).toBe('connected');
+    expect(getBtn().getAttribute('aria-label')).toContain('Connected');
+
+    // 3. Listening locally for hotwords -> unslashed mic + green (connected) or gray (disconnected) dot
+    setVoiceCapabilities({ hotwordAvailable: true });
+    setVoicePreferences({ mode: 'hotword' });
+    publishVoiceChromeSnapshot({
+      micState: 'on_device',
+      connectionState: 'connected',
+      localListening: true,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getIcon()).toBe('mic');
+    expect(getDot()).toBe('connected');
+    expect(getBtn().getAttribute('aria-label')).toMatch(/listening locally for hotword/i);
+
+    publishVoiceChromeSnapshot({
+      micState: 'on_device',
+      connectionState: 'disconnected',
+      localListening: true,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getIcon()).toBe('mic');
+    expect(getDot()).toBe('disconnected');
+
+    // 4. Capturing a request -> unslashed mic + prominent pulsing red (capturing) dot + aria-pressed=true
+    setVoicePreferences({ mode: 'push_to_talk' });
+    publishVoiceChromeSnapshot({
+      micState: 'sending',
+      connectionState: 'connected',
+      localListening: false,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getIcon()).toBe('mic');
+    expect(getDot()).toBe('capturing');
+    expect(getBtn().getAttribute('aria-pressed')).toBe('true');
+    expect(getBtn().getAttribute('aria-label')).toMatch(/sending/i);
+
+    // 5. Unavailable saved mode (hotword when !hotwordAvailable) -> aria-disabled=true, blocks activation
+    setVoiceCapabilities({ hotwordAvailable: false });
+    setVoicePreferences({ mode: 'hotword' });
+    publishVoiceChromeSnapshot({
+      micState: 'mic_off',
+      connectionState: 'disconnected',
+      localListening: false,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    await host.updateComplete;
+    expect(getBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(getBtn().dataset.unavailable).toBe('true');
+    expect(getBtn().getAttribute('aria-label')).toMatch(/Hotword mode unavailable/i);
+  });
+
+  it('handles pointer & keyboard hold/release, Escape/blur/lostpointercapture cancel, ignores key repeat, and never triggers from Chat typing', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    const mock = installMockVoiceModule();
+    await mock.preload();
+
+    const el = await mountHeader({ currentPath: '/chat' });
+    const host = (await getVoiceHost(el))!;
+    const btn = host.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!;
+
+    // Typing Space/Enter in a Chat composer outside the header never triggers capture
+    const chatComposer = document.createElement('textarea');
+    document.body.appendChild(chatComposer);
+    chatComposer.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    chatComposer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(mock.beginPushToTalk).not.toHaveBeenCalled();
+
+    // Keyboard Space hold + repeat produces a single beginPushToTalk, keyup commits
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true }));
+    expect(mock.beginPushToTalk).toHaveBeenCalledTimes(1);
+    btn.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+    expect(mock.endPushToTalk).toHaveBeenCalledWith('release', 'commit');
+
+    // Pointer hold + lostpointercapture cancels
+    btn.dispatchEvent(
+      new PointerEvent('pointerdown', { isPrimary: true, button: 0, pointerId: 7, bubbles: true })
+    );
+    expect(mock.beginPushToTalk).toHaveBeenCalledTimes(2);
+    btn.dispatchEvent(new Event('lostpointercapture'));
+    expect(mock.endPushToTalk).toHaveBeenLastCalledWith('focus_lost', 'discard');
+
+    // Keyboard Enter hold + Escape cancels
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(mock.endPushToTalk).toHaveBeenLastCalledWith('cancel', 'discard');
+
+    // Pointer hold + blur cancels
+    btn.dispatchEvent(
+      new PointerEvent('pointerdown', { isPrimary: true, button: 0, pointerId: 8, bubbles: true })
+    );
+    btn.dispatchEvent(new Event('blur'));
+    expect(mock.endPushToTalk).toHaveBeenLastCalledWith('focus_lost', 'discard');
+  });
+
+  it('starts toggle-talk in Voice header, survives shell swap to Chat header, and stops in Chat header', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    setVoicePreferences({ mode: 'toggle_talk' });
+    const mock = installMockVoiceModule();
+    await mock.preload();
+
+    const voiceHeader = await mountHeader({ currentPath: '/voice' });
+    const voiceHost = (await getVoiceHost(voiceHeader))!;
+    const voiceBtn = voiceHost.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!;
+    voiceBtn.click();
+    expect(mock.toggleTalk).toHaveBeenCalledTimes(1);
+
+    // Simulate active sending state and shell swap (/voice -> /chat unmounts voiceHeader)
+    publishVoiceChromeSnapshot({
+      micState: 'sending',
+      connectionState: 'connected',
+      localListening: false,
+      pendingReplyCount: 0,
+      playbackActive: false,
+      errorMessage: null,
+    });
+    voiceHeader.remove();
+    // Unmounting header during shell swap must NOT cancel active toggle-talk
+    expect(mock.endPushToTalk).not.toHaveBeenCalled();
+    expect(mock.cancelActiveInput).not.toHaveBeenCalled();
+
+    const chatHeader = await mountHeader({ currentPath: '/chat' });
+    const chatHost = (await getVoiceHost(chatHeader))!;
+    const chatBtn = chatHost.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!;
+    expect(chatBtn.getAttribute('aria-pressed')).toBe('true');
+    chatBtn.click();
+    expect(mock.toggleTalk).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores activation on a hidden <scion-header> subtree (e.g. retained #terminal-workspace)', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    setVoicePreferences({ mode: 'toggle_talk' });
+    const mock = installMockVoiceModule();
+    await mock.preload();
+
+    const hiddenHost = document.createElement('div');
+    hiddenHost.hidden = true;
+    document.body.appendChild(hiddenHost);
+    const el = document.createElement('scion-header');
+    el.currentPath = '/terminals';
+    hiddenHost.appendChild(el);
+    const host = (await getVoiceHost(el))!;
+
+    const btn = host.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!;
+    btn.click();
+    expect(mock.toggleTalk).not.toHaveBeenCalled();
   });
 });

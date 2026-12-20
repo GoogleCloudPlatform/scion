@@ -40,6 +40,11 @@ export function registerVoiceTeardownHandler(handler: VoiceTeardownHandler): voi
   registeredTeardown = handler;
 }
 
+/** Returns the already-loaded controller module synchronously, or null if not yet loaded. */
+export function getLoadedVoiceControllerModule(): VoiceControllerModule | null {
+  return loadedModule;
+}
+
 /** Loads the Voice controller module once; retries on a subsequent call if loading failed. */
 export function loadVoiceController(
   importer: () => Promise<VoiceControllerModule> = () => import('./voice-controller.js')

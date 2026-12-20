@@ -79,6 +79,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   isFeatureEnabled,
   TERMINAL_KEY_BAR_FLAG,
+  voiceModeEnabled,
 } from '../../utils/feature-flags.js';
 import {
   TERMINAL_DRAG_MIME,
@@ -217,6 +218,12 @@ export class ScionTerminalPane extends LitElement {
 
   /** Set by the workspace root while its phone drawer is open (the menu button's aria-expanded). */
   @state() drawerOpen = false;
+
+  /**
+   * Set by TerminalWorkspaceRoot when this pane's phoneChrome owns the single
+   * visible Voice Mode toolbar control (narrow viewport, pane shown, drawer closed).
+   */
+  @state() voiceControlActive = false;
 
   private registry: TerminalSessionRegistry | null = null;
   private disposed = false;
@@ -3578,6 +3585,12 @@ export class ScionTerminalPane extends LitElement {
     >`;
   }
 
+  private renderPhoneVoiceControl() {
+    if (!this.voiceControlActive || this.drawerOpen || !voiceModeEnabled()) return nothing;
+    void import('../shared/voice-mic-button.js');
+    return html`<scion-voice-mic-button></scion-voice-mic-button>`;
+  }
+
   private get toolbarClass(): string {
     return `toolbar${this.phoneChrome ? ' phone' : ''}${this.compactHeader ? ' compact' : ''}`;
   }
@@ -3589,7 +3602,9 @@ export class ScionTerminalPane extends LitElement {
           <div class=${this.toolbarClass}>
             ${this.renderMenuButton()} ${this.renderBackLinks()}
             ${this.phoneChrome && this.agentId
-              ? html`<div class="toolbar-tail">${this.renderToolbarOverflow()}</div>`
+              ? html`<div class="toolbar-tail">
+                  ${this.renderPhoneVoiceControl()}${this.renderToolbarOverflow()}
+                </div>`
               : nothing}
           </div>
         </div>
@@ -3616,7 +3631,9 @@ export class ScionTerminalPane extends LitElement {
                 `
               : ''}
             ${this.phoneChrome && this.agentId
-              ? html`<div class="toolbar-tail">${this.renderToolbarOverflow()}</div>`
+              ? html`<div class="toolbar-tail">
+                  ${this.renderPhoneVoiceControl()}${this.renderToolbarOverflow()}
+                </div>`
               : nothing}
           </div>
         </div>
@@ -3810,6 +3827,7 @@ export class ScionTerminalPane extends LitElement {
           >
             <sl-icon name="question-circle" aria-hidden="true"></sl-icon>
           </button>
+          ${this.renderPhoneVoiceControl()}
           ${this.renderToolbarOverflow()}
         </div>
       </div>

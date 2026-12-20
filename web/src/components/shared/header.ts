@@ -32,14 +32,11 @@ import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../util
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { Project, User } from '../../shared/types.js';
-import { isFeatureEnabled, voiceModeEnabled } from '../../utils/feature-flags.js';
 import {
-  VOICE_MIC_STATE_LABELS,
-  VOICE_STATE_CHANGED_EVENT,
-  getVoiceChromeSnapshot,
-  requestVoiceMicOff,
-  type VoiceChromeSnapshot,
-} from '../../client/voice-events.js';
+  FEATURE_FLAGS_CHANGED_EVENT,
+  isFeatureEnabled,
+  voiceModeEnabled,
+} from '../../utils/feature-flags.js';
 import { TouchPrimaryController } from '../../utils/input-modality.js';
 import { apiFetch } from '../../client/api.js';
 import { onCurrentUserUpdated } from '../../client/current-user.js';
@@ -146,6 +143,11 @@ export function preloadHeaderTerminalsMenu(): Promise<HeaderTerminalsMenuMod> {
 
 let notificationTrayLoaded = false;
 let notificationTrayLoadPromise: Promise<unknown> | null = null;
+let voiceMicButtonLoadPromise: Promise<unknown> | null = null;
+
+function ensureVoiceMicButtonLoaded(): void {
+  voiceMicButtonLoadPromise ??= import('./voice-mic-button.js');
+}
 
 /**
  * Single-flight lazy loader for `<scion-notification-tray>` (ptone/scion#10290).
@@ -205,6 +207,13 @@ export class ScionHeader extends LitElement {
   @property()
   railLabel = 'sidebar';
 
+  /**
+   * Set by TerminalWorkspaceRoot when narrow phoneChrome owns the single
+   * visible Voice Mode toolbar control while the phone drawer is closed.
+   */
+  @property({ type: Boolean })
+  suppressVoiceControl = false;
+
   @state()
   private isDark = false;
 
@@ -242,10 +251,6 @@ export class ScionHeader extends LitElement {
   /** Unread chat conversations, from the page-wide unread counter. */
   @state()
   private chatUnreadCount = chatUnread.count;
-
-  /** Live Voice Mode chrome snapshot (mic state + pending replies). */
-  @state()
-  private voiceChrome: VoiceChromeSnapshot = getVoiceChromeSnapshot();
 
   /** The user id that notificationCount belongs to. */
   private countsUserId: string | null = null;
@@ -556,20 +561,6 @@ export class ScionHeader extends LitElement {
       display: flex;
     }
 
-    .voice-mic-off-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      padding: 0.25rem 0.625rem;
-      border: 1px solid var(--scion-danger-500, #ef4444);
-      border-radius: var(--scion-radius-full, 9999px);
-      background: var(--scion-surface, #ffffff);
-      color: var(--scion-danger-600, #dc2626);
-      font-size: 0.75rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
     .compact-right {
       display: none;
       align-items: center;
@@ -859,20 +850,7 @@ export class ScionHeader extends LitElement {
       <div class="wide-center">${this.renderModeSwitch('.wide-center')}</div>
 
       <div class="header-right">
-        ${voiceModeEnabled() && this.voiceChrome.micState !== 'mic_off'
-          ? html`
-              <button
-                type="button"
-                class="voice-mic-off-chip"
-                @click=${(): void => requestVoiceMicOff()}
-                aria-label=${`${VOICE_MIC_STATE_LABELS[this.voiceChrome.micState]} — Mic off`}
-              >
-                <sl-icon name="mic-mute" aria-hidden="true"></sl-icon>
-                <span>Mic off</span>
-              </button>
-            `
-          : nothing}
-        ${this.renderPaletteButton()}
+        ${this.renderVoiceToolbarControl()} ${this.renderPaletteButton()}
         <!-- Wide layout (>1100px): notification bell -->
         <div class="wide-right header-actions">
           ${this.user
@@ -1512,10 +1490,15 @@ export class ScionHeader extends LitElement {
     this.chatUnreadCount = Math.max(0, count);
   };
 
-  private readonly handleVoiceStateChanged = (event: Event): void => {
-    const detail = (event as CustomEvent<VoiceChromeSnapshot>).detail;
-    if (detail) this.voiceChrome = detail;
+  private readonly handleVoiceExperimentChanged = (): void => {
+    this.requestUpdate();
   };
+
+  private renderVoiceToolbarControl(): TemplateResult | typeof nothing {
+    if (!voiceModeEnabled() || this.suppressVoiceControl) return nothing;
+    ensureVoiceMicButtonLoaded();
+    return html`<scion-voice-mic-button></scion-voice-mic-button>`;
+  }
 
   // =========================================================================
   // View helpers
@@ -1669,8 +1652,7 @@ export class ScionHeader extends LitElement {
     this.addEventListener(TRAY_COUNT_EVENT, this.handleTrayCount);
     this.chatUnreadCount = chatUnread.count;
     window.addEventListener(CHAT_UNREAD_COUNT_EVENT, this.handleChatUnreadCount);
-    this.voiceChrome = getVoiceChromeSnapshot();
-    window.addEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.handleVoiceExperimentChanged);
 
     this.viewModeShortcutsEnabled = areViewModeShortcutsEnabled();
     window.addEventListener(VIEW_MODE_SHORTCUTS_CHANGED_EVENT, this.handleViewModeShortcutsChanged);
@@ -1707,7 +1689,7 @@ export class ScionHeader extends LitElement {
     );
     this.removeEventListener(TRAY_COUNT_EVENT, this.handleTrayCount);
     window.removeEventListener(CHAT_UNREAD_COUNT_EVENT, this.handleChatUnreadCount);
-    window.removeEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.handleVoiceExperimentChanged);
     window.removeEventListener(
       VIEW_MODE_SHORTCUTS_CHANGED_EVENT,
       this.handleViewModeShortcutsChanged

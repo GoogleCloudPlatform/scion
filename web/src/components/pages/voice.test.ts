@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultAudioFormat, type AudioFormat } from '../../client/voice-protocol.js';
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/voice-audio.js';
 import { VoiceController } from '../../client/voice-controller.js';
+import { resetVoiceEventsStateForTests, setVoicePreferences } from '../../client/voice-events.js';
 import { UNTRUSTED_VIEW_SANDBOX } from '../shared/untrusted-view-frame.js';
 import { PREVIEW_SANDBOX } from '../../client/artifact-preview.js';
 import './voice.js';
@@ -135,32 +136,41 @@ describe('<scion-page-voice>', () => {
   afterEach(() => {
     while (mounted.length > 0) mounted.pop()!.remove();
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
+    resetVoiceEventsStateForTests();
   });
 
-  it('renders native PTT button starting in Mic off, transitions to Sending on Space hold, and commits on Space release', async () => {
-    const { el, audio } = await mountPage();
-    const pill = el.shadowRoot!.querySelector('.state-pill')!;
-    const ptt = el.shadowRoot!.querySelector<HTMLButtonElement>('.ptt-button')!;
+  it('does not render Hold to talk, Mic off, or Reconnect buttons and displays status/errors/replies', async () => {
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
 
-    expect(ptt.tagName).toBe('BUTTON');
+    expect(root.querySelector('.ptt-button')).toBeNull();
+    expect(root.querySelector('.mic-off-button')).toBeNull();
+    const buttons = Array.from(root.querySelectorAll('button'));
+    expect(buttons.some((b) => /hold to talk|mic off|reconnect/i.test(b.textContent ?? ''))).toBe(
+      false
+    );
+
+    const pill = root.querySelector('.state-pill')!;
     expect(pill.textContent).toContain('Mic off');
-    expect(ptt.getAttribute('aria-pressed')).toBe('false');
 
-    ptt.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    await vi.waitFor(() => {
-      expect(el.shadowRoot!.querySelector('.state-pill')!.textContent).toContain('Sending');
-    });
-    expect(ptt.getAttribute('aria-pressed')).toBe('true');
-
-    ptt.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+    // Trigger a recoverable transport error and verify no Reconnect button appears in banner
+    await controller.connect();
+    sockets[0].onclose?.({ code: 1006, reason: '' } as CloseEvent);
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('.state-pill')!.textContent).toContain('Mic off');
-    expect(audio.streams[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    const banner = root.querySelector('.error-banner');
+    expect(banner).not.toBeNull();
+    expect(banner!.querySelector('button')).toBeNull();
+    expect(banner!.textContent).not.toMatch(/press reconnect/i);
   });
 
-  it('cancels capture on Escape, blur, lostpointercapture, and view disconnect while preserving pending reply cards', async () => {
+  it('unmounting <scion-page-voice> preserves active toggle-talk capture and pending reply cards', async () => {
+    setVoicePreferences({ mode: 'toggle_talk' });
     const { el, controller, audio, sockets } = await mountPage();
-    await controller.connect();
+    await controller.toggleTalk();
+    await vi.waitFor(() => {
+      expect(controller.getState().micState).toBe('sending');
+    });
+
     sockets[0].receive(
       JSON.stringify({
         v: 1,
@@ -176,31 +186,19 @@ describe('<scion-page-voice>', () => {
       })
     );
     await el.updateComplete;
-
     expect(el.shadowRoot!.querySelector('[data-reply-card="msg_keep"]')).not.toBeNull();
 
-    const ptt = el.shadowRoot!.querySelector<HTMLButtonElement>('.ptt-button')!;
-    ptt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await vi.waitFor(() => {
-      expect(controller.getState().micState).toBe('sending');
-    });
-
-    // Escape cancels
-    ptt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await el.updateComplete;
-    expect(controller.getState().micState).toBe('mic_off');
-    expect(audio.streams.at(-1)!.tracks[0].stop).toHaveBeenCalledTimes(1);
-
-    // Unmounting the view while capturing cancels capture but preserves pending replies in singleton
-    ptt.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    await vi.waitFor(() => {
-      expect(controller.getState().micState).toBe('sending');
-    });
+    // Navigating away from /voice unmounts the page, but toggle-talk remains active in singleton.
     el.remove();
-    expect(controller.getState().micState).toBe('mic_off');
-    expect(audio.streams.at(-1)!.tracks[0].stop).toHaveBeenCalledTimes(1);
+    expect(controller.getState().micState).toBe('sending');
+    expect(audio.streams[0].tracks[0].stop).not.toHaveBeenCalled();
     expect(controller.getState().replyCards).toHaveLength(1);
     expect(controller.getState().replyCards[0].message_id).toBe('msg_keep');
+
+    // Stopping toggle-talk from another view commits and releases the microphone.
+    await controller.toggleTalk();
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(audio.streams[0].tracks[0].stop).toHaveBeenCalledTimes(1);
   });
 
   it('keeps untrusted iframe sandboxes free of microphone delegation or weakened permissions', () => {

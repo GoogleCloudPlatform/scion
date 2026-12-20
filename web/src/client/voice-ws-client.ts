@@ -41,6 +41,7 @@ import {
   type ClientVoiceMessage,
   type InputDisposition,
   type InputEndReason,
+  type InputTrigger,
   type PlaybackAckStatus,
   type PlaybackCursor,
   type PresenceState,
@@ -48,9 +49,9 @@ import {
   type SessionCloseCode,
   type SessionReadyMessage,
 } from './voice-protocol.js';
-import type { VoiceMicState } from './voice-events.js';
+import type { VoiceConnectionState, VoiceMicState } from './voice-events.js';
 
-export type VoiceConnectionState = 'disconnected' | 'connecting' | 'connected';
+export type { VoiceConnectionState };
 
 export interface VoiceCloseInfo {
   readonly code: number;
@@ -169,7 +170,8 @@ export function classifyVoiceClose(
           reason,
           protocolCode,
           terminal: false,
-          userMessage: 'Voice session timed out while idle. Press Reconnect or hold to talk.',
+          userMessage:
+            'Voice session timed out while idle. Use the toolbar microphone to talk again.',
         };
       }
       return {
@@ -177,7 +179,7 @@ export function classifyVoiceClose(
         reason,
         protocolCode,
         terminal: false,
-        userMessage: 'Voice session closed. Press Reconnect or hold to talk.',
+        userMessage: 'Voice session closed. Use the toolbar microphone to talk again.',
       };
     default:
       return {
@@ -186,7 +188,7 @@ export function classifyVoiceClose(
         protocolCode,
         terminal: false,
         userMessage:
-          'Voice connection lost. Pending outbound audio was discarded. Press Reconnect or hold to talk.',
+          'Voice connection lost. Pending outbound audio was discarded. Use the toolbar microphone to try again.',
       };
   }
 }
@@ -368,7 +370,7 @@ export class VoiceWSClient {
     this.activePlaybackGeneration = 0;
   }
 
-  sendInputStart(utteranceId: string, streamId: number): boolean {
+  sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
     if (!this.isReady()) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
@@ -376,7 +378,7 @@ export class VoiceWSClient {
       epoch: this.epoch,
       utterance_id: utteranceId,
       stream_id: streamId,
-      trigger: 'ptt',
+      trigger,
       audio: this.negotiatedAudio,
     });
   }

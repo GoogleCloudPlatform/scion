@@ -108,6 +108,7 @@ const shadowLogged = new Set<string>();
 export function setServerFlags(flags: Record<string, boolean>): void {
   if (typeof window === 'undefined') return;
   if (!flags || typeof flags !== 'object' || Array.isArray(flags)) return;
+  const wasVoiceEnabled = voiceModeEnabled();
   const current = window.__SCION_FEATURES__ ?? {};
   if (pinned === null) pinned = { ...current };
   const next = { ...current };
@@ -117,6 +118,12 @@ export function setServerFlags(flags: Record<string, boolean>): void {
   }
   window.__SCION_FEATURES__ = next;
   announceFlagsChanged();
+  const isVoiceEnabled = voiceModeEnabled();
+  if (wasVoiceEnabled !== isVoiceEnabled && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('scion:voice-experiment-changed', { detail: { enabled: isVoiceEnabled } })
+    );
+  }
 }
 
 /**
@@ -197,8 +204,17 @@ function warnIfShadowed(name: string): void {
  */
 export function setFeatureFlag(name: string, enabled: boolean): void {
   if (typeof window === 'undefined') return;
+  const wasVoiceEnabled = name === VOICE_MODE_FLAG ? voiceModeEnabled() : false;
   window.__SCION_FEATURES__ = { ...window.__SCION_FEATURES__, [name]: enabled };
   announceFlagsChanged();
+  if (name === VOICE_MODE_FLAG) {
+    const isVoiceEnabled = voiceModeEnabled();
+    if (wasVoiceEnabled !== isVoiceEnabled && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent('scion:voice-experiment-changed', { detail: { enabled: isVoiceEnabled } })
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

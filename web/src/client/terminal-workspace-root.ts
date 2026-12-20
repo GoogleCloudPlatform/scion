@@ -1796,7 +1796,12 @@ export class TerminalWorkspaceRoot {
       this.rail.removeAttribute('aria-modal');
       this.rail.setAttribute('aria-label', 'Open terminal sessions');
     }
-    for (const pane of this.panes.values()) pane.drawerOpen = open;
+    const phonePaneOwnsVoice = this.drawerMode && !open && !this.element.hidden;
+    this.header.suppressVoiceControl = phonePaneOwnsVoice;
+    for (const pane of this.panes.values()) {
+      pane.drawerOpen = open;
+      pane.voiceControlActive = phonePaneOwnsVoice && !pane.hidden;
+    }
   }
 
   /**
