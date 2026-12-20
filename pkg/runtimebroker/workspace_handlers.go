@@ -16,7 +16,7 @@ package runtimebroker
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -26,9 +26,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
-	"github.com/GoogleCloudPlatform/scion/pkg/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
-	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
 
@@ -36,20 +34,21 @@ import (
 // Workspace Request/Response Types
 // ============================================================================
 
-// WorkspaceUploadRequest is the request body for uploading workspace to GCS.
+// WorkspaceUploadRequest is the request body for uploading workspace via Hub-issued signed URLs.
 type WorkspaceUploadRequest struct {
+	// AgentID is the canonical Hub agent ID used for broker-self Hub endpoints.
+	AgentID string `json:"agentId,omitempty"`
 	// Slug is the identifier of the agent whose workspace to upload.
 	Slug string `json:"slug"`
-	// StoragePath is the path within the bucket where files should be uploaded.
-	// Format: "workspaces/{projectId}/{slug}"
-	StoragePath string `json:"storagePath"`
-	// Bucket is the GCS bucket name for storage.
+	// StoragePath is ignored on the broker (Hub derives prefix server-side).
+	StoragePath string `json:"storagePath,omitempty"`
+	// Bucket is ignored on the broker (Hub owns storage credentials and bucket).
 	Bucket string `json:"bucket,omitempty"`
 	// ExcludePatterns are glob patterns to exclude from the upload.
 	ExcludePatterns []string `json:"excludePatterns,omitempty"`
 }
 
-// WorkspaceUploadResponse is the response after uploading workspace to GCS.
+// WorkspaceUploadResponse is the response after uploading workspace.
 type WorkspaceUploadResponse struct {
 	// Manifest contains the list of files uploaded with their hashes.
 	Manifest *transfer.Manifest `json:"manifest"`
@@ -59,20 +58,21 @@ type WorkspaceUploadResponse struct {
 	UploadedBytes int64 `json:"uploadedBytes"`
 }
 
-// WorkspaceApplyRequest is the request body for applying workspace from GCS.
+// WorkspaceApplyRequest is the request body for applying workspace via Hub-issued signed URLs.
 type WorkspaceApplyRequest struct {
+	// AgentID is the canonical Hub agent ID used for broker-self Hub endpoints.
+	AgentID string `json:"agentId,omitempty"`
 	// Slug is the identifier of the agent whose workspace to update.
 	Slug string `json:"slug"`
-	// StoragePath is the path within the bucket where files are stored.
-	// Format: "workspaces/{projectId}/{slug}"
-	StoragePath string `json:"storagePath"`
-	// Bucket is the GCS bucket name for storage.
+	// StoragePath is ignored on the broker (Hub derives prefix server-side).
+	StoragePath string `json:"storagePath,omitempty"`
+	// Bucket is ignored on the broker (Hub owns storage credentials and bucket).
 	Bucket string `json:"bucket,omitempty"`
 	// Manifest contains the list of files to apply with their modes.
 	Manifest *transfer.Manifest `json:"manifest,omitempty"`
 }
 
-// WorkspaceApplyResponse is the response after applying workspace from GCS.
+// WorkspaceApplyResponse is the response after applying workspace.
 type WorkspaceApplyResponse struct {
 	// Applied indicates whether the workspace was successfully applied.
 	Applied bool `json:"applied"`
@@ -95,12 +95,11 @@ const (
 	opResolveWorkspacePath   = "resolve workspace path"
 	opAccessWorkspacePath    = "access workspace path"
 	opBuildWorkspaceManifest = "build workspace manifest"
-	opUploadWorkspace        = "upload workspace to GCS"
-	opUploadManifest         = "upload manifest"
+	opUploadWorkspace        = "upload workspace"
 )
 
 // handleWorkspaceUpload handles POST /api/v1/workspace/upload
-// It uploads the agent's workspace directory to GCS.
+// It uploads the agent's filtered workspace files via Hub-issued signed PUT URLs.
 func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
@@ -119,26 +118,17 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 		ValidationError(w, "slug is required", nil)
 		return
 	}
-	if req.StoragePath == "" {
-		ValidationError(w, "storagePath is required", nil)
-		return
-	}
 
-	// Get bucket from request or config
-	bucket := req.Bucket
-	if bucket == "" {
-		bucket = s.config.StorageBucket
+	agentID := req.AgentID
+	if agentID == "" {
+		agentID = req.Slug
 	}
-	if bucket == "" {
-		ValidationError(w, "bucket is required (not configured on broker)", nil)
-		return
-	}
+	hubConn := s.resolveHubNameForLaunch(r)
 
 	if s.config.Debug {
 		slog.Debug("Workspace upload requested",
 			"slug", req.Slug,
-			"bucket", bucket,
-			"storagePath", req.StoragePath,
+			"agentId", agentID,
 		)
 	}
 
@@ -153,23 +143,19 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build manifest from container workspace
+	// Build manifest from container workspace (honors .scion exclusion + ExcludePatterns)
 	manifest, err := s.buildWorkspaceManifest(workspacePath, req.ExcludePatterns)
 	if err != nil {
 		s.writeRuntimeOpError(w, ctx, opBuildWorkspaceManifest, err, "agent_slug", req.Slug)
 		return
 	}
 
-	// Sync workspace to GCS using rclone
-	filesPath := req.StoragePath + "/files"
-	if err := s.workspaceUploader()(ctx, workspacePath, bucket, filesPath); err != nil {
+	// Upload only the filtered manifest files via Hub-issued signed PUT URLs
+	if err := s.signedWorkspaceUploadTarget(ctx, signedUploadTarget{
+		AgentID:       agentID,
+		HubConnection: hubConn,
+	}, workspacePath, manifest.Files); err != nil {
 		s.writeRuntimeOpError(w, ctx, opUploadWorkspace, err, "agent_slug", req.Slug)
-		return
-	}
-
-	// Upload the manifest
-	if err := s.manifestUploader()(ctx, bucket, req.StoragePath, manifest); err != nil {
-		s.writeRuntimeOpError(w, ctx, opUploadManifest, err, "agent_slug", req.Slug)
 		return
 	}
 
@@ -196,7 +182,7 @@ func (s *Server) handleWorkspaceUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWorkspaceApply handles POST /api/v1/workspace/apply
-// It downloads files from GCS and applies them to the agent's workspace.
+// It downloads files via Hub-issued signed URLs and applies them to the agent's workspace.
 func (s *Server) handleWorkspaceApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		MethodNotAllowed(w, http.MethodPost)
@@ -215,26 +201,17 @@ func (s *Server) handleWorkspaceApply(w http.ResponseWriter, r *http.Request) {
 		ValidationError(w, "slug is required", nil)
 		return
 	}
-	if req.StoragePath == "" {
-		ValidationError(w, "storagePath is required", nil)
-		return
-	}
 
-	// Get bucket from request or config
-	bucket := req.Bucket
-	if bucket == "" {
-		bucket = s.config.StorageBucket
+	agentID := req.AgentID
+	if agentID == "" {
+		agentID = req.Slug
 	}
-	if bucket == "" {
-		ValidationError(w, "bucket is required (not configured on broker)", nil)
-		return
-	}
+	hubConn := s.resolveHubNameForLaunch(r)
 
 	if s.config.Debug {
 		slog.Debug("Workspace apply requested",
 			"slug", req.Slug,
-			"bucket", bucket,
-			"storagePath", req.StoragePath,
+			"agentId", agentID,
 		)
 	}
 
@@ -259,10 +236,31 @@ func (s *Server) handleWorkspaceApply(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlockWorkspace()
 
-	// Sync workspace from GCS to local using rclone
-	filesPath := req.StoragePath + "/files"
-	if err := s.workspaceDownloader()(ctx, bucket, filesPath, workspacePath); err != nil {
-		s.writeRuntimeOpError(w, ctx, opDownloadWorkspace, err, "agent_slug", req.Slug)
+	// Download into a sibling stage directory via Hub-issued signed URLs and
+	// commit into workspacePath in place.
+	parent, base := filepath.Dir(workspacePath), filepath.Base(workspacePath)
+	stage, err := newBootstrapStageName(base)
+	if err != nil {
+		s.writeRuntimeOpError(w, ctx, opDownloadWorkspace, &signedCommitError{Class: signedCommitStage}, "agent_slug", req.Slug)
+		return
+	}
+	stagePath := filepath.Join(parent, stage)
+	if err := os.Mkdir(stagePath, 0o755); err != nil {
+		s.writeRuntimeOpError(w, ctx, opDownloadWorkspace, &signedCommitError{Class: signedCommitStage}, "agent_slug", req.Slug)
+		return
+	}
+	defer func() { _ = os.RemoveAll(stagePath) }()
+
+	dlRes, err := s.signedWorkspaceDownloadTarget(ctx, signedDownloadTarget{
+		AgentID:       agentID,
+		HubConnection: hubConn,
+	}, stagePath)
+	if err != nil {
+		s.writeRuntimeOpError(w, ctx, signedBootstrapOp(err), err, "agent_slug", req.Slug)
+		return
+	}
+	if err := applyStageInPlace(parent, stage, base, dlRes.written); err != nil {
+		s.writeRuntimeOpError(w, ctx, signedBootstrapOp(err), err, "agent_slug", req.Slug)
 		return
 	}
 
@@ -279,8 +277,8 @@ func (s *Server) handleWorkspaceApply(w http.ResponseWriter, r *http.Request) {
 			bytesTransferred += f.Size
 		}
 	} else {
-		// Count files in workspace if no manifest
-		filesApplied, bytesTransferred = s.countWorkspaceFiles(workspacePath)
+		filesApplied = len(dlRes.written)
+		bytesTransferred = dlRes.bytes
 	}
 
 	resp := WorkspaceApplyResponse{
@@ -402,50 +400,36 @@ func (s *Server) buildWorkspaceManifest(workspacePath string, excludePatterns []
 	return builder.Build()
 }
 
-// uploadManifest uploads the workspace manifest to GCS.
-func uploadManifest(ctx context.Context, bucket, storagePath string, manifest *transfer.Manifest) error {
-	// Create storage client
-	cfg := storage.Config{
-		Provider: storage.ProviderGCS,
-		Bucket:   bucket,
-	}
-
-	store, err := storage.New(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("failed to create storage client: %w", err)
-	}
-	defer func() { _ = store.Close() }()
-
-	// Serialize manifest to JSON
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		return fmt.Errorf("failed to marshal manifest: %w", err)
-	}
-
-	// Upload manifest
-	manifestPath := storagePath + "/manifest.json"
-	_, err = store.Upload(ctx, manifestPath, strings.NewReader(string(manifestJSON)), storage.UploadOptions{
-		ContentType: "application/json",
-	})
-	if err != nil {
-		return fmt.Errorf("failed to upload manifest: %w", err)
-	}
-
-	return nil
-}
-
-// applyFilePermissions applies file mode permissions from the manifest.
+// applyFilePermissions applies file mode permissions from the manifest,
+// confined to workspacePath via os.OpenRoot, ValidateRelPath,
+// ExcludeWorkspaceObject, and transfer.OpenRegularFile. Non-regular entries
+// are skipped and special mode bits (setuid/setgid/sticky) are masked off.
 func (s *Server) applyFilePermissions(workspacePath string, files []transfer.FileInfo) error {
-	var firstErr error
+	root, err := os.OpenRoot(workspacePath)
+	if err != nil {
+		return fmt.Errorf("failed to open workspace root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
 
+	var firstErr error
 	for _, file := range files {
 		if file.Mode == "" {
 			continue
 		}
+		if err := transfer.ValidateRelPath(file.Path); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("invalid path %q: %w", file.Path, err)
+			}
+			continue
+		}
+		if transfer.ExcludeWorkspaceObject(file.Path) != transfer.WorkspaceObjectKept {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("excluded path %q", file.Path)
+			}
+			continue
+		}
 
-		fullPath := filepath.Join(workspacePath, file.Path)
-
-		// Parse octal mode string (e.g., "0644")
+		// Parse octal mode string (e.g., "0644") and mask to permission bits only.
 		var mode fs.FileMode
 		if _, err := fmt.Sscanf(file.Mode, "%o", &mode); err != nil {
 			if firstErr == nil {
@@ -453,10 +437,24 @@ func (s *Server) applyFilePermissions(workspacePath string, files []transfer.Fil
 			}
 			continue
 		}
+		mode &= fs.ModePerm
 
-		if err := os.Chmod(fullPath, mode); err != nil {
+		rel := filepath.FromSlash(file.Path)
+		f, _, err := transfer.OpenRegularFile(root, rel)
+		if errors.Is(err, transfer.ErrNotRegularFile) {
+			continue
+		}
+		if err != nil {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("failed to chmod %s: %w", file.Path, err)
+				firstErr = fmt.Errorf("failed to open %s: %w", file.Path, err)
+			}
+			continue
+		}
+		chmodErr := f.Chmod(mode)
+		_ = f.Close()
+		if chmodErr != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("failed to chmod %s: %w", file.Path, chmodErr)
 			}
 			continue
 		}
@@ -497,40 +495,6 @@ func (s *Server) countWorkspaceFiles(workspacePath string) (int, int64) {
 // setter replaces the step on this Server (nil restores the default), and
 // the accessor returns the replacement or the real implementation. They
 // exist so tests can fail one step without real GCS or filesystem faults.
-
-// setWorkspaceUploader replaces the GCS upload of a workspace directory.
-func (s *Server) setWorkspaceUploader(fn func(ctx context.Context, localPath, bucket, prefix string) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.workspaceUpload = fn
-}
-
-// workspaceUploader returns the GCS upload of a workspace directory.
-func (s *Server) workspaceUploader() func(ctx context.Context, localPath, bucket, prefix string) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.workspaceUpload != nil {
-		return s.workspaceUpload
-	}
-	return gcp.SyncToGCS
-}
-
-// setManifestUploader replaces the upload of a workspace manifest.
-func (s *Server) setManifestUploader(fn func(ctx context.Context, bucket, storagePath string, manifest *transfer.Manifest) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.manifestUpload = fn
-}
-
-// manifestUploader returns the upload of a workspace manifest.
-func (s *Server) manifestUploader() func(ctx context.Context, bucket, storagePath string, manifest *transfer.Manifest) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.manifestUpload != nil {
-		return s.manifestUpload
-	}
-	return uploadManifest
-}
 
 // setProjectAbs replaces deleteProject's filepath.Abs, which cannot fail
 // for the absolute paths it is given.

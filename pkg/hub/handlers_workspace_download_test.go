@@ -467,3 +467,58 @@ func checkWorkspaceDownloadStorageErrorsLoggedAsClasses(t *testing.T) {
 	assert.Equal(t, "not_found", workspaceStorageErrorClass(storage.ErrNotFound))
 	assert.Equal(t, "timeout", workspaceStorageErrorClass(context.DeadlineExceeded))
 }
+
+func TestWorkspaceDownload_RunningAgentWithoutStoredPath(t *testing.T) {
+	f := newWorkspaceDownloadFixture(t)
+	ctx := context.Background()
+
+	t.Run("running agent with empty WorkspaceStoragePath is allowed without mutating AppliedConfig", func(t *testing.T) {
+		running := &store.Agent{
+			ID: tid("wd-running-empty"), Slug: "wd-running-empty", Name: "wd-running-empty",
+			ProjectID: f.project.ID, Phase: string(state.PhaseRunning), RuntimeBrokerID: f.broker,
+			StateVersion: 1, AppliedConfig: &store.AgentAppliedConfig{},
+			Created: time.Now(), Updated: time.Now(),
+		}
+		require.NoError(t, f.s.CreateAgent(ctx, running))
+		prefix := storage.WorkspaceStoragePath(f.srv.HubID(), f.project.ID, running.ID)
+		f.stor.put(prefix+"/files/hello.txt", 5)
+
+		rr := f.post(t, http.MethodPost, f.broker, running.ID+"/workspace-download", f.broker, nil)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var out api.WorkspaceDownloadResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
+		require.Len(t, out.Files, 1)
+		assert.Equal(t, "hello.txt", out.Files[0].Path)
+
+		// Verify AppliedConfig.WorkspaceStoragePath was NOT mutated.
+		reloaded, err := f.s.GetAgent(ctx, running.ID)
+		require.NoError(t, err)
+		assert.Empty(t, reloaded.AppliedConfig.WorkspaceStoragePath)
+	})
+
+	t.Run("running agent with mismatched WorkspaceStoragePath gets 409", func(t *testing.T) {
+		running := &store.Agent{
+			ID: tid("wd-running-mismatch"), Slug: "wd-running-mismatch", Name: "wd-running-mismatch",
+			ProjectID: f.project.ID, Phase: string(state.PhaseRunning), RuntimeBrokerID: f.broker,
+			StateVersion:  1,
+			AppliedConfig: &store.AgentAppliedConfig{WorkspaceStoragePath: "workspaces/other/agent"},
+			Created:       time.Now(), Updated: time.Now(),
+		}
+		require.NoError(t, f.s.CreateAgent(ctx, running))
+		rr := f.post(t, http.MethodPost, f.broker, running.ID+"/workspace-download", f.broker, nil)
+		assert.Equal(t, http.StatusConflict, rr.Code)
+	})
+
+	t.Run("deleting running agent gets 409", func(t *testing.T) {
+		running := &store.Agent{
+			ID: tid("wd-running-deleting"), Slug: "wd-running-deleting", Name: "wd-running-deleting",
+			ProjectID: f.project.ID, Phase: string(state.PhaseRunning), RuntimeBrokerID: f.broker,
+			StateVersion: 1, AppliedConfig: &store.AgentAppliedConfig{},
+			Created: time.Now(), Updated: time.Now(),
+		}
+		require.NoError(t, f.s.CreateAgent(ctx, running))
+		seedAgentDeletion(t, f.s, running.ID, deleteSeed{state: store.DeletionStateDeleting, leaseIn: time.Hour})
+		rr := f.post(t, http.MethodPost, f.broker, running.ID+"/workspace-download", f.broker, nil)
+		assert.Equal(t, http.StatusConflict, rr.Code)
+	})
+}

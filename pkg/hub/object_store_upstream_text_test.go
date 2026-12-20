@@ -215,7 +215,9 @@ func TestWorkspaceSyncToFinalize_ObjectStoreFailureFixedText(t *testing.T) {
 func TestWorkspaceSyncFrom_ObjectStoreFailureFixedText(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv, s, project := setupCreateAgentServer(t, &createAgentDispatcher{})
-	srv.SetStorage(upstreamFaultStorage{newContentMockStorage("test-bucket")})
+	stor := newContentMockStorage("test-bucket")
+	stor.provider = storage.ProviderGCS
+	srv.SetStorage(upstreamFaultStorage{stor})
 	agent := createSiteAgent(t, s, project, "sync-from-upstream", state.PhaseRunning, store.RunIntentRunning)
 	broker := connectFakeBroker(t, srv, agent.RuntimeBrokerID)
 	// The broker answers the tunneled upload with a one-file manifest, so

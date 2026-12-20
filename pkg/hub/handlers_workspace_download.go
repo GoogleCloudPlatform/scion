@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -61,9 +62,11 @@ const (
 //  2. the agent exists and is assigned to that broker, else 404, so the
 //     answer does not show whether another broker's agent exists;
 //  3. the broker still provides for the agent's project, else 403;
-//  4. the agent has a workspace upload at the prefix the Hub derives for it
-//     and is not being deleted, else 409;
-//  5. the Hub's storage is GCS, else 409 workspace_download_unsupported;
+//  4. the agent is not being deleted, any recorded WorkspaceStoragePath matches
+//     the Hub-derived prefix, and either the agent has that recorded upload
+//     prefix or is currently running (for running-agent sync-to apply), else 409;
+//  5. the Hub's storage supports remote signed URLs (GCS or S3), else 409
+//     workspace_download_unsupported;
 //  6. the body is within its bound and the cursor lies inside the agent's
 //     prefix, else 400.
 //
@@ -110,8 +113,19 @@ func (s *Server) handleWorkspaceDownload(w http.ResponseWriter, r *http.Request,
 	}
 
 	prefix := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
-	if agent.AppliedConfig == nil || agent.AppliedConfig.WorkspaceStoragePath == "" ||
-		agent.AppliedConfig.WorkspaceStoragePath != prefix || workspaceDownloadAgentDeleting(agent) {
+	if workspaceDownloadAgentDeleting(agent) {
+		Conflict(w, workspaceDownloadUnavailableMessage)
+		return
+	}
+	storedPath := ""
+	if agent.AppliedConfig != nil {
+		storedPath = agent.AppliedConfig.WorkspaceStoragePath
+	}
+	if storedPath != "" && storedPath != prefix {
+		Conflict(w, workspaceDownloadUnavailableMessage)
+		return
+	}
+	if storedPath != prefix && agent.Phase != string(state.PhaseRunning) {
 		Conflict(w, workspaceDownloadUnavailableMessage)
 		return
 	}
