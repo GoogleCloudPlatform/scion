@@ -92,6 +92,7 @@ var wantEditTier = map[string]EditTier{
 	"config.changed_fields":            EditTierImmutable,
 	"config.message_mode":              EditTierImmutable,
 	"config.avatar":                    EditTierImmutable,
+	"config.git_identity":              EditTierImmutable,
 }
 
 // wantSessionSensitive lists the keys a resume applies but whose effect on
