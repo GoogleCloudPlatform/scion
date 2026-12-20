@@ -117,4 +117,35 @@ describe('phone composer — input row targets', () => {
     ]);
     expect(paddingInline('1px 2px 3px 4px')).toEqual(['2px', '4px']);
   });
+
+  it('resets touch-action to auto on the composer textarea on mobile and coarse pointers', () => {
+    const mobileOrCoarse = '@media (max-width: 768px), (pointer: coarse)';
+    expect(decl(rules.get(`${mobileOrCoarse} .textarea-wrapper`), 'touch-action')).toBe('auto');
+    expect(decl(rules.get(`${mobileOrCoarse} sl-textarea::part(textarea)`), 'touch-action')).toBe(
+      'auto'
+    );
+  });
+
+  it('stops touch event propagation from the textarea wrapper', async () => {
+    const parent = document.createElement('div');
+    const composer = document.createElement('scion-chat-composer') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    parent.appendChild(composer);
+    document.body.appendChild(composer.parentElement!);
+    try {
+      await composer.updateComplete;
+      const wrapper = composer.shadowRoot?.querySelector('.textarea-wrapper');
+      expect(wrapper).toBeTruthy();
+
+      const seen: string[] = [];
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
+        parent.addEventListener(type, () => seen.push(type));
+        wrapper!.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+      }
+      expect(seen).toEqual([]);
+    } finally {
+      parent.remove();
+    }
+  });
 });

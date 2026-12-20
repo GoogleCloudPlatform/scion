@@ -40,7 +40,7 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
-import { customElement, property, state, query } from 'lit/decorators.js';
+import { customElement, eventOptions, property, state, query } from 'lit/decorators.js';
 
 import type {
   PageData,
@@ -779,6 +779,10 @@ export class ScionPageChat extends LitElement {
   @state() private v2AgentMembers: import('../shared/chat/chat-members.js').ChatAgentMember[] = [];
   /** Hub-level avatar motion switch from PublicBranding (`agent_avatar_motion`). */
   @state() private hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+  /** True when the chat composer's editable input currently has focus. */
+  @state() private _composerFocused = false;
+  /** True when the primary pointer is coarse (touch phones/tablets, including landscape). */
+  @state() private _isCoarsePointer = false;
   /** Agent IDs currently in a 3s activity-burst window for conversation header motion. */
   @state() private _headerBurstAgents = new Set<string>();
   /** Timers clearing `_headerBurstAgents` after the 3s burst window. */
@@ -1367,6 +1371,10 @@ export class ScionPageChat extends LitElement {
   private _observedHeader: Element | null = null;
   private _mobileLayoutQuery: MediaQueryList | null = null;
   private _onMobileLayoutChange = this._handleMobileLayoutChange.bind(this);
+  private _coarsePointerQuery: MediaQueryList | null = null;
+  private _onCoarsePointerChange = (e: MediaQueryListEvent): void => {
+    this._isCoarsePointer = e.matches;
+  };
 
   static override styles = css`
     ${touchMenuItemStyles}
@@ -2132,6 +2140,9 @@ export class ScionPageChat extends LitElement {
     this._mobileLayoutQuery = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT_PX}px)`);
     this.isMobileLayout = this._mobileLayoutQuery.matches;
     this._mobileLayoutQuery.addEventListener('change', this._onMobileLayoutChange);
+    this._coarsePointerQuery = window.matchMedia('(pointer: coarse)');
+    this._isCoarsePointer = this._coarsePointerQuery.matches;
+    this._coarsePointerQuery.addEventListener('change', this._onCoarsePointerChange);
     // A reload or Back/Forward to an entry shows the panel it recorded.
     this._restoredPanel = this.isMobileLayout
       ? (this._panelHistory.current()?.panel ?? null)
@@ -2254,6 +2265,9 @@ export class ScionPageChat extends LitElement {
     this._projectMembersAbort = null;
     this._mobileLayoutQuery?.removeEventListener('change', this._onMobileLayoutChange);
     this._mobileLayoutQuery = null;
+    this._coarsePointerQuery?.removeEventListener('change', this._onCoarsePointerChange);
+    this._coarsePointerQuery = null;
+    this._composerFocused = false;
     this._panelHistory.dispose();
     document.removeEventListener('keydown', this._onKeydown);
     document.removeEventListener(CHAT_PALETTE_OPEN_REQUEST_EVENT, this._onPaletteOpenRequest);
@@ -5554,6 +5568,111 @@ export class ScionPageChat extends LitElement {
 
   // ---- Mobile swipe navigation ----
 
+  /** Input types that do not accept text / caret dragging. */
+  private static readonly NON_TEXT_INPUT_TYPES = new Set([
+    'button',
+    'checkbox',
+    'color',
+    'file',
+    'hidden',
+    'image',
+    'radio',
+    'reset',
+    'submit',
+  ]);
+
+  /** True when `node` is an editable control (textarea, text-like input, contenteditable, or Shoelace text field). */
+  private isEditableElement(node: Element): boolean {
+    if (node instanceof HTMLTextAreaElement) return true;
+    if (node instanceof HTMLInputElement) {
+      const type = (node.type || 'text').toLowerCase();
+      if (!ScionPageChat.NON_TEXT_INPUT_TYPES.has(type)) return true;
+    }
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sl-textarea' || tag === 'sl-input') return true;
+    if (node instanceof HTMLElement) {
+      if (node.isContentEditable) return true;
+      const ce = node.getAttribute('contenteditable');
+      if (ce !== null && ce.toLowerCase() !== 'false') return true;
+    }
+    return false;
+  }
+
+  /**
+   * True when a touch event's composed path originates inside an editable
+   * control (native `<textarea>`, text-like `<input>`, `[contenteditable]`, or
+   * Shoelace `<sl-textarea>` / `<sl-input>`). Horizontal drags inside these
+   * controls belong to text selection / caret dragging, never to panel swipes.
+   */
+  private isEditableTouchTarget(path: readonly EventTarget[]): boolean {
+    for (const node of path) {
+      if (node instanceof Element && this.isEditableElement(node)) return true;
+    }
+    return false;
+  }
+
+  /** True when an event path originates inside an editable control within `<scion-chat-composer>`. */
+  private isComposerEditablePath(path: readonly EventTarget[]): boolean {
+    let inComposer = false;
+    let isEditable = false;
+    for (const node of path) {
+      if (!(node instanceof Element)) continue;
+      if (node.tagName.toLowerCase() === 'scion-chat-composer') inComposer = true;
+      if (!isEditable && this.isEditableElement(node)) isEditable = true;
+      if (inComposer && isEditable) return true;
+    }
+    return false;
+  }
+
+  /** True when `el` is inside a `<scion-chat-composer>` ancestor across shadow boundaries. */
+  private isInsideComposer(el: Element): boolean {
+    let node: Node | null = el;
+    while (node) {
+      if (node instanceof Element && node.tagName.toLowerCase() === 'scion-chat-composer') {
+        return true;
+      }
+      if (node.parentNode) {
+        node = node.parentNode;
+      } else if (node instanceof ShadowRoot) {
+        node = node.host;
+      } else {
+        node = null;
+      }
+    }
+    return false;
+  }
+
+  private handleContentFocusIn(e: FocusEvent): void {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    this._composerFocused = this.isComposerEditablePath(path);
+  }
+
+  private handleContentFocusOut(e: FocusEvent): void {
+    const next = e.relatedTarget;
+    if (next instanceof Element && this.isEditableElement(next) && this.isInsideComposer(next)) {
+      this._composerFocused = true;
+      return;
+    }
+    this._composerFocused = false;
+  }
+
+  /**
+   * Whether the conversation-header `<scion-agent-avatar>` may animate.
+   *
+   * On mobile viewports or coarse-pointer touch devices (phones in portrait or
+   * landscape, tablets), pause header SVG animations while the chat composer
+   * has focus so iOS Safari's caret-drag / spacebar-trackpad loupe does not
+   * collide with continuous SVG compositing.
+   */
+  private get conversationHeaderAvatarAnimated(): boolean {
+    if (!this.hubAvatarMotionEnabled) return false;
+    if (this._composerFocused && (this.isMobileLayout || this._isCoarsePointer)) {
+      return false;
+    }
+    return true;
+  }
+
+  @eventOptions({ passive: true })
   private handleTouchStart(e: TouchEvent): void {
     if (e.touches.length > 1) {
       this.abandonTouchForPinch();
@@ -5561,6 +5680,13 @@ export class ScionPageChat extends LitElement {
     }
     const touch = e.touches[0];
     if (!touch) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (this.isEditableTouchTarget(path)) {
+      this._touchStartTime = 0;
+      this._isSwiping = false;
+      this._touchScrollRoom = { rightward: false, leftward: false };
+      return;
+    }
     this._touchMulti = false;
     this._touchStartX = touch.clientX;
     this._touchStartY = touch.clientY;
@@ -5571,7 +5697,7 @@ export class ScionPageChat extends LitElement {
     // gesture, and only once it is at that end does the panel swipe apply.
     // Without the mobile panels there is no swipe, so nothing to measure.
     this._touchScrollRoom = this.isMobileViewport()
-      ? horizontalScrollRoom(e.composedPath())
+      ? horizontalScrollRoom(path)
       : { rightward: false, leftward: false };
   }
 
@@ -5610,6 +5736,7 @@ export class ScionPageChat extends LitElement {
     }
   }
 
+  @eventOptions({ passive: true })
   private handleTouchEnd(e: TouchEvent): void {
     if (this._touchMulti) {
       // A pinch ends only when its last finger lifts; until then a finger
@@ -5642,6 +5769,14 @@ export class ScionPageChat extends LitElement {
     } else {
       this.handleSwipeLeft();
     }
+  }
+
+  @eventOptions({ passive: true })
+  private handleTouchCancel(): void {
+    this._touchStartTime = 0;
+    this._isSwiping = false;
+    this._touchMulti = false;
+    this._touchScrollRoom = { rightward: false, leftward: false };
   }
 
   /**
@@ -7521,6 +7656,7 @@ export class ScionPageChat extends LitElement {
         @touchstart=${this.handleTouchStart}
         @touchmove=${this.handleTouchMove}
         @touchend=${this.handleTouchEnd}
+        @touchcancel=${this.handleTouchCancel}
         @mention-click=${this.handleMentionClick}
         @scroll=${this._handleV2PanelsScroll}
       >
@@ -7531,6 +7667,8 @@ export class ScionPageChat extends LitElement {
         <div
           class="v2-content ${this.v2MembersExpanded ? '' : 'edge-right'}"
           ?inert=${this.isMobileLayout && this.mobilePanel !== 'center'}
+          @focusin=${this.handleContentFocusIn}
+          @focusout=${this.handleContentFocusOut}
         >
           ${this.v2Conversation
             ? this.renderV2Conversation()
@@ -7957,13 +8095,14 @@ export class ScionPageChat extends LitElement {
       const raw = member?.avatar ?? liveAgent?.avatar ?? conv.peerAvatar;
       const resolved = resolveRenderableAvatar(raw);
       const stateTarget = member ?? liveAgent;
-      const isActivityBurst = !!peerId && this._headerBurstAgents.has(peerId);
+      const animated = this.conversationHeaderAvatarAnimated;
+      const isActivityBurst = animated && !!peerId && this._headerBurstAgents.has(peerId);
       return resolved
         ? {
             avatar: resolved,
             seed: peerId || conv.peerName,
             state: resolveAgentAvatarState(stateTarget, {
-              animated: this.hubAvatarMotionEnabled,
+              animated,
               isActivityBurst,
             }),
           }
@@ -7973,13 +8112,14 @@ export class ScionPageChat extends LitElement {
     const member = this.findDefaultAgentMember(conv.defaultAgent);
     if (!member || stateManager.getDeletedAgentIds?.().has(member.id)) return null;
     const resolved = resolveRenderableAvatar(member.avatar);
-    const isActivityBurst = this._headerBurstAgents.has(member.id);
+    const animated = this.conversationHeaderAvatarAnimated;
+    const isActivityBurst = animated && this._headerBurstAgents.has(member.id);
     return resolved
       ? {
           avatar: resolved,
           seed: member.id,
           state: resolveAgentAvatarState(member, {
-            animated: this.hubAvatarMotionEnabled,
+            animated,
             isActivityBurst,
           }),
         }
@@ -8072,7 +8212,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${contextHero.state}
-                        ?animated=${this.hubAvatarMotionEnabled}
+                        ?animated=${this.conversationHeaderAvatarAnimated}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -8090,7 +8230,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${contextHero.state}
-                        ?animated=${this.hubAvatarMotionEnabled}
+                        ?animated=${this.conversationHeaderAvatarAnimated}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -8145,7 +8285,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${dmTitleHero.state}
-                        ?animated=${this.hubAvatarMotionEnabled}
+                        ?animated=${this.conversationHeaderAvatarAnimated}
                         phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
@@ -8170,7 +8310,7 @@ export class ScionPageChat extends LitElement {
                           placement="conversation"
                           size=${groupHeroSize}
                           state=${groupTitleHero.state}
-                          ?animated=${this.hubAvatarMotionEnabled}
+                          ?animated=${this.conversationHeaderAvatarAnimated}
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}
@@ -8917,6 +9057,7 @@ export class ScionPageChat extends LitElement {
       await loadChatSearch();
       this.v2SearchLoaded = true;
     }
+    this._composerFocused = false;
     this.v2SearchActive = true;
     // Focus the search input after render.
     requestAnimationFrame(() => {

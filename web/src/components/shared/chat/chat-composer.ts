@@ -546,6 +546,10 @@ export class ScionChatComposer extends LitElement {
        The overflow also overrides Shoelace's own overflow-y: hidden for
        resize="auto". */
     @media (max-width: 768px), (pointer: coarse) {
+      .textarea-wrapper {
+        touch-action: auto;
+      }
+
       sl-textarea::part(textarea),
       sl-textarea::part(textarea-adjuster) {
         --composer-field-cap: var(
@@ -557,6 +561,7 @@ export class ScionChatComposer extends LitElement {
 
       sl-textarea::part(textarea) {
         overflow-y: auto;
+        touch-action: auto;
       }
 
       @supports (height: 1lh) {
@@ -1389,7 +1394,13 @@ export class ScionChatComposer extends LitElement {
                   />
                 `
               : nothing}
-            <div class="textarea-wrapper">
+            <div
+              class="textarea-wrapper"
+              @touchstart=${this.stopTouch}
+              @touchmove=${this.stopTouch}
+              @touchend=${this.stopTouch}
+              @touchcancel=${this.stopTouch}
+            >
               <scion-mention-autocomplete
                 .agents=${this.mentionAgents ?? this.agents}
                 .members=${this.mentionMembers ?? this.members}
@@ -1791,6 +1802,16 @@ export class ScionChatComposer extends LitElement {
       })
     );
   }
+
+  /**
+   * Keep touches inside the composer input from bubbling to `.v2-panels` swipe
+   * handlers (defense-in-depth alongside editable-target filtering in chat.ts).
+   * Passive: nothing here calls preventDefault.
+   */
+  private stopTouch = {
+    handleEvent: (e: TouchEvent): void => e.stopPropagation(),
+    passive: true,
+  };
 
   private handleInput(e: Event): void {
     const target = e.target as HTMLInputElement;
