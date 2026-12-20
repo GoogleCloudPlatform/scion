@@ -255,7 +255,9 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/experiments":                  "admin",         // Admin experiment overrides
 	"/api/v1/admin/profiling":                    "admin",         // Admin profiling switches (session only)
 	"/api/v1/admin/chat-retention":               "admin",         // Admin chat retention settings (session only)
-	"/api/v1/admin/voice":                        "admin",         // Admin Voice Mode provider settings (writes session only)
+	"GET /api/v1/admin/voice":                    "admin",         // Read Hub Voice Mode provider settings
+	"PUT /api/v1/admin/voice":                    "admin",         // Update Hub Voice Mode provider settings (session only)
+	"DELETE /api/v1/admin/voice":                 "admin",         // Reset Hub Voice Mode provider settings (session only)
 	"/api/v1/admin/decision-retention":           "admin",         // Admin decision retention settings (session only)
 	"/api/v1/admin/system-one/adapters":          "admin",         // System One provider adapter capabilities (session only; 404 when hub.system_one is off)
 	"/api/v1/admin/system-one/instances":         "admin",         // System One provider instances (session only; 404 when hub.system_one is off)
