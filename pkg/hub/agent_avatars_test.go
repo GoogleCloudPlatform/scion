@@ -570,3 +570,168 @@ func TestAvatarPacks_TwoHubRoundTripAndPermissions(t *testing.T) {
 	require.NotEmpty(t, tplResp.AvatarPreview.Warnings)
 	assert.Contains(t, tplResp.AvatarPreview.Warnings[0], "not-installed@1.0.0")
 }
+
+func TestAvatarPacks_BundledTemplatePortrait_NoGlobalCatalogWriteOrSquatting(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+
+	srv.mu.Lock()
+	srv.applyBrandingLocked(&config.BrandingConfig{AgentAvatars: config.AgentAvatarsPocketBots})
+	srv.mu.Unlock()
+
+	project := &store.Project{
+		ID:   uuid.NewString(),
+		Slug: "inline-portrait-proj",
+		Name: "Inline Portrait Project",
+	}
+	require.NoError(t, st.CreateProject(ctx, project))
+	attachBrokerForAvatarCreateTest(t, srv, st, project)
+
+	// Create a non-admin member with project access to create agents from a template.
+	memberUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "member-inline@example.com",
+		DisplayName: "Member Inline",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, memberUser))
+	projRole := createTestRoleDefinition(t, st, "inline-portrait-proj-member", store.RoleScopeProject,
+		[]string{"project.read", "agent.create", "agent.read", "template.read"})
+	_, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: projRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      memberUser.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
+	})
+	require.NoError(t, err)
+
+	floatVal := func(v float64) *float64 { return &v }
+	bundledPortrait := &api.AvatarPackManifest{
+		FormatVersion:  api.AvatarPackFormatVersion,
+		PackID:         "squat-check",
+		ContentVersion: "1.0.0",
+		Kind:           api.AvatarPackKindPortrait,
+		DisplayName:    "Template Owl",
+		Author:         "Template Author",
+		License:        "Apache-2.0",
+		Palettes: []api.AvatarPalette{{
+			ID: "slate", Label: "Slate",
+			Light: "#cbd5e1", Enamel: "#64748b", Shadow: "#334155", Rim: "#0f172a", Eyes: "#f8fafc",
+		}},
+		Bodies: []api.AvatarBody{{
+			ID: "owl", Name: "Owl", DefaultPalette: "slate", Expression: "lens",
+			Face: api.AvatarFaceGeometry{X: 26, Y: 36, Width: 48, Height: 28, RX: 10, Panel: "visor"},
+			Shell: []api.AvatarPrimitive{{
+				Kind: "rect", X: floatVal(20), Y: floatVal(24), Width: floatVal(60), Height: floatVal(56), RX: floatVal(20), Fill: "@case",
+			}},
+		}},
+	}
+
+	tpl := &store.Template{
+		ID:          uuid.NewString(),
+		Name:        "owl-template",
+		Slug:        "owl-template",
+		Harness:     "generic",
+		Scope:       "project",
+		ScopeID:     project.ID,
+		ProjectID:   project.ID,
+		Status:      store.TemplateStatusActive,
+		ContentHash: "owl-hash",
+		Files:       []store.TemplateFile{{Path: "scion-agent.yaml", Size: 10, Hash: "abc"}},
+		AgentConfig: &api.ScionConfig{
+			Avatar: &api.TemplateAvatarConfig{Portrait: bundledPortrait},
+		},
+	}
+	require.NoError(t, st.CreateTemplate(ctx, tpl))
+
+	// 1. Non-admin creates agent from bundled-portrait template:
+	//    - Agent response includes inline avatar.manifest.
+	//    - Zero rows written to avatar_packs; portrait NOT exposed in /api/v1/avatars/catalog.
+	recCreate := doRequestAsUser(t, srv, memberUser, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		Name:          "owl-agent-1",
+		ProjectID:     project.ID,
+		Template:      tpl.Slug,
+		ProvisionOnly: true,
+	})
+	require.Equal(t, http.StatusCreated, recCreate.Code, recCreate.Body.String())
+	var createResp struct {
+		Agent struct {
+			ID     string                     `json:"id"`
+			Avatar *store.ResolvedAgentAvatar `json:"avatar"`
+		} `json:"agent"`
+	}
+	require.NoError(t, json.Unmarshal(recCreate.Body.Bytes(), &createResp))
+	require.NotNil(t, createResp.Agent.Avatar)
+	assert.Equal(t, "squat-check", createResp.Agent.Avatar.Family)
+	assert.Equal(t, "owl", createResp.Agent.Avatar.Body)
+	require.NotNil(t, createResp.Agent.Avatar.Manifest)
+
+	packsBefore, err := st.ListAvatarPacks(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, packsBefore, "non-admin template portrait must write zero rows to avatar_packs")
+
+	recCatalog := doRequestAsUser(t, srv, memberUser, http.MethodGet, "/api/v1/avatars/catalog", nil)
+	require.Equal(t, http.StatusOK, recCatalog.Code)
+	assert.NotContains(t, recCatalog.Body.String(), `"squat-check"`, "template portrait must not leak into global catalog")
+
+	// 2. Admin installs a legitimate pack with the same (pack_id, content_version):
+	//    must succeed with 201 (no 409 squatting!).
+	adminPackJSON := json.RawMessage(`{
+		"format_version": 1,
+		"pack_id": "squat-check",
+		"content_version": "1.0.0",
+		"kind": "family",
+		"display_name": "Official Squat Check Pack",
+		"author": "Hub Admin",
+		"license": "Apache-2.0",
+		"palettes": [{
+			"id": "moss", "label": "Moss",
+			"light": "#b7e4c7", "enamel": "#52b788", "shadow": "#2d6a4f", "rim": "#1b4332", "eyes": "#d8f3dc"
+		}],
+		"bodies": [{
+			"id": "critter", "name": "Critter", "default_palette": "moss", "expression": "round",
+			"face": {"x": 28, "y": 42, "width": 44, "height": 24, "rx": 8, "panel": "none", "pigment": "rim"},
+			"shell": [{"kind": "circle", "cx": 50, "cy": 54, "r": 30, "fill": "@case"}]
+		}]
+	}`)
+	recStage := doRequest(t, srv, http.MethodPost, "/api/v1/admin/avatar-packs/stage", adminPackJSON)
+	require.Equal(t, http.StatusOK, recStage.Code, recStage.Body.String())
+	var stageRes avatars.StageResult
+	require.NoError(t, json.Unmarshal(recStage.Body.Bytes(), &stageRes))
+	require.True(t, stageRes.Valid)
+
+	recInstall := doRequest(t, srv, http.MethodPost, "/api/v1/admin/avatar-packs/install", map[string]string{"stageId": stageRes.StageID})
+	require.Equal(t, http.StatusCreated, recInstall.Code, recInstall.Body.String())
+
+	// 3. When Hub agent_avatars == "off", creating an agent from the bundled-portrait
+	//    template writes zero new avatar_packs rows and omits avatar from response.
+	srv.mu.Lock()
+	srv.applyBrandingLocked(&config.BrandingConfig{AgentAvatars: config.AgentAvatarsOff})
+	srv.mu.Unlock()
+
+	packsBeforeOff, err := st.ListAvatarPacks(ctx)
+	require.NoError(t, err)
+	require.Len(t, packsBeforeOff, 1)
+
+	recOff := doRequestAsUser(t, srv, memberUser, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		Name:          "owl-agent-off",
+		ProjectID:     project.ID,
+		Template:      tpl.Slug,
+		ProvisionOnly: true,
+	})
+	require.Equal(t, http.StatusCreated, recOff.Code, recOff.Body.String())
+	var offResp struct {
+		Agent struct {
+			ID     string                     `json:"id"`
+			Avatar *store.ResolvedAgentAvatar `json:"avatar"`
+		} `json:"agent"`
+	}
+	require.NoError(t, json.Unmarshal(recOff.Body.Bytes(), &offResp))
+	assert.Nil(t, offResp.Agent.Avatar, "Off must globally suppress avatar in response")
+
+	packsAfterOff, err := st.ListAvatarPacks(ctx)
+	require.NoError(t, err)
+	assert.Len(t, packsAfterOff, 1, "Off-mode template create must write zero avatar_packs rows")
+}

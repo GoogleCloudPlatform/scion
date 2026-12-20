@@ -587,3 +587,87 @@ func TestService_MissingOptionalTemplateReference_FallbackAndPreviewWarning(t *t
 	require.NotNil(t, fallback)
 	assert.Equal(t, config.AgentAvatarsPocketBots, fallback.Family)
 }
+
+func TestService_BundledTemplatePortrait_InlineIsolationNoSquattingAndOffMode(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "inline-isolation.db")
+	client, err := entc.OpenSQLite(dbPath, entc.PoolConfig{MaxOpenConns: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+
+	packStore := entadapter.NewAvatarPackStore(client)
+	svc := NewService(entadapter.NewAgentAvatarStore(client), nil)
+	svc.SetPackStore(packStore)
+
+	portrait := sampleTemplatePortraitManifest()
+	portrait.PackID = "shared-slug"
+	portrait.ContentVersion = "1.0.0"
+
+	projectID := uuid.NewString()
+	agent1 := uuid.NewString()
+	agent2 := uuid.NewString()
+
+	// 1. Applying a bundled portrait writes ZERO rows to avatar_packs.
+	av1, applied1, err := svc.ApplyTemplateAvatar(ctx, projectID, agent1, "non-admin-user", &api.TemplateAvatarConfig{Portrait: portrait})
+	require.NoError(t, err)
+	require.True(t, applied1)
+	require.NotNil(t, av1.Manifest)
+
+	av2, applied2, err := svc.ApplyTemplateAvatar(ctx, projectID, agent2, "non-admin-user", &api.TemplateAvatarConfig{Portrait: portrait})
+	require.NoError(t, err)
+	require.True(t, applied2)
+	require.NotNil(t, av2.Manifest)
+
+	packs, err := packStore.ListAvatarPacks(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, packs, "bundled template portraits must never write to global avatar_packs")
+	_, inCatalog := svc.Catalog().GetPack("shared-slug", "1.0.0")
+	assert.False(t, inCatalog, "bundled template portraits must not appear in global catalog")
+
+	// Both agents resolve their inline portrait when avatars are enabled.
+	now := time.Now().UTC()
+	refs := []AgentRef{
+		{ID: agent1, ProjectID: projectID, CreatedAt: now},
+		{ID: agent2, ProjectID: projectID, CreatedAt: now.Add(time.Second)},
+	}
+	resOn, err := svc.ResolveForAgents(ctx, config.AgentAvatarsPocketBots, refs)
+	require.NoError(t, err)
+	require.NotNil(t, resOn[agent1])
+	require.NotNil(t, resOn[agent1].Manifest)
+	assert.Equal(t, "shared-slug", resOn[agent1].Family)
+	assert.Equal(t, "owl", resOn[agent1].Body)
+	require.NotNil(t, resOn[agent2])
+	require.NotNil(t, resOn[agent2].Manifest)
+
+	// 2. No squatting: an admin can install a legitimate pack with the same
+	//    (pack_id, content_version) without a 409 conflict.
+	adminPack := sampleFieldNotesManifest("1.0.0", false)
+	adminPack.PackID = "shared-slug"
+	adminBytes, err := json.Marshal(adminPack)
+	require.NoError(t, err)
+	staged, err := svc.StagePack(ctx, adminBytes, "admin-1")
+	require.NoError(t, err)
+	require.True(t, staged.Valid, "template portrait must not squat admin pack_id@version")
+	assert.False(t, staged.Conflict)
+	inst, err := svc.InstallStagedPack(ctx, staged.StageID, "admin-1")
+	require.NoError(t, err)
+	assert.False(t, inst.Idempotent)
+
+	// Template-portrait agents keep their inline portrait, while new agents
+	// use the admin-installed family pack.
+	agent3 := uuid.NewString()
+	resAfterAdmin, err := svc.ResolveForAgents(ctx, "shared-slug", append(refs, AgentRef{
+		ID: agent3, ProjectID: projectID, CreatedAt: now.Add(2 * time.Second),
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, "owl", resAfterAdmin[agent1].Body)
+	require.NotNil(t, resAfterAdmin[agent1].Manifest)
+	assert.Equal(t, "moss-critter", resAfterAdmin[agent3].Body)
+	assert.Nil(t, resAfterAdmin[agent3].Manifest)
+
+	// 3. Off wins globally and leaves avatar_packs untouched.
+	resOff, err := svc.ResolveForAgents(ctx, config.AgentAvatarsOff, refs)
+	require.NoError(t, err)
+	assert.Nil(t, resOff)
+}

@@ -25,7 +25,12 @@
 
 import type { ResolvedAgentAvatar } from '../../../shared/types.js';
 import { getBranding } from '../../../client/branding.js';
-import { ensureAvatarCatalogLoaded, getCompiledAvatarPack } from './manifest.js';
+import {
+  compileAvatarPackManifest,
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
+  type AvatarPackManifest,
+} from './manifest.js';
 import type { AgentAvatarAssignment } from './types.js';
 
 /**
@@ -39,6 +44,27 @@ export function resolveRenderableAvatar(
 ): AgentAvatarAssignment | null {
   if (!avatar || !avatar.family || !avatar.body) {
     return null;
+  }
+  if (avatar.manifest) {
+    const inlinePack = compileAvatarPackManifest(avatar.manifest as AvatarPackManifest);
+    if (!inlinePack) {
+      return null;
+    }
+    const bodyDef = inlinePack.bodies[avatar.body] ?? inlinePack.bodies[inlinePack.bodyIds[0]];
+    if (!bodyDef) {
+      return null;
+    }
+    const finish =
+      avatar.palette && inlinePack.palettes[avatar.palette]
+        ? avatar.palette
+        : bodyDef.defaultFinish;
+    return {
+      family: inlinePack.packId,
+      version: inlinePack.contentVersion,
+      body: bodyDef.id,
+      finish,
+      manifest: avatar.manifest,
+    };
   }
   const pack = getCompiledAvatarPack(avatar.family, avatar.version);
   if (!pack) {

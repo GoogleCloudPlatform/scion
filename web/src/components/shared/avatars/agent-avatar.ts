@@ -145,7 +145,7 @@ export class ScionAgentAvatar extends LitElement {
    * preview before installation). Validated and compiled on the fly.
    */
   @property({ attribute: false })
-  manifest: AvatarPackManifest | null = null;
+  manifest: unknown = null;
 
   /** Body identifier within the family (e.g. `'pip'`, `'fin'`, `'rotor'`). */
   @property({ type: String })
@@ -1216,7 +1216,7 @@ export class ScionAgentAvatar extends LitElement {
     palette: AvatarFinishPalette;
   } {
     if (this.manifest) {
-      const compiled = compileAvatarPackManifest(this.manifest);
+      const compiled = compileAvatarPackManifest(this.manifest as AvatarPackManifest);
       if (compiled) {
         const bodyDef =
           (this.body && compiled.bodies[this.body]) || compiled.bodies[compiled.bodyIds[0]];

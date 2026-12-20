@@ -148,6 +148,26 @@ func (_u *AgentAvatarUpdate) AddSlotRank(v int) *AgentAvatarUpdate {
 	return _u
 }
 
+// SetInlineManifest sets the "inline_manifest" field.
+func (_u *AgentAvatarUpdate) SetInlineManifest(v string) *AgentAvatarUpdate {
+	_u.mutation.SetInlineManifest(v)
+	return _u
+}
+
+// SetNillableInlineManifest sets the "inline_manifest" field if the given value is not nil.
+func (_u *AgentAvatarUpdate) SetNillableInlineManifest(v *string) *AgentAvatarUpdate {
+	if v != nil {
+		_u.SetInlineManifest(*v)
+	}
+	return _u
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (_u *AgentAvatarUpdate) ClearInlineManifest() *AgentAvatarUpdate {
+	_u.mutation.ClearInlineManifest()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AgentAvatarUpdate) SetUpdatedAt(v time.Time) *AgentAvatarUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -258,6 +278,12 @@ func (_u *AgentAvatarUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if value, ok := _u.mutation.AddedSlotRank(); ok {
 		_spec.AddField(agentavatar.FieldSlotRank, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.InlineManifest(); ok {
+		_spec.SetField(agentavatar.FieldInlineManifest, field.TypeString, value)
+	}
+	if _u.mutation.InlineManifestCleared() {
+		_spec.ClearField(agentavatar.FieldInlineManifest, field.TypeString)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(agentavatar.FieldUpdatedAt, field.TypeTime, value)
@@ -401,6 +427,26 @@ func (_u *AgentAvatarUpdateOne) AddSlotRank(v int) *AgentAvatarUpdateOne {
 	return _u
 }
 
+// SetInlineManifest sets the "inline_manifest" field.
+func (_u *AgentAvatarUpdateOne) SetInlineManifest(v string) *AgentAvatarUpdateOne {
+	_u.mutation.SetInlineManifest(v)
+	return _u
+}
+
+// SetNillableInlineManifest sets the "inline_manifest" field if the given value is not nil.
+func (_u *AgentAvatarUpdateOne) SetNillableInlineManifest(v *string) *AgentAvatarUpdateOne {
+	if v != nil {
+		_u.SetInlineManifest(*v)
+	}
+	return _u
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (_u *AgentAvatarUpdateOne) ClearInlineManifest() *AgentAvatarUpdateOne {
+	_u.mutation.ClearInlineManifest()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *AgentAvatarUpdateOne) SetUpdatedAt(v time.Time) *AgentAvatarUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -541,6 +587,12 @@ func (_u *AgentAvatarUpdateOne) sqlSave(ctx context.Context) (_node *AgentAvatar
 	}
 	if value, ok := _u.mutation.AddedSlotRank(); ok {
 		_spec.AddField(agentavatar.FieldSlotRank, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.InlineManifest(); ok {
+		_spec.SetField(agentavatar.FieldInlineManifest, field.TypeString, value)
+	}
+	if _u.mutation.InlineManifestCleared() {
+		_spec.ClearField(agentavatar.FieldInlineManifest, field.TypeString)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(agentavatar.FieldUpdatedAt, field.TypeTime, value)

@@ -450,11 +450,11 @@ func init() {
 	// agentavatar.DefaultSlotRank holds the default value on creation for the slot_rank field.
 	agentavatar.DefaultSlotRank = agentavatarDescSlotRank.Default.(int)
 	// agentavatarDescCreatedAt is the schema descriptor for created_at field.
-	agentavatarDescCreatedAt := agentavatarFields[9].Descriptor()
+	agentavatarDescCreatedAt := agentavatarFields[10].Descriptor()
 	// agentavatar.DefaultCreatedAt holds the default value on creation for the created_at field.
 	agentavatar.DefaultCreatedAt = agentavatarDescCreatedAt.Default.(func() time.Time)
 	// agentavatarDescUpdatedAt is the schema descriptor for updated_at field.
-	agentavatarDescUpdatedAt := agentavatarFields[10].Descriptor()
+	agentavatarDescUpdatedAt := agentavatarFields[11].Descriptor()
 	// agentavatar.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	agentavatar.DefaultUpdatedAt = agentavatarDescUpdatedAt.Default.(func() time.Time)
 	// agentavatar.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

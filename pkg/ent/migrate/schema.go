@@ -368,6 +368,7 @@ var (
 		{Name: "palette", Type: field.TypeString},
 		{Name: "source", Type: field.TypeString, Default: "auto"},
 		{Name: "slot_rank", Type: field.TypeInt, Default: 0},
+		{Name: "inline_manifest", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 	}

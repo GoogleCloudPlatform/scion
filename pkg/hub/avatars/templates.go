@@ -148,6 +148,8 @@ func (s *Service) ApplyTemplateAvatar(ctx context.Context, projectID, agentID, a
 	}
 
 	// Case 1: Bundled single portrait manifest.
+	// Validated and stored inline on the agent's own agent_avatars row without
+	// writing to the Hub-global avatar_packs catalog.
 	if cfg.Portrait != nil {
 		issues := ValidateManifest(cfg.Portrait, ValidateManifestOptions{
 			RequireKindPortrait: true,
@@ -155,24 +157,18 @@ func (s *Service) ApplyTemplateAvatar(ctx context.Context, projectID, agentID, a
 		if len(issues) > 0 {
 			return nil, false, nil
 		}
-		canonical, hash, err := CanonicalizeManifest(cfg.Portrait)
+		canonical, _, err := CanonicalizeManifest(cfg.Portrait)
 		if err != nil {
 			return nil, false, nil
 		}
-		if s.packStore != nil {
-			if _, err := s.installValidatedManifest(ctx, cfg.Portrait, canonical, hash, actorID); err != nil {
-				// Conflicting portrait version hash: do not fail agent creation,
-				// fall back cleanly to Hub selection.
-				return nil, false, nil
-			}
-		}
 		resolved := &store.ResolvedAgentAvatar{
-			Family:  cfg.Portrait.PackID,
-			Version: cfg.Portrait.ContentVersion,
-			Body:    cfg.Portrait.Bodies[0].ID,
-			Palette: cfg.Portrait.Palettes[0].ID,
+			Family:   cfg.Portrait.PackID,
+			Version:  cfg.Portrait.ContentVersion,
+			Body:     cfg.Portrait.Bodies[0].ID,
+			Palette:  cfg.Portrait.Palettes[0].ID,
+			Manifest: cfg.Portrait,
 		}
-		persisted, err := s.persistFixedAssignment(ctx, projectID, agentID, resolved, store.AgentAvatarSourceTemplate)
+		persisted, err := s.persistFixedAssignment(ctx, projectID, agentID, resolved, store.AgentAvatarSourceTemplate, string(canonical))
 		if err != nil {
 			return nil, false, err
 		}
@@ -184,7 +180,7 @@ func (s *Service) ApplyTemplateAvatar(ctx context.Context, projectID, agentID, a
 	if preview == nil || preview.Resolved == nil {
 		return nil, false, nil
 	}
-	persisted, err := s.persistFixedAssignment(ctx, projectID, agentID, preview.Resolved, store.AgentAvatarSourceTemplate)
+	persisted, err := s.persistFixedAssignment(ctx, projectID, agentID, preview.Resolved, store.AgentAvatarSourceTemplate, "")
 	if err != nil {
 		return nil, false, err
 	}

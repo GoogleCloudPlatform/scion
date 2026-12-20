@@ -2169,8 +2169,10 @@ export class ScionPageAgents extends LitElement {
               ${resolvedAvatar
                 ? html`<scion-agent-avatar
                     family=${resolvedAvatar.family}
+                    version=${resolvedAvatar.version ?? ''}
                     body=${resolvedAvatar.body}
                     finish=${resolvedAvatar.finish}
+                    .manifest=${resolvedAvatar.manifest ?? null}
                     placement="list"
                     size="24"
                     state="static"
@@ -2423,8 +2425,10 @@ export class ScionPageAgents extends LitElement {
               ${resolvedAvatar
                 ? html`<scion-agent-avatar
                     family=${resolvedAvatar.family}
+                    version=${resolvedAvatar.version ?? ''}
                     body=${resolvedAvatar.body}
                     finish=${resolvedAvatar.finish}
+                    .manifest=${resolvedAvatar.manifest ?? null}
                     placement=${dense ? 'dense' : 'list'}
                     size=${dense ? 16 : 24}
                     state="static"

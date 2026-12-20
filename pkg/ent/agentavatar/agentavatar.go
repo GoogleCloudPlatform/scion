@@ -30,6 +30,8 @@ const (
 	FieldSource = "source"
 	// FieldSlotRank holds the string denoting the slot_rank field in the database.
 	FieldSlotRank = "slot_rank"
+	// FieldInlineManifest holds the string denoting the inline_manifest field in the database.
+	FieldInlineManifest = "inline_manifest"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -49,6 +51,7 @@ var Columns = []string{
 	FieldPalette,
 	FieldSource,
 	FieldSlotRank,
+	FieldInlineManifest,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -132,6 +135,11 @@ func BySource(opts ...sql.OrderTermOption) OrderOption {
 // BySlotRank orders the results by the slot_rank field.
 func BySlotRank(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSlotRank, opts...).ToFunc()
+}
+
+// ByInlineManifest orders the results by the inline_manifest field.
+func ByInlineManifest(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldInlineManifest, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

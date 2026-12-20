@@ -2149,6 +2149,7 @@ export class ScionAgentConfigForm extends LitElement {
                 version=${pack.contentVersion}
                 body=${activeBody}
                 finish=${activeFinish}
+                .manifest=${!this.avatarDraft && existing?.manifest ? existing.manifest : null}
                 placement="conversation"
                 size="56"
                 state="static"

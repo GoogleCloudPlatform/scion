@@ -201,4 +201,64 @@ describe('Phase 4 portable avatar packs & template portraits', () => {
     const invalid = brandingFromConfig({ agent_avatars: 'INVALID PACK!' });
     expect(invalid.agent_avatars).toBe('off');
   });
+
+  it('resolves and renders inline template-bundled portrait manifests without registering them globally', async () => {
+    const portraitManifest: AvatarPackManifest = {
+      format_version: 1,
+      pack_id: 'inline-owl-only',
+      content_version: '1.0.0',
+      kind: 'portrait',
+      display_name: 'Inline Owl',
+      author: 'Template Author',
+      license: 'Apache-2.0',
+      palettes: [
+        {
+          id: 'slate',
+          label: 'Slate',
+          light: '#cbd5e1',
+          enamel: '#64748b',
+          shadow: '#334155',
+          rim: '#0f172a',
+          eyes: '#f8fafc',
+        },
+      ],
+      bodies: [
+        {
+          id: 'owl',
+          name: 'Owl',
+          default_palette: 'slate',
+          expression: 'lens',
+          pale: false,
+          face: { x: 26, y: 36, width: 48, height: 28, rx: 10, panel: 'visor' },
+          shell: [{ kind: 'rect', x: 20, y: 24, width: 60, height: 56, rx: 20, fill: '@case' }],
+        },
+      ],
+    };
+
+    // Not in global registry, yet resolveRenderableAvatar resolves it inline.
+    expect(getCompiledAvatarPack('inline-owl-only')).toBeNull();
+    const resolved = resolveRenderableAvatar({
+      family: 'inline-owl-only',
+      version: '1.0.0',
+      body: 'owl',
+      palette: 'slate',
+      manifest: portraitManifest,
+    });
+    expect(resolved).not.toBeNull();
+    expect(resolved?.manifest).toEqual(portraitManifest);
+    expect(getCompiledAvatarPack('inline-owl-only')).toBeNull();
+
+    const el = document.createElement('scion-agent-avatar') as ScionAgentAvatar;
+    el.family = resolved!.family;
+    el.version = resolved!.version ?? '';
+    el.body = resolved!.body;
+    el.finish = resolved!.finish;
+    el.manifest = resolved!.manifest ?? null;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const svg = el.shadowRoot!.querySelector('svg')!;
+    expect(svg.dataset.family).toBe('inline-owl-only');
+    expect(svg.dataset.body).toBe('owl');
+  });
 });

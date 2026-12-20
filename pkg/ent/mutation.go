@@ -13328,24 +13328,25 @@ func (m *AgentMutation) ResetEdge(name string) error {
 // AgentAvatarMutation represents an operation that mutates the AgentAvatar nodes in the graph.
 type AgentAvatarMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	agent_id      *uuid.UUID
-	project_id    *uuid.UUID
-	family        *string
-	version       *string
-	body          *string
-	palette       *string
-	source        *string
-	slot_rank     *int
-	addslot_rank  *int
-	created_at    *time.Time
-	updated_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*AgentAvatar, error)
-	predicates    []predicate.AgentAvatar
+	op              Op
+	typ             string
+	id              *uuid.UUID
+	agent_id        *uuid.UUID
+	project_id      *uuid.UUID
+	family          *string
+	version         *string
+	body            *string
+	palette         *string
+	source          *string
+	slot_rank       *int
+	addslot_rank    *int
+	inline_manifest *string
+	created_at      *time.Time
+	updated_at      *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*AgentAvatar, error)
+	predicates      []predicate.AgentAvatar
 }
 
 var _ ent.Mutation = (*AgentAvatarMutation)(nil)
@@ -13760,6 +13761,55 @@ func (m *AgentAvatarMutation) ResetSlotRank() {
 	m.addslot_rank = nil
 }
 
+// SetInlineManifest sets the "inline_manifest" field.
+func (m *AgentAvatarMutation) SetInlineManifest(s string) {
+	m.inline_manifest = &s
+}
+
+// InlineManifest returns the value of the "inline_manifest" field in the mutation.
+func (m *AgentAvatarMutation) InlineManifest() (r string, exists bool) {
+	v := m.inline_manifest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInlineManifest returns the old "inline_manifest" field's value of the AgentAvatar entity.
+// If the AgentAvatar object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentAvatarMutation) OldInlineManifest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInlineManifest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInlineManifest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInlineManifest: %w", err)
+	}
+	return oldValue.InlineManifest, nil
+}
+
+// ClearInlineManifest clears the value of the "inline_manifest" field.
+func (m *AgentAvatarMutation) ClearInlineManifest() {
+	m.inline_manifest = nil
+	m.clearedFields[agentavatar.FieldInlineManifest] = struct{}{}
+}
+
+// InlineManifestCleared returns if the "inline_manifest" field was cleared in this mutation.
+func (m *AgentAvatarMutation) InlineManifestCleared() bool {
+	_, ok := m.clearedFields[agentavatar.FieldInlineManifest]
+	return ok
+}
+
+// ResetInlineManifest resets all changes to the "inline_manifest" field.
+func (m *AgentAvatarMutation) ResetInlineManifest() {
+	m.inline_manifest = nil
+	delete(m.clearedFields, agentavatar.FieldInlineManifest)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *AgentAvatarMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -13866,7 +13916,7 @@ func (m *AgentAvatarMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentAvatarMutation) Fields() []string {
-	fields := make([]string, 0, 10)
+	fields := make([]string, 0, 11)
 	if m.agent_id != nil {
 		fields = append(fields, agentavatar.FieldAgentID)
 	}
@@ -13890,6 +13940,9 @@ func (m *AgentAvatarMutation) Fields() []string {
 	}
 	if m.slot_rank != nil {
 		fields = append(fields, agentavatar.FieldSlotRank)
+	}
+	if m.inline_manifest != nil {
+		fields = append(fields, agentavatar.FieldInlineManifest)
 	}
 	if m.created_at != nil {
 		fields = append(fields, agentavatar.FieldCreatedAt)
@@ -13921,6 +13974,8 @@ func (m *AgentAvatarMutation) Field(name string) (ent.Value, bool) {
 		return m.Source()
 	case agentavatar.FieldSlotRank:
 		return m.SlotRank()
+	case agentavatar.FieldInlineManifest:
+		return m.InlineManifest()
 	case agentavatar.FieldCreatedAt:
 		return m.CreatedAt()
 	case agentavatar.FieldUpdatedAt:
@@ -13950,6 +14005,8 @@ func (m *AgentAvatarMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldSource(ctx)
 	case agentavatar.FieldSlotRank:
 		return m.OldSlotRank(ctx)
+	case agentavatar.FieldInlineManifest:
+		return m.OldInlineManifest(ctx)
 	case agentavatar.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case agentavatar.FieldUpdatedAt:
@@ -14019,6 +14076,13 @@ func (m *AgentAvatarMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSlotRank(v)
 		return nil
+	case agentavatar.FieldInlineManifest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInlineManifest(v)
+		return nil
 	case agentavatar.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -14077,7 +14141,11 @@ func (m *AgentAvatarMutation) AddField(name string, value ent.Value) error {
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *AgentAvatarMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(agentavatar.FieldInlineManifest) {
+		fields = append(fields, agentavatar.FieldInlineManifest)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -14090,6 +14158,11 @@ func (m *AgentAvatarMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *AgentAvatarMutation) ClearField(name string) error {
+	switch name {
+	case agentavatar.FieldInlineManifest:
+		m.ClearInlineManifest()
+		return nil
+	}
 	return fmt.Errorf("unknown AgentAvatar nullable field %s", name)
 }
 
@@ -14120,6 +14193,9 @@ func (m *AgentAvatarMutation) ResetField(name string) error {
 		return nil
 	case agentavatar.FieldSlotRank:
 		m.ResetSlotRank()
+		return nil
+	case agentavatar.FieldInlineManifest:
+		m.ResetInlineManifest()
 		return nil
 	case agentavatar.FieldCreatedAt:
 		m.ResetCreatedAt()

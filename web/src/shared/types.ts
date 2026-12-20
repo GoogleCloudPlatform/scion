@@ -204,6 +204,8 @@ export interface ResolvedAgentAvatar {
   version: string;
   body: string;
   palette: string;
+  /** Optional inline portrait manifest scoped to this agent (template-bundled portrait). */
+  manifest?: unknown;
 }
 
 /**

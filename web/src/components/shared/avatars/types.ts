@@ -286,4 +286,5 @@ export interface AgentAvatarAssignment {
   readonly version?: string;
   readonly body: AvatarBodyId;
   readonly finish: AvatarPaletteId;
+  readonly manifest?: unknown;
 }

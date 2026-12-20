@@ -17,6 +17,8 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
 // Agent avatar assignment source constants.
@@ -39,28 +41,31 @@ const (
 // An agent can hold one row per family so switching families preserves prior
 // choices for switching back, and turning avatars off retains all rows.
 type AgentAvatar struct {
-	ID        string    `json:"id"`
-	AgentID   string    `json:"agentId"`
-	ProjectID string    `json:"projectId"`
-	Family    string    `json:"family"`
-	Version   string    `json:"version"`
-	Body      string    `json:"body"`
-	Palette   string    `json:"palette"`
-	Source    string    `json:"source"`
-	SlotRank  int       `json:"slotRank"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID             string    `json:"id"`
+	AgentID        string    `json:"agentId"`
+	ProjectID      string    `json:"projectId"`
+	Family         string    `json:"family"`
+	Version        string    `json:"version"`
+	Body           string    `json:"body"`
+	Palette        string    `json:"palette"`
+	Source         string    `json:"source"`
+	SlotRank       int       `json:"slotRank"`
+	InlineManifest string    `json:"inlineManifest,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // ResolvedAgentAvatar is the canonical wire representation of an agent's active
 // avatar assignment returned on agent detail, list, compact graph, and chat
 // member payloads when Hub agent avatars are enabled and the referenced pack is
-// available.
+// available. Manifest is populated only for template-bundled inline portraits
+// that are scoped to the agent rather than installed in the global catalog.
 type ResolvedAgentAvatar struct {
-	Family  string `json:"family"`
-	Version string `json:"version"`
-	Body    string `json:"body"`
-	Palette string `json:"palette"`
+	Family   string                  `json:"family"`
+	Version  string                  `json:"version"`
+	Body     string                  `json:"body"`
+	Palette  string                  `json:"palette"`
+	Manifest *api.AvatarPackManifest `json:"manifest,omitempty"`
 }
 
 // AgentAvatarStore defines persistence operations for stable per-agent avatar

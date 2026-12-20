@@ -181,10 +181,10 @@ func (s *Service) SetExplicit(ctx context.Context, projectID, agentID string, re
 	if err != nil {
 		return nil, err
 	}
-	return s.persistFixedAssignment(ctx, projectID, agentID, resolved, store.AgentAvatarSourceExplicit)
+	return s.persistFixedAssignment(ctx, projectID, agentID, resolved, store.AgentAvatarSourceExplicit, "")
 }
 
-func (s *Service) persistFixedAssignment(ctx context.Context, projectID, agentID string, resolved *store.ResolvedAgentAvatar, source string) (*store.ResolvedAgentAvatar, error) {
+func (s *Service) persistFixedAssignment(ctx context.Context, projectID, agentID string, resolved *store.ResolvedAgentAvatar, source, inlineManifest string) (*store.ResolvedAgentAvatar, error) {
 	if s == nil || s.store == nil || projectID == "" || agentID == "" || resolved == nil {
 		return resolved, nil
 	}
@@ -204,7 +204,8 @@ func (s *Service) persistFixedAssignment(ctx context.Context, projectID, agentID
 				row.Body == resolved.Body &&
 				row.Palette == resolved.Palette &&
 				row.Version == resolved.Version &&
-				row.Source == source {
+				row.Source == source &&
+				row.InlineManifest == inlineManifest {
 				return resolved, nil
 			}
 		}
@@ -225,14 +226,15 @@ func (s *Service) persistFixedAssignment(ctx context.Context, projectID, agentID
 		slotRank := firstFreeSlot(usedSlots)
 
 		record := &store.AgentAvatar{
-			AgentID:   agentID,
-			ProjectID: projectID,
-			Family:    resolved.Family,
-			Version:   resolved.Version,
-			Body:      resolved.Body,
-			Palette:   resolved.Palette,
-			Source:    source,
-			SlotRank:  slotRank,
+			AgentID:        agentID,
+			ProjectID:      projectID,
+			Family:         resolved.Family,
+			Version:        resolved.Version,
+			Body:           resolved.Body,
+			Palette:        resolved.Palette,
+			Source:         source,
+			SlotRank:       slotRank,
+			InlineManifest: inlineManifest,
 		}
 		err = s.store.UpsertAgentAvatar(ctx, record)
 		if err == nil {
@@ -381,8 +383,14 @@ func resolveFromStored(cat *Catalog, selection string, rows []*store.AgentAvatar
 		//    in the selected family), honor the template portrait if installed.
 		if latestTemplate != nil {
 			superseded := latestExplicit != nil && latestExplicit.Family == selection && latestExplicit.UpdatedAt.After(latestTemplate.UpdatedAt)
-			if !superseded && cat.HasComboVersion(latestTemplate.Family, latestTemplate.Version, latestTemplate.Body, latestTemplate.Palette) {
-				return rowToResolved(latestTemplate), true
+			if !superseded {
+				if latestTemplate.InlineManifest != "" {
+					if av := resolveInlinePortraitRow(latestTemplate); av != nil {
+						return av, true
+					}
+				} else if cat.HasComboVersion(latestTemplate.Family, latestTemplate.Version, latestTemplate.Body, latestTemplate.Palette) {
+					return rowToResolved(latestTemplate), true
+				}
 			}
 		}
 		// 2. Existing row in the selected family.
@@ -410,6 +418,12 @@ func resolveFromStored(cat *Catalog, selection string, rows []*store.AgentAvatar
 
 	// 2. Template portrait assignment.
 	if latestTemplate != nil {
+		if latestTemplate.InlineManifest != "" {
+			if av := resolveInlinePortraitRow(latestTemplate); av != nil {
+				return av, true
+			}
+			return nil, true
+		}
 		if cat.HasComboVersion(latestTemplate.Family, latestTemplate.Version, latestTemplate.Body, latestTemplate.Palette) {
 			return rowToResolved(latestTemplate), true
 		}
@@ -622,5 +636,24 @@ func rowToResolved(row *store.AgentAvatar) *store.ResolvedAgentAvatar {
 		Version: row.Version,
 		Body:    row.Body,
 		Palette: row.Palette,
+	}
+}
+
+func resolveInlinePortraitRow(row *store.AgentAvatar) *store.ResolvedAgentAvatar {
+	if row == nil || row.InlineManifest == "" {
+		return nil
+	}
+	m, _, _, issues := ParseAndValidateManifest([]byte(row.InlineManifest), ValidateManifestOptions{
+		RequireKindPortrait: true,
+	})
+	if len(issues) > 0 || m == nil {
+		return nil
+	}
+	return &store.ResolvedAgentAvatar{
+		Family:   row.Family,
+		Version:  row.Version,
+		Body:     row.Body,
+		Palette:  row.Palette,
+		Manifest: m,
 	}
 }
