@@ -16,6 +16,7 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
@@ -166,7 +167,8 @@ func (s *PersonalDelegateStore) DeletePersonalDelegateByOwner(ctx context.Contex
 }
 
 // EnqueueDelegateReply durably persists a pending reply for a delegate while
-// enforcing maxPending active (pending or presented) replies per delegate.
+// transactionally sweeping expired/settled rows and enforcing maxPending active
+// (pending or presented) replies per delegate.
 func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply *store.DelegatePendingReply, maxPending int) error {
 	if reply == nil {
 		return fmt.Errorf("reply is required: %w", store.ErrInvalidInput)
@@ -192,8 +194,38 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 		return err
 	}
 
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	tx, txErr := s.client.Tx(ctx)
+	if errors.Is(txErr, ent.ErrTxStarted) {
+		txClient = s.client
+	} else if txErr != nil {
+		return mapError(txErr)
+	} else {
+		txClient = tx.Client()
+		ownTx = true
+		defer func() { _ = tx.Rollback() }()
+	}
+
+	now := reply.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC().Truncate(time.Microsecond)
+	} else {
+		now = now.UTC().Truncate(time.Microsecond)
+	}
+
+	// Expire stale pending replies and prune old settled rows before checking
+	// queue depth so stale or inaccessible rows cannot permanently wedge the
+	// delegate's queue.
+	if _, _, sweepErr := sweepDelegateRepliesWithClient(ctx, txClient, &delegateUID, now, store.DefaultDelegatePendingReplyTTL, store.DefaultDelegateSettledReplyRetention); sweepErr != nil {
+		return mapError(sweepErr)
+	}
+
 	if maxPending > 0 {
-		activeCount, err := s.client.DelegatePendingReply.Query().
+		activeCount, err := txClient.DelegatePendingReply.Query().
 			Where(
 				delegatependingreply.DelegateIDEQ(delegateUID),
 				delegatependingreply.StateIn(
@@ -210,14 +242,7 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 		}
 	}
 
-	now := reply.CreatedAt
-	if now.IsZero() {
-		now = time.Now().UTC().Truncate(time.Microsecond)
-	} else {
-		now = now.UTC().Truncate(time.Microsecond)
-	}
-
-	create := s.client.DelegatePendingReply.Create().
+	create := txClient.DelegatePendingReply.Create().
 		SetDelegateID(delegateUID).
 		SetOwnerUserID(ownerUID).
 		SetConversationID(convUID).
@@ -246,14 +271,85 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 	if err != nil {
 		return mapError(err)
 	}
+	if ownTx {
+		if err := tx.Commit(); err != nil {
+			return mapError(err)
+		}
+	}
 	reply.ID = created.ID.String()
 	reply.State = string(created.State)
 	reply.CreatedAt = created.CreatedAt
 	return nil
 }
 
-// ListDelegatePendingReplies returns active (pending or presented) replies for
-// delegateID in arrival order (created_at ASC).
+// SweepDelegateReplies expires active (pending or presented) replies older than
+// pendingTTL to state "revoked" and deletes settled (acknowledged or revoked)
+// replies older than settledRetention.
+func (s *PersonalDelegateStore) SweepDelegateReplies(ctx context.Context, delegateID string, now time.Time, pendingTTL, settledRetention time.Duration) (int, int, error) {
+	var delegateUID *uuid.UUID
+	if delegateID != "" {
+		uid, err := parseUUID(delegateID)
+		if err != nil {
+			return 0, 0, err
+		}
+		delegateUID = &uid
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	expired, pruned, err := sweepDelegateRepliesWithClient(ctx, s.client, delegateUID, now.UTC().Truncate(time.Microsecond), pendingTTL, settledRetention)
+	if err != nil {
+		return 0, 0, mapError(err)
+	}
+	return expired, pruned, nil
+}
+
+func sweepDelegateRepliesWithClient(ctx context.Context, client *ent.Client, delegateUID *uuid.UUID, now time.Time, pendingTTL, settledRetention time.Duration) (int, int, error) {
+	var expired, pruned int
+	if pendingTTL > 0 {
+		expireCutoff := now.Add(-pendingTTL)
+		upd := client.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+				delegatependingreply.CreatedAtLT(expireCutoff),
+			).
+			SetState(delegatependingreply.StateRevoked)
+		if delegateUID != nil {
+			upd = upd.Where(delegatependingreply.DelegateIDEQ(*delegateUID))
+		}
+		n, err := upd.Save(ctx)
+		if err != nil {
+			return 0, 0, err
+		}
+		expired = n
+	}
+	if settledRetention > 0 {
+		pruneCutoff := now.Add(-settledRetention)
+		del := client.DelegatePendingReply.Delete().
+			Where(
+				delegatependingreply.StateIn(
+					delegatependingreply.StateAcknowledged,
+					delegatependingreply.StateRevoked,
+				),
+				delegatependingreply.CreatedAtLT(pruneCutoff),
+			)
+		if delegateUID != nil {
+			del = del.Where(delegatependingreply.DelegateIDEQ(*delegateUID))
+		}
+		n, err := del.Exec(ctx)
+		if err != nil {
+			return expired, 0, err
+		}
+		pruned = n
+	}
+	return expired, pruned, nil
+}
+
+// ListDelegatePendingReplies returns active, non-expired (pending or presented)
+// replies for delegateID in arrival order (created_at ASC).
 func (s *PersonalDelegateStore) ListDelegatePendingReplies(ctx context.Context, delegateID string, limit int) ([]store.DelegatePendingReply, error) {
 	delegateUID, err := parseUUID(delegateID)
 	if err != nil {
@@ -262,6 +358,7 @@ func (s *PersonalDelegateStore) ListDelegatePendingReplies(ctx context.Context, 
 	if limit <= 0 {
 		limit = store.DefaultMaxDelegatePendingReplies
 	}
+	expireCutoff := time.Now().UTC().Truncate(time.Microsecond).Add(-store.DefaultDelegatePendingReplyTTL)
 	entities, err := s.client.DelegatePendingReply.Query().
 		Where(
 			delegatependingreply.DelegateIDEQ(delegateUID),
@@ -269,6 +366,7 @@ func (s *PersonalDelegateStore) ListDelegatePendingReplies(ctx context.Context, 
 				delegatependingreply.StatePending,
 				delegatependingreply.StatePresented,
 			),
+			delegatependingreply.CreatedAtGTE(expireCutoff),
 		).
 		Order(ent.Asc(delegatependingreply.FieldCreatedAt), ent.Asc(delegatependingreply.FieldID)).
 		Limit(limit).

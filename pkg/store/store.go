@@ -6502,6 +6502,15 @@ const (
 	// queue depth per owner/delegate so a runaway agent cannot exhaust Hub
 	// storage or session buffers.
 	DefaultMaxDelegatePendingReplies = 100
+
+	// DefaultDelegatePendingReplyTTL is the maximum age of an unacknowledged
+	// delegate pending reply before it is expired to revoked so stale or
+	// inaccessible replies cannot permanently wedge a delegate's queue.
+	DefaultDelegatePendingReplyTTL = 24 * time.Hour
+
+	// DefaultDelegateSettledReplyRetention is how long settled (acknowledged or
+	// revoked) delegate reply rows are retained before pruning.
+	DefaultDelegateSettledReplyRetention = 7 * 24 * time.Hour
 )
 
 // PersonalDelegate represents a user-owned, containerless personal delegate
@@ -6580,6 +6589,12 @@ type PersonalDelegateStore interface {
 	// by ownerUserID (used on user suspension and deletion) and returns the
 	// number of deleted rows.
 	PurgeDelegateRepliesByOwner(ctx context.Context, ownerUserID string) (int, error)
+
+	// SweepDelegateReplies expires active (pending or presented) replies older
+	// than pendingTTL to state "revoked" and deletes settled (acknowledged or
+	// revoked) replies older than settledRetention for delegateID (or across
+	// all delegates when delegateID is empty).
+	SweepDelegateReplies(ctx context.Context, delegateID string, now time.Time, pendingTTL, settledRetention time.Duration) (expired int, pruned int, err error)
 
 	// ConversationHasDelegateMessage reports whether conversationID contains at
 	// least one persisted message sent by delegate:<delegateID>. Used to

@@ -226,3 +226,76 @@ func TestDelegateParticipantAndAddresseeEnum(t *testing.T) {
 	assert.Equal(t, "delegate", addrs[0].PrincipalKind)
 	assert.Equal(t, delegateID, addrs[0].PrincipalID)
 }
+
+func TestPersonalDelegateStore_TTLExpiryAndRetentionSweep(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+
+	ownerID := uuid.NewString()
+	del, err := s.GetOrCreatePersonalDelegate(ctx, ownerID)
+	require.NoError(t, err)
+
+	convID := uuid.NewString()
+	agentID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Enqueue an old pending reply beyond DefaultDelegatePendingReplyTTL (25h ago).
+	stale := &store.DelegatePendingReply{
+		DelegateID:      del.ID,
+		OwnerUserID:     ownerID,
+		ConversationID:  convID,
+		MessageID:       uuid.NewString(),
+		SenderAgentID:   agentID,
+		SenderAgentSlug: "old-agent",
+		CreatedAt:       now.Add(-store.DefaultDelegatePendingReplyTTL - time.Hour),
+	}
+	require.NoError(t, s.EnqueueDelegateReply(ctx, stale, 1))
+
+	// ListDelegatePendingReplies excludes expired pending replies.
+	listed, err := s.ListDelegatePendingReplies(ctx, del.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, listed, "expired pending replies must not be listed")
+
+	// Enqueuing a fresh reply at maxPending=1 succeeds because the stale row is
+	// automatically swept to revoked inside the enqueue transaction.
+	fresh := &store.DelegatePendingReply{
+		DelegateID:      del.ID,
+		OwnerUserID:     ownerID,
+		ConversationID:  convID,
+		MessageID:       uuid.NewString(),
+		SenderAgentID:   agentID,
+		SenderAgentSlug: "live-agent",
+		CreatedAt:       now,
+	}
+	require.NoError(t, s.EnqueueDelegateReply(ctx, fresh, 1))
+
+	gotStale, err := s.GetDelegatePendingReply(ctx, stale.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateRevoked, gotStale.State)
+
+	// Seed an old acknowledged reply beyond DefaultDelegateSettledReplyRetention (8d ago).
+	oldAck := &store.DelegatePendingReply{
+		DelegateID:      del.ID,
+		OwnerUserID:     ownerID,
+		ConversationID:  convID,
+		MessageID:       uuid.NewString(),
+		SenderAgentID:   agentID,
+		SenderAgentSlug: "old-agent",
+		CreatedAt:       now.Add(-store.DefaultDelegateSettledReplyRetention - 24*time.Hour),
+	}
+	require.NoError(t, s.EnqueueDelegateReply(ctx, oldAck, 10))
+	require.NoError(t, s.AckDelegateReply(ctx, oldAck.ID, now.Add(-store.DefaultDelegateSettledReplyRetention)))
+
+	// Sweep prunes the old acknowledged row while retaining the fresh pending row.
+	_, pruned, err := s.SweepDelegateReplies(ctx, del.ID, now, store.DefaultDelegatePendingReplyTTL, store.DefaultDelegateSettledReplyRetention)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, pruned, 1)
+
+	_, err = s.GetDelegatePendingReply(ctx, oldAck.ID)
+	assert.True(t, errors.Is(err, store.ErrNotFound), "aged acknowledged reply must be pruned")
+
+	gotFresh, err := s.GetDelegatePendingReply(ctx, fresh.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStatePending, gotFresh.State)
+}

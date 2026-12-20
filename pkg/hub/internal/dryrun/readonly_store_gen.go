@@ -5397,6 +5397,10 @@ func (r *ReadOnlyStore) SwapSystemRunIntent(_ context.Context, _ string, _ store
 	return "", time.Time{}, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SweepDelegateReplies(_ context.Context, _ string, _ time.Time, _ time.Duration, _ time.Duration) (int, int, error) {
+	return 0, 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuthSweepCutoffs) (store.MCPOAuthSweepResult, error) {
 	return store.MCPOAuthSweepResult{}, ErrReadOnly
 }
