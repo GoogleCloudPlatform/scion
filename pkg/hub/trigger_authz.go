@@ -1078,6 +1078,10 @@ func (s *Server) authorizeTriggerExecAuthoring(
 		ValidationError(w, err.Error(), nil)
 		return "", "", false
 	}
+	if p.Wake {
+		ValidationError(w, "wake is not supported for exec triggers", nil)
+		return "", "", false
+	}
 	if !EffectCeilingAllows(
 		uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling),
 		scheduledExecPermission,

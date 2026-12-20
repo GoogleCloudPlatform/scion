@@ -43,6 +43,7 @@ type RedactedExecPayload struct {
 	AgentName       string `json:"agentName,omitempty"`
 	TimeoutSeconds  int    `json:"timeoutSeconds,omitempty"`
 	CaptureOutput   string `json:"captureOutput,omitempty"`
+	Wake            bool   `json:"wake,omitempty"`
 	CommandRedacted bool   `json:"commandRedacted"`
 	Argc            int    `json:"argc,omitempty"`
 	CommandSHA256   string `json:"commandSha256,omitempty"`
@@ -59,6 +60,7 @@ func RedactExecPayload(raw string) string {
 		if p.CaptureOutput != "none" {
 			out.CaptureOutput = p.CaptureOutput
 		}
+		out.Wake = p.Wake
 		out.Argc = len(p.Command)
 		out.CommandSHA256 = agentcontrol.ExecArgvDigest(p.Command)
 	}

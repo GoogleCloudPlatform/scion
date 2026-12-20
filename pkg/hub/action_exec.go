@@ -22,10 +22,12 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -99,6 +101,8 @@ type execAuthorized struct {
 	payload        *scheduledExecPayload
 	target         *store.Agent
 	auth           FireAuthority
+	identity       Identity
+	needsWake      bool
 	triggerContext string
 }
 
@@ -111,7 +115,10 @@ func (a *execAction) Permission() string {
 }
 
 func (a *execAction) Detaches(req hubfire.FireRequest) bool {
-	return req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindSchedule {
+		return true
+	}
+	return req.Authority.DefinitionKind == hubfire.DefinitionKindScheduledEvent && scheduledExecPayloadWakes(req.Payload)
 }
 
 // Validate refuses in Stage 1: schedule authoring handlers continue to run
@@ -202,6 +209,10 @@ func (a *execAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) 
 		return nil, a.skipExecFire(ctx, req, p, execReasonDisabled, "experiment_off")
 	}
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger {
+		if p.Wake {
+			a.refuseExecFire(ctx, req, FireAuthority{}, p, errors.New("wake is not supported for exec triggers"))
+			return &FireRefusal{Reason: execReasonRefused}, nil
+		}
 		if req.Event == nil {
 			a.refuseExecFire(ctx, req, FireAuthority{}, p, errors.New("missing trigger event"))
 			return &FireRefusal{Reason: execReasonRefused}, nil
@@ -229,7 +240,13 @@ func (a *execAction) Preauthorize(ctx context.Context, req hubfire.FireRequest) 
 		}
 		return nil, nil
 	}
-	if !req.FireAt.IsZero() && time.Since(req.FireAt) > scheduledExecMaxWindow {
+	execKind := req.Executor.Kind
+	if execKind == "" {
+		if ec, ok := ExecutorContextFromContext(ctx); ok {
+			execKind = ec.Kind
+		}
+	}
+	if execKind != scheduler.ExecutorKindSchedulerRetry && !req.FireAt.IsZero() && time.Since(req.FireAt) > scheduledExecMaxWindow {
 		return nil, a.skipExecFire(ctx, req, p, execReasonMissedWindow, "missed_window")
 	}
 	return nil, nil
@@ -306,24 +323,45 @@ func (a *execAction) Authorize(
 	if err != nil {
 		return nil, nil, firepayload.ErrScheduledExecPayloadInvalid
 	}
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger && p.Wake {
+		a.refuseExecFire(ctx, req, auth, p, errors.New("wake is not supported for exec triggers"))
+		return nil, &FireRefusal{Reason: execReasonRefused}, nil
+	}
 	target, err := a.srv.authorizeExecFire(ctx, req.ProjectID, auth, identity, p)
 	if err != nil {
 		a.refuseExecFire(ctx, req, auth, p, err)
 		return nil, &FireRefusal{Reason: execReasonRefused}, nil
 	}
 
-	// Preflight (D4): running targets only. The Authorize/Fire seam sits right
-	// after preflight (Stage 1 design §5.2, §17): Authorize returns the
-	// resolved deliverable target, while Fire owns admission, run-row creation,
-	// exec-start, and tracker handoff.
+	// Preflight: running targets run directly; when wake is opted in on a
+	// scheduled exec fire, suspended (requiring agent.lifecycle), starting,
+	// or auto-suspending targets proceed to wakeExecTarget in Fire.
+	// Managed runtimes, reincarnating targets, and stopped/error targets
+	// always skip with "target not running".
 	if isManagedAgentRuntime(target.Runtime) {
 		return nil, nil, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "managed_runtime")
 	}
-	if phaseErr := validateAgentRunning(target); phaseErr != nil {
-		return nil, nil, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "phase_"+store.EffectiveRestingPhase(target))
-	}
 	if reincarnationInFlight(target) {
 		return nil, nil, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "reincarnating")
+	}
+	needsWake := false
+	if phaseErr := validateAgentRunning(target); phaseErr != nil {
+		if !p.Wake {
+			return nil, nil, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "phase_"+store.EffectiveRestingPhase(target))
+		}
+		autoSuspending := a.srv.isHubAutoSuspending(target) || (target.IdleSuspendClaimUntil != nil && !deletionActive(target))
+		switch {
+		case scheduledWakeNeedsResume(target):
+			if err := a.srv.authorizeScheduledWake(ctx, auth, identity, target); err != nil {
+				a.refuseExecFire(ctx, req, auth, p, err)
+				return nil, &FireRefusal{Reason: execReasonRefused}, nil
+			}
+			needsWake = true
+		case state.Phase(target.Phase) == state.PhaseStarting || autoSuspending:
+			needsWake = true
+		default:
+			return nil, nil, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "phase_"+store.EffectiveRestingPhase(target))
+		}
 	}
 
 	var triggerCtx string
@@ -365,6 +403,8 @@ func (a *execAction) Authorize(
 		payload:        p,
 		target:         target,
 		auth:           auth,
+		identity:       identity,
+		needsWake:      needsWake,
 		triggerContext: triggerCtx,
 	}, nil, nil
 }
@@ -418,6 +458,103 @@ func (a *execAction) dispatchExecAction(ctx context.Context, req hubfire.FireReq
 	}
 
 	log := slog.With("subsystem", "scheduler", "eventID", fireID, "projectID", req.ProjectID)
+
+	if ea.needsWake {
+		tracker := req.Tracked
+		if tracker == nil {
+			tracker = newScheduledFireTracker(s, fireID)
+		}
+		trackedCtx, endTracking, admitted := tracker.Admit(ctx)
+		if !admitted {
+			return hubfire.FireOutcome{}, errors.New(execReasonShuttingDown)
+		}
+		defer endTracking()
+		ctx = trackedCtx
+		endWakeDelivery := s.beginWakeDelivery(target.ID)
+		defer endWakeDelivery()
+
+		refreshed, wakeErr := wakeExecTarget(ctx, s, fireID, scheduleID, ea.auth, ea.identity, target, p.CaptureOutput != "")
+		if wakeErr != nil {
+			if scheduledFireAborted(ctx) {
+				return hubfire.FireOutcome{}, errors.New(execReasonShuttingDown)
+			}
+			var capErr *scheduler.WakeCapacityError
+			if errors.As(wakeErr, &capErr) {
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusWaiting,
+					Error:         capErr.Error(),
+					TargetAgentID: target.ID,
+					Deferral: &hubfire.WakeDeferral{
+						RuntimeBrokerID: capErr.RuntimeBrokerID,
+						Reason:          store.ScheduledEventFailureReasonBrokerCapacity,
+						Error:           capErr.Error(),
+					},
+				}, nil
+			}
+			var skipErr *execWakeSkipError
+			if errors.As(wakeErr, &skipErr) {
+				return hubfire.FireOutcome{}, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, skipErr.detail)
+			}
+			var refErr *execWakeRefuseError
+			if errors.As(wakeErr, &refErr) {
+				a.refuseExecFire(ctx, req, ea.auth, p, refErr.err)
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusRefused,
+					Error:         execReasonRefused,
+					TargetAgentID: target.ID,
+				}, nil
+			}
+			return hubfire.FireOutcome{}, wakeErr
+		}
+
+		// Detach from handlerCtx's 30s deadline (which may have elapsed during
+		// the 90s wake) while preserving shutdown cancellation for the
+		// post-wake re-check and run admission below.
+		postWakeCtx, cancelPostWake := detachKeepFireAbort(ctx)
+		defer cancelPostWake()
+		recheckCtx, cancelRecheck := context.WithTimeout(postWakeCtx, scheduledEventRecordTimeout)
+		latest, getErr := s.store.GetAgent(recheckCtx, p.AgentID)
+		if getErr != nil {
+			cancelRecheck()
+			if errors.Is(getErr, store.ErrNotFound) {
+				a.refuseExecFire(ctx, req, ea.auth, p, errScheduledExecTargetGone)
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusRefused,
+					Error:         execReasonRefused,
+					TargetAgentID: target.ID,
+				}, nil
+			}
+			return hubfire.FireOutcome{}, errors.New(execReasonDispatchFailed)
+		}
+		if latest == nil || !latest.DeletedAt.IsZero() || latest.ProjectID != req.ProjectID {
+			cancelRecheck()
+			a.refuseExecFire(ctx, req, ea.auth, p, errScheduledExecTargetGone)
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusRefused,
+				Error:         execReasonRefused,
+				TargetAgentID: target.ID,
+			}, nil
+		}
+		if err := s.fireStanding(recheckCtx, ea.auth, latest); err != nil {
+			cancelRecheck()
+			a.refuseExecFire(ctx, req, ea.auth, p, fmt.Errorf("%w: standing: %v", errScheduledAuthorityDenied, err))
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusRefused,
+				Error:         execReasonRefused,
+				TargetAgentID: latest.ID,
+			}, nil
+		}
+		cancelRecheck()
+		if isManagedAgentRuntime(latest.Runtime) || reincarnationInFlight(latest) || state.Phase(latest.Phase) != state.PhaseRunning {
+			return hubfire.FireOutcome{}, a.skipExecFire(ctx, req, p, execReasonTargetNotRunning, "post_wake_not_running")
+		}
+		if latest.RunID == "" && refreshed != nil {
+			latest.RunID = refreshed.RunID
+		}
+		target = latest
+		ea.target = latest
+		ctx = postWakeCtx
+	}
 
 	// Subject policy "skip" for trigger-routed exec: acquire a persistent
 	// trigger_subject_claims row before run admission. CreateScheduledExecRun

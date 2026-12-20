@@ -79,12 +79,13 @@ type UpdateScheduleRequest struct {
 	Payload   string  `json:"payload,omitempty"`
 	Status    string  `json:"status,omitempty"`
 
-	// Convenience fields for "exec" schedules (ptone/scion#7884).
+	// Convenience fields for "exec" schedules (ptone/scion#7884, ptone/scion#7887).
 	AgentID        string   `json:"agentId,omitempty"`
 	AgentName      string   `json:"agentName,omitempty"`
 	Command        []string `json:"command,omitempty"`
 	TimeoutSeconds *int     `json:"timeoutSeconds,omitempty"`
 	CaptureOutput  *string  `json:"captureOutput,omitempty"`
+	Wake           *bool    `json:"wake,omitempty"`
 
 	// Actions is refused on schedules until Stage 4 convergence (action-arrays §1).
 	Actions json.RawMessage `json:"actions,omitempty"`
@@ -314,7 +315,7 @@ func (svc Service) CreateSchedule(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 	if req.Wake && req.EventType != "message" {
-		apierr.ValidationError(w, "wake applies to message events only", nil)
+		apierr.ValidationError(w, "wake applies to message and exec events only", nil)
 		return
 	}
 	if req.NoAuth && req.Payload != "" {
@@ -718,7 +719,7 @@ func (svc Service) UpdateSchedule(w http.ResponseWriter, r *http.Request, projec
 	if req.EventType != "" {
 		effectiveEventType = req.EventType
 	}
-	hasExecFields := req.AgentID != "" || req.AgentName != "" || req.Command != nil || req.TimeoutSeconds != nil || req.CaptureOutput != nil
+	hasExecFields := req.AgentID != "" || req.AgentName != "" || req.Command != nil || req.TimeoutSeconds != nil || req.CaptureOutput != nil || req.Wake != nil
 	isExecRow := originalEventType == firepayload.ScheduledEventTypeExec || effectiveEventType == firepayload.ScheduledEventTypeExec
 	if isExecRow && !svc.d.ExecSchedulesEnabled() {
 		apierr.ValidationError(w, fmt.Sprintf("unsupported event type: %s (supported: %s)", firepayload.ScheduledEventTypeExec, svc.SupportedScheduledEventTypes()), nil)
@@ -729,7 +730,7 @@ func (svc Service) UpdateSchedule(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 	if effectiveEventType != firepayload.ScheduledEventTypeExec && hasExecFields {
-		apierr.ValidationError(w, "agentId, agentName, command, timeoutSeconds and captureOutput apply to exec schedules only", nil)
+		apierr.ValidationError(w, "agentId, agentName, command, timeoutSeconds, captureOutput and wake apply to exec schedules only", nil)
 		return
 	}
 	// Tombstone a caller-supplied
@@ -1293,7 +1294,7 @@ func (svc Service) RunScheduleNow(w http.ResponseWriter, r *http.Request, projec
 
 	detachedFire := svc.d.ScheduleFireDetaches(*schedule, evt)
 	if detachedFire {
-		if schedule.EventType == firepayload.ScheduledEventTypeExec {
+		if schedule.EventType == firepayload.ScheduledEventTypeExec && !firepayload.ScheduledExecPayloadWakes(schedule.Payload) {
 			evt.Status = store.ScheduledEventFired
 			firedAt := now
 			evt.FiredAt = &firedAt

@@ -220,7 +220,7 @@ func (svc Service) CreateScheduledEvent(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if req.Wake && req.EventType != "message" {
-		apierr.ValidationError(w, "wake applies to message events only", nil)
+		apierr.ValidationError(w, "wake applies to message and exec events only", nil)
 		return
 	}
 	if req.NoAuth && req.Payload != "" {

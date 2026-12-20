@@ -70,14 +70,14 @@ func (svc Service) CreateScheduledExecEvent(w http.ResponseWriter, r *http.Reque
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
-	if req.Message != "" || req.Interrupt || req.Plain || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
-		apierr.ValidationError(w, "exec events take agentId or agentName, command and timeoutSeconds only", nil)
+	if req.Message != "" || req.Interrupt || req.Plain || req.Template != "" || req.Task != "" || req.Branch != "" {
+		apierr.ValidationError(w, "exec events take agentId or agentName, command, timeoutSeconds, captureOutput and wake only", nil)
 		return
 	}
 
 	var p *firepayload.ScheduledExecPayload
 	if req.Payload != "" {
-		if len(req.Command) > 0 || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.AgentID != "" || req.AgentName != "" {
+		if len(req.Command) > 0 || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.Wake || req.AgentID != "" || req.AgentName != "" {
 			apierr.ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
@@ -100,6 +100,7 @@ func (svc Service) CreateScheduledExecEvent(w http.ResponseWriter, r *http.Reque
 			Command:        req.Command,
 			TimeoutSeconds: req.TimeoutSeconds,
 			CaptureOutput:  req.CaptureOutput,
+			Wake:           req.Wake,
 		}
 		if err := p.Validate(); err != nil {
 			apierr.ValidationError(w, err.Error(), nil)
@@ -198,14 +199,14 @@ func (svc Service) CreateExecSchedule(w http.ResponseWriter, r *http.Request, pr
 		apierr.WriteError(w, http.StatusServiceUnavailable, apierr.ErrCodeUnavailable, "Scheduler service unavailable", nil)
 		return
 	}
-	if req.Message != "" || req.Interrupt || req.Wake || req.Template != "" || req.Task != "" || req.Branch != "" {
-		apierr.ValidationError(w, "exec schedules take agentId or agentName, command and timeoutSeconds only", nil)
+	if req.Message != "" || req.Interrupt || req.Template != "" || req.Task != "" || req.Branch != "" {
+		apierr.ValidationError(w, "exec schedules take agentId or agentName, command, timeoutSeconds, captureOutput and wake only", nil)
 		return
 	}
 
 	var p *firepayload.ScheduledExecPayload
 	if req.Payload != "" {
-		if req.Command != nil || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.AgentID != "" || req.AgentName != "" {
+		if req.Command != nil || req.TimeoutSeconds != 0 || req.CaptureOutput != "" || req.Wake || req.AgentID != "" || req.AgentName != "" {
 			apierr.ValidationError(w, "give either payload or the exec convenience fields, not both", nil)
 			return
 		}
@@ -228,6 +229,7 @@ func (svc Service) CreateExecSchedule(w http.ResponseWriter, r *http.Request, pr
 			Command:        req.Command,
 			TimeoutSeconds: req.TimeoutSeconds,
 			CaptureOutput:  req.CaptureOutput,
+			Wake:           req.Wake,
 		}
 		if err := p.Validate(); err != nil {
 			apierr.ValidationError(w, err.Error(), nil)
@@ -382,6 +384,9 @@ func (svc Service) PrepareExecScheduleUpdate(
 		}
 		if req.CaptureOutput != nil {
 			base.CaptureOutput = *req.CaptureOutput
+		}
+		if req.Wake != nil {
+			base.Wake = *req.Wake
 		}
 		if err := base.Validate(); err != nil {
 			apierr.ValidationError(w, err.Error(), nil)

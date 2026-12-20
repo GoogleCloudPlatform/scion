@@ -372,12 +372,13 @@ func runManualScheduleFire(ctx context.Context, s *Server, sched store.Schedule,
 
 	now := evt.FireAt
 	execFire := sched.EventType == scheduledEventTypeExec
+	execWakes := execFire && scheduledExecPayloadWakes(evt.Payload)
 	log := slog.With("subsystem", "scheduler",
 		"schedule_id", sched.ID, "schedule_name", sched.Name,
 		"project_id", sched.ProjectID, "manual", true, "event_id", evt.ID)
 
 	if detachedFire {
-		run := &detachedFireRun{eventID: evt.ID, scheduleID: sched.ID, ranAt: now, isExec: execFire}
+		run := &detachedFireRun{eventID: evt.ID, scheduleID: sched.ID, ranAt: now, isExec: execFire, isExecFiring: execWakes}
 		s.runningDetachedFires.add(run)
 		schedCopy := sched
 		evtCopy := evt
@@ -397,11 +398,14 @@ func runManualScheduleFire(ctx context.Context, s *Server, sched store.Schedule,
 		s.runningDetachedFires.remove(run)
 		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancelRecord()
-		if execFire {
+		if execFire && !execWakes {
 			log.Warn("manual schedule run: " + execReasonShuttingDown)
 			_, _ = s.store.CompleteUnadmittedExecEvent(recordCtx, evt.ID, store.ScheduledEventFailed, execReasonShuttingDown, sched.ID, now)
 		} else {
 			msg := errScheduledWakeShuttingDown.Error()
+			if execWakes {
+				msg = execReasonShuttingDown
+			}
 			log.Warn("manual schedule run: " + msg)
 			_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, now, msg, sched.ID, now)
 		}

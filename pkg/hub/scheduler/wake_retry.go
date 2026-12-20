@@ -432,6 +432,14 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 
 	switch out.Status {
 	case hubfire.FireStatusFired:
+		if out.Detached {
+			// Action (e.g. exec) atomically transitioned waiting -> fired when
+			// admitting its run row; invoke AfterRecord to start its tracker.
+			if out.AfterRecord != nil {
+				out.AfterRecord(context.WithoutCancel(ctx))
+			}
+			return durablequeue.Result{Done: true}
+		}
 		updated, cErr := m.store.CompleteWaitingScheduledEvent(
 			ctx, evt.ID, store.ScheduledEventFired, finishedAt, "", "", evt.ScheduleID, ranAt,
 		)
@@ -482,6 +490,9 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 		return durablequeue.Result{RetryAt: nextAt}
 
 	case hubfire.FireStatusSkipped:
+		if out.Detached {
+			return durablequeue.Result{Done: true}
+		}
 		_, cErr := m.store.CompleteWaitingScheduledEvent(
 			ctx, evt.ID, store.ScheduledEventSkipped, finishedAt, "", out.Error, evt.ScheduleID, ranAt,
 		)
@@ -493,6 +504,9 @@ func (m *WakeRetryManager) HandleItem(ctx context.Context, item durablequeue.Ite
 		return durablequeue.Result{Done: true}
 
 	default:
+		if out.Detached {
+			return durablequeue.Result{Done: true}
+		}
 		// Non-capacity failure or refusal: finalize immediately without
 		// triggering capacity-exhaustion notifications.
 		_, cErr := m.store.CompleteWaitingScheduledEvent(

@@ -111,8 +111,11 @@ func scheduledExecOverlapLockKey(scheduleID, overlapKey string) (int32, bool) {
 
 // CreateScheduledExecRun inserts the run record of an admitted exec event or
 // trigger fire inside a transaction that verifies the owner is still open
-// (scheduled_events status fired/expired or trigger_fires status firing;
-// ptone/scion#8210, ptone/scion#8241). Exactly one of EventID or FireID must
+// (scheduled_events status fired/expired/firing/waiting or trigger_fires status
+// firing; ptone/scion#8210, ptone/scion#8241, ptone/scion#7887). For
+// scheduled_events in provisional status firing or waiting (waking exec fires),
+// the transaction atomically transitions the event to status fired (clearing
+// retry fields when transitioning from waiting) alongside the run insert. Exactly one of EventID or FireID must
 // be set; trigger-owned runs must never set ScheduleID. When an overlap scope
 // (OverlapKey or ScheduleID) is set and run.FinishedAt is nil, the transaction
 // checks under a per-key advisory lock that no other unfinished run of that
@@ -225,6 +228,7 @@ func (s *ScheduleStore) CreateScheduledExecRun(ctx context.Context, run *store.S
 				return fmt.Errorf("lock scheduled exec overlap: %w", err)
 			}
 		}
+		var transitionEventFrom string
 		if eid != nil {
 			evtQuery := c.ScheduledEvent.Query().Where(scheduledevent.IDEQ(*eid))
 			if isPostgres(c) {
@@ -234,7 +238,11 @@ func (s *ScheduleStore) CreateScheduledExecRun(ctx context.Context, run *store.S
 			if err != nil {
 				return mapError(err)
 			}
-			if evt.Status != store.ScheduledEventFired && evt.Status != store.ScheduledEventExpired {
+			switch evt.Status {
+			case store.ScheduledEventFired, store.ScheduledEventExpired:
+			case store.ScheduledEventFiring, store.ScheduledEventWaiting:
+				transitionEventFrom = evt.Status
+			default:
 				hasRun, err := c.ScheduledExecRun.Query().Where(scheduledexecrun.EventIDEQ(*eid)).Exist(ctx)
 				if err != nil {
 					return mapError(err)
@@ -289,6 +297,29 @@ func (s *ScheduleStore) CreateScheduledExecRun(ctx context.Context, run *store.S
 		}
 		if err := insertOn(c); err != nil {
 			return err
+		}
+		if eid != nil && transitionEventFrom != "" {
+			upd := c.ScheduledEvent.Update().
+				Where(
+					scheduledevent.IDEQ(*eid),
+					scheduledevent.StatusEQ(transitionEventFrom),
+				).
+				SetStatus(store.ScheduledEventFired).
+				SetFiredAt(run.StartedAt.UTC().Truncate(time.Microsecond))
+			if transitionEventFrom == store.ScheduledEventWaiting {
+				upd.ClearNextRetryAt().
+					ClearRetryDeadlineAt().
+					SetFailureReason("").
+					SetWaitingBrokerID("").
+					ClearError()
+			}
+			affected, err := upd.Save(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			if affected != 1 {
+				return store.ErrScheduledExecEventClosed
+			}
 		}
 		if fid != nil {
 			firePreds := []predicate.TriggerFire{

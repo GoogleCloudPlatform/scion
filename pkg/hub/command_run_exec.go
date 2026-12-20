@@ -567,38 +567,54 @@ func (s *Server) isCommandRunStartInProgress(ctx context.Context, agentID string
 	return false
 }
 
-// waitForConduitExecReady polls conduitRouter() with 1s->5s exponential backoff
-// until deadline for a Conduit session of (agentID, agent.RunID) advertising
-// RouteExecStart, RouteExecStatus, FeatureExecCapture, and FeatureExecWorkdir
-// (design §4.8 step 3).
+type conduitExecTargetState int
+
+const (
+	conduitExecTargetStarting conduitExecTargetState = iota
+	conduitExecTargetReady
+	conduitExecTargetStopped
+)
+
+// waitForConduitExecReadyWith polls conduitRouter() with 1s->5s exponential
+// backoff until deadline for a Conduit session of (agentID, agent.RunID)
+// advertising RouteExecStart, RouteExecStatus, and all requiredFeatures.
+// stateCheck maps a refreshed *store.Agent to starting, ready, or stopped.
 //
-// Returns (sessionLaunchID, "") when ready, ("", "") on ctx cancellation
-// (shutdown), or ("", failReason) where failReason is one of "wake_timeout",
-// "exec_unsupported", "container_stopped", or "container_changed".
-func (s *Server) waitForConduitExecReady(ctx context.Context, agentID string, deadline time.Time) (string, string) {
+// Returns (refreshedAgent, sessionLaunchID, "") when ready, (nil, "", "") on
+// ctx cancellation (shutdown), or (nil, "", failReason) where failReason is one
+// of "wake_timeout", "exec_unsupported", "feature_unsupported:<feature>",
+// "container_stopped", or "container_changed".
+func waitForConduitExecReadyWith(
+	ctx context.Context,
+	s *Server,
+	agentID string,
+	deadline time.Time,
+	requiredFeatures []string,
+	stateCheck func(*store.Agent) conduitExecTargetState,
+) (*store.Agent, string, string) {
 	interval := execSeamDuration(&commandRunReadyPollInitial)
 	longest := execSeamDuration(&commandRunReadyPollMax)
 	for {
 		if ctx.Err() != nil {
-			return "", ""
+			return nil, "", ""
 		}
 		agent, err := s.store.GetAgent(ctx, agentID)
 		if ctx.Err() != nil {
-			return "", ""
+			return nil, "", ""
 		}
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return "", "container_changed"
+				return nil, "", "container_changed"
 			}
 		} else {
 			if agent == nil || !agent.DeletedAt.IsZero() {
-				return "", "container_changed"
+				return nil, "", "container_changed"
 			}
-			st := mapExecContainerState(agent)
-			if st == ExecContainerStateStopped {
-				return "", "container_stopped"
+			st := stateCheck(agent)
+			if st == conduitExecTargetStopped {
+				return nil, "", "container_stopped"
 			}
-			if st == ExecContainerStateReady && agent.RunID != "" {
+			if st == conduitExecTargetReady && agent.RunID != "" {
 				if rtr := s.conduitRouter(); rtr != nil {
 					res, rerr := rtr.Resolve(ctx, router.Request{
 						Op:    router.OpStatefulRPC,
@@ -608,7 +624,7 @@ func (s *Server) waitForConduitExecReady(ctx context.Context, agentID string, de
 						Agent: agentIncarnationFacts(agent),
 					}, nil)
 					if ctx.Err() != nil {
-						return "", ""
+						return nil, "", ""
 					}
 					if rerr == nil && res.Session != nil &&
 						res.Record.EndpointIncarnation == agent.RunID &&
@@ -616,13 +632,16 @@ func (s *Server) waitForConduitExecReady(ctx context.Context, agentID string, de
 						caps := res.Session.Info().Capabilities
 						rpc := caps.GetRpc()
 						features := caps.GetFeatures()
-						if slices.Contains(rpc, agentcontrol.RouteExecStart) &&
-							slices.Contains(rpc, agentcontrol.RouteExecStatus) &&
-							slices.Contains(features, agentcontrol.FeatureExecCapture) &&
-							slices.Contains(features, agentcontrol.FeatureExecWorkdir) {
-							return agent.RunID, ""
+						if !slices.Contains(rpc, agentcontrol.RouteExecStart) ||
+							!slices.Contains(rpc, agentcontrol.RouteExecStatus) {
+							return nil, "", "exec_unsupported"
 						}
-						return "", "exec_unsupported"
+						for _, feat := range requiredFeatures {
+							if !slices.Contains(features, feat) {
+								return nil, "", "feature_unsupported:" + feat
+							}
+						}
+						return agent, agent.RunID, ""
 					}
 				}
 			}
@@ -630,18 +649,50 @@ func (s *Server) waitForConduitExecReady(ctx context.Context, agentID string, de
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return "", "wake_timeout"
+			return nil, "", "wake_timeout"
 		}
 		wait := min(interval, remaining)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return "", ""
+			return nil, "", ""
 		case <-timer.C:
 		}
 		interval = min(interval*2, longest)
 	}
+}
+
+// waitForConduitExecReady polls conduitRouter() with 1s->5s exponential backoff
+// until deadline for a Conduit session of (agentID, agent.RunID) advertising
+// RouteExecStart, RouteExecStatus, FeatureExecCapture, and FeatureExecWorkdir
+// (design §4.8 step 3).
+//
+// Returns (sessionLaunchID, "") when ready, ("", "") on ctx cancellation
+// (shutdown), or ("", failReason) where failReason is one of "wake_timeout",
+// "exec_unsupported", "container_stopped", or "container_changed".
+func (s *Server) waitForConduitExecReady(ctx context.Context, agentID string, deadline time.Time) (string, string) {
+	_, launchID, failReason := waitForConduitExecReadyWith(
+		ctx,
+		s,
+		agentID,
+		deadline,
+		[]string{agentcontrol.FeatureExecCapture, agentcontrol.FeatureExecWorkdir},
+		func(agent *store.Agent) conduitExecTargetState {
+			switch mapExecContainerState(agent) {
+			case ExecContainerStateStopped:
+				return conduitExecTargetStopped
+			case ExecContainerStateReady:
+				return conduitExecTargetReady
+			default:
+				return conduitExecTargetStarting
+			}
+		},
+	)
+	if strings.HasPrefix(failReason, "feature_unsupported:") {
+		failReason = "exec_unsupported"
+	}
+	return launchID, failReason
 }
 
 // mapCommandRunFinalOutcome maps a finished Conduit ExecResult to the
