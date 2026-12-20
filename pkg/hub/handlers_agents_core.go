@@ -298,12 +298,62 @@ const (
 // must stop immediately.
 var errCreateAgentScanAborted = errors.New("create agent scan aborted")
 
+const maxAgentCreateUnknownFieldReportBytes = 64
+
 type createAgentJSONScanner struct {
-	dec              *json.Decoder
-	totalValues      int
-	onProjectID      func(projectID string) error
-	seenProjectIDKey bool
-	seenProjectID    bool
+	dec               *json.Decoder
+	totalValues       int
+	onProjectID       func(projectID string) error
+	seenProjectIDKey  bool
+	seenProjectID     bool
+	hasUnknownField   bool
+	firstUnknownField string
+}
+
+func formatCreateAgentUnknownFieldName(key string) string {
+	if len(key) <= maxAgentCreateUnknownFieldReportBytes {
+		return key
+	}
+	return truncateUTF8Bytes(key, maxAgentCreateUnknownFieldReportBytes) + "..."
+}
+
+var (
+	createAgentKnownFieldsExact map[string]struct{}
+	createAgentKnownFieldNames  []string
+)
+
+func init() {
+	t := reflect.TypeOf(CreateAgentRequest{})
+	createAgentKnownFieldsExact = make(map[string]struct{}, t.NumField())
+	createAgentKnownFieldNames = make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		createAgentKnownFieldsExact[name] = struct{}{}
+		createAgentKnownFieldNames = append(createAgentKnownFieldNames, name)
+	}
+}
+
+func isKnownCreateAgentField(key string) bool {
+	if _, ok := createAgentKnownFieldsExact[key]; ok {
+		return true
+	}
+	for _, known := range createAgentKnownFieldNames {
+		if strings.EqualFold(key, known) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sc *createAgentJSONScanner) countValue() error {
@@ -366,6 +416,10 @@ func (sc *createAgentJSONScanner) scanValueAfterToken(tok json.Token, depth int,
 			key, ok := keyTok.(string)
 			if !ok {
 				return fmt.Errorf("expected JSON object key")
+			}
+			if depth == 0 && !sc.hasUnknownField && !isKnownCreateAgentField(key) {
+				sc.hasUnknownField = true
+				sc.firstUnknownField = formatCreateAgentUnknownFieldName(key)
 			}
 			if depth == 0 && strings.EqualFold(key, "projectId") && sc.onProjectID != nil {
 				if sc.seenProjectIDKey {
@@ -470,8 +524,22 @@ func readBoundedCreateAgentRequest(
 		return false
 	}
 
+	if _, err := sc.dec.Token(); err != io.EOF {
+		if isMaxBytesError(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", agentCreateBodyTooLargeMsg, nil)
+			return false
+		}
+		BadRequest(w, "Invalid request body: unexpected trailing data")
+		return false
+	}
+
 	if onProjectID != nil && !sc.seenProjectID {
 		ValidationError(w, "projectId is required", nil)
+		return false
+	}
+
+	if sc.hasUnknownField {
+		BadRequest(w, fmt.Sprintf("Invalid request body: unknown field %q", sc.firstUnknownField))
 		return false
 	}
 

@@ -546,3 +546,57 @@ func TestCreateAgent_MaximalLegalPayloadSucceeds(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateAgent_UnknownTopLevelFieldsHTTP(t *testing.T) {
+	srv, s, owner, outsider, project, _, _ := setupAgentBodyLimitFixture(t)
+
+	routes := []struct {
+		name string
+		path string
+	}{
+		{"top-level createAgent", "/api/v1/agents"},
+		{"project-scoped createProjectAgent", "/api/v1/projects/" + project.ID + "/agents"},
+	}
+
+	for _, rt := range routes {
+		t.Run(rt.name, func(t *testing.T) {
+			t.Run("rejects unknown top-level env field with 400 naming field", func(t *testing.T) {
+				ctx := context.Background()
+				before, err := s.ListAgents(ctx, store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+				require.NoError(t, err)
+
+				payload := fmt.Sprintf(`{"name":"unknown-env-agent","projectId":%q,"env":{"FOO":"bar"}}`, project.ID)
+				rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, rt.path, strings.NewReader(payload))
+				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				var errResp ErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeInvalidRequest, errResp.Error.Code)
+				assert.Contains(t, errResp.Error.Message, `unknown field "env"`)
+
+				after, err := s.ListAgents(ctx, store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, len(before.Items), len(after.Items), "rejected payload must not create an agent")
+			})
+
+			t.Run("accepts request with only known top-level fields", func(t *testing.T) {
+				payload := fmt.Sprintf(`{"name":"known-only-%s","projectId":%q,"provisionOnly":true,"config":{"env":{"FOO":"bar"}}}`,
+					api.Slugify(rt.name), project.ID)
+				rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, rt.path, strings.NewReader(payload))
+				assertPassedBodyDecode(t, rec)
+			})
+
+			t.Run("accepts request with nested unknown field inside config", func(t *testing.T) {
+				payload := fmt.Sprintf(`{"name":"nested-unknown-%s","projectId":%q,"provisionOnly":true,"config":{"env":{"FOO":"bar"},"futureNestedField":true}}`,
+					api.Slugify(rt.name), project.ID)
+				rec := doRawRequestWithUser(t, srv, owner, http.MethodPost, rt.path, strings.NewReader(payload))
+				assertPassedBodyDecode(t, rec)
+			})
+		})
+	}
+
+	t.Run("unauthorized caller with unknown field and forbidden projectId gets 403", func(t *testing.T) {
+		payload := fmt.Sprintf(`{"env":{"FOO":"bar"},"projectId":%q,"name":"unauth-unknown"}`, project.ID)
+		rec := doRawRequestWithUser(t, srv, outsider, http.MethodPost, "/api/v1/agents", strings.NewReader(payload))
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+}

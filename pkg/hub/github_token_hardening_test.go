@@ -660,11 +660,10 @@ func TestCreateAgent_InstallationOnlyFailsClosedWhenBrokerNeedsOnlyBlockedGitHub
 			}))
 
 			body := map[string]any{
-				"name":                  "inst-o2-" + name,
-				"projectId":             proj.ID,
-				"runtimeBrokerId":       broker.ID,
-				"gatherEnv":             gatherEnv,
-				"githubTokenPreference": DispatchAgentGitHubTokenInstallation,
+				"name":            "inst-o2-" + name,
+				"projectId":       proj.ID,
+				"runtimeBrokerId": broker.ID,
+				"gatherEnv":       gatherEnv,
 			}
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/agents", body)
 			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
