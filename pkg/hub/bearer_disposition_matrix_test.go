@@ -1121,6 +1121,7 @@ var bearerMatrixCompanionSelectors = map[authzop.OperationID][]string{
 	"inbox.conversation.message.attachment.download": {"project:read"},
 	"inbox.conversation.defaultagent.set":            {"project:read"},
 	"inbox.conversation.participant.add":             {"project:read"},
+	"inbox.conversation.participant.remove":          {"project:read"},
 	"inbox.conversation.resolve":                     {"project:read"},
 	"inbox.notification.subscription.create":         {"project:read"},
 	"inbox.notification.template.create":             {"project:read"},

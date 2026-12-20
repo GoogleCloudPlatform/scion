@@ -300,6 +300,17 @@ export class ScionChatMembers extends LitElement {
   @property({ attribute: false })
   participantAgentIds: ReadonlySet<string> | null = null;
 
+  /** True when the active conversation is a group conversation (not a DM or none). */
+  @property({ type: Boolean })
+  isGroupConversation = false;
+
+  /**
+   * True when the current user is allowed to remove agent participants from the
+   * active group conversation.
+   */
+  @property({ type: Boolean })
+  canRemoveParticipant = false;
+
   /** Current user ID — used to skip "DM yourself" on click. */
   @property({ attribute: 'current-user-id' })
   currentUserId = '';
@@ -932,9 +943,19 @@ export class ScionChatMembers extends LitElement {
     return !info.hasUnread;
   }
 
+  private canRemoveAgentParticipant(peerId: string): boolean {
+    if (!this.isGroupConversation || !this.canRemoveParticipant) return false;
+    if (!this.participantAgentIds || !this.participantAgentIds.has(peerId)) return false;
+    return this.agents.some((a) => a.id === peerId);
+  }
+
+  private hasMemberMenuActions(peerId: string): boolean {
+    return this.canMarkUnread(peerId) || this.canRemoveAgentParticipant(peerId);
+  }
+
   private handleContextMenu(e: MouseEvent, peerId: string): void {
     if (this.longPress.contextMenu(e)) return;
-    if (!this.canMarkUnread(peerId)) return;
+    if (!this.hasMemberMenuActions(peerId)) return;
     e.preventDefault();
     e.stopPropagation();
     this.openMemberMenu(peerId, { x: e.clientX, y: e.clientY });
@@ -942,12 +963,12 @@ export class ScionChatMembers extends LitElement {
 
   /** Long-press on a member row: opens the menu only when it has actions. */
   private handleMemberPointerDown(e: PointerEvent, peerId: string): void {
-    if (!this.canMarkUnread(peerId)) {
+    if (!this.hasMemberMenuActions(peerId)) {
       this.longPress.cancel();
       return;
     }
     this.longPress.pointerDown(e, (at) => {
-      if (this.canMarkUnread(peerId)) this.openMemberMenu(peerId, at);
+      if (this.hasMemberMenuActions(peerId)) this.openMemberMenu(peerId, at);
     });
   }
 
@@ -961,14 +982,41 @@ export class ScionChatMembers extends LitElement {
 
   /** The actions of a member's menu, shared by the popup and the sheet. */
   private memberMenuActions(peerId: string): MenuAction[] {
-    return [
-      {
+    const actions: MenuAction[] = [];
+    if (this.canMarkUnread(peerId)) {
+      actions.push({
         id: 'mark-unread',
         label: 'Mark unread',
         icon: 'envelope',
         run: () => void this.handleMarkUnread(peerId),
-      },
-    ];
+      });
+    }
+    if (this.canRemoveAgentParticipant(peerId)) {
+      actions.push({
+        id: 'remove-participant',
+        label: 'Remove participant',
+        icon: 'person-x',
+        destructive: true,
+        run: () => this.handleRemoveParticipant(peerId),
+      });
+    }
+    return actions;
+  }
+
+  private handleRemoveParticipant(peerId: string): void {
+    this.contextMenuTarget = null;
+    const agent = this.agents.find((a) => a.id === peerId);
+    this.dispatchEvent(
+      new CustomEvent('member-remove-participant', {
+        detail: {
+          agentId: peerId,
+          displayName: agent?.displayName || '',
+          slug: agent?.slug || '',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   /** Display name of a member, for the sheet heading. */

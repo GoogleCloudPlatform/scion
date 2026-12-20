@@ -391,6 +391,27 @@ var messagingOperations = []OperationSpec{
 		Bearer: AdmitOn(BearerTargetConversationRecord, BearerBoundaryProject, BearerBoundaryHub),
 	},
 	{
+		ID:          "inbox.conversation.participant.remove",
+		Domain:      "inbox",
+		Description: "Remove an agent participant from a group conversation. Human callers only (session or scoped UAT with inbox:write); agents are refused with 403. Caller must be an active participant and hold project:read on the conversation's project (otherwise 404 Conversation), plus the remove_participant action of chat-thread-access (project.chat_post on the account; 403 chat_post_denied with details.chat_action remove_participant and reason read_only without it). Target validation runs only after conversation authz; only principalKind \"agent\" is allowed (400 otherwise), and unknown, cross-project, or non-participating targets all answer 404 participant not found. Clears default_agent if the removed agent was the group's default agent",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/conversations/{id}/participants/{principalKind}/{principalId}", Method: "DELETE"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "conversation-project",
+		BasePermission:   "inbox.write",
+		Effects:          []SecurityEffect{EffectUpdateResource},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestConversationRemoveParticipant_AuthzMatrix"},
+			{Package: "pkg/hub", Function: "TestConversationRemoveParticipant_ClearsDefaultAgent"},
+		},
+		Bearer: AdmitOn(BearerTargetConversationRecord, BearerBoundaryProject, BearerBoundaryHub),
+	},
+	{
 		ID:          "inbox.conversation.leave",
 		Domain:      "inbox",
 		Description: "Leave a conversation the caller takes part in. A token needs inbox:write for the conversation",

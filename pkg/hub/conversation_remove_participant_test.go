@@ -1,0 +1,464 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestConversationRemoveParticipant_AuthzMatrix(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	viewer := f.chatViewer(t, f.projA)
+	nonParticipant := f.plainUser(t)
+	createTestUserWithProjectRole(t, f.s, nonParticipant, nonParticipant+"@test.com", f.projA, store.ProjectRoleMember)
+	outsider := f.plainUser(t)
+
+	agentA2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "inbox-agent-a2",
+		Name:      "Inbox Agent A2",
+		ProjectID: f.projA,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
+
+	agentNotInConv := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "inbox-agent-a3",
+		Name:      "Inbox Agent A3",
+		ProjectID: f.projA,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentNotInConv))
+
+	conv := f.group(t, f.projA, viewer, f.member, f.owner)
+	addAgentParticipant := func(agentID string) {
+		t.Helper()
+		require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+			ID:             uuid.NewString(),
+			ConversationID: conv.ID,
+			PrincipalKind:  "agent",
+			PrincipalID:    agentID,
+			Role:           "member",
+			JoinedAt:       time.Now().UTC(),
+		}))
+	}
+	addAgentParticipant(f.agentA.ID)
+	addAgentParticipant(agentA2.ID)
+
+	isActiveAgent := func(agentID string) bool {
+		t.Helper()
+		ok, err := isConversationParticipant(ctx, f.s, conv.ID, "agent", agentID)
+		require.NoError(t, err)
+		return ok
+	}
+
+	removePath := func(convID, kind, pid string) string {
+		return "/api/v1/conversations/" + convID + "/participants/" + kind + "/" + pid
+	}
+
+	// 1. Unauthenticated caller -> 401.
+	unauthReq := httptest.NewRequest(http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	unauthRec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(unauthRec, unauthReq)
+	assert.Equal(t, http.StatusUnauthorized, unauthRec.Code)
+	assert.True(t, isActiveAgent(f.agentA.ID))
+
+	// 2. Agent caller (even when active participant) -> 403.
+	agentTok, err := f.srv.GenerateAgentToken(f.agentA.ID, f.agentA.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	agentRec := f.call(t, agentTok, http.MethodDelete, removePath(conv.ID, "agent", agentA2.ID), nil)
+	assert.Equal(t, http.StatusForbidden, agentRec.Code)
+	assert.True(t, isActiveAgent(agentA2.ID))
+
+	// 3. Non-participant project member & outsider -> 404 Conversation (matches unknown conversation).
+	unknownRec := f.session(t, f.member, http.MethodDelete, removePath(uuid.NewString(), "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusNotFound, unknownRec.Code)
+
+	nonPartRec := f.session(t, nonParticipant, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusNotFound, nonPartRec.Code)
+	assert.Equal(t, unknownRec.Body.String(), nonPartRec.Body.String(), "non-participant must match unknown conversation")
+
+	outsiderRec := f.session(t, outsider, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusNotFound, outsiderRec.Code)
+	assert.Equal(t, unknownRec.Body.String(), outsiderRec.Body.String(), "outsider must match unknown conversation")
+
+	// 4. Read-only project viewer (even when active participant) -> 403 chat_post_denied.
+	assertChatActionDenied(t,
+		f.session(t, viewer, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil),
+		ChatActionRemoveParticipant,
+	)
+	assert.True(t, isActiveAgent(f.agentA.ID))
+
+	// Also verify GET /api/v1/conversations/{id} _capabilities matches:
+	// member gets remove_participant; viewer omits it.
+	var memberGet conversationGetResponse
+	memberGetRec := f.session(t, f.member, http.MethodGet, "/api/v1/conversations/"+conv.ID, nil)
+	require.Equal(t, http.StatusOK, memberGetRec.Code, memberGetRec.Body.String())
+	require.NoError(t, json.Unmarshal(memberGetRec.Body.Bytes(), &memberGet))
+	require.NotNil(t, memberGet.Capabilities)
+	assert.True(t, memberGet.Capabilities.Can(ChatActionRemoveParticipant))
+
+	var viewerGet conversationGetResponse
+	viewerGetRec := f.session(t, viewer, http.MethodGet, "/api/v1/conversations/"+conv.ID, nil)
+	require.Equal(t, http.StatusOK, viewerGetRec.Code, viewerGetRec.Body.String())
+	require.NoError(t, json.Unmarshal(viewerGetRec.Body.Bytes(), &viewerGet))
+	require.NotNil(t, viewerGet.Capabilities)
+	assert.False(t, viewerGet.Capabilities.Can(ChatActionRemoveParticipant))
+
+	// 5. Scoped UAT missing inbox:write -> 403.
+	readOnlyUAT := f.mint(t, f.member, projectBoundary(f.projA), "project:read")
+	readOnlyRec := f.call(t, readOnlyUAT, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusForbidden, readOnlyRec.Code)
+	assert.True(t, isActiveAgent(f.agentA.ID))
+
+	// 6. Direct conversation -> 400.
+	dmKey, err := messages.DMConversationKey("user", f.member, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	dmConvID := seedConversation(t, f.s, "native", dmKey, "direct")
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: dmConvID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.member,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+	dmRec := f.session(t, f.member, http.MethodDelete, removePath(dmConvID, "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusBadRequest, dmRec.Code)
+
+	// 7. Non-agent target kind -> 400 (checked only after conversation authz).
+	userKindRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "user", viewer), nil)
+	assert.Equal(t, http.StatusBadRequest, userKindRec.Code)
+
+	// 8. Unknown, cross-project, and non-participating agent targets all return identical 404.
+	unknownAgentRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "agent", uuid.NewString()), nil)
+	assert.Equal(t, http.StatusNotFound, unknownAgentRec.Code)
+
+	crossProjRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "agent", f.agentB.ID), nil)
+	assert.Equal(t, http.StatusNotFound, crossProjRec.Code)
+	assert.Equal(t, unknownAgentRec.Body.String(), crossProjRec.Body.String(), "cross-project agent must not leak existence")
+
+	nonPartAgentRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "agent", agentNotInConv.ID), nil)
+	assert.Equal(t, http.StatusNotFound, nonPartAgentRec.Code)
+	assert.Equal(t, unknownAgentRec.Body.String(), nonPartAgentRec.Body.String())
+
+	// 9. Authorized active participant with project.chat_post removes agent -> 204.
+	okRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	require.Equal(t, http.StatusNoContent, okRec.Code, okRec.Body.String())
+	assert.False(t, isActiveAgent(f.agentA.ID))
+
+	// 10. Repeat removal -> 404.
+	repeatRec := f.session(t, f.member, http.MethodDelete, removePath(conv.ID, "agent", f.agentA.ID), nil)
+	assert.Equal(t, http.StatusNotFound, repeatRec.Code)
+
+	// 11. Re-add after removal works (AddParticipant clears left_at) -> 201.
+	reAddRec := f.session(t, f.member, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/participants", map[string]string{
+		"principalKind": "agent",
+		"principalId":   f.agentA.ID,
+	})
+	require.Equal(t, http.StatusCreated, reAddRec.Code, reAddRec.Body.String())
+	assert.True(t, isActiveAgent(f.agentA.ID))
+
+	// 12. Scoped UAT with inbox:write + project:read -> 204.
+	writeUAT := f.mint(t, f.member, projectBoundary(f.projA), "project:read", "inbox:write")
+	uatRec := f.call(t, writeUAT, http.MethodDelete, removePath(conv.ID, "agent", agentA2.ID), nil)
+	require.Equal(t, http.StatusNoContent, uatRec.Code, uatRec.Body.String())
+	assert.False(t, isActiveAgent(agentA2.ID))
+}
+
+func TestConversationRemoveParticipant_ClearsDefaultAgent(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	f.srv.events = pub
+
+	agentA2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "inbox-agent-a2-def",
+		Name:      "Inbox Agent A2 Def",
+		ProjectID: f.projA,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
+
+	topic, err := f.wcs.GetTopic(ctx, f.topicA)
+	require.NoError(t, err)
+	require.NotNil(t, topic)
+	convID := topic.ConversationID
+
+	// Seed participants: member user, agentA (default), agentA2 (non-default).
+	for _, p := range []struct{ kind, id string }{
+		{"user", f.member},
+		{"agent", f.agentA.ID},
+		{"agent", agentA2.ID},
+	} {
+		require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+			ID:             uuid.NewString(),
+			ConversationID: convID,
+			PrincipalKind:  p.kind,
+			PrincipalID:    p.id,
+			Role:           "member",
+			JoinedAt:       time.Now().UTC(),
+		}))
+	}
+
+	// Set agentA as the group's default agent.
+	conv, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	require.NoError(t, f.srv.setGroupDefaultAgent(ctx, conv, f.agentA))
+
+	topicCh, unsubTopic := pub.Subscribe("project." + f.projA + ".chat.topic")
+	defer unsubTopic()
+
+	// Removing non-default agentA2 leaves default_agent untouched.
+	rec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+agentA2.ID, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	convAfterOther, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	require.NotNil(t, convAfterOther.DefaultAgentID)
+	assert.Equal(t, f.agentA.ID, *convAfterOther.DefaultAgentID)
+
+	_, defSlug, ok := f.topicState(t, f.topicA)
+	require.True(t, ok)
+	assert.Equal(t, f.agentA.Slug, defSlug)
+
+	// Removing default agentA clears both conversations.default_agent_id and webchat_topic.default_agent.
+	rec = f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	convAfterDefault, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	assert.Nil(t, convAfterDefault.DefaultAgentID, "default_agent_id must be cleared when default agent is removed")
+
+	_, defSlugAfter, ok := f.topicState(t, f.topicA)
+	require.True(t, ok)
+	assert.Empty(t, defSlugAfter, "topic.default_agent must be cleared when default agent is removed")
+
+	// Confirm chat.topic updated SSE event was emitted with empty defaultAgent.
+	select {
+	case evt := <-topicCh:
+		var te TopicEvent
+		require.NoError(t, json.Unmarshal(evt.Data, &te))
+		assert.Equal(t, "updated", te.Action)
+		assert.Empty(t, te.Topic.DefaultAgent)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat.topic updated event after clearing default_agent")
+	}
+}
+
+type failingUpdateTopicWebChatStore struct {
+	WebChatStore
+	fail bool
+}
+
+func (w *failingUpdateTopicWebChatStore) UpdateTopic(ctx context.Context, topicID string, update TopicUpdate) error {
+	if w.fail {
+		return errors.New("simulated update topic failure")
+	}
+	return w.WebChatStore.UpdateTopic(ctx, topicID, update)
+}
+
+func TestConversationRemoveParticipant_DefaultAgentClearFailureLeavesParticipantActive(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	wrappedWCS := &failingUpdateTopicWebChatStore{WebChatStore: f.wcs}
+	f.srv.SetWebChatStore(wrappedWCS)
+
+	topic, err := f.wcs.GetTopic(ctx, f.topicA)
+	require.NoError(t, err)
+	require.NotNil(t, topic)
+	convID := topic.ConversationID
+
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.member,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "agent",
+		PrincipalID:    f.agentA.ID,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+	conv, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	require.NoError(t, f.srv.setGroupDefaultAgent(ctx, conv, f.agentA))
+
+	// Fail UpdateTopic so clearing default_agent fails.
+	wrappedWCS.fail = true
+	rec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	// Participant must remain active so the caller can retry cleanly.
+	active, err := isConversationParticipant(ctx, f.s, convID, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	assert.True(t, active, "participant must remain active when clearing default_agent fails")
+
+	// Clear fault and retry -> succeeds cleanly.
+	wrappedWCS.fail = false
+	retryRec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+
+	active, err = isConversationParticipant(ctx, f.s, convID, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	assert.False(t, active)
+
+	convAfter, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	assert.Nil(t, convAfter.DefaultAgentID)
+}
+
+func TestConversationParticipantEvents_SSEAndPrivacy(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	f.srv.events = pub
+
+	topic, err := f.wcs.GetTopic(ctx, f.topicA)
+	require.NoError(t, err)
+	require.NotNil(t, topic)
+	convID := topic.ConversationID
+
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.member,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+
+	ch, unsub := pub.Subscribe("project." + f.projA + ".chat.participant")
+	defer unsub()
+	otherCh, unsubOther := pub.Subscribe("project." + f.projB + ".chat.participant")
+	defer unsubOther()
+
+	readEvent := func(t *testing.T) ChatParticipantEvent {
+		t.Helper()
+		select {
+		case evt := <-ch:
+			assert.Equal(t, "project."+f.projA+".chat.participant", evt.Subject)
+			var payload ChatParticipantEvent
+			require.NoError(t, json.Unmarshal(evt.Data, &payload))
+			return payload
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for chat.participant event")
+			return ChatParticipantEvent{}
+		}
+	}
+
+	// 1. Add participant -> emits "added".
+	addRec := f.session(t, f.member, http.MethodPost, "/api/v1/conversations/"+convID+"/participants", map[string]string{
+		"principalKind": "agent",
+		"principalId":   f.agentA.ID,
+	})
+	require.Equal(t, http.StatusCreated, addRec.Code, addRec.Body.String())
+	added := readEvent(t)
+	assert.Equal(t, ChatParticipantActionAdded, added.Action)
+	assert.Equal(t, convID, added.ConversationID)
+	assert.Equal(t, f.projA, added.ProjectID)
+	assert.Equal(t, f.topicA, added.TopicKey)
+	assert.Equal(t, "agent", added.PrincipalKind)
+	assert.Equal(t, f.agentA.ID, added.PrincipalID)
+
+	// 2. Remove participant -> emits "removed".
+	remRec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	require.Equal(t, http.StatusNoContent, remRec.Code, remRec.Body.String())
+	removed := readEvent(t)
+	assert.Equal(t, ChatParticipantActionRemoved, removed.Action)
+	assert.Equal(t, convID, removed.ConversationID)
+	assert.Equal(t, f.projA, removed.ProjectID)
+	assert.Equal(t, f.topicA, removed.TopicKey)
+	assert.Equal(t, "agent", removed.PrincipalKind)
+	assert.Equal(t, f.agentA.ID, removed.PrincipalID)
+
+	// 3. Leave conversation -> emits "left".
+	leaveRec := f.session(t, f.member, http.MethodPost, "/api/v1/conversations/"+convID+"/leave", nil)
+	require.Equal(t, http.StatusNoContent, leaveRec.Code, leaveRec.Body.String())
+	left := readEvent(t)
+	assert.Equal(t, ChatParticipantActionLeft, left.Action)
+	assert.Equal(t, convID, left.ConversationID)
+	assert.Equal(t, f.projA, left.ProjectID)
+	assert.Equal(t, f.topicA, left.TopicKey)
+	assert.Equal(t, "user", left.PrincipalKind)
+	assert.Equal(t, f.member, left.PrincipalID)
+
+	// Other project subscriber receives nothing.
+	select {
+	case evt := <-otherCh:
+		t.Fatalf("unexpected cross-project participant event: %+v", evt)
+	default:
+	}
+
+	// 4. SSE subject authz: only project readers may subscribe to project.<id>.chat.participant.
+	const userID = "user-part-sse"
+	ownProject := tid("participant-own-project")
+	victimProject := tid("participant-victim-project")
+	authStore := &mockAuthzStore{
+		projects: []store.Project{
+			{ID: ownProject, OwnerID: userID},
+			{ID: victimProject, OwnerID: "other-user"},
+		},
+		projectMemberships: map[string]*store.ProjectMembership{
+			ownProject + ":" + userID: {ProjectID: ownProject, UserID: userID, Role: store.ProjectRoleOwner},
+		},
+	}
+	for _, tc := range []struct {
+		subject string
+		want    int
+	}{
+		{"project." + ownProject + ".chat.participant", http.StatusOK},
+		{"project." + victimProject + ".chat.participant", http.StatusForbidden},
+	} {
+		t.Run(tc.subject, func(t *testing.T) {
+			p := NewChannelEventPublisher()
+			defer p.Close()
+			ws := &WebServer{store: authStore, events: p, authzService: NewAuthzService(authStore, nil)}
+			w := serveSSELive(t, ws, func(ctx context.Context) *http.Request {
+				return sseAgentRequest(ctx, userID, "user", tc.subject)
+			})
+			assert.Equal(t, tc.want, w.Code, "subject %q", tc.subject)
+		})
+	}
+}

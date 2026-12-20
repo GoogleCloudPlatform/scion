@@ -80,6 +80,10 @@ type EventPublisher interface {
 	// (created, updated, deleted) on project.<projectID>.chat.thread_group so
 	// SSE subscribers can update the space rail in real time (ptone/scion#4424).
 	PublishChatThreadGroupEvent(ctx context.Context, projectID string, action string, group ThreadGroupResponse)
+	// PublishChatParticipantEvent publishes a group conversation participant
+	// change event (added, removed, left) on project.<projectID>.chat.participant
+	// so open clients can refresh participant state in real time.
+	PublishChatParticipantEvent(ctx context.Context, projectID string, evt ChatParticipantEvent)
 	// PublishChatReadStateEvent publishes a read-watermark advance to the other
 	// participants of a DM on user.<peerID>.chat.read-state so the sender can
 	// render "seen" without polling.
@@ -212,6 +216,8 @@ func (noopEventPublisher) PublishAllowListChanged(_ context.Context, _, _ string
 func (noopEventPublisher) PublishInviteChanged(_ context.Context, _, _ string)    {}
 func (noopEventPublisher) PublishDispatchDone(_ context.Context, _ string)        {}
 func (noopEventPublisher) PublishChatTopicEvent(_ context.Context, _ string, _ string, _ WebChatTopic) {
+}
+func (noopEventPublisher) PublishChatParticipantEvent(_ context.Context, _ string, _ ChatParticipantEvent) {
 }
 func (noopEventPublisher) PublishChatReadStateEvent(_ context.Context, _, _, _ string)    {}
 func (noopEventPublisher) PublishChatOwnReadStateEvent(_ context.Context, _, _, _ string) {}
@@ -1712,6 +1718,34 @@ func (p *eventBuilder) PublishChatTopicEvent(ctx context.Context, projectID stri
 		evt.ActorID = actor.ID
 	}
 	p.sink("project."+projectID+".chat.topic", evt)
+}
+
+// Chat participant event actions.
+const (
+	ChatParticipantActionAdded   = "added"
+	ChatParticipantActionRemoved = "removed"
+	ChatParticipantActionLeft    = "left"
+)
+
+// ChatParticipantEvent is published on project.<projectID>.chat.participant
+// when a participant is added to, removed from, or leaves a project-scoped
+// group conversation.
+type ChatParticipantEvent struct {
+	ConversationID string `json:"conversationId"`
+	ProjectID      string `json:"projectId"`
+	TopicKey       string `json:"topicKey,omitempty"`
+	PrincipalKind  string `json:"principalKind"`
+	PrincipalID    string `json:"principalId"`
+	Action         string `json:"action"` // "added", "removed", "left"
+}
+
+// PublishChatParticipantEvent publishes a participant change event on
+// project.<projectID>.chat.participant. An empty projectID publishes nothing.
+func (p *eventBuilder) PublishChatParticipantEvent(_ context.Context, projectID string, evt ChatParticipantEvent) {
+	if projectID == "" {
+		return
+	}
+	p.sink("project."+projectID+".chat.participant", evt)
 }
 
 // PublishChatReadStateEvent fans a read-watermark advance out to the OTHER

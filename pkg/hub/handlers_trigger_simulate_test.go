@@ -2094,6 +2094,9 @@ func (p *spySimulateEventPublisher) PublishChatTopicEvent(_ context.Context, _, 
 func (p *spySimulateEventPublisher) PublishChatThreadGroupEvent(_ context.Context, _, _ string, _ ThreadGroupResponse) {
 	p.record("PublishChatThreadGroupEvent")
 }
+func (p *spySimulateEventPublisher) PublishChatParticipantEvent(_ context.Context, _ string, _ ChatParticipantEvent) {
+	p.record("PublishChatParticipantEvent")
+}
 func (p *spySimulateEventPublisher) PublishChatReadStateEvent(_ context.Context, _, _, _ string) {
 	p.record("PublishChatReadStateEvent")
 }

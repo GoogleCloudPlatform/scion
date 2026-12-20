@@ -85,6 +85,7 @@ import type { SeedEpochToken } from '../../client/state.js';
 import { dispatchPageTitle, PAGE_TITLE_EVENT } from '../../client/page-title.js';
 import type { PageTitleDetail } from '../../client/page-title.js';
 import { chatNotifications } from '../../client/chat-notifications.js';
+import { removeConversationAgentParticipant } from '../../client/chat-participants.js';
 import { chatUnread, type UnreadCountAnswer } from '../../client/chat-unread.js';
 import { badgeCountFromLists, type ChatDMListEntry } from '../../client/chat-unread-dms.js';
 // Type-only: the rail module itself is loaded lazily (loadSpaceRail).
@@ -790,7 +791,11 @@ export class ScionPageChat extends LitElement {
   private _onChatMessage = this.handleChatMessage.bind(this);
   private _onChatTopic = this.handleChatTopic.bind(this);
   private _onChatThreadGroup = this.handleChatThreadGroup.bind(this);
+  private _onChatParticipant = this.handleChatParticipant.bind(this);
   private _onPresenceUpdated = this.handlePresenceUpdated.bind(this);
+  @state() private v2CanRemoveParticipant = false;
+  private _resolvedGroupConversationId = '';
+  private _participantsLoadingKey = '';
   private _unsubscribeCurrentUser: (() => void) | null = null;
   private _onChatTyping = this.handleChatTyping.bind(this);
   private _onRailLoaded = this.handleRailLoaded.bind(this);
@@ -2300,6 +2305,7 @@ export class ScionPageChat extends LitElement {
     stateManager.removeEventListener('chat-message-received', this._onChatMessage);
     stateManager.removeEventListener('chat-topic-updated', this._onChatTopic);
     stateManager.removeEventListener('chat-thread-group-updated', this._onChatThreadGroup);
+    stateManager.removeEventListener('chat-participant-updated', this._onChatParticipant);
     stateManager.removeEventListener('chat-presence-updated', this._onPresenceUpdated);
     stateManager.removeEventListener('chat-typing-received', this._onChatTyping);
     stateManager.removeEventListener('agents-updated', this._onAgentsUpdated);
@@ -2466,9 +2472,15 @@ export class ScionPageChat extends LitElement {
       }
     }
     if (changedProperties.has('v2Conversation') || changedProperties.has('pageData')) {
-      if (
-        this.v2ShowOnlyParticipants &&
-        this.v2Conversation &&
+      if (!this.v2Conversation) {
+        this._participantsLoadSeq++;
+        this.v2ParticipantAgentIds = null;
+        this.v2CanRemoveParticipant = false;
+        this._resolvedGroupConversationId = '';
+        this._participantsLoadingKey = '';
+        this._participantsLoadedForKey = '';
+      } else if (
+        (!this.v2Conversation.isDM || this.v2ShowOnlyParticipants) &&
         this._participantsLoadedForKey !== this.v2Conversation.conversationKey
       ) {
         void this.loadConversationParticipants(this.v2Conversation);
@@ -2621,6 +2633,7 @@ export class ScionPageChat extends LitElement {
     stateManager.addEventListener('chat-message-received', this._onChatMessage);
     stateManager.addEventListener('chat-topic-updated', this._onChatTopic);
     stateManager.addEventListener('chat-thread-group-updated', this._onChatThreadGroup);
+    stateManager.addEventListener('chat-participant-updated', this._onChatParticipant);
     stateManager.addEventListener('chat-presence-updated', this._onPresenceUpdated);
     stateManager.addEventListener('chat-typing-received', this._onChatTyping);
     stateManager.addEventListener('agents-updated', this._onAgentsUpdated);
@@ -4098,11 +4111,7 @@ export class ScionPageChat extends LitElement {
   private handleThreadMessageSent = (e: CustomEvent<{ conversationKey?: string }>): void => {
     const key = e.detail?.conversationKey;
     if (!key) return;
-    if (
-      this.v2ShowOnlyParticipants &&
-      this.v2Conversation?.conversationKey === key &&
-      !this.v2Conversation.isDM
-    ) {
+    if (this.v2Conversation?.conversationKey === key && !this.v2Conversation.isDM) {
       void this.loadConversationParticipants(this.v2Conversation);
     }
     if (this.v2Conversation?.conversationKey === key && this.v2Conversation.archivedAt) {
@@ -4139,6 +4148,27 @@ export class ScionPageChat extends LitElement {
       | import('../shared/chat/chat-space-rail.js').ScionChatSpaceRail
       | null;
     rail?.applyThreadGroupEvent(projectId, action, data?.group);
+  }
+
+  /**
+   * Handle a `chat.participant` SSE event: refresh active group conversation
+   * participant state when the event matches the open group conversation.
+   */
+  private handleChatParticipant(e: Event): void {
+    const conv = this.v2Conversation;
+    if (!conv || conv.isDM) return;
+    const detail = (e as CustomEvent).detail as Record<string, unknown> | undefined;
+    const data = (detail?.data ?? detail) as Record<string, unknown> | undefined;
+    const conversationId = typeof data?.conversationId === 'string' ? data.conversationId : '';
+    const topicKey = typeof data?.topicKey === 'string' ? data.topicKey : '';
+    const matchesConvId =
+      Boolean(conversationId) &&
+      (conversationId === conv.conversationId ||
+        conversationId === this._resolvedGroupConversationId);
+    const matchesTopicKey = Boolean(topicKey) && topicKey === conv.conversationKey;
+    if (matchesConvId || matchesTopicKey) {
+      void this.loadConversationParticipants(conv);
+    }
   }
 
   /**
@@ -7539,6 +7569,8 @@ export class ScionPageChat extends LitElement {
             .agents=${this.v2AgentMembers}
             .showOnlyParticipants=${this.v2ShowOnlyParticipants}
             .participantAgentIds=${this.v2ParticipantAgentIds}
+            .isGroupConversation=${Boolean(this.v2Conversation && !this.v2Conversation.isDM)}
+            .canRemoveParticipant=${this.v2CanRemoveParticipant}
             .typingUserIds=${this.v2TypingUserIds}
             .unreadFromIds=${this.v2UnreadFromIds}
             .dmInfoByPeerId=${this.v2DMInfoByPeerId}
@@ -7549,6 +7581,7 @@ export class ScionPageChat extends LitElement {
             )}"
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
+            @member-remove-participant=${this.handleMemberRemoveParticipant}
             @member-search=${this._handleMemberSearch}
             @participants-filter-change=${this.handleParticipantsFilterChange}
           >
@@ -9012,10 +9045,52 @@ export class ScionPageChat extends LitElement {
     this.v2ShowOnlyParticipants = next;
     saveChatMembersPref(this.pageData?.user?.id || '', { showOnlyParticipants: next });
     if (next) {
-      void this.loadConversationParticipants(this.v2Conversation);
-    } else {
+      const convKey = this.v2Conversation?.conversationKey || '';
+      if (
+        (!convKey || this._participantsLoadingKey !== convKey) &&
+        (this._participantsLoadedForKey !== convKey || this.v2ParticipantAgentIds === null)
+      ) {
+        void this.loadConversationParticipants(this.v2Conversation);
+      }
+    } else if (this.v2Conversation?.isDM) {
       this._participantsLoadSeq++;
+      this._participantsLoadingKey = '';
     }
+  };
+
+  private handleMemberRemoveParticipant = async (
+    e: CustomEvent<{ agentId?: string; displayName?: string; slug?: string }>
+  ): Promise<void> => {
+    const conv = this.v2Conversation;
+    const agentId = e.detail?.agentId;
+    if (!conv || conv.isDM || !agentId) return;
+    const convId = conv.conversationId || this._resolvedGroupConversationId;
+    if (!convId) {
+      showToast('Unable to remove participant: conversation ID unavailable.', 'danger');
+      return;
+    }
+    const result = await removeConversationAgentParticipant(convId, agentId);
+    if (!result.ok) {
+      showToast(result.errorMessage, 'danger');
+      return;
+    }
+    if (this.v2Conversation?.conversationKey !== conv.conversationKey) return;
+    if (this.v2ParticipantAgentIds) {
+      const next = new Set(this.v2ParticipantAgentIds);
+      next.delete(agentId);
+      this.v2ParticipantAgentIds = next;
+    }
+    const currentDefault = conv.defaultAgent || '';
+    const resolvedDefaultSlug = this.resolveDefaultAgentSlug(currentDefault);
+    const removedSlug = e.detail?.slug || '';
+    if (
+      currentDefault &&
+      (currentDefault === agentId ||
+        (removedSlug && (currentDefault === removedSlug || resolvedDefaultSlug === removedSlug)))
+    ) {
+      this.v2Conversation = { ...this.v2Conversation, defaultAgent: '' };
+    }
+    void this.loadConversationParticipants(this.v2Conversation);
   };
 
   /**
@@ -9028,12 +9103,18 @@ export class ScionPageChat extends LitElement {
     const seq = ++this._participantsLoadSeq;
     if (!conv || !conv.conversationKey) {
       this.v2ParticipantAgentIds = null;
+      this.v2CanRemoveParticipant = false;
+      this._resolvedGroupConversationId = '';
+      this._participantsLoadingKey = '';
       this._participantsLoadedForKey = '';
       return;
     }
     const targetKey = conv.conversationKey;
 
     if (conv.isDM) {
+      this.v2CanRemoveParticipant = false;
+      this._resolvedGroupConversationId = '';
+      this._participantsLoadingKey = '';
       if (conv.peerKind === 'agent' && conv.peerId) {
         this.v2ParticipantAgentIds = new Set([conv.peerId]);
         this._participantsLoadedForKey = targetKey;
@@ -9047,10 +9128,9 @@ export class ScionPageChat extends LitElement {
     }
 
     const isStale = (): boolean =>
-      seq !== this._participantsLoadSeq ||
-      !this.v2ShowOnlyParticipants ||
-      this.v2Conversation?.conversationKey !== targetKey;
+      seq !== this._participantsLoadSeq || this.v2Conversation?.conversationKey !== targetKey;
 
+    this._participantsLoadingKey = targetKey;
     try {
       let convId = conv.conversationId;
       if (!convId) {
@@ -9060,6 +9140,8 @@ export class ScionPageChat extends LitElement {
         if (isStale()) return;
         if (!topicRes.ok) {
           this.v2ParticipantAgentIds = null;
+          this.v2CanRemoveParticipant = false;
+          this._resolvedGroupConversationId = '';
           return;
         }
         const topicData = (await topicRes.json()) as { conversationId?: unknown };
@@ -9067,6 +9149,8 @@ export class ScionPageChat extends LitElement {
         convId = typeof topicData?.conversationId === 'string' ? topicData.conversationId : '';
         if (!convId) {
           this.v2ParticipantAgentIds = null;
+          this.v2CanRemoveParticipant = false;
+          this._resolvedGroupConversationId = '';
           return;
         }
       }
@@ -9077,6 +9161,8 @@ export class ScionPageChat extends LitElement {
       if (isStale()) return;
       if (!res.ok) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanRemoveParticipant = false;
+        this._resolvedGroupConversationId = '';
         return;
       }
       const data = (await res.json()) as {
@@ -9085,6 +9171,9 @@ export class ScionPageChat extends LitElement {
           principalId?: unknown;
           leftAt?: unknown;
         }>;
+        _capabilities?: {
+          actions?: unknown;
+        };
       } | null;
       if (isStale()) return;
       if (
@@ -9093,26 +9182,38 @@ export class ScionPageChat extends LitElement {
         (data.participants !== undefined && !Array.isArray(data.participants))
       ) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanRemoveParticipant = false;
+        this._resolvedGroupConversationId = '';
         return;
       }
 
+      const currentUserId = this.pageData?.user?.id || '';
       const agentIds = new Set<string>();
+      let currentUserIsParticipant = false;
       for (const p of data.participants ?? []) {
-        if (
-          p &&
-          p.principalKind === 'agent' &&
-          typeof p.principalId === 'string' &&
-          p.principalId &&
-          !p.leftAt
-        ) {
+        if (!p || p.leftAt || typeof p.principalId !== 'string' || !p.principalId) continue;
+        if (p.principalKind === 'agent') {
           agentIds.add(p.principalId);
+        } else if (p.principalKind === 'user' && currentUserId && p.principalId === currentUserId) {
+          currentUserIsParticipant = true;
         }
       }
+      const actions = Array.isArray(data._capabilities?.actions) ? data._capabilities.actions : [];
+      const hasRemoveCap = actions.includes('remove_participant');
+
+      this._resolvedGroupConversationId = convId;
       this.v2ParticipantAgentIds = agentIds;
+      this.v2CanRemoveParticipant = hasRemoveCap && currentUserIsParticipant;
       this._participantsLoadedForKey = targetKey;
     } catch {
       if (!isStale()) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanRemoveParticipant = false;
+        this._resolvedGroupConversationId = '';
+      }
+    } finally {
+      if (seq === this._participantsLoadSeq) {
+        this._participantsLoadingKey = '';
       }
     }
   }
