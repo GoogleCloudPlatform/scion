@@ -479,10 +479,10 @@ func TestFireCorePayloadValidatedBeforeAuthority(t *testing.T) {
 				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
 			},
 			{
-				name:       "wake true fails before authority",
+				name:       "wake true payload reaches authority resolution and refuses with exec refused",
 				payload:    `{"agentId":"a1","command":["true"],"wake":true}`,
-				wantStatus: hubfire.FireStatusFailed,
-				wantErr:    firepayload.ErrScheduledExecPayloadInvalid.Error(),
+				wantStatus: hubfire.FireStatusRefused,
+				wantErr:    execReasonRefused,
 			},
 			{
 				name:       "unknown field fails before authority",
