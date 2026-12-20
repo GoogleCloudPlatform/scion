@@ -2365,6 +2365,10 @@ func (r *ReadOnlyStore) GetMessage(p0 context.Context, p1 string) (*store.Messag
 	return r.inner.GetMessage(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetMessageByDelegateRequestKey(_ context.Context, _ string) (*store.Message, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetMessagePolicy(p0 context.Context, p1 string) (*store.MessagePolicy, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly

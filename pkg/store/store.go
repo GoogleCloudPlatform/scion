@@ -4652,6 +4652,11 @@ type MessageStore interface {
 	// Returns ErrNotFound if the message doesn't exist.
 	GetMessage(ctx context.Context, id string) (*Message, error)
 
+	// GetMessageByDelegateRequestKey returns the persisted message bound to
+	// an owner-scoped delegate request key ("<owner_user_id>:<request_id>").
+	// Returns ErrNotFound if no message exists for that key.
+	GetMessageByDelegateRequestKey(ctx context.Context, delegateRequestKey string) (*Message, error)
+
 	// GetMessagesByIDs retrieves messages by a list of IDs.
 	// Returns only messages that exist; missing IDs are silently skipped.
 	// The returned map is keyed by message ID.
