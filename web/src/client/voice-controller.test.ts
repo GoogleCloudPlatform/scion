@@ -37,9 +37,20 @@ import { requestVoiceMicOff } from './voice-events.js';
 
 class FakeMediaStreamTrack {
   stopped = false;
+  private listeners = new Map<string, Set<() => void>>();
   stop = vi.fn(() => {
     this.stopped = true;
   });
+  addEventListener(type: string, cb: () => void): void {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(cb);
+  }
+  removeEventListener(type: string, cb: () => void): void {
+    this.listeners.get(type)?.delete(cb);
+  }
+  dispatchEnded(): void {
+    for (const cb of this.listeners.get('ended') ?? []) cb();
+  }
 }
 
 class FakeMediaStream {
@@ -48,6 +59,9 @@ class FakeMediaStream {
     this.tracks = Array.from({ length: trackCount }, () => new FakeMediaStreamTrack());
   }
   getTracks(): FakeMediaStreamTrack[] {
+    return this.tracks;
+  }
+  getAudioTracks(): FakeMediaStreamTrack[] {
     return this.tracks;
   }
 }
@@ -511,5 +525,31 @@ describe('VoiceController', () => {
     } as unknown as VoiceControllerModule);
     await loadPromise;
     expect(teardownSpy).toHaveBeenCalledWith('account_teardown');
+  });
+
+  it('prevents concurrent getUserMedia calls while acquiring and cancels capture when the audio track ends', async () => {
+    const { controller, audio } = createHarness();
+    let acquireCount = 0;
+    let resolveFirst!: (stream: MediaStream) => void;
+    const stream = new FakeMediaStream(1);
+    audio.acquireImpl = () => {
+      acquireCount++;
+      return new Promise<MediaStream>((resolve) => {
+        resolveFirst = resolve;
+      });
+    };
+
+    const p1 = controller.beginPushToTalk();
+    const p2 = controller.beginPushToTalk();
+    expect(acquireCount).toBe(1);
+
+    resolveFirst(stream as unknown as MediaStream);
+    await Promise.all([p1, p2]);
+    expect(controller.getState().micState).toBe('sending');
+
+    // OS-level mic unplug / revocation fires track 'ended' -> cancels capture immediately
+    stream.tracks[0].dispatchEnded();
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(stream.tracks[0].stop).toHaveBeenCalledTimes(1);
   });
 });

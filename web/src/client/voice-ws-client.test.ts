@@ -312,4 +312,19 @@ describe('VoiceWSClient', () => {
     sock!.triggerClose(4404, 'disabled');
     expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ code: 4404, terminal: true }));
   });
+
+  it('returns the rejected readyPromise without unhandled rejection if wsFactory throws synchronously', async () => {
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          throw new Error('ws_init_failed');
+        },
+      }
+    );
+
+    await expect(client.connect()).rejects.toThrow('ws_init_failed');
+    expect(client.connectionState).toBe('disconnected');
+  });
 });

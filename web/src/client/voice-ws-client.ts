@@ -269,10 +269,11 @@ export class VoiceWSClient {
     this.lastCloseProtocolCode = undefined;
     this.setState('connecting');
 
-    this.readyPromise = new Promise<SessionReadyMessage>((resolve, reject) => {
+    const readyPromise = new Promise<SessionReadyMessage>((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
     });
+    this.readyPromise = readyPromise;
 
     const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
     let socket: WebSocket;
@@ -282,7 +283,7 @@ export class VoiceWSClient {
       const error = err instanceof Error ? err : new Error(String(err));
       this.failPendingReady(error);
       this.setState('disconnected');
-      return Promise.reject(error);
+      return readyPromise;
     }
 
     socket.binaryType = 'arraybuffer';

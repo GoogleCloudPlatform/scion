@@ -117,7 +117,9 @@ export class VoiceController {
 
   // Capture tracking
   private captureToken = 0;
+  private acquiringMic = false;
   private activeStream: MediaStream | null = null;
+  private detachTrackEndedListeners: Array<() => void> = [];
   private activeCaptureSession: VoiceAudioCaptureSession | null = null;
   private activeUtteranceId: string | null = null;
   private activeInputStreamId = 0;
@@ -213,10 +215,11 @@ export class VoiceController {
    * or focused button Space/Enter). Transitions Mic off -> On device -> Sending.
    */
   async beginPushToTalk(): Promise<void> {
-    if (this.micState !== 'mic_off') return;
+    if (this.micState !== 'mic_off' || this.acquiringMic) return;
 
     const token = ++this.captureToken;
     this.error = null;
+    this.acquiringMic = true;
 
     // Barge-in: flush active playback immediately when the user presses PTT.
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
@@ -228,6 +231,7 @@ export class VoiceController {
     try {
       stream = await this.audioEngine.acquireMicrophone();
     } catch (err) {
+      this.acquiringMic = false;
       if (token !== this.captureToken) return;
       const audioErr =
         err instanceof VoiceAudioError
@@ -243,6 +247,8 @@ export class VoiceController {
       return;
     }
 
+    this.acquiringMic = false;
+
     // Guard against cancellation/release/blur while getUserMedia was pending.
     if (token !== this.captureToken) {
       this.audioEngine.stopMediaStream(stream);
@@ -250,6 +256,7 @@ export class VoiceController {
     }
 
     this.activeStream = stream;
+    this.attachTrackEndedListeners(stream, token);
     this.micState = 'on_device';
     this.notify();
 
@@ -362,6 +369,8 @@ export class VoiceController {
 
     // Advance token first so any in-flight getUserMedia/worklet promise discards its stream.
     this.captureToken++;
+    this.acquiringMic = false;
+    this.clearTrackEndedListeners();
 
     const captureSession = this.activeCaptureSession;
     const stream = this.activeStream;
@@ -686,6 +695,35 @@ export class VoiceController {
       this.stopCapture('cancel', 'discard');
     }
   };
+
+  private attachTrackEndedListeners(stream: MediaStream, token: number): void {
+    this.clearTrackEndedListeners();
+    const tracks =
+      typeof stream.getAudioTracks === 'function'
+        ? stream.getAudioTracks()
+        : typeof stream.getTracks === 'function'
+          ? stream.getTracks()
+          : [];
+    for (const track of tracks) {
+      if (typeof track.addEventListener !== 'function') continue;
+      const onEnded = (): void => {
+        if (token === this.captureToken && this.micState !== 'mic_off') {
+          this.cancelActiveInput('focus_lost');
+        }
+      };
+      track.addEventListener('ended', onEnded);
+      this.detachTrackEndedListeners.push(() => {
+        track.removeEventListener?.('ended', onEnded);
+      });
+    }
+  }
+
+  private clearTrackEndedListeners(): void {
+    for (const detach of this.detachTrackEndedListeners) {
+      detach();
+    }
+    this.detachTrackEndedListeners = [];
+  }
 
   private attachGlobalListeners(): void {
     if (this.globalListenersAttached || typeof window === 'undefined') return;
