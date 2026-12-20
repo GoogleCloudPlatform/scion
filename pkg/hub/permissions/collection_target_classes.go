@@ -95,7 +95,7 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"project.create": {TargetClassKindHubResource}, "project.read": {},
 	"project.update": {}, "project.delete": {}, "project.manage": {},
 	"project.register": {}, "project.set_messaging_policy": {}, "project.clone": {}, "project.export": {}, "project.import": {},
-	"project.manage_message_policies": {}, "project.read_message_policies": {},
+	"project.manage_message_policies": {}, "project.read_message_policies": {}, "project.test_message_policies": {},
 	"project.manage_system_one_instances": {},
 	"system_one.evaluate":                 {},
 	"project.manage_visitors":             {}, "project.manage_pre_start_hooks": {}, "project.chat_post": {}, "project.trajectory.read": {}, "project.trajectory.force_delete": {}, "project.list": {TargetClassKindHubResource},

@@ -1026,9 +1026,9 @@ func TestProjectRoles_AttachAndPortAccessLockIn(t *testing.T) {
 	// R21/R19 added project.trajectory.force_delete (ptone/scion#9254);
 	// R22/R20 added trigger.react_as_agent (ptone/scion#12066).
 	revisions := map[string]int{
-		store.ProjectRoleOwner:  23,
-		store.ProjectRoleAdmin:  21,
-		store.ProjectRoleMember: 12,
+		store.ProjectRoleOwner:  24,
+		store.ProjectRoleAdmin:  22,
+		store.ProjectRoleMember: 13,
 	}
 	portAccess := map[string]bool{
 		store.ProjectRoleOwner: true,

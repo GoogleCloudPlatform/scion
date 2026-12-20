@@ -921,7 +921,7 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 	}
 
 	seq := 0
-	assertMatrix := func(t *testing.T, label string, call callFn, wantWriteOK, wantReadOK, wantManageOpsOK bool) {
+	assertMatrix := func(t *testing.T, label string, call callFn, wantWriteOK, wantReadOK, wantTestOK, wantDecisionsOK bool) {
 		t.Helper()
 		seq++
 		polName := "matrix-pol-" + strings.ReplaceAll(strings.ToLower(label), " ", "-") + "-" + string(rune('a'+(seq%20)))
@@ -950,21 +950,26 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, getRec.Code, "%s GET by ID must be 403: %s", label, getRec.Body.String())
 		}
 
-		// --- Decisions / test column ---
-		decRec := call(http.MethodGet, base+"/decisions", nil)
-		polDecRec := call(http.MethodGet, base+"/"+baseline.ID+"/decisions", nil)
+		// --- Test column (inline + stored dry-run) ---
 		inlineTestRec := call(http.MethodPost, base+"/test", testPayload)
 		storedTestRec := call(http.MethodPost, base+"/"+baseline.ID+"/test", storedTestPayload)
-		if wantManageOpsOK {
-			assert.Equal(t, http.StatusOK, decRec.Code, "%s GET decisions: %s", label, decRec.Body.String())
-			assert.Equal(t, http.StatusOK, polDecRec.Code, "%s GET policy decisions: %s", label, polDecRec.Body.String())
+		if wantTestOK {
 			assert.Equal(t, http.StatusOK, inlineTestRec.Code, "%s POST test: %s", label, inlineTestRec.Body.String())
 			assert.Equal(t, http.StatusOK, storedTestRec.Code, "%s POST policy test: %s", label, storedTestRec.Body.String())
 		} else {
-			assert.Equal(t, http.StatusForbidden, decRec.Code, "%s GET decisions must be 403: %s", label, decRec.Body.String())
-			assert.Equal(t, http.StatusForbidden, polDecRec.Code, "%s GET policy decisions must be 403: %s", label, polDecRec.Body.String())
 			assert.Equal(t, http.StatusForbidden, inlineTestRec.Code, "%s POST test must be 403: %s", label, inlineTestRec.Body.String())
 			assert.Equal(t, http.StatusForbidden, storedTestRec.Code, "%s POST policy test must be 403: %s", label, storedTestRec.Body.String())
+		}
+
+		// --- Decisions column ---
+		decRec := call(http.MethodGet, base+"/decisions", nil)
+		polDecRec := call(http.MethodGet, base+"/"+baseline.ID+"/decisions", nil)
+		if wantDecisionsOK {
+			assert.Equal(t, http.StatusOK, decRec.Code, "%s GET decisions: %s", label, decRec.Body.String())
+			assert.Equal(t, http.StatusOK, polDecRec.Code, "%s GET policy decisions: %s", label, polDecRec.Body.String())
+		} else {
+			assert.Equal(t, http.StatusForbidden, decRec.Code, "%s GET decisions must be 403: %s", label, decRec.Body.String())
+			assert.Equal(t, http.StatusForbidden, polDecRec.Code, "%s GET policy decisions must be 403: %s", label, polDecRec.Body.String())
 		}
 
 		// --- Write column (create, patch, delete) ---
@@ -993,62 +998,70 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		}
 	}
 
-	// Row 1: Owner or admin, interactive session -> allow / allow / allow.
+	// Row 1: Owner or admin, interactive session -> allow / allow / allow / allow.
 	t.Run("owner and admin interactive sessions", func(t *testing.T) {
-		assertMatrix(t, "owner-session", sessionCaller(f.owner, "member"), true, true, true)
-		assertMatrix(t, "admin-session", sessionCaller(admin, "member"), true, true, true)
+		assertMatrix(t, "owner-session", sessionCaller(f.owner, "member"), true, true, true, true)
+		assertMatrix(t, "admin-session", sessionCaller(admin, "member"), true, true, true, true)
 	})
 
-	// Row 2: Owner or admin, dev credential (workstation hub) -> allow / allow / allow.
+	// Row 2: Owner or admin, dev credential (workstation hub) -> allow / allow / allow / allow.
 	t.Run("owner and admin dev credentials", func(t *testing.T) {
-		assertMatrix(t, "owner-dev", devCaller(f.owner, "member"), true, true, true)
-		assertMatrix(t, "admin-dev", devCaller(admin, "member"), true, true, true)
+		assertMatrix(t, "owner-dev", devCaller(f.owner, "member"), true, true, true, true)
+		assertMatrix(t, "admin-dev", devCaller(admin, "member"), true, true, true, true)
 
 		// Also verify the workstation DevUser struct itself.
 		projectOpsGrant(t, f.s, DevUserID, f.project, store.ProjectRoleOwner)
 		devUser := NewDevUser(DevUserConfig{Username: "workstation-dev", Email: "dev@localhost"})
 		assertMatrix(t, "workstation-devuser", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, devUser, CredentialContext{Kind: CredentialKindDev, ID: "dev-tok"}, method, path, body)
-		}, true, true, true)
+		}, true, true, true, true)
 	})
 
 	// Row 3: Owner or admin UAT with project:manage_message_policies (project or hub boundary)
-	// -> allow / allow (manage satisfies read!) / allow; and with project:read_message_policies
-	// only -> 403 / allow / 403.
-	t.Run("owner and admin scoped UATs with manage or read selectors", func(t *testing.T) {
+	// -> allow / allow (manage satisfies read & test!) / allow / allow;
+	// with project:test_message_policies only -> 403 / 403 / allow / 403;
+	// with project:read_message_policies only -> 403 / allow / 403 / 403.
+	t.Run("owner and admin scoped UATs with manage test or read selectors", func(t *testing.T) {
 		for _, boundary := range []TokenBoundary{projectBoundary(f.project), hubBoundary()} {
 			ownerManageTok := projectOpsMint(t, f.srv, f.owner, boundary, "project:manage_message_policies")
-			assertMatrix(t, "owner-uat-manage-"+string(boundary.Kind), tokenCaller(ownerManageTok), true, true, true)
+			assertMatrix(t, "owner-uat-manage-"+string(boundary.Kind), tokenCaller(ownerManageTok), true, true, true, true)
 
 			adminManageTok := projectOpsMint(t, f.srv, admin, boundary, "project:manage_message_policies")
-			assertMatrix(t, "admin-uat-manage-"+string(boundary.Kind), tokenCaller(adminManageTok), true, true, true)
+			assertMatrix(t, "admin-uat-manage-"+string(boundary.Kind), tokenCaller(adminManageTok), true, true, true, true)
+
+			ownerTestTok := projectOpsMint(t, f.srv, f.owner, boundary, "project:test_message_policies")
+			assertMatrix(t, "owner-uat-test-"+string(boundary.Kind), tokenCaller(ownerTestTok), false, false, true, false)
 
 			ownerReadTok := projectOpsMint(t, f.srv, f.owner, boundary, "project:read_message_policies")
-			assertMatrix(t, "owner-uat-read-"+string(boundary.Kind), tokenCaller(ownerReadTok), false, true, false)
+			assertMatrix(t, "owner-uat-read-"+string(boundary.Kind), tokenCaller(ownerReadTok), false, true, false, false)
 		}
 	})
 
 	// Row 4: Owner or admin UAT without the selector, or bounded to another project -> 403.
 	t.Run("owner UAT without selector or with other-project boundary", func(t *testing.T) {
 		noSelectorTok := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.project), "project:read", "project:manage")
-		assertMatrix(t, "owner-uat-no-selector", tokenCaller(noSelectorTok), false, false, false)
+		assertMatrix(t, "owner-uat-no-selector", tokenCaller(noSelectorTok), false, false, false, false)
 
 		otherProjManageTok := projectOpsMint(t, f.srv, f.owner, projectBoundary(f.otherProject),
-			"project:manage_message_policies", "project:read_message_policies")
-		assertMatrix(t, "owner-uat-other-project", tokenCaller(otherProjManageTok), false, false, false)
+			"project:manage_message_policies", "project:read_message_policies", "project:test_message_policies")
+		assertMatrix(t, "owner-uat-other-project", tokenCaller(otherProjManageTok), false, false, false, false)
 	})
 
-	// Row 5 & Row 6: Project member (any user credential) and viewer -> 403 / allow / 403;
-	// non-member -> 403 / 403 / 403.
+	// Row 5 & Row 6: Project member (session/dev) -> 403 / allow / allow / 403;
+	// viewer -> 403 / allow / 403 / 403 (viewers cannot test or mint test selector);
+	// non-member -> 403 across all columns.
 	t.Run("member viewer and non-member", func(t *testing.T) {
-		assertMatrix(t, "member-session", sessionCaller(member, "member"), false, true, false)
-		assertMatrix(t, "member-dev", devCaller(member, "member"), false, true, false)
+		assertMatrix(t, "member-session", sessionCaller(member, "member"), false, true, true, false)
+		assertMatrix(t, "member-dev", devCaller(member, "member"), false, true, true, false)
 
 		memberReadTok := projectOpsMint(t, f.srv, member, projectBoundary(f.project), "project:read_message_policies")
-		assertMatrix(t, "member-uat-read", tokenCaller(memberReadTok), false, true, false)
+		assertMatrix(t, "member-uat-read", tokenCaller(memberReadTok), false, true, false, false)
+
+		memberTestTok := projectOpsMint(t, f.srv, member, projectBoundary(f.project), "project:test_message_policies")
+		assertMatrix(t, "member-uat-test", tokenCaller(memberTestTok), false, false, true, false)
 
 		memberNoSelTok := projectOpsMint(t, f.srv, member, projectBoundary(f.project), "project:read")
-		assertMatrix(t, "member-uat-no-selector", tokenCaller(memberNoSelTok), false, false, false)
+		assertMatrix(t, "member-uat-no-selector", tokenCaller(memberNoSelTok), false, false, false, false)
 
 		// Member cannot mint project:manage_message_policies.
 		_, _, mintErr := f.srv.uatService.CreateTokenWithParams(rs4MintContext(member), CreateTokenParams{
@@ -1060,8 +1073,8 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		assert.Error(t, mintErr, "member must not be able to mint project:manage_message_policies")
 
 		// Defense-in-depth: even if a non-owner/non-admin holds a custom role
-		// granting project.manage_message_policies, messagePolicyOwnerOrAdminRule
-		// still denies Write and Decisions/test with 403.
+		// granting project.manage_message_policies (without project.test_message_policies),
+		// messagePolicyOwnerOrAdminRule still denies Write, Test, and Decisions with 403.
 		customRoleID := tid("mph-custom-role")
 		_, err := f.s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID:          customRoleID,
@@ -1081,22 +1094,39 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 			ScopeID:          f.project,
 		})
 		require.NoError(t, err)
-		assertMatrix(t, "custom-role-not-owner-admin", sessionCaller(customHolder, "member"), false, true, false)
+		assertMatrix(t, "custom-role-not-owner-admin", sessionCaller(customHolder, "member"), false, true, false, false)
 
-		assertMatrix(t, "viewer-session", sessionCaller(viewer, "member"), false, true, false)
+		assertMatrix(t, "viewer-session", sessionCaller(viewer, "member"), false, true, false, false)
 		viewerReadTok := projectOpsMint(t, f.srv, viewer, projectBoundary(f.project), "project:read_message_policies")
-		assertMatrix(t, "viewer-uat-read", tokenCaller(viewerReadTok), false, true, false)
+		assertMatrix(t, "viewer-uat-read", tokenCaller(viewerReadTok), false, true, false, false)
 
-		assertMatrix(t, "outsider-session", sessionCaller(nonMember, "member"), false, false, false)
+		// Viewer cannot mint project:test_message_policies.
+		_, _, viewerMintErr := f.srv.uatService.CreateTokenWithParams(rs4MintContext(viewer), CreateTokenParams{
+			UserID:   viewer,
+			Name:     "viewer-illegal-test",
+			Boundary: projectBoundary(f.project),
+			Scopes:   []string{"project:test_message_policies"},
+		})
+		assert.Error(t, viewerMintErr, "viewer must not be able to mint project:test_message_policies")
+
+		assertMatrix(t, "outsider-session", sessionCaller(nonMember, "member"), false, false, false, false)
 	})
 
-	// Row 7: Agent of the project (own credential) -> 403 / allow / 403;
-	// cross-project agent and scope-less agent -> 403 / 403 / 403.
+	// Row 7: Agent of the project (own credential with project:read) -> 403 / allow / allow / 403;
+	// cross-project agent and scope-less agent -> 403 across all columns.
 	t.Run("project agent own credential vs cross-project or missing scope", func(t *testing.T) {
 		projAgentIdent := dcAgentIdentity(f.projectAgent, f.project, AgentRoleBaseline)
 		assertMatrix(t, "project-agent-own-jwt", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, projAgentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ajwt-1"}, method, path, body)
-		}, false, true, false)
+		}, false, true, true, false)
+
+		// Verify pure dry-run: agent /test calls stored zero decision rows and no extra policies.
+		decList, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{ProjectID: f.project})
+		require.NoError(t, err)
+		assert.Empty(t, decList.Items, "agent dry-run /test must not persist any decision rows")
+		polList, err := f.s.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: f.project})
+		require.NoError(t, err)
+		assert.Len(t, polList.Items, 1, "agent dry-run /test must not persist any message policy rows")
 
 		noScopeClaims := &AgentTokenClaims{
 			ProjectID: f.project,
@@ -1106,12 +1136,12 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		noScopeAgentIdent := &agentIdentityWrapper{noScopeClaims}
 		assertMatrix(t, "project-agent-without-project-read", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, noScopeAgentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ajwt-noscope"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		crossAgentIdent := dcAgentIdentity(f.otherAgent, f.otherProject, AgentRoleBaseline)
 		assertMatrix(t, "other-project-agent", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, crossAgentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ajwt-other"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 	})
 
 	// Row 8: Agent-delegated credential, broker / broker on-behalf-of,
@@ -1120,7 +1150,7 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		delegated := NewDelegatedAgentIdentity(
 			&store.AgentDelegatedCredential{
 				ID:                   "dcred-1",
-				CeilingPermissionIDs: []string{"project.read_message_policies", "project.manage_message_policies"},
+				CeilingPermissionIDs: []string{"project.read_message_policies", "project.test_message_policies", "project.manage_message_policies"},
 			},
 			&store.AgentDelegationGrant{
 				ID:             "grant-1",
@@ -1131,31 +1161,31 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		)
 		assertMatrix(t, "agent-delegated", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, delegated, CredentialContext{Kind: CredentialKindDelegatedAgent, ID: "dcred-1"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		brokerIdent := NewBrokerIdentity(tid("mph-broker"))
 		assertMatrix(t, "broker-direct", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, brokerIdent, CredentialContext{Kind: CredentialKindBroker, ID: "brk-1"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		ownerUser := NewAuthenticatedUser(f.owner, f.owner+"@test.com", f.owner, "member", string(ClientTypeAPI))
 		assertMatrix(t, "broker-on-behalf-of-owner", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, ownerUser, CredentialContext{Kind: CredentialKindBroker, ID: "brk-obo"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		assertMatrix(t, "hub-delivery", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, ownerUser, CredentialContext{Kind: CredentialKindHubDelivery, ID: "hdel-1"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		fedUser := NewFederatedUserIdentity("https://issuer.example", "fed-sub", f.owner+"@test.com", "Fed Owner", "admin", nil)
 		assertMatrix(t, "federated-user", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, fedUser, CredentialContext{Kind: CredentialKindFederation, ID: "fed-1"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		fedAgent := NewFederatedAgentIdentity("https://issuer.example", f.projectAgent, f.project, "mph-agent", f.owner, nil, nil)
 		assertMatrix(t, "federated-agent", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, fedAgent, CredentialContext{Kind: CredentialKindFederation, ID: "fed-ag"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 
 		issuer := "https://issuer.example"
 		visEmail := "visitor@example.com"
@@ -1175,18 +1205,18 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		visitorIdent := NewVisitorIdentity(visUser.ID, issuer, "vis-sub", visEmail, "Visitor")
 		assertMatrix(t, "visitor", func(method, path string, body any) *httptest.ResponseRecorder {
 			return mphIdentityDo(t, f.srv, visitorIdent, CredentialContext{Kind: CredentialKindFederation, ID: "vis-1"}, method, path, body)
-		}, false, false, false)
+		}, false, false, false, false)
 	})
 
-	// Row 9: Unscoped local Hub admin (both super-admin and hub-admin) -> allow / allow / allow.
+	// Row 9: Unscoped local Hub admin (both super-admin and hub-admin) -> allow / allow / allow / allow.
 	t.Run("unscoped local hub admins", func(t *testing.T) {
-		assertMatrix(t, "local-super-admin", sessionCaller(localSuperAdmin, store.UserRoleAdmin), true, true, true)
-		assertMatrix(t, "local-hub-admin", sessionCaller(localHubAdmin, "member"), true, true, true)
+		assertMatrix(t, "local-super-admin", sessionCaller(localSuperAdmin, store.UserRoleAdmin), true, true, true, true)
+		assertMatrix(t, "local-hub-admin", sessionCaller(localHubAdmin, "member"), true, true, true, true)
 	})
 
 	// Unauthenticated (nil identity) -> 401; unsupported HTTP methods with
 	// experiment ON -> 405; and UAT scope listing (`hub token scopes`) exposes
-	// both selectors with accurate per-caller eligibility.
+	// all three selectors with accurate per-caller eligibility.
 	t.Run("unauthenticated 401 unsupported method 405 and token scopes listing", func(t *testing.T) {
 		unauthRec := mphIdentityDo(t, f.srv, nil, CredentialContext{}, http.MethodGet, base, nil)
 		assert.Equal(t, http.StatusUnauthorized, unauthRec.Code)
@@ -1216,12 +1246,14 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 		}
 		assert.Contains(t, pickerScopes, "project:manage_message_policies")
 		assert.Contains(t, pickerScopes, "project:read_message_policies")
+		assert.Contains(t, pickerScopes, "project:test_message_policies")
 
 		ownerScopesRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet,
 			"/api/v1/auth/scopes?boundary=project&projectId="+f.project, nil)
 		require.Equal(t, http.StatusOK, ownerScopesRec.Code, ownerScopesRec.Body.String())
 		assert.Contains(t, ownerScopesRec.Body.String(), `"project:manage_message_policies"`)
 		assert.Contains(t, ownerScopesRec.Body.String(), `"project:read_message_policies"`)
+		assert.Contains(t, ownerScopesRec.Body.String(), `"project:test_message_policies"`)
 	})
 }
 

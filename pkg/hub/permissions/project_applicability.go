@@ -58,7 +58,7 @@ var ProjectTargetApplicability = map[string]bool{
 	"project.create": false, "project.read": true, "project.update": true,
 	"project.delete": true, "project.manage": true, "project.register": false,
 	"project.set_messaging_policy": true, "project.clone": false, "project.export": false, "project.import": false, "project.list": false,
-	"project.manage_message_policies": true, "project.read_message_policies": true,
+	"project.manage_message_policies": true, "project.read_message_policies": true, "project.test_message_policies": true,
 	"project.manage_system_one_instances": true,
 	"system_one.evaluate":                 true,
 	"project.manage_visitors":             true, "project.manage_pre_start_hooks": true,
@@ -267,7 +267,7 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	"agent.update": {BoundaryKindProject, BoundaryKindHub}, "agent.stop_all": {BoundaryKindProject, BoundaryKindHub}, "agent.set_message_mode": {BoundaryKindProject, BoundaryKindHub},
 	"project.read": {BoundaryKindProject, BoundaryKindHub}, "project.update": {BoundaryKindProject, BoundaryKindHub},
 	"project.manage": {BoundaryKindProject, BoundaryKindHub}, "project.clone": {BoundaryKindProject, BoundaryKindHub}, "project.export": {BoundaryKindProject, BoundaryKindHub}, "project.import": {BoundaryKindHub}, "project.set_messaging_policy": {BoundaryKindProject, BoundaryKindHub},
-	"project.manage_message_policies": {BoundaryKindProject, BoundaryKindHub}, "project.read_message_policies": {BoundaryKindProject, BoundaryKindHub},
+	"project.manage_message_policies": {BoundaryKindProject, BoundaryKindHub}, "project.read_message_policies": {BoundaryKindProject, BoundaryKindHub}, "project.test_message_policies": {BoundaryKindProject, BoundaryKindHub},
 	"project.manage_system_one_instances": {BoundaryKindProject, BoundaryKindHub},
 	"system_one.evaluate":                 {BoundaryKindProject, BoundaryKindHub},
 	// project.chat_post's selector targets an existing project, like
@@ -484,7 +484,7 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	// ProjectTargetApplicability) even though it is mintable.
 	"project.read": {TargetClassKindProjectScoped}, "project.update": {TargetClassKindProjectScoped},
 	"project.manage": {TargetClassKindProjectScoped}, "project.clone": {TargetClassKindHubResource}, "project.export": {TargetClassKindHubResource}, "project.import": {TargetClassKindHubResource}, "project.set_messaging_policy": {TargetClassKindProjectScoped},
-	"project.manage_message_policies": {TargetClassKindProjectScoped}, "project.read_message_policies": {TargetClassKindProjectScoped},
+	"project.manage_message_policies": {TargetClassKindProjectScoped}, "project.read_message_policies": {TargetClassKindProjectScoped}, "project.test_message_policies": {TargetClassKindProjectScoped},
 	"project.manage_system_one_instances": {TargetClassKindProjectScoped},
 	"system_one.evaluate":                 {TargetClassKindProjectScoped},
 	// project.chat_post targets an existing project's chat threads.

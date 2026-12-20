@@ -377,14 +377,15 @@ var agentAllowed = map[string]bool{
 	// Jira architecture §3.8): human-mode only; the project Jira trigger settings
 	// route denies agent identities.
 
-	// Project message policy read-only inspection (ptone/scion#8047,
-	// maintainer decision m1-agent-cli v1): agents may inspect active project
-	// policies with list and get. Authoring, deletion, dry-run testing, and
-	// decision log queries (create, delete, test, decisions) are deliberately
-	// absent and remain human-mode only.
+	// Project message policy read-only inspection and dry-run testing
+	// (ptone/scion#8047, ptone/scion#12076): agents may inspect active project
+	// policies with list and get and dry-run evaluate with test (stores
+	// nothing). Authoring, deletion, and decision log queries (create, update,
+	// delete, decisions) are deliberately absent and remain human-mode only.
 	"message-policy":      true,
 	"message-policy.list": true,
 	"message-policy.get":  true,
+	"message-policy.test": true,
 
 	// Standalone System One evaluation (ptone/scion#10138, ptone/scion#10139, D7(a)):
 	// Hub enforces hub.system_one_evaluate, project opt-in, and project isolation.

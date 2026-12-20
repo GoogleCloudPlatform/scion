@@ -786,9 +786,10 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 	assert.NotContains(t, legacyOut, "System One Rule:")
 	assert.Contains(t, legacyOut, "Steps (1):")
 
-	// 8. Agent mode keeps message-policy.update hidden (only list and get allowed).
+	// 8. Agent mode keeps message-policy.update hidden (list, get, and test allowed).
 	assert.False(t, agentAllowed["message-policy.update"])
 	assert.True(t, agentAllowed["message-policy"])
 	assert.True(t, agentAllowed["message-policy.list"])
 	assert.True(t, agentAllowed["message-policy.get"])
+	assert.True(t, agentAllowed["message-policy.test"])
 }

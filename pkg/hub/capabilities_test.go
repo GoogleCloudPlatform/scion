@@ -980,12 +980,14 @@ func TestProjectCapabilities_MessagePolicyAndSystemOneActions(t *testing.T) {
 	const (
 		actionManagePolicies = "manage_message_policies"
 		actionReadPolicies   = "read_message_policies"
+		actionTestPolicies   = "test_message_policies"
 		actionManageS1       = "manage_system_one_instances"
 	)
 
 	// Pin the exact action names on ResourceActions["project"].
 	assert.Contains(t, authz.ResourceActions["project"], Action(actionManagePolicies))
 	assert.Contains(t, authz.ResourceActions["project"], Action(actionReadPolicies))
+	assert.Contains(t, authz.ResourceActions["project"], Action(actionTestPolicies))
 	assert.Contains(t, authz.ResourceActions["project"], Action(actionManageS1))
 
 	srv, s := testServer(t)
@@ -1014,28 +1016,28 @@ func TestProjectCapabilities_MessagePolicyAndSystemOneActions(t *testing.T) {
 			userID:      tid("mp-cap-owner"),
 			email:       "mp-cap-owner@example.com",
 			projectRole: store.ProjectRoleOwner,
-			wantActions: []string{actionManagePolicies, actionReadPolicies, actionManageS1},
+			wantActions: []string{actionManagePolicies, actionReadPolicies, actionTestPolicies, actionManageS1},
 		},
 		{
 			name:        "project-admin",
 			userID:      tid("mp-cap-admin"),
 			email:       "mp-cap-admin@example.com",
 			projectRole: store.ProjectRoleAdmin,
-			wantActions: []string{actionManagePolicies, actionReadPolicies, actionManageS1},
+			wantActions: []string{actionManagePolicies, actionReadPolicies, actionTestPolicies, actionManageS1},
 		},
 		{
 			name:        "hub-admin",
 			userID:      tid("mp-cap-hubadmin"),
 			email:       "mp-cap-hubadmin@example.com",
 			systemRole:  store.SystemRoleHubAdmin,
-			wantActions: []string{actionManagePolicies, actionReadPolicies, actionManageS1},
+			wantActions: []string{actionManagePolicies, actionReadPolicies, actionTestPolicies, actionManageS1},
 		},
 		{
 			name:         "project-member",
 			userID:       tid("mp-cap-member"),
 			email:        "mp-cap-member@example.com",
 			projectRole:  store.ProjectRoleMember,
-			wantActions:  []string{actionReadPolicies},
+			wantActions:  []string{actionReadPolicies, actionTestPolicies},
 			forbidAction: []string{actionManagePolicies, actionManageS1},
 		},
 		{
@@ -1044,7 +1046,7 @@ func TestProjectCapabilities_MessagePolicyAndSystemOneActions(t *testing.T) {
 			email:        "mp-cap-viewer@example.com",
 			projectRole:  store.ProjectRoleViewer,
 			wantActions:  []string{actionReadPolicies},
-			forbidAction: []string{actionManagePolicies, actionManageS1},
+			forbidAction: []string{actionManagePolicies, actionTestPolicies, actionManageS1},
 		},
 	}
 
