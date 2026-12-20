@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=543   # 534 (prior) + 9 (ptone/scion#12015: unconditional hub.extraEnv refusal of SCION_SERVER_SESSION_SECRET and SESSION_SECRET via valueFrom, mixed case, both auth modes, positive twin).
+EXPECTED_TOTAL=544   # 543 (prior) + 1 (ptone/scion#12240: minimal kube-system ClusterRole rule when listAllNamespaces=false).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -1036,15 +1036,15 @@ echo "== agents.imageRegistry is required for the in-process broker =="
 # replacement. Not checked under config.existingSecret. BASE carries a
 # registry, so each row clears it first.
 reject "no registry anywhere" "agents.imageRegistry is required" --set agents.imageRegistry=
-reject "registry only on a profile that is not active" "agents.imageRegistry is required" \
+reject "top-level profiles refused in config.extra" "must not carry top-level profiles" \
   --set agents.imageRegistry= --set config.extra.profiles.other.image_registry=example.invalid/agents
 reject "SCION_IMAGE_REGISTRY with an empty value" "to an empty value" \
   --set agents.imageRegistry= --set 'hub.extraEnv[0].name=SCION_IMAGE_REGISTRY' --set-string 'hub.extraEnv[0].value='
 accept "agents.imageRegistry set"
 accept "top-level image_registry through config.extra" \
   --set agents.imageRegistry= --set config.extra.image_registry=example.invalid/agents
-accept "active-profile image_registry through config.extra" \
-  --set agents.imageRegistry= --set config.extra.profiles.default.image_registry=example.invalid/agents
+reject "top-level active_profile refused in config.extra" "must not carry top-level active_profile" \
+  --set config.extra.active_profile=default
 accept "SCION_IMAGE_REGISTRY through hub.extraEnv" \
   --set agents.imageRegistry= --set 'hub.extraEnv[0].name=SCION_IMAGE_REGISTRY' --set 'hub.extraEnv[0].value=example.invalid/agents'
 reject "SCION_MAINTENANCE_IMAGE_REGISTRY through hub.extraEnv valueFrom as the only source" "now applies only to maintenance image builds" \
@@ -1080,16 +1080,14 @@ reject "non-empty literal SCION_MAINTENANCE_IMAGE_REGISTRY as the only source" "
 accept "SCION_IMAGE_REGISTRY valueFrom alongside agents.imageRegistry" \
   --set 'hub.extraEnv[0].name=SCION_IMAGE_REGISTRY' \
   --set 'hub.extraEnv[0].valueFrom.configMapKeyRef.name=registry' --set 'hub.extraEnv[0].valueFrom.configMapKeyRef.key=prefix'
-# SCION_ACTIVE_PROFILE overrides active_profile. The first row was a false
-# refusal (the hub would resolve profiles.other), the second a false accept
-# (the hub would resolve no registry); both are now one refusal.
-reject "SCION_ACTIVE_PROFILE naming a profile that has a registry" "may not set SCION_ACTIVE_PROFILE" \
-  --set agents.imageRegistry= --set config.extra.profiles.other.image_registry=example.invalid/agents \
+# SCION_ACTIVE_PROFILE is refused in every form because hosted profiles are
+# retired in favor of flat server.broker.instances.
+reject "SCION_ACTIVE_PROFILE literal with registry cleared" "may not set SCION_ACTIVE_PROFILE" \
+  --set agents.imageRegistry= \
   --set 'hub.extraEnv[0].name=SCION_ACTIVE_PROFILE' --set 'hub.extraEnv[0].value=other'
-reject "SCION_ACTIVE_PROFILE moving off the profile that has a registry" "may not set SCION_ACTIVE_PROFILE" \
-  --set agents.imageRegistry= --set config.extra.profiles.default.image_registry=example.invalid/agents \
+reject "SCION_ACTIVE_PROFILE literal alongside agents.imageRegistry" "may not set SCION_ACTIVE_PROFILE" \
   --set 'hub.extraEnv[0].name=SCION_ACTIVE_PROFILE' --set 'hub.extraEnv[0].value=other'
-reject "SCION_ACTIVE_PROFILE through valueFrom" "active_profile through config.extra" \
+reject "SCION_ACTIVE_PROFILE through valueFrom" "hosted profiles (active_profile, profiles, runtimes) are retired" \
   --set 'hub.extraEnv[0].name=SCION_ACTIVE_PROFILE' \
   --set 'hub.extraEnv[0].valueFrom.configMapKeyRef.name=profile' --set 'hub.extraEnv[0].valueFrom.configMapKeyRef.key=name'
 accept "a name that only begins with SCION_ACTIVE_PROFILE" \
@@ -1788,9 +1786,9 @@ fi
 unset _nd
 
 echo "== runtime.gke =="
-# runtimes.kubernetes.gke was hardcoded true; runtime.gke keeps that default and
-# makes false reachable. The chart writes the key, so config.extra stays refused.
-reject "config.extra overriding runtimes.kubernetes.gke" "config.extra overwrites runtimes.kubernetes.gke" \
+# server.broker.instances[0].runtime_target.gke defaults to true and can be set
+# to false via runtime.gke; retired top-level runtimes in config.extra is refused.
+reject "config.extra setting retired top-level runtimes" "must not carry top-level runtimes" \
   --set config.extra.runtimes.kubernetes.gke=false
 reject "gke false with config.existingSecret" "inline settings values (runtime.gke)" \
   --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned --set runtime.gke=false
@@ -1806,9 +1804,9 @@ _gt="$(render --show-only templates/secret-settings.yaml)"
 if ! printf '%s\n' "$_gf" | grep -q '^kind: Secret$' || ! printf '%s\n' "$_gt" | grep -q '^kind: Secret$'; then
   echo "FAIL  runtime.gke shape: a render produced no settings Secret, so nothing was inspected"
   failed=$((failed + 1))
-elif printf '%s\n' "$_gf" | grep -A1 -E '^      kubernetes:$' | grep -qE '^        gke: false$' \
-  && printf '%s\n' "$_gt" | grep -A1 -E '^      kubernetes:$' | grep -qE '^        gke: true$'; then
-  echo "ok    runtime.gke=false renders runtimes.kubernetes.gke: false; the default renders true"
+elif printf '%s\n' "$_gf" | grep -A3 -E '^          runtime_target:$' | grep -qE '^            gke: false$' \
+  && printf '%s\n' "$_gt" | grep -A3 -E '^          runtime_target:$' | grep -qE '^            gke: true$'; then
+  echo "ok    runtime.gke=false renders server.broker.instances[0].runtime_target.gke: false; the default renders true"
 else
   echo "FAIL  runtime.gke shape: false did not render gke: false, or the default did not render gke: true"
   failed=$((failed + 1))
@@ -1907,17 +1905,17 @@ _kn_b="$(printf '%s\n' "$_fn_b" | _kind_names)"
 _kn_a_n="$(printf '%s\n' "$_kn_a" | grep -c '/' || true)"
 _kn_b_n="$(printf '%s\n' "$_kn_b" | grep -c '/' || true)"
 _kn_union_n="$(printf '%s\n%s\n' "$_kn_a" "$_kn_b" | grep '/' | sort -u | wc -l | tr -d ' ')"
-if [ "$_rc_fn_a" -ne 0 ] || [ "$_rc_fn_b" -ne 0 ] || [ "$_kn_a_n" -ne 8 ] || [ "$_kn_b_n" -ne 8 ]; then
+if [ "$_rc_fn_a" -ne 0 ] || [ "$_rc_fn_b" -ne 0 ] || [ "$_kn_a_n" -ne 10 ] || [ "$_kn_b_n" -ne 10 ]; then
   echo "FAIL  fullname two-release render failed or missed manifests (rc=${_rc_fn_a}/${_rc_fn_b}, counts=${_kn_a_n}/${_kn_b_n})"
   failed=$((failed + 1))
-elif [ "$_kn_union_n" -eq 16 ] \
+elif [ "$_kn_union_n" -eq 20 ] \
      && printf '%s\n' "$_kn_a" | grep -qxF "Deployment/prod-scion-hub" \
      && printf '%s\n' "$_kn_a" | grep -qxF "Secret/prod-scion-hub-session" \
      && printf '%s\n' "$_kn_b" | grep -qxF "Deployment/prod-scion-hub-scion-hub" \
      && printf '%s\n' "$_kn_b" | grep -qxF "Secret/prod-scion-hub-scion-hub-session"; then
-  echo "ok    fullname: 'prod' and 'prod-scion-hub' in one namespace render 16/16 disjoint Kind/name pairs"
+  echo "ok    fullname: 'prod' and 'prod-scion-hub' in one namespace render 20/20 disjoint Kind/name pairs"
 else
-  echo "FAIL  fullname: 'prod' and 'prod-scion-hub' share object names (distinct=${_kn_union_n}/16)"
+  echo "FAIL  fullname: 'prod' and 'prod-scion-hub' share object names (distinct=${_kn_union_n}/20)"
   failed=$((failed + 1))
 fi
 
@@ -1986,7 +1984,7 @@ fi
 executed=$((executed + 1))
 _fo_out="$("$HELM" template prod-scion-hub "$CHART" "${BASE[@]}" -n scion-system --set fullnameOverride=prod-scion-hub 2>&1)"; _fo_rc=$?
 _fo_kn="$(printf '%s\n' "$_fo_out" | _kind_names)"
-if [ "$_fo_rc" -eq 0 ] && [ "$_fo_kn" = "$_kn_a" ] && [ "$_kn_a_n" -eq 8 ]; then
+if [ "$_fo_rc" -eq 0 ] && [ "$_fo_kn" = "$_kn_a" ] && [ "$_kn_a_n" -eq 10 ]; then
   echo "ok    fullnameOverride=prod-scion-hub keeps every pre-fix object name on upgrade"
 else
   echo "FAIL  fullnameOverride=prod-scion-hub did not preserve pre-fix object names (rc=${_fo_rc})"
@@ -2673,8 +2671,8 @@ reject "sharedDirStorageClass invalid name, template layer" "not a valid Kuberne
   --skip-schema-validation --set-string runtime.sharedDirStorageClass=Bad_Name
 reject "sharedDirStorageClass non-string, template layer" 'runtime.sharedDirStorageClass is "123"; it must be a string' \
   --skip-schema-validation --set runtime.sharedDirStorageClass=123
-reject "config.extra overriding runtimes.kubernetes.shared_dir_storage_class when runtime.sharedDirStorageClass set" \
-  "config.extra overwrites runtimes.kubernetes.shared_dir_storage_class" \
+reject "config.extra setting retired top-level runtimes alongside runtime.sharedDirStorageClass" \
+  "must not carry top-level runtimes" \
   --set-string runtime.sharedDirStorageClass=standard-rwx \
   --set-string config.extra.runtimes.kubernetes.shared_dir_storage_class=other-rwx
 
@@ -2696,9 +2694,9 @@ _sd_sc="$(render --set-string runtime.sharedDirStorageClass=standard-rwx --show-
 if ! printf '%s\n' "$_sd_sc" | grep -qE '^kind: Secret$'; then
   echo "FAIL  runtime.sharedDirStorageClass shape: render produced no settings Secret"
   failed=$((failed + 1))
-elif printf '%s\n' "$_sd_sc" | grep -A5 -E '^      kubernetes:$' | grep -qE '^        shared_dir_storage_class: standard-rwx$' \
+elif printf '%s\n' "$_sd_sc" | grep -A5 -E '^          runtime_target:$' | grep -qE '^            shared_dir_storage_class: standard-rwx$' \
   && ! printf '%s\n' "$_sd_sc" | grep -qF 'default_scratchpad:'; then
-  echo "ok    runtime.sharedDirStorageClass renders runtimes.kubernetes.shared_dir_storage_class and omits default_scratchpad: false"
+  echo "ok    runtime.sharedDirStorageClass renders server.broker.instances[0].runtime_target.shared_dir_storage_class and omits default_scratchpad: false"
 else
   echo "FAIL  runtime.sharedDirStorageClass did not render shared_dir_storage_class or still emitted default_scratchpad"
   failed=$((failed + 1))
@@ -2720,18 +2718,18 @@ else
 fi
 
 executed=$((executed + 1))
-_sd_extra_rt="$(render --set-string config.extra.runtimes.kubernetes.shared_dir_storage_class=extra-rwx --show-only templates/secret-settings.yaml)"
-_sd_extra_prof="$(render --set-string config.extra.profiles.default.shared_dir_storage_class=extra-rwx --show-only templates/secret-settings.yaml)"
-if ! printf '%s\n' "$_sd_extra_rt" | grep -qE '^kind: Secret$' || ! printf '%s\n' "$_sd_extra_prof" | grep -qE '^kind: Secret$'; then
-  echo "FAIL  config.extra shared_dir_storage_class shape: a render produced no settings Secret"
+_sd_extra_ps="$(render --set-string config.extra.server.project_storage.backend=nfs --show-only templates/secret-settings.yaml)"
+_sd_extra_sds="$(render --set-string config.extra.server.shared_dir_storage.backend=nfs --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_sd_extra_ps" | grep -qE '^kind: Secret$' || ! printf '%s\n' "$_sd_extra_sds" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  config.extra shared storage shape: a render produced no settings Secret"
   failed=$((failed + 1))
-elif printf '%s\n' "$_sd_extra_rt" | grep -qE '^        shared_dir_storage_class: extra-rwx$' \
-  && ! printf '%s\n' "$_sd_extra_rt" | grep -qF 'default_scratchpad:' \
-  && printf '%s\n' "$_sd_extra_prof" | grep -qE '^        shared_dir_storage_class: extra-rwx$' \
-  && ! printf '%s\n' "$_sd_extra_prof" | grep -qF 'default_scratchpad:'; then
-  echo "ok    config.extra shared_dir_storage_class (runtime or profile) omits default_scratchpad: false"
+elif printf '%s\n' "$_sd_extra_ps" | grep -qE '^        backend: nfs$' \
+  && ! printf '%s\n' "$_sd_extra_ps" | grep -qF 'default_scratchpad:' \
+  && printf '%s\n' "$_sd_extra_sds" | grep -qE '^        backend: nfs$' \
+  && ! printf '%s\n' "$_sd_extra_sds" | grep -qF 'default_scratchpad:'; then
+  echo "ok    config.extra shared storage (project_storage or shared_dir_storage) omits default_scratchpad: false"
 else
-  echo "FAIL  config.extra shared_dir_storage_class still emitted default_scratchpad or dropped class"
+  echo "FAIL  config.extra shared storage still emitted default_scratchpad or dropped backend"
   failed=$((failed + 1))
 fi
 
@@ -2757,12 +2755,12 @@ else
 fi
 
 executed=$((executed + 1))
-_sd_false_sc="$(render --set config.extra.runtimes.kubernetes.shared_dir_storage_class=false --show-only templates/secret-settings.yaml)"
+_sd_false_sc="$(render --set-string config.extra.server.shared_dir_storage.backend=local --show-only templates/secret-settings.yaml)"
 if ! printf '%s\n' "$_sd_false_sc" | grep -qE '^kind: Secret$'; then
-  echo "FAIL  config.extra non-string shared_dir_storage_class shape: render produced no settings Secret"
+  echo "FAIL  config.extra local shared_dir_storage shape: render produced no settings Secret"
   failed=$((failed + 1))
 elif printf '%s\n' "$_sd_false_sc" | grep -A1 -E '^    project_defaults:$' | grep -qE '^      default_scratchpad: false$'; then
-  echo "ok    non-string config.extra shared_dir_storage_class does not suppress default_scratchpad: false"
+  echo "ok    non-nfs config.extra shared_dir_storage does not suppress default_scratchpad: false"
 else
   echo "FAIL  non-string config.extra shared_dir_storage_class suppressed default_scratchpad: false"
   failed=$((failed + 1))
@@ -2841,15 +2839,29 @@ else
 fi
 
 executed=$((executed + 1))
+_rbac_cr_min="$(render --set runtime.listAllNamespaces=false --show-only templates/rbac-clusterrole.yaml)"
+if printf '%s\n' "$_rbac_cr_min" | grep -qE '^kind: ClusterRole$' \
+  && printf '%s\n' "$_rbac_cr_min" | grep -A3 -F 'apiGroups: [""]' | grep -qF 'resources: ["namespaces"]' \
+  && printf '%s\n' "$_rbac_cr_min" | grep -A3 -F 'apiGroups: [""]' | grep -qF 'resourceNames: ["kube-system"]' \
+  && printf '%s\n' "$_rbac_cr_min" | grep -A3 -F 'apiGroups: [""]' | grep -qF 'verbs: ["get"]' \
+  && ! printf '%s\n' "$_rbac_cr_min" | grep -qE 'pods|secrets|persistentvolumeclaims|serviceaccounts|secretproviderclasses'; then
+  echo "ok    ClusterRole with runtime.listAllNamespaces=false grants only least-privilege get on namespaces/kube-system"
+else
+  echo "FAIL  ClusterRole with runtime.listAllNamespaces=false did not match minimal kube-system rule"
+  failed=$((failed + 1))
+fi
+
+executed=$((executed + 1))
 _rbac_cr="$(render --set runtime.listAllNamespaces=true --show-only templates/rbac-clusterrole.yaml)"
 if printf '%s\n' "$_rbac_cr" | grep -qE '^kind: ClusterRole$' \
+  && printf '%s\n' "$_rbac_cr" | grep -A3 -F 'resources: ["namespaces"]' | grep -qF 'resourceNames: ["kube-system"]' \
   && printf '%s\n' "$_rbac_cr" | grep -B1 -A1 -F 'resources: ["pods/exec"]' | grep -qF 'apiGroups: [""]' \
   && ! printf '%s\n' "$_rbac_cr" | grep -qE 'configmaps|pods/attach|pods/portforward' \
   && printf '%s\n' "$_rbac_cr" | grep -B1 -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'apiGroups: [""]' \
   && printf '%s\n' "$_rbac_cr" | grep -A1 -F 'resources: ["serviceaccounts"]' | grep -qF 'verbs: ["get", "list"]' \
   && printf '%s\n' "$_rbac_cr" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'resources: ["secretproviderclasses"]' \
   && printf '%s\n' "$_rbac_cr" | grep -A2 -F 'apiGroups: ["secrets-store.csi.x-k8s.io"]' | grep -qF 'verbs: ["get", "list", "create", "delete"]'; then
-  echo "ok    ClusterRole shares scion-hub.rbacRules (read-only serviceaccounts, secretproviderclasses, no unused verbs)"
+  echo "ok    ClusterRole shares scion-hub.rbacRules plus kube-system get (read-only serviceaccounts, secretproviderclasses, no unused verbs)"
 else
   echo "FAIL  ClusterRole missing expected RBAC rules or still grants unused verbs"
   failed=$((failed + 1))
@@ -2866,7 +2878,7 @@ else
   echo "FAIL  ClusterRole with runtime.gke=false did not omit secretproviderclasses or lost serviceaccounts"
   failed=$((failed + 1))
 fi
-unset _rbac_def _rbac_nogke _rbac_csa _rbac_null _rbac_cr _rbac_cr_nogke
+unset _rbac_def _rbac_nogke _rbac_csa _rbac_null _rbac_cr_min _rbac_cr _rbac_cr_nogke
 
 echo "== external / in-cluster PostgreSQL (database.existingSecret) =="
 EXT_PG=(

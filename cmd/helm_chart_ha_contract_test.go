@@ -39,11 +39,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -526,7 +529,11 @@ func settingsFromGolden(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	return settingsFromRenderedYAML(string(raw))
+}
+
+func settingsFromRenderedYAML(manifest string) (string, error) {
+	normalized := strings.ReplaceAll(manifest, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	const key = "  settings.yaml: |"
 	start := -1
@@ -645,4 +652,204 @@ func TestHelmChartSigningKeyContract(t *testing.T) {
 	if ran != len(cases) {
 		t.Fatalf("ran %d of %d cases", ran, len(cases))
 	}
+}
+
+func validateRenderedChartSettingsYAML(t *testing.T, settingsYAML string) {
+	t.Helper()
+
+	// 1. Strict YAML decode into config.VersionedSettings with KnownFields(true).
+	var vs config.VersionedSettings
+	dec := yaml.NewDecoder(strings.NewReader(settingsYAML))
+	dec.KnownFields(true)
+	if err := dec.Decode(&vs); err != nil {
+		t.Fatalf("strict KnownFields(true) decode into VersionedSettings failed: %v", err)
+	}
+
+	// 2. Real Hub startup validation: LoadGlobalConfig + validateRuntimeBrokerStartupSettings.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCION_IMAGE_REGISTRY", "")
+	gdir := filepath.Join(home, ".scion")
+	if err := os.MkdirAll(gdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gdir, "settings.yaml"), []byte(settingsYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadGlobalConfig(gdir)
+	if err != nil {
+		t.Fatalf("LoadGlobalConfig failed: %v", err)
+	}
+	flatInstances, err := validateRuntimeBrokerStartupSettings(cfg, "", gdir)
+	if err != nil {
+		t.Fatalf("validateRuntimeBrokerStartupSettings failed: %v", err)
+	}
+	if len(flatInstances) != 1 {
+		t.Fatalf("expected 1 flat Runtime Broker instance, got %d", len(flatInstances))
+	}
+	if flatInstances[0].RuntimeTarget == nil || flatInstances[0].RuntimeTarget.Type != "kubernetes" {
+		t.Fatalf("expected kubernetes runtime target, got %+v", flatInstances[0].RuntimeTarget)
+	}
+
+	// 3. Direct ValidateNoUnconvertedHostedProfiles check + absence of retired top-level keys.
+	if err := config.ValidateNoUnconvertedHostedProfiles(gdir); err != nil {
+		t.Fatalf("ValidateNoUnconvertedHostedProfiles failed: %v", err)
+	}
+	var raw map[string]any
+	if err := yaml.Unmarshal([]byte(settingsYAML), &raw); err != nil {
+		t.Fatalf("raw YAML unmarshal failed: %v", err)
+	}
+	for _, retired := range []string{"active_profile", "profiles", "runtimes"} {
+		if _, exists := raw[retired]; exists {
+			t.Fatalf("rendered settings.yaml must not contain retired top-level key %q", retired)
+		}
+	}
+
+	// 4. Broker image registry presence check.
+	if err := requireImageRegistryForBrokerAt(""); err != nil {
+		t.Fatalf("requireImageRegistryForBrokerAt failed: %v", err)
+	}
+}
+
+// TestHelmChartRuntimeBrokerSettings validates every committed scion-hub golden
+// and (when helm is on PATH) every live helm template render of ci/values-*.yaml
+// against the Hub binary's real settings parser and startup Runtime Broker checks.
+func TestHelmChartRuntimeBrokerSettings(t *testing.T) {
+	goldens, err := filepath.Glob(filepath.Join(chartDir, "golden", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(goldens)
+	if len(goldens) != 6 {
+		t.Fatalf("expected 6 golden files, found %d: %v", len(goldens), goldens)
+	}
+
+	withSettings := 0
+	withoutSettings := 0
+	for _, path := range goldens {
+		name := filepath.Base(path)
+		t.Run("golden/"+name, func(t *testing.T) {
+			settingsYAML, err := settingsFromGolden(path)
+			if err != nil {
+				if name == "existing-secret.yaml" {
+					withoutSettings++
+					return
+				}
+				t.Fatalf("extract settings.yaml from %s: %v", name, err)
+			}
+			withSettings++
+			validateRenderedChartSettingsYAML(t, settingsYAML)
+		})
+	}
+	if withSettings != 5 || withoutSettings != 1 {
+		t.Fatalf("golden settings coverage mismatch: withSettings=%d (want 5), withoutSettings=%d (want 1)", withSettings, withoutSettings)
+	}
+
+	// Positive controls (anti-vacuity): prove the validator rejects both legacy
+	// hosted profile settings and unknown YAML keys.
+	t.Run("positive_control/legacy_hosted_profiles_rejected", func(t *testing.T) {
+		legacyYAML := `schema_version: "1"
+active_profile: default
+image_registry: us-docker.pkg.dev/example-project/example-repo
+server:
+  mode: hosted
+  hub:
+    hub_id: legacy-test
+  broker:
+    host: 127.0.0.1
+    port: 9800
+profiles:
+  default:
+    runtime: kubernetes
+runtimes:
+  kubernetes:
+    type: kubernetes
+    namespace: scion-system
+    gke: true
+`
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		gdir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(gdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gdir, "settings.yaml"), []byte(legacyYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadGlobalConfig(gdir)
+		if err != nil {
+			t.Fatalf("LoadGlobalConfig on legacy fixture: %v", err)
+		}
+		_, err = validateRuntimeBrokerStartupSettings(cfg, "", gdir)
+		if err == nil || !strings.Contains(err.Error(), "unconverted hosted profile settings") {
+			t.Fatalf("expected error containing %q, got %v", "unconverted hosted profile settings", err)
+		}
+	})
+
+	t.Run("positive_control/unknown_top_level_key_rejected", func(t *testing.T) {
+		unknownYAML := `schema_version: "1"
+_unknown_ci_control_key: true
+server:
+  mode: hosted
+`
+		var vs config.VersionedSettings
+		dec := yaml.NewDecoder(strings.NewReader(unknownYAML))
+		dec.KnownFields(true)
+		if err := dec.Decode(&vs); err == nil {
+			t.Fatal("expected KnownFields(true) decode to reject unknown top-level key, got nil")
+		}
+	})
+
+	t.Run("live_helm_template", func(t *testing.T) {
+		helmBin, err := exec.LookPath("helm")
+		if err != nil {
+			t.Skip("helm not on PATH; skipping live helm template validation")
+		}
+		fixtures, err := filepath.Glob(filepath.Join(chartDir, "ci", "values-*.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(fixtures)
+		if len(fixtures) == 0 {
+			t.Fatal("no ci/values-*.yaml fixtures found")
+		}
+		validated := 0
+		for _, fixture := range fixtures {
+			base := filepath.Base(fixture)
+			if base == "values-unknown-key.yaml" {
+				continue
+			}
+			// Skip fixtures that use config.existingSecret (chart renders no settings.yaml).
+			rawVals, err := os.ReadFile(fixture)
+			if err != nil {
+				t.Fatalf("read %s: %v", base, err)
+			}
+			var valsMap map[string]any
+			if err := yaml.Unmarshal(rawVals, &valsMap); err != nil {
+				t.Fatalf("parse %s: %v", base, err)
+			}
+			if cfgMap, ok := valsMap["config"].(map[string]any); ok {
+				if es, ok := cfgMap["existingSecret"].(string); ok && strings.TrimSpace(es) != "" {
+					continue
+				}
+			}
+			t.Run(base, func(t *testing.T) {
+				cmd := exec.Command(helmBin, "template", "ci-settings-check", chartDir, "-f", fixture, "--namespace", "ci-test")
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("helm template failed for %s: %v\n%s", base, err, string(out))
+				}
+				settingsYAML, err := settingsFromRenderedYAML(string(out))
+				if err != nil {
+					t.Fatalf("extract settings.yaml from live render of %s: %v", base, err)
+				}
+				validateRenderedChartSettingsYAML(t, settingsYAML)
+			})
+			validated++
+		}
+		if validated == 0 {
+			t.Fatal("live helm template subtest validated 0 fixtures")
+		}
+	})
 }

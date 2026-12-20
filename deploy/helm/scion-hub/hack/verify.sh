@@ -137,11 +137,11 @@ declare -A HUB_HOME=(
 # this table. A phase that changes the rendered manifest set updates these here,
 # in its own diff, beside the template it added.
 declare -A EXPECTED_DOCS=(
-  [minimal]=8
-  [settings]=8
-  [settings-oauth]=8
-  [existing-secret]=6
-  [session-existing]=7
+  [minimal]=10
+  [settings]=10
+  [settings-oauth]=10
+  [existing-secret]=8
+  [session-existing]=9
   [varied]=8
 )
 
@@ -300,7 +300,7 @@ NO_RENDERED_SETTINGS=(existing-secret)
 # 416 -> 417 for ptone/scion#11887: hub.extraEnv rejects canonical
 # SCION_SERVER_OIDCLOGIN_* (+1 render-failure assertion) and the manifest sweep
 # checks SCION_SERVER_(DATABASE|OIDC|OIDCLOGIN)_.
-EXPECTED_TOTAL=417
+EXPECTED_TOTAL=421
 
 failures=0
 assertions=0
@@ -1326,11 +1326,23 @@ fi
 step "the 5.3 file shape"
 # --------------------------------------------------------------------------
 block="$(settings_block "$WORK/settings.yaml")"
-for key in 'schema_version: "1"' 'active_profile: default' 'profiles:' 'runtimes:'; do
-  if grep -qxF "$key" <<<"$block"; then
-    pass "top-level $key"
+if grep -qxF 'schema_version: "1"' <<<"$block"; then
+  pass 'top-level schema_version: "1"'
+else
+  fail 'missing top-level schema_version: "1"'
+fi
+for retired in 'active_profile:' 'profiles:' 'runtimes:'; do
+  if grep -qE "^${retired}" <<<"$block"; then
+    fail "retired top-level ${retired} must not be rendered"
   else
-    fail "missing top-level $key"
+    pass "retired top-level ${retired} is absent"
+  fi
+done
+for line in '    instances:' '    - key: kubernetes' '      name: Kubernetes' '        type: kubernetes'; do
+  if grep -qxF "$line" <<<"$block"; then
+    pass "flat broker instance shape: ${line#    }"
+  else
+    fail "missing flat broker instance line: ${line}"
   fi
 done
 # The six keys that belong under server:. At the top level they parse, install,
@@ -5539,9 +5551,9 @@ rm -f "$_sweep_err" "$_sweep_rc" "$_sweep_out" "$_git_err"
 step "terraform hub-gke combination fixtures (single, multi in_process, external relay)"
 # --------------------------------------------------------------------------
 declare -A TF_COMBO_DOCS=(
-  [terraform-hub-gke]=7
-  [terraform-hub-gke-multi]=8
-  [terraform-hub-gke-external]=9
+  [terraform-hub-gke]=9
+  [terraform-hub-gke-multi]=10
+  [terraform-hub-gke-external]=11
 )
 for tfname in terraform-hub-gke terraform-hub-gke-multi terraform-hub-gke-external; do
   if "$HELM" lint --strict "$CHART_DIR" --values "$CHART_DIR/ci/values-$tfname.yaml" >/dev/null 2>&1; then

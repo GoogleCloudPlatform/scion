@@ -119,7 +119,7 @@ set -u -o pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 EXPECTED_SCRIPTS=5
-EXPECTED_ASSERTIONS=739   # 84 chart-integrity + 543 render-guards + 60 reserved-flags + 4 update-strategy + 48 rbac-collision.
+EXPECTED_ASSERTIONS=742   # 86 chart-integrity + 544 render-guards + 60 reserved-flags + 4 update-strategy + 48 rbac-collision.
 EXPECTED_FILES=8        # SCRIPTS + NOT_RUN_HERE + NOT_EXECUTABLE + this file.
 # 🛑 [HISTORY 2026-08-17] EXPECTED_FILES SHIPPED WRONG FOR AN HOUR BECAUSE A
 # CONFLICT RESOLUTION TOOK BOTH LINES AS A UNIT. The rebase onto main deleted
@@ -344,7 +344,7 @@ done
 # gets its own committed number, failing in both directions like the others.
 # Phase 6 owns CI wiring and may move this; it must not delete it without
 # replacing the coverage.
-EXPECTED_VERIFY_ASSERTIONS=417
+EXPECTED_VERIFY_ASSERTIONS=421
 # hack/ IS OUTSIDE THIS DIRECTORY, SO THE FILE SCAN BELOW CANNOT SEE IT, AND
 # NAMING ITS CONTENTS HERE IS THE ONLY THING THAT MAKES THEM DISCOVERABLE. Five
 # entries, all stated: verify.sh, gated below; check-secret-placement.sh, gated
@@ -433,7 +433,7 @@ fi
 #   add a third func Test            -> META, 3 declared vs EXPECTED 2
 #   drift a gate name in the artifact-> the Go test FAILS here, and verify.sh too
 #   move the artifact away           -> verify.sh META exit 2, 4 meta-failures
-EXPECTED_CONTRACT_TESTS=2   # TestHelmChartHAGateWalk + TestHelmChartSigningKeyContract.
+EXPECTED_CONTRACT_TESTS=3   # TestHelmChartHAGateWalk + TestHelmChartSigningKeyContract + TestHelmChartRuntimeBrokerSettings.
 _contract_test="${HERE}/../../../../cmd/helm_chart_ha_contract_test.go"
 _gates_artifact="${HERE}/../hack/ha-gates.txt"
 if [ ! -f "$_contract_test" ]; then
