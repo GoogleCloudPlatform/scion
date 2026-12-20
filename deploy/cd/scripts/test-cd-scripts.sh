@@ -1943,6 +1943,15 @@ if [[ "${1:-}" == "builds" && "${2:-}" == "triggers" && "${3:-}" == "describe" ]
     exit 0
   fi
   if [[ "$*" == *"--format=json"* ]]; then
+    case "${MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE:-ok}" in
+      fail)
+        echo "ERROR: (gcloud.builds.triggers.describe) PERMISSION_DENIED: permission denied" >&2
+        exit 1
+        ;;
+      empty)
+        exit 0
+        ;;
+    esac
     cat "${MOCK_MISMATCH_TRIGGER_JSON:?}"
     exit 0
   fi
@@ -1950,6 +1959,15 @@ if [[ "${1:-}" == "builds" && "${2:-}" == "triggers" && "${3:-}" == "describe" ]
 fi
 if [[ "${1:-}" == "scheduler" && "${2:-}" == "jobs" && "${3:-}" == "describe" ]]; then
   if [[ "$*" == *"--format=json"* ]]; then
+    case "${MOCK_MISMATCH_SCHED_DESCRIBE_MODE:-ok}" in
+      fail)
+        echo "ERROR: (gcloud.scheduler.jobs.describe) UNAVAILABLE: transient error" >&2
+        exit 1
+        ;;
+      empty)
+        exit 0
+        ;;
+    esac
     cat "${MOCK_MISMATCH_SCHED_JSON:?}"
     exit 0
   fi
@@ -2137,6 +2155,96 @@ EOF
   assert_not_contains "matching trigger and Scheduler job emit zero warnings" "${out}" "WARNING:"
   assert_contains "matching trigger logs clean match" "${out}" "Cloud Build Trigger 'cdha-gke-1-cd' already exists and matches expected configuration."
   assert_contains "matching Scheduler job logs clean match" "${out}" "Cloud Scheduler job 'cdha-gke-1-cd-daily' already exists and matches expected configuration."
+
+  # Case 5: describe --format=json failure (non-zero exit) warns explicitly and never treats failure as a match
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    "MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE=fail" \
+    "MOCK_MISMATCH_SCHED_DESCRIBE_MODE=fail" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "failed trigger describe emits skip warning naming trigger" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Build Trigger 'cdha-gke-1-cd'"
+  assert_contains "failed trigger describe includes manual check command" "${out}" "gcloud builds triggers describe 'cdha-gke-1-cd' --region='us-central1' --project='my-prod-proj' --format=json"
+  assert_not_contains "failed trigger describe is never treated as a match" "${out}" "Cloud Build Trigger 'cdha-gke-1-cd' already exists and matches expected configuration."
+  assert_contains "failed scheduler describe emits skip warning naming job" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Scheduler job 'cdha-gke-1-cd-daily'"
+  assert_contains "failed scheduler describe includes manual check command" "${out}" "gcloud scheduler jobs describe 'cdha-gke-1-cd-daily' --location='us-central1' --project='my-prod-proj' --format=json"
+  assert_not_contains "failed scheduler describe is never treated as a match" "${out}" "Cloud Scheduler job 'cdha-gke-1-cd-daily' already exists and matches expected configuration."
+
+  # Case 6: describe --format=json returning empty stdout warns explicitly and never treats empty output as a match
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    "MOCK_MISMATCH_TRIGGER_DESCRIBE_MODE=empty" \
+    "MOCK_MISMATCH_SCHED_DESCRIBE_MODE=empty" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "empty trigger describe emits skip warning naming trigger" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Build Trigger 'cdha-gke-1-cd'"
+  assert_contains "empty scheduler describe emits skip warning naming job" "${out}" "WARNING: Skipping configuration mismatch check for existing Cloud Scheduler job 'cdha-gke-1-cd-daily'"
+
+  # Case 7: Existing 2nd-gen PR trigger (repositoryEventConfig.pullRequest) gets the specific PR-trigger warning
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "repositoryEventConfig": {
+    "repository": "${repo_2nd}",
+    "pullRequest": {"branch": "^main$"}
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing 2nd-gen PR trigger is flagged as must remain manual" "${out}" "pull-request trigger (must remain manual)"
+
+  # Case 8: Existing webhook/Pub/Sub trigger carrying sourceToBuild is flagged as non-manual
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "webhookConfig": {"secret": "projects/my-prod-proj/secrets/hook/versions/latest"},
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing webhook trigger with sourceToBuild is flagged as must remain manual" "${out}" "automatic event trigger config (must remain manual)"
 }
 
 test_slice5_existing_mismatch
