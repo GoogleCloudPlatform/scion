@@ -173,7 +173,7 @@ After `shared-infra` creates the `<shared_prefix>-scion` Artifact Registry repos
    ```
 
 3. **Two-pass first install (`iap_oauth_client_id`):**
-   - **If you already know the project's Google-managed IAP OAuth client ID** (e.g. `<id>.apps.googleusercontent.com` from an existing IAP service in the same project), set `iap_oauth_client_id` in `hub.tfvars` up front—the first CD run installs everything in a single pass (`hub_installed = true`).
+   - **If you already have a candidate IAP OAuth client ID** (e.g. `<id>.apps.googleusercontent.com` from an existing IAP-protected hub in the same project), you can set `iap_oauth_client_id` in `hub.tfvars` up front to install in a single pass (`hub_installed = true`). Do not assume one Google-managed client is shared across every IAP resource in a project—multiple clients have been observed in projects running more than one hub—so confirm afterward via the IAP `302` redirect below that `<hub_name>-hub-backend` actually uses that ID, and update `hub.tfvars` + re-run if it differs.
    - **Fresh project (general two-pass flow):**
      1. **Pass 1:** Leave `iap_oauth_client_id` commented out (`null`) in `hub.tfvars` and run the CD trigger (having passed `--bootstrap-storage-admin` to `setup-cd.sh` so Pass 1 can create `<project_id>-<hub_name>-artifacts`). The pipeline builds all images, provisions the load balancer + IAP backend + database + artifacts bucket + namespaces, and exits green with `hub_installed = false`. *(Note: if the very first create of `<hub>-neg` races the GKE NEG controller with a zonal NEG `not found` error, simply re-run the trigger—NEGs already exist and image builds will be skipped automatically.)*
      2. **Lock down Storage IAM after Pass 1:** Once `<project_id>-<hub_name>-artifacts` exists, remove temporary unconditioned `roles/storage.admin` so steady-state CD keeps only the bucket-prefix IAM Condition:
@@ -184,7 +184,11 @@ After `shared-infra` creates the `<shared_prefix>-scion` Artifact Registry repos
           --hub-name cdha-gke-1 \
           --revoke-bootstrap-storage-admin
         ```
-     3. **Discover the client ID (read-only):** In the Cloud Console, open **Security -> Identity-Aware Proxy**, locate `<hub_name>-hub-backend`, and copy its OAuth Client ID (`<id>.apps.googleusercontent.com`; also visible under **Google Auth Platform -> Clients**).
+     3. **Discover the client ID (read-only):** The ID cannot be fetched programmatically (`gcloud compute backend-services describe <hub_name>-hub-backend --global` returns an empty `oauth2ClientId` for Google-managed IAP, and the IAP OAuth Admin API has been shut down—see [`deploy/terraform/README.md`](../terraform/README.md#iap-oauth-client)). In the Cloud Console, open **Security -> Identity-Aware Proxy** on `<hub_name>-hub-backend` (or **Google Auth Platform -> Clients**). If more than one client is listed, confirm which client belongs to `<hub_name>-hub-backend` by completing Step 4 (DNS + `ACTIVE` managed certificate) and reading the `client_id` query parameter from the load balancer's IAP `302` redirect:
+        ```bash
+        curl -sS -D - -o /dev/null https://<hostname>/ | grep -i '^location:'
+        ```
+        Copy `client_id=<id>.apps.googleusercontent.com` from the `https://accounts.google.com/o/oauth2/...` `Location` header (or open `https://<hostname>/` in an incognito browser window and read `client_id` from the Google sign-in URL).
      4. **Pass 2:** Uncomment and set `iap_oauth_client_id = "<id>.apps.googleusercontent.com"` in `hub.tfvars`, re-upload it to GCS, and run the CD trigger again. Pass 1's `hub_installed = false` (and the updated `hub.tfvars` SHA-256) prevents no-op short-circuiting, Step 3 skips all already-built images in ~5 seconds, and Step 4 installs the `scion-hub` Helm release (`hub_installed = true`).
 
    > **Important:** Once `iap_oauth_client_id` is set, never revert it to `null`—doing so plans a destroy of `helm_release.hub`.
