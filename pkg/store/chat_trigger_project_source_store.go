@@ -21,8 +21,8 @@ import (
 
 // ChatTriggerProjectSource records the project-level singleton switch deciding
 // whether a project's group conversations and/or its members' direct
-// conversations with project agents are enabled as chat trigger sources
-// (ptone/scion#12066 Phase 3 Rev 4). A missing row means both flags are false.
+// conversations with project agents are enabled as chat trigger sources.
+// A missing row means both flags are false.
 type ChatTriggerProjectSource struct {
 	ID            string    `json:"id"`
 	ProjectID     string    `json:"projectId"`
@@ -33,8 +33,7 @@ type ChatTriggerProjectSource struct {
 }
 
 // ChatTriggerProjectSourceStore defines persistence operations for the
-// project-level chat trigger source switch and chat trigger data cleanup
-// (ptone/scion#12066 Phase 3 Rev 4).
+// project-level chat trigger source switch and chat trigger data cleanup.
 type ChatTriggerProjectSourceStore interface {
 	// GetChatTriggerProjectSource returns the project's chat trigger source
 	// configuration, or ErrNotFound when no row exists (meaning both flags false).
@@ -47,14 +46,14 @@ type ChatTriggerProjectSourceStore interface {
 	DeleteChatTriggerProjectSource(ctx context.Context, projectID string) error
 	// DeleteChatTriggerDataForConversation idempotently deletes the
 	// conversation's chat trigger_events (carrying facts snapshots) and their
-	// trigger_fires in its own transaction (R4-1 [D4] + H2).
+	// trigger_fires in its own transaction.
 	DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (events, fires int, err error)
 	// DeleteChatTriggerDirectDataForProject idempotently deletes all
 	// direct-conversation chat trigger_events (including soft-deleted
 	// conversations) and their trigger_fires for projectID in a single
 	// transaction, leaving group chat events/fires and the project source row
 	// untouched. Returns any non-empty overflow payload_ref paths from deleted
-	// events for post-commit object cleanup (ptone/scion#12066 Rev 4 Addendum A).
+	// events for post-commit object cleanup.
 	DeleteChatTriggerDirectDataForProject(ctx context.Context, projectID string) (events, fires int, payloadRefs []string, err error)
 	// DeleteChatTriggerDataForProject idempotently deletes the project's
 	// chat_trigger_project_sources row and all chat trigger_events (both group

@@ -546,8 +546,8 @@ func (a *reactAction) Authorize(
 		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
 	}
 
-	// SEC-3.2 / SEC3-6.1: Live conversation liveness, kind, project equality,
-	// native surface, and group binding or project-wide direct opt-in.
+	// Verify live conversation liveness, kind, project equality, native surface,
+	// and the project-level group or direct chat trigger source flag.
 	conv, err := a.srv.store.GetConversation(ctx, convID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
@@ -624,8 +624,8 @@ func (a *reactAction) Authorize(
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}
 		conversationKey = conv.ExternalRef
-		// Q5 / SEC3-6.3: assert canonical "dm:" key so SSE publishes strictly
-		// to user.<dmUserID>.chat.message.reactions, never project SSE.
+		// Assert canonical "dm:" key so SSE publishes strictly to
+		// user.<dmUserID>.chat.message.reactions, never project SSE.
 		if !strings.HasPrefix(conversationKey, "dm:") {
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}

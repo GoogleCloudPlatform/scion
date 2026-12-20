@@ -116,11 +116,10 @@ func normalizeChatSourceID(raw string) string {
 
 // authorizeChatEventSource checks at fire time that the event's conversation
 // is still authorized for the event's project:
-//   - group conversations: project group_enabled flag + matching conv.ProjectID
-//     (GO #3 / H2).
+//   - group conversations: project group_enabled flag + matching conv.ProjectID.
 //   - direct conversations: hub.chat_triggers_direct enabled, native surface,
-//     canonical dm:agent:<id>:user:<id> key, active project opt-in, and live
-//     peer agent in ev.ProjectID (ptone/scion#12066 Q4 / SEC3-6.1).
+//     canonical dm:agent:<id>:user:<id> key, active project direct_enabled flag,
+//     and live peer agent in ev.ProjectID.
 func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {
 	if ev == nil || ev.SourceKind != store.TriggerSourceKindChat {
 		return true, nil
@@ -131,8 +130,8 @@ func authorizeChatEventSource(ctx context.Context, srv *Server, ev *store.Trigge
 	if strings.TrimSpace(ev.SourceID) == "" || strings.TrimSpace(ev.ProjectID) == "" {
 		return false, nil
 	}
-	// H2 + Q4: load the conversation first and refuse when
-	// missing or soft-deleted, then branch on conversation kind.
+	// Reload the conversation first and fail closed when missing or soft-deleted,
+	// then branch on conversation kind.
 	conv, err := srv.store.GetConversation(ctx, ev.SourceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
@@ -224,15 +223,15 @@ func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Ser
 	if id == "" {
 		return "", true
 	}
-	// Ruling 4 step 1: parse UUID (400).
+	// Parse conversation UUID first (400 on malformed ID).
 	if _, err := uuid.Parse(id); err != nil {
 		ValidationError(w, "source.id for chat triggers must be a valid conversation UUID or empty", nil)
 		return "", false
 	}
 
-	// Ruling 4 step 2: load conversation and enforce active participant oracle guard
-	// BEFORE revealing kind (409) or project ownership (400). Missing, soft-deleted,
-	// or non-participant callers all receive uniform 404 Conversation.
+	// Load conversation and enforce the active-participant oracle guard before
+	// revealing kind (409) or project ownership (400). Missing, soft-deleted,
+	// or non-participant callers all receive a uniform 404 Conversation.
 	identity := GetIdentityFromContext(r.Context())
 	if identity == nil {
 		Unauthorized(w)
@@ -282,8 +281,8 @@ func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Ser
 			return "", false
 		}
 	case AgentIdentity:
-		// For a DM the caller must be the DM's user participant (Ruling 4 step 2),
-		// so agents always get uniform 404 for DMs. For groups, check active agent participation.
+		// For a DM the caller must be the DM's user participant, so agents
+		// always get uniform 404 for DMs. For groups, check active agent participation.
 		if mappedKind == "direct" {
 			NotFound(w, "Conversation")
 			return "", false
@@ -309,8 +308,7 @@ func authorizeChatTriggerSource(w http.ResponseWriter, r *http.Request, srv *Ser
 		return "", false
 	}
 
-	// Ruling 4 step 3: caller is an active participant, so specific kind/project errors
-	// are not an oracle.
+	// Caller is an active participant, so specific kind/project errors are not an oracle.
 	if mapHubConversationSurface(conv.Surface) != "native" {
 		writeError(w, http.StatusConflict, "conversation_not_bindable",
 			"only native conversations can be used as chat trigger sources", nil)

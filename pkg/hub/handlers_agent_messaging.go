@@ -3816,12 +3816,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 						s.bindProject(ctx, storeMsg, attachRefs), attachRefs)
 					structuredMsg.AttachmentDeliveries = attachmentDeliveries(storeMsg.ID, boundUserAttachments)
 				}
-				// Q1 / Addendum B / SEC3-2.6: emit direct user->agent DM trigger event
-				// on the CLI/API path with the exact same emitter gates as web chat.
-				// In the rulefacts delivery.surface enum, "web_chat" means native
-				// human-sent chat irrespective of client (already used for human<->human
-				// DMs at handlers_chat_v2.go:3359); origin="user" carries the trust
-				// classification.
+				// Emit direct user->agent DM trigger event on the CLI/API path with the
+				// same emitter gates as web chat. In the rulefacts delivery.surface enum,
+				// "web_chat" means native human-sent chat irrespective of client;
+				// origin="user" carries the trust classification.
 				if !delegatedSender && convResult != nil && mapHubConversationKind(convResult.Kind) == "direct" && agent.ProjectID != "" && storeMsg.ConversationID != "" {
 					s.emitChatTriggerEvent(ctx, chatTriggerEmitInput{
 						ProjectID:       agent.ProjectID,

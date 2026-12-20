@@ -72,8 +72,7 @@ const (
 type authoringActionsOnlyReactKey struct{}
 
 // WithAuthoringActionsOnlyReact annotates ctx with whether the trigger being
-// authored has normalized actions that are exclusively `react` (ptone/scion#12066
-// Rev 4 Ruling 4, R-P3-1).
+// authored has normalized actions that are exclusively `react`.
 func WithAuthoringActionsOnlyReact(ctx context.Context, reactOnly bool) context.Context {
 	return context.WithValue(ctx, authoringActionsOnlyReactKey{}, reactOnly)
 }
@@ -90,8 +89,8 @@ func AuthoringActionsOnlyReact(ctx context.Context) bool {
 
 // DirectChatEventExcluded reports whether tr must not match ev because ev is
 // a direct (1:1 DM) chat event and tr is not a user-initiated react-only
-// trigger (ptone/scion#12066, R-P3-1). Decided strictly from the trigger row
-// and the hub-written conversation_kind attribute, never from facts.
+// trigger. Decided strictly from the trigger row and the hub-written
+// conversation_kind attribute, never from facts.
 func DirectChatEventExcluded(tr *store.Trigger, ev *hubfire.FireEvent) bool {
 	if ev == nil || ev.SourceKind != store.TriggerSourceKindChat {
 		return false
@@ -559,11 +558,10 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			continue
 		}
 
-		// R-P3-1 (ptone/scion#12066): direct-conversation chat events are candidates
-		// only for user-initiated triggers whose normalized actions are exclusively
-		// react. Decided strictly from the trigger row and hub-written
-		// conversation_kind attribute, never from facts. Returns NoMatch (zero
-		// trigger_fires rows) before SourceAuthorizer.
+		// Direct-conversation chat events are candidates only for user-initiated
+		// triggers whose normalized actions are exclusively react. Decided strictly
+		// from the trigger row and hub-written conversation_kind attribute, never
+		// from facts. Returns NoMatch (zero trigger_fires rows) before SourceAuthorizer.
 		if DirectChatEventExcluded(tr, &baseEvent) {
 			cand.Outcome = CandidateOutcomeNoMatch
 			cand.Reason = CandidateReasonDirectExcluded

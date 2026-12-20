@@ -6,7 +6,7 @@ description: Enable project chat trigger sources for group and direct conversati
 You can watch group conversations and (for auto-reactions) direct conversations in your project using the `chat` trigger source.
 
 :::note[Experiments required]
-Chat triggers require both `hub.triggers` and `hub.chat_triggers` to be enabled on the Hub. See [Triggers & Webhooks](/scion/hosted/user/triggers/) for an overview of the trigger system.
+Chat triggers require both `hub.triggers` and `hub.chat_triggers` to be enabled on the Hub. Enabling direct (1:1 DM) conversations (`scion trigger chat enable --direct` or bare `scion trigger chat enable`) also requires the server-only `hub.chat_triggers_direct` experiment. See [Triggers & Webhooks](/scion/hosted/user/triggers/) for an overview of the trigger system.
 :::
 
 ## Enable project chat trigger sources
@@ -14,22 +14,23 @@ Chat triggers require both `hub.triggers` and `hub.chat_triggers` to be enabled 
 Chat conversations emit `chat.message.*` trigger events **only** after a human project administrator holding `trigger.chat_manage` (project owner, project admin, hub admin, or super admin) explicitly enables chat trigger sources for the project:
 
 ```bash
-# Enable both group and direct conversations
+# Enable both group and direct conversations (requires hub.chat_triggers_direct)
 scion trigger chat enable
 
-# Or enable only one kind
+# Or enable only one kind (partial update; leaves the other kind unchanged)
 scion trigger chat enable --group
 scion trigger chat enable --direct
 
-# Check current status (read-only; also available in agent mode)
+# Check current status (shows stored flags and whether direct is active; also available in agent mode)
 scion trigger chat status
 scion trigger chat status --json
 ```
 
 - **Visibility warning:** Enabling `--group` captures messages from all group conversations in the project as trigger events readable by project members holding `trigger.read`. Enabling `--direct` captures members' direct messages with non-sealed project agents as trigger events readable by project members holding `trigger.read`.
+- **Direct experiment prerequisite:** `--direct` (and bare `scion trigger chat enable`) requires `hub.chat_triggers_direct` on the Hub; while that experiment is off, enabling direct is refused with `400`, any previously stored `direct: true` flag stays inert (`scion trigger chat status` reports `DIRECT ACTIVE: no` and `--json` includes `directActive: false`), and `enable --group` / `disable --group` leave the stored `direct` flag and its records untouched.
 - **Explicit project enablement required:** `scion trigger create --chat <conversation>` never enables chat trigger sources implicitly for any principal (human or agent). If the matching project chat source is disabled, the Hub refuses the request with an enable hint.
 - **Direct (1:1 DM) coverage rules:** Direct conversations emit events only for native human-to-agent DMs whose peer agent belongs to the project and is neither sealed (`message_mode: none`), held, nor deleted. Direct-conversation events match only `react` triggers authored by human admins (`trigger.react_as_agent`); reactions are visible only to the two DM principals and never send reaction notices to third-party agents.
-- **Disabling fails closed:** Disabling stops future event emission and fire-time authorization immediately. Disabling `--direct` also purges direct-conversation trigger events and fires for the project; disabling `--group` leaves existing triggers and historical group records intact until normal retention.
+- **Disabling fails closed:** Disabling stops future event emission and fire-time authorization immediately. `scion trigger chat disable --direct` and bare `scion trigger chat disable` (which sends `DELETE` to disable both kinds) are always honoured—even while `hub.chat_triggers_direct` is off—and purge direct-conversation trigger events and fires for the project when `direct` was enabled; disabling `--group` leaves existing triggers and historical group records intact until normal retention.
 
 ## Route messages with the CLI
 

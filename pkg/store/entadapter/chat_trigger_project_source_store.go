@@ -138,7 +138,7 @@ func (s *TriggerStore) DeleteChatTriggerProjectSource(ctx context.Context, proje
 
 // DeleteChatTriggerDataForConversation idempotently deletes the conversation's
 // chat trigger_events (carrying facts snapshots) and trigger_fires in its own
-// ent transaction (R4-1 [D4] + H2).
+// ent transaction.
 func (s *TriggerStore) DeleteChatTriggerDataForConversation(ctx context.Context, conversationID string) (events, fires int, err error) {
 	cid, parseErr := parseGetID(conversationID)
 	if parseErr != nil {
@@ -160,8 +160,7 @@ func (s *TriggerStore) DeleteChatTriggerDataForConversation(ctx context.Context,
 
 // deleteChatTriggerDataForConversation removes the conversation's chat
 // trigger_events rows (carrying facts snapshots) and all trigger_fires rows
-// referencing those event_ids in the caller's transaction
-// (R4-1 [D4] + GO #4: no orphan fires).
+// referencing those event_ids in the caller's transaction so no orphan fires remain.
 func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, convID uuid.UUID) (events, fires int, err error) {
 	eventIDs, err := c.TriggerEvent.Query().
 		Where(
@@ -193,7 +192,7 @@ func deleteChatTriggerDataForConversation(ctx context.Context, c *ent.Client, co
 // direct-conversation chat trigger_events (including soft-deleted
 // conversations) and their trigger_fires for projectID in a single ent
 // transaction, leaving group conversations' events/fires and the project source
-// row untouched (ptone/scion#12066 Rev 4 Addendum A, R-P3-5).
+// row untouched.
 func (s *TriggerStore) DeleteChatTriggerDirectDataForProject(ctx context.Context, projectID string) (events, fires int, payloadRefs []string, err error) {
 	pid, parseErr := parseGetID(projectID)
 	if parseErr != nil {
@@ -308,8 +307,7 @@ func deleteChatTriggerDirectDataForProject(ctx context.Context, c *ent.Client, p
 // DeleteChatTriggerDataForProject idempotently deletes the project's
 // chat_trigger_project_sources row and all chat trigger_events (both group and
 // direct) and their trigger_fires in a single transaction, returning any
-// non-empty overflow payload_ref paths for post-commit object cleanup
-// (ptone/scion#12066 Rev 4 §1).
+// non-empty overflow payload_ref paths for post-commit object cleanup.
 func (s *TriggerStore) DeleteChatTriggerDataForProject(ctx context.Context, projectID string) (sources, events, fires int, payloadRefs []string, err error) {
 	pid, parseErr := parseGetID(projectID)
 	if parseErr != nil {
@@ -379,7 +377,7 @@ func deleteChatTriggerDataForProject(ctx context.Context, c *ent.Client, project
 
 // deleteProjectChatTriggerData removes the chat_trigger_project_sources row,
 // chat trigger_events (carrying facts snapshots), and their trigger_fires for
-// a deleted project inside CompositeStore.DeleteProject (R4-1 [D4], Rev 4 §1).
+// a deleted project inside CompositeStore.DeleteProject.
 func deleteProjectChatTriggerData(ctx context.Context, c *ent.Client, projectID uuid.UUID) error {
 	_, _, _, _, err := deleteChatTriggerDataForProject(ctx, c, projectID)
 	return err
