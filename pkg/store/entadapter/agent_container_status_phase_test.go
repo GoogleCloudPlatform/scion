@@ -139,3 +139,24 @@ func TestUpdateAgentStatus_RequestedSignalStopLockedRow(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateAgentStatus_GracefulHeartbeatPreservesConcurrentError(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "concurrent-error")
+	a.Phase = "error"
+	a.Message = "Agent crashed with exit code 42"
+	require.NoError(t, s.CreateAgent(ctx, a))
+	_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+	require.NoError(t, err)
+	code := 143
+	// The heartbeat was classified as graceful on an earlier running
+	// snapshot. A genuine error settled the run before its update landed.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase: "stopped", ExitCode: &code, ExitReason: "signaled", Message: "Agent stopped", ReportSource: store.StatusReportSourceRuntime,
+	}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "error", got.Phase)
+	assert.Equal(t, "Agent crashed with exit code 42", got.Message)
+}

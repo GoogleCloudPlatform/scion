@@ -2260,7 +2260,8 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 
 	// A requested stop may have landed after the heartbeat handler read
 	// the agent. Classify the signal on the locked row as well.
-	if statusOwned && isBrokerHeartbeat(su) && su.Phase == string(state.PhaseError) &&
+	if statusOwned && isBrokerHeartbeat(su) &&
+		(su.Phase == string(state.PhaseError) || su.Phase == string(state.PhaseStopped)) &&
 		store.RequestedSignalStop(sa, su.ExitReason, su.ExitCode) {
 		if current.Phase == string(state.PhaseError) {
 			store.DropReportedStatus(&su)
