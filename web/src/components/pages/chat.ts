@@ -605,6 +605,8 @@ interface SpaceMember {
   kind: 'user' | 'agent';
   /** Agent slug, so a thread default stored by slug can be matched. */
   slug?: string;
+  /** Resolved agent avatar metadata from the Hub API, when present. */
+  avatar?: ResolvedAgentAvatar | undefined;
 }
 
 type PromoteToastVariant = 'success' | 'warning' | 'danger';
@@ -3359,6 +3361,17 @@ export class ScionPageChat extends LitElement {
     // changes without replacing the array reference on status-only ticks.
     const hasDeletedInRoster =
       deletedIds.size > 0 && this.v2Members.some((m) => m.kind === 'agent' && deletedIds.has(m.id));
+    const hasAvatarUpdate = this.v2Members.some((m) => {
+      if (m.kind !== 'agent' || deletedIds.has(m.id)) return false;
+      const latest = byId.get(m.id);
+      if (!latest) return false;
+      return (
+        latest.avatar?.family !== m.avatar?.family ||
+        latest.avatar?.version !== m.avatar?.version ||
+        latest.avatar?.body !== m.avatar?.body ||
+        latest.avatar?.palette !== m.avatar?.palette
+      );
+    });
     const existingRosterIds =
       addedMembers.length > 0 ? new Set(this.v2Members.map((m) => m.id)) : null;
     const newRosterEntries = existingRosterIds
@@ -3370,13 +3383,22 @@ export class ScionPageChat extends LitElement {
             email: '',
             slug: a.slug || '',
             kind: 'agent' as const,
+            avatar: a.avatar,
           }))
       : [];
-    if (hasDeletedInRoster || newRosterEntries.length > 0) {
-      const pruned = hasDeletedInRoster
+    if (hasDeletedInRoster || hasAvatarUpdate || newRosterEntries.length > 0) {
+      let nextRoster = hasDeletedInRoster
         ? this.v2Members.filter((m) => m.kind !== 'agent' || !deletedIds.has(m.id))
         : this.v2Members;
-      this.v2Members = newRosterEntries.length > 0 ? [...pruned, ...newRosterEntries] : pruned;
+      if (hasAvatarUpdate) {
+        nextRoster = nextRoster.map((m) => {
+          if (m.kind !== 'agent') return m;
+          const latest = byId.get(m.id);
+          return latest && latest.avatar !== m.avatar ? { ...m, avatar: latest.avatar } : m;
+        });
+      }
+      this.v2Members =
+        newRosterEntries.length > 0 ? [...nextRoster, ...newRosterEntries] : nextRoster;
     }
 
     // When a brand-new agent appears via SSE, its `canAttach` is unknown
@@ -4835,6 +4857,7 @@ export class ScionPageChat extends LitElement {
         email: '',
         slug: a.slug || '',
         kind: 'agent' as const,
+        avatar: a.avatar,
       })),
     ];
   }
@@ -5214,6 +5237,7 @@ export class ScionPageChat extends LitElement {
             email: '',
             slug: a.slug || '',
             kind: 'agent' as const,
+            avatar: a.avatar,
           })),
           ...(data.members || []).filter((m) => m.kind !== 'agent' || !deletedIds.has(m.id)),
         ];
