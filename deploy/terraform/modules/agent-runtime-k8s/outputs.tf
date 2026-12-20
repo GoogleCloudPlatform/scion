@@ -24,7 +24,7 @@ output "nfs_init_job_id" {
 }
 
 output "hub_rbac_created" {
-  description = "Whether this module created the hub's Role/RoleBinding (var.create_hub_rbac). Exposed so a root can assert which side owns the hub's namespace RBAC: this module for Cloud Run hubs, the Helm chart for hub-gke."
+  description = "Whether this module created the hub's RBAC resources (Role/RoleBinding and kube-system ClusterRole/ClusterRoleBinding, gated by var.create_hub_rbac). Exposed so a root can assert which side owns the hub's RBAC: this module for Cloud Run hubs, the Helm chart for hub-gke."
   value       = length(kubernetes_role.hub) > 0
 }
 

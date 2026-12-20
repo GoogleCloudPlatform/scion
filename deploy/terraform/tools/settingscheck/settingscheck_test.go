@@ -94,8 +94,6 @@ func fixtureVars() map[string]any {
 		"iap_audience":         "/projects/123456789012/locations/us-central1/services/tfha-h1",
 		"iap_oauth_client_id":  "123456789012-abc.apps.googleusercontent.com",
 		"transport_sa_email":   "tfha-h1-transport@example-project.iam.gserviceaccount.com",
-		"broker_id":            "3372fd2e-0000-4000-8000-000000000000",
-		"broker_name":          "tfha-h1-broker",
 		"broker_write_timeout": "120s",
 		"nfs_mount_root":       "/mnt/nfs",
 		"nfs_uid":              1000,
@@ -201,14 +199,73 @@ func decodeStrict(yamlText string) (*config.VersionedSettings, error) {
 	return &vs, nil
 }
 
+// validateFlatRuntimeBrokerSettings verifies that rendered YAML contains no
+// retired top-level hosted profile keys (active_profile, profiles, runtimes),
+// passes config.ValidateNoUnconvertedHostedProfiles, and parses cleanly through
+// config.LoadRuntimeBrokerInstances as a single flat Kubernetes instance.
+func validateFlatRuntimeBrokerSettings(t *testing.T, rendered string, wantNamespace string) {
+	t.Helper()
+
+	var raw map[string]any
+	if err := yaml.Unmarshal([]byte(rendered), &raw); err != nil {
+		t.Fatalf("unmarshaling rendered YAML into raw map: %v", err)
+	}
+	for _, retired := range []string{"active_profile", "profiles", "runtimes"} {
+		if _, present := raw[retired]; present {
+			t.Errorf("rendered settings.yaml must not contain retired top-level hosted profile key %q", retired)
+		}
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	gdir := filepath.Join(home, ".scion")
+	if err := os.MkdirAll(gdir, 0o700); err != nil {
+		t.Fatalf("creating temp global dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gdir, "settings.yaml"), []byte(rendered), 0o600); err != nil {
+		t.Fatalf("writing temp settings.yaml: %v", err)
+	}
+
+	if err := config.ValidateNoUnconvertedHostedProfiles(gdir); err != nil {
+		t.Fatalf("ValidateNoUnconvertedHostedProfiles failed: %v", err)
+	}
+
+	instances, err := config.LoadRuntimeBrokerInstances("")
+	if err != nil {
+		t.Fatalf("LoadRuntimeBrokerInstances failed: %v", err)
+	}
+	if len(instances) != 1 {
+		t.Fatalf("len(LoadRuntimeBrokerInstances) = %d, want 1", len(instances))
+	}
+	inst := instances[0]
+	if got, want := inst.Key, "kubernetes"; got != want {
+		t.Errorf("instances[0].key = %q, want %q", got, want)
+	}
+	if got, want := inst.Name, "Kubernetes"; got != want {
+		t.Errorf("instances[0].name = %q, want %q", got, want)
+	}
+	if inst.RuntimeTarget == nil {
+		t.Fatal("instances[0].runtime_target is nil")
+	}
+	if got, want := inst.RuntimeTarget.Type, config.RuntimeTargetTypeKubernetes; got != want {
+		t.Errorf("instances[0].runtime_target.type = %q, want %q", got, want)
+	}
+	if got, want := inst.RuntimeTarget.Namespace, wantNamespace; got != want {
+		t.Errorf("instances[0].runtime_target.namespace = %q, want %q", got, want)
+	}
+	if inst.RuntimeTarget.GKE {
+		t.Error("instances[0].runtime_target.gke = true, want false (the agent service account has no Secret Manager role; gke:true would build a SecretProviderClass it cannot read)")
+	}
+}
+
 // TestSettingsTemplateRendersAndDecodes renders settings.yaml.tftpl with a
 // realistic fixture and proves every emitted key decodes into a field
-// config.VersionedSettings actually declares, then spot-checks the fields
-// that gate the most load-bearing behavior (schema_version, the profile ->
-// runtime resolution, the project_storage backend, and hub_id -- see
-// settings_v1.go's V1ServerHubConfig.HubID, which is what the hub uses to
-// namespace its Secret Manager reads, not the legacy hub_config.go field of
-// almost the same name).
+// config.VersionedSettings actually declares, then validates the flat Runtime
+// Broker contract (ValidateNoUnconvertedHostedProfiles and
+// LoadRuntimeBrokerInstances) and spot-checks load-bearing fields
+// (schema_version, project_storage, and hub_id -- see settings_v1.go's
+// V1ServerHubConfig.HubID, which is what the hub uses to namespace its Secret
+// Manager reads, not the legacy hub_config.go field of almost the same name).
 func TestSettingsTemplateRendersAndDecodes(t *testing.T) {
 	vars := fixtureVars()
 	rendered := renderTemplate(t, vars)
@@ -246,18 +303,49 @@ func TestSettingsTemplateRendersAndDecodes(t *testing.T) {
 		t.Errorf("server.project_storage does not resolve cleanly: err=%v warnings=%q", err, warnings)
 	}
 
-	rt, rtType, err := vs.ResolveRuntime("")
-	if err != nil {
-		t.Fatalf("ResolveRuntime(\"\") (i.e. via active_profile): %v", err)
+	validateFlatRuntimeBrokerSettings(t, rendered, vars["namespace"].(string))
+}
+
+// TestSettingsTemplateRejectsLegacyHostedProfiles is a positive control proving
+// that config.ValidateNoUnconvertedHostedProfiles rejects a legacy hosted
+// profile YAML (active_profile/profiles/runtimes without server.broker.instances).
+func TestSettingsTemplateRejectsLegacyHostedProfiles(t *testing.T) {
+	const legacyYAML = `schema_version: "1"
+active_profile: remote
+image_registry: us-central1-docker.pkg.dev/example-project/tfha-scion
+profiles:
+  remote:
+    runtime: remote
+server:
+  mode: hosted
+  hub:
+    hub_id: tfha-h1
+  broker:
+    enabled: true
+    host: 127.0.0.1
+    port: 9800
+runtimes:
+  remote:
+    type: kubernetes
+    gke: false
+    namespace: tfha-h1
+`
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	gdir := filepath.Join(home, ".scion")
+	if err := os.MkdirAll(gdir, 0o700); err != nil {
+		t.Fatalf("creating temp global dir: %v", err)
 	}
-	if got, want := rtType, "kubernetes"; got != want {
-		t.Errorf("resolved runtime type = %q, want %q (without the profiles block, this silently falls back to the embedded default runtime instead)", got, want)
+	if err := os.WriteFile(filepath.Join(gdir, "settings.yaml"), []byte(legacyYAML), 0o600); err != nil {
+		t.Fatalf("writing legacy settings.yaml: %v", err)
 	}
-	if got, want := rt.Namespace, vars["namespace"].(string); got != want {
-		t.Errorf("resolved runtime namespace = %q, want %q", got, want)
+
+	err := config.ValidateNoUnconvertedHostedProfiles(gdir)
+	if err == nil {
+		t.Fatal("ValidateNoUnconvertedHostedProfiles accepted a legacy hosted-profile YAML; expected rejection")
 	}
-	if rt.GKE {
-		t.Error("resolved runtime gke = true, want false (the agent service account has no Secret Manager role; gke:true would build a SecretProviderClass it cannot read)")
+	if !strings.Contains(err.Error(), "unconverted hosted profile settings") {
+		t.Errorf("ValidateNoUnconvertedHostedProfiles error = %q, want substring %q", err.Error(), "unconverted hosted profile settings")
 	}
 }
 
@@ -327,4 +415,6 @@ func TestSettingsTemplateNFSHomes(t *testing.T) {
 		t.Errorf("ResolveHomeStorage() = %+v, want backend=nfs (%s) leaf=broker (%s)",
 			resolved, config.HomeStorageBackendGlobalSource, config.HomeStorageLeafGlobalSource)
 	}
+
+	validateFlatRuntimeBrokerSettings(t, rendered, vars["namespace"].(string))
 }

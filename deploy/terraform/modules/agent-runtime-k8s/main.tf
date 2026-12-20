@@ -136,6 +136,59 @@ moved {
   to   = kubernetes_role_binding.hub[0]
 }
 
+# Least-privilege cluster-scoped RBAC required by flat Kubernetes Runtime
+# Brokers: probeKubernetesExecutionScope (cmd/server_flat_host.go) reads the
+# kube-system namespace's metadata.uid to compute the cluster's execution scope
+# identity. Grants strictly and only `get` on the single named namespace
+# `kube-system` (matching deploy/helm/scion-hub/templates/rbac-clusterrole.yaml).
+# Gated on var.create_hub_rbac: Cloud Run hubs need this binding for their GSA,
+# while hub-gke skips it because its Helm chart creates its own ClusterRole and
+# ClusterRoleBinding for the hub pod's KSA. Named per hub_name so multiple hubs
+# sharing one GKE cluster never collide.
+resource "kubernetes_cluster_role_v1" "hub_kube_system" {
+  count = var.create_hub_rbac ? 1 : 0
+
+  metadata {
+    name = "scion-${var.hub_name}-hub-kube-system"
+  }
+
+  rule {
+    api_groups     = [""]
+    resources      = ["namespaces"]
+    resource_names = ["kube-system"]
+    verbs          = ["get"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding_v1" "hub_kube_system" {
+  count = var.create_hub_rbac ? 1 : 0
+
+  metadata {
+    name = "scion-${var.hub_name}-hub-kube-system"
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = one(kubernetes_cluster_role_v1.hub_kube_system[*].metadata[0].name)
+  }
+
+  # Same dual-subject pattern as kubernetes_role_binding.hub above: unique_id
+  # matches today under cloud-platform-only OAuth scope, while email stays
+  # bound for when userinfo.email is requested.
+  subject {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "User"
+    name      = var.hub_sa_email
+  }
+
+  subject {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "User"
+    name      = var.hub_sa_unique_id
+  }
+}
+
 # Agent pods run as the namespace's pre-existing "default" KSA (setup-gcp.md
 # annotates this same KSA, not a dedicated one) bound to the agent GSA via
 # Workload Identity, implicit on Autopilot.

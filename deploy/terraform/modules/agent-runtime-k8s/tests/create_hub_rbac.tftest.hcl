@@ -20,8 +20,42 @@ run "default_creates_hub_rbac" {
   command = plan
 
   assert {
-    condition     = length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && output.hub_rbac_created
-    error_message = "default must create the hub Role and RoleBinding."
+    condition     = length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && length(kubernetes_cluster_role_v1.hub_kube_system) == 1 && length(kubernetes_cluster_role_binding_v1.hub_kube_system) == 1 && output.hub_rbac_created
+    error_message = "default must create the hub Role, RoleBinding, and kube-system ClusterRole/ClusterRoleBinding."
+  }
+
+  assert {
+    condition     = kubernetes_cluster_role_v1.hub_kube_system[0].metadata[0].name == "scion-tfha-gke-h3-hub-kube-system" && kubernetes_cluster_role_binding_v1.hub_kube_system[0].metadata[0].name == "scion-tfha-gke-h3-hub-kube-system"
+    error_message = "kube-system ClusterRole and ClusterRoleBinding must use collision-safe hub-scoped naming."
+  }
+
+  assert {
+    condition     = length(kubernetes_cluster_role_v1.hub_kube_system[0].rule) == 1
+    error_message = "kube-system ClusterRole must carry strictly one rule."
+  }
+
+  assert {
+    condition = (
+      toset(kubernetes_cluster_role_v1.hub_kube_system[0].rule[0].api_groups) == toset([""]) &&
+      toset(kubernetes_cluster_role_v1.hub_kube_system[0].rule[0].resources) == toset(["namespaces"]) &&
+      toset(kubernetes_cluster_role_v1.hub_kube_system[0].rule[0].resource_names) == toset(["kube-system"]) &&
+      toset(kubernetes_cluster_role_v1.hub_kube_system[0].rule[0].verbs) == toset(["get"])
+    )
+    error_message = "kube-system ClusterRole must grant strictly and only apiGroups=[\"\"], resources=[\"namespaces\"], resourceNames=[\"kube-system\"], verbs=[\"get\"]."
+  }
+
+  assert {
+    condition = (
+      kubernetes_cluster_role_binding_v1.hub_kube_system[0].role_ref[0].api_group == "rbac.authorization.k8s.io" &&
+      kubernetes_cluster_role_binding_v1.hub_kube_system[0].role_ref[0].kind == "ClusterRole" &&
+      kubernetes_cluster_role_binding_v1.hub_kube_system[0].role_ref[0].name == "scion-tfha-gke-h3-hub-kube-system"
+    )
+    error_message = "kube-system ClusterRoleBinding must reference the module's kube-system ClusterRole."
+  }
+
+  assert {
+    condition     = toset([for s in kubernetes_cluster_role_binding_v1.hub_kube_system[0].subject : "${s.kind}:${s.name}"]) == toset(["User:tfha-gke-h3-hub@tfha-test-project.iam.gserviceaccount.com", "User:115656325337183068810"])
+    error_message = "kube-system ClusterRoleBinding must bind both hub GSA email and numeric unique_id User subjects."
   }
 
   assert {
@@ -110,7 +144,7 @@ run "null_rbac_flags_use_defaults" {
   }
 
   assert {
-    condition     = length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && output.hub_rbac_created
+    condition     = length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && length(kubernetes_cluster_role_v1.hub_kube_system) == 1 && length(kubernetes_cluster_role_binding_v1.hub_kube_system) == 1 && output.hub_rbac_created
     error_message = "create_hub_rbac = null must fall back to default true via nullable = false."
   }
 
@@ -129,7 +163,7 @@ run "false_create_hub_rbac_with_null_allow_service_account_create" {
   }
 
   assert {
-    condition     = length(kubernetes_role.hub) == 0 && length(kubernetes_role_binding.hub) == 0 && !output.hub_rbac_created
+    condition     = length(kubernetes_role.hub) == 0 && length(kubernetes_role_binding.hub) == 0 && length(kubernetes_cluster_role_v1.hub_kube_system) == 0 && length(kubernetes_cluster_role_binding_v1.hub_kube_system) == 0 && !output.hub_rbac_created
     error_message = "create_hub_rbac = false with allow_service_account_create = null must fall back to false and pass validation."
   }
 }
@@ -142,8 +176,8 @@ run "false_creates_no_hub_rbac" {
   }
 
   assert {
-    condition     = length(kubernetes_role.hub) == 0 && length(kubernetes_role_binding.hub) == 0 && !output.hub_rbac_created
-    error_message = "create_hub_rbac = false must create neither the Role nor the RoleBinding."
+    condition     = length(kubernetes_role.hub) == 0 && length(kubernetes_role_binding.hub) == 0 && length(kubernetes_cluster_role_v1.hub_kube_system) == 0 && length(kubernetes_cluster_role_binding_v1.hub_kube_system) == 0 && !output.hub_rbac_created
+    error_message = "create_hub_rbac = false must create none of Role, RoleBinding, ClusterRole, or ClusterRoleBinding."
   }
 
   assert {

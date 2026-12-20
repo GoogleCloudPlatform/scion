@@ -20,21 +20,6 @@ locals {
   # is the same value end to end, named at each layer that touches it.
   hub_id = var.hub_name
 
-  # settings.yaml.tftpl renders this into broker_id. A plain "${hub_name}-
-  # broker" string (e.g. "tfha-h1-broker") fails: the Postgres store's
-  # runtime_brokers.id column requires a UUID, so the co-located broker's
-  # registration fails outright ('invalid input: invalid UUID
-  # "tfha-h1-broker"'), no broker ever registers, and every agent start
-  # 422s with "no runtime brokers available". uuidv5 (not uuidv4/random)
-  # because it must be deterministic:
-  # resolveBrokerID's fallback path generates a random UUID and persists it
-  # to the ephemeral globalDir when none is configured, which races across
-  # max_instances = 3 replicas each picking their own -- a config-supplied,
-  # stable value is the only thing that keeps every replica agreeing on one
-  # broker identity. Namespaced on hub_id + project_id so two hubs (or the
-  # same hub_name reused in a different project) never collide.
-  broker_id = uuidv5("dns", "${local.hub_id}.broker.${var.project_id}.scion")
-
   # Single source of truth for the per-instance Postgres pool ceiling
   # rendered into settings.yaml's database.max_open_conns below, so the
   # connection_budget check block's assumption can never silently drift from
@@ -262,8 +247,6 @@ resource "google_secret_manager_secret_version" "settings" {
     nfs_homes            = var.nfs_homes
     nfs_homes_options    = var.nfs_homes_options
     image_registry       = var.image_registry
-    broker_id            = local.broker_id
-    broker_name          = "${local.hub_id}-broker"
     hub_write_timeout    = var.hub_write_timeout
     broker_write_timeout = var.broker_write_timeout
     max_open_conns       = local.hub_max_open_conns
@@ -280,15 +263,6 @@ resource "google_secret_manager_secret_version" "settings" {
   # only then is the old version destroyed.
   lifecycle {
     create_before_destroy = true
-
-    # A lifecycle precondition, not a top-level check block — check blocks
-    # only warn, they don't fail plan/apply, so they don't actually stop the
-    # "invalid UUID" regression this exists to catch. A precondition on the
-    # resource that renders broker_id into settings.yaml does fail the plan.
-    precondition {
-      condition     = can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", local.broker_id))
-      error_message = "local.broker_id must be a canonical UUID: the Postgres store's runtime_brokers.id column rejects anything else, and settings.yaml's broker_id is rendered directly from this value."
-    }
   }
 }
 
