@@ -226,7 +226,7 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 			return false, nil
 		}
 		if !slices.Contains(snap.ScopeCeiling, "artifact:read") ||
-			!slices.Contains(snap.ScopeCeiling, "artifact:app:invoke") ||
+			!slices.Contains(snap.ScopeCeiling, "artifact_app:invoke") ||
 			!slices.Contains(snap.ScopeCeiling, "agent:message") {
 			return false, nil
 		}
