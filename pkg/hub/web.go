@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/httpcompress"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
@@ -1371,7 +1372,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Authorization") != "" {
 			// Proxy mode only, downgrade-only: see fixtureSessionBearer.
 			if tok := ws.fixtureSessionBearer(w, r); tok != "" {
-				r2 := r.Clone(r.Context())
+				r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 				r2.Header.Set("Authorization", "Bearer "+tok)
 				next.ServeHTTP(w, r2)
 				return
@@ -1442,7 +1443,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			r2 := r.Clone(r.Context())
+			r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 			r2.Header.Set("Authorization", "Bearer "+tok)
 			next.ServeHTTP(w, r2)
 			return
@@ -1651,7 +1652,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		}
 
 		// Clone the request and inject the Authorization header.
-		r2 := r.Clone(r.Context())
+		r2 := r.Clone(authctx.WithCookieBridged(r.Context()))
 		r2.Header.Set("Authorization", "Bearer "+accessToken)
 		next.ServeHTTP(w, r2)
 	})
@@ -3761,7 +3762,7 @@ func isCompressBypassPath(path string) bool {
 	}
 	trimmed := strings.TrimSuffix(path, "/")
 	switch trimmed {
-	case "/api/v1/auth", "/api/v1/agent", "/api/v1/brokers", "/api/v1/brokers/join", "/api/v1/projects/register":
+	case "/api/v1/auth", "/api/v1/agent", "/api/v1/brokers", "/api/v1/brokers/join", "/api/v1/projects/register", "/api/v1/voice/ws":
 		return true
 	}
 	// /events is a suffix bypass for SSE event streams, except /usage/events

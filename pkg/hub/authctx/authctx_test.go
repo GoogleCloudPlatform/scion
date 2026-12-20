@@ -18,6 +18,7 @@ import (
 	"context"
 	"math"
 	"testing"
+	"time"
 )
 
 // Fails if SessionGeneration reports ok=true for a context that was never
@@ -64,5 +65,35 @@ func TestSessionGeneration_ZeroIsOK(t *testing.T) {
 	gen, ok := SessionGeneration(ctx)
 	if !ok || gen != 0 {
 		t.Fatalf("SessionGeneration(0) = (%d, %v), want (0, true)", gen, ok)
+	}
+}
+
+func TestCookieBridged(t *testing.T) {
+	if IsCookieBridged(context.Background()) {
+		t.Fatal("IsCookieBridged(unset) = true, want false")
+	}
+	//nolint:staticcheck // SA1012: nil context must be handled without panicking.
+	if IsCookieBridged(nil) {
+		t.Fatal("IsCookieBridged(nil) = true, want false")
+	}
+	ctx := WithCookieBridged(context.Background())
+	if !IsCookieBridged(ctx) {
+		t.Fatal("IsCookieBridged(set) = false, want true")
+	}
+}
+
+func TestTokenExpiry(t *testing.T) {
+	if got, ok := TokenExpiry(context.Background()); ok || !got.IsZero() {
+		t.Fatalf("TokenExpiry(unset) = (%v, %v), want (zero, false)", got, ok)
+	}
+	//nolint:staticcheck // SA1012: nil context must be handled without panicking.
+	if got, ok := TokenExpiry(nil); ok || !got.IsZero() {
+		t.Fatalf("TokenExpiry(nil) = (%v, %v), want (zero, false)", got, ok)
+	}
+	want := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	ctx := WithTokenExpiry(context.Background(), want)
+	got, ok := TokenExpiry(ctx)
+	if !ok || !got.Equal(want) {
+		t.Fatalf("TokenExpiry(set) = (%v, %v), want (%v, true)", got, ok, want)
 	}
 }

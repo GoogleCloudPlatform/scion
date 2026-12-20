@@ -566,6 +566,15 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RoutePolicy,
 		Permission:     "agent.read", Resource: "agent", Action: "read",
 	},
+	// -------------------------------------------------------------------------
+	// Voice Mode WebSocket endpoint (ptone/scion#12199)
+	// Human interactive session only; gated by hub.voice_mode.
+	// -------------------------------------------------------------------------
+	"/api/v1/voice/ws": {
+		Pattern: "/api/v1/voice/ws", RouteID: "voice.ws",
+		Classification: RouteAuthenticated,
+	},
+
 	"/api/v1/agents/": {
 		Pattern: "/api/v1/agents/", RouteID: "agents.byId",
 		Classification: RoutePolicy,
