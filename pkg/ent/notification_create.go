@@ -234,6 +234,20 @@ func (_c *NotificationCreate) SetNillableCommentIndex(v *int) *NotificationCreat
 	return _c
 }
 
+// SetActivitySince sets the "activity_since" field.
+func (_c *NotificationCreate) SetActivitySince(v time.Time) *NotificationCreate {
+	_c.mutation.SetActivitySince(v)
+	return _c
+}
+
+// SetNillableActivitySince sets the "activity_since" field if the given value is not nil.
+func (_c *NotificationCreate) SetNillableActivitySince(v *time.Time) *NotificationCreate {
+	if v != nil {
+		_c.SetActivitySince(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *NotificationCreate) SetCreated(v time.Time) *NotificationCreate {
 	_c.mutation.SetCreated(v)
@@ -532,6 +546,10 @@ func (_c *NotificationCreate) createSpec() (*Notification, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.CommentIndex(); ok {
 		_spec.SetField(notification.FieldCommentIndex, field.TypeInt, value)
 		_node.CommentIndex = &value
+	}
+	if value, ok := _c.mutation.ActivitySince(); ok {
+		_spec.SetField(notification.FieldActivitySince, field.TypeTime, value)
+		_node.ActivitySince = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(notification.FieldCreated, field.TypeTime, value)
@@ -850,6 +868,24 @@ func (u *NotificationUpsert) AddCommentIndex(v int) *NotificationUpsert {
 // ClearCommentIndex clears the value of the "comment_index" field.
 func (u *NotificationUpsert) ClearCommentIndex() *NotificationUpsert {
 	u.SetNull(notification.FieldCommentIndex)
+	return u
+}
+
+// SetActivitySince sets the "activity_since" field.
+func (u *NotificationUpsert) SetActivitySince(v time.Time) *NotificationUpsert {
+	u.Set(notification.FieldActivitySince, v)
+	return u
+}
+
+// UpdateActivitySince sets the "activity_since" field to the value that was provided on create.
+func (u *NotificationUpsert) UpdateActivitySince() *NotificationUpsert {
+	u.SetExcluded(notification.FieldActivitySince)
+	return u
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (u *NotificationUpsert) ClearActivitySince() *NotificationUpsert {
+	u.SetNull(notification.FieldActivitySince)
 	return u
 }
 
@@ -1209,6 +1245,27 @@ func (u *NotificationUpsertOne) UpdateCommentIndex() *NotificationUpsertOne {
 func (u *NotificationUpsertOne) ClearCommentIndex() *NotificationUpsertOne {
 	return u.Update(func(s *NotificationUpsert) {
 		s.ClearCommentIndex()
+	})
+}
+
+// SetActivitySince sets the "activity_since" field.
+func (u *NotificationUpsertOne) SetActivitySince(v time.Time) *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetActivitySince(v)
+	})
+}
+
+// UpdateActivitySince sets the "activity_since" field to the value that was provided on create.
+func (u *NotificationUpsertOne) UpdateActivitySince() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateActivitySince()
+	})
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (u *NotificationUpsertOne) ClearActivitySince() *NotificationUpsertOne {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearActivitySince()
 	})
 }
 
@@ -1735,6 +1792,27 @@ func (u *NotificationUpsertBulk) UpdateCommentIndex() *NotificationUpsertBulk {
 func (u *NotificationUpsertBulk) ClearCommentIndex() *NotificationUpsertBulk {
 	return u.Update(func(s *NotificationUpsert) {
 		s.ClearCommentIndex()
+	})
+}
+
+// SetActivitySince sets the "activity_since" field.
+func (u *NotificationUpsertBulk) SetActivitySince(v time.Time) *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.SetActivitySince(v)
+	})
+}
+
+// UpdateActivitySince sets the "activity_since" field to the value that was provided on create.
+func (u *NotificationUpsertBulk) UpdateActivitySince() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.UpdateActivitySince()
+	})
+}
+
+// ClearActivitySince clears the value of the "activity_since" field.
+func (u *NotificationUpsertBulk) ClearActivitySince() *NotificationUpsertBulk {
+	return u.Update(func(s *NotificationUpsert) {
+		s.ClearActivitySince()
 	})
 }
 

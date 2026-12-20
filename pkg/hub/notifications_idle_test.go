@@ -17,12 +17,14 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
 // The subscription a create with notify=true records excludes routine
@@ -2204,4 +2207,471 @@ func TestNotificationDispatcher_DispatchResumed_CauseAndRepeatedResume(t *testin
 	calls = env.dispatcher.getCalls()
 	require.Len(t, calls, 2)
 	assert.Equal(t, "watched-agent RESUMED to handle message msg-2 from agent:lead", calls[1].Message)
+}
+
+type notifSyncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *notifSyncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *notifSyncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func setAgentActivitySince(t *testing.T, s store.Store, agentID string, ts *time.Time) {
+	t.Helper()
+	cs, ok := s.(*entadapter.CompositeStore)
+	require.True(t, ok, "expected *entadapter.CompositeStore")
+	var arg any
+	if ts != nil {
+		arg = ts.UTC()
+	}
+	_, err := cs.DB().ExecContext(context.Background(), "UPDATE agents SET activity_since = ? WHERE id = ?", arg, agentID)
+	require.NoError(t, err)
+}
+
+func TestNotificationDispatcher_MultiReplicaConcurrentRace(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE", "COMPLETED"}))
+
+	const replicas = 4
+	var logBuf notifSyncLogBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	sharedDisp := &recordingDispatcher{}
+	dispatchers := make([]*NotificationDispatcher, replicas)
+	for i := range replicas {
+		dispatchers[i] = NewNotificationDispatcher(env.store, env.pub, func() AgentDispatcher { return sharedDisp }, logger)
+		dispatchers[i].Start()
+		defer dispatchers[i].Stop()
+	}
+
+	// Run multiple periods across IDLE and COMPLETED; all replicas receive each
+	// broadcast concurrently, yet only 1 DB row and 1 outbound dispatch may occur per period.
+	periods := []string{
+		string(state.ActivityIdle),
+		string(state.ActivityCompleted),
+		string(state.ActivityIdle),
+	}
+	for idx, act := range periods {
+		if idx > 0 {
+			require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityWorking),
+			}))
+		}
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: act,
+		}))
+		// Deliver the status event to all replicas concurrently.
+		env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		// Wait until at least one replica has persisted & dispatched, then wait
+		// briefly for all other replicas to finish processing the same event.
+		wantCalls := idx + 1
+		require.Eventually(t, func() bool {
+			return len(sharedDisp.getCalls()) >= wantCalls
+		}, 2*time.Second, 10*time.Millisecond)
+		time.Sleep(80 * time.Millisecond)
+
+		assert.Len(t, sharedDisp.getCalls(), wantCalls, "period %d (%s) must dispatch exactly once across %d replicas", idx, act, replicas)
+		notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		assert.Len(t, notifs, wantCalls, "period %d (%s) must persist exactly 1 DB row across %d replicas", idx, act, replicas)
+	}
+
+	assert.NotContains(t, logBuf.String(), "level=ERROR", "duplicate insert conflicts across replicas must log at Debug, not Error")
+}
+
+func TestNotificationDispatcher_ClockSkewImmunity(t *testing.T) {
+	t.Run("notifying_hub_ahead_t2_before_t1_and_created_desc", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+		base := time.Now().UTC().Truncate(time.Second)
+		t1 := base
+		t2 := base.Add(-5 * time.Second) // Period 2 stamped by a slower-clock hub (T2 < T1)
+
+		// Pre-insert Period 1 notification whose CreatedAt is far ahead (simulating a fast-clock hub).
+		require.NoError(t, env.store.CreateNotification(ctx, &store.Notification{
+			ID:             api.NewUUID(),
+			SubscriptionID: env.sub.ID,
+			AgentID:        env.watched.ID,
+			ProjectID:      env.project.ID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   env.subscriber.Slug,
+			Status:         "IDLE",
+			Message:        "watched-agent is IDLE",
+			CreatedAt:      base.Add(30 * time.Second),
+			ActivitySince:  &t1,
+		}))
+
+		// Agent is now in Period 2 with ActivitySince = T2 (< T1 and < Period 1 CreatedAt).
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityIdle),
+		}))
+		setAgentActivitySince(t, env.store, env.watched.ID, &t2)
+
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		waitWatchedCalls(t, env, 1)
+
+		// Verify Period 2 notification was persisted with ActivitySince = T2.
+		notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		require.Len(t, notifs, 2)
+
+		// Now simulate a subsequent heartbeat for Period 2 arriving on a fresh replica
+		// (empty recentNotices). Because Period 1 has CreatedAt = base+30s > now,
+		// GetLastNotification (ORDER BY created DESC) returns Period 1 (ActivitySince=T1 != T2).
+		// The partial unique index must still reject the duplicate insert for T2.
+		pub2 := NewChannelEventPublisher()
+		defer pub2.Close()
+		disp2 := &recordingDispatcher{}
+		nd2 := NewNotificationDispatcher(env.store, pub2, func() AgentDispatcher { return disp2 }, slog.Default())
+		nd2.Start()
+		defer nd2.Stop()
+
+		pub2.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		time.Sleep(100 * time.Millisecond)
+
+		assert.Empty(t, disp2.getCalls(), "re-report of Period 2 must not duplicate even when GetLastNotification returns Period 1")
+		notifs, err = env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		assert.Len(t, notifs, 2)
+	})
+
+	t.Run("notifying_hub_behind_created_before_activity_since", func(t *testing.T) {
+		env := setupNotificationTest(t)
+		ctx := context.Background()
+		require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+		t1 := time.Now().UTC().Truncate(time.Second)
+
+		// Pre-insert Period 1 notification with CreatedAt behind T1 (simulating a slow-clock notifying hub).
+		require.NoError(t, env.store.CreateNotification(ctx, &store.Notification{
+			ID:             api.NewUUID(),
+			SubscriptionID: env.sub.ID,
+			AgentID:        env.watched.ID,
+			ProjectID:      env.project.ID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   env.subscriber.Slug,
+			Status:         "IDLE",
+			Message:        "watched-agent is IDLE",
+			CreatedAt:      t1.Add(-30 * time.Second),
+			ActivitySince:  &t1,
+		}))
+
+		require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityIdle),
+		}))
+		setAgentActivitySince(t, env.store, env.watched.ID, &t1)
+
+		// Fresh dispatcher (empty recentNotices) receives a re-report of Period 1.
+		env.nd.Start()
+		defer env.nd.Stop()
+
+		env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+		flushNotificationDispatcher(t, env)
+
+		assert.Empty(t, watchedAgentCalls(env), "re-report of Period 1 must not duplicate even when CreatedAt < ActivitySince")
+		notifs, err := env.store.GetNotificationsByAgent(ctx, env.watched.ID, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+		require.NoError(t, err)
+		assert.Len(t, notifs, 1)
+	})
+}
+
+func TestNotificationDispatcher_DispatcherLagCollapsesStalePeriod(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+	// Agent enters idle(T1), capture snapshot before dispatcher starts.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	staleIdleT1 := mustGetAgent(t, env.store, env.watched.ID)
+
+	// Agent transitions working -> idle(T2) before lagged T1 event is processed.
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityWorking),
+	}))
+	time.Sleep(15 * time.Millisecond)
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	freshIdleT2 := mustGetAgent(t, env.store, env.watched.ID)
+	require.NotNil(t, freshIdleT2.ActivitySince)
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// Publish lagged T1 event followed by T2 event.
+	env.pub.PublishAgentStatus(ctx, staleIdleT1)
+	env.pub.PublishAgentStatus(ctx, freshIdleT2)
+	waitWatchedCalls(t, env, 1)
+	flushNotificationDispatcher(t, env)
+
+	assert.Len(t, watchedAgentCalls(env), 1, "lagged idle(T1) + idle(T2) must emit exactly 1 notification")
+	notifs, err := env.store.GetNotificationsByAgent(ctx, env.watched.ID, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1)
+	require.NotNil(t, notifs[0].ActivitySince)
+	assert.True(t, notifs[0].ActivitySince.Equal(*freshIdleT2.ActivitySince), "persisted notification must be anchored to T2")
+}
+
+func TestNotificationDispatcher_ProjectScopedMultiAgentSameTimestamp(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+
+	require.NoError(t, env.store.DeleteNotificationSubscription(ctx, env.sub.ID))
+	projSub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeProject,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      env.subscriber.Slug,
+		ProjectID:         env.project.ID,
+		TriggerActivities: []string{"COMPLETED"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         env.subscriber.Slug,
+	}
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, projSub))
+
+	secondAgent := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "second-agent-same-ts",
+		Name:            "Second Agent",
+		ProjectID:       env.project.ID,
+		RuntimeBrokerID: env.watched.RuntimeBrokerID,
+		Phase:           string(state.PhaseRunning),
+		Activity:        string(state.ActivityCompleted),
+	}
+	require.NoError(t, env.store.CreateAgent(ctx, secondAgent))
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityCompleted),
+	}))
+
+	// Give both agents the exact same activity_since timestamp.
+	sharedTS := time.Now().UTC().Truncate(time.Second)
+	setAgentActivitySince(t, env.store, env.watched.ID, &sharedTS)
+	setAgentActivitySince(t, env.store, secondAgent.ID, &sharedTS)
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, secondAgent.ID))
+	require.Eventually(t, func() bool {
+		return len(env.dispatcher.getCalls()) == 2
+	}, 2*time.Second, 10*time.Millisecond)
+
+	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	assert.Len(t, notifs, 2, "two agents sharing a project-scoped subscription and identical activity_since must both notify")
+}
+
+func TestNotificationDispatcher_OverlappingSubscriptionsAcrossReplicasAndRestarts(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+	// Add an overlapping project-scoped subscription for the same subscriber.
+	projSub := &store.NotificationSubscription{
+		ID:                api.NewUUID(),
+		Scope:             store.SubscriptionScopeProject,
+		ProjectID:         env.project.ID,
+		SubscriberType:    store.SubscriberTypeAgent,
+		SubscriberID:      env.subscriber.Slug,
+		TriggerActivities: []string{"IDLE"},
+		CreatedAt:         time.Now().Add(-time.Minute),
+		CreatedBy:         env.subscriber.Slug,
+	}
+	require.NoError(t, env.store.CreateNotificationSubscription(ctx, projSub))
+
+	env.nd.Start()
+	reportAndPublishActivity(t, env, string(state.PhaseRunning), string(state.ActivityIdle))
+	waitWatchedCalls(t, env, 1)
+	env.nd.Stop()
+
+	// Remove the agent-scoped subscription so only the project-scoped subscription
+	// remains, and start a brand-new dispatcher (empty recentNotices, simulating
+	// another replica or a hub restart).
+	require.NoError(t, env.store.DeleteNotificationSubscription(ctx, env.sub.ID))
+
+	pub2 := NewChannelEventPublisher()
+	defer pub2.Close()
+	disp2 := &recordingDispatcher{}
+	nd2 := NewNotificationDispatcher(env.store, pub2, func() AgentDispatcher { return disp2 }, slog.Default())
+	nd2.Start()
+	defer nd2.Stop()
+
+	pub2.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	time.Sleep(100 * time.Millisecond)
+
+	assert.Empty(t, disp2.getCalls(), "overlapping subscription on a fresh replica must be deduplicated by the DB partial unique index")
+	notifs, err := env.store.GetNotifications(ctx, store.SubscriberTypeAgent, env.subscriber.Slug, false)
+	require.NoError(t, err)
+	assert.Len(t, notifs, 1)
+}
+
+func TestNotificationDispatcher_LegacyNullActivitySinceFallback(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"IDLE"}))
+
+	createdAt := time.Now().UTC().Truncate(time.Second)
+
+	// Pre-insert a legacy notification row with ActivitySince == nil.
+	require.NoError(t, env.store.CreateNotification(ctx, &store.Notification{
+		ID:             api.NewUUID(),
+		SubscriptionID: env.sub.ID,
+		AgentID:        env.watched.ID,
+		ProjectID:      env.project.ID,
+		SubscriberType: store.SubscriberTypeAgent,
+		SubscriberID:   env.subscriber.Slug,
+		Status:         "IDLE",
+		Message:        "watched-agent is IDLE",
+		CreatedAt:      createdAt,
+		ActivitySince:  nil,
+	}))
+
+	// Same-period re-report: agent.ActivitySince <= legacy CreatedAt -> suppressed.
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+	oldPeriod := createdAt.Add(-5 * time.Second)
+	setAgentActivitySince(t, env.store, env.watched.ID, &oldPeriod)
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Empty(t, watchedAgentCalls(env), "legacy NULL row must suppress same-period re-report via CreatedAt fallback")
+
+	// New period: agent.ActivitySince > legacy CreatedAt -> notifies and stamps ActivitySince.
+	newPeriod := createdAt.Add(5 * time.Second)
+	setAgentActivitySince(t, env.store, env.watched.ID, &newPeriod)
+
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 1)
+
+	last, err := env.store.GetLastNotification(ctx, env.sub.ID, env.watched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, last)
+	require.NotNil(t, last.ActivitySince)
+	assert.True(t, last.ActivitySince.Equal(newPeriod), "post-upgrade notification must persist activity_since")
+}
+
+func TestNotificationDispatcher_AllPerPeriodStatusesAnchorAndDedupe(t *testing.T) {
+	statuses := []state.Activity{
+		state.ActivityIdle,
+		state.ActivityCompleted,
+		state.ActivityWaitingForInput,
+		state.ActivityQuotaExhausted,
+		state.ActivityHarnessError,
+		state.ActivityStalled,
+		state.ActivityDegenerateOutput,
+	}
+
+	for _, act := range statuses {
+		t.Run(string(act), func(t *testing.T) {
+			env := setupNotificationTest(t)
+			ctx := context.Background()
+			upper := strings.ToUpper(string(act))
+			require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{upper}))
+
+			env.nd.Start()
+			reportAndPublishActivity(t, env, string(state.PhaseRunning), string(act))
+			waitWatchedCalls(t, env, 1)
+			env.nd.Stop()
+
+			watched := mustGetAgent(t, env.store, env.watched.ID)
+			require.NotNil(t, watched.ActivitySince)
+
+			last, err := env.store.GetLastNotification(ctx, env.sub.ID, env.watched.ID)
+			require.NoError(t, err)
+			require.NotNil(t, last)
+			assert.Equal(t, upper, last.Status)
+			require.NotNil(t, last.ActivitySince, "status %s must persist activity_since", upper)
+			assert.True(t, last.ActivitySince.Equal(*watched.ActivitySince))
+
+			// Fresh dispatcher (empty recentNotices) receiving same-period re-report must not duplicate.
+			pub2 := NewChannelEventPublisher()
+			defer pub2.Close()
+			disp2 := &recordingDispatcher{}
+			nd2 := NewNotificationDispatcher(env.store, pub2, func() AgentDispatcher { return disp2 }, slog.Default())
+			nd2.Start()
+			defer nd2.Stop()
+
+			pub2.PublishAgentStatus(ctx, watched)
+			time.Sleep(80 * time.Millisecond)
+			assert.Empty(t, disp2.getCalls(), "same-period re-report for %s must not duplicate on a fresh dispatcher", upper)
+
+			// New period (working -> act) notifies again.
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityWorking),
+			}))
+			time.Sleep(15 * time.Millisecond)
+			require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(act),
+			}))
+			pub2.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+			require.Eventually(t, func() bool {
+				return len(disp2.getCalls()) == 1
+			}, 2*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestNotificationDispatcher_NilActivitySinceNotIndexedAndSuppressed(t *testing.T) {
+	env := setupNotificationTest(t)
+	ctx := context.Background()
+	require.NoError(t, env.store.UpdateNotificationSubscriptionTriggers(ctx, env.sub.ID, []string{"COMPLETED"}))
+
+	require.NoError(t, env.store.UpdateAgentStatus(ctx, env.watched.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityCompleted),
+	}))
+	setAgentActivitySince(t, env.store, env.watched.ID, nil)
+
+	env.nd.Start()
+	defer env.nd.Stop()
+
+	// First notification succeeds with ActivitySince == nil (not entering partial unique index).
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	waitWatchedCalls(t, env, 1)
+
+	last, err := env.store.GetLastNotification(ctx, env.sub.ID, env.watched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, last)
+	assert.Nil(t, last.ActivitySince, "nil agent.ActivitySince must persist NULL on notifications")
+
+	// Re-report while ActivitySince remains nil is suppressed.
+	env.pub.PublishAgentStatus(ctx, mustGetAgent(t, env.store, env.watched.ID))
+	flushNotificationDispatcher(t, env)
+	assert.Len(t, watchedAgentCalls(env), 1, "re-report with nil ActivitySince must stay suppressed")
 }

@@ -3643,6 +3643,7 @@ var (
 		{Name: "excerpt", Type: field.TypeString, Default: ""},
 		{Name: "version_seq", Type: field.TypeInt, Nullable: true},
 		{Name: "comment_index", Type: field.TypeInt, Nullable: true},
+		{Name: "activity_since", Type: field.TypeTime, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 	}
 	// NotificationsTable holds the schema information for the "notifications" table.
@@ -3664,9 +3665,17 @@ var (
 			{
 				Name:    "notification_subscriber_type_created",
 				Unique:  false,
-				Columns: []*schema.Column{NotificationsColumns[4], NotificationsColumns[20]},
+				Columns: []*schema.Column{NotificationsColumns[4], NotificationsColumns[21]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatched = false",
+				},
+			},
+			{
+				Name:    "notification_period_dedupe_unique",
+				Unique:  true,
+				Columns: []*schema.Column{NotificationsColumns[4], NotificationsColumns[5], NotificationsColumns[2], NotificationsColumns[6], NotificationsColumns[20]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "activity_since IS NOT NULL",
 				},
 			},
 		},

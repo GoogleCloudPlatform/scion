@@ -21,10 +21,12 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -106,7 +108,33 @@ func assertLegacyNotificationsUpgraded(t *testing.T, cs *CompositeStore) {
 	for _, n := range []*store.Notification{delivered, pending} {
 		assert.Empty(t, n.DispatchReason, "legacy rows have no recorded reason (ptone/scion#5763)")
 		assert.Nil(t, n.NextAttemptAt, "legacy rows have no retry backoff (ptone/scion#5763)")
+		assert.Nil(t, n.ActivitySince, "legacy rows have no recorded activity_since anchor")
 	}
+
+	// Partial unique index on (subscriber_type, subscriber_id, agent_id, status, activity_since)
+	// must allow NULL rows and reject duplicate non-NULL anchors after upgrade.
+	anchor := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	subID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	agentID := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	projectID := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	mkNotif := func(a *time.Time) *store.Notification {
+		return &store.Notification{
+			ID:             uuid.NewString(),
+			SubscriptionID: subID,
+			AgentID:        agentID,
+			ProjectID:      projectID,
+			SubscriberType: "agent",
+			SubscriberID:   "sub-agent",
+			Status:         "COMPLETED",
+			Message:        "post-upgrade",
+			CreatedAt:      time.Now().UTC(),
+			ActivitySince:  a,
+		}
+	}
+	require.NoError(t, cs.CreateNotification(ctx, mkNotif(nil)))
+	require.NoError(t, cs.CreateNotification(ctx, mkNotif(nil)))
+	require.NoError(t, cs.CreateNotification(ctx, mkNotif(&anchor)))
+	assert.ErrorIs(t, cs.CreateNotification(ctx, mkNotif(&anchor)), store.ErrAlreadyExists)
 
 	claimed, err := cs.ClaimNotificationForDispatch(ctx, legacyNotifDelivered)
 	require.NoError(t, err)
@@ -191,6 +219,8 @@ func TestNotificationDispatchFields_UpgradeFromLegacySchema_SQLite(t *testing.T)
 	assert.Contains(t, cols["dispatch_reason"].dflt.String, "''")
 	require.Contains(t, cols, "next_attempt_at")
 	assert.False(t, cols["next_attempt_at"].notNull, "next_attempt_at is nullable")
+	require.Contains(t, cols, "activity_since")
+	assert.False(t, cols["activity_since"].notNull, "activity_since is nullable")
 
 	assertLegacyNotificationsUpgraded(t, cs)
 }
@@ -230,6 +260,12 @@ func TestNotificationDispatchFields_UpgradeFromLegacySchema_Postgres(t *testing.
 		  WHERE table_schema = current_schema() AND table_name = 'notifications' AND column_name = 'next_attempt_at'`,
 	).Scan(&nullable))
 	assert.Equal(t, "YES", nullable, "next_attempt_at is nullable")
+
+	require.NoError(t, raw.QueryRowContext(ctx,
+		`SELECT is_nullable FROM information_schema.columns
+		  WHERE table_schema = current_schema() AND table_name = 'notifications' AND column_name = 'activity_since'`,
+	).Scan(&nullable))
+	assert.Equal(t, "YES", nullable, "activity_since is nullable")
 
 	assertLegacyNotificationsUpgraded(t, cs)
 }

@@ -3431,6 +3431,10 @@ type Notification struct {
 	// Nil when not applicable.
 	VersionSeq   *int `json:"versionSeq,omitempty"`
 	CommentIndex *int `json:"commentIndex,omitempty"`
+	// ActivitySince anchors a per-period status notification to the watched
+	// agent's ActivitySince timestamp for that period. Nil for non-per-period
+	// notices and legacy rows.
+	ActivitySince *time.Time `json:"activitySince,omitempty"`
 }
 
 // Notification.DispatchOutcome values.

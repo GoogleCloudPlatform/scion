@@ -1445,3 +1445,91 @@ func TestPurgeStaleNotifications_ZeroCutoffs(t *testing.T) {
 	_, err = s.GetNotification(ctx, oldUnack.ID)
 	assert.NoError(t, err)
 }
+
+func TestNotificationStore_ActivitySincePartialUniqueIndex(t *testing.T) {
+	ctx := context.Background()
+	s := newTestNotificationStore(t)
+
+	projectID := uuid.NewString()
+	subID1 := uuid.NewString()
+	subID2 := uuid.NewString()
+	agentID1 := uuid.NewString()
+	agentID2 := uuid.NewString()
+	t1 := time.Date(2026, 6, 1, 12, 0, 0, 123000000, time.UTC)
+	t2 := t1.Add(10 * time.Second)
+
+	newNotif := func(subID, agentID, subscriberID, status string, anchor *time.Time) *store.Notification {
+		return &store.Notification{
+			ID:             uuid.NewString(),
+			SubscriptionID: subID,
+			AgentID:        agentID,
+			ProjectID:      projectID,
+			SubscriberType: store.SubscriberTypeAgent,
+			SubscriberID:   subscriberID,
+			Status:         status,
+			Message:        "notice",
+			CreatedAt:      time.Now().UTC(),
+			ActivitySince:  anchor,
+		}
+	}
+
+	// 1. Persisting with ActivitySince round-trips it in UTC.
+	first := newNotif(subID1, agentID1, "sub-a", "IDLE", &t1)
+	require.NoError(t, s.CreateNotification(ctx, first))
+
+	got, err := s.GetNotification(ctx, first.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.ActivitySince)
+	assert.True(t, got.ActivitySince.Equal(t1))
+
+	last, err := s.GetLastNotification(ctx, subID1, agentID1)
+	require.NoError(t, err)
+	require.NotNil(t, last)
+	require.NotNil(t, last.ActivitySince)
+	assert.True(t, last.ActivitySince.Equal(t1))
+
+	// 2. Duplicate (subscriber_type, subscriber_id, agent_id, status, activity_since)
+	// with the same subscription_id returns store.ErrAlreadyExists.
+	dupSameSub := newNotif(subID1, agentID1, "sub-a", "IDLE", &t1)
+	assert.ErrorIs(t, s.CreateNotification(ctx, dupSameSub), store.ErrAlreadyExists)
+
+	// 3. Overlapping subscription_id for the same subscriber, agent, status, and
+	// activity_since also returns store.ErrAlreadyExists.
+	dupOverlapSub := newNotif(subID2, agentID1, "sub-a", "IDLE", &t1)
+	assert.ErrorIs(t, s.CreateNotification(ctx, dupOverlapSub), store.ErrAlreadyExists)
+
+	// 4. Different agent_id on the same project-scoped subscription and exact same
+	// activity_since is allowed.
+	otherAgent := newNotif(subID1, agentID2, "sub-a", "IDLE", &t1)
+	require.NoError(t, s.CreateNotification(ctx, otherAgent))
+
+	// 5. Different status or different activity_since for the same (subscriber, agent)
+	// is allowed.
+	otherStatus := newNotif(subID1, agentID1, "sub-a", "COMPLETED", &t1)
+	require.NoError(t, s.CreateNotification(ctx, otherStatus))
+
+	otherPeriod := newNotif(subID1, agentID1, "sub-a", "IDLE", &t2)
+	require.NoError(t, s.CreateNotification(ctx, otherPeriod))
+
+	// 6. Different subscriber_id for the same (agent, status, activity_since) is allowed.
+	otherSubscriber := newNotif(subID1, agentID1, "sub-b", "IDLE", &t1)
+	require.NoError(t, s.CreateNotification(ctx, otherSubscriber))
+
+	// 7. Multiple rows with nil ActivitySince are allowed (excluded from partial unique index).
+	nil1 := newNotif(subID1, agentID1, "sub-a", "IDLE", nil)
+	nil2 := newNotif(subID1, agentID1, "sub-a", "IDLE", nil)
+	require.NoError(t, s.CreateNotification(ctx, nil1))
+	require.NoError(t, s.CreateNotification(ctx, nil2))
+
+	// 8. A non-nil pointer to zero time.Time{} is normalized to NULL and never enters
+	// the partial unique index.
+	zeroTime := time.Time{}
+	zero1 := newNotif(subID1, agentID1, "sub-a", "IDLE", &zeroTime)
+	zero2 := newNotif(subID1, agentID1, "sub-a", "IDLE", &zeroTime)
+	require.NoError(t, s.CreateNotification(ctx, zero1))
+	require.NoError(t, s.CreateNotification(ctx, zero2))
+
+	gotZero, err := s.GetNotification(ctx, zero1.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotZero.ActivitySince, "zero time.Time must be stored as NULL")
+}

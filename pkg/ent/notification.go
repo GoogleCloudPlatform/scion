@@ -56,6 +56,8 @@ type Notification struct {
 	VersionSeq *int `json:"version_seq,omitempty"`
 	// CommentIndex holds the value of the "comment_index" field.
 	CommentIndex *int `json:"comment_index,omitempty"`
+	// ActivitySince holds the value of the "activity_since" field.
+	ActivitySince *time.Time `json:"activity_since,omitempty"`
 	// Created holds the value of the "created" field.
 	Created      time.Time `json:"created,omitempty"`
 	selectValues sql.SelectValues
@@ -72,7 +74,7 @@ func (*Notification) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case notification.FieldSubscriberType, notification.FieldSubscriberID, notification.FieldStatus, notification.FieldMessage, notification.FieldDispatchOutcome, notification.FieldDispatchReason, notification.FieldKind, notification.FieldResourceType, notification.FieldResourceID, notification.FieldExcerpt:
 			values[i] = new(sql.NullString)
-		case notification.FieldNextAttemptAt, notification.FieldCreated:
+		case notification.FieldNextAttemptAt, notification.FieldActivitySince, notification.FieldCreated:
 			values[i] = new(sql.NullTime)
 		case notification.FieldID, notification.FieldSubscriptionID, notification.FieldAgentID, notification.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -214,6 +216,13 @@ func (_m *Notification) assignValues(columns []string, values []any) error {
 				_m.CommentIndex = new(int)
 				*_m.CommentIndex = int(value.Int64)
 			}
+		case notification.FieldActivitySince:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field activity_since", values[i])
+			} else if value.Valid {
+				_m.ActivitySince = new(time.Time)
+				*_m.ActivitySince = value.Time
+			}
 		case notification.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -317,6 +326,11 @@ func (_m *Notification) String() string {
 	if v := _m.CommentIndex; v != nil {
 		builder.WriteString("comment_index=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.ActivitySince; v != nil {
+		builder.WriteString("activity_since=")
+		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteString(", ")
 	builder.WriteString("created=")
