@@ -93,6 +93,10 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "config" and all subcommands, including "config.hub.*"
 // (maintenance get/set/on/off, skills list/add/remove/set; ptone/scion#7371).
 // Hub-level configuration documents are human-mode only on all platforms.
+//
+// Deliberately absent: "live" (ptone/scion#12198). Human-mode only: interactive
+// Voice Mode push-to-talk terminal client connecting to the user's personal
+// Hub voice session; agents inside containers must never invoke it.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
