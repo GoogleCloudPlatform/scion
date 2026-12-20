@@ -63,6 +63,11 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "handlers_agent_messaging.go", function: "handleGroupMessage", symbol: "dispatchWithBrokerRetry",
 		class: "guarded", reason: "authorizeAgentMessage at handlers_agent_messaging.go:1286"},
 
+	// deps_delegate.go: DispatchToAgent — guarded by AuthorizeCallerToAgent in
+	// pkg/hub/delegate/handlers.go:HandleSendMessage before persistence/dispatch.
+	{file: "deps_delegate.go", function: "DispatchToAgent", symbol: "dispatchWithBrokerRetry",
+		class: "guarded", reason: "AuthorizeCallerToAgent called in HandleSendMessage before persistence and dispatch"},
+
 	// message_action_dispatch.go: dispatchActionResponse — shared delivery
 	// helper for message-action responses (decisions single/set answer and
 	// dismiss, and future kinds). Every caller calls authorizeAgentMessage on

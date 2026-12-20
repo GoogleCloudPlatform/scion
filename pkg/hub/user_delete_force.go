@@ -304,6 +304,9 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	if err != nil {
 		return nil, false, fmt.Errorf("revoke mcp oauth grants of user: %w", err)
 	}
+	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, user.ID); err != nil {
+		return nil, false, fmt.Errorf("purge delegate pending replies of user: %w", err)
+	}
 	if err := tx.MarkUserDeleting(ctx, user.ID); err != nil {
 		return nil, false, fmt.Errorf("mark user deleting: %w", err)
 	}

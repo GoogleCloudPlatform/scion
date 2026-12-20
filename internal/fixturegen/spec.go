@@ -2075,5 +2075,29 @@ func Spec() []TableFixture {
 				"updated_at": baseTime,
 			},
 		}},
+		{Table: "personal_delegates", Rows: []row{
+			{
+				"id":            "c8000000-0000-0000-0000-000000000001",
+				"owner_user_id": userID,
+				"kind":          "live_agent",
+				"display_name":  "Live Agent",
+				"created_at":    baseTime,
+				"updated_at":    baseTime,
+			},
+		}},
+		{Table: "delegate_pending_replies", Rows: []row{
+			{
+				"id":                "c9000000-0000-0000-0000-000000000001",
+				"delegate_id":       "c8000000-0000-0000-0000-000000000001",
+				"owner_user_id":     userID,
+				"conversation_id":   conversationID,
+				"message_id":        "ca000000-0000-0000-0000-000000000001",
+				"sender_agent_id":   agentID,
+				"sender_agent_slug": "fixture-agent",
+				"project_id":        projectID,
+				"state":             "pending",
+				"created_at":        baseTime,
+			},
+		}},
 	}
 }

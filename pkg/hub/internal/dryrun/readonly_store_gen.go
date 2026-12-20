@@ -19,6 +19,10 @@ func (r *ReadOnlyStore) AbortRunningMaintenanceOps(_ context.Context, _ string, 
 	return store.MaintenanceAbortResult{}, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AckDelegateReply(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AcknowledgeAllNotifications(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }
@@ -388,6 +392,13 @@ func (r *ReadOnlyStore) ConsumeMCPOAuthAuthRequest(_ context.Context, _ string, 
 
 func (r *ReadOnlyStore) ConsumeTestIdentityLoginCode(_ context.Context, _ string, _ time.Time) (*store.TestIdentityLoginCode, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ConversationHasDelegateMessage(p0 context.Context, p1 string, p2 string) (bool, error) {
+	if r == nil || r.inner == nil {
+		return false, ErrReadOnly
+	}
+	return r.inner.ConversationHasDelegateMessage(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) ConversationHeadSeq(_ context.Context, _ string) (int64, error) {
@@ -1252,6 +1263,10 @@ func (r *ReadOnlyStore) DeletePendingSecretsByScope(_ context.Context, _ string,
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeletePersonalDelegateByOwner(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeletePreStartHooksByProject(_ context.Context, _ string) (int, error) {
 	return 0, ErrReadOnly
 }
@@ -1457,6 +1472,10 @@ func (r *ReadOnlyStore) EndLaunch(_ context.Context, _ string, _ string, _ strin
 }
 
 func (r *ReadOnlyStore) EndLaunchWithCode(_ context.Context, _ string, _ string, _ string, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) EnqueueDelegateReply(_ context.Context, _ *store.DelegatePendingReply, _ int) error {
 	return ErrReadOnly
 }
 
@@ -1954,6 +1973,13 @@ func (r *ReadOnlyStore) GetDecisionsByMessageIDs(p0 context.Context, p1 []string
 	return r.inner.GetDecisionsByMessageIDs(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetDelegatePendingReply(p0 context.Context, p1 string) (*store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetDelegatePendingReply(p0, p1)
+}
+
 func (r *ReadOnlyStore) GetDelegationAdoption(p0 context.Context, p1 string) (*store.DelegationAdoption, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -2426,6 +2452,10 @@ func (r *ReadOnlyStore) GetOpenUsageGroupChargingEpisode(p0 context.Context, p1 
 	return r.inner.GetOpenUsageGroupChargingEpisode(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetOrCreatePersonalDelegate(_ context.Context, _ string) (*store.PersonalDelegate, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetParentGroups(p0 context.Context, p1 string) ([]string, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -2442,6 +2472,20 @@ func (r *ReadOnlyStore) GetPendingAgentReincarnation(p0 context.Context, p1 stri
 
 func (r *ReadOnlyStore) GetPendingSecret(_ context.Context, _ string) (*store.PendingSecret, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetPersonalDelegate(p0 context.Context, p1 string) (*store.PersonalDelegate, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetPersonalDelegate(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetPersonalDelegateByOwner(p0 context.Context, p1 string) (*store.PersonalDelegate, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetPersonalDelegateByOwner(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetPinnedHash(p0 context.Context, p1 string, p2 string) (string, error) {
@@ -3544,6 +3588,13 @@ func (r *ReadOnlyStore) ListDecisionFacets(p0 context.Context, p1 []string, p2 [
 	return r.inner.ListDecisionFacets(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListDelegatePendingReplies(p0 context.Context, p1 string, p2 int) ([]store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListDelegatePendingReplies(p0, p1, p2)
+}
+
 func (r *ReadOnlyStore) ListDelegationAdoptions(p0 context.Context, p1 store.DelegationAdoptionFilter) ([]*store.DelegationAdoption, int, error) {
 	if r == nil || r.inner == nil {
 		return nil, 0, ErrReadOnly
@@ -4484,6 +4535,10 @@ func (r *ReadOnlyStore) MarkBrokerOffline(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) MarkDelegateReplyPresented(_ context.Context, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) MarkHubInstanceStopped(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
@@ -4641,6 +4696,10 @@ func (r *ReadOnlyStore) PruneHubInstances(_ context.Context, _ time.Duration) (i
 }
 
 func (r *ReadOnlyStore) PurgeAgentDelegatedCredentials(_ context.Context, _ time.Time) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeDelegateRepliesByOwner(_ context.Context, _ string) (int, error) {
 	return 0, ErrReadOnly
 }
 
@@ -5336,6 +5395,10 @@ func (r *ReadOnlyStore) SwapRunIntent(_ context.Context, _ string, _ store.RunIn
 
 func (r *ReadOnlyStore) SwapSystemRunIntent(_ context.Context, _ string, _ store.RunIntent) (store.RunIntent, time.Time, error) {
 	return "", time.Time{}, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepDelegateReplies(_ context.Context, _ string, _ time.Time, _ time.Duration, _ time.Duration) (int, int, error) {
+	return 0, 0, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuthSweepCutoffs) (store.MCPOAuthSweepResult, error) {

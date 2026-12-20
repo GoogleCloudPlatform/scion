@@ -525,6 +525,18 @@ func (f DecisionRetentionRunFunc) Mutate(ctx context.Context, m ent.Mutation) (e
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DecisionRetentionRunMutation", m)
 }
 
+// The DelegatePendingReplyFunc type is an adapter to allow the use of ordinary
+// function as DelegatePendingReply mutator.
+type DelegatePendingReplyFunc func(context.Context, *ent.DelegatePendingReplyMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DelegatePendingReplyFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DelegatePendingReplyMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DelegatePendingReplyMutation", m)
+}
+
 // The DelegationAdoptionFunc type is an adapter to allow the use of ordinary
 // function as DelegationAdoption mutator.
 type DelegationAdoptionFunc func(context.Context, *ent.DelegationAdoptionMutation) (ent.Value, error)
@@ -1087,6 +1099,18 @@ func (f PendingSecretFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PendingSecretMutation", m)
+}
+
+// The PersonalDelegateFunc type is an adapter to allow the use of ordinary
+// function as PersonalDelegate mutator.
+type PersonalDelegateFunc func(context.Context, *ent.PersonalDelegateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PersonalDelegateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PersonalDelegateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PersonalDelegateMutation", m)
 }
 
 // The PolicyBindingFunc type is an adapter to allow the use of ordinary

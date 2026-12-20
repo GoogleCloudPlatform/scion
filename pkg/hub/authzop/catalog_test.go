@@ -1398,6 +1398,7 @@ var domainResourceCompatibility = map[string][]string{
 	"trigger":             {"ResourceTrigger"},
 	"webhookendpoint":     {"ResourceWebhookEndpoint"},
 	"chat":                {"ResourceProject", "ResourceInbox", "ResourceAgent"},
+	"delegate":            {"ResourceAgent", "ResourceInbox"},
 	"env":                 {"ResourceProject", "ResourceHub"},
 	"artifact":            {"ResourceArtifact"},
 	"inbox":               {"ResourceInbox"},

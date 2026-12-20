@@ -55,6 +55,12 @@ const (
 	// a message whose sender is a linked federated workload account
 	// (ptone/scion#10377). Absent on person visitors and local users.
 	MetadataSenderWorkload = "sender_workload"
+	// MetadataSenderKind is a Hub-stamped presentation-only metadata key
+	// identifying a personal live-agent delegate sender ("live_agent",
+	// ptone/scion#12181). Stripped at ingress on all client, agent, and
+	// broker send paths; has zero authorization effect.
+	MetadataSenderKind  = "sender_kind"
+	SenderKindLiveAgent = "live_agent"
 )
 
 // MetadataSenderTimezone is the IANA time zone name for a human sender, so
@@ -135,6 +141,7 @@ var deliveryMetadataAllowlist = map[string]bool{
 	MetadataSenderIssuer:   true,
 	MetadataSenderDisplay:  true,
 	MetadataSenderWorkload: true,
+	MetadataSenderKind:     true,
 	// Hub-set only (see MetadataSenderTimezone).
 	MetadataSenderTimezone:       true,
 	MetadataSenderTimezoneSource: true,

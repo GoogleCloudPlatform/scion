@@ -666,10 +666,12 @@ const NeverSuspend = "lifecycle.never_suspend"
 // items without affecting agent startup reporting or persistence.
 const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
-// VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws)
-// and Voice Mode web UI surfaces (ptone/scion#12179, ptone/scion#12199).
-// Default off: while off, GET /api/v1/voice/ws returns 404 before upgrade and
-// active sessions close with 4404 if toggled off mid-stream.
+// VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
+// personal live-agent delegate principal and delegate DM routing, and Voice
+// Mode web UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199).
+// Default off: while off, GET /api/v1/voice/ws returns 404 before upgrade,
+// active sessions close with 4404 if toggled off mid-stream, and delegate
+// endpoints and delegate DM routing fail closed.
 const VoiceMode = "hub.voice_mode"
 
 // ImageTagVersionDefault gates the version default of image_tag
@@ -2104,7 +2106,7 @@ var compiled = []Experiment{
 	{
 		Name:        VoiceMode,
 		Title:       "Voice Mode",
-		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws) and Voice Mode UI surfaces (ptone/scion#12179). While off, the endpoint returns 404 before upgrade.",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181). While off, voice and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,

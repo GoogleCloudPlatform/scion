@@ -1024,6 +1024,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 
 		if needsSuspend && beforeStatus != txUser.Status {
 			suspended = txUser.Status == store.UserStatusSuspended
+			if suspended {
+				if _, err := tx.PurgeDelegateRepliesByOwner(ctx, txUser.ID); err != nil {
+					return fmt.Errorf("purge delegate pending replies on suspend: %w", err)
+				}
+			}
 			mutationType := "user_suspend"
 			// Kept inline: classifies the admin suspend/reactivate audit mutation label, not an access-control check.
 			if txUser.Status == "active" {
@@ -2039,6 +2044,15 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 	// are marked revoked and eligible for retention sweep.
 	if _, err := tx.RevokeMCPOAuthForUser(ctx, userID, at.UTC()); err != nil {
 		return fmt.Errorf("revoke mcp oauth grants: %w", err)
+	}
+
+	// Purge any containerless personal delegate pending replies and delete the
+	// user's personal delegate record (ptone/scion#12181).
+	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, userID); err != nil {
+		return fmt.Errorf("purge delegate pending replies: %w", err)
+	}
+	if err := tx.DeletePersonalDelegateByOwner(ctx, userID); err != nil {
+		return fmt.Errorf("delete personal delegate: %w", err)
 	}
 
 	// Delete the user record.

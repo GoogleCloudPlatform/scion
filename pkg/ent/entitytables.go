@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionfacetentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionkeycounter"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/decisionretentionrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
@@ -93,6 +94,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingconfigrevision"
@@ -427,6 +429,12 @@ var EntityTables = []EntityTable{
 		Columns: decisionretentionrun.Columns,
 	},
 	{
+		Client:  "DelegatePendingReply",
+		Table:   delegatependingreply.Table,
+		PK:      delegatependingreply.FieldID,
+		Columns: delegatependingreply.Columns,
+	},
+	{
 		Client:  "DelegationAdoption",
 		Table:   delegationadoption.Table,
 		PK:      delegationadoption.FieldID,
@@ -707,6 +715,12 @@ var EntityTables = []EntityTable{
 		Table:   pendingsecret.Table,
 		PK:      pendingsecret.FieldID,
 		Columns: pendingsecret.Columns,
+	},
+	{
+		Client:  "PersonalDelegate",
+		Table:   personaldelegate.Table,
+		PK:      personaldelegate.FieldID,
+		Columns: personaldelegate.Columns,
 	},
 	{
 		Client:  "PolicyBinding",

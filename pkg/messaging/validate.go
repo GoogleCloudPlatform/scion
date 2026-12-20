@@ -92,9 +92,9 @@ func ValidateAttributed(conversationID string) error {
 func ValidateAddressees(addrs []Addressee, msg *Message) error {
 	seen := make(map[string]bool, len(addrs))
 	for i, a := range addrs {
-		// 1. PrincipalKind must be "user" or "agent".
-		if a.PrincipalKind != "user" && a.PrincipalKind != "agent" {
-			return fmt.Errorf("addressee[%d]: principal_kind must be user or agent, got %q", i, a.PrincipalKind)
+		// 1. PrincipalKind must be "user", "agent", or "delegate".
+		if a.PrincipalKind != "user" && a.PrincipalKind != "agent" && a.PrincipalKind != "delegate" {
+			return fmt.Errorf("addressee[%d]: principal_kind must be user, agent, or delegate, got %q", i, a.PrincipalKind)
 		}
 		// 2. PrincipalID must not be empty.
 		if a.PrincipalID == "" {

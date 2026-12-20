@@ -246,6 +246,10 @@
 - [inbox.notification.template.delete](#inboxnotificationtemplatedelete) — Delete a subscription template the caller created. A token needs inbox:write for the template's project
 - [project.conversation.gcsobject.read](#projectconversationgcsobjectread) — Fetch a gs:// object named in a message of a project group conversation, through the sending agent's assigned service account. Needs project:read on the conversation's project; a token needs it inside its boundary
 - [web.events.stream](#webeventsstream) — Stream hub events to the web client. The web server admits only a signed-in web session; a token never opens the stream
+- [delegate.get](#delegateget) — Get or lazily provision the caller's own stable personal live-agent delegate principal (behind hub.voice_mode)
+- [delegate.message.send](#delegatemessagesend) — Send an outbound message from the caller's personal live-agent delegate to an authorized project agent via live AuthorizeUserToAgent (behind hub.voice_mode)
+- [delegate.replies.list](#delegatereplieslist) — List pending containerless replies for the caller's personal delegate, rechecking live owner standing and target access per reply (behind hub.voice_mode)
+- [delegate.replies.ack](#delegaterepliesack) — Mark a pending containerless delegate reply as presented or acknowledged after rechecking ownership and live target access (behind hub.voice_mode)
 - [chat.prefs.read](#chatprefsread) — Read the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:read for the agent's project
 - [chat.prefs.update](#chatprefsupdate) — Write the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:write for the agent's project
 - [chat.space.list](#chatspacelist) — List the chat spaces: the projects the caller can read. A project token lists only its boundary project; the caller's rail preferences need inbox:read on a hub boundary
@@ -9821,6 +9825,163 @@
 ### Exemptions
 
 - **authentication_only:** Each requested subject is authorized for the session user when the stream opens; no single resource permission applies (scope: web event stream) — waives: `base_permission`
+
+---
+
+## delegate.get
+
+**Domain:** delegate
+
+**Description:** Get or lazily provision the caller's own stable personal live-agent delegate principal (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; the subject is always the authenticated caller's own personal delegate (scope: caller's personal delegate) — waives: `base_permission`
+
+---
+
+## delegate.message.send
+
+**Domain:** delegate
+
+**Description:** Send an outbound message from the caller's personal live-agent delegate to an authorized project agent via live AuthorizeUserToAgent (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/delegate/messages` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `self_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `agent.message`
+
+**Resource Resolver:** self-principal
+
+**Effects:** `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `delegate.message.send`
+- **Context Fields:** actor_id, executor_id
+- **After Fields:** message_id, conversation_id
+- **Atomic:** No
+- **Non-Atomic Justification:** The message is persisted before fire-and-forget agent dispatch; audit records both owning user and delegate executor
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** message ID
+- **Retry:** no retry for delegate-sent messages
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+---
+
+## delegate.replies.list
+
+**Domain:** delegate
+
+**Description:** List pending containerless replies for the caller's personal delegate, rechecking live owner standing and target access per reply (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate/replies` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; each returned reply is live-rechecked against AuthorizeUserToAgent for its replying agent (scope: caller's pending delegate replies) — waives: `base_permission`
+
+---
+
+## delegate.replies.ack
+
+**Domain:** delegate
+
+**Description:** Mark a pending containerless delegate reply as presented or acknowledged after rechecking ownership and live target access (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/delegate/replies/{id}/ack` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `delegate.replies.ack`
+- **Context Fields:** actor_id
+- **After Fields:** state
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names only the caller's own pending reply; cross-user IDs return 404 and live target access is rechecked (scope: caller's pending delegate reply state) — waives: `base_permission`
 
 ---
 
