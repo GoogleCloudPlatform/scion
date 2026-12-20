@@ -51,6 +51,12 @@ const runtimeLogsUnsupportedMessage = "agent logs are not available on this agen
 // runtimeLogsUnsupportedMessage).
 const brokerInvalidLogsRequestMessage = "invalid agent logs request"
 
+// agentLogsForbiddenMessage is the 403 message returned when an agent caller
+// tries to read runtime logs of an agent it is not responsible for (not in its
+// descendant lineage). It discloses nothing about the target beyond what a
+// generic 403 does.
+const agentLogsForbiddenMessage = "Agents can only read logs of agents they are responsible for; use 'scion look' to inspect other agents"
+
 // isClientCanceled reports whether err was caused by the request context
 // being canceled by the client, rather than a server-side or upstream
 // failure (ptone/scion#7137).
@@ -107,13 +113,24 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request, agentID
 
 	// Project isolation runs before the authorization check so a cross-project
 	// agent caller keeps its 404 and is not told the agent exists.
+	// Agent callers may read logs of agents they are responsible for
+	// (descendants in their lineage, via agentStatusReadResource) and receive
+	// a clear refusal pointing to 'scion look' for every other target.
+	// User callers keep the unchanged ActionRead check and refusal text.
+	res := agentResource(agent)
+	denyMsg := ""
 	if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
 		if agent.ProjectID != agentIdent.ProjectID() {
 			NotFound(w, "Agent")
 			return
 		}
+		res = agentStatusReadResource(agent)
+		denyMsg = agentLogsForbiddenMessage
 	}
-	if !s.authorizeAgentLogsRead(w, r, agent) {
+	if !s.authorizeMsg(w, r, res, ActionRead, denyMsg) {
+		return
+	}
+	if isShellAgent(agent) && !s.authorizeAgentLifecycle(w, r, agent, ActionAttach) {
 		return
 	}
 

@@ -328,8 +328,9 @@ func TestLauncherCandidate_PrincipalMustBeTheIdentity(t *testing.T) {
 }
 
 // TestLauncherRead_OtherRoutesUnchanged checks that, for the launcher,
-// the logs and message-logs routes and the agent list answer for an agent
-// it launched exactly as for an agent it did not launch.
+// the cloud-logs and message-logs routes and the agent list answer for an agent
+// it launched exactly as for an agent it did not launch (runtime /logs is
+// explicitly opened for descendants and tested separately).
 func TestLauncherRead_OtherRoutesUnchanged(t *testing.T) {
 	f := bypassAgentsSetup(t)
 	bindFixtureOwner(t, f)
@@ -337,9 +338,9 @@ func TestLauncherRead_OtherRoutesUnchanged(t *testing.T) {
 	unrelated := launcherReadAgent(t, f, "launcher-routes-unrelated", f.proj.ID, []string{f.owner.ID})
 
 	routes := map[string]func(id string) string{
-		"logs":                 func(id string) string { return "/api/v1/agents/" + id + "/logs" },
+		"cloud-logs":           func(id string) string { return "/api/v1/agents/" + id + "/cloud-logs" },
 		"message-logs":         func(id string) string { return "/api/v1/agents/" + id + "/message-logs" },
-		"project logs":         func(id string) string { return "/api/v1/projects/" + f.proj.ID + "/agents/" + id + "/logs" },
+		"project cloud-logs":   func(id string) string { return "/api/v1/projects/" + f.proj.ID + "/agents/" + id + "/cloud-logs" },
 		"project message-logs": func(id string) string { return "/api/v1/projects/" + f.proj.ID + "/agents/" + id + "/message-logs" },
 	}
 	for name, route := range routes {
