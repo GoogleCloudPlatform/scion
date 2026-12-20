@@ -2227,6 +2227,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 			var bs opsettings.BrandingSettings
 			if err := json.Unmarshal(doc, &bs); err == nil {
 				if normErrs := config.NormalizeBrandingAssets(&bs.BrandingConfig); len(normErrs) > 0 {
+					prefix := config.BrandingSectionKey + "."
+					for i := range normErrs {
+						normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
+					}
 					errs = normErrs
 				} else if normalizedDoc, mErr := json.Marshal(&bs); mErr == nil {
 					doc = normalizedDoc

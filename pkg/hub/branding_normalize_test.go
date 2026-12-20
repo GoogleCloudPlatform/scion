@@ -18,6 +18,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -181,6 +182,14 @@ func TestBrandingNormalizeAsset_AuthzAndTokenRefused(t *testing.T) {
 func TestBrandingServerConfigPut_NormalizesDataURIAndKeepsBodyLimit(t *testing.T) {
 	tempSettingsHome(t)
 	srv, _ := testServerWithOps(t, nil)
+	ops := srv.GetOperationalSettings()
+	ops.SetEventPublisher(NewChannelEventPublisher())
+	propCtx, stopProp := context.WithCancel(context.Background())
+	ops.StartPropagation(propCtx, srv)
+	t.Cleanup(func() {
+		stopProp()
+		ops.StopPropagation()
+	})
 
 	// 1. PUT /api/v1/admin/server-config still enforces maxSettingsBodySize (1 MiB).
 	{
@@ -201,6 +210,7 @@ func TestBrandingServerConfigPut_NormalizesDataURIAndKeepsBodyLimit(t *testing.T
 		rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", putBody)
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "server.hub.branding.logo.light")
+		assert.NotContains(t, rec.Body.String(), "server.hub.branding.server.hub.branding")
 	}
 
 	// 3. PUT with a JPEG data: URI normalises it to a downscaled PNG and never fetches https:// URLs.

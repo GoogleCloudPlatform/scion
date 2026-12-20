@@ -1471,6 +1471,10 @@ func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interf
 	var brandCfg config.BrandingConfig
 	if uErr := json.Unmarshal(brandDoc, &brandCfg); uErr == nil {
 		if normErrs := config.NormalizeBrandingAssets(&brandCfg); len(normErrs) > 0 {
+			prefix := config.BrandingSectionKey + "."
+			for i := range normErrs {
+				normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
+			}
 			writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, normErrs), nil)
 			return false
 		}
