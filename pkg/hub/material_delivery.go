@@ -260,13 +260,22 @@ type gatheredEnvPick struct {
 // canonical key, is never plain, and fills only a key no other row (progeny
 // included) set. A nil gathered admits no as_needed row.
 func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *deliverySelector, agent *store.Agent, credNames credentialEnvNames, gathered *reprovisionGatheredEnv) (map[string]string, map[string]bool, error) {
+	env, plain, _, err := d.selectDeliveryEnvForStart(ctx, sel, agent, credNames, gathered, false)
+	return env, plain, err
+}
+
+// selectDeliveryEnvForStart is selectDeliveryEnvWith that, when
+// collectAvailable is true (and credNames == nil), also returns the authorized
+// key names of all as_needed env vars the agent may receive in pass 2
+// (ptone/scion#6101).
+func (d *HTTPAgentDispatcher) selectDeliveryEnvForStart(ctx context.Context, sel *deliverySelector, agent *store.Agent, credNames credentialEnvNames, gathered *reprovisionGatheredEnv, collectAvailable bool) (map[string]string, map[string]bool, []string, error) {
 	if launchesWithoutCredentials(agent) && credNames == nil {
-		return nil, nil, errors.New("material delivery: credential names not read for an agent without credentials")
+		return nil, nil, nil, errors.New("material delivery: credential names not read for an agent without credentials")
 	}
 	result := make(map[string]string)
 	plain := make(map[string]bool)
 	if agent == nil {
-		return result, plain, nil
+		return result, plain, nil, nil
 	}
 
 	// The owner material chain rule for the owner's rows not shared with
@@ -280,22 +289,32 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 	gate := d.newOwnerMaterialGate(agent)
 	defer gate.flush(ctx, ownerMaterialSiteLaunchEnv)
 	picks := make(map[string]gatheredEnvPick)
+	var availableAsNeeded map[string]struct{}
 	for scopeIdx, filter := range d.envScopesForDispatch(ctx, agent) {
 		vars, err := d.store.ListEnvVars(ctx, filter)
 		if err != nil {
-			return nil, nil, &envStorageReadError{Scope: filter.Scope, Err: err}
+			return nil, nil, nil, &envStorageReadError{Scope: filter.Scope, Err: err}
 		}
 		for _, v := range vars {
 			asNeededKey := ""
-			if v.InjectionMode == store.InjectionModeAsNeeded {
+			isAsNeeded := v.InjectionMode == store.InjectionModeAsNeeded
+			if isAsNeeded {
 				if credNames != nil {
 					continue
 				}
-				canonical, ok := gathered.canonicalKey(v.Key)
-				if !ok || secret.IsReservedEnvTarget(canonical) || canonical == agentTZEnvKey {
+				if secret.IsReservedEnvTarget(v.Key) || v.Key == agentTZEnvKey {
 					continue
 				}
-				asNeededKey = canonical
+				installationOnly := usesInstallationGitHubToken(agent)
+				if installationOnly && isBlockedInstallationGitHubEnvKey(v.Key) {
+					continue
+				}
+				canonical, ok := gathered.canonicalKey(v.Key)
+				if ok && !secret.IsReservedEnvTarget(canonical) && canonical != agentTZEnvKey && (!installationOnly || !isBlockedInstallationGitHubEnvKey(canonical)) {
+					asNeededKey = canonical
+				} else if !collectAvailable {
+					continue
+				}
 			}
 			if secret.IsReservedEnvTarget(v.Key) {
 				continue
@@ -318,16 +337,24 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 			} else {
 				allowed, err := sel.authorize(ctx, envVarDeliveryKind(v), MaterialRecordEnvVar, v.ID, v.Key, filter.Scope, filter.ScopeID)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				if !allowed {
 					continue
 				}
 			}
-			if asNeededKey != "" {
-				isCanonical := v.Key == asNeededKey
-				if p, ok := picks[asNeededKey]; !ok || scopeIdx > p.scopeIdx || (scopeIdx == p.scopeIdx && isCanonical && !p.canonical) {
-					picks[asNeededKey] = gatheredEnvPick{value: v.Value, scopeIdx: scopeIdx, canonical: isCanonical}
+			if isAsNeeded {
+				if collectAvailable {
+					if availableAsNeeded == nil {
+						availableAsNeeded = make(map[string]struct{})
+					}
+					availableAsNeeded[v.Key] = struct{}{}
+				}
+				if asNeededKey != "" {
+					isCanonical := v.Key == asNeededKey
+					if p, ok := picks[asNeededKey]; !ok || scopeIdx > p.scopeIdx || (scopeIdx == p.scopeIdx && isCanonical && !p.canonical) {
+						picks[asNeededKey] = gatheredEnvPick{value: v.Value, scopeIdx: scopeIdx, canonical: isCanonical}
+					}
 				}
 				continue
 			}
@@ -341,7 +368,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 	if len(agent.Ancestry) > 1 && !isShellAgent(agent) {
 		progenyVars, err := d.store.ListProgenyEnvVars(ctx, agent.Ancestry)
 		if err != nil {
-			return nil, nil, &envStorageReadError{Scope: envSourceProgeny, Err: err}
+			return nil, nil, nil, &envStorageReadError{Scope: envSourceProgeny, Err: err}
 		}
 		for _, v := range progenyVars {
 			if secret.IsReservedEnvTarget(v.Key) || v.Key == agentTZEnvKey {
@@ -366,7 +393,15 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 		result[key] = p.value
 		plain[key] = false
 	}
-	return result, plain, nil
+	var avail []string
+	if len(availableAsNeeded) > 0 {
+		avail = make([]string, 0, len(availableAsNeeded))
+		for k := range availableAsNeeded {
+			avail = append(avail, k)
+		}
+		sort.Strings(avail)
+	}
+	return result, plain, avail, nil
 }
 
 // secretDeliveryCandidate is one secret selected for fetch.
@@ -437,8 +472,17 @@ func (d *HTTPAgentDispatcher) selectDeliverySecrets(ctx context.Context, sel *de
 // A secret stored under the canonical name wins over one stored under an
 // alternative name. A nil gathered returns no asNeededEnv.
 func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel *deliverySelector, agent *store.Agent, gathered *reprovisionGatheredEnv) ([]ResolvedSecret, map[string]string, []skippedSecret, error) {
+	secrets, asNeededEnv, _, skipped, err := d.selectDeliverySecretsForStart(ctx, sel, agent, gathered, false)
+	return secrets, asNeededEnv, skipped, err
+}
+
+// selectDeliverySecretsForStart is selectDeliverySecretsWith that also
+// avoids fetching values for unadmitted as_needed environment secrets and,
+// when collectAvailable is true (and !noAuth), returns their authorized target
+// key names in availableAsNeeded for broker auth auto-detect (ptone/scion#6101).
+func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context, sel *deliverySelector, agent *store.Agent, gathered *reprovisionGatheredEnv, collectAvailable bool) ([]ResolvedSecret, map[string]string, []string, []skippedSecret, error) {
 	if d.secretBackend == nil || agent == nil {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	type scopeEntry struct{ scope, scopeID string }
@@ -496,7 +540,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 	for scopeRank, sc := range scopes {
 		metas, err := d.secretBackend.List(ctx, secret.Filter{Scope: sc.scope, ScopeID: sc.scopeID})
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for _, m := range metas {
 			if m.SecretType == store.SecretTypeInternal {
@@ -526,7 +570,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 					} else {
 						allowed, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
 						if err != nil {
-							return nil, nil, nil, err
+							return nil, nil, nil, nil, err
 						}
 						if !allowed {
 							warn = false
@@ -554,7 +598,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			if sc.scope != store.ScopeUser {
 				allowed, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, m.ID, m.Name, sc.scope, sc.scopeID)
 				if err != nil {
-					return nil, nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 				if !allowed {
 					continue
@@ -574,7 +618,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 	if !noAuth && !isShellAgent(agent) && startOpts != nil && startOpts.AuthzCheck != nil {
 		progeny, err := d.store.ListProgenySecrets(ctx, agent.Ancestry)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		check := startOpts.AuthzCheck
 		for i := range progeny {
@@ -616,7 +660,29 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 		d.log.WarnContext(ctx, "launch material withheld: items not authorized for delivery", "agent_id", agent.ID, "purpose", string(sel.purpose), "count", sel.denied)
 	}
 	if len(kept) == 0 {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
+	}
+
+	// Skip fetching values for unadmitted as_needed environment secrets:
+	// their values are never delivered unless gathered names their target,
+	// while keeping them in precedence/shadowing and availableAsNeededKeys.
+	installationOnly := usesInstallationGitHubToken(agent)
+	isUnadmittedAsNeededEnvSecret := func(m secret.SecretMeta) bool {
+		if m.InjectionMode != store.InjectionModeAsNeeded {
+			return false
+		}
+		if m.SecretType != store.SecretTypeEnvironment && m.SecretType != "" {
+			return false
+		}
+		target := m.Target
+		if target == "" {
+			target = m.Name
+		}
+		if installationOnly && isBlockedInstallationGitHubSecret(m.SecretType, m.Name, target) {
+			return true
+		}
+		_, admitted := gathered.canonicalKey(target)
+		return !admitted
 	}
 
 	// The test-admin scope restriction was decided before the fetch, so no
@@ -631,6 +697,9 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 		if withheld(c.meta.Scope) {
 			continue
 		}
+		if !noAuth && isUnadmittedAsNeededEnvSecret(c.meta) {
+			continue
+		}
 		metas = append(metas, c.meta)
 	}
 	var values map[string]secret.FetchResult
@@ -638,7 +707,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 		var err error
 		values, err = d.secretBackend.FetchValues(ctx, metas)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 
@@ -656,7 +725,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			}
 		}
 		sv := secret.SecretWithValue{SecretMeta: c.meta}
-		if !withheld(c.meta.Scope) {
+		if !withheld(c.meta.Scope) && (noAuth || !isUnadmittedAsNeededEnvSecret(c.meta)) {
 			r, ok := values[c.meta.ID]
 			if class := deliverySkipClass(r, ok); class != "" {
 				skipped = append(skipped, skippedSecret{Name: c.meta.Name, Scope: c.meta.Scope, Class: class})
@@ -668,7 +737,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 					decryptFailures = append(decryptFailures, rde.Failures...)
 					continue
 				}
-				return nil, nil, nil, fmt.Errorf("fetching secret %s (%s scope): %w", c.meta.Name, c.meta.Scope, r.Err)
+				return nil, nil, nil, nil, fmt.Errorf("fetching secret %s (%s scope): %w", c.meta.Name, c.meta.Scope, r.Err)
 			}
 			sv.Value = r.Value
 			// The backend's external reference for the value it read, in
@@ -696,10 +765,10 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 		merged[c.meta.Name] = sv
 	}
 	if len(decryptFailures) > 0 {
-		return nil, nil, nil, &secret.ResolveDecryptError{Failures: decryptFailures}
+		return nil, nil, nil, nil, &secret.ResolveDecryptError{Failures: decryptFailures}
 	}
 	if noAuth {
-		return tokenCandidates, nil, skipped, nil
+		return tokenCandidates, nil, nil, skipped, nil
 	}
 	names := make([]string, 0, len(merged))
 	for n := range merged {
@@ -715,6 +784,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 
 	result := make([]ResolvedSecret, 0, len(resolved))
 	var asNeededEnv map[string]string
+	var availableAsNeeded map[string]struct{}
 	asNeededCanonical := make(map[string]bool)
 	for _, sv := range resolved {
 		// applyTestAdminSecretScopes has dropped every withheld item; this
@@ -726,9 +796,18 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			continue
 		}
 		if sv.InjectionMode == store.InjectionModeAsNeeded && (sv.SecretType == store.SecretTypeEnvironment || sv.SecretType == "") {
+			if installationOnly && isBlockedInstallationGitHubSecret(sv.SecretType, sv.Name, sv.Target) {
+				continue
+			}
+			if collectAvailable && sv.Target != "" && sv.Target != agentTZEnvKey {
+				if availableAsNeeded == nil {
+					availableAsNeeded = make(map[string]struct{})
+				}
+				availableAsNeeded[sv.Target] = struct{}{}
+			}
 			// Left for the gather's second pass, unless gathered names it.
 			canonical, ok := gathered.canonicalKey(sv.Target)
-			if !ok || secret.IsReservedEnvTarget(canonical) || canonical == agentTZEnvKey {
+			if !ok || secret.IsReservedEnvTarget(canonical) || canonical == agentTZEnvKey || (installationOnly && isBlockedInstallationGitHubEnvKey(canonical)) {
 				continue
 			}
 			isCanonical := sv.Target == canonical
@@ -751,7 +830,15 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			Ref:    sv.SecretRef,
 		})
 	}
-	return result, asNeededEnv, skipped, nil
+	var avail []string
+	if len(availableAsNeeded) > 0 {
+		avail = make([]string, 0, len(availableAsNeeded))
+		for k := range availableAsNeeded {
+			avail = append(avail, k)
+		}
+		sort.Strings(avail)
+	}
+	return result, asNeededEnv, avail, skipped, nil
 }
 
 // deliverySkipClass is the skip class of a fetch result r (ok is false when

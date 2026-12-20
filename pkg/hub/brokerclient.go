@@ -98,6 +98,16 @@ func (c *AuthenticatedBrokerClient) CreateAgentWithGather(ctx context.Context, b
 	return c.transport.CreateAgentWithGather(ctx, brokerID, brokerEndpoint, req)
 }
 
+// StartAgentWithGather starts an agent and handles 202 env-gather responses.
+func (c *AuthenticatedBrokerClient) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	return c.transport.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+}
+
+// RestartAgentWithGather restarts an agent and handles 202 env-gather responses.
+func (c *AuthenticatedBrokerClient) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	return c.transport.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+}
+
 // GetAgentLogs retrieves agent.log content from a remote runtime broker with HMAC authentication.
 func (c *AuthenticatedBrokerClient) GetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, error) {
 	return c.transport.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)

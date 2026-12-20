@@ -26,6 +26,7 @@
     "reprovisionResetHomeRuntimes",
     "restartingRuntimes",
     "scmSkillProviders",
+    "startEnvGather",
     "startsInFlight",
     "sync",
     "templateTiers",

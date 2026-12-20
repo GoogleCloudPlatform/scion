@@ -109,6 +109,9 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// trajectory harvest and returning 409 capture_pending while retaining
 		// files when unshipped capture remains (ptone/scion#10610).
 		CaptureHold: true,
+		// This broker supports live env-gather evaluation on POST /start and
+		// POST /restart (ptone/scion#6101, ptone/scion#6109).
+		StartEnvGather: true,
 	}
 }
 
@@ -223,6 +226,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 		names = append(names, SCMSkillProviderCapabilityPrefix+p)
 	}
 	add(c.CaptureHold, "captureHold")
+	add(c.StartEnvGather, "startEnvGather")
 	return names
 }
 

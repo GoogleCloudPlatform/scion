@@ -1455,6 +1455,32 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 				return
 			}
 		}
+		// Pre-stop env check (ptone/scion#6109): verify Hub-side secret/env
+		// resolution (503) and broker-side required env completeness (422)
+		// BEFORE DispatchAgentStop so a failing restart leaves the running
+		// agent untouched, with its capacity reservation and start claim
+		// rolled back cleanly.
+		if checker, ok := dispatcher.(startEnvCheckDispatcher); ok {
+			ctx = withSeededReprovisionGatheredEnv(ctx, agent)
+			previewAgent := previewPendingConfigForRestart(ctx, s, agent)
+			checkErr := syncDispatch(ctx, func(dctx context.Context) error {
+				return checker.CheckStartEnv(dctx, previewAgent)
+			})
+			if checkErr != nil {
+				sd.rollback(ctx)
+				if writeSecretResolutionError(w, checkErr) {
+					return
+				}
+				if writeEnvStillMissingError(ctx, s, w, agent, checkErr) {
+					return
+				}
+				if relayBrokerRefusal(w, checkErr) {
+					return
+				}
+				RuntimeError(w, "Failed to verify restart environment: "+dispatchFailureText(checkErr))
+				return
+			}
+		}
 		{
 			// Restart is implemented as stop + start so that env vars
 			// (API keys, secrets) are re-resolved from Hub storage.
@@ -1628,6 +1654,9 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			return
 		}
 		if writeSecretResolutionError(w, dispatchErr) {
+			return
+		}
+		if writeEnvStillMissingError(ctx, s, w, agent, dispatchErr) {
 			return
 		}
 		if writeWorkspaceModeCapabilityError(w, dispatchErr) {
@@ -2448,4 +2477,31 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 		Scope:        scope,
 		Results:      results,
 	})
+}
+
+// writeEnvStillMissingError maps *ErrEnvStillMissing and
+// ErrBrokerRequestedBlockedGitHubEnv from start/restart dispatch to HTTP 422
+// missing_env_vars (carrying structured envGather details) or HTTP 502
+// runtime_error, matching submitAgentEnv (ptone/scion#6101, ptone/scion#6109).
+func writeEnvStillMissingError(ctx context.Context, s *Server, w http.ResponseWriter, agent *store.Agent, err error) bool {
+	if errors.Is(err, ErrBrokerRequestedBlockedGitHubEnv) {
+		writeError(w, http.StatusBadGateway, ErrCodeRuntimeError, ErrBrokerRequestedBlockedGitHubEnv.Error(), nil)
+		return true
+	}
+	var stillMissing *ErrEnvStillMissing
+	if !errors.As(err, &stillMissing) || stillMissing == nil {
+		return false
+	}
+	if stillMissing.Requirements != nil {
+		filteredNeeds := filterInstallationEnvGatherKeys(agent, stillMissing.Requirements.Needs)
+		if len(stillMissing.Requirements.Needs) > 0 && len(filteredNeeds) == 0 {
+			writeError(w, http.StatusBadGateway, ErrCodeRuntimeError, ErrBrokerRequestedBlockedGitHubEnv.Error(), nil)
+			return true
+		}
+		hubEnvGather := s.buildEnvGatherResponse(ctx, agent, stillMissing.Requirements)
+		MissingEnvVars(w, hubEnvGather.Needs, hubEnvGather)
+		return true
+	}
+	MissingEnvVars(w, nil, nil)
+	return true
 }

@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -208,6 +209,23 @@ func (d *HTTPAgentDispatcher) sendStart(ctx context.Context, agent *store.Agent,
 	return d.client.StartAgent(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 }
 
+// sendStartWithGather seals resolvedEnv, initFirewall policy, and Hub identity
+// and sends the start with env-gather / check-env-only support when the client
+// implements startEnvGatherBrokerClient (ptone/scion#6101, ptone/scion#6109).
+func (d *HTTPAgentDispatcher) sendStartWithGather(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	if gc, ok := d.client.(startEnvGatherBrokerClient); ok {
+		sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
+		d.sealStartInitFirewall(&extras)
+		sealStartHubIdentity(&extras)
+		resp, envReqs, err := gc.StartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		if !errors.Is(err, errStartEnvGatherUnsupported) {
+			return resp, envReqs, err
+		}
+	}
+	resp, err := d.sendStart(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	return resp, nil, err
+}
+
 // sendRestart seals resolvedEnv, initFirewall policy, and Hub identity and
 // sends the restart.
 func (d *HTTPAgentDispatcher) sendRestart(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, error) {
@@ -215,6 +233,23 @@ func (d *HTTPAgentDispatcher) sendRestart(ctx context.Context, agent *store.Agen
 	d.sealStartInitFirewall(&extras)
 	sealStartHubIdentity(&extras)
 	return d.client.RestartAgent(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, resolvedEnv, extras)
+}
+
+// sendRestartWithGather seals resolvedEnv, initFirewall policy, and Hub
+// identity and sends the restart with env-gather support when the client
+// implements restartEnvGatherBrokerClient (ptone/scion#6101).
+func (d *HTTPAgentDispatcher) sendRestartWithGather(ctx context.Context, agent *store.Agent, endpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	if gc, ok := d.client.(restartEnvGatherBrokerClient); ok {
+		sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
+		d.sealStartInitFirewall(&extras)
+		sealStartHubIdentity(&extras)
+		resp, envReqs, err := gc.RestartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, resolvedEnv, extras)
+		if !errors.Is(err, errStartEnvGatherUnsupported) {
+			return resp, envReqs, err
+		}
+	}
+	resp, err := d.sendRestart(ctx, agent, endpoint, agentID, projectID, resolvedEnv, extras)
+	return resp, nil, err
 }
 
 // sealCreateRequest seals a create request's resolved env with the mode of

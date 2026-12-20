@@ -125,6 +125,16 @@ func (c *HTTPRuntimeBrokerClient) CreateAgentWithGather(ctx context.Context, bro
 	return c.transport.CreateAgentWithGather(ctx, brokerID, brokerEndpoint, req)
 }
 
+// StartAgentWithGather starts an agent and handles 202 env-gather responses.
+func (c *HTTPRuntimeBrokerClient) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	return c.transport.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+}
+
+// RestartAgentWithGather restarts an agent and handles 202 env-gather responses.
+func (c *HTTPRuntimeBrokerClient) RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	return c.transport.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
+}
+
 func (c *HTTPRuntimeBrokerClient) GetAgentLogs(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, tail int) (string, error) {
 	return c.transport.GetAgentLogs(ctx, brokerID, brokerEndpoint, agentID, projectID, tail)
 }
@@ -4170,9 +4180,12 @@ type startEnvResult struct {
 	// (formatSkippedSecretWarning), "" when none was skipped. purpose is
 	// the selection purpose the WARN line names. The caller reports them
 	// with reportSkippedSecrets once it has sent the start.
-	skippedSecrets       []skippedSecret
-	skippedSecretWarning string
-	purpose              MaterialPurpose
+	skippedSecrets        []skippedSecret
+	skippedSecretWarning  string
+	purpose               MaterialPurpose
+	sel                   *deliverySelector
+	credNames             credentialEnvNames
+	availableAsNeededKeys []string
 }
 
 // buildStartEnv assembles the full resolved environment used to start or
@@ -4281,7 +4294,8 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// admitted as_needed keys, those names are admitted through the same
 	// delivery selector (reprovisionGatheredEnv, ptone/scion#10706).
 	gathered := gatheredEnvForStart(ctx, agent)
-	envFromStorage, envFromStoragePlain, err := d.selectDeliveryEnvWith(ctx, sel, agent, credNames, gathered)
+	collectAvailable := !noAuth && !isShellAgent(agent)
+	envFromStorage, envFromStoragePlain, availEnvKeys, err := d.selectDeliveryEnvForStart(ctx, sel, agent, credNames, gathered, collectAvailable)
 	if err != nil {
 		d.log.WarnContext(ctx, caller+": failed to read stored env settings; agent not "+startedVerb,
 			"agent_id", agent.ID, "scope", envReadScope(err))
@@ -4308,7 +4322,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// lookup and before any agent or transport token is minted below, so
 	// nothing reaches the broker and there is nothing to revoke. Absence is
 	// not an error: an agent with no secrets resolves to an empty list.
-	resolvedSecrets, asNeededSecretEnv, skippedSecrets, err := d.selectDeliverySecretsWith(ctx, sel, agent, gathered)
+	resolvedSecrets, asNeededSecretEnv, availSecretKeys, skippedSecrets, err := d.selectDeliverySecretsForStart(ctx, sel, agent, gathered, collectAvailable)
 	if err != nil {
 		d.log.WarnContext(ctx, caller+": failed to resolve secrets; agent not "+startedVerb,
 			"agent_id", agent.ID, "error", err)
@@ -4495,18 +4509,44 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		inlineConfig = tel.inlineConfig(agent.AppliedConfig.InlineConfig)
 	}
 
+	var availableAsNeededKeys []string
+	if collectAvailable && (len(availEnvKeys) > 0 || len(availSecretKeys) > 0) {
+		seen := make(map[string]struct{}, len(availEnvKeys)+len(availSecretKeys))
+		for _, k := range availEnvKeys {
+			if usesInstallationGitHubToken(agent) && isBlockedInstallationGitHubEnvKey(k) {
+				continue
+			}
+			seen[k] = struct{}{}
+		}
+		for _, k := range availSecretKeys {
+			if usesInstallationGitHubToken(agent) && isBlockedInstallationGitHubEnvKey(k) {
+				continue
+			}
+			seen[k] = struct{}{}
+		}
+		if len(seen) > 0 {
+			availableAsNeededKeys = make([]string, 0, len(seen))
+			for k := range seen {
+				availableAsNeededKeys = append(availableAsNeededKeys, k)
+			}
+			slices.Sort(availableAsNeededKeys)
+		}
+	}
+
 	injReq := CredentialInjectionRequest{
-		Agent:              agent,
-		Operation:          caller,
-		ResolvedEnv:        resolvedEnv,
-		EnvClassifications: envClassifications,
-		ResolvedSecrets:    resolvedSecrets,
-		InlineConfig:       inlineConfig,
+		Agent:                 agent,
+		Operation:             caller,
+		ResolvedEnv:           resolvedEnv,
+		EnvClassifications:    envClassifications,
+		ResolvedSecrets:       resolvedSecrets,
+		AvailableAsNeededKeys: availableAsNeededKeys,
+		InlineConfig:          inlineConfig,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets
+	availableAsNeededKeys = injReq.AvailableAsNeededKeys
 	inlineConfig = injReq.InlineConfig
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
@@ -4571,8 +4611,169 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 			skippedSecretAudienceIsOwner(ctx, agent),
 			skippedAudienceCanEditAgent,
 		),
-		purpose: purpose,
+		purpose:               purpose,
+		sel:                   sel,
+		credNames:             credNames,
+		availableAsNeededKeys: availableAsNeededKeys,
 	}, nil
+}
+
+// brokerSupportsStartEnvGather reports whether agent's runtime broker
+// advertises the StartEnvGather capability (ptone/scion#6101, ptone/scion#6109).
+func (d *HTTPAgentDispatcher) brokerSupportsStartEnvGather(ctx context.Context, agent *store.Agent) bool {
+	if d.store == nil || agent == nil || agent.RuntimeBrokerID == "" {
+		return false
+	}
+	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	if err != nil || broker == nil || broker.Capabilities == nil {
+		return false
+	}
+	return broker.Capabilities.StartEnvGather
+}
+
+// resolveStartAsNeededPass2 resolves broker-requested as_needed env vars and
+// environment-type secrets for start/restart pass 2 through the caller's
+// deliverySelector (sel), enforcing full per-item *.deliver authorization,
+// ownerMaterialGate, testAdminScopes, reserved-target filtering, and
+// installation-only GitHub token blocking (ptone/scion#6101).
+//
+// Newly resolved values are merged into resolvedEnv (filling absent or empty
+// entries as api.EnvKindSecretFetchable). It returns the key-name mapping for
+// AppliedConfig.GatheredAsNeededKeys, the count of newly satisfied keys
+// (including TZ if resolved), and any fatal error (*secretResolutionError or
+// ErrBrokerRequestedBlockedGitHubEnv).
+func (d *HTTPAgentDispatcher) resolveStartAsNeededPass2(
+	ctx context.Context,
+	sel *deliverySelector,
+	agent *store.Agent,
+	credNames credentialEnvNames,
+	startedVerb string,
+	envReqs *RemoteEnvRequirementsResponse,
+	resolvedEnv map[string]string,
+	envClassifications *map[string]api.EnvKind,
+) (map[string]string, int, error) {
+	if envReqs == nil || len(envReqs.Needs) == 0 {
+		return nil, 0, nil
+	}
+
+	tzNeeded := takeTZGatherNeed(envReqs)
+	resolvedCount := 0
+	if tzNeeded {
+		if existing, ok := resolvedEnv[agentTZEnvKey]; !ok || existing == "" {
+			tz, err := d.resolveAgentTZ(ctx, agent, false)
+			if err != nil {
+				return nil, 0, &secretResolutionError{Verb: startedVerb, Source: resolutionSourceEnvSettings, Err: err}
+			}
+			if tz.TZ != "" {
+				setResolvedAgentTZ(resolvedEnv, envClassifications, tz)
+				resolvedCount++
+			}
+		}
+	}
+
+	remainingNeeds := envReqs.Needs
+	if len(remainingNeeds) == 0 {
+		return nil, resolvedCount, nil
+	}
+
+	filteredNeeds := filterInstallationEnvGatherKeys(agent, remainingNeeds)
+	if len(filteredNeeds) == 0 {
+		return nil, 0, ErrBrokerRequestedBlockedGitHubEnv
+	}
+
+	// Build expanded reprovisionGatheredEnv: start from existing gathered keys
+	// and add every broker-requested need plus its accepted alternatives.
+	// When installation-only GitHub token mode is enabled, strip any blocked
+	// GitHub token key name from both existing and broker-supplied alternatives
+	// so a broker cannot retrieve stored PATs under an alternate env var name.
+	installationOnly := usesInstallationGitHubToken(agent)
+	expandedKeys := make(map[string]string)
+	if existing := gatheredEnvForStart(ctx, agent); existing != nil {
+		for k, v := range existing.keys {
+			if installationOnly && (isBlockedInstallationGitHubEnvKey(k) || isBlockedInstallationGitHubEnvKey(v)) {
+				continue
+			}
+			expandedKeys[k] = v
+		}
+	}
+	needsSet := make(map[string]string, len(filteredNeeds))
+	for _, k := range filteredNeeds {
+		needsSet[k] = ""
+	}
+	requestedKeyMap := buildGatheredEnvKeys(needsSet, envReqs.Alternatives)
+	for storedKey, canonical := range requestedKeyMap {
+		if installationOnly && (isBlockedInstallationGitHubEnvKey(storedKey) || isBlockedInstallationGitHubEnvKey(canonical)) {
+			continue
+		}
+		if cur, taken := expandedKeys[storedKey]; taken && cur == storedKey && canonical != storedKey {
+			continue
+		}
+		expandedKeys[storedKey] = canonical
+	}
+	expanded := &reprovisionGatheredEnv{keys: expandedKeys}
+
+	envFromStorage, _, _, err := d.selectDeliveryEnvForStart(ctx, sel, agent, credNames, expanded, false)
+	if err != nil {
+		return nil, 0, &secretResolutionError{Verb: startedVerb, Source: resolutionSourceEnvSettings, Err: err}
+	}
+	_, asNeededSecretEnv, _, _, err := d.selectDeliverySecretsForStart(ctx, sel, agent, expanded, false)
+	if err != nil {
+		return nil, 0, &secretResolutionError{Verb: startedVerb, Err: err}
+	}
+
+	newlyResolved := make(map[string]string)
+	for _, need := range filteredNeeds {
+		if existing, ok := resolvedEnv[need]; ok && existing != "" {
+			continue
+		}
+		// Secret backend takes precedence over stored env var for the same
+		// canonical key, matching buildStartEnv / create gather precedence.
+		if val, ok := asNeededSecretEnv[need]; ok && val != "" {
+			resolvedEnv[need] = val
+			classifyEnv(envClassifications, need, api.EnvKindSecretFetchable)
+			newlyResolved[need] = val
+			resolvedCount++
+			continue
+		}
+		if val, ok := envFromStorage[need]; ok && val != "" {
+			resolvedEnv[need] = val
+			classifyEnv(envClassifications, need, api.EnvKindSecretFetchable)
+			newlyResolved[need] = val
+			resolvedCount++
+		}
+	}
+
+	newlyGatheredKeys := buildGatheredEnvKeys(newlyResolved, envReqs.Alternatives)
+	if installationOnly && len(newlyGatheredKeys) > 0 {
+		for storedKey, canonical := range newlyGatheredKeys {
+			if isBlockedInstallationGitHubEnvKey(storedKey) || isBlockedInstallationGitHubEnvKey(canonical) {
+				delete(newlyGatheredKeys, storedKey)
+			}
+		}
+	}
+	return newlyGatheredKeys, resolvedCount, nil
+}
+
+// persistGatheredAsNeededKeys merges newly gathered as_needed key names into
+// agent.AppliedConfig.GatheredAsNeededKeys via a targeted read-modify-write.
+// Best-effort: version conflicts or transient store errors are logged at debug
+// since values are never persisted and the next start will re-gather live.
+func (d *HTTPAgentDispatcher) persistGatheredAsNeededKeys(ctx context.Context, agent *store.Agent, keys map[string]string) {
+	if d.store == nil || agent == nil || agent.ID == "" || len(keys) == 0 {
+		return
+	}
+	mergeAgentGatheredAsNeededKeys(agent, keys)
+	fresh, err := d.store.GetAgent(ctx, agent.ID)
+	if err != nil || fresh == nil {
+		if d.debug {
+			d.log.DebugContext(ctx, "persistGatheredAsNeededKeys: failed to reload agent", "agent_id", agent.ID, "error", err)
+		}
+		return
+	}
+	mergeAgentGatheredAsNeededKeys(fresh, keys)
+	if err := d.store.UpdateAgent(ctx, fresh); err != nil && d.debug {
+		d.log.DebugContext(ctx, "persistGatheredAsNeededKeys: failed to update agent", "agent_id", agent.ID, "error", err)
+	}
 }
 
 // reportSkippedSecrets reports the secrets a start or restart went without
@@ -4926,16 +5127,26 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	// hub, is still open under #1350.
 	extras.EnvClassifications = envClassifications
 
+	startGatherEnabled := d.brokerSupportsStartEnvGather(ctx, agent) && !launchesWithoutCredentials(agent) && !isShellAgent(agent)
+	if startGatherEnabled {
+		extras.GatherEnv = true
+		extras.AvailableAsNeededKeys = startEnv.availableAsNeededKeys
+	}
+
 	// send is one start send, including the hash-mismatch repair and
 	// resend, so one asynchronous launch spans both attempts (design L7).
 	// A non-nil f adds the launch fields.
-	send := func(ctx context.Context, f *launchFields) (*RemoteAgentResponse, error) {
+	send := func(ctx context.Context, f *launchFields) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 		ex := extras
+		ex.EnvClassifications = envClassifications
 		if f != nil {
 			ex.AsyncLaunch = true
 			ex.LaunchID = f.LaunchID
 			ex.LaunchTimeoutSeconds = f.TimeoutSeconds
 			ex.LaunchKeepaliveSeconds = f.KeepaliveSeconds
+		}
+		if startGatherEnabled {
+			return d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex, f)
 		}
 		resp, err := d.sendStart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex)
 		if isHashMismatchError(err) {
@@ -4947,14 +5158,40 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 				resp, err = d.sendStart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, resume, ex)
 			}
 		}
-		return resp, err
+		return resp, nil, err
+	}
+
+	dispatchOnce := func() (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, *LaunchAccepted, bool, error) {
+		launchID, settings, began, beginErr := d.beginStartLaunch(ctx, agent, endpoint, opts, revokeEligible && issued, runID)
+		switch {
+		case beginErr != nil:
+			return nil, nil, nil, true, beginErr
+		case launchID != "":
+			r, envReqs, acc, sendErr := d.sendLaunching(ctx, agent, launchID, settings, began, "Agent start accepted for async launch",
+				func(ctx context.Context, f launchFields) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+					return send(ctx, &f)
+				})
+			if errors.Is(sendErr, ErrLifecycleDeferred) {
+				// The client deferred although the route check did not
+				// predict it: end this node's launch before handing off, so
+				// an owner that runs the start synchronously leaves no
+				// launch for the reaper to fail.
+				d.endLaunchNotLaunched(ctx, agent, launchID)
+			}
+			return r, envReqs, acc, false, sendErr
+		default:
+			r, envReqs, sendErr := send(ctx, nil)
+			return r, envReqs, nil, false, sendErr
+		}
 	}
 
 	var resp *RemoteAgentResponse
+	var envReqs *RemoteEnvRequirementsResponse
 	var accepted *LaunchAccepted
-	launchID, settings, began, err := d.beginStartLaunch(ctx, agent, endpoint, opts, revokeEligible && issued, runID)
-	switch {
-	case err != nil:
+	var beginFailed bool
+	var newlyGatheredKeys map[string]string
+	resp, envReqs, accepted, beginFailed, err = dispatchOnce()
+	if beginFailed {
 		// Nothing was sent (a delete holds the row, or the store failed):
 		// the claim releases the start (errStartRunNotBegun), as for a run
 		// that could not be begun, and the run this call minted is reverted,
@@ -4969,24 +5206,32 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		d.revertRun(ctx, agent, runID, previousRunID)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, fmt.Errorf("%w: %w", errStartRunNotBegun, err)
-	case launchID != "":
-		resp, _, accepted, err = d.sendLaunching(ctx, agent, launchID, settings, began, "Agent start accepted for async launch",
-			func(ctx context.Context, f launchFields) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
-				r, e := send(ctx, &f)
-				return r, nil, e
-			})
-		if errors.Is(err, ErrLifecycleDeferred) {
-			// The client deferred although the route check did not
-			// predict it: end this node's launch before handing off, so
-			// an owner that runs the start synchronously leaves no
-			// launch for the reaper to fail.
-			d.endLaunchNotLaunched(ctx, agent, launchID)
-		}
-		d.reportSkippedSecrets(ctx, agent, startEnv, err)
-	default:
-		resp, err = send(ctx, nil)
-		d.reportSkippedSecrets(ctx, agent, startEnv, err)
 	}
+
+	// Pass 2: broker reported missing required env keys before touching the
+	// container or agent dir. Resolve authorized as_needed values via the
+	// same deliverySelector and replay with the same runID and token.
+	if err == nil && envReqs != nil && len(envReqs.Needs) > 0 {
+		var resolvedCount int
+		newlyGatheredKeys, resolvedCount, err = d.resolveStartAsNeededPass2(ctx, startEnv.sel, agent, startEnv.credNames, "started", envReqs, resolvedEnv, &envClassifications)
+		if err == nil {
+			if resolvedCount == 0 {
+				err = &ErrEnvStillMissing{Requirements: envReqs}
+			} else {
+				var envReqs2 *RemoteEnvRequirementsResponse
+				resp, envReqs2, accepted, beginFailed, err = dispatchOnce()
+				if beginFailed {
+					d.revertRun(ctx, agent, runID, previousRunID)
+					span.SetStatus(codes.Error, err.Error())
+					return nil, fmt.Errorf("%w: %w", errStartRunNotBegun, err)
+				}
+				if err == nil && envReqs2 != nil && len(envReqs2.Needs) > 0 {
+					err = &ErrEnvStillMissing{Requirements: envReqs2}
+				}
+			}
+		}
+	}
+	d.reportSkippedSecrets(ctx, agent, startEnv, err)
 	if accepted != nil {
 		// The broker accepted the start as an asynchronous launch (or its
 		// outcome is unknown and the launch is kept, ptone/scion#4866):
@@ -4995,6 +5240,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		// disarmed; the run is adopted from the launch's succeeded report
 		// (settleLaunchedRun), not here.
 		revokeEligible = false
+		d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
 		d.applyAcceptedLaunchResponse(ctx, agent, resp)
 		return &StartDispatchResult{Launch: accepted}, nil
 	}
@@ -5049,6 +5295,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		return nil, err
 	}
 
+	d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
 	if resp != nil {
 		d.applyBrokerResponse(ctx, agent, resp)
 		d.settleLandedRun(ctx, agent, runID, recorded, resp)
@@ -5122,6 +5369,151 @@ func (d *HTTPAgentDispatcher) dispatchAgentStop(ctx context.Context, agent *stor
 		// nowhere, so the recorded native decision is removed.
 		d.clearCloudRunNative(ctx, agent)
 	}
+	return err
+}
+
+// sendStartWithGatherAndRepair sends a gather-capable start (or checkEnvOnly)
+// request and, when the broker reports a template or harness-config manifest
+// hash mismatch, repairs the manifest and resends once.
+func (d *HTTPAgentDispatcher) sendStartWithGatherAndRepair(
+	ctx context.Context,
+	agent *store.Agent,
+	endpoint, agentID, projectID, task, projectPath, projectSlug,
+	harnessConfig, harnessConfigID, harnessConfigHash string,
+	resolvedEnv map[string]string,
+	resolvedSecrets []ResolvedSecret,
+	inlineConfig *api.ScionConfig,
+	sharedDirs []api.SharedDir,
+	sharedWorkspace, resume bool,
+	extras StartExtras,
+	f *launchFields,
+) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	resp, envReqs, err := d.sendStartWithGather(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+	if isHashMismatchError(err) {
+		if repairErr := d.repairHashMismatch(ctx, agent, err); repairErr == nil {
+			if f != nil {
+				extras.LaunchTimeoutSeconds = f.remaining()
+			}
+			resp, envReqs, err = d.sendStartWithGather(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		}
+	}
+	return resp, envReqs, err
+}
+
+// startEnvCheckDispatcher is an optional AgentDispatcher extension implemented
+// by *HTTPAgentDispatcher to verify env requirements (and Hub-side secret
+// resolution) before stopping a running agent in lifecycle restart
+// (ptone/scion#6109).
+type startEnvCheckDispatcher interface {
+	CheckStartEnv(ctx context.Context, agent *store.Agent) error
+}
+
+// CheckStartEnv verifies that all required env vars and secrets for starting
+// agent can be satisfied without stopping or starting the agent, minting a
+// run ID/token, or mutating broker state (ptone/scion#6109).
+//
+// It always runs buildStartEnv so Hub-side secret/env resolution errors (503)
+// fail before DispatchAgentStop. When the target broker advertises
+// StartEnvGather (and the agent uses credentials and is not a shell agent),
+// it also performs a CheckEnvOnly preflight against broker POST /start (with
+// pass-2 as_needed resolution via deliverySelector) and records any newly
+// resolved key names into ctx's reprovisionGatheredEnv holder and on the agent
+// row so the subsequent start leg succeeds in one round-trip.
+func (d *HTTPAgentDispatcher) CheckStartEnv(ctx context.Context, agent *store.Agent) error {
+	ctx = withOwnerChainMemo(ctx)
+	if err := requireRuntimeBrokerAssigned(agent); err != nil {
+		return err
+	}
+	startEnv, err := d.buildStartEnv(ctx, agent, "CheckStartEnv", mintSiteRestart)
+	if err != nil {
+		return err
+	}
+	if !d.brokerSupportsStartEnvGather(ctx, agent) || launchesWithoutCredentials(agent) || isShellAgent(agent) {
+		return nil
+	}
+
+	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
+	if err != nil {
+		return err
+	}
+
+	resolvedEnv := startEnv.env
+	envClassifications := startEnv.classifications
+	resolvedSecrets := startEnv.secrets
+	projectInfo := startEnv.projectInfo
+	harnessConfig := ""
+	var harnessConfigID, harnessConfigHash string
+	if agent.AppliedConfig != nil {
+		harnessConfig = agent.AppliedConfig.HarnessConfig
+		harnessConfigID = agent.AppliedConfig.HarnessConfigID
+		harnessConfigHash = agent.AppliedConfig.HarnessConfigHash
+	}
+	tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
+	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
+	imageTag := d.dispatchImageTag(agent)
+	imageDigests := d.dispatchImageDigests()
+	extras := StartExtras{
+		HubEndpoint:                 d.effectiveAgentHubEndpoint(),
+		UserID:                      agent.OwnerID,
+		Workspace:                   startEnv.workspace,
+		TelemetryPolicy:             tel.telemetryPolicy(),
+		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
+		TemplateName:                agent.Template,
+		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
+		NoAuth:                      launchesWithoutCredentials(agent),
+		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubInstallationID:        startEnv.githubInstallationID,
+		GitSSH:                      startEnv.gitSSH,
+		HubVersion:                  hubBuildToken(),
+		HubCapabilities:             api.CurrentHubCapabilities(),
+		GatherEnv:                   true,
+		CheckEnvOnly:                true,
+		AvailableAsNeededKeys:       startEnv.availableAsNeededKeys,
+		EnvClassifications:          envClassifications,
+	}
+	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
+	extras.Profile = dispatchProfile(agent)
+	extras.ExpectedRuntimeTargetID = validPinnedTarget(agent)
+	extras.Persistence = dispatchPersistence(agent)
+
+	_, envReqs, err := d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras, nil)
+	if errors.Is(err, ErrLifecycleDeferred) {
+		return d.deferredCheckStartEnv(ctx, agent)
+	}
+	if err != nil {
+		return err
+	}
+	if envReqs == nil || len(envReqs.Needs) == 0 {
+		return nil
+	}
+
+	newlyGatheredKeys, resolvedCount, err := d.resolveStartAsNeededPass2(ctx, startEnv.sel, agent, startEnv.credNames, "restarted", envReqs, resolvedEnv, &envClassifications)
+	if err != nil {
+		return err
+	}
+	if resolvedCount == 0 {
+		return &ErrEnvStillMissing{Requirements: envReqs}
+	}
+
+	extras.EnvClassifications = envClassifications
+	_, envReqs2, err := d.sendStartWithGatherAndRepair(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras, nil)
+	if err != nil {
+		return err
+	}
+	if envReqs2 != nil && len(envReqs2.Needs) > 0 {
+		return &ErrEnvStillMissing{Requirements: envReqs2}
+	}
+
+	mergeReprovisionGatheredKeys(ctx, newlyGatheredKeys)
+	d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
+	return nil
+}
+
+// deferredCheckStartEnv delegates CheckStartEnv to the broker-owning Hub node
+// via the durable dispatch table (ptone/scion#6109).
+func (d *HTTPAgentDispatcher) deferredCheckStartEnv(ctx context.Context, agent *store.Agent) error {
+	_, err := d.deferredDataOpResult(ctx, agent, "check_start_env", nil)
 	return err
 }
 
@@ -5294,7 +5686,36 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	// secret-bootstrap kind, without which the broker drops it.
 	extras.EnvClassifications = envClassifications
 
-	resp, err := d.sendRestart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+	restartGatherEnabled := d.brokerSupportsStartEnvGather(ctx, agent) && !launchesWithoutCredentials(agent) && !isShellAgent(agent)
+	if restartGatherEnabled {
+		extras.GatherEnv = true
+		extras.AvailableAsNeededKeys = startEnv.availableAsNeededKeys
+	}
+
+	var resp *RemoteAgentResponse
+	var envReqs *RemoteEnvRequirementsResponse
+	var newlyGatheredKeys map[string]string
+	if restartGatherEnabled {
+		resp, envReqs, err = d.sendRestartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+		if err == nil && envReqs != nil && len(envReqs.Needs) > 0 {
+			var resolvedCount int
+			newlyGatheredKeys, resolvedCount, err = d.resolveStartAsNeededPass2(ctx, startEnv.sel, agent, startEnv.credNames, "restarted", envReqs, resolvedEnv, &envClassifications)
+			if err == nil {
+				if resolvedCount == 0 {
+					err = &ErrEnvStillMissing{Requirements: envReqs}
+				} else {
+					extras.EnvClassifications = envClassifications
+					var envReqs2 *RemoteEnvRequirementsResponse
+					resp, envReqs2, err = d.sendRestartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+					if err == nil && envReqs2 != nil && len(envReqs2.Needs) > 0 {
+						err = &ErrEnvStillMissing{Requirements: envReqs2}
+					}
+				}
+			}
+		}
+	} else {
+		resp, err = d.sendRestart(ctx, agent, endpoint, agent.Slug, agent.ProjectID, resolvedEnv, extras)
+	}
 	d.reportSkippedSecrets(ctx, agent, startEnv, err)
 	if errors.Is(err, ErrLifecycleDeferred) {
 		// The owning node mints and records its own run ID.
@@ -5305,6 +5726,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	if err != nil {
 		return err
 	}
+	d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
 	d.forgetRuntimeTarget(ctx, agent)
 	// A restart whose stop failed can find the entry still running and
 	// keep it, reporting that entry's (older) run ID.

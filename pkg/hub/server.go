@@ -1372,6 +1372,17 @@ type StartExtras struct {
 	// capability tokens supported by this Hub (wire key hubCapabilities,
 	// pkg/api/capabilities.go). Empty sends nothing.
 	HubCapabilities []string
+	// GatherEnv asks a capable broker (StartEnvGather) to evaluate required
+	// env completeness and return 202 EnvRequirementsResponse when keys are
+	// missing, before touching the container or agent dir (ptone/scion#6101).
+	GatherEnv bool
+	// CheckEnvOnly (start only) asks a capable broker to evaluate required
+	// env completeness and always return 202 EnvRequirementsResponse without
+	// mutating agent state or starting a container (ptone/scion#6109).
+	CheckEnvOnly bool
+	// AvailableAsNeededKeys lists authorized as_needed env/secret target names
+	// the Hub can resolve in pass 2, for broker auth auto-detection.
+	AvailableAsNeededKeys []string
 }
 
 // applyStartExtras writes extras onto payload as flat top-level wire keys.
@@ -1518,6 +1529,31 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	if len(extras.HubCapabilities) > 0 {
 		payload["hubCapabilities"] = extras.HubCapabilities
 	}
+	if extras.GatherEnv {
+		payload["gatherEnv"] = true
+	}
+	if extras.CheckEnvOnly {
+		payload["checkEnvOnly"] = true
+	}
+	if len(extras.AvailableAsNeededKeys) > 0 {
+		payload["availableAsNeededKeys"] = extras.AvailableAsNeededKeys
+	}
+}
+
+// startEnvGatherBrokerClient is an optional RuntimeBrokerClient extension
+// implemented by transports that disambiguate 202 EnvRequirementsResponse vs
+// 202 RemoteAgentResponse on POST /start when GatherEnv or CheckEnvOnly is set
+// (ptone/scion#6101, ptone/scion#6109).
+type startEnvGatherBrokerClient interface {
+	StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
+}
+
+// restartEnvGatherBrokerClient is an optional RuntimeBrokerClient extension
+// implemented by transports that disambiguate 202 EnvRequirementsResponse vs
+// 202 RemoteAgentResponse on POST /restart when GatherEnv is set
+// (ptone/scion#6101).
+type restartEnvGatherBrokerClient interface {
+	RestartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, resolvedEnv map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error)
 }
 
 // RuntimeBrokerClient is an interface for communicating with runtime brokers over HTTP.

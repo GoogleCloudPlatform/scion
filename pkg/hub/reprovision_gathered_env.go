@@ -57,6 +57,34 @@ func withReprovisionGatheredEnv(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reprovisionGatheredEnvKey{}, &reprovisionGatheredEnv{})
 }
 
+// withSeededReprovisionGatheredEnv returns ctx with a holder pre-populated
+// from agent's persisted AppliedConfig.GatheredAsNeededKeys so a pre-stop
+// env check can add newly resolved key names without hiding previously
+// gathered keys from the subsequent start leg (ptone/scion#6109).
+func withSeededReprovisionGatheredEnv(ctx context.Context, agent *store.Agent) context.Context {
+	return context.WithValue(ctx, reprovisionGatheredEnvKey{}, &reprovisionGatheredEnv{
+		keys: agentGatheredAsNeededKeys(agent),
+	})
+}
+
+// mergeReprovisionGatheredKeys merges storedKey -> canonical mappings into
+// ctx's reprovisionGatheredEnv holder, if one is present. Values are never kept.
+func mergeReprovisionGatheredKeys(ctx context.Context, keys map[string]string) {
+	h := reprovisionGatheredEnvFrom(ctx)
+	if h == nil || len(keys) == 0 {
+		return
+	}
+	if h.keys == nil {
+		h.keys = make(map[string]string, len(keys))
+	}
+	for storedKey, canonical := range keys {
+		if existing, taken := h.keys[storedKey]; taken && existing == storedKey && canonical != storedKey {
+			continue
+		}
+		h.keys[storedKey] = canonical
+	}
+}
+
 func reprovisionGatheredEnvFrom(ctx context.Context) *reprovisionGatheredEnv {
 	h, _ := ctx.Value(reprovisionGatheredEnvKey{}).(*reprovisionGatheredEnv)
 	return h
