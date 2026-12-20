@@ -39,6 +39,10 @@ const ErrCodeWorkspaceDownloadUnsupported = "workspace_download_unsupported"
 // workspaceUploadMaxBody bounds a workspace-upload batch request body (1 MiB).
 const workspaceUploadMaxBody = 1 << 20
 
+// maxWorkspaceUploadFileSize bounds a single workspace-upload file (5 GiB,
+// matching the single-PUT maximum enforced by GCS and S3).
+const maxWorkspaceUploadFileSize int64 = 5 << 30
+
 // Fixed client texts of the workspace-upload endpoint. None names a path,
 // bucket, object, or URL.
 const (
@@ -74,7 +78,7 @@ type Deps struct {
 //  4. the agent is running and not being deleted, else 409;
 //  5. the Hub's storage supports remote signed URLs (GCS or S3), else 409;
 //  6. the request body is within 1 MiB, lists 1..500 unique valid non-excluded
-//     relative paths with non-negative sizes, else 400;
+//     relative paths with sizes in 0..5 GiB, else 400;
 //  7. the prefix is derived server-side from HubID, agent.ProjectID, and
 //     agent.ID, and each file is signed with exact ContentLengthRange{Min,Max};
 //  8. returns signed PUT URLs + required headers; never logs URLs or raw
@@ -206,7 +210,7 @@ func readUploadRequest(w http.ResponseWriter, r *http.Request) (*api.WorkspaceUp
 	}
 	seen := make(map[string]struct{}, len(req.Files))
 	for _, f := range req.Files {
-		if f.Size < 0 {
+		if f.Size < 0 || f.Size > maxWorkspaceUploadFileSize {
 			return nil, false
 		}
 		if err := transfer.ValidateRelPath(f.Path); err != nil {

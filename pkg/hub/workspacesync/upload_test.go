@@ -383,3 +383,52 @@ func TestHandleUpload_SignedURLNotLoggedOrLeaked(t *testing.T) {
 		assert.NotContains(t, logs, "SignatureDoesNotMatch")
 	})
 }
+
+func TestHandleUpload_FileSizeCap(t *testing.T) {
+	const fiveGiB int64 = 5 << 30
+
+	t.Run("exact 5 GiB file is accepted", func(t *testing.T) {
+		f := newUploadTestFixture(storage.ProviderGCS)
+		rr := f.doPost(t, f.broker, f.broker, f.agent.ID, api.WorkspaceUploadRequest{
+			Files: []api.WorkspaceUploadFileRequest{{Path: "max.bin", Size: fiveGiB}},
+		})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		var resp api.WorkspaceUploadResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		require.Len(t, resp.Files, 1)
+		assert.Equal(t, "max.bin", resp.Files[0].Path)
+		require.Len(t, f.stor.calls, 1)
+		require.NotNil(t, f.stor.calls[0].opts.ContentLengthRange)
+		assert.Equal(t, fiveGiB, f.stor.calls[0].opts.ContentLengthRange.Min)
+		assert.Equal(t, fiveGiB, f.stor.calls[0].opts.ContentLengthRange.Max)
+	})
+
+	t.Run("5 GiB plus 1 byte is rejected with 400", func(t *testing.T) {
+		f := newUploadTestFixture(storage.ProviderGCS)
+		rr := f.doPost(t, f.broker, f.broker, f.agent.ID, api.WorkspaceUploadRequest{
+			Files: []api.WorkspaceUploadFileRequest{{Path: "too-big.bin", Size: fiveGiB + 1}},
+		})
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Empty(t, f.stor.calls, "must not sign URLs on oversize file")
+
+		fNeg := newUploadTestFixture(storage.ProviderGCS)
+		rrNeg := fNeg.doPost(t, fNeg.broker, fNeg.broker, fNeg.agent.ID, api.WorkspaceUploadRequest{
+			Files: []api.WorkspaceUploadFileRequest{{Path: "neg.bin", Size: -1}},
+		})
+		require.Equal(t, http.StatusBadRequest, rrNeg.Code)
+		assert.JSONEq(t, rrNeg.Body.String(), rr.Body.String(), "oversize rejection must match negative-size error shape")
+	})
+
+	t.Run("mixed valid and oversize files rejected as a whole without partial signing", func(t *testing.T) {
+		f := newUploadTestFixture(storage.ProviderGCS)
+		rr := f.doPost(t, f.broker, f.broker, f.agent.ID, api.WorkspaceUploadRequest{
+			Files: []api.WorkspaceUploadFileRequest{
+				{Path: "small.txt", Size: 42},
+				{Path: "huge.bin", Size: fiveGiB + 1},
+			},
+		})
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Empty(t, f.stor.calls, "must not partially sign valid files before rejecting oversize file")
+	})
+}
