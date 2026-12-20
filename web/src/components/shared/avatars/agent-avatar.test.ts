@@ -273,7 +273,9 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
 
     // All 20 character-specific active gestures retained
     for (const bodyId of POCKET_BOT_BODY_IDS) {
-      const preset = POCKET_BOT_BODIES[bodyId].gesture.preset;
+      const gesture = POCKET_BOT_BODIES[bodyId].gesture!;
+      expect(gesture).toBeDefined();
+      const preset = gesture.preset;
       expect(styles).toContain(`.avatar.motion-enabled.state-active .gesture-${preset}`);
       expect(styles).toContain(`@keyframes gesture-${preset}`);
     }
