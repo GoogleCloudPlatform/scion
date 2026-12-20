@@ -1506,6 +1506,8 @@ export class ScionAgentConfigForm extends LitElement {
     super.disconnectedCallback();
     this.unsubscribeGcp?.();
     this.unsubscribeGcp = null;
+    this.unsubscribeAvatarCatalog?.();
+    this.unsubscribeAvatarCatalog = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
       window.removeEventListener('pagehide', this.boundOnPageHide);

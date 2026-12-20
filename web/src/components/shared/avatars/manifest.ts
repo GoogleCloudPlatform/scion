@@ -246,11 +246,11 @@ function convertPrimitive(p: WireAvatarPrimitive, depth = 0): SvgPrimitive | nul
     }
     case 'rect': {
       if (
-        typeof p.x !== 'number' ||
-        typeof p.y !== 'number' ||
-        typeof p.width !== 'number' ||
-        typeof p.height !== 'number' ||
-        typeof p.rx !== 'number' ||
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        !Number.isFinite(p.width) ||
+        !Number.isFinite(p.height) ||
+        !Number.isFinite(p.rx) ||
         !isSafePaint(p.fill, true)
       ) {
         return null;
@@ -258,11 +258,11 @@ function convertPrimitive(p: WireAvatarPrimitive, depth = 0): SvgPrimitive | nul
       return {
         ...base,
         kind: 'rect',
-        x: p.x,
-        y: p.y,
-        width: p.width,
-        height: p.height,
-        rx: p.rx,
+        x: p.x as number,
+        y: p.y as number,
+        width: p.width as number,
+        height: p.height as number,
+        rx: p.rx as number,
         fill: p.fill as PaintRef | 'none',
         ...(p.stroke && isSafePaint(p.stroke, false) ? { stroke: p.stroke } : {}),
         ...(typeof p.stroke_width === 'number' && Number.isFinite(p.stroke_width)
@@ -275,9 +275,9 @@ function convertPrimitive(p: WireAvatarPrimitive, depth = 0): SvgPrimitive | nul
     }
     case 'circle': {
       if (
-        typeof p.cx !== 'number' ||
-        typeof p.cy !== 'number' ||
-        typeof p.r !== 'number' ||
+        !Number.isFinite(p.cx) ||
+        !Number.isFinite(p.cy) ||
+        !Number.isFinite(p.r) ||
         !isSafePaint(p.fill, true)
       ) {
         return null;
@@ -285,9 +285,9 @@ function convertPrimitive(p: WireAvatarPrimitive, depth = 0): SvgPrimitive | nul
       return {
         ...base,
         kind: 'circle',
-        cx: p.cx,
-        cy: p.cy,
-        r: p.r,
+        cx: p.cx as number,
+        cy: p.cy as number,
+        r: p.r as number,
         fill: p.fill as PaintRef | 'none',
         ...(p.stroke && isSafePaint(p.stroke, false) ? { stroke: p.stroke } : {}),
         ...(typeof p.stroke_width === 'number' && Number.isFinite(p.stroke_width)

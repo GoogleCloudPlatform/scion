@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './agent-avatar.js';
+import '../agent-config-form.js';
 import type { ScionAgentAvatar } from './agent-avatar.js';
+import type { ScionAgentConfigForm } from '../agent-config-form.js';
 import {
   compileAvatarPackManifest,
   getCompiledAvatarPack,
@@ -186,6 +188,46 @@ describe('Phase 4 portable avatar packs & template portraits', () => {
       ],
     };
     expect(compileAvatarPackManifest(badPath)).toBeNull();
+
+    const nanRect: AvatarPackManifest = {
+      ...FIELD_NOTES_V1,
+      bodies: [
+        {
+          ...FIELD_NOTES_V1.bodies[0],
+          shell: [
+            { kind: 'rect', x: Number.NaN, y: 10, width: 20, height: 20, rx: 4, fill: '@case' },
+          ],
+        },
+      ],
+    };
+    expect(compileAvatarPackManifest(nanRect)).toBeNull();
+
+    const infCircle: AvatarPackManifest = {
+      ...FIELD_NOTES_V1,
+      bodies: [
+        {
+          ...FIELD_NOTES_V1.bodies[0],
+          shell: [{ kind: 'circle', cx: 50, cy: 50, r: Number.POSITIVE_INFINITY, fill: '@case' }],
+        },
+      ],
+    };
+    expect(compileAvatarPackManifest(infCircle)).toBeNull();
+  });
+
+  it('unsubscribes agent-config-form from avatar catalog updates on disconnect', async () => {
+    const form = document.createElement('scion-agent-config-form') as ScionAgentConfigForm;
+    form.mode = 'create';
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    const reqSpy = vi.spyOn(form, 'requestUpdate');
+    registerAvatarPackManifest(FIELD_NOTES_V1);
+    expect(reqSpy).toHaveBeenCalled();
+
+    form.remove();
+    reqSpy.mockClear();
+    registerAvatarPackManifest(FIELD_NOTES_V2);
+    expect(reqSpy).not.toHaveBeenCalled();
   });
 
   it('includes installed custom family packs in Appearance options and accepts valid slugs in branding state', () => {
