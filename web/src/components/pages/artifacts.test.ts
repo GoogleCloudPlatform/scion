@@ -1195,23 +1195,48 @@ describe('artifacts list page unified filter box', () => {
     expect(listUrls(m)[0].get('q')).toBe('project:web-app');
   });
 
-  it('supports owner:agent:<id> in the filter box, migrates ?owner=agent:<id>, and suggests agent owners', async () => {
-    const agentItem = item(1, { ownerKind: 'agent', ownerRef: 'agent-42' });
-    const m = mockFetch({
-      '': { artifacts: [agentItem] },
-      'q=owner%3Aagent%3Aagent-42': { artifacts: [agentItem] },
-    });
-    const el = await mountWithDialect('?owner=agent:agent-42');
+  it('supports owner:agent:<id> in the filter box, migrates ?owner=agent:<id>, and suggests agent owners by name or short ID', async () => {
+    const resolvedId = '0f90700d-6238-4abc-9def-1234567890ab';
+    const unresolvedId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const resolvedItem = item(1, { ownerKind: 'agent', ownerRef: resolvedId });
+    const unresolvedItem = item(2, { ownerKind: 'agent', ownerRef: unresolvedId });
+    const m = mockFetch(
+      {
+        '': { artifacts: [resolvedItem, unresolvedItem] },
+        [`q=owner%3Aagent%3A${resolvedId}`]: { artifacts: [resolvedItem, unresolvedItem] },
+      },
+      { [`/api/v1/agents/${resolvedId}`]: 'planner-bot' }
+    );
+    const el = await mountWithDialect(`?owner=agent:${resolvedId}`);
     const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
       value: string;
-      valueSuggestions?: (key: string) => string[];
+      valueSuggestions?: (
+        key: string
+      ) => Array<string | { value: string; label?: string; help?: string }>;
     };
-    expect(box.value).toBe('owner:agent:agent-42');
+    expect(box.value).toBe(`owner:agent:${resolvedId}`);
     const paramsAfterMount = new URLSearchParams(window.location.search);
-    expect(paramsAfterMount.get('q')).toBe('owner:agent:agent-42');
+    expect(paramsAfterMount.get('q')).toBe(`owner:agent:${resolvedId}`);
     expect(paramsAfterMount.get('owner')).toBeNull();
-    expect(listUrls(m)[0].get('q')).toBe('owner:agent:agent-42');
-    expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-42']);
+    expect(listUrls(m)[0].get('q')).toBe(`owner:agent:${resolvedId}`);
+    expect(box.valueSuggestions?.('owner')).toEqual([
+      { value: `agent:${resolvedId}`, label: 'planner-bot', help: 'agent' },
+      { value: `agent:${unresolvedId}`, label: 'aaaaaaaa…', help: 'agent' },
+    ]);
+
+    // Typing owner:plan shows the resolved agent name and selecting it inserts agent:<uuid>.
+    const input = box.shadowRoot!.querySelector('input')!;
+    input.value = 'owner:plan';
+    input.setSelectionRange(10, 10);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    const opts = Array.from(box.shadowRoot!.querySelectorAll('[role="option"]'));
+    expect(opts).toHaveLength(1);
+    expect(opts[0].querySelector('.option-label')?.textContent).toBe('planner-bot');
+    expect(opts[0].querySelector('.option-help')?.textContent).toBe('agent');
+    opts[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(box.value).toBe(`owner:agent:${resolvedId}`);
 
     // Filter box parses owner:agent:<id> as a structured server term via the artifacts schema.
     const schema = getViewSchema('artifacts') as ViewSchema;

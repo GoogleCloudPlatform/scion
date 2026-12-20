@@ -62,6 +62,7 @@ import {
   serverSubset,
   toggleIsFlagInQueryWithNotice,
   validate as validateFilterQuery,
+  type ValueSuggestion,
   type ViewSchema,
 } from '../../shared/filter-query/index.js';
 import type { FilterCommitDetail, FilterInputDetail } from '../shared/filter-box/filter-box.js';
@@ -554,11 +555,11 @@ export class ScionPageArtifacts extends LitElement {
     this.syncUrlState();
   }
 
-  private suggestValues = (key: string): string[] => {
+  private suggestValues = (key: string): ValueSuggestion[] => {
     const lower = key.toLowerCase();
     if (lower === 'project') {
       const seen = new Set<string>();
-      const out: string[] = [];
+      const out: ValueSuggestion[] = [];
       for (const a of this.items) {
         if (a.scopeKind !== 'project' || !a.scopeRef || a.scopeDeleted) continue;
         const val = this.projectSlugs.get(a.scopeRef) || a.scopeRef;
@@ -571,13 +572,14 @@ export class ScionPageArtifacts extends LitElement {
     }
     if (lower === 'owner') {
       const seen = new Set<string>();
-      const out: string[] = [];
+      const out: ValueSuggestion[] = [];
       for (const a of this.items) {
         if (a.ownerKind !== 'agent' || !a.ownerRef) continue;
         const val = `agent:${a.ownerRef}`;
         if (!seen.has(val)) {
           seen.add(val);
-          out.push(val);
+          const label = this.names.get(val) || shortId(a.ownerRef);
+          out.push({ value: val, label, help: 'agent' });
         }
       }
       return out;

@@ -34,7 +34,9 @@ export interface Suggestion {
   continueSuggest?: boolean;
 }
 
-export type ValueSuggestion = string | { value: string; help?: string; pinned?: boolean };
+export type ValueSuggestion =
+  | string
+  | { value: string; label?: string; help?: string; pinned?: boolean };
 
 export type ValueSuggestionProvider = (key: string, prefix: string) => ValueSuggestion[];
 
@@ -60,6 +62,7 @@ export interface ValueSuggestionContext {
 
 interface NormalizedValueSuggestion {
   value: string;
+  label?: string;
   help?: string;
   pinned?: boolean;
 }
@@ -70,6 +73,7 @@ function normalizeValueSuggestion(raw: ValueSuggestion): NormalizedValueSuggesti
   }
   return {
     value: raw.value,
+    ...(raw.label ? { label: raw.label } : {}),
     ...(raw.help ? { help: raw.help } : {}),
     ...(raw.pinned ? { pinned: true } : {}),
   };
@@ -134,12 +138,12 @@ export function buildSuggestionsFromValues(
   for (const raw of values) {
     if (out.length >= limit) break;
     const item = normalizeValueSuggestion(raw);
-    const dedupKey = `${item.value}\0${item.help ?? ''}`;
+    const dedupKey = `${item.value}\0${item.label ?? ''}\0${item.help ?? ''}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     out.push({
       insertText: formatValue(item.value),
-      label: item.value,
+      label: item.label ?? item.value,
       ...(item.help ? { help: item.help } : {}),
       replaceStart,
       replaceEnd,
@@ -167,7 +171,7 @@ export function getSuggestions(
     const seen = new Set<string>();
     const addCandidate = (raw: ValueSuggestion): void => {
       const item = normalizeValueSuggestion(raw);
-      const dedupKey = `${item.value}\0${item.help ?? ''}`;
+      const dedupKey = `${item.value}\0${item.label ?? ''}\0${item.help ?? ''}`;
       if (!seen.has(dedupKey)) {
         seen.add(dedupKey);
         candidates.push(item);
@@ -188,6 +192,10 @@ export function getSuggestions(
     const scored = candidates
       .map((item) => {
         if (!q) return { item, tier: 0 };
+        if (item.label) {
+          const labelTier = classifyMatch(q, item.label);
+          if (labelTier !== null) return { item, tier: labelTier };
+        }
         const valTier = classifyMatch(q, item.value);
         if (valTier !== null) return { item, tier: valTier };
         if (item.help) {
@@ -201,13 +209,14 @@ export function getSuggestions(
         (a, b) =>
           a.tier - b.tier ||
           (a.item.pinned ? 0 : 1) - (b.item.pinned ? 0 : 1) ||
+          (a.item.label ?? a.item.value).localeCompare(b.item.label ?? b.item.value) ||
           a.item.value.localeCompare(b.item.value) ||
           (a.item.help ?? '').localeCompare(b.item.help ?? '')
       );
 
     return scored.slice(0, 12).map(({ item }) => ({
       insertText: formatValue(item.value),
-      label: item.value,
+      label: item.label ?? item.value,
       ...(item.help ? { help: item.help } : {}),
       replaceStart: valCtx.replaceStart,
       replaceEnd: valCtx.replaceEnd,

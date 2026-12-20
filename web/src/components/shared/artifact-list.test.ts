@@ -747,18 +747,33 @@ describe('artifact list paging', () => {
     }
   });
 
-  it('supports owner:agent:<id> in the project filter box and migrates ?owner=agent:<id>', async () => {
-    window.history.replaceState({}, '', '/projects/p-1?owner=agent%3Aagent-7');
+  it('supports owner:agent:<id> in the project filter box, migrates ?owner=agent:<id>, and suggests agent owners by name or short ID', async () => {
+    const resolvedId = '0f90700d-6238-4abc-9def-1234567890ab';
+    const unresolvedId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    window.history.replaceState({}, '', `/projects/p-1?owner=agent%3A${resolvedId}`);
     const urls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = requestUrl(input);
         urls.push(url);
+        if (url === `/api/v1/agents/${resolvedId}`) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ name: 'worker-bot', slug: 'worker-bot' }), {
+              status: 200,
+            })
+          );
+        }
+        if (url === `/api/v1/agents/${unresolvedId}`) {
+          return Promise.resolve(new Response('', { status: 404 }));
+        }
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              artifacts: [item('a1', { ownerKind: 'agent', ownerRef: 'agent-7' })],
+              artifacts: [
+                item('a1', { ownerKind: 'agent', ownerRef: resolvedId }),
+                item('a2', { ownerKind: 'agent', ownerRef: unresolvedId }),
+              ],
             }),
             { status: 200 }
           )
@@ -775,14 +790,33 @@ describe('artifact list paging', () => {
       }
       const box = el.shadowRoot!.querySelector('scion-filter-box') as HTMLElement & {
         value: string;
-        valueSuggestions?: (key: string) => string[];
+        valueSuggestions?: (
+          key: string
+        ) => Array<string | { value: string; label?: string; help?: string }>;
       };
-      expect(box.value).toBe('owner:agent:agent-7');
+      expect(box.value).toBe(`owner:agent:${resolvedId}`);
       const params = new URLSearchParams(window.location.search);
-      expect(params.get('q')).toBe('owner:agent:agent-7');
+      expect(params.get('q')).toBe(`owner:agent:${resolvedId}`);
       expect(params.get('owner')).toBeNull();
-      expect(urls[0]).toContain('q=owner%3Aagent%3Aagent-7');
-      expect(box.valueSuggestions?.('owner')).toEqual(['agent:agent-7']);
+      expect(urls[0]).toContain(`q=owner%3Aagent%3A${resolvedId}`);
+      expect(box.valueSuggestions?.('owner')).toEqual([
+        { value: `agent:${resolvedId}`, label: 'worker-bot', help: 'agent' },
+        { value: `agent:${unresolvedId}`, label: 'bbbbbbbb…', help: 'agent' },
+      ]);
+
+      // Typing owner:work shows the resolved agent name and selecting it inserts agent:<uuid>.
+      const input = box.shadowRoot!.querySelector('input')!;
+      input.value = 'owner:work';
+      input.setSelectionRange(10, 10);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      const opts = Array.from(box.shadowRoot!.querySelectorAll('[role="option"]'));
+      expect(opts).toHaveLength(1);
+      expect(opts[0].querySelector('.option-label')?.textContent).toBe('worker-bot');
+      expect(opts[0].querySelector('.option-help')?.textContent).toBe('agent');
+      opts[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      await (box as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      expect(box.value).toBe(`owner:agent:${resolvedId}`);
     } finally {
       delete window.__SCION_FEATURES__;
       window.history.replaceState({}, '', '/');
