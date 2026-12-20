@@ -21,7 +21,7 @@
  * - Live SPA application without reload (<title>, sidebar mark, #scion-branding-tokens)
  * - Persistence across hard reload
  * - Inline http:// URL validation guard
- * - Reset All Branding via <sl-dialog> restoring stock "Scion" defaults live
+ * - Reset appearance to all defaults via <sl-dialog> restoring stock "Scion" defaults live
  */
 
 import { test, expect } from '@playwright/test';
@@ -184,12 +184,16 @@ test.describe('Admin Branding (/admin/branding)', () => {
       });
       await expect(page.locator('[data-palette-override-count]')).toHaveCount(0);
 
-      // Reset All Branding via Shoelace <sl-dialog>
-      await page.getByRole('button', { name: 'Reset All Branding' }).click();
-      await expect(page.getByRole('dialog', { name: 'Reset All Branding' })).toBeVisible();
+      // Reset appearance to all defaults via Shoelace <sl-dialog>
+      await page.getByRole('button', { name: 'Reset appearance to all defaults' }).click();
+      await expect(
+        page.getByRole('dialog', { name: 'Reset appearance to all defaults' })
+      ).toBeVisible();
       await page.getByRole('button', { name: 'Reset Branding' }).click();
 
-      await expect(page.getByText('Branding reset to defaults')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText('Appearance reset to defaults')).toBeVisible({
+        timeout: 15_000,
+      });
       await expect(page).not.toHaveTitle(/Acme Cloud/);
       await expect(page).toHaveTitle(/Scion/);
       await expect

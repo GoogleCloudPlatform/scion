@@ -1606,7 +1606,7 @@ export class ScionPageAdminBranding extends LitElement {
       invalidatePublicSettings();
       await getPublicSettings();
       await this.loadData(false);
-      this.showSuccess('Branding reset to defaults');
+      this.showSuccess('Appearance reset to defaults');
     } catch {
       this.resetError = 'Failed to connect to server';
     } finally {
@@ -2417,7 +2417,6 @@ export class ScionPageAdminBranding extends LitElement {
         </div>
         <sl-button
           variant="danger"
-          outline
           size="small"
           data-reset-all-btn
           ?disabled=${!this.canResetAll()}
@@ -2427,7 +2426,7 @@ export class ScionPageAdminBranding extends LitElement {
           }}
         >
           <sl-icon slot="prefix" name="arrow-counterclockwise"></sl-icon>
-          Reset All Branding
+          Reset appearance to all defaults
         </sl-button>
       </div>
 
@@ -2924,9 +2923,9 @@ export class ScionPageAdminBranding extends LitElement {
           `
         : nothing}
 
-      <!-- Reset All Branding Confirmation Dialog -->
+      <!-- Reset Appearance Confirmation Dialog -->
       <sl-dialog
-        label="Reset All Branding"
+        label="Reset appearance to all defaults"
         data-reset-dialog
         ?open=${this.resetDialogOpen}
         @sl-request-close=${(e: Event) => {
