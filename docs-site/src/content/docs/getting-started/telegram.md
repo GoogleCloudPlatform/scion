@@ -20,7 +20,8 @@ release](https://github.com/GoogleCloudPlatform/scion/releases) as your Scion ve
 it against that release's `SHA256SUMS`, and put the `scion-plugin-telegram` binary on your
 `$PATH` or in `~/.scion/plugins/broker/`. No plugin build is published for macOS: build it from
 source with the [plugin
-README](https://github.com/GoogleCloudPlatform/scion/tree/main/extras/scion-telegram). Then
+README](https://github.com/GoogleCloudPlatform/scion/tree/main/extras/scion-telegram). This
+plugin supports Unix hosts only (Linux and macOS) and does not build for `GOOS=windows`. Then
 rejoin this guide at [Step 2](#step-2-configure-the-plugin-from-the-hub-admin-ui).
 :::
 
