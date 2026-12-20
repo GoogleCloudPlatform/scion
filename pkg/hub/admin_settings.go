@@ -857,11 +857,15 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	// sections are deep-merged, a masked placeholder sent in a partial
 	// section is checked against the merged block rather than the partial
 	// request alone.
+	var prevBranding *config.BrandingConfig
 	if req.Server != nil {
 		stored, err := serverConfigFromRaw(raw)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to parse existing settings", nil)
 			return
+		}
+		if stored != nil && stored.Hub != nil {
+			prevBranding = stored.Hub.Branding.Clone()
 		}
 		if err := restoreMaskedServerSecretsFile(req.Server, stored, rawServer); err != nil {
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, err.Error(), nil)
@@ -916,7 +920,7 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(sectionBodyPresence(opsettings.BrandingSectionName, rawBody).sentKeys()) > 0 {
-			if !validateFileModeMergedBranding(w, raw) {
+			if !validateFileModeMergedBranding(w, raw, prevBranding) {
 				return
 			}
 		}
@@ -1440,7 +1444,7 @@ func validDefaultThinkingLevel(n int) bool {
 // validateFileModeMergedBranding validates the merged server.hub.branding map
 // in file-mode handlePutServerConfig, failing closed (HTTP 422) if any parent
 // map is malformed or the merged branding value cannot be JSON-encoded.
-func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interface{}) bool {
+func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interface{}, prevBranding *config.BrandingConfig) bool {
 	srvRaw, exists := raw["server"]
 	if !exists || srvRaw == nil {
 		return true
@@ -1469,23 +1473,30 @@ func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interf
 		return false
 	}
 	var brandCfg config.BrandingConfig
-	if uErr := json.Unmarshal(brandDoc, &brandCfg); uErr == nil {
-		if normErrs := config.NormalizeBrandingAssets(&brandCfg); len(normErrs) > 0 {
-			prefix := config.BrandingSectionKey + "."
-			for i := range normErrs {
-				normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
-			}
-			writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, normErrs), nil)
-			return false
-		}
-		if normalizedDoc, nmErr := json.Marshal(&brandCfg); nmErr == nil {
-			var normalizedMap map[string]interface{}
-			if uErr2 := json.Unmarshal(normalizedDoc, &normalizedMap); uErr2 == nil {
-				hubMap["branding"] = normalizedMap
-				brandDoc = normalizedDoc
-			}
-		}
+	if uErr := json.Unmarshal(brandDoc, &brandCfg); uErr != nil {
+		writeSettingsFieldError(w, config.BrandingSectionKey, fmt.Sprintf("invalid branding settings in settings.yaml: %v", uErr))
+		return false
 	}
+	if normErrs := config.NormalizeBrandingAssetsWithPrev(&brandCfg, prevBranding); len(normErrs) > 0 {
+		prefix := config.BrandingSectionKey + "."
+		for i := range normErrs {
+			normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
+		}
+		writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, normErrs), nil)
+		return false
+	}
+	normalizedDoc, nmErr := json.Marshal(&brandCfg)
+	if nmErr != nil {
+		writeSettingsFieldError(w, config.BrandingSectionKey, fmt.Sprintf("failed to encode normalised branding settings: %v", nmErr))
+		return false
+	}
+	var normalizedMap map[string]interface{}
+	if uErr2 := json.Unmarshal(normalizedDoc, &normalizedMap); uErr2 != nil {
+		writeSettingsFieldError(w, config.BrandingSectionKey, fmt.Sprintf("failed to decode normalised branding settings: %v", uErr2))
+		return false
+	}
+	hubMap["branding"] = normalizedMap
+	brandDoc = normalizedDoc
 	if errs := opsettings.Validate(opsettings.BrandingSectionName, brandDoc); len(errs) > 0 {
 		writeSettingsValidation(w, "", sectionValidationEntries(opsettings.BrandingSectionName, errs), nil)
 		return false

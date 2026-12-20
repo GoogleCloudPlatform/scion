@@ -30,11 +30,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -257,4 +259,105 @@ func TestBrandingServerConfigPut_NormalizesDataURIAndKeepsBodyLimit(t *testing.T
 		assert.Equal(t, 192, cfg.Width)
 		assert.Equal(t, 192, cfg.Height)
 	}
+}
+
+func TestBrandingServerConfigPut_PreservesStoredICOAndWebP_DBAndFileModes(t *testing.T) {
+	icoBytes := []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00}
+	icoURI := "data:image/x-icon;base64," + base64.StdEncoding.EncodeToString(icoBytes)
+	webpRaw, err := base64.StdEncoding.DecodeString("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=")
+	require.NoError(t, err)
+	webpURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(webpRaw)
+
+	t.Run("db mode preserves unchanged stored ICO and WebP on unrelated branding edit", func(t *testing.T) {
+		tempSettingsHome(t)
+		srv, _ := testServerWithOps(t, nil)
+		ops := srv.GetOperationalSettings()
+
+		seedDoc, err := json.Marshal(&opsettings.BrandingSettings{
+			BrandingConfig: config.BrandingConfig{
+				Name:  "Legacy Hub",
+				Logo:  &config.BrandingLogoConfig{Light: webpURI},
+				Icons: &config.BrandingIconsConfig{Favicon: icoURI},
+			},
+		})
+		require.NoError(t, err)
+		_, err = ops.Update(context.Background(), opsettings.BrandingSectionName, json.RawMessage(seedDoc), "test-seed", -1, "managed")
+		require.NoError(t, err)
+
+		// Unrelated branding edit (changing name only) must succeed and keep stored ICO/WebP verbatim.
+		rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", json.RawMessage(`{
+			"server": {"hub": {"branding": {"name": "Updated Hub"}}}
+		}`))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		snap := ops.Snapshot().Branding
+		require.NotNil(t, snap)
+		assert.Equal(t, "Updated Hub", snap.Name)
+		require.NotNil(t, snap.Icons)
+		assert.Equal(t, icoURI, snap.Icons.Favicon)
+		require.NotNil(t, snap.Logo)
+		assert.Equal(t, webpURI, snap.Logo.Light)
+	})
+
+	t.Run("file mode preserves unchanged stored ICO and WebP on unrelated branding edit", func(t *testing.T) {
+		settingsPath := tempSettingsHome(t)
+		seedYAML := "schema_version: \"1\"\nserver:\n  hub:\n    branding:\n      name: Legacy File Hub\n      logo:\n        light: \"" + webpURI + "\"\n      icons:\n        favicon: \"" + icoURI + "\"\n"
+		require.NoError(t, os.WriteFile(settingsPath, []byte(seedYAML), 0o600))
+
+		srv, _ := testServer(t)
+		rr := httptest.NewRecorder()
+		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"server":{"hub":{"branding":{"name":"Updated File Hub"}}}}`))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		afterBytes, err := os.ReadFile(settingsPath)
+		require.NoError(t, err)
+		after := string(afterBytes)
+		assert.Contains(t, after, "Updated File Hub")
+		assert.Contains(t, after, icoURI)
+		assert.Contains(t, after, webpURI)
+	})
+}
+
+func TestProxyModeWriteGuard_AllowsBrandingNormalizeMultipart(t *testing.T) {
+	assert.True(t, isMultipartUploadRoute("/api/v1/admin/branding/normalize-asset"))
+
+	called := false
+	mw := proxyModeWriteGuardMiddleware(proxyAuthMode, func(r *http.Request) bool {
+		return isStateChangingAPIRequest(r) && !isPortViewRequest(r)
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Same-origin browser multipart/form-data POST is admitted (not 415).
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", strings.NewReader("--b\r\n--b--\r\n"))
+	req.Host = "hub.example.com"
+	req.Header.Set("Origin", "https://hub.example.com")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, called)
+
+	// Cross-site POST is still refused with 403.
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", strings.NewReader("--b\r\n--b--\r\n"))
+	crossReq.Host = "hub.example.com"
+	crossReq.Header.Set("Origin", "https://evil.example.net")
+	crossReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossReq.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	crossRec := httptest.NewRecorder()
+	mw.ServeHTTP(crossRec, crossReq)
+	require.Equal(t, http.StatusForbidden, crossRec.Code)
+
+	// Non-multipart text/plain POST from browser is still refused with 415.
+	textReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", strings.NewReader("plain"))
+	textReq.Host = "hub.example.com"
+	textReq.Header.Set("Origin", "https://hub.example.com")
+	textReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	textReq.Header.Set("Content-Type", "text/plain")
+	textRec := httptest.NewRecorder()
+	mw.ServeHTTP(textRec, textReq)
+	require.Equal(t, http.StatusUnsupportedMediaType, textRec.Code)
 }

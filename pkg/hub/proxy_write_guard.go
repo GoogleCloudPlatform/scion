@@ -86,6 +86,7 @@ const errCodeUnsupportedMediaType = "unsupported_media_type"
 // router.
 var multipartUploadRoutes = []string{
 	"/api/v1/admin/allow-list/import",        // allow-list CSV import
+	"/api/v1/admin/branding/normalize-asset", // branding image upload normalisation
 	"/api/v1/admin/users/invite/bulk",        // bulk/batch invite CSV import
 	"/api/v1/chat/attachments",               // message attachment upload (user and agent)
 	"/api/v1/templates/*/files",              // template file upload

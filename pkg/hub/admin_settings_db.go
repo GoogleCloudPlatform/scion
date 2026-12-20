@@ -2225,17 +2225,19 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		var errs []config.ValidationError
 		if secName == opsettings.BrandingSectionName {
 			var bs opsettings.BrandingSettings
-			if err := json.Unmarshal(doc, &bs); err == nil {
-				if normErrs := config.NormalizeBrandingAssets(&bs.BrandingConfig); len(normErrs) > 0 {
-					prefix := config.BrandingSectionKey + "."
-					for i := range normErrs {
-						normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
-					}
-					errs = normErrs
-				} else if normalizedDoc, mErr := json.Marshal(&bs); mErr == nil {
-					doc = normalizedDoc
-					sectionDocs[secName] = normalizedDoc
+			if err := json.Unmarshal(doc, &bs); err != nil {
+				errs = []config.ValidationError{{Message: fmt.Sprintf("invalid branding JSON: %v", err)}}
+			} else if normErrs := config.NormalizeBrandingAssetsWithPrev(&bs.BrandingConfig, ops.Snapshot().Branding); len(normErrs) > 0 {
+				prefix := config.BrandingSectionKey + "."
+				for i := range normErrs {
+					normErrs[i].Path = strings.TrimPrefix(normErrs[i].Path, prefix)
 				}
+				errs = normErrs
+			} else if normalizedDoc, mErr := json.Marshal(&bs); mErr != nil {
+				errs = []config.ValidationError{{Message: fmt.Sprintf("failed to encode normalised branding settings: %v", mErr)}}
+			} else {
+				doc = normalizedDoc
+				sectionDocs[secName] = normalizedDoc
 			}
 		}
 		if len(errs) == 0 {

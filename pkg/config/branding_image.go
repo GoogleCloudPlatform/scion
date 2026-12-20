@@ -223,16 +223,32 @@ func NormalizeBrandDataURI(raw, slot string) (string, error) {
 // icon slots in place. Remote https:// URLs and same-origin /paths are never
 // fetched or modified.
 func NormalizeBrandingAssets(cfg *BrandingConfig) []ValidationError {
+	return NormalizeBrandingAssetsWithPrev(cfg, nil)
+}
+
+// NormalizeBrandingAssetsWithPrev normalises every new or changed data: URI
+// present in cfg's logo and icon slots in place. Any slot whose data: URI is
+// byte-for-byte identical to the previously stored value in prev and still
+// satisfies parseBrandDataURI (including legacy stored formats such as
+// image/x-icon favicons) is preserved unchanged without re-encoding. New or
+// changed data: URIs are always strictly normalised and validated. Remote
+// https:// URLs and same-origin /paths are never fetched or modified.
+func NormalizeBrandingAssetsWithPrev(cfg, prev *BrandingConfig) []ValidationError {
 	if cfg == nil {
 		return nil
 	}
 	var errs []ValidationError
-	normSlot := func(val *string, fieldPath, slot string) {
+	normSlot := func(val *string, prevVal, fieldPath, slot string, pngOnly bool) {
 		if val == nil || *val == "" {
 			return
 		}
 		if !strings.HasPrefix(strings.ToLower(*val), "data:") {
 			return
+		}
+		if prev != nil && *val == prevVal {
+			if _, _, _, err := parseBrandDataURI(*val, slot, pngOnly); err == nil {
+				return
+			}
 		}
 		out, err := NormalizeBrandDataURI(*val, slot)
 		if err != nil {
@@ -245,16 +261,30 @@ func NormalizeBrandingAssets(cfg *BrandingConfig) []ValidationError {
 		*val = out
 	}
 
+	var prevLogoLight, prevLogoDark string
+	if prev != nil && prev.Logo != nil {
+		prevLogoLight = prev.Logo.Light
+		prevLogoDark = prev.Logo.Dark
+	}
 	if cfg.Logo != nil {
-		normSlot(&cfg.Logo.Light, "logo.light", BrandSlotLogoLight)
-		normSlot(&cfg.Logo.Dark, "logo.dark", BrandSlotLogoDark)
+		normSlot(&cfg.Logo.Light, prevLogoLight, "logo.light", BrandSlotLogoLight, false)
+		normSlot(&cfg.Logo.Dark, prevLogoDark, "logo.dark", BrandSlotLogoDark, false)
+	}
+
+	var prevFavicon, prevAppleTouch, prevIcon192, prevIcon512, prevIconMaskable512 string
+	if prev != nil && prev.Icons != nil {
+		prevFavicon = prev.Icons.Favicon
+		prevAppleTouch = prev.Icons.AppleTouchIcon
+		prevIcon192 = prev.Icons.Icon192
+		prevIcon512 = prev.Icons.Icon512
+		prevIconMaskable512 = prev.Icons.IconMaskable512
 	}
 	if cfg.Icons != nil {
-		normSlot(&cfg.Icons.Favicon, "icons.favicon", BrandSlotFavicon)
-		normSlot(&cfg.Icons.AppleTouchIcon, "icons.apple_touch_icon", BrandSlotAppleTouchIcon)
-		normSlot(&cfg.Icons.Icon192, "icons.icon_192", BrandSlotIcon192)
-		normSlot(&cfg.Icons.Icon512, "icons.icon_512", BrandSlotIcon512)
-		normSlot(&cfg.Icons.IconMaskable512, "icons.icon_maskable_512", BrandSlotIconMaskable512)
+		normSlot(&cfg.Icons.Favicon, prevFavicon, "icons.favicon", BrandSlotFavicon, false)
+		normSlot(&cfg.Icons.AppleTouchIcon, prevAppleTouch, "icons.apple_touch_icon", BrandSlotAppleTouchIcon, true)
+		normSlot(&cfg.Icons.Icon192, prevIcon192, "icons.icon_192", BrandSlotIcon192, true)
+		normSlot(&cfg.Icons.Icon512, prevIcon512, "icons.icon_512", BrandSlotIcon512, true)
+		normSlot(&cfg.Icons.IconMaskable512, prevIconMaskable512, "icons.icon_maskable_512", BrandSlotIconMaskable512, true)
 	}
 	return errs
 }

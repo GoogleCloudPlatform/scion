@@ -427,3 +427,53 @@ func TestNormalizeBrandingAssets_NeverFetchesRemoteURLs(t *testing.T) {
 		t.Fatalf("expected Icon192 JPEG data URI to be normalised to PNG, got %q", cfg.Icons.Icon192[:min(32, len(cfg.Icons.Icon192))])
 	}
 }
+
+func TestNormalizeBrandingAssetsWithPrev_PreservesStoredValidAssets(t *testing.T) {
+	icoBytes := []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00}
+	icoURI := "data:image/x-icon;base64," + base64.StdEncoding.EncodeToString(icoBytes)
+	webpURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(makeMinimalVP8LWebP())
+	jpegRaw := makeTestJPEG(t, 300, 300, color.RGBA{R: 13, G: 148, B: 136, A: 255})
+	jpegURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegRaw)
+
+	prev := &BrandingConfig{
+		Logo:  &BrandingLogoConfig{Light: webpURI},
+		Icons: &BrandingIconsConfig{Favicon: icoURI},
+	}
+
+	// Unchanged stored ICO + WebP pass through untouched while a new JPEG in another slot is normalised.
+	cfg := &BrandingConfig{
+		Name:  "Renamed Hub",
+		Logo:  &BrandingLogoConfig{Light: webpURI},
+		Icons: &BrandingIconsConfig{Favicon: icoURI, Icon192: jpegURI},
+	}
+	if errs := NormalizeBrandingAssetsWithPrev(cfg, prev); len(errs) != 0 {
+		t.Fatalf("expected unchanged stored ICO/WebP + new JPEG to succeed, got: %v", errs)
+	}
+	if cfg.Icons.Favicon != icoURI {
+		t.Fatalf("stored ICO favicon was altered")
+	}
+	if cfg.Logo.Light != webpURI {
+		t.Fatalf("stored WebP logo was re-encoded unexpectedly")
+	}
+	if !strings.HasPrefix(cfg.Icons.Icon192, "data:image/png;base64,") {
+		t.Fatalf("expected new JPEG icon to be normalised to PNG")
+	}
+
+	// A new/changed ICO not present in prev is still rejected.
+	newICOCfg := &BrandingConfig{
+		Icons: &BrandingIconsConfig{Favicon: icoURI},
+	}
+	if errs := NormalizeBrandingAssetsWithPrev(newICOCfg, nil); len(errs) == 0 {
+		t.Fatal("expected new ICO upload without matching prev to be rejected")
+	}
+
+	// A new decompression bomb in a changed slot is still rejected even when prev is non-nil.
+	bombURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(makePNGHeaderBomb(16000, 16000))
+	bombCfg := &BrandingConfig{
+		Logo:  &BrandingLogoConfig{Light: webpURI, Dark: bombURI},
+		Icons: &BrandingIconsConfig{Favicon: icoURI},
+	}
+	if errs := NormalizeBrandingAssetsWithPrev(bombCfg, prev); len(errs) == 0 {
+		t.Fatal("expected new decompression bomb in changed slot to be rejected")
+	}
+}
