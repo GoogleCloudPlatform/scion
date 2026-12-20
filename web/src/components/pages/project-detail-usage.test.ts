@@ -193,6 +193,14 @@ describe('project-detail token total fix & measurement badges', () => {
     vi.unstubAllGlobals();
   });
 
+  const q = (el: HTMLElement, id: string) => el.shadowRoot!.querySelector(`[data-testid="${id}"]`);
+  const text = (el: HTMLElement, id: string) => q(el, id)?.textContent?.trim();
+
+  async function selectWindow(el: HTMLElement, w: '24h' | '30d'): Promise<void> {
+    (el.shadowRoot!.querySelector(`.kpi-toggle-btn[data-window="${w}"]`) as HTMLElement).click();
+    await (el as ScionPageProjectDetail).updateComplete;
+  }
+
   async function mountProjectDetail(): Promise<ScionPageProjectDetail> {
     const el = document.createElement('scion-page-project-detail') as ScionPageProjectDetail;
     el.projectId = 'proj-usage-1';
@@ -220,20 +228,13 @@ describe('project-detail token total fix & measurement badges', () => {
     await (el as unknown as { loadProjectUsage: () => Promise<void> }).loadProjectUsage();
 
     expect(fetchUrls).not.toContain('/api/v1/projects/proj-usage-1/usage');
-    expect(
-      el
-        .shadowRoot!.querySelector('[data-testid="project-total-tokens-label"]')
-        ?.textContent?.trim()
-    ).toBe('Total Tokens');
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-total-tokens"]')?.textContent?.trim()
-    ).toBe('15.0K');
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-total-tokens-measurement"]')
-    ).toBeNull();
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-metrics-24h-measurement"]')
-    ).toBeNull();
+    expect(text(el, 'project-tokens-label')).toBe('Tokens');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+    expect(q(el, 'project-metrics-24h-measurement')).toBeNull();
+    await selectWindow(el, '30d');
+    // Legacy input+output sum from the session summary.
+    expect(text(el, 'project-tokens')).toBe('15.0K');
+    expect(q(el, 'project-total-tokens-measurement')).toBeNull();
   });
 
   it('uses canonical summable_tokens with window-labelled stat and renders measurement badges when tokenomics.usage_ledger is on', async () => {
@@ -241,34 +242,27 @@ describe('project-detail token total fix & measurement badges', () => {
     const el = await mountProjectDetail();
 
     expect(fetchUrls).toContain('/api/v1/projects/proj-usage-1/usage');
-    // Label names the 30-day response window so it is never mistaken for an all-time sum (R1).
+    // Default window is 24h: the strip shows the 24h token figure with its badge.
     expect(
       el
-        .shadowRoot!.querySelector('[data-testid="project-total-tokens-label"]')
-        ?.textContent?.trim()
-    ).toBe('Tokens (30d)');
-    // Canonical summable total is 60,000 (10K input + 5K output + 40K cache_read + 5K cache_write), not 15K.
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-total-tokens"]')?.textContent?.trim()
-    ).toBe('60.0K');
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-tokens-24h"]')?.textContent?.trim()
-    ).toBe('25.0K');
-
-    const totalBadge = el.shadowRoot!.querySelector(
-      '[data-testid="project-total-tokens-measurement"]'
+        .shadowRoot!.querySelector('.kpi-toggle-btn[data-window="24h"]')
+        ?.getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+    expect(q(el, 'project-metrics-24h-measurement')?.tagName.toLowerCase()).toBe(
+      'scion-measurement-status-badge'
     );
+
+    await selectWindow(el, '30d');
+    // Canonical summable total is 60,000 (10K input + 5K output + 40K cache_read + 5K cache_write), not 15K.
+    expect(text(el, 'project-tokens')).toBe('60.0K');
+    const totalBadge = q(el, 'project-total-tokens-measurement');
     expect(totalBadge?.tagName.toLowerCase()).toBe('scion-measurement-status-badge');
     expect(
       totalBadge?.shadowRoot
         ?.querySelector('[data-testid="measurement-status-pill"]')
         ?.textContent?.trim()
     ).toBe('Measured');
-
-    const badge24h = el.shadowRoot!.querySelector(
-      '[data-testid="project-metrics-24h-measurement"]'
-    );
-    expect(badge24h?.tagName.toLowerCase()).toBe('scion-measurement-status-badge');
   });
 
   it('renders em dash for null summable_tokens and marks partial coverage with ≥ and agent counts', async () => {
@@ -309,16 +303,11 @@ describe('project-detail token total fix & measurement badges', () => {
 
     const el = await mountProjectDetail();
 
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-total-tokens"]')?.textContent?.trim()
-    ).toBe('≥ 40.0K');
-    expect(
-      el.shadowRoot!.querySelector('[data-testid="project-tokens-24h"]')?.textContent?.trim()
-    ).toBe('—');
+    expect(text(el, 'project-tokens')).toBe('—');
+    await selectWindow(el, '30d');
+    expect(text(el, 'project-tokens')).toBe('≥ 40.0K');
 
-    const totalBadge = el.shadowRoot!.querySelector(
-      '[data-testid="project-total-tokens-measurement"]'
-    );
+    const totalBadge = q(el, 'project-total-tokens-measurement');
     expect(
       totalBadge?.shadowRoot
         ?.querySelector('[data-testid="measurement-status-counts"]')
@@ -344,15 +333,9 @@ describe('project-detail token total fix & measurement badges', () => {
     expect(
       root.querySelector('[data-testid="project-metrics-period-label"]')?.textContent?.trim()
     ).toBe('Since 2026-11-26 (UTC daily)');
-    expect(
-      root.querySelector('[data-testid="project-sessions-24h-label"]')?.textContent?.trim()
-    ).toBe('Sessions');
-    expect(
-      root.querySelector('[data-testid="project-tokens-24h-label"]')?.textContent?.trim()
-    ).toBe('Tokens');
-    expect(root.querySelector('[data-testid="project-sessions-24h"]')?.textContent?.trim()).toBe(
-      'Unavailable'
-    );
+    expect(text(el, 'project-sessions-label')).toBe('Sessions');
+    expect(text(el, 'project-tokens-label')).toBe('Tokens');
+    expect(text(el, 'project-sessions')).toBe('Unavailable');
     const partialEl = root.querySelector('[data-testid="project-metrics-24h-partial-failure"]');
     expect(partialEl?.textContent?.trim()).toBe('Some data unavailable');
     expect(partialEl?.textContent).not.toContain('sql driver internal error');
@@ -361,7 +344,7 @@ describe('project-detail token total fix & measurement badges', () => {
     ]);
   });
 
-  it('renders hourly periodLabel ("Last 24h (hourly buckets)") while keeping (24h) stat labels', async () => {
+  it('renders hourly periodLabel ("Last 24h (hourly buckets)") without repeating the window in stat labels', async () => {
     setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
     metricsSummaryResponse = {
       ...metricsSummaryResponse,
@@ -375,12 +358,12 @@ describe('project-detail token total fix & measurement badges', () => {
     expect(
       root.querySelector('[data-testid="project-metrics-period-label"]')?.textContent?.trim()
     ).toBe('Last 24h (hourly buckets)');
-    expect(
-      root.querySelector('[data-testid="project-sessions-24h-label"]')?.textContent?.trim()
-    ).toBe('Sessions (24h)');
-    expect(
-      root.querySelector('[data-testid="project-tokens-24h-label"]')?.textContent?.trim()
-    ).toBe('Tokens (24h)');
+    expect(text(el, 'project-sessions-label')).toBe('Sessions');
+    expect(text(el, 'project-sessions')).toBe('2');
+    expect(text(el, 'project-tokens-label')).toBe('Tokens');
+    await selectWindow(el, '30d');
+    expect(text(el, 'project-sessions-label')).toBe('Sessions (all-time)');
+    expect(text(el, 'project-sessions')).toBe('4');
   });
 
   it('shows Est. Cost with partial detail when tokenomics.pricing is ON and cost_usd_micros is null', async () => {
@@ -396,8 +379,10 @@ describe('project-detail token total fix & measurement badges', () => {
     const el = await mountProjectDetail();
     const root = el.shadowRoot!;
 
-    expect(root.querySelector('[data-testid="project-est-cost"]')?.textContent?.trim()).toBe('—');
-    expect(root.querySelector('[data-testid="project-est-cost-detail"]')?.textContent?.trim()).toBe(
+    // Concise lower-bound figure + Partial badge; no inline prose.
+    expect(text(el, 'project-est-cost')).toBe('≥ $13Partial');
+    expect(root.querySelector('[data-testid="project-est-cost-detail"]')).toBeNull();
+    expect(q(el, 'project-est-cost')?.querySelector('sl-tooltip')?.getAttribute('content')).toBe(
       'partial: 48,500 unpriced tokens (priced subtotal $12.84)'
     );
   });
@@ -422,5 +407,47 @@ describe('project-detail token total fix & measurement badges', () => {
 
     const el = await mountProjectDetail();
     expect(el.shadowRoot!.querySelector('[data-testid="project-est-cost-stat"]')).toBeNull();
+  });
+
+  it('switches Sessions, Tokens and Est. Cost between the 24h and 30d windows', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    usageResponse = makeProjectUsage({
+      cost_usd_micros: 768_000_000,
+      cost_priced_subtotal_usd_micros: 768_000_000,
+      cost_unpriced_tokens: 0,
+      cost_unpriced_events: 0,
+    });
+    const el = await mountProjectDetail();
+    const pressed = (w: string) =>
+      el
+        .shadowRoot!.querySelector(`.kpi-toggle-btn[data-window="${w}"]`)
+        ?.getAttribute('aria-pressed');
+
+    expect(pressed('24h')).toBe('true');
+    expect(pressed('30d')).toBe('false');
+    expect(text(el, 'project-sessions')).toBe('2');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+    expect(text(el, 'project-est-cost')).toBe('~$768');
+
+    await selectWindow(el, '30d');
+    expect(pressed('24h')).toBe('false');
+    expect(pressed('30d')).toBe('true');
+    expect(text(el, 'project-sessions-label')).toBe('Sessions (all-time)');
+    expect(text(el, 'project-sessions')).toBe('4');
+    expect(text(el, 'project-tokens')).toBe('60.0K');
+
+    await selectWindow(el, '24h');
+    expect(text(el, 'project-sessions')).toBe('2');
+    expect(text(el, 'project-tokens')).toBe('25.0K');
+  });
+
+  it('labels the ledger-off 30d token fallback as all-time and makes tooltips focusable', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, false);
+    const el = await mountProjectDetail();
+    await selectWindow(el, '30d');
+    expect(text(el, 'project-tokens-label')).toBe('Tokens (all-time)');
+    expect(q(el, 'project-timestamps')?.getAttribute('tabindex')).toBe('0');
+    expect(q(el, 'project-timestamps')?.getAttribute('aria-label')).toContain('Created:');
   });
 });

@@ -15,7 +15,7 @@
  */
 
 /**
- * Tests for the Created / Updated stats in the project-detail header.
+ * Tests for the Created / Updated header metadata in project-detail.
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -97,14 +97,19 @@ async function renderProject(project: Record<string, unknown>): Promise<HTMLElem
   return el;
 }
 
-/** Text of the stat value under the given label. */
-function statValue(el: HTMLElement, label: string): string {
-  const stats = Array.from(el.shadowRoot?.querySelectorAll('.stat') ?? []);
-  const stat = stats.find((s) => s.querySelector('.stat-label')?.textContent?.trim() === label);
-  return stat?.querySelector('.stat-value')?.textContent?.trim() ?? '';
+/** Created / Updated lines inside the header timestamp tooltip. */
+function tooltipLines(el: HTMLElement): string[] {
+  const tip = el.shadowRoot?.querySelector('[data-testid="project-timestamps-tooltip"]');
+  return Array.from(tip?.children ?? []).map((c) => c.textContent?.trim() ?? '');
 }
 
-describe('scion-page-project-detail — Created / Updated stats', () => {
+function headerLabel(el: HTMLElement): string {
+  return (
+    el.shadowRoot?.querySelector('[data-testid="project-timestamps"]')?.textContent?.trim() ?? ''
+  );
+}
+
+describe('scion-page-project-detail — Created / Updated header metadata', () => {
   let element: HTMLElement | null = null;
 
   beforeAll(async () => {
@@ -123,13 +128,27 @@ describe('scion-page-project-detail — Created / Updated stats', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows the dates the hub sends as created / updated', async () => {
+  it('keeps Created / Updated out of the stat cards', async () => {
     element = await renderProject({
       created: '2026-08-14T12:00:00Z',
       updated: '2026-09-28T12:00:00Z',
     });
-    expect(statValue(element, 'Created')).toMatch(/Aug 14, 2026/);
-    expect(statValue(element, 'Updated')).toMatch(/Sep 28, 2026/);
+    const labels = Array.from(element.shadowRoot?.querySelectorAll('.stat-label') ?? []).map((l) =>
+      l.textContent?.trim()
+    );
+    expect(labels).not.toContain('Created');
+    expect(labels).not.toContain('Updated');
+  });
+
+  it('shows muted relative header metadata with full timestamps in the tooltip', async () => {
+    element = await renderProject({
+      created: '2026-08-14T12:00:00Z',
+      updated: '2026-09-28T12:00:00Z',
+    });
+    expect(headerLabel(element)).toMatch(/^Updated .+ ago$/);
+    const [created, updated] = tooltipLines(element);
+    expect(created).toMatch(/^Created: .*Aug 14, 2026/);
+    expect(updated).toMatch(/^Updated: .*Sep 28, 2026/);
   });
 
   it('still reads the older createdAt / updatedAt names', async () => {
@@ -137,13 +156,14 @@ describe('scion-page-project-detail — Created / Updated stats', () => {
       createdAt: '2026-07-01T12:00:00Z',
       updatedAt: '2026-07-02T12:00:00Z',
     });
-    expect(statValue(element, 'Created')).toMatch(/Jul 1, 2026/);
-    expect(statValue(element, 'Updated')).toMatch(/Jul 2, 2026/);
+    const [created, updated] = tooltipLines(element);
+    expect(created).toMatch(/Jul 1, 2026/);
+    expect(updated).toMatch(/Jul 2, 2026/);
   });
 
-  it('shows a dash instead of a blank when a date is missing or invalid', async () => {
-    element = await renderProject({ created: 'not-a-date' });
-    expect(statValue(element, 'Created')).toBe('—');
-    expect(statValue(element, 'Updated')).toBe('—');
+  it('shows a dash for a missing or invalid date in the tooltip', async () => {
+    element = await renderProject({ created: 'not-a-date', updated: '2026-07-02T12:00:00Z' });
+    const [created] = tooltipLines(element);
+    expect(created).toBe('Created: —');
   });
 });

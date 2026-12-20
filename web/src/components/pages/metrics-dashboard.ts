@@ -637,7 +637,7 @@ export class ScionPageMetrics extends LitElement {
               sorted.map((p) => p.timestamp),
               [
                 {
-                  label: 'Active Agents',
+                  label: 'Distinct Agents',
                   data: sorted.map((p) => p.value),
                   borderColor: CHART_COLORS[1],
                   backgroundColor: CHART_COLORS[1] + '33',
@@ -1084,7 +1084,7 @@ export class ScionPageMetrics extends LitElement {
       ${this.renderMeasurementBar(s.measurement, 'metrics-summary-measurement')}
       <div class="stats-row">
         <div class="stat-card">
-          <span class="stat-label">Total Sessions</span>
+          <span class="stat-label">Total Sessions (${s.periodDays}d)</span>
           <span
             class="stat-value ${sessionsUnavailable ? 'unavailable' : ''}"
             data-testid="metrics-summary-sessions"
@@ -1094,7 +1094,7 @@ export class ScionPageMetrics extends LitElement {
           >
         </div>
         <div class="stat-card">
-          <span class="stat-label">API Calls</span>
+          <span class="stat-label">API Calls (${s.periodDays}d)</span>
           <span class="stat-value" data-testid="metrics-summary-calls"
             >${this.formatCompactNumber(s.totalApiCalls)}</span
           >
@@ -1150,7 +1150,11 @@ export class ScionPageMetrics extends LitElement {
             `
           : nothing}
         <div class="stat-card">
-          <span class="stat-label">Unique Agents</span>
+          <span
+            class="stat-label"
+            title="Distinct agents that ran in this period, not concurrent agents"
+            >Distinct Agents (${s.periodDays}d)</span
+          >
           <span class="stat-value" data-testid="metrics-summary-agents"
             >${this.formatCompactNumber(s.uniqueAgents)}</span
           >
@@ -1181,7 +1185,7 @@ export class ScionPageMetrics extends LitElement {
           </div>
         </div>
         <div class="section">
-          <h3 class="chart-section-title">Active Agents per Day (${zone})</h3>
+          <h3 class="chart-section-title">Distinct Agents per Day (${zone})</h3>
           <div class="chart-container">
             <canvas id="chart-agents"></canvas>
           </div>
