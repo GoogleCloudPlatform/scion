@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
@@ -146,10 +147,11 @@ func TestDescendantRead_NonDescendantsMatchMissing(t *testing.T) {
 	}
 }
 
-// TestDescendantRead_LogsAndStreamsStayClosed checks that the exception is
-// limited to the single-agent GET: every other agent.read decision on a
-// descendant (logs, message logs, streams, events, workspace) builds the
-// resource without the stored target and is still denied.
+// TestDescendantRead_LogsAndStreamsStayClosed checks that the exception does
+// not widen cloud-logs, message-logs, streams, events, or workspace: those
+// routes still build agentResource without the stored target and stay denied
+// for descendants (while GET .../logs is explicitly opened for descendants and
+// tested in TestAgentLogs_DescendantAllowedAndPeerRefused).
 func TestDescendantRead_LogsAndStreamsStayClosed(t *testing.T) {
 	d := newDescendantChain(t, "desc-closed")
 	identity := d.agentIdentityFor(t, d.agentToken(t, d.m.ID))
@@ -165,7 +167,7 @@ func TestDescendantRead_LogsAndStreamsStayClosed(t *testing.T) {
 	// descendant as they answer an unrelated agent.
 	// (The SSE agent.<id>.* gate is on the web server and decides with
 	// CheckAccess on agentResource, asserted above.)
-	for _, sub := range []string{"logs", "cloud-logs", "cloud-logs/stream", "message-logs", "message-logs/stream"} {
+	for _, sub := range []string{"cloud-logs", "cloud-logs/stream", "message-logs", "message-logs/stream"} {
 		childCode, childBody := d.getAs(t, d.m, "/api/v1/agents/"+d.c.ID+"/"+sub)
 		otherCode, _ := d.getAs(t, d.m, "/api/v1/agents/"+d.x.ID+"/"+sub)
 		assert.NotEqual(t, http.StatusOK, childCode, "%s: %s", sub, childBody)
@@ -319,4 +321,116 @@ func TestDescendantRead_CeilingHoldingAgentReadNeedsNoException(t *testing.T) {
 	assert.Empty(t, c, "a ceiling holding agent.read allows it")
 	assert.False(t, descendantReadPassesHop(&holds, permissionAgentRead, true), "no descendant-read exception, so no marker")
 	assert.True(t, descendantReadPassesHop(d.mEdge, permissionAgentRead, true), "control: a ceiling without agent.read uses the exception")
+}
+
+type staticAgentLogsDispatcher struct {
+	noopDispatcher
+	logs string
+}
+
+func (d *staticAgentLogsDispatcher) DispatchAgentLogs(_ context.Context, _ *store.Agent, _ int) (string, error) {
+	return d.logs, nil
+}
+
+// TestAgentLogs_DescendantAllowedAndPeerRefused verifies that GET .../logs
+// allows an agent caller to read logs of agents it is responsible for
+// (descendants in its lineage within the same project), refuses every other
+// same-project target with a clear message pointing to 'scion look' without
+// disclosing target details, preserves cross-project 404 isolation, and leaves
+// user callers unchanged.
+func TestAgentLogs_DescendantAllowedAndPeerRefused(t *testing.T) {
+	d := newDescendantChain(t, "desc-logs")
+	d.srv.SetDispatcher(&staticAgentLogsDispatcher{logs: "agent log output\n"})
+
+	logsPaths := func(projectID, agentID string) map[string]string {
+		return map[string]string{
+			"by-id":         "/api/v1/agents/" + agentID + "/logs",
+			"project-scope": "/api/v1/projects/" + projectID + "/agents/" + agentID + "/logs",
+		}
+	}
+
+	t.Run("descendant direct child and grandchild allowed", func(t *testing.T) {
+		for targetName, target := range map[string]*store.Agent{
+			"direct child": d.c,
+			"grandchild":   d.g,
+		} {
+			for routeName, path := range logsPaths(d.proj.ID, target.ID) {
+				code, body := d.getAs(t, d.m, path)
+				require.Equal(t, http.StatusOK, code, "%s %s: %s", targetName, routeName, body)
+				var resp map[string]string
+				require.NoError(t, json.Unmarshal([]byte(body), &resp))
+				assert.Equal(t, "agent log output\n", resp["logs"])
+			}
+		}
+	})
+
+	t.Run("non-descendant peers refused with scion look guidance and no target disclosure", func(t *testing.T) {
+		for targetName, target := range map[string]*store.Agent{
+			"unrelated peer": d.x,
+			"sibling":        d.s,
+			"own parent":     d.l,
+			"self":           d.m,
+		} {
+			for routeName, path := range logsPaths(d.proj.ID, target.ID) {
+				code, body := d.getAs(t, d.m, path)
+				require.Equal(t, http.StatusForbidden, code, "%s %s: %s", targetName, routeName, body)
+				var envelope struct {
+					Error struct {
+						Code    string                 `json:"code"`
+						Message string                 `json:"message"`
+						Details map[string]interface{} `json:"details"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+				assert.Equal(t, ErrCodeForbidden, envelope.Error.Code)
+				assert.Equal(t, "Agents can only read logs of agents they are responsible for; use 'scion look' to inspect other agents", envelope.Error.Message)
+				assert.Equal(t, map[string]interface{}{
+					"resource_type": "agent",
+					"denied_action": "read",
+				}, envelope.Error.Details)
+				assert.NotContains(t, body, target.ID)
+				assert.NotContains(t, body, target.Name)
+			}
+		}
+	})
+
+	t.Run("cross-project target keeps 404 isolation", func(t *testing.T) {
+		forged := launcherReadAgent(t, d.bypassAgentsFixture, "desc-logs-forged", d.other.ID,
+			[]string{d.creator.ID, d.l.ID, d.m.ID})
+		code, body := d.getAs(t, d.m, "/api/v1/agents/"+forged.ID+"/logs")
+		assert.Equal(t, http.StatusNotFound, code, body)
+	})
+
+	t.Run("user callers unchanged", func(t *testing.T) {
+		// Authorized project owner still gets 200.
+		for routeName, path := range logsPaths(d.proj.ID, d.x.ID) {
+			rec := requestAsIdentity(t, d.srv, authUser(d.creator), http.MethodGet, path, nil)
+			require.Equal(t, http.StatusOK, rec.Code, "%s: %s", routeName, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "agent log output")
+		}
+		// Unauthorized user still gets generic 403, not the agent refusal text.
+		outsider := hubMemberUser(t, d.store, "desc-logs-outsider")
+		for routeName, path := range logsPaths(d.proj.ID, d.c.ID) {
+			rec := requestAsIdentity(t, d.srv, authUser(outsider), http.MethodGet, path, nil)
+			require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", routeName, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "Insufficient permissions")
+			assert.NotContains(t, rec.Body.String(), "scion look")
+		}
+	})
+
+	t.Run("suspended root user still blocks descendant logs via delegation ceiling", func(t *testing.T) {
+		ctx := context.Background()
+		// Mint the token before suspending the root user so the request
+		// exercises the live delegation ceiling check on the already-issued JWT.
+		token := d.agentToken(t, d.m.ID)
+		root, err := d.store.GetUser(ctx, d.creator.ID)
+		require.NoError(t, err)
+		root.Status = store.UserStatusSuspended
+		require.NoError(t, d.store.UpdateUser(ctx, root))
+
+		rec := doRequestWithAgentToken(t, d.srv, http.MethodGet, "/api/v1/agents/"+d.c.ID+"/logs", nil, token)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scion look")
+		assert.Contains(t, rec.Body.String(), "delegation_ceiling")
+	})
 }

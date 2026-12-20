@@ -1753,11 +1753,11 @@ type agentProjectReadRefusedPin struct {
 var agentProjectReadRefusedForAllAgents = map[liveInventoryKey]agentProjectReadRefusedPin{
 	{"agent.logs.read", http.MethodGet, "/api/v1/agents/{id}/logs"}: {
 		RequireScopeRefusal: true,
-		Reason:              "handleAgentLogs calls checkAgentReadScope then authorizeAgentLogsRead (kernel agent.read refuses all agent tokens)",
+		Reason:              "handleAgentLogs calls checkAgentReadScope then authorizes via agentStatusReadResource (refuses self and non-descendant agent tokens)",
 	},
 	{"agent.logs.read", http.MethodGet, "/api/v1/projects/{projectId}/agents/{id}/logs"}: {
 		RequireScopeRefusal: true,
-		Reason:              "handleAgentLogs calls checkAgentReadScope then authorizeAgentLogsRead (kernel agent.read refuses all agent tokens)",
+		Reason:              "handleAgentLogs calls checkAgentReadScope then authorizes via agentStatusReadResource (refuses self and non-descendant agent tokens)",
 	},
 	{"agent.logs.read", http.MethodGet, "/api/v1/agents/{id}/cloud-logs"}: {
 		RequireScopeRefusal: true,

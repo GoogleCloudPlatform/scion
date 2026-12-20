@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 )
@@ -57,10 +58,13 @@ func getHubLogs(ctx context.Context, hubCtx *HubContext, agentName string) error
 
 	agent, err := hubCtx.Client.ProjectAgents(hubCtx.ProjectID).Get(tctx, agentName)
 	if err != nil {
-		return wrapHubError(fmt.Errorf("failed to get agent '%s': %w", agentName, err))
-	}
-
-	if strings.HasPrefix(agent.Runtime, "managed:") {
+		// Agent callers receive 404 from single-agent GET for peers outside
+		// their lineage; fall through to GetLogs so the hub's logs endpoint
+		// can return its explicit refusal (or 404 if the agent does not exist).
+		if !apiclient.IsNotFoundError(err) && !apiclient.IsForbiddenError(err) {
+			return wrapHubError(fmt.Errorf("failed to get agent '%s': %w", agentName, err))
+		}
+	} else if strings.HasPrefix(agent.Runtime, "managed:") {
 		fmt.Println("Managed agent logs are available in GCP Cloud Logging.")
 		fmt.Println()
 		fmt.Println("View logs in the Google Cloud Console:")
