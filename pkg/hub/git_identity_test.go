@@ -188,10 +188,10 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 			ProjectID: proj.ID,
 			Ancestry:  []string{human.ID},
 		}
-		startRes, err := disp.buildStartEnv(ctx, agentPlain, mintSiteRestart, "TestRestart")
+		startRes, err := disp.buildStartEnv(ctx, agentPlain, "TestRestart", mintSiteRestart)
 		require.NoError(t, err)
-		assert.Equal(t, "Alice Root", startRes.resolvedEnv[gitidentity.EnvGitAuthorName])
-		assert.Equal(t, "alice@example.com", startRes.resolvedEnv[gitidentity.EnvGitAuthorEmail])
+		assert.Equal(t, "Alice Root", startRes.env[gitidentity.EnvGitAuthorName])
+		assert.Equal(t, "alice@example.com", startRes.env[gitidentity.EnvGitAuthorEmail])
 
 		// Update project git-identity to custom via API and verify next restart reflects it.
 		rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+proj.ID+"/git-identity", map[string]string{
@@ -201,12 +201,12 @@ func TestDispatchGitIdentity_ModesPrecedenceAndRestart(t *testing.T) {
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-		startRes2, err := disp.buildStartEnv(ctx, agentPlain, mintSiteRestart, "TestRestart")
+		startRes2, err := disp.buildStartEnv(ctx, agentPlain, "TestRestart", mintSiteRestart)
 		require.NoError(t, err)
-		assert.Equal(t, "Updated Project Bot", startRes2.resolvedEnv[gitidentity.EnvGitAuthorName])
-		assert.Equal(t, "updated@example.com", startRes2.resolvedEnv[gitidentity.EnvGitAuthorEmail])
-		assert.Equal(t, "Updated Project Bot", startRes2.resolvedEnv[gitidentity.EnvGitCommitterName])
-		assert.Equal(t, "updated@example.com", startRes2.resolvedEnv[gitidentity.EnvGitCommitterEmail])
+		assert.Equal(t, "Updated Project Bot", startRes2.env[gitidentity.EnvGitAuthorName])
+		assert.Equal(t, "updated@example.com", startRes2.env[gitidentity.EnvGitAuthorEmail])
+		assert.Equal(t, "Updated Project Bot", startRes2.env[gitidentity.EnvGitCommitterName])
+		assert.Equal(t, "updated@example.com", startRes2.env[gitidentity.EnvGitCommitterEmail])
 	})
 
 	t.Run("headless_delegator_falls_back_to_default", func(t *testing.T) {
