@@ -1050,6 +1050,28 @@ case "${sub}" in
     ;;
   plan)
     if [ -n "${plan_out}" ]; then
+      if [ -n "${MOCK_TF_PLAN_SLEEP_READY_FILE:-}" ]; then
+        printf 'mock-tfplan\n' > "${plan_out}"
+        printf 'ready\n' > "${MOCK_TF_PLAN_SLEEP_READY_FILE}"
+        sleep 30
+        exit 0
+      fi
+      if [ -n "${MOCK_TF_PLAN_COUNT_FILE:-}" ]; then
+        cnt=0
+        if [ -f "${MOCK_TF_PLAN_COUNT_FILE}" ]; then
+          cnt="$(cat "${MOCK_TF_PLAN_COUNT_FILE}")"
+        fi
+        cnt=$((cnt + 1))
+        printf '%s\n' "${cnt}" > "${MOCK_TF_PLAN_COUNT_FILE}"
+        if [ -n "${MOCK_TF_PLAN_FAIL_ON:-}" ] && [ "${cnt}" -eq "${MOCK_TF_PLAN_FAIL_ON}" ]; then
+          printf '%s\n' "${MOCK_TF_PLAN_ERR:-Error: mock plan failure}" >&2
+          exit "${MOCK_TF_PLAN_EXIT:-1}"
+        fi
+        if [ -n "${MOCK_TF_PLAN_FAIL_UNTIL:-}" ] && [ "${cnt}" -le "${MOCK_TF_PLAN_FAIL_UNTIL}" ]; then
+          printf '%s\n' "${MOCK_TF_PLAN_ERR:-Error: mock plan failure}" >&2
+          exit "${MOCK_TF_PLAN_EXIT:-1}"
+        fi
+      fi
       printf 'mock-tfplan\n' > "${plan_out}"
       exit 0
     fi
@@ -1059,6 +1081,18 @@ case "${sub}" in
     exit 0
     ;;
   apply)
+    if [ -n "${MOCK_TF_APPLY_COUNT_FILE:-}" ]; then
+      cnt=0
+      if [ -f "${MOCK_TF_APPLY_COUNT_FILE}" ]; then
+        cnt="$(cat "${MOCK_TF_APPLY_COUNT_FILE}")"
+      fi
+      cnt=$((cnt + 1))
+      printf '%s\n' "${cnt}" > "${MOCK_TF_APPLY_COUNT_FILE}"
+      if [ -n "${MOCK_TF_APPLY_FAIL_UNTIL:-}" ] && [ "${cnt}" -le "${MOCK_TF_APPLY_FAIL_UNTIL}" ]; then
+        printf '%s\n' "${MOCK_TF_APPLY_ERR:-Error: mock apply failure}" >&2
+        exit "${MOCK_TF_APPLY_EXIT:-1}"
+      fi
+    fi
     exit 0
     ;;
   output)
@@ -1208,6 +1242,194 @@ PY
     pass "post-apply drift (exit 2) fails terraform-apply-hub-gke.sh"
   else
     fail "post-apply drift (exit 2) did not fail terraform-apply-hub-gke.sh"
+  fi
+
+  # 4. Standalone NEG not-found race on attempt 1 retries (re-planning) and succeeds
+  local neg_err="Error: Error reading NetworkEndpointGroup: googleapi: Error 404: The resource 'projects/myproj/zones/us-central1-a/networkEndpointGroups/cdha-gke-1-hub-neg' was not found, notFound"
+  local plan_cnt_file="${d}/tf-plan-count"
+  local apply_cnt_file="${d}/tf-apply-count"
+  local retry_out=""
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  : > "${d}/tf.log"
+  rc=0
+  retry_out="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=1 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "standalone NEG not-found race retries and succeeds" "${rc}" "0"
+  assert_eq "standalone NEG race re-plans before retry (2 plans)" "$(cat "${plan_cnt_file}")" "2"
+  assert_eq "standalone NEG race runs apply twice" "$(cat "${apply_cnt_file}")" "2"
+  assert_contains "standalone NEG race logs retry warning" "${retry_out}" "networkEndpointGroups/cdha-gke-1-hub-neg"
+  assert_contains "standalone NEG race still runs post-apply convergence check" "$(cat "${d}/tf.log")" "plan -input=false -detailed-exitcode"
+  if [[ ! -f "${d}/workspace/hub.tfplan" ]]; then
+    pass "standalone NEG race cleans up hub.tfplan"
+  else
+    fail "standalone NEG race left hub.tfplan behind on disk"
+  fi
+
+  # 5. Standalone NEG not-found race on attempt 1 (apply) and attempt 2 (re-plan), succeeds on attempt 3
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=1 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    MOCK_TF_PLAN_FAIL_ON=2 \
+    MOCK_TF_PLAN_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "standalone NEG race across apply and subsequent plan succeeds on attempt 3" "${rc}" "0"
+  assert_eq "standalone NEG race across apply+plan runs 3 plans" "$(cat "${plan_cnt_file}")" "3"
+  assert_eq "standalone NEG race skips apply when retry plan fails (2 applies)" "$(cat "${apply_cnt_file}")" "2"
+
+  # 6. Persistent standalone NEG not-found race gives up after bound with original error and exit code
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  retry_out="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=7 \
+    MOCK_TF_APPLY_ERR="${neg_err}" \
+    NEG_RETRY_MAX_ATTEMPTS=3 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "persistent NEG race exits with original exit code" "${rc}" "7"
+  assert_eq "persistent NEG race stops at NEG_RETRY_MAX_ATTEMPTS plans" "$(cat "${plan_cnt_file}")" "3"
+  assert_eq "persistent NEG race stops at NEG_RETRY_MAX_ATTEMPTS applies" "$(cat "${apply_cnt_file}")" "3"
+  assert_contains "persistent NEG race preserves original NEG error" "${retry_out}" "${neg_err}"
+  if [[ ! -f "${d}/workspace/hub.tfplan" ]]; then
+    pass "persistent NEG race cleans up hub.tfplan on failure"
+  else
+    fail "persistent NEG race left hub.tfplan behind on failure"
+  fi
+
+  # 7. Non-matching errors (403 on same NEG, or 404 on a different NEG) fail immediately without retrying
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=5 \
+    MOCK_TF_APPLY_ERR="Error: googleapi: Error 403: Required 'compute.networkEndpointGroups.get' permission for 'projects/myproj/zones/us-central1-a/networkEndpointGroups/cdha-gke-1-hub-neg', forbidden" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "403 on same NEG exits immediately with original exit code" "${rc}" "5"
+  assert_eq "403 on same NEG does not retry (1 apply)" "$(cat "${apply_cnt_file}")" "1"
+
+  rm -f "${plan_cnt_file}" "${apply_cnt_file}"
+  rc=0
+  env "${tf_env[@]}" \
+    MOCK_TF_PLAN_COUNT_FILE="${plan_cnt_file}" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    MOCK_TF_APPLY_FAIL_UNTIL=10 \
+    MOCK_TF_APPLY_EXIT=6 \
+    MOCK_TF_APPLY_ERR="Error: googleapi: Error 404: The resource 'projects/myproj/zones/us-central1-a/networkEndpointGroups/other-hub-neg' was not found, notFound" \
+    NEG_RETRY_MAX_ATTEMPTS=4 \
+    NEG_RETRY_DELAY_SECONDS=0 \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" >/dev/null 2>&1 || rc=$?
+  assert_eq "404 on different NEG exits immediately with original exit code" "${rc}" "6"
+  assert_eq "404 on different NEG does not retry (1 apply)" "$(cat "${apply_cnt_file}")" "1"
+
+  # 8. SIGTERM during plan cleans up hub.tfplan, terraform-step.log, and terraform-step.rc under POSIX sh
+  local sig_ready="${d}/tf-sig-ready"
+  rm -f "${sig_ready}" "${d}/workspace/hub.tfplan" "${d}/workspace/terraform-step.log" "${d}/workspace/terraform-step.rc"
+  local sig_check=""
+  sig_check="$(env "${tf_env[@]}" \
+    MOCK_TF_PLAN_SLEEP_READY_FILE="${sig_ready}" \
+    SKIP_WRITE_DEPLOYED=true \
+    python3 - "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" "${sig_ready}" "${d}/workspace" <<'PY'
+import os, signal, subprocess, sys, time
+
+script, ready_file, ws = sys.argv[1], sys.argv[2], sys.argv[3]
+p = subprocess.Popen(
+    ["sh", script],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+deadline = time.time() + 10.0
+while not os.path.exists(ready_file):
+    if p.poll() is not None:
+        print(f"EARLY_EXIT:{p.returncode}")
+        sys.exit(0)
+    if time.time() > deadline:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        print("TIMEOUT")
+        sys.exit(0)
+    time.sleep(0.05)
+
+os.killpg(p.pid, signal.SIGTERM)
+rc = p.wait(timeout=10)
+leftovers = [
+    name for name in ("hub.tfplan", "terraform-step.log", "terraform-step.rc")
+    if os.path.exists(os.path.join(ws, name))
+]
+print(f"rc={rc} leftovers={','.join(leftovers)}")
+PY
+  )"
+  assert_eq "SIGTERM during plan cleans up plan/log/rc files and exits 143" "${sig_check}" "rc=143 leftovers="
+
+  # 9. Empty or non-numeric terraform-step.rc fails closed with exit 1 and no shell Illegal number error
+  local rc_stub_bin="${d}/rc-stub-bin"
+  mkdir -p "${rc_stub_bin}"
+  local real_cat
+  real_cat="$(command -v cat)"
+  cat >"${rc_stub_bin}/cat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == *"terraform-step.rc" ]]; then
+  printf '%s' "\${MOCK_RC_FILE_CONTENT:-}"
+  exit 0
+fi
+exec "${real_cat}" "\$@"
+EOF
+  chmod +x "${rc_stub_bin}/cat"
+
+  local rc_out=""
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "empty terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "empty terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "empty terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "empty terraform-step.rc on plan unexpectedly ran apply"
+  fi
+
+  rm -f "${apply_cnt_file}"
+  rc=0
+  rc_out="$(env "${tf_env[@]}" \
+    "PATH=${rc_stub_bin}:${d}/bin:${PATH}" \
+    MOCK_RC_FILE_CONTENT="not-a-number" \
+    MOCK_TF_APPLY_COUNT_FILE="${apply_cnt_file}" \
+    SKIP_WRITE_DEPLOYED=true \
+    sh "${SCRIPT_DIR}/terraform-apply-hub-gke.sh" 2>&1)" || rc=$?
+  assert_eq "non-numeric terraform-step.rc fails closed with exit 1" "${rc}" "1"
+  assert_not_contains "non-numeric terraform-step.rc produces no Illegal number shell error" "${rc_out}" "Illegal number"
+  if [[ ! -f "${apply_cnt_file}" ]]; then
+    pass "non-numeric terraform-step.rc on plan does not proceed to apply"
+  else
+    fail "non-numeric terraform-step.rc on plan unexpectedly ran apply"
   fi
 }
 
