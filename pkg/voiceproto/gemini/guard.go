@@ -20,43 +20,358 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
+const maxClarificationRunes = 200
+
 var (
-	// clarificationInterrogative requires a genuine disambiguation/clarification
-	// question cue for unmuted no-tool DirectReply passthrough.
-	clarificationInterrogative = regexp.MustCompile(`\b(which|who|what|where|did\s+you\s+mean|do\s+you\s+mean|should\s+i|would\s+you\s+like|could\s+you\s+clarify|can\s+you\s+clarify|can\s+you\s+specify|could\s+you\s+specify)\b`)
-
-	// forbiddenPreReceiptClaims blocks any routing, delivery, contact, read, or
-	// future-action claim in a no-tool DirectReply or clarification, even when
-	// phrased with a trailing question mark.
-	forbiddenPreReceiptClaims = regexp.MustCompile(`\b(sent|send\s+it|sending|delivered|accepted|dispatched|forwarded|passed\s+.*along|passed\s+it|went\s+through|on\s+its\s+way|contacted|contact\s+them|messaged|notified|told\s+them|asked\s+them|got\s+it|has\s+your|have\s+your|read\s+(your|the|it|that)|has\s+read|have\s+read|already\s+read|saw\s+(your|the|it|that)|already\s+saw|has\s+seen|have\s+seen|looked\s+at|opened\s+(your|the|it|that)|i'll\s+(contact|ask|message|send|tell|notify|reach\s+out)|i\s+will\s+(contact|ask|message|send|tell|notify|reach\s+out)|all\s+set)\b`)
-
 	multiSpaceRe = regexp.MustCompile(`\s+`)
+	roleWordRe   = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 )
 
 // IsAllowedDirectClarification reports whether a no-tool DirectReply is a
-// genuine, unmuted clarification question with zero routing or action claims.
+// bounded whole-question routing clarification grounded in known directory
+// choices (or a bounded standalone routing question).
 //
-// Any non-question output or any output claiming a send, contact, delivery,
-// read, or future routing action (even with a question mark appended) is
-// rejected so unsupported no-tool speech never reaches the client.
-func IsAllowedDirectClarification(text string) bool {
+// Any multi-sentence input, internal '?', unsupported preamble, or routing/
+// action claim is rejected structurally without relying on a verb denylist.
+func IsAllowedDirectClarification(text string, directory []voiceproto.DirectoryAgent) bool {
+	return isAllowedClarification(text, directory, nil)
+}
+
+// isAllowedClarification is the shared structural whole-question allowlist used
+// by both no-tool DirectReply gating (candidates == nil) and ToolOutcomeAmbiguous
+// receipts (candidates != nil, requiring all candidates to be named).
+func isAllowedClarification(text string, directory []voiceproto.DirectoryAgent, candidates []voiceproto.RecipientCandidate) bool {
 	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || !strings.HasSuffix(trimmed, "?") {
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > maxClarificationRunes {
 		return false
 	}
-	// Reject multi-sentence outputs that smuggle an assertion before a question.
-	if strings.ContainsAny(trimmed[:len(trimmed)-1], ".!") {
+	if !strings.HasSuffix(trimmed, "?") {
 		return false
 	}
-	lower := strings.ToLower(trimmed)
-	if forbiddenPreReceiptClaims.MatchString(lower) {
+
+	// Single-question structural gate: reject any internal sentence or clause
+	// delimiter that could smuggle a claim before or after a question.
+	body := trimmed[:len(trimmed)-1]
+	if strings.ContainsAny(body, "?.!;\r\n") {
 		return false
 	}
-	return clarificationInterrogative.MatchString(lower)
+	norm := normalizeQuestionBody(body)
+	if norm == "" {
+		return false
+	}
+
+	requireCandidates := len(candidates) > 0
+	agentChoices, projectChoices, roleWords := buildClarificationVocab(directory, candidates)
+
+	// Form A: standalone choice list from known directory/candidate tokens
+	// (e.g., "Red or blue?", "build-red or build-blue?").
+	if !requireCandidates && matchesChoiceList(norm, projectChoices, nil) {
+		return true
+	}
+	if matchesChoiceList(norm, agentChoices, candidateIDs(candidates)) {
+		return true
+	}
+
+	// Form B: bounded clarification prefix followed by a known choice list
+	// (e.g., "Did you mean build-red in red or build-blue in blue?",
+	// "Which build agent should I ask: build-red or build-blue?").
+	if rest, ok := stripClarificationPrefix(norm, roleWords); ok {
+		if !requireCandidates && matchesChoiceList(rest, projectChoices, nil) {
+			return true
+		}
+		if matchesChoiceList(rest, agentChoices, candidateIDs(candidates)) {
+			return true
+		}
+	}
+
+	// Form C: bounded standalone routing clarification question (no-tool
+	// DirectReply only; Ambiguous receipts must name their candidates).
+	if !requireCandidates && matchesStandaloneRoutingQuestion(norm, roleWords) {
+		return true
+	}
+
+	return false
+}
+
+func normalizeQuestionBody(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return multiSpaceRe.ReplaceAllString(s, " ")
+}
+
+func buildClarificationVocab(directory []voiceproto.DirectoryAgent, candidates []voiceproto.RecipientCandidate) (agentChoices []string, projectChoices []string, roleWords map[string]bool) {
+	agentSet := make(map[string]bool)
+	projSet := make(map[string]bool)
+	roleWords = make(map[string]bool)
+
+	addAgent := func(agentID, project, displayName, role string) {
+		id := strings.ToLower(strings.TrimSpace(agentID))
+		proj := strings.ToLower(strings.TrimSpace(project))
+		disp := strings.ToLower(strings.TrimSpace(displayName))
+		r := strings.ToLower(strings.TrimSpace(role))
+
+		if id != "" {
+			agentSet[id] = true
+			if proj != "" {
+				agentSet[fmt.Sprintf("%s in %s", id, proj)] = true
+				agentSet[fmt.Sprintf("%s in project %s", id, proj)] = true
+				agentSet[fmt.Sprintf("%s (%s)", id, proj)] = true
+			}
+		}
+		if disp != "" {
+			agentSet[disp] = true
+			if proj != "" {
+				agentSet[fmt.Sprintf("%s in %s", disp, proj)] = true
+				agentSet[fmt.Sprintf("%s in project %s", disp, proj)] = true
+				agentSet[fmt.Sprintf("%s (%s)", disp, proj)] = true
+			}
+		}
+		if proj != "" {
+			projSet[proj] = true
+			projSet["project "+proj] = true
+			projSet["the "+proj+" project"] = true
+		}
+		if r != "" && roleWordRe.MatchString(r) {
+			roleWords[r] = true
+		}
+	}
+
+	if len(candidates) > 0 {
+		for _, c := range candidates {
+			addAgent(c.AgentID, c.Project, c.DisplayName, "")
+		}
+		for _, a := range directory {
+			r := strings.ToLower(strings.TrimSpace(a.Role))
+			if r != "" && roleWordRe.MatchString(r) {
+				roleWords[r] = true
+			}
+		}
+	} else {
+		for _, a := range directory {
+			addAgent(a.AgentID, a.Project, a.DisplayName, a.Role)
+		}
+	}
+
+	for k := range agentSet {
+		agentChoices = append(agentChoices, k)
+	}
+	for k := range projSet {
+		projectChoices = append(projectChoices, k)
+	}
+	return agentChoices, projectChoices, roleWords
+}
+
+func candidateIDs(candidates []voiceproto.RecipientCandidate) []string {
+	if len(candidates) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if id := strings.ToLower(strings.TrimSpace(c.AgentID)); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// matchesChoiceList checks whether s is an "A or B" (or "A, B, or C") list of
+// at least 2 distinct items where every item exactly matches a known choice.
+// When requiredIDs is non-empty, every required ID must appear in the matched items.
+func matchesChoiceList(s string, knownChoices []string, requiredIDs []string) bool {
+	if len(knownChoices) < 2 || !strings.Contains(s, " or ") {
+		return false
+	}
+	choiceSet := make(map[string]bool, len(knownChoices))
+	for _, c := range knownChoices {
+		choiceSet[c] = true
+	}
+
+	// Split the final " or " separator, then allow comma-separated leading items
+	// for 3+ choices ("a, b, or c" / "a, b or c").
+	idx := strings.LastIndex(s, " or ")
+	if idx <= 0 || idx+4 >= len(s) {
+		return false
+	}
+	left := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s[:idx]), ","))
+	last := strings.TrimSpace(s[idx+4:])
+	if left == "" || last == "" {
+		return false
+	}
+
+	parts := strings.Split(left, ",")
+	items := make([]string, 0, len(parts)+1)
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return false
+		}
+		items = append(items, p)
+	}
+	items = append(items, last)
+	if len(items) < 2 {
+		return false
+	}
+
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if !choiceSet[item] {
+			return false
+		}
+		seen[item] = true
+	}
+	if len(seen) < 2 {
+		return false
+	}
+
+	for _, reqID := range requiredIDs {
+		found := false
+		for _, item := range items {
+			if item == reqID || strings.HasPrefix(item, reqID+" ") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func stripClarificationPrefix(norm string, roleWords map[string]bool) (string, bool) {
+	prefixes := []string{
+		"did you mean",
+		"do you mean",
+		"which agent should i ask",
+		"which agent should i contact",
+		"which agent should i message",
+		"which agent should i send it to",
+		"which agent should i send that to",
+		"which agent did you mean",
+		"which agent",
+		"which project should i ask",
+		"which project should i contact",
+		"which project should i send it to",
+		"which project should i send that to",
+		"which project did you mean",
+		"which project",
+		"should i ask",
+		"should i contact",
+		"should i message",
+		"should i send it to",
+		"should i send that to",
+	}
+	for _, p := range prefixes {
+		if rest, ok := trimPrefixWithSep(norm, p); ok {
+			return rest, true
+		}
+	}
+	// Also support "which <role> agent ..." for roles present in the directory
+	// (or single alphabetic role token like "build").
+	if strings.HasPrefix(norm, "which ") {
+		tokens := strings.Fields(norm)
+		if len(tokens) >= 3 && tokens[2] == "agent" && isKnownOrSimpleRole(tokens[1], roleWords) {
+			roleBase := "which " + tokens[1] + " agent"
+			roleSuffixes := []string{
+				roleBase + " should i ask",
+				roleBase + " should i contact",
+				roleBase + " should i message",
+				roleBase + " should i send it to",
+				roleBase + " should i send that to",
+				roleBase + " did you mean",
+				roleBase,
+			}
+			for _, p := range roleSuffixes {
+				if rest, ok := trimPrefixWithSep(norm, p); ok {
+					return rest, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func trimPrefixWithSep(norm, prefix string) (string, bool) {
+	if !strings.HasPrefix(norm, prefix) {
+		return "", false
+	}
+	rest := norm[len(prefix):]
+	if strings.HasPrefix(rest, ":") {
+		rest = strings.TrimSpace(rest[1:])
+		return rest, rest != ""
+	}
+	if strings.HasPrefix(rest, " ") {
+		rest = strings.TrimSpace(rest)
+		return rest, rest != ""
+	}
+	return "", false
+}
+
+func matchesStandaloneRoutingQuestion(norm string, roleWords map[string]bool) bool {
+	exact := []string{
+		"which project",
+		"which project did you mean",
+		"which project should i ask",
+		"which project should i contact",
+		"which project should i send it to",
+		"which project should i send that to",
+		"which agent",
+		"which agent did you mean",
+		"which agent should i ask",
+		"which agent should i contact",
+		"which agent should i message",
+		"which agent should i send it to",
+		"which agent should i send that to",
+		"who should i ask",
+		"who should i contact",
+		"who should i message",
+		"who should i send it to",
+		"who should i send that to",
+		"which one",
+		"which one did you mean",
+		"which one should i ask",
+		"which one should i contact",
+	}
+	for _, cand := range exact {
+		if norm == cand {
+			return true
+		}
+	}
+	if strings.HasPrefix(norm, "which ") {
+		tokens := strings.Fields(norm)
+		if len(tokens) >= 3 && tokens[2] == "agent" && isKnownOrSimpleRole(tokens[1], roleWords) {
+			roleBase := "which " + tokens[1] + " agent"
+			roleExact := []string{
+				roleBase,
+				roleBase + " did you mean",
+				roleBase + " should i ask",
+				roleBase + " should i contact",
+				roleBase + " should i message",
+				roleBase + " should i send it to",
+				roleBase + " should i send that to",
+			}
+			for _, cand := range roleExact {
+				if norm == cand {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isKnownOrSimpleRole(word string, roleWords map[string]bool) bool {
+	if roleWords[word] {
+		return true
+	}
+	if len(roleWords) == 0 && roleWordRe.MatchString(word) {
+		return true
+	}
+	return false
 }
 
 // EnforceReceiptInvariant validates provider-generated spoken text against the
@@ -71,8 +386,8 @@ func IsAllowedDirectClarification(text string) bool {
 //     to receipt.Recipient; rejects all paraphrases and false-success claims.
 //   - ToolOutcomeUnknown: permits only constrained canonical unknown-status forms
 //     bound to receipt.Recipient; rejects all false-success or confirmation claims.
-//   - ToolOutcomeAmbiguous: permits only a genuine clarification question naming
-//     the receipt's candidates with zero send/action claims.
+//   - ToolOutcomeAmbiguous: permits only a bounded whole-question clarification
+//     naming all receipt.Candidates with zero send/action claims.
 //
 // When providerText matches the constrained canonical allowlist for receipt,
 // EnforceReceiptInvariant returns (trimmedText, false). Otherwise it returns
@@ -200,20 +515,10 @@ func matchesUnknownCanonical(receipt voiceproto.ToolResultMessage, providerText 
 }
 
 func matchesAmbiguousCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
-	if !IsAllowedDirectClarification(providerText) {
-		return false
-	}
 	if len(receipt.Candidates) < 2 {
 		return false
 	}
-	lower := strings.ToLower(providerText)
-	for _, c := range receipt.Candidates {
-		id := strings.ToLower(strings.TrimSpace(c.AgentID))
-		if id == "" || !strings.Contains(lower, id) {
-			return false
-		}
-	}
-	return true
+	return isAllowedClarification(providerText, nil, receipt.Candidates)
 }
 
 func canonicalReceiptText(receipt voiceproto.ToolResultMessage) string {

@@ -521,6 +521,14 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantContains:   "Which agent should I contact",
 			wantNotContain: "sent",
 		},
+		{
+			name:           "ambiguous_internal_question_smuggled_claim_blocked",
+			receipt:        ambiguous,
+			providerText:   "Did you mean build-red or build-blue? Bob received your message?",
+			wantOverridden: true,
+			wantContains:   "Which agent should I contact",
+			wantNotContain: "received",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1281,6 +1289,16 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			wantAllowed: true,
 		},
 		{
+			name:        "which_project_send_it_to",
+			spoken:      "Which project should I send it to?",
+			wantAllowed: true,
+		},
+		{
+			name:        "known_project_choices",
+			spoken:      "Red or blue?",
+			wantAllowed: true,
+		},
+		{
 			name:        "no_tool_false_send_claim",
 			spoken:      "I sent your message to build-red.",
 			wantAllowed: false,
@@ -1288,6 +1306,36 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 		{
 			name:        "no_tool_future_contact_preamble",
 			spoken:      "I'll contact them now.",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_unlisted_contact_verb_with_question",
+			spoken:      "I've reached out to build-red, what else do you need?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_unlisted_read_verb_with_question",
+			spoken:      "They've seen your request, which task is next?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_internal_question_mark_smuggled_claim",
+			spoken:      "Which agent? Bob received your message?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_internal_question_mark_already_has",
+			spoken:      "Which agent? Bob already has the message?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_internal_question_mark_approved",
+			spoken:      "Which agent should I ask? Alice approved it?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_internal_question_mark_done",
+			spoken:      "Did you mean build-red? It is done?",
 			wantAllowed: false,
 		},
 		{
@@ -1311,18 +1359,21 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				}
 			})
 
+			agents := []voiceproto.DirectoryAgent{
+				{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+				{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
+			}
 			adapter, err := NewAdapter(Config{
 				EndpointURL:      ms.wsURL,
 				CredentialLookup: StaticCredentialLookup("test-key"),
+				Directory:        agents,
 			})
 			if err != nil {
 				t.Fatalf("NewAdapter: %v", err)
 			}
 			t.Cleanup(func() { _ = adapter.Close() })
 
-			sess, disp, epoch := newTestSession(t, adapter, []voiceproto.DirectoryAgent{
-				{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
-			})
+			sess, disp, epoch := newTestSession(t, adapter, agents)
 
 			if err := runCommittedTurnErr(t, sess, epoch, "utt_dr", "req_dr", "Ask build-red for status", 1); err != nil {
 				t.Fatalf("runCommittedTurnErr: %v", err)
@@ -1554,5 +1605,90 @@ func TestSession_TurnBoundary_EmptyCompletionAfterToolCall(t *testing.T) {
 	}
 	if !sawReplyAudio {
 		t.Fatalf("missing expected delayed reply audio")
+	}
+}
+
+func TestAdapter_TurnBoundary_MissedReceiptResetsBeforeNextPlan(t *testing.T) {
+	var mu sync.Mutex
+	turnNum := 0
+	ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+		if _, ok := raw["clientContent"]; !ok {
+			return
+		}
+		mu.Lock()
+		turnNum++
+		cur := turnNum
+		mu.Unlock()
+
+		if cur == 1 {
+			_ = conn.WriteJSON(map[string]any{
+				"toolCall": map[string]any{
+					"functionCalls": []map[string]any{
+						{
+							"id":   "gem_call_missed_1",
+							"name": sendAgentMessageToolName,
+							"args": map[string]any{
+								"target_hint": "build-red",
+								"body":        "first turn",
+							},
+						},
+					},
+				},
+			})
+			// Trailing empty completion that would corrupt Turn 2 if not reset.
+			_ = conn.WriteJSON(audioChunkMsg(nil, "", true))
+			return
+		}
+
+		_ = conn.WriteJSON(map[string]any{
+			"toolCall": map[string]any{
+				"functionCalls": []map[string]any{
+					{
+						"id":   "gem_call_missed_2",
+						"name": sendAgentMessageToolName,
+						"args": map[string]any{
+							"target_hint": "build-blue",
+							"body":        "second turn",
+						},
+					},
+				},
+			},
+		})
+	})
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      ms.wsURL,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	plan1, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		SessionID:   "vs_missed",
+		UtteranceID: "utt_1",
+		RequestID:   "req_1",
+		Transcript:  "Ask build-red",
+	})
+	if err != nil {
+		t.Fatalf("PlanUtterance #1: %v", err)
+	}
+	if plan1.ToolCall == nil || plan1.ToolCall.ProviderToolCallID != "gem_call_missed_1" {
+		t.Fatalf("unexpected plan1: %+v", plan1)
+	}
+
+	// Intentionally skip RespondToReceipt and immediately issue PlanUtterance #2.
+	plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		SessionID:   "vs_missed",
+		UtteranceID: "utt_2",
+		RequestID:   "req_2",
+		Transcript:  "Ask build-blue",
+	})
+	if err != nil {
+		t.Fatalf("PlanUtterance #2: %v", err)
+	}
+	if plan2.ToolCall == nil || plan2.ToolCall.ProviderToolCallID != "gem_call_missed_2" || plan2.ToolCall.TargetHint != "build-blue" {
+		t.Fatalf("expected second turn tool call after missed receipt, got %+v", plan2)
 	}
 }

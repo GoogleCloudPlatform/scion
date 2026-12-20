@@ -132,6 +132,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 
+	// If a previous toolCall turn never ran RespondToReceipt, reset the stream
+	// before starting a new utterance so any stale trailing empty turnComplete
+	// or unanswered server toolCall state cannot leak into this turn.
+	if a.expectTrailingToolTurnComplete {
+		a.resetConnLocked()
+	}
+
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return voiceproto.ProviderPlan{}, err
 	}
@@ -227,10 +234,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			a.expectTrailingToolTurnComplete = false
 			replyText := strings.TrimSpace(strings.Join(transcriptParts, " "))
 
-			// Gate no-tool DirectReply: allow genuine clarification questions
-			// unmuted; suppress all other routing/action-claiming speech when
-			// there is no Hub receipt.
-			if !IsAllowedDirectClarification(replyText) {
+			// Gate no-tool DirectReply: allow bounded whole-question clarifications
+			// grounded in known directory choices; suppress all other no-tool
+			// routing or action-claiming speech when there is no Hub receipt.
+			if !IsAllowedDirectClarification(replyText, a.cfg.Directory) {
 				if audioBuf.Len() > 0 || replyText != "" {
 					a.stateMu.Lock()
 					a.stats.SuppressedPreambles++
@@ -415,6 +422,10 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
+
+	if a.expectTrailingToolTurnComplete {
+		a.resetConnLocked()
+	}
 
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return nil, err
