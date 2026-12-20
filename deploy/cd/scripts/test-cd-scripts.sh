@@ -1255,7 +1255,22 @@ for arg in "$@"; do
 done
 
 sub="${1:-}"
-rel="${2:-}"
+shift || true
+rel=""
+after_dd="false"
+while [ $# -gt 0 ]; do
+  if [ "${after_dd}" = "true" ]; then
+    rel="$1"
+    shift
+    continue
+  fi
+  case "$1" in
+    --) after_dd="true"; shift ;;
+    -n|--namespace|-o|--output) shift 2 ;;
+    -*) shift ;;
+    *) rel="$1"; shift ;;
+  esac
+done
 state_dir="${MOCK_HELM_STATE_DIR:?}"
 
 case "${sub}" in
@@ -1338,7 +1353,7 @@ EOF
   local out1=""
   out1="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
   assert_eq "failed rev-1 hub release uninstalled" "$(cat "${d}/helm-uninstall.log")" "cdha-gke-1"
-  assert_contains "helm uninstall invoked with --wait and namespace" "$(cat "${d}/helm.log")" "helm uninstall cdha-gke-1 -n cdha-gke-1-system --wait"
+  assert_contains "helm uninstall invoked with --wait and namespace" "$(cat "${d}/helm.log")" "helm uninstall -n cdha-gke-1-system --wait -- cdha-gke-1"
   assert_contains "helm invoked with env-var token and apiserver" "$(cat "${d}/helm.log")" "[apiserver=https://34.1.2.3 ca=${d}/workspace/.gke-ca.crt token=set]"
   assert_contains "logs inspection and removal details" "${out1}" "Removed failed initial Helm release 'cdha-gke-1'"
   if [[ ! -f "${d}/workspace/.gke-endpoint" && ! -f "${d}/workspace/.gke-ca.crt" && ! -f "${d}/workspace/.gke-token" ]]; then
@@ -1472,7 +1487,7 @@ EOF
   local dry_out=""
   dry_out="$(env "${base_env[@]}" DRY_RUN=true sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
   assert_eq "DRY_RUN=true runs zero helm uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
-  assert_contains "DRY_RUN=true logs planned uninstall command" "${dry_out}" "DRY_RUN=true: would run 'helm uninstall cdha-gke-1 -n cdha-gke-1-system --wait'"
+  assert_contains "DRY_RUN=true logs planned uninstall command" "${dry_out}" "DRY_RUN=true: would run 'helm uninstall -n cdha-gke-1-system --wait -- cdha-gke-1'"
 
   # 13. SKIP_DEPLOY short-circuits cleanly and removes any stale cred files
   : > "${d}/helm.log"
@@ -1481,6 +1496,52 @@ EOF
   env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
   assert_eq "SKIP_DEPLOY runs zero helm calls" "$(cat "${d}/helm.log")" ""
   rm -f "${d}/workspace/SKIP_DEPLOY"
+
+  # 14. Empty JSON array [] (exit 0) is a clean no-op
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  printf '[]\n' > "${d}/helm-state/cdha-gke-1.history.json"
+  prep_creds
+  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  assert_eq "empty JSON array [] is a no-op" "$(cat "${d}/helm-uninstall.log")" ""
+
+  # 15. Malformed, empty, garbled, and unexpected-status helm history stdout (exit 0)
+  #     must fail closed, execute zero uninstalls, and clean up .gke-* cred files.
+  local bad_case bad_rc
+  for bad_case in empty garbled truncated status_whitespace status_glob; do
+    rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+    : > "${d}/helm-uninstall.log"
+    case "${bad_case}" in
+      empty)             : > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      garbled)           printf 'WARNING: unexpected non-json output\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      truncated)         printf '[{"revision":1,"status":"failed"\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      status_whitespace) printf '[{"revision":1,"status":"failed extra"}]\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+      status_glob)       printf '[{"revision":1,"status":"*"}]\n' > "${d}/helm-state/cdha-gke-1.history.json" ;;
+    esac
+    prep_creds
+    bad_rc=0
+    env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || bad_rc=$?
+    if [[ ${bad_rc} -ne 0 ]]; then
+      pass "malformed helm history (${bad_case}) fails closed"
+    else
+      fail "malformed helm history (${bad_case}) did not fail closed"
+    fi
+    assert_eq "malformed helm history (${bad_case}) runs zero uninstalls" "$(cat "${d}/helm-uninstall.log")" ""
+    if [[ ! -f "${d}/workspace/.gke-endpoint" && ! -f "${d}/workspace/.gke-ca.crt" && ! -f "${d}/workspace/.gke-token" ]]; then
+      pass "malformed helm history (${bad_case}) cleans up .gke-* cred files"
+    else
+      fail "malformed helm history (${bad_case}) left .gke-* cred files behind"
+    fi
+  done
+
+  # 16. Standalone input validation rejects malformed _HUB_NAME / _SHARED_PREFIX
+  local inv_rc=0
+  env "${base_env[@]}" _HUB_NAME="-bad" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null 2>&1 || inv_rc=$?
+  if [[ ${inv_rc} -ne 0 ]]; then
+    pass "rejects dash-prefixed _HUB_NAME"
+  else
+    fail "accepted dash-prefixed _HUB_NAME"
+  fi
 }
 
 test_slice4b_helm_cleanup
@@ -1511,7 +1572,7 @@ test_slice5() {
   assert_contains "has checkout-release-tag step" "${yaml_content}" "id: 'checkout-release-tag'"
   assert_contains "has build-images step" "${yaml_content}" "id: 'build-images'"
   assert_contains "has cleanup-failed-initial-helm step" "${yaml_content}" "id: 'cleanup-failed-initial-helm'"
-  assert_contains "uses pinned alpine/helm:3.20.2 image" "${yaml_content}" "alpine/helm:3.20.2"
+  assert_contains "uses digest-pinned alpine/helm:3.20.2 image" "${yaml_content}" "alpine/helm:3.20.2@sha256:"
   assert_contains "has terraform-apply-hub-gke step" "${yaml_content}" "id: 'terraform-apply-hub-gke'"
   assert_not_contains "zero mock/dev E2E steps in prod CD YAML" "${yaml_content}" "e2e"
   assert_not_contains "zero test_identities in prod CD YAML" "${yaml_content}" "test_identities"

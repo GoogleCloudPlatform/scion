@@ -28,8 +28,9 @@ Cloud Build (deploy/cd/cloudbuild-gke-cd.yaml, dedicated CD SA)
   │        builds `scion-hub-gke` + `core-base` + `scion-base` + all catalog harnesses
   │        from /workspace/release-src, and captures `scion-hub-gke`'s `sha256` digest.
   │
-  └── 4. fetch-hub-tfvars + terraform-apply-hub-gke + record-deployed
-           Runs `hashicorp/terraform:1.9.8` (acquiring a fresh 60m OAuth token for the
+  └── 4. fetch-hub-tfvars + cleanup-failed-initial-helm + terraform-apply-hub-gke + record-deployed
+           Cleans up any stuck revision-1 failed initial Helm release, then runs
+           `hashicorp/terraform:1.9.8` (acquiring a fresh 60m OAuth token for the
            `kubernetes` and `helm` providers after long image builds):
            `init -lockfile=readonly` -> `plan -out` -> `apply` -> post-apply
            `plan -detailed-exitcode` convergence gate -> writes `deployed.json` to GCS.

@@ -99,7 +99,7 @@ steps:
       - '_HUB_NAME=$_HUB_NAME'
       - '_REGISTRY=$_REGISTRY'
 
-  - name: 'alpine/helm:3.20.2'
+  - name: 'alpine/helm:3.20.2@sha256:0dc15c3084f75cdf39823f63efbe7c21084d2dbffefce2637effc1b093485d81'
     id: 'cleanup-failed-initial-helm'
     entrypoint: 'sh'
     args: ['deploy/cd/scripts/cleanup-failed-initial-helm.sh']

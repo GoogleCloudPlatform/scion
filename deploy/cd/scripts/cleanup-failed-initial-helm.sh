@@ -75,6 +75,11 @@ esac
 [ -n "${_SHARED_PREFIX:-}" ] || die "_SHARED_PREFIX is required"
 [ -n "${_HUB_NAME:-}" ] || die "_HUB_NAME is required"
 
+printf '%s\n' "${_SHARED_PREFIX}" | grep -qE '^[a-z][a-z0-9]{1,7}$' \
+  || die "_SHARED_PREFIX ('${_SHARED_PREFIX}') must match ^[a-z][a-z0-9]{1,7}$"
+printf '%s\n' "${_HUB_NAME}" | grep -qE '^[a-z][a-z0-9-]{2,15}$' \
+  || die "_HUB_NAME ('${_HUB_NAME}') must match ^[a-z][a-z0-9-]{2,15}$"
+
 case "${_HUB_NAME}" in
   "${_SHARED_PREFIX}-"*) ;;
   *) die "_HUB_NAME ('${_HUB_NAME}') must start with '${_SHARED_PREFIX}-'" ;;
@@ -282,6 +287,15 @@ parse_helm_history_json() {
           }
         }
 
+        if (cur_rev !~ /^[0-9]+$/) {
+          print "PARSE_ERROR: invalid revision value" > "/dev/stderr"
+          exit 1
+        }
+        if (cur_status !~ /^(unknown|deployed|uninstalled|superseded|failed|uninstalling|pending-install|pending-upgrade|pending-rollback)$/) {
+          print "PARSE_ERROR: unexpected release status" > "/dev/stderr"
+          exit 1
+        }
+
         last_rev = cur_rev
         last_status = cur_status
       }
@@ -296,10 +310,6 @@ parse_helm_history_json() {
       if (obj_count == 0) {
         print "EMPTY"
       } else if (obj_count == 1) {
-        if (last_rev == "" || last_status == "") {
-          print "PARSE_ERROR: missing revision or status in release object" > "/dev/stderr"
-          exit 1
-        }
         printf "SINGLE %s %s\n", last_rev, last_status
       } else {
         printf "MULTI %d %s %s\n", obj_count, last_rev, last_status
@@ -316,7 +326,7 @@ inspect_and_cleanup_release() {
   hist_err_file="$(mktemp "${TMPDIR:-/tmp}/helm-hist-err.XXXXXX")"
 
   hist_rc=0
-  helm history "${rel}" -n "${ns}" --output json >"${hist_out_file}" 2>"${hist_err_file}" || hist_rc=$?
+  helm history -n "${ns}" --output json -- "${rel}" >"${hist_out_file}" 2>"${hist_err_file}" || hist_rc=$?
 
   if [ "${hist_rc}" -ne 0 ]; then
     hist_err="$(cat "${hist_err_file}")"
@@ -336,27 +346,31 @@ inspect_and_cleanup_release() {
     die "Failed to parse helm history JSON for '${rel}' in namespace '${ns}'."
   fi
 
-  # Word-split parsed summary into positional tokens (kind [count] rev status)
+  # Word-split validated summary tokens with pathname expansion disabled.
+  set -f
   # shellcheck disable=SC2086
   set -- ${parsed}
+  set +f
   kind="${1:-}"
 
   case "${kind}" in
     EMPTY)
+      [ "$#" -eq 1 ] || die "Unexpected parsed helm history state '${parsed}' for '${rel}' in namespace '${ns}'."
       log_info "Helm release '${rel}' in namespace '${ns}' has empty history; leaving untouched."
       return 0
       ;;
     SINGLE)
+      [ "$#" -eq 3 ] || die "Unexpected parsed helm history state '${parsed}' for '${rel}' in namespace '${ns}'."
       rev="${2:-}"
       status="${3:-}"
       log_info "Inspected Helm release '${rel}' in namespace '${ns}': revisions=1, revision=${rev}, status=${status}."
       if [ "${rev}" = "1" ] && [ "${status}" = "failed" ]; then
         if [ "${DRY_RUN}" = "true" ]; then
-          log_info "DRY_RUN=true: would run 'helm uninstall ${rel} -n ${ns} --wait' for failed initial install (revision 1)."
+          log_info "DRY_RUN=true: would run 'helm uninstall -n ${ns} --wait -- ${rel}' for failed initial install (revision 1)."
           return 0
         fi
         log_info "Uninstalling failed initial Helm release '${rel}' in namespace '${ns}' (revision 1, status=failed)..."
-        if ! helm uninstall "${rel}" -n "${ns}" --wait; then
+        if ! helm uninstall -n "${ns}" --wait -- "${rel}"; then
           die "helm uninstall failed for '${rel}' in namespace '${ns}'."
         fi
         log_info "Removed failed initial Helm release '${rel}' in namespace '${ns}'."
@@ -365,6 +379,7 @@ inspect_and_cleanup_release() {
       fi
       ;;
     MULTI)
+      [ "$#" -eq 4 ] || die "Unexpected parsed helm history state '${parsed}' for '${rel}' in namespace '${ns}'."
       cnt="${2:-}"
       last_rev="${3:-}"
       last_status="${4:-}"
