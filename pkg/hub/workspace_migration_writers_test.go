@@ -87,6 +87,7 @@ var hubAppliedConfigWriters = map[string]hubMigrationSafetyClass{
 	"handlers_managed_agents.go:managedAgentMessage":                     hubSafetyStateVersionCAS,
 	"handlers_runtime_brokers.go:handleBrokerHeartbeat":                  hubSafetyStateVersionCAS,
 	"home_files.go:clearAgentHomeFilesPending":                           hubSafetyStateVersionCAS,
+	"httpdispatcher.go:persistGatheredAsNeededKeys":                      hubSafetyStateVersionCAS,
 	"passthrough_translation_review.go:blockTranslatedAgent":             hubSafetyStateVersionCAS,
 	"start_claim.go:setAgentProvisionFailed":                             hubSafetyStateVersionCAS,
 	"workspace_handlers.go:handleWorkspaceSyncToFinalize":                hubSafetyStateVersionCAS,

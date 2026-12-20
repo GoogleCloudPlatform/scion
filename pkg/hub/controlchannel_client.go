@@ -992,6 +992,12 @@ func (c *HybridBrokerClient) StartAgent(ctx context.Context, brokerID, brokerEnd
 	}
 }
 
+// errStartEnvGatherUnsupported is returned by HybridBrokerClient when its
+// underlying HTTP client does not implement start/restart gather decoding,
+// signaling sendStartWithGather/sendRestartWithGather to fall back through the
+// sealed sendStart/sendRestart wrappers.
+var errStartEnvGatherUnsupported = errors.New("broker client does not support start env gather")
+
 func (c *HybridBrokerClient) StartAgentWithGather(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash string, resolvedEnv map[string]string, resolvedSecrets []ResolvedSecret, inlineConfig *api.ScionConfig, sharedDirs []api.SharedDir, sharedWorkspace, resume bool, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
 	switch c.route(ctx, brokerID, brokerEndpoint) {
 	case routeLocal:
@@ -1000,8 +1006,7 @@ func (c *HybridBrokerClient) StartAgentWithGather(ctx context.Context, brokerID,
 		if gc, ok := c.httpClient.(startEnvGatherBrokerClient); ok {
 			return gc.StartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 		}
-		resp, err := c.httpClient.StartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
-		return resp, nil, err
+		return nil, nil, errStartEnvGatherUnsupported
 	default:
 		return nil, nil, ErrLifecycleDeferred
 	}
@@ -1043,8 +1048,7 @@ func (c *HybridBrokerClient) RestartAgentWithGather(ctx context.Context, brokerI
 		if gc, ok := c.httpClient.(restartEnvGatherBrokerClient); ok {
 			return gc.RestartAgentWithGather(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
 		}
-		resp, err := c.httpClient.RestartAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, resolvedEnv, extras)
-		return resp, nil, err
+		return nil, nil, errStartEnvGatherUnsupported
 	default:
 		return nil, nil, ErrLifecycleDeferred
 	}

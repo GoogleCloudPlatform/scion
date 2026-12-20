@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -216,7 +217,10 @@ func (d *HTTPAgentDispatcher) sendStartWithGather(ctx context.Context, agent *st
 		sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
 		d.sealStartInitFirewall(&extras)
 		sealStartHubIdentity(&extras)
-		return gc.StartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		resp, envReqs, err := gc.StartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
+		if !errors.Is(err, errStartEnvGatherUnsupported) {
+			return resp, envReqs, err
+		}
 	}
 	resp, err := d.sendStart(ctx, agent, endpoint, agentID, projectID, task, projectPath, projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, sharedDirs, sharedWorkspace, resume, extras)
 	return resp, nil, err
@@ -239,7 +243,10 @@ func (d *HTTPAgentDispatcher) sendRestartWithGather(ctx context.Context, agent *
 		sealDispatchMetadataEnv(ctx, agent, resolvedEnv, &extras.EnvClassifications)
 		d.sealStartInitFirewall(&extras)
 		sealStartHubIdentity(&extras)
-		return gc.RestartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, resolvedEnv, extras)
+		resp, envReqs, err := gc.RestartAgentWithGather(ctx, agent.RuntimeBrokerID, endpoint, agentID, projectID, resolvedEnv, extras)
+		if !errors.Is(err, errStartEnvGatherUnsupported) {
+			return resp, envReqs, err
+		}
 	}
 	resp, err := d.sendRestart(ctx, agent, endpoint, agentID, projectID, resolvedEnv, extras)
 	return resp, nil, err
