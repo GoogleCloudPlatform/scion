@@ -251,15 +251,27 @@ func (d *Dispatcher) DispatchEligibleOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var firstErr error
 	for _, targetID := range targets {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err := d.DispatchTargetOnce(ctx, targetID); err != nil {
-			return err
+			log := d.deps.Logger
+			if log == nil {
+				log = slog.Default()
+			}
+			log.WarnContext(ctx, "artifact_app_dispatch_target_error",
+				"target_agent_id", targetID,
+				"error", err,
+			)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // DispatchTargetOnce claims and dispatches the oldest eligible queued request

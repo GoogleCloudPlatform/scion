@@ -823,3 +823,371 @@ func TestHTMLPending_GetAppVersionTransientErrorFailsClosed(t *testing.T) {
 		t.Fatalf("update pending on transient GetAppVersion error: status = %d body=%s, want 500", recUpdate.Code, recUpdate.Body.String())
 	}
 }
+
+func seedPublishedAppForTest(t *testing.T, st Store, projectID, agentID string, now time.Time) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	v := &Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         VersionStatePending,
+	}
+	if err := st.CreatePending(ctx, &Artifact{
+		ID:        artID,
+		ScopeKind: ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Dashboard",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, v, []File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := st.ClaimFinalize(ctx, artID, v.Seq, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	const contractJSON = `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"kind":"enum","enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"kind":"string","type":"string","maxLength":2000}}}]}`
+	if _, _, err := st.FinalizeVersionWithApp(ctx, artID, v.Seq, claim, nil, 0, &AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-1",
+		ContractJSON:   contractJSON,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+	return artID, verID
+}
+
+func TestAppViewerHistoryAndReads_VerifyOriginalProjectAfterMove(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			artID, verID := seedPublishedAppForTest(t, st, "proj-a", "agent-1", now)
+
+			// Admit and complete a request for user-ada in proj-a.
+			req, _, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+				ArtifactID:        artID,
+				VersionID:         verID,
+				Seq:               1,
+				ProjectID:         "proj-a",
+				ViewerID:          "user-ada",
+				TargetAgentID:     "agent-1",
+				ManifestDigest:    "digest-1",
+				AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-a"}`,
+				OperationID:       uuid.NewString(),
+				IntentDigest:      "intent-q4",
+				Action:            "explainVariance",
+				InputJSON:         `{"quarter":"Q4"}`,
+				Now:               now,
+			})
+			if err != nil {
+				t.Fatalf("AdmitAppRequest: %v", err)
+			}
+			claimed, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", AppRequestLeaseTTL, now)
+			if err != nil || claimed == nil {
+				t.Fatalf("ClaimNextAppRequest: %v", err)
+			}
+			respDigest := ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "")
+			if _, _, err := st.RespondAppRequest(ctx, artID, req.ID, "agent-1", `{"explanation":"20 seats"}`, "", respDigest, now); err != nil {
+				t.Fatalf("RespondAppRequest: %v", err)
+			}
+
+			// Move artifact from proj-a to proj-b via UpdateArtifact(HomeGrant).
+			if _, err := st.UpdateArtifact(ctx, artID, ArtifactUpdate{
+				HomeGrant: &Grant{
+					ID:           uuid.NewString(),
+					ArtifactID:   artID,
+					SubjectKind:  SubjectScope,
+					SubjectRef:   "proj-b",
+					Permission:   GrantRead,
+					CreatedByRef: "admin-1",
+					CreatedAt:    now.Add(time.Second),
+				},
+				MaxGrants: 100,
+				Actor: &Actor{
+					Kind:      PrincipalKindUser,
+					Ref:       "admin-1",
+					Authority: AuthorityOwner,
+				},
+			}); err != nil {
+				t.Fatalf("UpdateArtifact(move): %v", err)
+			}
+
+			// Even if user-ada has full permissions in proj-b, reading proj-a's
+			// app history/request/wait must be rejected with 403 because
+			// appVer.ProjectID ("proj-a") != a.ScopeRef ("proj-b").
+			host := &appTestHost{
+				kind: PrincipalKindUser,
+				ref:  "user-ada",
+				perms: map[string]bool{
+					PermissionRead:      true,
+					PermissionAppInvoke: true,
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			svc := NewService(host)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			svc.SetAppHost(&stubAppHost{enabled: true, deferredAllowed: true})
+			h := svc.Handler()
+
+			for _, path := range []string{
+				RouteByID + artID + "/app/requests/" + req.ID,
+				RouteByID + artID + "/app/requests?version=1",
+				RouteByID + artID + "/app/requests/" + req.ID + "/wait?after=0",
+			} {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("GET %s after moveArtifact: status = %d body=%s, want 403", path, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestReserveAppRequestRelay_RestrictsAlreadySentToSentAndCompleted(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			artID, verID := seedPublishedAppForTest(t, st, "proj-1", "agent-1", now)
+
+			admitAndClaim := func() *AppRequest {
+				t.Helper()
+				r, _, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+					ArtifactID:        artID,
+					VersionID:         verID,
+					Seq:               1,
+					ProjectID:         "proj-1",
+					ViewerID:          "user-ada",
+					TargetAgentID:     "agent-1",
+					ManifestDigest:    "digest-1",
+					AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+					OperationID:       uuid.NewString(),
+					IntentDigest:      "intent-q4",
+					Action:            "explainVariance",
+					InputJSON:         `{"quarter":"Q4"}`,
+					Now:               now,
+				})
+				if err != nil {
+					t.Fatalf("AdmitAppRequest: %v", err)
+				}
+				c, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", AppRequestLeaseTTL, now)
+				if err != nil || c == nil || c.ID != r.ID {
+					t.Fatalf("ClaimNextAppRequest: req=%v err=%v", c, err)
+				}
+				return c
+			}
+
+			// 1. Sent -> alreadySent=true, nil.
+			cSent := admitAndClaim()
+			if ok, err := st.MarkAppRequestSent(ctx, cSent.ID, cSent.LeaseID, 0, now); err != nil || !ok {
+				t.Fatalf("MarkAppRequestSent: ok=%v err=%v", ok, err)
+			}
+			already, _, err := st.ReserveAppRequestRelay(ctx, cSent.ID, cSent.DeliveryID, cSent.LeaseID, "broker-1", "run-1", now)
+			if err != nil || !already {
+				t.Fatalf("ReserveAppRequestRelay(sent) = (%v, %v), want (true, nil)", already, err)
+			}
+
+			// 2. Completed -> alreadySent=true, nil.
+			respDigest := ComputeAppResponseDigest(`{"explanation":"ok"}`, "")
+			if _, _, err := st.RespondAppRequest(ctx, artID, cSent.ID, "agent-1", `{"explanation":"ok"}`, "", respDigest, now); err != nil {
+				t.Fatalf("RespondAppRequest: %v", err)
+			}
+			already, _, err = st.ReserveAppRequestRelay(ctx, cSent.ID, cSent.DeliveryID, cSent.LeaseID, "broker-1", "run-1", now)
+			if err != nil || !already {
+				t.Fatalf("ReserveAppRequestRelay(completed) = (%v, %v), want (true, nil)", already, err)
+			}
+
+			// 3. Failed -> ErrConflict (not alreadySent=true).
+			cFailed := admitAndClaim()
+			if ok, err := st.FailClaimedAppRequest(ctx, cFailed.ID, cFailed.LeaseID, AppErrorDeliveryFailed, now); err != nil || !ok {
+				t.Fatalf("FailClaimedAppRequest: ok=%v err=%v", ok, err)
+			}
+			already, _, err = st.ReserveAppRequestRelay(ctx, cFailed.ID, cFailed.DeliveryID, cFailed.LeaseID, "broker-1", "run-1", now)
+			if !errors.Is(err, ErrConflict) || already {
+				t.Fatalf("ReserveAppRequestRelay(failed) = (%v, %v), want (false, ErrConflict)", already, err)
+			}
+
+			// 4. Canceled -> ErrConflict.
+			cCanceled := admitAndClaim()
+			if ok, err := st.FailOrCancelAppRequest(ctx, cCanceled.ID, 0, AppRequestStateCanceled, AppErrorAuthorityRevoked, now); err != nil || !ok {
+				t.Fatalf("FailOrCancelAppRequest(canceled): ok=%v err=%v", ok, err)
+			}
+			already, _, err = st.ReserveAppRequestRelay(ctx, cCanceled.ID, cCanceled.DeliveryID, cCanceled.LeaseID, "broker-1", "run-1", now)
+			if !errors.Is(err, ErrConflict) || already {
+				t.Fatalf("ReserveAppRequestRelay(canceled) = (%v, %v), want (false, ErrConflict)", already, err)
+			}
+
+			// 5. Expired -> ErrConflict.
+			cExpired := admitAndClaim()
+			if n, err := st.SweepExpiredAppRequests(ctx, now.Add(AppRequestDeadlineTTL+time.Second), 10); err != nil || n != 1 {
+				t.Fatalf("SweepExpiredAppRequests: n=%d err=%v", n, err)
+			}
+			already, _, err = st.ReserveAppRequestRelay(ctx, cExpired.ID, cExpired.DeliveryID, cExpired.LeaseID, "broker-1", "run-1", now)
+			if !errors.Is(err, ErrConflict) || already {
+				t.Fatalf("ReserveAppRequestRelay(expired) = (%v, %v), want (false, ErrConflict)", already, err)
+			}
+		})
+	}
+}
+
+func TestAppRespondRequest_IdempotentReplayAfterViewerAccessLoss(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			artID, verID := seedPublishedAppForTest(t, st, "proj-1", "agent-1", now)
+
+			req, _, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+				ArtifactID:        artID,
+				VersionID:         verID,
+				Seq:               1,
+				ProjectID:         "proj-1",
+				ViewerID:          "user-ada",
+				TargetAgentID:     "agent-1",
+				ManifestDigest:    "digest-1",
+				AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+				OperationID:       uuid.NewString(),
+				IntentDigest:      "intent-q4",
+				Action:            "explainVariance",
+				InputJSON:         `{"quarter":"Q4"}`,
+				Now:               now,
+			})
+			if err != nil {
+				t.Fatalf("AdmitAppRequest: %v", err)
+			}
+			if _, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", AppRequestLeaseTTL, now); err != nil {
+				t.Fatalf("ClaimNextAppRequest: %v", err)
+			}
+
+			host := &appTestHost{
+				kind: PrincipalKindAgent,
+				ref:  "agent-1",
+				home: "proj-1",
+				perms: map[string]bool{
+					PermissionRead:       true,
+					PermissionAppRespond: true,
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			ah := &stubAppHost{enabled: true, deferredAllowed: true}
+			svc := NewService(host)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			svc.SetAppHost(ah)
+			h := svc.Handler()
+
+			postResp := func(body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests/"+req.ID+"/response", strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				return rec
+			}
+
+			// 1. Initial valid response succeeds with 200.
+			rec1 := postResp(`{"result":{"explanation":"Q4 variance is +20 seats."}}`)
+			if rec1.Code != http.StatusOK {
+				t.Fatalf("initial respond status = %d body=%s, want 200", rec1.Code, rec1.Body.String())
+			}
+
+			// 2. Viewer subsequently loses access.
+			ah.deferredAllowed = false
+
+			// 3. Identical idempotent replay by owning agent still returns 200 (no spurious 403).
+			recReplay := postResp(`{"result":{"explanation":"Q4 variance is +20 seats."}}`)
+			if recReplay.Code != http.StatusOK {
+				t.Fatalf("idempotent replay after viewer revocation status = %d body=%s, want 200", recReplay.Code, recReplay.Body.String())
+			}
+
+			// 4. Conflicting payload on already-completed request returns 409.
+			recConflict := postResp(`{"result":{"explanation":"Different explanation"}}`)
+			if recConflict.Code != http.StatusConflict {
+				t.Fatalf("conflicting replay status = %d body=%s, want 409", recConflict.Code, recConflict.Body.String())
+			}
+
+			// 5. Non-owner agent is still rejected with 403.
+			host.ref = "agent-other"
+			recOther := postResp(`{"result":{"explanation":"Q4 variance is +20 seats."}}`)
+			if recOther.Code != http.StatusForbidden {
+				t.Fatalf("non-owner replay status = %d body=%s, want 403", recOther.Code, recOther.Body.String())
+			}
+
+			// 6. Active (non-terminal) request with revoked viewer still fails with 403.
+			host.ref = "agent-1"
+			req2, _, err := st.AdmitAppRequest(ctx, AdmitAppRequestInput{
+				ArtifactID:        artID,
+				VersionID:         verID,
+				Seq:               1,
+				ProjectID:         "proj-1",
+				ViewerID:          "user-ada",
+				TargetAgentID:     "agent-1",
+				ManifestDigest:    "digest-1",
+				AuthoritySnapshot: `{"principalKind":"user","principalId":"user-ada","credentialKind":"session","projectId":"proj-1"}`,
+				OperationID:       uuid.NewString(),
+				IntentDigest:      "intent-q4-2",
+				Action:            "explainVariance",
+				InputJSON:         `{"quarter":"Q4"}`,
+				Now:               now,
+			})
+			if err != nil {
+				t.Fatalf("AdmitAppRequest req2: %v", err)
+			}
+			if _, err := st.ClaimNextAppRequest(ctx, "agent-1", "run-1", "broker-1", AppRequestLeaseTTL, now); err != nil {
+				t.Fatalf("ClaimNextAppRequest req2: %v", err)
+			}
+			rActive := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests/"+req2.ID+"/response", strings.NewReader(`{"result":{"explanation":"should be denied"}}`))
+			rActive.Header.Set("Content-Type", "application/json")
+			recActive := httptest.NewRecorder()
+			h.ServeHTTP(recActive, rActive)
+			if recActive.Code != http.StatusForbidden {
+				t.Fatalf("active request with revoked viewer status = %d body=%s, want 403", recActive.Code, recActive.Body.String())
+			}
+		})
+	}
+}

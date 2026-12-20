@@ -36,8 +36,19 @@ func (s *Server) resolveOriginatingHubConnForAppReference(r *http.Request) (*Hub
 	s.hubMu.RLock()
 	defer s.hubMu.RUnlock()
 
-	// 1. Explicit control-channel header: must resolve to a live connection.
-	if connName := r.Header.Get("X-Scion-Hub-Connection"); connName != "" {
+	// 1. Enforce consistency between HMAC-authenticated Hub identity and the
+	// X-Scion-Hub-Connection header so a compromised Hub cannot direct a
+	// multi-Hub broker to invoke another Hub's callback.
+	authName := authenticatingHubConnFromContext(r.Context())
+	headerName := r.Header.Get("X-Scion-Hub-Connection")
+	if authName != "" && headerName != "" && authName != headerName {
+		return nil, false
+	}
+	connName := authName
+	if connName == "" {
+		connName = headerName
+	}
+	if connName != "" {
 		conn, ok := s.hubConnections[connName]
 		if !ok || conn == nil || conn.HubClient == nil || conn.BrokerID == "" {
 			return nil, false
@@ -45,16 +56,7 @@ func (s *Server) resolveOriginatingHubConnForAppReference(r *http.Request) (*Hub
 		return conn, true
 	}
 
-	// 2. Authenticating Hub from HMAC brokerauth middleware on direct HTTP.
-	if connName := authenticatingHubConnFromContext(r.Context()); connName != "" {
-		conn, ok := s.hubConnections[connName]
-		if !ok || conn == nil || conn.HubClient == nil || conn.BrokerID == "" {
-			return nil, false
-		}
-		return conn, true
-	}
-
-	// 3. Single-Hub broker: unambiguous only when exactly one connection has a
+	// 2. Single-Hub broker: unambiguous only when exactly one connection has a
 	// HubClient and BrokerID.
 	var only *HubConnection
 	count := 0

@@ -244,3 +244,87 @@ func TestBrokerAppReference_RejectsAmbiguousHubUnknownFieldsAndRunMismatch(t *te
 		t.Fatalf("expected 0 callbacks on rejected requests, got %d", cbCalls.Load())
 	}
 }
+
+func TestBrokerAppReference_HubConnectionIdentityConsistency(t *testing.T) {
+	var hubACalls atomic.Int32
+	var hubBCalls atomic.Int32
+	cA := newAppRefHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		hubACalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(agentcontrol.AppReferenceResponse{Outcome: agentcontrol.AppOutcomeAccepted})
+	})
+	cB := newAppRefHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+		hubBCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(agentcontrol.AppReferenceResponse{Outcome: agentcontrol.AppOutcomeAccepted})
+	})
+
+	rt := &conduitNamedRuntime{
+		name: "cloudrun",
+		MockRuntime: &scionrt.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{{
+					ID:              "agent-1",
+					ContainerID:     "c-1",
+					Name:            "owner-agent",
+					ProjectID:       "proj-1",
+					RunID:           "run-1",
+					ContainerStatus: "running",
+					Labels: map[string]string{
+						"scion.name":              "owner-agent",
+						"scion.project_id":        "proj-1",
+						"scion.run_id":            "run-1",
+						agent.LabelConduitDeliver: "true",
+					},
+				}}, nil
+			},
+		},
+	}
+
+	mgr := agent.NewManager(rt).(*agent.AgentManager)
+	srv := New(ServerConfig{}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.hubConnections["hub-a"] = &HubConnection{Name: "hub-a", BrokerID: "broker-a", HubClient: cA}
+	srv.hubConnections["hub-b"] = &HubConnection{Name: "hub-b", BrokerID: "broker-b", HubClient: cB}
+
+	body, _ := json.Marshal(validBrokerAppRef())
+
+	// 1. Mismatch: HMAC-authenticated hub-a with spoofed header X-Scion-Hub-Connection: hub-b -> 403, zero callbacks.
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/api/v1/agents/owner-agent/app-reference?projectId=proj-1", bytes.NewReader(body))
+	reqSpoof = reqSpoof.WithContext(context.WithValue(reqSpoof.Context(), authenticatingHubConnCtxKey{}, "hub-a"))
+	reqSpoof.Header.Set("X-Scion-Hub-Connection", "hub-b")
+	wSpoof := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wSpoof, reqSpoof)
+	if wSpoof.Code != http.StatusForbidden {
+		t.Fatalf("mismatched hub header status = %d, want 403", wSpoof.Code)
+	}
+	if hubACalls.Load() != 0 || hubBCalls.Load() != 0 {
+		t.Fatalf("expected 0 callbacks on spoofed header, got hub-a=%d hub-b=%d", hubACalls.Load(), hubBCalls.Load())
+	}
+
+	// 2. Agreement: HMAC-authenticated hub-a with matching header hub-a -> 200, hub-a called.
+	reqMatch := httptest.NewRequest(http.MethodPost, "/api/v1/agents/owner-agent/app-reference?projectId=proj-1", bytes.NewReader(body))
+	reqMatch = reqMatch.WithContext(context.WithValue(reqMatch.Context(), authenticatingHubConnCtxKey{}, "hub-a"))
+	reqMatch.Header.Set("X-Scion-Hub-Connection", "hub-a")
+	wMatch := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wMatch, reqMatch)
+	if wMatch.Code != http.StatusOK {
+		t.Fatalf("matching hub header status = %d, want 200", wMatch.Code)
+	}
+	if hubACalls.Load() != 1 || hubBCalls.Load() != 0 {
+		t.Fatalf("expected hub-a=1 hub-b=0, got hub-a=%d hub-b=%d", hubACalls.Load(), hubBCalls.Load())
+	}
+
+	// 3. Direct HTTP HMAC-authenticated hub-a without header -> 200, hub-a called.
+	reqAuthOnly := httptest.NewRequest(http.MethodPost, "/api/v1/agents/owner-agent/app-reference?projectId=proj-1", bytes.NewReader(body))
+	reqAuthOnly = reqAuthOnly.WithContext(context.WithValue(reqAuthOnly.Context(), authenticatingHubConnCtxKey{}, "hub-a"))
+	wAuthOnly := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wAuthOnly, reqAuthOnly)
+	if wAuthOnly.Code != http.StatusOK {
+		t.Fatalf("HMAC-only status = %d, want 200", wAuthOnly.Code)
+	}
+	if hubACalls.Load() != 2 || hubBCalls.Load() != 0 {
+		t.Fatalf("expected hub-a=2 hub-b=0, got hub-a=%d hub-b=%d", hubACalls.Load(), hubBCalls.Load())
+	}
+}

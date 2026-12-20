@@ -205,16 +205,23 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 		}
 		return false, err
 	}
-	if user.Status != store.UserStatusActive {
+	if user.Status != store.UserStatusActive || !user.IsHumanKind() {
 		return false, nil
 	}
 
-	var ident Identity = NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred")
+	baseUser := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred")
+	var ident Identity = baseUser
 
-	// If the original credential was a scoped UAT, verify it has not been
-	// revoked or expired and still covers artifact.read, artifact.app.invoke,
-	// and agent.message on this project.
-	if snap.RevocableGrantID != "" {
+	// Explicitly validate snap.CredentialKind and reconstruct scoped UAT
+	// identities rather than widening them to an unscoped AuthenticatedUser.
+	// Fail closed on unknown credential kinds or missing grant IDs.
+	switch snap.CredentialKind {
+	case "session", "dev":
+		// Unscoped local human session or dev identity.
+	case string(CredentialKindUAT):
+		if snap.RevocableGrantID == "" {
+			return false, nil
+		}
 		tok, err := s.store.GetUserAccessToken(ctx, snap.RevocableGrantID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -222,7 +229,10 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 			}
 			return false, err
 		}
-		if tok.UserID != user.ID || tok.Revoked || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(now)) {
+		if tok == nil || tok.UserID != user.ID || tok.Revoked || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(now)) {
+			return false, nil
+		}
+		if err := tok.ValidateBoundary(); err != nil {
 			return false, nil
 		}
 		if !slices.Contains(snap.ScopeCeiling, "artifact:read") ||
@@ -230,9 +240,20 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 			!slices.Contains(snap.ScopeCeiling, "agent:message") {
 			return false, nil
 		}
-		if tok.ProjectID != "" && tok.ProjectID != projectID {
+		boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
+		if boundary.Kind == BoundaryKindProject && boundary.ProjectID != projectID {
 			return false, nil
 		}
+		ceiling := s.effectiveUATCeiling(tok)
+		ident = NewScopedUserIdentityWithBoundary(baseUser, boundary, tok.Scopes, tok.ID, ceiling)
+		ctx = contextWithCredentialContext(ctx, CredentialContext{
+			Kind:     CredentialKindUAT,
+			ID:       tok.ID,
+			Boundary: &boundary,
+			Ceiling:  ceiling,
+		})
+	default:
+		return false, nil
 	}
 
 	// Re-check artifact.read and artifact.app.invoke under current project policy.

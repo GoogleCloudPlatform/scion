@@ -795,6 +795,20 @@ func (s *Service) handleAppGetRequest(w http.ResponseWriter, r *http.Request, id
 			writeError(w, http.StatusGone, "record_expired", "app request payload has expired")
 			return
 		}
+		appVer, err := b.store.GetAppVersionByID(ctx, req.VersionID)
+		if errors.Is(err, ErrNotFound) {
+			writeNotFound(w)
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "artifacts: get app version for viewer read failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal", "could not read app version")
+			return
+		}
+		if appVer.ProjectID != a.ScopeRef {
+			writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
+			return
+		}
 		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, now))
 		return
 	}
@@ -939,6 +953,10 @@ func (s *Service) handleAppListRequests(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "internal", "could not read app version")
 		return
 	}
+	if appVer.ProjectID != a.ScopeRef {
+		writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
+		return
+	}
 
 	rows, hasMore, err := b.store.ListViewerAppRequests(ctx, a.ID, appVer.VersionID, ref, limit, beforeAt, beforeID)
 	if err != nil {
@@ -1000,6 +1018,20 @@ func (s *Service) handleAppWaitRequest(w http.ResponseWriter, r *http.Request, i
 		writeError(w, http.StatusGone, "record_expired", "app request payload has expired")
 		return
 	}
+	appVer, err := b.store.GetAppVersionByID(ctx, req.VersionID)
+	if errors.Is(err, ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: wait get app version failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read app version")
+		return
+	}
+	if appVer.ProjectID != a.ScopeRef {
+		writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
+		return
+	}
 	if req.Revision > afterRev {
 		writeJSON(w, http.StatusOK, projectViewerAppRequest(req, time.Now().UTC()))
 		return
@@ -1031,7 +1063,12 @@ func (s *Service) handleAppWaitRequest(w http.ResponseWriter, r *http.Request, i
 				writeError(w, http.StatusNotFound, "experiment_disabled", "interactive artifact apps are not enabled")
 				return
 			}
-			if _, _, ok := s.authorizeAppViewerRead(w, r, id); !ok {
+			_, curArt, ok := s.authorizeAppViewerRead(w, r, id)
+			if !ok {
+				return
+			}
+			if appVer.ProjectID != curArt.ScopeRef {
+				writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
 				return
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
@@ -1058,7 +1095,12 @@ func (s *Service) handleAppWaitRequest(w http.ResponseWriter, r *http.Request, i
 		now := time.Now().UTC()
 		if cur.Revision > afterRev || (!IsTerminalAppRequestState(cur.State) && !cur.Deadline.After(now)) {
 			// Recheck authority immediately before returning changed projection.
-			if _, _, ok := s.authorizeAppViewerRead(w, r, id); !ok {
+			_, curArt, ok := s.authorizeAppViewerRead(w, r, id)
+			if !ok {
+				return
+			}
+			if appVer.ProjectID != curArt.ScopeRef {
+				writeError(w, http.StatusForbidden, "forbidden", "app version belongs to another project")
 				return
 			}
 			if cur.ScrubbedAt != nil {
@@ -1141,9 +1183,15 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled")
 		return
 	}
-	if status, code, msg, ok := s.revalidateAppRequestViewer(ctx, b, a, existing, now); !ok {
-		writeError(w, status, code, msg)
-		return
+	// Only revalidate originating viewer authority on active (non-terminal)
+	// requests. For already-terminal requests, identical idempotent replays
+	// return 200 (and conflicting payloads return 409) without failing on
+	// post-completion viewer access loss, matching GET terminal behavior.
+	if !IsTerminalAppRequestState(existing.State) {
+		if status, code, msg, ok := s.revalidateAppRequestViewer(ctx, b, a, existing, now); !ok {
+			writeError(w, status, code, msg)
+			return
+		}
 	}
 
 	var canonicalResult string
