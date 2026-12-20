@@ -265,6 +265,31 @@ deploy/cd/scripts/setup-cd.sh \
 | `_ALLOW_BELOW_DOWNGRADE_FLOOR` | `'false'` | Set `'true'` (together with `_ALLOW_DOWNGRADE=true`) **only after restoring Cloud SQL via PITR/backup** to permit deploying a tag below (or unorderable against) `deployed.json`'s schema `downgrade_floor`. |
 | `_REPO_URL` | `'https://github.com/GoogleCloudPlatform/scion.git'` | Git repository cloned at `TARGET_TAG` (and used to derive `LATEST.json` on `main`). |
 
+### External Operators: 2nd-Gen Fork Connection & Trust Boundary
+
+External operators cannot install the Cloud Build GitHub App on `GoogleCloudPlatform/scion`. Instead, connect an **operator-owned fork** of Scion using a **2nd-gen Cloud Build GitHub connection**:
+
+1. **Create the 2nd-gen GitHub connection (no CMEK or bot account needed):**
+   - In the Cloud Console under **Cloud Build -> Repositories (2nd gen)**, create a GitHub connection in `<region>` (or use `gcloud builds connections create github`).
+   - Leave encryption on **Google-managed encryption key** — a Customer-Managed Encryption Key (CMEK) is not required.
+   - Complete the GitHub OAuth prompt with your own GitHub account — a dedicated GitHub bot account is not required (Cloud Build stores the connection token in Secret Manager).
+   - Link your personal or org-owned fork of `GoogleCloudPlatform/scion` under that connection (`gcloud builds repositories create`).
+
+2. **Point the trigger at your fork while keeping the upstream `_REPO_URL`:**
+   - Pass your fork's 2nd-gen resource name via `--repository` and keep `_REPO_URL` at its default (`https://github.com/GoogleCloudPlatform/scion.git`) so Step 2 still resolves `LATEST.json` and clones official upstream release tags:
+     ```bash
+     deploy/cd/scripts/setup-cd.sh \
+       --project <project_id> \
+       --region us-central1 \
+       --shared-prefix cdha \
+       --hub-name cdha-gke-1 \
+       --channel nightly \
+       --repository projects/<project_id>/locations/us-central1/connections/<your-connection>/repositories/<your-fork-repo>
+     ```
+   - For 2nd-gen `--repository` manual triggers, Cloud Scheduler posts an empty `{}` JSON payload to `projects.locations.triggers.run` (unlike 1st-gen triggers, which post `{"source":{"branchName":"<branch>"}}`). If you are migrating an existing trigger or Scheduler job from 1st-gen to 2nd-gen, re-running `setup-cd.sh` inspects the existing trigger and Scheduler job for mismatched configuration (such as a stale `{"source":{"branchName":...}}` body, outdated trigger URI, or wrong service account) and prints the exact `gcloud` fix command while preserving `<shared_prefix>-cd-deployer`.
+
+> **Fork-trigger trust boundary:** Cloud Build executes `deploy/cd/cloudbuild-gke-cd.yaml` and `deploy/cd/scripts/*` from the fork's trigger branch as `<prefix>-cd-deployer`, which is project-admin-equivalent, so the fork must be operator-owned with branch protection and the trigger must remain `manual`, never a PR trigger. Require reviews on `--trigger-branch` and restrict `cloudbuild.builds.create` and trigger-edit permissions to trusted project operators.
+
 ### Running Ad-Hoc Builds, Applying `hub.tfvars` Edits, or Pinning a Version
 
 ```bash

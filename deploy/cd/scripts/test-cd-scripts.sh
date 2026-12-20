@@ -1893,6 +1893,254 @@ EOF
 
 test_slice5
 
+test_slice5_existing_mismatch() {
+  echo "==> Running Slice 5b tests: README external-operator guide & setup-cd.sh existing-resource mismatch checks..."
+
+  local readme=""
+  readme="$(cat "${CD_DIR}/README.md")"
+  assert_contains "README Step 5 documents Google-managed encryption (no CMEK)" "${readme}" "Google-managed encryption key"
+  assert_contains "README Step 5 documents no bot account needed" "${readme}" "bot account is not required"
+  assert_contains "README Step 5 documents operator-owned fork with upstream _REPO_URL" "${readme}" "operator-owned fork"
+  assert_contains "README Step 5 documents {} Scheduler body for 2nd-gen" "${readme}" "empty \`{}\` JSON payload"
+  assert_contains "README Step 5 includes verbatim fork-trigger trust boundary" "${readme}" \
+    "Cloud Build executes \`deploy/cd/cloudbuild-gke-cd.yaml\` and \`deploy/cd/scripts/*\` from the fork's trigger branch as \`<prefix>-cd-deployer\`, which is project-admin-equivalent, so the fork must be operator-owned with branch protection and the trigger must remain \`manual\`, never a PR trigger."
+
+  local stub="${TMP_ROOT}/setup-mismatch-stub"
+  mkdir -p "${stub}/bin"
+  cat >"${stub}/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+python3 - "${MOCK_MISMATCH_ARGV_JSONL:?}" "$@" <<'PY'
+import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[2:]) + "\n")
+PY
+if [[ "${1:-}" == "auth" && "${2:-}" == "print-access-token" ]]; then
+  echo "stub-operator-token"
+  exit 0
+fi
+if [[ "${1:-}" == "projects" && "${2:-}" == "describe" ]]; then
+  echo "123456789012"
+  exit 0
+fi
+if [[ "${1:-}" == "storage" && "${2:-}" == "buckets" && "${3:-}" == "describe" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "iam" && "${2:-}" == "service-accounts" && "${3:-}" == "describe" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "artifacts" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  echo "projects/my-prod-proj/locations/us-central1/repositories/cdha-scion"
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "repositories" && "${3:-}" == "describe" ]]; then
+  echo "${4:-}"
+  exit 0
+fi
+if [[ "${1:-}" == "builds" && "${2:-}" == "triggers" && "${3:-}" == "describe" ]]; then
+  if [[ "$*" == *"--format=value(id)"* ]]; then
+    echo "trigger-uuid-2nd-gen"
+    exit 0
+  fi
+  if [[ "$*" == *"--format=json"* ]]; then
+    cat "${MOCK_MISMATCH_TRIGGER_JSON:?}"
+    exit 0
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "scheduler" && "${2:-}" == "jobs" && "${3:-}" == "describe" ]]; then
+  if [[ "$*" == *"--format=json"* ]]; then
+    cat "${MOCK_MISMATCH_SCHED_JSON:?}"
+    exit 0
+  fi
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "${stub}/bin/gcloud"
+
+  cat >"${stub}/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -H|-X|-d|--max-time|-m|-o) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+if [[ "${url}" == *"cloudresourcemanager.googleapis.com"*":testIamPermissions" ]]; then
+  printf '%s\n' '{"permissions":["serviceusage.services.enable","iam.serviceAccounts.create","resourcemanager.projects.setIamPolicy"]}'
+  exit 0
+fi
+if [[ "${url}" == *"artifactregistry.googleapis.com"*":testIamPermissions" ]]; then
+  printf '%s\n' '{"permissions":["artifactregistry.repositories.setIamPolicy"]}'
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "${stub}/bin/curl"
+
+  local repo_2nd="projects/my-prod-proj/locations/us-central1/connections/my-gh/repositories/my-scion-fork"
+  local cd_sa_res="projects/my-prod-proj/serviceAccounts/cdha-cd-deployer@my-prod-proj.iam.gserviceaccount.com"
+  local trig_json="${stub}/trigger.json"
+  local sched_json="${stub}/sched.json"
+  local argv_jsonl="${stub}/calls.jsonl"
+  local out=""
+
+  # Case 1: Matching 2nd-gen trigger + stale 1st-gen Scheduler body (base64 {"source":{"branchName":"main"}}) & old URI
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  # Base64 of {"source":{"branchName":"main"}} is eyJzb3VyY2UiOnsiYnJhbmNoTmFtZSI6Im1haW4ifX0=
+  cat >"${sched_json}" <<'EOF'
+{
+  "schedule": "0 5 * * *",
+  "timeZone": "Etc/UTC",
+  "httpTarget": {
+    "uri": "https://cloudbuild.googleapis.com/v1/projects/my-prod-proj/locations/us-central1/triggers/old-1st-gen-id:run",
+    "httpMethod": "POST",
+    "body": "eyJzb3VyY2UiOnsiYnJhbmNoTmFtZSI6Im1haW4ifX0=",
+    "oauthToken": {
+      "serviceAccountEmail": "cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com"
+    }
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --channel nightly \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "matching 2nd-gen trigger reports clean match" "${out}" "already exists and matches expected configuration."
+  assert_contains "stale 1st-gen Scheduler body warns with expected {} and found payload" "${out}" 'message body: expected '\''{}'\'', found '\''{"source":{"branchName":"main"}}'\'''
+  assert_contains "stale Scheduler URI warns with expected trigger ID" "${out}" "triggers/trigger-uuid-2nd-gen:run"
+  assert_contains "stale Scheduler warning prints exact gcloud scheduler jobs update http fix command" "${out}" "gcloud scheduler jobs update http 'cdha-gke-1-cd-daily'"
+  assert_contains "stale Scheduler fix command sets --message-body='{}'" "${out}" "--message-body='{}'"
+  assert_contains "stale Scheduler fix command preserves dedicated Scheduler SA" "${out}" "--oauth-service-account-email='cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com'"
+  assert_not_contains "stale Scheduler check does not recreate existing job" "$(cat "${argv_jsonl}")" '"scheduler", "jobs", "create"'
+
+  # Case 2: Existing 1st-gen trigger with default Cloud Build SA (empty serviceAccount) when user passes 2nd-gen --repository
+  cat >"${trig_json}" <<'EOF'
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "sourceToBuild": {
+    "uri": "https://github.com/my-org/scion",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  # Matching 2nd-gen Scheduler job (base64 {} is e30=)
+  cat >"${sched_json}" <<'EOF'
+{
+  "schedule": "0 5 * * *",
+  "timeZone": "Etc/UTC",
+  "httpTarget": {
+    "uri": "https://cloudbuild.googleapis.com/v1/projects/my-prod-proj/locations/us-central1/triggers/trigger-uuid-2nd-gen:run",
+    "httpMethod": "POST",
+    "body": "e30=",
+    "oauthToken": {
+      "serviceAccountEmail": "cdha-cd-scheduler@my-prod-proj.iam.gserviceaccount.com"
+    }
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --channel nightly \
+      --agent-platforms "linux/amd64,linux/arm64" \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "1st-gen existing trigger warns on generation mismatch" "${out}" "repository generation: expected 2nd-gen"
+  assert_contains "existing trigger missing dedicated SA warns against default Cloud Build SA" "${out}" "found '<default Cloud Build SA>'"
+  assert_contains "trigger fix command deletes and recreates manual trigger" "${out}" "gcloud builds triggers delete 'cdha-gke-1-cd'"
+  assert_contains "trigger fix command preserves dedicated CD SA" "${out}" "--service-account='${cd_sa_res}'"
+  assert_contains "trigger fix command preserves ^|^ substitutions quoting" "${out}" "--substitutions='^|^_CHANNEL=nightly|"
+  assert_not_contains "existing trigger mismatch does not blindly recreate trigger" "$(cat "${argv_jsonl}")" '"triggers", "create"'
+
+  # Case 3: Existing PR trigger is flagged as non-manual
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "github": {
+    "owner": "my-org",
+    "name": "scion",
+    "pullRequest": {"branch": "^main$"}
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_contains "existing PR trigger is flagged as must remain manual" "${out}" "pull-request trigger (must remain manual)"
+
+  # Case 4 (negative / happy-path): Matching existing 2nd-gen trigger and matching Scheduler job emit zero warnings
+  cat >"${trig_json}" <<EOF
+{
+  "id": "trigger-uuid-2nd-gen",
+  "filename": "deploy/cd/cloudbuild-gke-cd.yaml",
+  "serviceAccount": "${cd_sa_res}",
+  "sourceToBuild": {
+    "repository": "${repo_2nd}",
+    "ref": "refs/heads/main",
+    "repoType": "GITHUB"
+  }
+}
+EOF
+  : > "${argv_jsonl}"
+  out="$(env "PATH=${stub}/bin:${PATH}" \
+    "MOCK_MISMATCH_ARGV_JSONL=${argv_jsonl}" \
+    "MOCK_MISMATCH_TRIGGER_JSON=${trig_json}" \
+    "MOCK_MISMATCH_SCHED_JSON=${sched_json}" \
+    bash "${SCRIPT_DIR}/setup-cd.sh" \
+      --project my-prod-proj \
+      --region us-central1 \
+      --shared-prefix cdha \
+      --hub-name cdha-gke-1 \
+      --repository "${repo_2nd}" 2>&1)"
+  assert_not_contains "matching trigger and Scheduler job emit zero warnings" "${out}" "WARNING:"
+  assert_contains "matching trigger logs clean match" "${out}" "Cloud Build Trigger 'cdha-gke-1-cd' already exists and matches expected configuration."
+  assert_contains "matching Scheduler job logs clean match" "${out}" "Cloud Scheduler job 'cdha-gke-1-cd-daily' already exists and matches expected configuration."
+}
+
+test_slice5_existing_mismatch
+
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 [[ ${FAIL_COUNT} -eq 0 ]]
