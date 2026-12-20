@@ -294,6 +294,15 @@ func (s *Session) HasActiveInput() bool {
 	return s.activeInput != nil
 }
 
+// DiscardActiveInput immediately zeroes and drops any buffered PCM16 audio
+// for an open input stream and releases active capture state.
+func (s *Session) DiscardActiveInput() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearActiveInputLocked()
+	s.talking = false
+}
+
 // OutboundMessages returns a snapshot of all control messages emitted by the Hub.
 func (s *Session) OutboundMessages() []Message {
 	s.mu.Lock()

@@ -367,6 +367,11 @@ func (h *Handlers) ReconcileSend(ctx context.Context, caller principal.Identity,
 	}, nil
 }
 
+const (
+	delegateAgentPageSize      = 200
+	maxAuthorizedAgentScanRows = 4000
+)
+
 // ListAuthorizedAgents returns all active, message-enabled agents that caller
 // is currently authorized to contact via their personal delegate.
 func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Identity) ([]AuthorizedAgent, error) {
@@ -374,46 +379,68 @@ func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Id
 		return nil, err
 	}
 	st := h.deps.Store()
-	listed, err := st.ListAgents(ctx, store.AgentFilter{}, store.ListOptions{Limit: 200})
-	if err != nil {
-		return nil, err
-	}
 
 	projCache := make(map[string]*store.Project)
-	out := make([]AuthorizedAgent, 0, len(listed.Items))
-	for i := range listed.Items {
-		ag := listed.Items[i]
-		if !ag.DeletedAt.IsZero() || ag.MessageMode == store.MessageModeNone {
-			continue
-		}
-		agCopy := ag
-		allowed, _ := h.deps.AuthorizeCallerToAgent(ctx, caller, &agCopy)
-		if !allowed {
-			continue
-		}
-		proj, ok := projCache[agCopy.ProjectID]
-		if !ok {
-			if p, pErr := st.GetProject(ctx, agCopy.ProjectID); pErr == nil {
-				proj = p
-			}
-			projCache[agCopy.ProjectID] = proj
-		}
-		projSlug := agCopy.ProjectID
-		projName := agCopy.ProjectID
-		if proj != nil {
-			if proj.Slug != "" {
-				projSlug = proj.Slug
-			}
-			if proj.Name != "" {
-				projName = proj.Name
-			}
-		}
-		out = append(out, AuthorizedAgent{
-			Agent:       &agCopy,
-			ProjectSlug: projSlug,
-			ProjectName: projName,
+	var out []AuthorizedAgent
+	cursor := ""
+	scanned := 0
+
+	for {
+		listed, err := st.ListAgents(ctx, store.AgentFilter{IncludeDeleted: false}, store.ListOptions{
+			Limit:          delegateAgentPageSize,
+			Cursor:         cursor,
+			SkipTotalCount: true,
 		})
+		if err != nil {
+			return nil, err
+		}
+		for i := range listed.Items {
+			ag := listed.Items[i]
+			if !ag.DeletedAt.IsZero() || ag.MessageMode == store.MessageModeNone {
+				continue
+			}
+			agCopy := ag
+			allowed, _ := h.deps.AuthorizeCallerToAgent(ctx, caller, &agCopy)
+			if !allowed {
+				continue
+			}
+			proj, ok := projCache[agCopy.ProjectID]
+			if !ok {
+				if p, pErr := st.GetProject(ctx, agCopy.ProjectID); pErr == nil {
+					proj = p
+				}
+				projCache[agCopy.ProjectID] = proj
+			}
+			projSlug := agCopy.ProjectID
+			projName := agCopy.ProjectID
+			if proj != nil {
+				if proj.Slug != "" {
+					projSlug = proj.Slug
+				}
+				if proj.Name != "" {
+					projName = proj.Name
+				}
+			}
+			out = append(out, AuthorizedAgent{
+				Agent:       &agCopy,
+				ProjectSlug: projSlug,
+				ProjectName: projName,
+			})
+		}
+		scanned += len(listed.Items)
+		if listed.NextCursor == "" || len(listed.Items) == 0 {
+			break
+		}
+		if scanned >= maxAuthorizedAgentScanRows {
+			slog.Warn("delegate authorized agent scan reached row limit; directory truncated",
+				"scanned", scanned,
+				"limit", maxAuthorizedAgentScanRows,
+			)
+			break
+		}
+		cursor = listed.NextCursor
 	}
+
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ProjectSlug != out[j].ProjectSlug {
 			return out[i].ProjectSlug < out[j].ProjectSlug

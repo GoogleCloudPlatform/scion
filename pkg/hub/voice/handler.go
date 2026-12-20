@@ -144,9 +144,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) buildSession(
 	ctx context.Context,
 	snap AuthSnapshot,
+	snapBox *authSnapshotBox,
 	sessionID string,
 	sessCfg voiceproto.SessionConfig,
 ) (*voiceproto.Session, func(), error) {
+	if snapBox != nil {
+		snapBox.Set(snap)
+	}
 	if h.cfg.SessionFactory != nil {
 		sess := h.cfg.SessionFactory(sessionID, sessCfg)
 		return sess, func() {
@@ -189,9 +193,15 @@ func (h *Handler) buildSession(
 			registry: h.registry,
 			userID:   snap.UserID,
 		}
+		getSnap := func() AuthSnapshot {
+			if snapBox != nil {
+				return snapBox.Get()
+			}
+			return snap
+		}
 		disp := &delegateDispatcher{
-			deps: h.deps,
-			snap: snap,
+			deps:     h.deps,
+			snapshot: getSnap,
 		}
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
@@ -362,8 +372,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		snap.Identity,
 		helloMsg.SessionID,
 		handle,
-		func(sessionID string) (*voiceproto.Session, func(), error) {
-			return h.buildSession(connCtx, snap, sessionID, voiceproto.SessionConfig{
+		func(sessionID string, snapBox *authSnapshotBox) (*voiceproto.Session, func(), error) {
+			return h.buildSession(connCtx, snap, snapBox, sessionID, voiceproto.SessionConfig{
 				SessionID:          sessionID,
 				IdleTimeout:        h.cfg.IdleTimeout,
 				Clock:              h.cfg.Clock,
@@ -385,6 +395,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr)
 		return
 	}
+	// Refresh the live AuthSnapshot on the SessionRecord so reconnects to an
+	// existing session_id propagate updated token expiry, session generation,
+	// and identity caveats into the per-session delegate dispatcher.
+	rec.SetAuthSnapshot(snap)
 	if prevSupersede != nil {
 		prevSupersede()
 	}
@@ -619,6 +633,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					select {
 					case commitCh <- m:
 					default:
+						rec.Session.DiscardActiveInput()
 						_ = writeText(voiceproto.SessionErrorMessage{
 							V:           voiceproto.ProtocolVersion,
 							Type:        voiceproto.TypeSessionError,

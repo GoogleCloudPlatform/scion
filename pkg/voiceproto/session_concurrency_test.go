@@ -175,6 +175,24 @@ func TestSession_PCM16BufferingCommitAndDiscard(t *testing.T) {
 	if sess.HasActiveInput() {
 		t.Fatal("activeInput should be cleared after buffer limit violation")
 	}
+
+	// 4. DiscardActiveInput zeroes and clears buffered PCM16 immediately.
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+		UtteranceID: "u_drop", StreamID: 4, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_drop", ""); err != nil {
+		t.Fatalf("HandleInputStart(drop): %v", err)
+	}
+	if err := sess.HandleInputFrame(AudioFrame{
+		Version: ProtocolVersion, Kind: FrameKindInput, StreamID: 4, Epoch: ready.Epoch, Sequence: 0,
+		Payload: []byte{0x99, 0x88, 0x77, 0x66},
+	}); err != nil {
+		t.Fatalf("HandleInputFrame(drop): %v", err)
+	}
+	sess.DiscardActiveInput()
+	if sess.HasActiveInput() {
+		t.Fatal("activeInput should be cleared after DiscardActiveInput")
+	}
 }
 
 func TestSession_SanitizesProviderErrorsInSessionError(t *testing.T) {

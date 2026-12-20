@@ -49,6 +49,30 @@ func (c *connHandle) triggerSupersede() {
 	})
 }
 
+// authSnapshotBox stores the latest live AuthSnapshot for a retained voice
+// session so per-session dispatchers observe refreshed token expiry, session
+// generation, and identity caveats across same-user reconnects.
+type authSnapshotBox struct {
+	mu   sync.RWMutex
+	snap AuthSnapshot
+}
+
+func newAuthSnapshotBox(snap AuthSnapshot) *authSnapshotBox {
+	return &authSnapshotBox{snap: snap}
+}
+
+func (b *authSnapshotBox) Get() AuthSnapshot {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.snap
+}
+
+func (b *authSnapshotBox) Set(snap AuthSnapshot) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snap = snap
+}
+
 // SessionRecord binds an in-memory voiceproto.Session to its owning user and
 // preserves the caller's live Identity verbatim for downstream authorization.
 type SessionRecord struct {
@@ -62,9 +86,26 @@ type SessionRecord struct {
 	// OnClose tears down per-session upstream provider connections and state.
 	OnClose func()
 
+	authSnap           *authSnapshotBox
 	replyMetaMu        sync.Mutex
 	replyIDByMsgID     map[string]string
 	senderAgentByMsgID map[string]string
+}
+
+// SetAuthSnapshot updates the live AuthSnapshot observed by the session's
+// dispatcher on reconnect.
+func (r *SessionRecord) SetAuthSnapshot(snap AuthSnapshot) {
+	if r.authSnap != nil {
+		r.authSnap.Set(snap)
+	}
+}
+
+// CurrentAuthSnapshot returns the latest AuthSnapshot bound to this session.
+func (r *SessionRecord) CurrentAuthSnapshot() AuthSnapshot {
+	if r.authSnap == nil {
+		return AuthSnapshot{UserID: r.OwnerUserID, Identity: r.Identity}
+	}
+	return r.authSnap.Get()
 }
 
 // TrackReplyMeta records the durable reply ID and sender agent ID for a
@@ -179,7 +220,7 @@ func (r *SessionRegistry) AttachOrCreate(
 	liveIdentity any,
 	requestedSessionID string,
 	conn *connHandle,
-	newSession func(sessionID string) (*voiceproto.Session, func(), error),
+	newSession func(sessionID string, snapBox *authSnapshotBox) (*voiceproto.Session, func(), error),
 ) (rec *SessionRecord, prevSupersede func(), err error) {
 	var closers []func()
 	defer func() {
@@ -215,9 +256,10 @@ func (r *SessionRegistry) AttachOrCreate(
 	sid := "vs_" + uuid.NewString()
 	r.mu.Unlock()
 
+	snapBox := newAuthSnapshotBox(AuthSnapshot{UserID: ownerUserID, Identity: liveIdentity})
 	// Construct per-session provider/dispatcher outside the registry lock so
 	// directory lookup or credential validation never blocks other users.
-	sess, onClose, createErr := newSession(sid)
+	sess, onClose, createErr := newSession(sid, snapBox)
 	if createErr != nil {
 		return nil, nil, createErr
 	}
@@ -231,6 +273,7 @@ func (r *SessionRegistry) AttachOrCreate(
 		ActiveConn:  conn,
 		CreatedAt:   now,
 		OnClose:     onClose,
+		authSnap:    snapBox,
 	}
 	r.bySessionID[sid] = rec
 	r.byUserID[ownerUserID] = append(r.byUserID[ownerUserID], rec)

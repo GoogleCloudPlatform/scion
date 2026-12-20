@@ -267,3 +267,62 @@ func TestResolveAuthorizedTarget_DeniedAmbiguousAndNoCrossProjectLeak(t *testing
 	assert.True(t, deniedMissing.Denied)
 	assert.Equal(t, deniedExisting.Reason, deniedMissing.Reason)
 }
+
+func TestListAuthorizedAgents_PaginatesBeyondFirstPage(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, proj, oldestAuthorized := seedUserProjectAgent(t, st, aliceID, "proj-paged", "oldest-authorized")
+
+	// Seed an unauthorized agent also older than the 200-row first page, plus
+	// 210 newer agents so oldestAuthorized falls past the first page boundary.
+	oldestUnauthorized := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "oldest-unauthorized",
+		Name:        "oldest-unauthorized",
+		ProjectID:   proj.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	require.NoError(t, st.CreateAgent(ctx, oldestUnauthorized))
+
+	for i := range 210 {
+		ag := &store.Agent{
+			ID:          uuid.NewString(),
+			Slug:        "filler-" + uuid.NewString()[:8],
+			Name:        "filler",
+			ProjectID:   proj.ID,
+			MessageMode: store.MessageModeDirect,
+		}
+		if i%2 == 0 {
+			ag.Slug = "filler-even-" + uuid.NewString()[:8]
+		}
+		require.NoError(t, st.CreateAgent(ctx, ag))
+	}
+
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+		authzFn: func(_ context.Context, _ principal.Identity, target *store.Agent) (bool, string) {
+			return target.ID == oldestAuthorized.ID, "denied"
+		},
+	}
+	h := NewHandlers(deps)
+	alice := testUserIdent{id: aliceID, role: "member"}
+
+	listed, err := h.ListAuthorizedAgents(ctx, alice)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, oldestAuthorized.ID, listed[0].Agent.ID)
+
+	resolved, err := h.ResolveAuthorizedTarget(ctx, alice, oldestAuthorized.Slug, proj.Slug)
+	require.NoError(t, err)
+	require.NotNil(t, resolved.Target)
+	assert.Equal(t, oldestAuthorized.ID, resolved.Target.Agent.ID)
+
+	denied, err := h.ResolveAuthorizedTarget(ctx, alice, oldestUnauthorized.Slug, proj.Slug)
+	require.NoError(t, err)
+	assert.True(t, denied.Denied)
+	assert.Nil(t, denied.Target)
+}

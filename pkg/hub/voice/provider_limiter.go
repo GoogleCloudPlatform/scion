@@ -88,17 +88,18 @@ func isLocalCueRef(refID, text string) bool {
 }
 
 // delegateDispatcher bridges voiceproto.Dispatcher to the Hub's live-authorized
-// personal delegate service via hubvoice.Deps, passing the caller's AuthSnapshot
-// verbatim on every Dispatch and Reconcile call.
+// personal delegate service via hubvoice.Deps, reading the session's current
+// AuthSnapshot dynamically on every Dispatch and Reconcile call so same-user
+// reconnects immediately reflect refreshed credentials and session caveats.
 type delegateDispatcher struct {
-	deps Deps
-	snap AuthSnapshot
+	deps     Deps
+	snapshot func() AuthSnapshot
 }
 
 func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
-	return d.deps.DispatchDelegate(ctx, d.snap, req)
+	return d.deps.DispatchDelegate(ctx, d.snapshot(), req)
 }
 
 func (d *delegateDispatcher) Reconcile(ctx context.Context, requestID string) (voiceproto.DispatchReceipt, error) {
-	return d.deps.ReconcileDelegate(ctx, d.snap, requestID)
+	return d.deps.ReconcileDelegate(ctx, d.snapshot(), requestID)
 }

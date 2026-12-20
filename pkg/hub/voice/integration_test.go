@@ -268,16 +268,17 @@ func (u intUserIdent) Role() string        { return "member" }
 func (u intUserIdent) ClientType() string  { return "web" }
 
 type integratedHubDeps struct {
-	st          store.Store
-	delegateH   *hubdelegate.Handlers
-	mu          sync.Mutex
-	enabled     bool
-	standing    map[string]StandingResult
-	allowed     map[string]map[string]bool // userID -> agentID -> bool
-	wakeSubs    map[string][]chan ReplyWake
-	unsubCount  atomic.Int32
-	dispatched  []*messages.StructuredMessage
-	dispatchErr error
+	st            store.Store
+	delegateH     *hubdelegate.Handlers
+	mu            sync.Mutex
+	enabled       bool
+	standing      map[string]StandingResult
+	allowed       map[string]map[string]bool // userID -> agentID -> bool
+	wakeSubs      map[string][]chan ReplyWake
+	unsubCount    atomic.Int32
+	dispatched    []*messages.StructuredMessage
+	dispatchSnaps []AuthSnapshot
+	dispatchErr   error
 }
 
 func newIntegratedHubDeps(t *testing.T) *integratedHubDeps {
@@ -403,12 +404,21 @@ func (d *integratedHubDeps) AdmitRequest(r *http.Request) AdmitResult {
 	if tok == "" {
 		return AdmitResult{Status: http.StatusUnauthorized, Code: "unauthorized"}
 	}
+	snap := AuthSnapshot{
+		UserID:   tok,
+		Identity: intUserIdent{id: tok},
+	}
+	if genHeader := r.Header.Get("X-Test-Session-Gen"); genHeader != "" {
+		snap.HasSessionGeneration = true
+		for _, ch := range genHeader {
+			if ch >= '0' && ch <= '9' {
+				snap.SessionGeneration = snap.SessionGeneration*10 + int64(ch-'0')
+			}
+		}
+	}
 	return AdmitResult{
-		Status: http.StatusOK,
-		Snapshot: AuthSnapshot{
-			UserID:   tok,
-			Identity: intUserIdent{id: tok},
-		},
+		Status:   http.StatusOK,
+		Snapshot: snap,
 	}
 }
 func (d *integratedHubDeps) RecheckStanding(_ context.Context, snap AuthSnapshot) StandingResult {
@@ -437,6 +447,9 @@ func (d *integratedHubDeps) ListAuthorizedDirectory(ctx context.Context, snap Au
 	return out, nil
 }
 func (d *integratedHubDeps) DispatchDelegate(ctx context.Context, snap AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	d.mu.Lock()
+	d.dispatchSnaps = append(d.dispatchSnaps, snap)
+	d.mu.Unlock()
 	if d.RecheckStanding(ctx, snap) != StandingAllowed {
 		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "revoked"}, nil
 	}
@@ -1037,4 +1050,76 @@ func TestIntegration_DelayedReplyReturnPathFencePresenceRevocationAndIsolation(t
 	require.Eventually(t, func() bool {
 		return h.Registry().SessionCountForUser(bobID) == 0
 	}, 2*time.Second, 20*time.Millisecond, "experiment-off session must be immediately evicted from SessionRegistry")
+}
+
+func TestIntegration_ReconnectRefreshesDispatcherAuthSnapshot(t *testing.T) {
+	mock := newMockGeminiServer(t)
+	hub := newIntegratedHubDeps(t)
+
+	aliceID := uuid.NewString()
+	_, _, agAlpha := seedIntEntity(t, hub.st, aliceID, "alpha", "agent-alpha")
+	hub.setAllowed(aliceID, agAlpha.ID, true)
+
+	pcmAlpha := []byte{0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0x01, 0x02}
+	mock.registerPCMRoute(pcmAlpha, mockRoute{targetHint: "agent-alpha", projectHint: "alpha", body: "ping alpha"})
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeGemini
+	cfg.MaxProviderTurnsPerMinute = 120
+	cfg.MaxProviderTurnsBurst = 30
+	cfg.Gemini = GeminiProviderConfig{
+		EndpointURL:             mock.wsURL(),
+		CredentialLookup:        gemini.StaticCredentialLookup("offline-test-key"),
+		AllowInsecureLoopbackWS: true,
+	}
+	h := NewHandler(hub, cfg)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	dialWithGen := func(sessionID, gen string) (*websocket.Conn, voiceproto.SessionReadyMessage) {
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/voice/ws"
+		hdr := http.Header{
+			"Authorization":      {"Bearer " + aliceID},
+			"X-Test-Session-Gen": {gen},
+		}
+		conn, resp, err := (&websocket.Dialer{Subprotocols: []string{SubprotocolV1}}).Dial(wsURL, hdr)
+		require.NoError(t, err)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		hello, err := voiceproto.MarshalMessage(voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			SessionID: sessionID, ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, hello))
+		_, raw, err := conn.ReadMessage()
+		require.NoError(t, err)
+		msg, err := voiceproto.UnmarshalMessage(raw)
+		require.NoError(t, err)
+		ready, ok := msg.(voiceproto.SessionReadyMessage)
+		require.True(t, ok, "expected session.ready, got %T", msg)
+		return conn, ready
+	}
+
+	// 1. Initial connection with session generation 1.
+	conn1, ready1 := dialWithGen("", "1")
+	sendPCMUtterance(t, conn1, ready1.Epoch, "u_gen1", 1, pcmAlpha, voiceproto.InputDispositionCommit)
+	_, _, _ = readUntilGeneratedPlaybackEnd(t, conn1, 3*time.Second)
+	_ = conn1.Close()
+
+	// 2. Same-user reconnect to retained session_id with refreshed session generation 2.
+	conn2, ready2 := dialWithGen(ready1.SessionID, "2")
+	defer func() { _ = conn2.Close() }()
+	assert.Equal(t, ready1.SessionID, ready2.SessionID)
+	assert.Greater(t, ready2.Epoch, ready1.Epoch)
+
+	sendPCMUtterance(t, conn2, ready2.Epoch, "u_gen2", 2, pcmAlpha, voiceproto.InputDispositionCommit)
+	_, _, _ = readUntilGeneratedPlaybackEnd(t, conn2, 3*time.Second)
+
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	require.Len(t, hub.dispatchSnaps, 2)
+	assert.Equal(t, int64(1), hub.dispatchSnaps[0].SessionGeneration)
+	assert.Equal(t, int64(2), hub.dispatchSnaps[1].SessionGeneration)
 }
