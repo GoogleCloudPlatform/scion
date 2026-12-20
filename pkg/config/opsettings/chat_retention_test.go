@@ -19,8 +19,32 @@ import (
 	"testing"
 )
 
-func TestParseChatRetentionDoc(t *testing.T) {
+func TestDefaultAndDisabledChatRetentionConfig(t *testing.T) {
 	def := DefaultChatRetentionConfig()
+	if !def.Enabled {
+		t.Errorf("DefaultChatRetentionConfig().Enabled = false, want true")
+	}
+	if def.MessagesRetentionDays != 90 {
+		t.Errorf("DefaultChatRetentionConfig().MessagesRetentionDays = %d, want 90", def.MessagesRetentionDays)
+	}
+	if def.DeletedConversationGraceDays != 30 {
+		t.Errorf("DefaultChatRetentionConfig().DeletedConversationGraceDays = %d, want 30", def.DeletedConversationGraceDays)
+	}
+
+	dis := DisabledChatRetentionConfig()
+	if dis.Enabled {
+		t.Errorf("DisabledChatRetentionConfig().Enabled = true, want false")
+	}
+	if dis.MessagesRetentionDays != 0 || dis.HasWindow() {
+		t.Errorf("DisabledChatRetentionConfig().MessagesRetentionDays = %d, want 0", dis.MessagesRetentionDays)
+	}
+	if dis.DeletedConversationGraceDays != ChatRetentionDefaultGraceDays {
+		t.Errorf("DisabledChatRetentionConfig().DeletedConversationGraceDays = %d, want %d", dis.DeletedConversationGraceDays, ChatRetentionDefaultGraceDays)
+	}
+}
+
+func TestParseChatRetentionDoc(t *testing.T) {
+	def := DisabledChatRetentionConfig()
 	tests := []struct {
 		name    string
 		doc     string
@@ -92,7 +116,10 @@ func TestParseChatRetentionDoc(t *testing.T) {
 func TestChatRetentionConfigSettingsRoundTrip(t *testing.T) {
 	for _, c := range []ChatRetentionConfig{
 		DefaultChatRetentionConfig(),
-		{Enabled: true, MessagesRetentionDays: 30, DeletedConversationGraceDays: 3, ChunkSize: 100, PauseMS: 10, TickBudgetSeconds: 5, TickIntervalMinutes: 2},
+		DisabledChatRetentionConfig(),
+		{Enabled: true, MessagesRetentionDays: 0, DeletedConversationGraceDays: 30, ChunkSize: 200, PauseMS: 500, TickBudgetSeconds: 30, TickIntervalMinutes: 10},
+		{Enabled: false, MessagesRetentionDays: 90, DeletedConversationGraceDays: 30, ChunkSize: 200, PauseMS: 500, TickBudgetSeconds: 30, TickIntervalMinutes: 10},
+		{Enabled: true, MessagesRetentionDays: 15, DeletedConversationGraceDays: 20, ChunkSize: 100, PauseMS: 10, TickBudgetSeconds: 5, TickIntervalMinutes: 2},
 	} {
 		doc, err := json.Marshal(c.Settings())
 		if err != nil {

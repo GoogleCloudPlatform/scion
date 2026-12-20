@@ -79,7 +79,7 @@ func TestAdminChatRetention_AdminRoundTrip(t *testing.T) {
 
 	rec := doRequestAsUser(t, srv, admin, http.MethodGet, chatRetentionAdminPath, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"enabled":false,"messages_retention_days":null,"deleted_conversation_grace_days":30,"sweep":{"chunk_size":200,"pause_ms":500,"tick_budget_seconds":30,"tick_interval_minutes":10},"last_applied_cutoff":null,"revision":0,"runs":[],"last_preview":null,"purged_since_preview":0}`, rec.Body.String())
+	assert.JSONEq(t, `{"enabled":true,"messages_retention_days":90,"deleted_conversation_grace_days":30,"sweep":{"chunk_size":200,"pause_ms":500,"tick_budget_seconds":30,"tick_interval_minutes":10},"last_applied_cutoff":null,"revision":0,"runs":[],"last_preview":null,"purged_since_preview":0}`, rec.Body.String())
 
 	got := decodeChatRetention(t, doRequestAsUser(t, srv, admin, http.MethodPut, chatRetentionAdminPath, map[string]any{
 		"enabled": true, "messages_retention_days": 30, "sweep": map[string]any{"chunk_size": 100}, "expected_revision": 0,
@@ -108,6 +108,14 @@ func TestAdminChatRetention_AdminRoundTrip(t *testing.T) {
 	assert.Equal(t, chatRetentionSweepJSON{ChunkSize: 200, PauseMS: 500, TickBudgetSeconds: 30, TickIntervalMinutes: 10}, got.Sweep)
 	assert.True(t, got.Enabled)
 	assert.Equal(t, 30, got.DeletedConversationGraceDays)
+	assert.Zero(t, srv.GetOperationalSettings().ChatRetention().MessagesRetentionDays, "keep-forever persists across reads")
+
+	// Explicit disable persists across reads.
+	got = decodeChatRetention(t, doRequestAsUser(t, srv, admin, http.MethodPut, chatRetentionAdminPath, map[string]any{
+		"enabled": false, "expected_revision": got.Revision,
+	}))
+	assert.False(t, got.Enabled)
+	assert.False(t, srv.GetOperationalSettings().ChatRetention().Enabled)
 
 	// The grace is set with the revision, and null resets it to 30 days.
 	got = decodeChatRetention(t, doRequestAsUser(t, srv, admin, http.MethodPut, chatRetentionAdminPath, map[string]any{
@@ -159,7 +167,8 @@ func TestAdminChatRetention_CASAndValidation(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "%v: %s", body, rec.Body.String())
 	}
 	assert.Equal(t, int64(0), srv.GetOperationalSettings().SectionRevision(opsettings.ChatRetentionSectionName), "nothing was stored")
-	assert.False(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.True(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.Equal(t, opsettings.ChatRetentionDefaultMessagesRetentionDays, srv.GetOperationalSettings().ChatRetention().MessagesRetentionDays)
 }
 
 // TestAdminChatRetention_MemberRefused: a hub member can neither read nor
@@ -168,9 +177,10 @@ func TestAdminChatRetention_MemberRefused(t *testing.T) {
 	srv, _, _, member := chatRetentionAdminServer(t, true)
 	rec := doRequestAsUser(t, srv, member, http.MethodGet, chatRetentionAdminPath, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	rec = doRequestAsUser(t, srv, member, http.MethodPut, chatRetentionAdminPath, map[string]any{"enabled": true, "expected_revision": 0})
+	rec = doRequestAsUser(t, srv, member, http.MethodPut, chatRetentionAdminPath, map[string]any{"enabled": false, "expected_revision": 0})
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.False(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.True(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.Equal(t, opsettings.ChatRetentionDefaultMessagesRetentionDays, srv.GetOperationalSettings().ChatRetention().MessagesRetentionDays)
 }
 
 // TestAdminChatRetention_TokenRefused: a user access token is refused on
@@ -182,14 +192,15 @@ func TestAdminChatRetention_TokenRefused(t *testing.T) {
 	for _, method := range []string{http.MethodPut, http.MethodGet} {
 		var body any
 		if method == http.MethodPut {
-			body = map[string]any{"enabled": true, "messages_retention_days": 7, "expected_revision": 0}
+			body = map[string]any{"enabled": false, "messages_retention_days": 7, "expected_revision": 0}
 		}
 		rec := doRequestWithToken(t, srv, key, method, chatRetentionAdminPath, body)
 		require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", method, rec.Body.String())
 		_, details := errorCodeAndDetails(t, rec)
 		require.Equal(t, "IRREVERSIBLE_CASCADE", details["reason"], "%s: %s", method, rec.Body.String())
 	}
-	assert.False(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.True(t, srv.GetOperationalSettings().ChatRetention().Enabled)
+	assert.Equal(t, opsettings.ChatRetentionDefaultMessagesRetentionDays, srv.GetOperationalSettings().ChatRetention().MessagesRetentionDays)
 }
 
 // TestAdminChatRetention_SaveIsAudited: a change writes a mutation audit
@@ -213,7 +224,7 @@ func TestAdminChatRetention_SaveIsAudited(t *testing.T) {
 	assert.Equal(t, "hub_setting_update", r.MutationType)
 	assert.Equal(t, "hub_setting", r.TargetType)
 	assert.Equal(t, admin.ID, r.ActorPrincipalID)
-	assert.Equal(t, "enabled=false,messages_retention_days=null,deleted_conversation_grace_days=30,chunk_size=200,pause_ms=500,tick_budget_seconds=30,tick_interval_minutes=10", r.BeforeSummary)
+	assert.Equal(t, "enabled=true,messages_retention_days=90,deleted_conversation_grace_days=30,chunk_size=200,pause_ms=500,tick_budget_seconds=30,tick_interval_minutes=10", r.BeforeSummary)
 	assert.Equal(t, "enabled=true,messages_retention_days=30,deleted_conversation_grace_days=30,chunk_size=200,pause_ms=500,tick_budget_seconds=30,tick_interval_minutes=10", r.AfterSummary)
 
 	decodeChatRetention(t, doRequestAsUser(t, srv, admin, http.MethodPut, chatRetentionAdminPath, map[string]any{

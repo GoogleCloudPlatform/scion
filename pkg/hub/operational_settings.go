@@ -3410,9 +3410,10 @@ func (o *OperationalSettings) FailedMessageRetentionDays() int {
 
 // ChatRetention returns the resolved chat retention settings (the
 // "chat_retention" section). It returns opsettings.DefaultChatRetentionConfig
-// (retention off, no window) when the section is absent, and fails closed
-// to the same disabled config when the stored document is unreadable or
-// holds an invalid value, so a bad document never purges anything.
+// (enabled, 90-day window, 30-day deleted-conversation grace) when the section
+// is absent, and fails closed to opsettings.DisabledChatRetentionConfig when
+// the stored document is unreadable or holds an invalid value, so a bad
+// document never purges anything.
 //
 // Hot-reloadable: reads from the DB-backed cache.
 func (o *OperationalSettings) ChatRetention() opsettings.ChatRetentionConfig {
@@ -3420,12 +3421,15 @@ func (o *OperationalSettings) ChatRetention() opsettings.ChatRetentionConfig {
 	defer o.mu.RUnlock()
 
 	state, ok := o.cache[opsettings.ChatRetentionSectionName]
-	if !ok || state.Malformed {
+	if !ok {
 		return opsettings.DefaultChatRetentionConfig()
+	}
+	if state.Malformed {
+		return opsettings.DisabledChatRetentionConfig()
 	}
 	cfg, err := opsettings.ParseChatRetentionDoc(state.Value)
 	if err != nil {
-		return opsettings.DefaultChatRetentionConfig()
+		return opsettings.DisabledChatRetentionConfig()
 	}
 	return cfg
 }

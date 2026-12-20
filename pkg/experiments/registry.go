@@ -314,9 +314,10 @@ const InboxDashboard = "web.inbox_dashboard"
 // off), the chat-retention sweeper, which purges nothing while it is off,
 // and the history "retention" marker. It has both layers: the hub checks it
 // in the settings handlers, the sweeper and the history handler; the web
-// layer only shows the settings panel and the history divider. Turning it
-// on deletes nothing until an admin also enables the sweep and sets a
-// window.
+// layer only shows the settings panel and the history divider. When no
+// chat_retention section is stored, it defaults to enabled with a 90-day
+// message window and 30-day deleted-conversation grace; deployments can
+// override the window or disable the sweep via PUT /api/v1/admin/chat-retention.
 const ChatRetention = "hub.chat_retention"
 
 // DecisionRetention gates opt-in retention purge for settled decisions
@@ -1424,7 +1425,7 @@ var compiled = []Experiment{
 	{
 		Name:        ChatRetention,
 		Title:       "Chat message retention",
-		Description: "Lets a hub admin bound how long chat history is kept, with one hub-wide age window: a background sweep hard-deletes messages older than the window, with their mentions, stars, reply metadata and attachment links, in small paced batches. Gates the Chat retention settings section and its admin API (404 while off), the sweep and the history marker (LayerServer) and the settings panel and history divider (LayerWeb). Turning it on deletes nothing until an admin also enables the sweep and sets a window; turning it off stops the sweep. Take a database backup before enabling.",
+		Description: "Lets a hub admin bound how long chat history is kept, with one hub-wide age window: a background sweep hard-deletes messages older than the window, with their mentions, stars, reply metadata and attachment links, in small paced batches. Gates the Chat retention settings section and its admin API (404 while off), the sweep and the history marker (LayerServer) and the settings panel and history divider (LayerWeb). Ships enabled by default with a 90-day window and 30-day deleted-conversation grace when unconfigured; deployments can override the window or set enabled=false via the admin API, and turning this experiment off stops the sweep.",
 		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
