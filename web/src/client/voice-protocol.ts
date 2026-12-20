@@ -287,7 +287,12 @@ export type SessionErrorCode =
   | 'credit_exceeded'
   | 'idle_timeout'
   | 'provider_error'
-  | 'speech_failed';
+  | 'speech_failed'
+  | 'session_not_found'
+  | 'policy_violation'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'experiment_disabled';
 
 export interface PlaybackCursor {
   playback_id?: string;

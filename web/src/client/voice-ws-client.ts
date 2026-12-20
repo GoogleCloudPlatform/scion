@@ -47,16 +47,23 @@ import {
   type PresenceState,
   type ServerVoiceMessage,
   type SessionCloseCode,
+  type SessionErrorCode,
   type SessionReadyMessage,
 } from './voice-protocol.js';
 import type { VoiceConnectionState, VoiceMicState } from './voice-events.js';
 
 export type { VoiceConnectionState };
 
+export interface VoiceCloseErrorContext {
+  readonly code: SessionErrorCode;
+  readonly preReady: boolean;
+}
+
 export interface VoiceCloseInfo {
   readonly code: number;
   readonly reason: string;
   readonly protocolCode?: SessionCloseCode | undefined;
+  readonly errorCode?: SessionErrorCode | undefined;
   readonly terminal: boolean;
   readonly userMessage: string;
 }
@@ -90,11 +97,65 @@ export function buildVoiceWebSocketUrl(origin?: string): string {
   return url.toString();
 }
 
-/** Classifies a WebSocket close code and optional protocol close code. */
+const POLICY_CLOSE_FALLBACK_MESSAGE = 'Voice connection closed by server policy.';
+const PROVIDER_UNCONFIGURED_MESSAGE =
+  'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.';
+const SESSION_NOT_FOUND_MESSAGE =
+  'Your previous voice session expired. Use the toolbar microphone to start a new session.';
+
+/** Maps a protocol session.error code to a safe, concise user-facing message without exposing raw server details. */
+export function formatSessionErrorMessage(
+  code: SessionErrorCode,
+  options: { readonly preReady?: boolean } = {}
+): string {
+  switch (code) {
+    case 'provider_error':
+      return options.preReady
+        ? PROVIDER_UNCONFIGURED_MESSAGE
+        : 'Voice provider encountered an error. Please try again.';
+    case 'session_not_found':
+      return SESSION_NOT_FOUND_MESSAGE;
+    case 'experiment_disabled':
+      return 'Voice Mode is currently disabled by your administrator.';
+    case 'forbidden':
+      return 'Voice Mode is unavailable for this account.';
+    case 'unauthorized':
+      return 'Your session expired or was revoked. Sign in again to use Voice Mode.';
+    case 'speech_failed':
+      return 'Unable to play the voice response. Check the text reply card instead.';
+    case 'idle_timeout':
+      return 'Voice session timed out while idle. Use the toolbar microphone to talk again.';
+    case 'policy_violation':
+      return POLICY_CLOSE_FALLBACK_MESSAGE;
+    case 'unsupported_version':
+      return 'Voice Mode protocol version is not supported by this server. Refresh the page and try again.';
+    case 'invalid_message':
+    case 'stale_epoch':
+    case 'stale_generation':
+    case 'not_reconciled':
+    case 'credit_exceeded':
+      return 'Voice session encountered a protocol error. Use the toolbar microphone to try again.';
+    default:
+      return 'Voice Mode encountered an error. Please try again.';
+  }
+}
+
+function parseKnownPolicyCloseReason(reason: string): SessionErrorCode | undefined {
+  switch (reason) {
+    case 'provider_error':
+    case 'session_not_found':
+      return reason;
+    default:
+      return undefined;
+  }
+}
+
+/** Classifies a WebSocket close code and optional protocol close or setup error context. */
 export function classifyVoiceClose(
   code: number,
   reason: string,
-  protocolCode?: SessionCloseCode
+  protocolCode?: SessionCloseCode,
+  errorContext?: VoiceCloseErrorContext
 ): VoiceCloseInfo {
   switch (code) {
     case 4401:
@@ -129,14 +190,37 @@ export function classifyVoiceClose(
         terminal: true,
         userMessage: 'Voice connection closed due to a protocol error.',
       };
-    case 1008:
+    case 1008: {
+      const effectiveErrorCode = errorContext?.code ?? parseKnownPolicyCloseReason(reason);
+      if (effectiveErrorCode === 'provider_error' && (errorContext?.preReady ?? true)) {
+        return {
+          code,
+          reason,
+          protocolCode,
+          errorCode: effectiveErrorCode,
+          terminal: true,
+          userMessage: PROVIDER_UNCONFIGURED_MESSAGE,
+        };
+      }
+      if (effectiveErrorCode === 'session_not_found') {
+        return {
+          code,
+          reason,
+          protocolCode,
+          errorCode: effectiveErrorCode,
+          terminal: false,
+          userMessage: SESSION_NOT_FOUND_MESSAGE,
+        };
+      }
       return {
         code,
         reason,
         protocolCode,
+        ...(effectiveErrorCode ? { errorCode: effectiveErrorCode } : {}),
         terminal: true,
-        userMessage: 'Voice connection closed by server policy.',
+        userMessage: POLICY_CLOSE_FALLBACK_MESSAGE,
       };
+    }
     case 1009:
       return {
         code,
@@ -213,6 +297,7 @@ export class VoiceWSClient {
   private activePlaybackGeneration = 0;
   private pendingCreditGrant = 0;
   private lastCloseProtocolCode: SessionCloseCode | undefined;
+  private lastFatalError: VoiceCloseErrorContext | undefined;
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
@@ -269,6 +354,7 @@ export class VoiceWSClient {
     }
 
     this.lastCloseProtocolCode = undefined;
+    this.lastFatalError = undefined;
     this.setState('connecting');
 
     const readyPromise = new Promise<SessionReadyMessage>((resolve, reject) => {
@@ -318,8 +404,18 @@ export class VoiceWSClient {
     socket.onclose = (event: CloseEvent) => {
       if (this.ws !== socket) return;
       this.ws = null;
-      const info = classifyVoiceClose(event.code, event.reason ?? '', this.lastCloseProtocolCode);
+      const info = classifyVoiceClose(
+        event.code,
+        event.reason ?? '',
+        this.lastCloseProtocolCode,
+        this.lastFatalError
+      );
       this.lastCloseProtocolCode = undefined;
+      this.lastFatalError = undefined;
+      if (info.errorCode === 'session_not_found') {
+        this.sessionId = null;
+        this.epoch = 0;
+      }
       this.pendingCreditGrant = 0;
       this.setState('disconnected');
       this.failPendingReady(new Error(info.userMessage));
@@ -351,6 +447,7 @@ export class VoiceWSClient {
       }
     }
     this.ws = null;
+    this.lastFatalError = undefined;
     this.pendingCreditGrant = 0;
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
@@ -555,6 +652,7 @@ export class VoiceWSClient {
       this.epoch = msg.epoch;
       this.negotiatedAudio = msg.audio;
       this.creditWindowFrames = msg.credit_window_frames;
+      this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;
       this.readyPromise = null;
@@ -573,8 +671,24 @@ export class VoiceWSClient {
     }
 
     // Drop stale-epoch messages once ready.
-    if (msg.epoch !== undefined && this.epoch >= 1 && msg.epoch !== this.epoch) {
+    if (
+      this.state === 'connected' &&
+      msg.epoch !== undefined &&
+      this.epoch >= 1 &&
+      msg.epoch !== this.epoch
+    ) {
       return;
+    }
+
+    if (msg.type === 'session.error') {
+      const preReady = this.state !== 'connected';
+      if (!msg.recoverable || preReady) {
+        this.lastFatalError = { code: msg.code, preReady };
+      }
+      if (msg.code === 'session_not_found') {
+        this.sessionId = null;
+        this.epoch = 0;
+      }
     }
 
     if (msg.type === 'playback.start') {

@@ -47,6 +47,7 @@ import {
 } from './voice-audio.js';
 import {
   VoiceWSClient,
+  formatSessionErrorMessage,
   type VoiceCloseInfo,
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
@@ -300,6 +301,7 @@ export class VoiceController {
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
 
     const token = ++this.captureToken;
+    const hadError = this.error !== null;
     this.error = null;
     this.acquiringMic = true;
     this.activeTrigger = trigger;
@@ -307,6 +309,8 @@ export class VoiceController {
     // Barge-in: flush active playback immediately on user activation.
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback(trigger === 'toggle' ? 'user_toggle_barge_in' : 'user_ptt_barge_in');
+    } else if (hadError) {
+      this.notify();
     }
 
     // 1. Acquire microphone locally first -> On device (no outbound frames yet).
@@ -637,7 +641,9 @@ export class VoiceController {
       case 'session.error':
         this.error = {
           kind: 'protocol',
-          message: msg.message,
+          message: formatSessionErrorMessage(msg.code, {
+            preReady: this.connectionState !== 'connected',
+          }),
           recoverable: msg.recoverable,
         };
         this.notify();

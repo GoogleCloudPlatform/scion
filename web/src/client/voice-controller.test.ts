@@ -900,4 +900,153 @@ describe('VoiceController', () => {
     }
     resetVoiceEventsStateForTests();
   });
+
+  it('preserves pre-ready epoch 0 setup error through handleTransportClose and ready rejection without leaking raw server details', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(controller);
+
+    // 1. Direct connect() path
+    const connectPromise = controller.connect();
+    sockets[0].onopen?.(new Event('open'));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'provider_error',
+        message: 'raw internal error: missing voice provider secret',
+        recoverable: false,
+      })
+    );
+    sockets[0].drop(1008, 'provider_error');
+    await connectPromise;
+
+    expect(controller.getState().error).toEqual({
+      kind: 'transport',
+      message:
+        'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.',
+      recoverable: false,
+    });
+    expect(controller.getState().error?.message).not.toBe(
+      'Voice connection closed by server policy.'
+    );
+    expect(controller.getState().error?.message).not.toContain('secret');
+
+    // 2. Push-to-talk beginCapture() path
+    const pttPromise = controller.beginPushToTalk();
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(2);
+    });
+    sockets[1].onopen?.(new Event('open'));
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'provider_error',
+        message: 'raw internal error: provider unconfigured',
+        recoverable: false,
+      })
+    );
+    sockets[1].drop(1008, 'provider_error');
+    await pttPromise;
+
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().error?.message).toBe(
+      'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.'
+    );
+  });
+
+  it('distinguishes stale/missing session from unconfigured provider, falls back on unknown 1008, and clears prior error on retry', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(controller);
+
+    // Connect once to establish a session, then drop transport.
+    const initial = controller.connect();
+    sockets[0].completeHandshake(1, 'vs_old_session');
+    await initial;
+    sockets[0].drop(1006, '');
+
+    // 1. Reconnect hits stale/missing session -> distinct safe message from unconfigured provider.
+    const staleAttempt = controller.connect();
+    sockets[1].onopen?.(new Event('open'));
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 0,
+        code: 'session_not_found',
+        message: 'session vs_old_session not found in hub registry',
+        recoverable: false,
+      })
+    );
+    sockets[1].drop(1008, 'session_not_found');
+    await staleAttempt;
+
+    const staleMessage = controller.getState().error?.message;
+    expect(staleMessage).toBe(
+      'Your previous voice session expired. Use the toolbar microphone to start a new session.'
+    );
+    expect(staleMessage).not.toBe(
+      'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.'
+    );
+    expect(staleMessage).not.toContain('vs_old_session');
+    expect(controller.getState().error?.recoverable).toBe(true);
+
+    // 2. Retry clears prior error immediately before handshake settles.
+    const observedErrors: Array<string | null> = [];
+    const unsub = controller.subscribe((s) => observedErrors.push(s.error?.message ?? null));
+    const retryPromise = controller.connect();
+    expect(controller.getState().error).toBeNull();
+    expect(observedErrors).toContain(null);
+
+    // Generic unknown 1008 close still falls back safely to the generic policy message.
+    sockets[2].onopen?.(new Event('open'));
+    sockets[2].drop(1008, 'unknown_server_reason');
+    await retryPromise;
+    expect(controller.getState().error).toEqual({
+      kind: 'transport',
+      message: 'Voice connection closed by server policy.',
+      recoverable: false,
+    });
+
+    // 3. Subsequent retry clears error on beginPushToTalk() and succeeds cleanly.
+    const recoverPromise = controller.beginPushToTalk();
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(4);
+    });
+    expect(controller.getState().error).toBeNull();
+    sockets[3].completeHandshake(1, 'vs_new_session');
+    await recoverPromise;
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().micState).toBe('sending');
+
+    unsub();
+    controller.endPushToTalk('release', 'commit');
+    resetVoiceEventsStateForTests();
+  });
 });
