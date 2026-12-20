@@ -2150,4 +2150,95 @@ describe('Admin integrations — remove and unregister dialog', () => {
       expect(navEvents).toEqual(['/admin/integrations/chat']);
     });
   });
+
+  it('shows normal error message without Force Remove on non-force 409 (e.g. concurrent build lock)', async () => {
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${parsed.pathname}${parsed.search}`);
+
+        if (method === 'DELETE' && parsed.pathname === '/api/v1/admin/integrations/telegram') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: 'conflict',
+                  message: 'a build is already in progress for this integration',
+                },
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: 'telegram',
+              platform: 'telegram',
+              self_managed: false,
+              deployment_mode: 'plugin',
+              disabled: false,
+              settings: {},
+              has_secrets: {},
+              status: { connected: true, health: 'healthy' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = 'telegram';
+    document.body.appendChild(el);
+    element = el;
+
+    const removeBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const dialog = () =>
+      el.shadowRoot?.querySelector('sl-dialog[data-dialog="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const confirmBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="confirm-remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const conflictAlert = () =>
+      el.shadowRoot?.querySelector('sl-alert[data-alert="remove-conflict"]') as
+        | HTMLElement
+        | undefined;
+    const errorAlert = () =>
+      el.shadowRoot?.querySelector('sl-alert[data-alert="remove-error"]') as
+        | HTMLElement
+        | undefined;
+
+    await vi.waitFor(() => {
+      expect(removeBtn()).toBeTruthy();
+    });
+    removeBtn()!.click();
+    await vi.waitFor(() => {
+      expect(dialog()!.hasAttribute('open')).toBe(true);
+    });
+
+    confirmBtn()!.click();
+    await vi.waitFor(() => {
+      expect(errorAlert()).toBeTruthy();
+    });
+    expect(errorAlert()!.textContent ?? '').toContain(
+      'a build is already in progress for this integration'
+    );
+    expect(conflictAlert()).toBeNull();
+    expect(confirmBtn()!.textContent?.trim()).toBe('Remove');
+    expect(calls).not.toContain('DELETE /api/v1/admin/integrations/telegram?force=true');
+  });
 });

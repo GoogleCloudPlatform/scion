@@ -4191,9 +4191,11 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
 	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
 	require.NoError(t, config.AddPluginToSettings("telegram", "~/.scion/scion-telegram.yaml"))
+	require.NoError(t, config.AddPluginToSettings("slack", "~/.scion/scion-slack.yaml"))
 
 	mgr := newMockIntegrationManager()
 	mgr.plugins["telegram"] = map[string]string{"config_file": "~/.scion/scion-telegram.yaml"}
+	mgr.plugins["slack"] = map[string]string{"config_file": "~/.scion/scion-slack.yaml"}
 
 	srv, st := testServer(t)
 	srv.pluginManager = mgr
@@ -4207,7 +4209,8 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	require.NoError(t, st.CreateProject(ctx, &store.Project{ID: projID, Name: "Force Proj", Slug: "force-proj"}))
 
 	// Create 1 active telegram conversation + 1 message + 1 chat_trigger_binding,
-	// plus 1 archived telegram conversation (should not count as active).
+	// plus 1 archived telegram conversation (should not count as active),
+	// plus 1 active sibling-surface (discord) conversation + message + trigger binding.
 	activeConvID := uuid.NewString()
 	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
 		ID:          activeConvID,
@@ -4248,7 +4251,42 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 		ArchivedAt:  &archivedAt,
 	}))
 
-	// Without force -> 409 Conflict describing bound state and force=true.
+	siblingConvID := uuid.NewString()
+	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
+		ID:          siblingConvID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "discord",
+		ExternalRef: "discord-chan-200",
+		DriftState:  "active",
+	}))
+	require.NoError(t, st.CreateMessage(ctx, &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		ConversationID: siblingConvID,
+		Sender:         "user:" + adminID,
+		SenderID:       adminID,
+		Recipient:      "group:" + siblingConvID,
+		RecipientID:    siblingConvID,
+		Msg:            "sibling discord history",
+		Type:           "instruction",
+	}))
+	require.NoError(t, st.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		ConversationID: siblingConvID,
+		BoundBy:        adminID,
+	}))
+
+	// Bound state on telegram and discord must NOT block deleting an unrelated
+	// integration (slack) without force.
+	slackReq := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/slack", nil)
+	slackReq = slackReq.WithContext(integSessionContext(slackReq.Context(), admin))
+	slackRR := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(slackRR, slackReq)
+	require.Equal(t, http.StatusOK, slackRR.Code, slackRR.Body.String())
+
+	// Without force -> 409 Conflict describing only telegram's bound state (not discord's).
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
 	req = req.WithContext(integSessionContext(req.Context(), admin))
 	rr := httptest.NewRecorder()
@@ -4273,7 +4311,7 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.False(t, mgr.HasPlugin("broker", "telegram"))
 
-	// Bound conversation, message, and trigger binding are preserved readable.
+	// Bound telegram conversation, message, and trigger binding are preserved readable.
 	gotConv, err := st.GetConversation(ctx, activeConvID)
 	require.NoError(t, err)
 	assert.Equal(t, "telegram", gotConv.Surface)
@@ -4284,6 +4322,18 @@ func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
 	gotBinding, err := st.GetChatTriggerBindingByConversation(ctx, activeConvID)
 	require.NoError(t, err)
 	assert.Equal(t, activeConvID, gotBinding.ConversationID)
+
+	// Sibling-surface (discord) conversation, message, and trigger binding survive untouched.
+	gotSiblingConv, err := st.GetConversation(ctx, siblingConvID)
+	require.NoError(t, err)
+	assert.Equal(t, "discord", gotSiblingConv.Surface)
+	siblingMsgs, err := st.ListMessages(ctx, store.MessageFilter{ConversationID: siblingConvID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, siblingMsgs.Items, 1)
+	assert.Equal(t, "sibling discord history", siblingMsgs.Items[0].Msg)
+	gotSiblingBinding, err := st.GetChatTriggerBindingByConversation(ctx, siblingConvID)
+	require.NoError(t, err)
+	assert.Equal(t, siblingConvID, gotSiblingBinding.ConversationID)
 
 	// Audit record notes force=true.
 	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{

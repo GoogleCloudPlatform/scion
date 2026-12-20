@@ -1399,33 +1399,39 @@ export class ScionAdminIntegrationsChat extends LitElement {
         { method: 'DELETE' }
       );
       if (res.status === 409) {
-        let activeConversations = 0;
-        let triggerBindings = 0;
-        let message =
-          'Active bound chat state exists for this integration. Confirm force removal to proceed while preserving chat history and trigger bindings.';
-        try {
-          const payload = (await res.json()) as {
-            error?: {
-              message?: string;
-              details?: {
-                active_conversations?: number;
-                trigger_bindings?: number;
-              };
+        interface ConflictPayload {
+          error?: {
+            message?: string;
+            details?: {
+              active_conversations?: number;
+              trigger_bindings?: number;
+              force_required?: boolean;
             };
           };
-          if (payload.error?.message) {
-            message = payload.error.message;
-          }
-          if (typeof payload.error?.details?.active_conversations === 'number') {
-            activeConversations = payload.error.details.active_conversations;
-          }
-          if (typeof payload.error?.details?.trigger_bindings === 'number') {
-            triggerBindings = payload.error.details.trigger_bindings;
-          }
-        } catch {
-          // Use fallback conflict copy if response is not JSON.
         }
-        this.removeConflict = { activeConversations, triggerBindings, message };
+        let payload: ConflictPayload | null = null;
+        try {
+          payload = (await res.json()) as ConflictPayload;
+        } catch {
+          payload = null;
+        }
+        if (payload?.error?.details?.force_required === true) {
+          const activeConversations =
+            typeof payload.error.details.active_conversations === 'number'
+              ? payload.error.details.active_conversations
+              : 0;
+          const triggerBindings =
+            typeof payload.error.details.trigger_bindings === 'number'
+              ? payload.error.details.trigger_bindings
+              : 0;
+          const message =
+            payload.error.message ||
+            'Active bound chat state exists for this integration. Confirm force removal to proceed while preserving chat history and trigger bindings.';
+          this.removeConflict = { activeConversations, triggerBindings, message };
+          return;
+        }
+        this.removeConflict = null;
+        this.removeError = payload?.error?.message || `Failed to ${verb} integration`;
         return;
       }
       if (!res.ok) {
