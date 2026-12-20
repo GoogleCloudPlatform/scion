@@ -1,0 +1,614 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gemini
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+// Compile-time check that Adapter satisfies the frozen v1 voiceproto.Provider boundary.
+var _ voiceproto.Provider = (*Adapter)(nil)
+
+// AdapterStats exposes thread-safe counters for observability and offline verification.
+type AdapterStats struct {
+	SuppressedPreambles  int
+	WaitingCuesEmitted   int
+	InvariantOverrides   int
+	ToolCallsReceived    int
+	DelayedRepliesSpoken int
+}
+
+// Adapter implements voiceproto.Provider against the Gemini Live
+// BidiGenerateContent WebSocket API in turn-based mode.
+type Adapter struct {
+	cfg    Config
+	dialer *websocket.Dialer
+
+	// turnMu serializes WebSocket lifecycle and turn-based wire exchanges so
+	// concurrent callers never interleave reads/writes on the connection.
+	turnMu sync.Mutex
+	conn   *websocket.Conn
+	closed bool
+
+	// stateMu guards audioCache and stats independently so SynthesizeSpeech
+	// cache hits and Stats reads do not block on wire I/O.
+	stateMu    sync.Mutex
+	audioCache map[string][]byte
+	stats      AdapterStats
+}
+
+// NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
+// No network connection is opened until Connect or the first provider call.
+func NewAdapter(cfg Config) (*Adapter, error) {
+	norm, err := cfg.normalized()
+	if err != nil {
+		return nil, err
+	}
+	return &Adapter{
+		cfg: norm,
+		dialer: &websocket.Dialer{
+			HandshakeTimeout: norm.TurnTimeout,
+		},
+		audioCache: make(map[string][]byte),
+	}, nil
+}
+
+// Stats returns a point-in-time snapshot of adapter counters.
+func (a *Adapter) Stats() AdapterStats {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	return a.stats
+}
+
+// Connect resolves server-side credentials (failing closed if missing),
+// dials the Gemini Live WebSocket endpoint using header auth, and completes
+// the BidiGenerateContent setup handshake.
+func (a *Adapter) Connect(ctx context.Context) error {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	return a.ensureConnectedLocked(ctx)
+}
+
+// Close closes any active Gemini Live WebSocket connection and marks the
+// adapter closed.
+func (a *Adapter) Close() error {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	a.closed = true
+	if a.conn == nil {
+		return nil
+	}
+	err := a.conn.Close()
+	a.conn = nil
+	return err
+}
+
+// PlanUtterance sends a committed user utterance turn to Gemini Live and waits
+// for either a send_agent_message tool call or an unmuted direct reply.
+//
+// Quiet routing: any pre-outcome audio or transcript emitted before a toolCall
+// is buffered and discarded so the assistant never states or implies a send
+// succeeded prior to a Hub receipt. When WaitingCueEnabled is set, a short
+// non-verbal PCM16 waiting cue is emitted via OnWaitingCue.
+//
+// Unmuted clarification: when the turn completes without a tool call (e.g.
+// asking the user to disambiguate multiple agents), all buffered audio and
+// transcript chunks are preserved unmuted and cached for SynthesizeSpeech.
+func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	if strings.TrimSpace(req.Transcript) == "" {
+		return voiceproto.ProviderPlan{}, errors.New("gemini live: utterance transcript is required")
+	}
+
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+
+	if err := a.ensureConnectedLocked(ctx); err != nil {
+		return voiceproto.ProviderPlan{}, err
+	}
+
+	userText := req.Transcript
+	if req.ActiveView != "" {
+		userText = fmt.Sprintf("[active_view=%s] %s", req.ActiveView, req.Transcript)
+	}
+	turnMsg := clientContentEnvelope{
+		ClientContent: clientContentPayload{
+			Turns: []wireContent{
+				{
+					Role:  "user",
+					Parts: []wirePart{{Text: userText}},
+				},
+			},
+			TurnComplete: true,
+		},
+	}
+	if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
+		return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send utterance: %w", err)
+	}
+
+	var audioBuf bytes.Buffer
+	var transcriptParts []string
+
+	for {
+		env, err := a.readEnvelopeLocked(ctx)
+		if err != nil {
+			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: read plan response: %w", err)
+		}
+		if env.GoAway != nil {
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{}, errors.New("gemini live: server sent goAway during utterance planning")
+		}
+
+		// Buffer pre-outcome audio and transcript chunks until we know whether
+		// this turn routes to a tool call or resolves as an unmuted direct reply.
+		if env.ServerContent != nil {
+			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
+		}
+
+		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
+			if err != nil {
+				return voiceproto.ProviderPlan{}, err
+			}
+
+			// Quiet routing: discard any buffered pre-tool-call speech/captions.
+			suppressed := audioBuf.Len() > 0 || len(transcriptParts) > 0
+			audioBuf.Reset()
+			transcriptParts = nil
+
+			a.stateMu.Lock()
+			a.stats.ToolCallsReceived++
+			if suppressed {
+				a.stats.SuppressedPreambles++
+			}
+			a.stateMu.Unlock()
+
+			call := &voiceproto.ProviderToolCall{
+				ProviderToolCallID: fc.ID,
+				RequestID:          req.RequestID,
+				TargetHint:         stringArg(fc.Args, "target_hint"),
+				ProjectHint:        stringArg(fc.Args, "project_hint"),
+				Body:               stringArg(fc.Args, "body"),
+			}
+			if call.Body == "" {
+				call.Body = req.Transcript
+			}
+
+			// Optional short non-verbal waiting cue (never verbalizes a send claim).
+			if a.cfg.WaitingCueEnabled {
+				cuePCM := GenerateWaitingCuePCM(a.cfg.AudioFormat)
+				a.stateMu.Lock()
+				a.stats.WaitingCuesEmitted++
+				a.stateMu.Unlock()
+				if a.cfg.OnWaitingCue != nil {
+					a.cfg.OnWaitingCue(ctx, call.RequestID, cuePCM)
+				}
+			}
+
+			return voiceproto.ProviderPlan{ToolCall: call}, nil
+		}
+
+		if env.ServerContent != nil && env.ServerContent.TurnComplete {
+			// Unmuted direct reply / ambiguous clarification: preserve buffered audio & text.
+			replyText := strings.TrimSpace(strings.Join(transcriptParts, " "))
+			if req.UtteranceID != "" {
+				if audioBuf.Len() > 0 {
+					a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
+				} else if replyText != "" {
+					a.putCachedAudio(req.UtteranceID, fallbackPCMBytes(a.cfg.AudioFormat, 4))
+				}
+			}
+			return voiceproto.ProviderPlan{DirectReply: replyText}, nil
+		}
+	}
+}
+
+// RespondToReceipt delivers the Hub's authoritative ToolResultMessage back to
+// Gemini Live as a toolResponse bound to providerToolCallID, collects the
+// spoken response, and enforces the hard receipt invariant before returning.
+func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	if strings.TrimSpace(providerToolCallID) == "" {
+		return voiceproto.SpokenResponse{}, errors.New("gemini live: provider_tool_call_id is required")
+	}
+	if err := receipt.Validate(); err != nil {
+		return voiceproto.SpokenResponse{}, fmt.Errorf("gemini live: invalid tool receipt: %w", err)
+	}
+
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+
+	if err := a.ensureConnectedLocked(ctx); err != nil {
+		return voiceproto.SpokenResponse{}, err
+	}
+
+	respMsg := toolResponseEnvelope{
+		ToolResponse: toolResponsePayload{
+			FunctionResponses: []wireFunctionResponse{
+				{
+					ID:       providerToolCallID,
+					Name:     sendAgentMessageToolName,
+					Response: buildToolResponseMap(receipt),
+				},
+			},
+		},
+	}
+	if err := a.writeJSONLocked(ctx, respMsg); err != nil {
+		return voiceproto.SpokenResponse{}, fmt.Errorf("gemini live: send toolResponse: %w", err)
+	}
+
+	var audioBuf bytes.Buffer
+	var transcriptParts []string
+
+	for {
+		env, err := a.readEnvelopeLocked(ctx)
+		if err != nil {
+			return voiceproto.SpokenResponse{}, fmt.Errorf("gemini live: read receipt response: %w", err)
+		}
+		if env.GoAway != nil {
+			a.resetConnLocked()
+			return voiceproto.SpokenResponse{}, errors.New("gemini live: server sent goAway during receipt response")
+		}
+		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			return voiceproto.SpokenResponse{}, fmt.Errorf("%w: during receipt response", ErrUnexpectedToolCall)
+		}
+		if env.ServerContent != nil {
+			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
+			if env.ServerContent.TurnComplete {
+				break
+			}
+		}
+	}
+
+	rawText := strings.TrimSpace(strings.Join(transcriptParts, " "))
+	safeText, overridden := EnforceReceiptInvariant(receipt, rawText)
+	if overridden {
+		a.stateMu.Lock()
+		a.stats.InvariantOverrides++
+		a.stateMu.Unlock()
+		// Discard non-compliant provider audio so spoken audio never contradicts
+		// the safe receipt caption, and cache deterministic fallback PCM for
+		// the immediately following SynthesizeSpeech call.
+		const fallbackFrames = 6
+		a.putCachedAudio(receipt.RequestID, fallbackPCMBytes(a.cfg.AudioFormat, fallbackFrames))
+		return voiceproto.SpokenResponse{
+			Text:       safeText,
+			FrameCount: fallbackFrames,
+		}, nil
+	}
+
+	frameCount := 6
+	if audioBuf.Len() > 0 {
+		rawPCM := audioBuf.Bytes()
+		a.putCachedAudio(receipt.RequestID, rawPCM)
+		if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
+			frameCount = (len(rawPCM) + bpf - 1) / bpf
+			if frameCount < 1 {
+				frameCount = 1
+			}
+		}
+	} else {
+		a.putCachedAudio(receipt.RequestID, fallbackPCMBytes(a.cfg.AudioFormat, frameCount))
+	}
+
+	return voiceproto.SpokenResponse{
+		Text:       safeText,
+		FrameCount: frameCount,
+	}, nil
+}
+
+// SynthesizeSpeech returns framed PCM16 audio for refID.
+//   - If provider audio was already produced during PlanUtterance or RespondToReceipt
+//     for refID, it returns those framed bytes directly without another round-trip.
+//   - If refID/text represents a non-verbal cue, it returns a deterministic
+//     non-verbal chime frame locally with zero tool or network calls.
+//   - Otherwise (e.g. a delayed agent reply), it requests turn-based speech
+//     synthesis over Gemini Live while forbidding any tool calls.
+func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
+	if err := format.Validate(); err != nil {
+		return nil, fmt.Errorf("gemini live: invalid audio format: %w", err)
+	}
+
+	// 1. Non-verbal cues are generated locally with zero provider round-trips.
+	if isCueRequest(refID, text) {
+		return [][]byte{GenerateWaitingCuePCM(format)}, nil
+	}
+
+	// 2. Return cached provider audio produced during PlanUtterance or RespondToReceipt.
+	if cached, ok := a.takeCachedAudio(refID); ok {
+		return framePCM16(cached, format, frameCount), nil
+	}
+
+	// 3. Delayed reply or standalone speech synthesis over Gemini Live.
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("gemini live: synthesis text is required")
+	}
+
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+
+	if err := a.ensureConnectedLocked(ctx); err != nil {
+		return nil, err
+	}
+
+	prompt := fmt.Sprintf("[SPEAK_DELAYED_REPLY ref_id=%s] Speak this attributed reply clearly and concisely without calling any tools: %s", refID, text)
+	turnMsg := clientContentEnvelope{
+		ClientContent: clientContentPayload{
+			Turns: []wireContent{
+				{
+					Role:  "user",
+					Parts: []wirePart{{Text: prompt}},
+				},
+			},
+			TurnComplete: true,
+		},
+	}
+	if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
+		return nil, fmt.Errorf("gemini live: send synthesis turn: %w", err)
+	}
+
+	var audioBuf bytes.Buffer
+	for {
+		env, err := a.readEnvelopeLocked(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("gemini live: read synthesis response: %w", err)
+		}
+		if env.GoAway != nil {
+			a.resetConnLocked()
+			return nil, errors.New("gemini live: server sent goAway during speech synthesis")
+		}
+		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			return nil, ErrUnexpectedToolCall
+		}
+		if env.ServerContent != nil {
+			appendServerContent(env.ServerContent, &audioBuf, nil)
+			if env.ServerContent.TurnComplete {
+				break
+			}
+		}
+	}
+
+	a.stateMu.Lock()
+	a.stats.DelayedRepliesSpoken++
+	a.stateMu.Unlock()
+
+	if audioBuf.Len() == 0 {
+		return nil, errors.New("gemini live: provider returned zero audio bytes for speech synthesis")
+	}
+	return framePCM16(audioBuf.Bytes(), format, frameCount), nil
+}
+
+// --- Internal helpers (caller must hold a.turnMu) ---
+
+func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
+	if a.closed {
+		return errors.New("gemini live: adapter is closed")
+	}
+	if a.conn != nil {
+		return nil
+	}
+
+	secret, err := a.cfg.resolveCredential(ctx)
+	if err != nil {
+		return err
+	}
+
+	headers := http.Header{}
+	headers.Set("x-goog-api-key", secret)
+
+	dialCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
+	defer cancel()
+
+	conn, resp, err := a.dialer.DialContext(dialCtx, a.cfg.EndpointURL, headers)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("gemini live: dial endpoint: %s", redactSecret(err.Error(), secret))
+	}
+
+	a.conn = conn
+
+	// Send BidiGenerateContent setup frame and wait for setupComplete.
+	if err := a.writeJSONLocked(ctx, buildSetupEnvelope(a.cfg)); err != nil {
+		a.resetConnLocked()
+		return fmt.Errorf("gemini live: send setup: %s", redactSecret(err.Error(), secret))
+	}
+
+	env, err := a.readEnvelopeLocked(ctx)
+	if err != nil {
+		a.resetConnLocked()
+		return fmt.Errorf("gemini live: read setupComplete: %s", redactSecret(err.Error(), secret))
+	}
+	if env.SetupComplete == nil {
+		a.resetConnLocked()
+		return errors.New("gemini live: expected setupComplete after setup handshake")
+	}
+	return nil
+}
+
+func (a *Adapter) resetConnLocked() {
+	if a.conn != nil {
+		_ = a.conn.Close()
+		a.conn = nil
+	}
+}
+
+func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
+	if a.conn == nil {
+		return errors.New("connection is not open")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := a.effectiveDeadline(ctx)
+	if err := a.conn.SetWriteDeadline(deadline); err != nil {
+		a.resetConnLocked()
+		return err
+	}
+	stopWatch := a.watchContextCancel(ctx, a.conn)
+	err := a.conn.WriteJSON(payload)
+	stopWatch()
+	if err != nil {
+		a.resetConnLocked()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
+}
+
+func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error) {
+	if a.conn == nil {
+		return serverEnvelope{}, errors.New("connection is not open")
+	}
+	if err := ctx.Err(); err != nil {
+		return serverEnvelope{}, err
+	}
+	deadline := a.effectiveDeadline(ctx)
+	if err := a.conn.SetReadDeadline(deadline); err != nil {
+		a.resetConnLocked()
+		return serverEnvelope{}, err
+	}
+	stopWatch := a.watchContextCancel(ctx, a.conn)
+	var env serverEnvelope
+	err := a.conn.ReadJSON(&env)
+	stopWatch()
+	if err != nil {
+		a.resetConnLocked()
+		if ctx.Err() != nil {
+			return serverEnvelope{}, ctx.Err()
+		}
+		return serverEnvelope{}, err
+	}
+	return env, nil
+}
+
+func (a *Adapter) effectiveDeadline(ctx context.Context) time.Time {
+	d := time.Now().Add(a.cfg.TurnTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(d) {
+		return ctxDeadline
+	}
+	return d
+}
+
+// watchContextCancel forces any blocked ReadJSON/WriteJSON to unblock promptly
+// if ctx is cancelled, and cleanly joins the watcher goroutine before returning.
+func (a *Adapter) watchContextCancel(ctx context.Context, conn *websocket.Conn) func() {
+	if ctx.Done() == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			_ = conn.SetReadDeadline(time.Now())
+			_ = conn.SetWriteDeadline(time.Now())
+		case <-done:
+		}
+	}()
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
+	if refID == "" || len(pcm) == 0 {
+		return
+	}
+	cp := make([]byte, len(pcm))
+	copy(cp, pcm)
+	a.stateMu.Lock()
+	a.audioCache[refID] = cp
+	a.stateMu.Unlock()
+}
+
+func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
+	if refID == "" {
+		return nil, false
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	pcm, ok := a.audioCache[refID]
+	if ok {
+		delete(a.audioCache, refID)
+	}
+	return pcm, ok
+}
+
+func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, transcriptParts *[]string) {
+	if sc == nil {
+		return
+	}
+	if sc.OutputTranscription != nil {
+		if t := strings.TrimSpace(sc.OutputTranscription.Text); t != "" && transcriptParts != nil {
+			*transcriptParts = append(*transcriptParts, t)
+		}
+	}
+	if sc.ModelTurn == nil {
+		return
+	}
+	for _, p := range sc.ModelTurn.Parts {
+		if p.Text != "" && transcriptParts != nil && sc.OutputTranscription == nil {
+			if t := strings.TrimSpace(p.Text); t != "" {
+				*transcriptParts = append(*transcriptParts, t)
+			}
+		}
+		if p.InlineData != nil && p.InlineData.Data != "" && audioBuf != nil {
+			if decoded, err := base64.StdEncoding.DecodeString(p.InlineData.Data); err == nil {
+				_, _ = audioBuf.Write(decoded)
+			}
+		}
+	}
+}
+
+func extractSendToolCall(calls []wireFunctionCall) (wireFunctionCall, error) {
+	for _, fc := range calls {
+		if fc.Name == sendAgentMessageToolName {
+			if strings.TrimSpace(fc.ID) == "" {
+				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
+			}
+			return fc, nil
+		}
+	}
+	return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", calls[0].Name)
+}
+
+func isCueRequest(refID, text string) bool {
+	if strings.EqualFold(strings.TrimSpace(text), "cue") {
+		return true
+	}
+	for _, prefix := range []string{"arrival_cue_", "queued_cue_", "return_catchup_cue", "waiting_cue_"} {
+		if strings.HasPrefix(refID, prefix) {
+			return true
+		}
+	}
+	return false
+}
