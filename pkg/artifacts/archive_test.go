@@ -275,6 +275,7 @@ func TestArchiveRoundTripBundle(t *testing.T) {
 		"Referrer-Policy":         "no-referrer",
 		"Cache-Control":           "private, no-cache",
 		"Content-Security-Policy": fileCSP,
+		"Permissions-Policy":      artifactPermissionsPolicy,
 	} {
 		if got := h.Get(k); got != v {
 			t.Errorf("%s = %q, want %q", k, got, v)

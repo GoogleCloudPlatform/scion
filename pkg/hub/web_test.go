@@ -786,6 +786,111 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
+type fakeVoiceAccessSettings struct {
+	voiceEnabled bool
+}
+
+func (f *fakeVoiceAccessSettings) AdminEmails() []string          { return nil }
+func (f *fakeVoiceAccessSettings) AuthorizedDomains() []string    { return nil }
+func (f *fakeVoiceAccessSettings) UserAccessMode() string         { return "open" }
+func (f *fakeVoiceAccessSettings) DefaultUserRole() string        { return "member" }
+func (f *fakeVoiceAccessSettings) CustomDefaultRoleEnabled() bool { return false }
+func (f *fakeVoiceAccessSettings) experimentEnabled(name string) bool {
+	return name == voiceModeExperimentName && f.voiceEnabled
+}
+
+func TestVoiceModePermissionsPolicy(t *testing.T) {
+	newVoiceWebServer := func(t *testing.T, provider AccessSettingsProvider) (*WebServer, []*http.Cookie) {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "main.js"), []byte("console.log('ok');"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "favicon.ico"), []byte("ico"), 0o644))
+
+		ws := newDevAuthWebServer(t, func(cfg *WebServerConfig) {
+			cfg.AssetsDir = dir
+		})
+		if provider != nil {
+			ws.SetAccessSettingsProvider(provider)
+		}
+		ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}), func(ctx context.Context) error { return nil })
+		cookies := devSignIn(t, ws)
+		return ws, cookies
+	}
+
+	doReq := func(handler http.Handler, path string, cookies []*http.Cookie, headers map[string]string) *http.Response {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Result()
+	}
+
+	t.Run("experiment off keeps microphone=() everywhere", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, &fakeVoiceAccessSettings{voiceEnabled: false})
+		h := ws.Handler()
+
+		for _, path := range []string{"/", "/chat", "/voice", "/voice?voice_mode=1", "/login", "/invite", "/onboarding", "/assets/main.js", "/favicon.ico", "/api/v1/health"} {
+			resp := doReq(h, path, cookies, map[string]string{"X-Voice-Mode": "1"})
+			assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+			assert.Equal(t, "DENY", resp.Header.Get("X-Frame-Options"), "GET %s", path)
+		}
+	})
+
+	t.Run("nil access settings provider fails closed", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, nil)
+		resp := doReq(ws.Handler(), "/voice", cookies, nil)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"))
+		assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"))
+	})
+
+	t.Run("experiment on allows microphone=(self) only on authenticated non-pre-auth SPA shells", func(t *testing.T) {
+		ws, cookies := newVoiceWebServer(t, &fakeVoiceAccessSettings{voiceEnabled: true})
+		h := ws.Handler()
+
+		// Authenticated app-shell HTML documents get microphone=(self) and no-store.
+		for _, path := range []string{"/", "/chat", "/voice", "/projects/proj-1", "/terminals"} {
+			resp := doReq(h, path, cookies, nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, "GET %s", path)
+			assert.Equal(t, webVoicePermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+			assert.Equal(t, perUserPageCacheControl, resp.Header.Get("Cache-Control"), "GET %s", path)
+			assert.Equal(t, "DENY", resp.Header.Get("X-Frame-Options"), "GET %s", path)
+			csp := resp.Header.Get("Content-Security-Policy")
+			assert.Contains(t, csp, "default-src 'self'", "GET %s", path)
+			assert.Contains(t, csp, "script-src 'self'", "GET %s", path)
+			assert.NotContains(t, csp, "'unsafe-eval'", "GET %s", path)
+		}
+
+		// Pre-auth / setup SPA routes stay microphone=() even when signed in.
+		for _, path := range []string{"/login", "/invite", "/onboarding"} {
+			respAuth := doReq(h, path, cookies, nil)
+			assert.Equal(t, webPermissionsPolicy, respAuth.Header.Get("Permissions-Policy"), "authed GET %s", path)
+			respAnon := doReq(h, path, nil, nil)
+			assert.Equal(t, webPermissionsPolicy, respAnon.Header.Get("Permissions-Policy"), "anon GET %s", path)
+		}
+
+		// Unauthenticated requests to app-shell routes stay microphone=().
+		respAnonVoice := doReq(h, "/voice", nil, nil)
+		assert.Equal(t, webPermissionsPolicy, respAnonVoice.Header.Get("Permissions-Policy"))
+
+		// Static assets, root files, healthz, and API routes stay microphone=().
+		for _, path := range []string{"/assets/main.js", "/favicon.ico", "/healthz", "/api/v1/health"} {
+			resp := doReq(h, path, cookies, nil)
+			assert.Equal(t, webPermissionsPolicy, resp.Header.Get("Permissions-Policy"), "GET %s", path)
+		}
+	})
+}
+
 func TestWebHealthz(t *testing.T) {
 	ws := newTestWebServer(t, WebServerConfig{
 		AssetsDir: "/tmp/test-assets",

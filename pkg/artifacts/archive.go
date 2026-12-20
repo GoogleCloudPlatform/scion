@@ -474,6 +474,7 @@ func setArchiveFileHeaders(h http.Header, etag string) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("Content-Security-Policy", fileCSP)
+	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	h.Set("ETag", etag)
 }
 

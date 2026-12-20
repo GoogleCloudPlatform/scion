@@ -69,6 +69,9 @@ func TestMarkdownViewHandler(t *testing.T) {
 			if want := markdownViewCSP("hub.example.com", capability, nonce); csp != want {
 				t.Errorf("CSP = %q, want %q", csp, want)
 			}
+			if got := rec.Header().Get("Permissions-Policy"); got != artifactPermissionsPolicy {
+				t.Errorf("Permissions-Policy = %q, want %q", got, artifactPermissionsPolicy)
+			}
 			body := rec.Body.String()
 			if !strings.Contains(body, `<h1 id="hello">Hello</h1>`) || !strings.Contains(body, `<strong>bold</strong>`) {
 				t.Errorf("rendered body missing expected HTML:\n%s", body)
@@ -87,6 +90,9 @@ func TestMarkdownViewHandler(t *testing.T) {
 			}
 			if got, want := rawRec.Header().Get("Content-Security-Policy"), viewCSP("hub.example.com", capability); got != want {
 				t.Errorf("?raw=1 CSP = %q, want %q", got, want)
+			}
+			if got := rawRec.Header().Get("Permissions-Policy"); got != artifactPermissionsPolicy {
+				t.Errorf("?raw=1 Permissions-Policy = %q, want %q", got, artifactPermissionsPolicy)
 			}
 			if cd := rawRec.Header().Get("Content-Disposition"); cd != "inline" {
 				t.Errorf("?raw=1 Content-Disposition = %q, want inline", cd)
@@ -115,6 +121,9 @@ func TestMarkdownViewHandler(t *testing.T) {
 				t.Errorf("HEAD body not empty: %d bytes", headRec.Body.Len())
 			}
 			_ = extractCSPNonce(t, headRec.Header().Get("Content-Security-Policy"))
+			if got := headRec.Header().Get("Permissions-Policy"); got != artifactPermissionsPolicy {
+				t.Errorf("HEAD Permissions-Policy = %q, want %q", got, artifactPermissionsPolicy)
+			}
 		})
 	}
 
