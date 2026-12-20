@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -638,4 +639,179 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPApps_ShellInitializeHandshake(t *testing.T) {
+	// Static assertions on the embedded shell HTML so this test always validates
+	// the handshake contract even in environments without Node.js.
+	for _, want := range []string{
+		`"ui/initialize"`,
+		`"ui/notifications/initialized"`,
+		`hostContext`,
+	} {
+		if !strings.Contains(appShellHTML, want) {
+			t.Fatalf("appShellHTML missing %s", want)
+		}
+	}
+
+	startTag := "<script>"
+	endTag := "</script>"
+	startIdx := strings.Index(appShellHTML, startTag)
+	endIdx := strings.Index(appShellHTML, endTag)
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatal("appShellHTML missing inline <script> block")
+	}
+	shellScript := appShellHTML[startIdx+len(startTag) : endIdx]
+
+	t.Run("node_handshake_execution", func(t *testing.T) {
+		nodePath, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("node not available in PATH")
+		}
+
+		harness := `
+const vm = require("vm");
+const assert = require("assert");
+const fs = require("fs");
+
+const shellScript = fs.readFileSync(0, "utf8");
+
+function runSandbox() {
+  const posted = [];
+  const listeners = {};
+  const elements = {
+    "app-title": { textContent: "" },
+    "app-status": { textContent: "" },
+    "web-fallback-link": {
+      href: "",
+      hidden: true,
+      removeAttribute(attr) { if (attr === "href") this.href = ""; }
+    }
+  };
+  const docEl = { style: {}, dataset: {} };
+  const parentObj = {
+    postMessage(msg, targetOrigin) {
+      posted.push({ msg, targetOrigin });
+    }
+  };
+  const winObj = {
+    parent: parentObj,
+    addEventListener(type, fn) {
+      listeners[type] = listeners[type] || [];
+      listeners[type].push(fn);
+    }
+  };
+  const sandbox = {
+    window: winObj,
+    document: {
+      documentElement: docEl,
+      getElementById(id) { return elements[id]; }
+    },
+    Map,
+    Promise,
+    Number,
+    String,
+    Math,
+    Date
+  };
+  vm.runInNewContext(shellScript, sandbox);
+  function dispatchMessage(source, data) {
+    for (const fn of (listeners.message || [])) {
+      fn({ source, data });
+    }
+  }
+  return { posted, elements, docEl, parentObj, dispatchMessage };
+}
+
+(async () => {
+  // 1. Happy path: ui/initialize -> host result -> ui/notifications/initialized + theme -> tool-result.
+  {
+    const s = runSandbox();
+    assert.strictEqual(s.posted.length, 1, "expected initial ui/initialize postMessage");
+    const initMsg = s.posted[0].msg;
+    assert.strictEqual(initMsg.jsonrpc, "2.0");
+    assert.strictEqual(initMsg.id, 1);
+    assert.strictEqual(initMsg.method, "ui/initialize");
+    assert.strictEqual(initMsg.params.protocolVersion, "2026-01-26");
+
+    // Messages from non-parent sources must be ignored.
+    s.dispatchMessage({}, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { hostContext: { theme: "dark" } }
+    });
+    assert.strictEqual(s.posted.length, 1, "non-parent response must not trigger initialized notification");
+    assert.strictEqual(s.docEl.style.colorScheme, undefined);
+
+    // Valid ui/initialize result from window.parent immediately posts ui/notifications/initialized and applies theme.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostContext: { theme: "dark" }
+      }
+    });
+    assert.strictEqual(s.posted.length, 2, "expected ui/notifications/initialized immediately after ui/initialize result");
+    const notif = JSON.parse(JSON.stringify(s.posted[1].msg));
+    assert.deepStrictEqual(notif, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/initialized",
+      params: {}
+    });
+    assert.strictEqual("id" in notif, false, "JSON-RPC notification must not include id");
+    assert.strictEqual(s.docEl.style.colorScheme, "dark");
+    assert.strictEqual(s.docEl.dataset.theme, "dark");
+
+    // Duplicate ui/initialize result must not re-send ui/notifications/initialized.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { hostContext: { theme: "light" } }
+    });
+    assert.strictEqual(s.posted.length, 2, "duplicate ui/initialize result must not send second initialized notification");
+
+    // Subsequent tool-result notification renders title and web link.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        structuredContent: {
+          artifact_id: "art-1",
+          title: "Variance Dashboard",
+          seq: 2,
+          web_url: "https://hub.example.com/artifacts/art-1/v/2"
+        }
+      }
+    });
+    assert.strictEqual(s.elements["app-title"].textContent, "Variance Dashboard");
+    assert.strictEqual(s.elements["web-fallback-link"].hidden, false);
+    assert.strictEqual(s.elements["web-fallback-link"].href, "https://hub.example.com/artifacts/art-1/v/2");
+  }
+
+  // 2. Error response to ui/initialize must NOT send ui/notifications/initialized.
+  {
+    const s = runSandbox();
+    assert.strictEqual(s.posted.length, 1);
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32601, message: "method not found" }
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(s.posted.length, 1, "error response must not send ui/notifications/initialized");
+    assert.ok(s.elements["app-status"].textContent.includes("Host bridge unavailable"));
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+		cmd := exec.Command(nodePath, "-e", harness)
+		cmd.Stdin = strings.NewReader(shellScript)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node handshake test failed: %v\noutput:\n%s", err, string(out))
+		}
+	})
 }

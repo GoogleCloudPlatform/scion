@@ -93,6 +93,16 @@ body{margin:0;padding:16px;line-height:1.45}
   var state = { artifactId: null, seq: 0, mountId: null };
   var nextId = 1;
   var inflight = new Map();
+  var initId = null;
+  var initialized = false;
+
+  function applyHostTheme(hostContext) {
+    if (!hostContext || (hostContext.theme !== "light" && hostContext.theme !== "dark")) return;
+    if (document.documentElement) {
+      if (document.documentElement.style) document.documentElement.style.colorScheme = hostContext.theme;
+      if (document.documentElement.dataset) document.documentElement.dataset.theme = hostContext.theme;
+    }
+  }
 
   function rpc(method, params) {
     var id = nextId++;
@@ -108,7 +118,16 @@ body{margin:0;padding:16px;line-height:1.45}
     if (msg.id != null && inflight.has(msg.id)) {
       var h = inflight.get(msg.id);
       inflight.delete(msg.id);
-      if (msg.error) h.reject(msg.error); else h.resolve(msg.result);
+      if (msg.error) {
+        h.reject(msg.error);
+        return;
+      }
+      if (msg.id === initId && !initialized && "result" in msg) {
+        initialized = true;
+        if (msg.result && msg.result.hostContext) applyHostTheme(msg.result.hostContext);
+        window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+      }
+      h.resolve(msg.result);
       return;
     }
     if (msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
@@ -134,6 +153,7 @@ body{margin:0;padding:16px;line-height:1.45}
     }
   });
 
+  initId = nextId;
   rpc("ui/initialize", {
     appInfo: { name: "scion-app-shell", version: "1.0.0" },
     appCapabilities: {},
