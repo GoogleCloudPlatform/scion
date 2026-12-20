@@ -111,6 +111,25 @@ describe('feature-flags: batch-1 default-on experiments', () => {
   }
 });
 
+describe('feature-flags: agents_column_picker flag removed', () => {
+  it('does not export AGENTS_COLUMN_PICKER_FLAG or agentsColumnPickerEnabled', () => {
+    type HasFlag = 'AGENTS_COLUMN_PICKER_FLAG' extends keyof typeof featureFlags ? true : false;
+    type HasHelper = 'agentsColumnPickerEnabled' extends keyof typeof featureFlags ? true : false;
+    const hasFlag: HasFlag = false;
+    const hasHelper: HasHelper = false;
+    expect(hasFlag).toBe(false);
+    expect(hasHelper).toBe(false);
+    expect(featureFlagExports.AGENTS_COLUMN_PICKER_FLAG).toBeUndefined();
+    expect(featureFlagExports.agentsColumnPickerEnabled).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('web.agents_column_picker')).toBe(false);
+  });
+});
+
 describe('feature-flags: artifact_review_editor flag removed', () => {
   it('does not export ARTIFACT_REVIEW_EDITOR_FLAG', () => {
     type HasFlag = 'ARTIFACT_REVIEW_EDITOR_FLAG' extends keyof typeof featureFlagExports
