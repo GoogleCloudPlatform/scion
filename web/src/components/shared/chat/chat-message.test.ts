@@ -2521,12 +2521,38 @@ describe('scion-chat-message hub-only images', () => {
     document.body.innerHTML = '';
   });
 
-  it('passes sameOriginImagesOnly: true when rendering a message body', async () => {
+  it('passes sameOriginImagesOnly: true and breaks: false for user messages', async () => {
     await mount('Hello ![ext](https://elsewhere.example/a.png)');
     expect(renderFragmentSpy).toHaveBeenCalledWith(
       'Hello ![ext](https://elsewhere.example/a.png)',
-      { sameOriginImagesOnly: true }
+      { sameOriginImagesOnly: true, breaks: false }
     );
+  });
+
+  it('passes breaks: true when senderIsAgent is true and re-renders when toggled', async () => {
+    const el = document.createElement('scion-chat-message') as ScionChatMessage;
+    el.body = '- Status: done\n**Next:** open PR';
+    el.senderIsAgent = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await Promise.resolve();
+    await el.updateComplete;
+
+    expect(renderFragmentSpy).toHaveBeenCalledWith('- Status: done\n**Next:** open PR', {
+      sameOriginImagesOnly: true,
+      breaks: true,
+    });
+
+    renderFragmentSpy.mockReset();
+    el.senderIsAgent = false;
+    await el.updateComplete;
+    await Promise.resolve();
+    await el.updateComplete;
+
+    expect(renderFragmentSpy).toHaveBeenCalledWith('- Status: done\n**Next:** open PR', {
+      sameOriginImagesOnly: true,
+      breaks: false,
+    });
   });
 
   it('passes same-origin-images to scion-markdown-preview for inline markdown attachments', async () => {
