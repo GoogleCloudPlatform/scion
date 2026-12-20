@@ -221,6 +221,9 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if uiMap, ok := openTool.Meta["ui"].(map[string]any); !ok || uiMap["resourceUri"] != MCPAppShellResourceURI {
 		t.Fatalf("open_app _meta.ui.resourceUri = %v, want %q", openTool.Meta["ui"], MCPAppShellResourceURI)
 	}
+	if !strings.Contains(strings.ToLower(openTool.Description), "untrusted data") {
+		t.Fatalf("open_app description missing untrusted data note: %q", openTool.Description)
+	}
 
 	for _, name := range []string{"app_load", "app_action", "app_wait"} {
 		tl := byName[name]
@@ -281,10 +284,17 @@ func TestMCPApps_StaticShellTwoViewersZeroLeakage(t *testing.T) {
 	if cAda.Text != cBo.Text {
 		t.Fatal("cached ui://scion/app-shell bytes differ between Ada and Bo")
 	}
-	for _, forbidden := range []string{adaToken, boToken, "user-ada", "user-bo", "ada@example.com", "bo@example.com", "Ada Lovelace", "Bo Reviewer", "ab1.", "/api/v1/artifacts/view/"} {
+	for _, forbidden := range []string{
+		adaToken, boToken, "user-ada", "user-bo", "ada@example.com", "bo@example.com",
+		"Ada Lovelace", "Bo Reviewer", "ab1.", "/api/v1/artifacts/view/",
+		"action-panel", "confirm-panel", "result-panel", "binding:", "pending:",
+	} {
 		if strings.Contains(cAda.Text, forbidden) {
-			t.Fatalf("static shell HTML leaked forbidden string %q", forbidden)
+			t.Fatalf("static shell HTML leaked or kept forbidden string %q", forbidden)
 		}
+	}
+	if !strings.Contains(cAda.Text, `/^https?:\/\//i.test(url)`) {
+		t.Fatal("static shell HTML missing /^https?:\\/\\//i URL scheme validation before assigning link.href")
 	}
 }
 
@@ -517,5 +527,115 @@ func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("sensitive value %q leaked into slog audit logs", secret)
 		}
+	}
+}
+
+func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
+	artID := uuid.NewString()
+	projID := uuid.NewString()
+	summary := &ArtifactSummary{
+		ID:         artID,
+		Title:      "Q4 Variance Dashboard",
+		ScopeKind:  "project",
+		ScopeRef:   projID,
+		CurrentSeq: 3,
+	}
+
+	cases := []struct {
+		name      string
+		publicURL string
+		want      string
+	}{
+		{name: "empty", publicURL: "", want: ""},
+		{name: "whitespace", publicURL: "   ", want: ""},
+		{name: "relative_path", publicURL: "/mcp", want: ""},
+		{name: "missing_scheme", publicURL: "hub.example.com/mcp", want: ""},
+		{name: "javascript_scheme", publicURL: "javascript:alert(1)", want: ""},
+		{name: "invalid_url", publicURL: "://bad-url", want: ""},
+		{name: "valid_https", publicURL: "https://hub.example.com/mcp", want: "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "valid_http", publicURL: "http://localhost:8080/mcp", want: "http://localhost:8080/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{opts: Options{PublicURL: tc.publicURL}}
+			if got := s.buildArtifactWebURL(summary, 3); got != tc.want {
+				t.Fatalf("buildArtifactWebURL(%q) = %q, want %q", tc.publicURL, got, tc.want)
+			}
+		})
+	}
+
+	// Verify open_app omits web_url from structuredContent and informs caller when PublicURL is unset or invalid.
+	for _, badURL := range []string{"", "not-a-valid-url", "javascript:alert(1)"} {
+		t.Run("open_app_"+badURL, func(t *testing.T) {
+			ctx := context.Background()
+			fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/auth/me":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+				case "/api/v1/artifacts/" + artID:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"artifact": map[string]any{
+							"id":         artID,
+							"title":      "Q4 Variance Dashboard",
+							"scopeKind":  "project",
+							"scopeRef":   projID,
+							"currentSeq": 3,
+						},
+					})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			backend := NewBackend(BackendOptions{
+				HubBaseURL: "http://in-process",
+				Transport:  &InProcessTransport{Handler: fakeHub},
+				ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+					return name == experiments.MCPServer || name == experiments.ArtifactsApps, nil
+				},
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{
+				PublicURL: badURL,
+				Backend:   backend,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ts := httptest.NewServer(srv.Handler())
+			t.Cleanup(ts.Close)
+
+			for _, withUI := range []bool{false, true} {
+				sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", withUI)
+				res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+					Name:      "open_app",
+					Arguments: map[string]any{"artifact_id": artID},
+				})
+				if err != nil {
+					t.Fatalf("open_app(withUI=%t): %v", withUI, err)
+				}
+				if res.IsError {
+					t.Fatalf("open_app(withUI=%t) returned IsError: %+v", withUI, res.Content)
+				}
+				text := res.Content[0].(*mcp.TextContent).Text
+				if !strings.Contains(strings.ToLower(text), "hub public url is not configured") {
+					t.Fatalf("open_app(withUI=%t) text missing unconfigured PublicURL notice: %q", withUI, text)
+				}
+				if strings.Contains(text, "/projects/") {
+					t.Fatalf("open_app(withUI=%t) text leaked relative path: %q", withUI, text)
+				}
+				rawSC, err := json.Marshal(res.StructuredContent)
+				if err != nil {
+					t.Fatalf("marshal StructuredContent: %v", err)
+				}
+				var scMap map[string]any
+				if err := json.Unmarshal(rawSC, &scMap); err != nil {
+					t.Fatalf("unmarshal StructuredContent map: %v", err)
+				}
+				if _, exists := scMap["web_url"]; exists {
+					t.Fatalf("open_app(withUI=%t) structuredContent must omit web_url when PublicURL is unset/invalid, got: %s", withUI, string(rawSC))
+				}
+			}
+		})
 	}
 }
