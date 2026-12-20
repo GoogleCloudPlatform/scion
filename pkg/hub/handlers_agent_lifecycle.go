@@ -1485,6 +1485,32 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 				return
 			}
 		}
+		// Pre-stop env check (ptone/scion#6109): verify Hub-side secret/env
+		// resolution (503) and broker-side required env completeness (422)
+		// BEFORE DispatchAgentStop so a failing restart leaves the running
+		// agent untouched, with its capacity reservation and start claim
+		// rolled back cleanly.
+		if checker, ok := dispatcher.(startEnvCheckDispatcher); ok {
+			ctx = withSeededReprovisionGatheredEnv(ctx, agent)
+			previewAgent := previewPendingConfigForRestart(ctx, s, agent)
+			checkErr := syncDispatch(ctx, func(dctx context.Context) error {
+				return checker.CheckStartEnv(dctx, previewAgent)
+			})
+			if checkErr != nil {
+				sd.rollback(ctx)
+				if writeSecretResolutionError(w, checkErr) {
+					return
+				}
+				if writeEnvStillMissingError(ctx, s, w, agent, checkErr) {
+					return
+				}
+				if relayBrokerRefusal(w, checkErr) {
+					return
+				}
+				RuntimeError(w, "Failed to verify restart environment: "+dispatchFailureText(checkErr))
+				return
+			}
+		}
 		{
 			// Restart is implemented as stop + start so that env vars
 			// (API keys, secrets) are re-resolved from Hub storage.

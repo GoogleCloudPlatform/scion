@@ -5364,6 +5364,123 @@ func (d *HTTPAgentDispatcher) dispatchAgentStop(ctx context.Context, agent *stor
 	return err
 }
 
+// startEnvCheckDispatcher is an optional AgentDispatcher extension implemented
+// by *HTTPAgentDispatcher to verify env requirements (and Hub-side secret
+// resolution) before stopping a running agent in lifecycle restart
+// (ptone/scion#6109).
+type startEnvCheckDispatcher interface {
+	CheckStartEnv(ctx context.Context, agent *store.Agent) error
+}
+
+// CheckStartEnv verifies that all required env vars and secrets for starting
+// agent can be satisfied without stopping or starting the agent, minting a
+// run ID/token, or mutating broker state (ptone/scion#6109).
+//
+// It always runs buildStartEnv so Hub-side secret/env resolution errors (503)
+// fail before DispatchAgentStop. When the target broker advertises
+// StartEnvGather (and the agent uses credentials and is not a shell agent),
+// it also performs a CheckEnvOnly preflight against broker POST /start (with
+// pass-2 as_needed resolution via deliverySelector) and records any newly
+// resolved key names into ctx's reprovisionGatheredEnv holder and on the agent
+// row so the subsequent start leg succeeds in one round-trip.
+func (d *HTTPAgentDispatcher) CheckStartEnv(ctx context.Context, agent *store.Agent) error {
+	ctx = withOwnerChainMemo(ctx)
+	if err := requireRuntimeBrokerAssigned(agent); err != nil {
+		return err
+	}
+	startEnv, err := d.buildStartEnv(ctx, agent, "CheckStartEnv", mintSiteRestart)
+	if err != nil {
+		return err
+	}
+	if !d.brokerSupportsStartEnvGather(ctx, agent) || launchesWithoutCredentials(agent) || isShellAgent(agent) {
+		return nil
+	}
+
+	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
+	if err != nil {
+		return err
+	}
+
+	resolvedEnv := startEnv.env
+	envClassifications := startEnv.classifications
+	resolvedSecrets := startEnv.secrets
+	projectInfo := startEnv.projectInfo
+	harnessConfig := ""
+	var harnessConfigID, harnessConfigHash string
+	if agent.AppliedConfig != nil {
+		harnessConfig = agent.AppliedConfig.HarnessConfig
+		harnessConfigID = agent.AppliedConfig.HarnessConfigID
+		harnessConfigHash = agent.AppliedConfig.HarnessConfigHash
+	}
+	tel := d.dispatchTelemetry(agent, projectInfo.telemetryPolicy)
+	tel.injectRequesterEnabled(resolvedEnv, &envClassifications)
+	inlineConfig := d.warnInlineConfigUnsupported(ctx, agent, startEnv.inlineConfig)
+	imageTag := d.dispatchImageTag(agent)
+	imageDigests := d.dispatchImageDigests()
+	extras := StartExtras{
+		HubEndpoint:                 d.effectiveAgentHubEndpoint(),
+		UserID:                      agent.OwnerID,
+		Workspace:                   startEnv.workspace,
+		TelemetryPolicy:             tel.telemetryPolicy(),
+		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
+		TemplateName:                agent.Template,
+		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
+		NoAuth:                      launchesWithoutCredentials(agent),
+		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubInstallationID:        startEnv.githubInstallationID,
+		GitSSH:                      startEnv.gitSSH,
+		HubVersion:                  hubBuildToken(),
+		HubCapabilities:             api.CurrentHubCapabilities(),
+		GatherEnv:                   true,
+		CheckEnvOnly:                true,
+		AvailableAsNeededKeys:       startEnv.availableAsNeededKeys,
+		EnvClassifications:          envClassifications,
+	}
+	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
+	extras.Profile = dispatchProfile(agent)
+	extras.ExpectedRuntimeTargetID = validPinnedTarget(agent)
+	extras.Persistence = dispatchPersistence(agent)
+
+	_, envReqs, err := d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras)
+	if errors.Is(err, ErrLifecycleDeferred) {
+		return d.deferredCheckStartEnv(ctx, agent)
+	}
+	if err != nil {
+		return err
+	}
+	if envReqs == nil || len(envReqs.Needs) == 0 {
+		return nil
+	}
+
+	newlyGatheredKeys, resolvedCount, err := d.resolveStartAsNeededPass2(ctx, startEnv.sel, agent, startEnv.credNames, "restarted", envReqs, resolvedEnv, &envClassifications)
+	if err != nil {
+		return err
+	}
+	if resolvedCount == 0 {
+		return &ErrEnvStillMissing{Requirements: envReqs}
+	}
+
+	extras.EnvClassifications = envClassifications
+	_, envReqs2, err := d.sendStartWithGather(ctx, agent, endpoint, agent.Slug, agent.ProjectID, "", projectInfo.projectPath, projectInfo.projectSlug, harnessConfig, harnessConfigID, harnessConfigHash, resolvedEnv, resolvedSecrets, inlineConfig, projectInfo.sharedDirs, projectInfo.sharedWorkspace, false, extras)
+	if err != nil {
+		return err
+	}
+	if envReqs2 != nil && len(envReqs2.Needs) > 0 {
+		return &ErrEnvStillMissing{Requirements: envReqs2}
+	}
+
+	mergeReprovisionGatheredKeys(ctx, newlyGatheredKeys)
+	d.persistGatheredAsNeededKeys(ctx, agent, newlyGatheredKeys)
+	return nil
+}
+
+// deferredCheckStartEnv delegates CheckStartEnv to the broker-owning Hub node
+// via the durable dispatch table (ptone/scion#6109).
+func (d *HTTPAgentDispatcher) deferredCheckStartEnv(ctx context.Context, agent *store.Agent) error {
+	_, err := d.deferredDataOpResult(ctx, agent, "check_start_env", nil)
+	return err
+}
+
 // DispatchAgentRestart restarts an agent on the runtime broker.
 // It generates a fresh auth token so the restarted container has valid
 // Hub credentials, preventing auth loss across container restarts.

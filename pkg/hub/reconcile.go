@@ -347,6 +347,8 @@ func (s *Server) executeDispatch(ctx context.Context, d store.BrokerDispatch) (r
 		return s.execDispatchDelete(ctx, d)
 	case "check_prompt":
 		return s.execDispatchCheckPrompt(ctx, d)
+	case "check_start_env":
+		return execDispatchCheckStartEnv(ctx, s, d)
 	case "finalize_env":
 		return s.execDispatchFinalizeEnv(ctx, d)
 	case "create":
@@ -851,6 +853,26 @@ func (s *Server) execDispatchCheckPrompt(ctx context.Context, d store.BrokerDisp
 		return "", fmt.Errorf("marshal check_prompt result: %w", err)
 	}
 	return string(result), nil
+}
+
+func execDispatchCheckStartEnv(ctx context.Context, s *Server, d store.BrokerDispatch) (string, error) {
+	agent, err := s.resolveDispatchAgent(ctx, d)
+	if err != nil {
+		return "", err
+	}
+	dispatcher := s.GetDispatcher()
+	if dispatcher == nil {
+		return "", fmt.Errorf("no dispatcher available")
+	}
+	checker, ok := dispatcher.(startEnvCheckDispatcher)
+	if !ok {
+		return "", nil
+	}
+	preview := previewPendingConfigForRestart(ctx, s, agent)
+	if err := checker.CheckStartEnv(ctx, preview); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 func (s *Server) execDispatchFinalizeEnv(ctx context.Context, d store.BrokerDispatch) (string, error) {

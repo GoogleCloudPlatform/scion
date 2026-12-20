@@ -315,3 +315,72 @@ func TestRestartAgent_EnvGather_SatisfiedEnvStopsAndStarts(t *testing.T) {
 		t.Fatalf("expected mgr.Start to be called once, got %d", mgr.startCalls)
 	}
 }
+
+func TestStartAgent_CheckEnvOnly_SatisfiedReturns202WithoutStarting(t *testing.T) {
+	srv, mgr, projectDir := setupStartEnvGatherFixture(t, true)
+
+	body, err := json.Marshal(map[string]any{
+		"projectPath":   projectDir,
+		"harnessConfig": "claude",
+		"profile":       "",
+		"gatherEnv":     true,
+		"checkEnvOnly":  true,
+		"resolvedEnv": map[string]string{
+			"ANTHROPIC_API_KEY": "sk-ant-test-123",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-gather/start?projectId=proj-1", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", w.Code, w.Body.String())
+	}
+	var envResp EnvRequirementsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &envResp); err != nil {
+		t.Fatalf("unmarshal EnvRequirementsResponse: %v", err)
+	}
+	if len(envResp.Needs) != 0 {
+		t.Fatalf("expected empty Needs when satisfied, got %v", envResp.Needs)
+	}
+	if mgr.startCalls != 0 {
+		t.Fatalf("expected mgr.Start NOT to be called on checkEnvOnly, got %d", mgr.startCalls)
+	}
+}
+
+func TestStartAgent_CheckEnvOnly_MissingReturns202WithNeeds(t *testing.T) {
+	srv, mgr, projectDir := setupStartEnvGatherFixture(t, true)
+
+	body, err := json.Marshal(map[string]any{
+		"projectPath":   projectDir,
+		"harnessConfig": "claude",
+		"profile":       "",
+		"gatherEnv":     true,
+		"checkEnvOnly":  true,
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-gather/start?projectId=proj-1", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", w.Code, w.Body.String())
+	}
+	var envResp EnvRequirementsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &envResp); err != nil {
+		t.Fatalf("unmarshal EnvRequirementsResponse: %v", err)
+	}
+	if !slices.Contains(envResp.Needs, "ANTHROPIC_API_KEY") {
+		t.Fatalf("expected ANTHROPIC_API_KEY in Needs, got %v", envResp.Needs)
+	}
+	if mgr.startCalls != 0 {
+		t.Fatalf("expected mgr.Start NOT to be called on checkEnvOnly, got %d", mgr.startCalls)
+	}
+}

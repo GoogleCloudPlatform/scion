@@ -4102,6 +4102,10 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		// return 202 EnvRequirementsResponse when required keys are missing,
 		// before touching the container or agent dir (ptone/scion#6101).
 		GatherEnv bool `json:"gatherEnv,omitempty"`
+		// CheckEnvOnly asks the broker to evaluate required env completeness
+		// and always return 202 EnvRequirementsResponse without mutating agent
+		// state or starting a container (ptone/scion#6109).
+		CheckEnvOnly bool `json:"checkEnvOnly,omitempty"`
 		// AvailableAsNeededKeys lists authorized as_needed env/secret target
 		// names the Hub can resolve in pass 2, for broker auth auto-detection.
 		AvailableAsNeededKeys []string `json:"availableAsNeededKeys,omitempty"`
@@ -4502,30 +4506,34 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		}
 	}
 
-	// Live env-gather evaluation (ptone/scion#6101): runs after all admission
-	// guards and before stopping any previous runtime container, mutating
-	// scion-agent.json, or starting the agent.
-	if startReq.GatherEnv && !startReq.NoAuth {
-		envResp, gatherErr := s.evaluateStartEnvGather(ctx, startEnvGatherInput{
-			AgentID:               id,
-			ProjectID:             projectID,
-			ProjectPath:           opts.ProjectPath,
-			Profile:               opts.Profile,
-			RuntimeType:           resolvedRuntimeType,
-			SharedWorkspace:       opts.SharedWorkspace,
-			NoAuth:                startReq.NoAuth,
-			AvailableAsNeededKeys: startReq.AvailableAsNeededKeys,
-			ResolvedEnv:           opts.Env,
-			ResolvedSecrets:       opts.ResolvedSecrets,
-			InlineConfig:          startReq.InlineConfig,
-			HarnessConfig:         startReq.HarnessConfig,
-			HarnessConfigID:       startReq.HarnessConfigID,
-			HarnessConfigHash:     startReq.HarnessConfigHash,
-			TemplateName:          startReq.TemplateName,
-			TemplateID:            startReq.TemplateID,
-			TemplateHash:          startReq.TemplateHash,
-			StartOpts:             opts,
-		})
+	// Live env-gather / check-env-only evaluation (ptone/scion#6101, #6109):
+	// runs after all admission guards and before stopping any previous runtime
+	// container, mutating scion-agent.json, or starting the agent.
+	if startReq.CheckEnvOnly || (startReq.GatherEnv && !startReq.NoAuth) {
+		var envResp *EnvRequirementsResponse
+		var gatherErr error
+		if !startReq.NoAuth {
+			envResp, gatherErr = s.evaluateStartEnvGather(ctx, startEnvGatherInput{
+				AgentID:               id,
+				ProjectID:             projectID,
+				ProjectPath:           opts.ProjectPath,
+				Profile:               opts.Profile,
+				RuntimeType:           resolvedRuntimeType,
+				SharedWorkspace:       opts.SharedWorkspace,
+				NoAuth:                startReq.NoAuth,
+				AvailableAsNeededKeys: startReq.AvailableAsNeededKeys,
+				ResolvedEnv:           opts.Env,
+				ResolvedSecrets:       opts.ResolvedSecrets,
+				InlineConfig:          startReq.InlineConfig,
+				HarnessConfig:         startReq.HarnessConfig,
+				HarnessConfigID:       startReq.HarnessConfigID,
+				HarnessConfigHash:     startReq.HarnessConfigHash,
+				TemplateName:          startReq.TemplateName,
+				TemplateID:            startReq.TemplateID,
+				TemplateHash:          startReq.TemplateHash,
+				StartOpts:             opts,
+			})
+		}
 		if gatherErr != nil {
 			if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
 				return
@@ -4542,6 +4550,13 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			}
 			span.SetStatus(codes.Error, gatherErr.Error())
 			RuntimeError(w, gatherErr.Error())
+			return
+		}
+		if startReq.CheckEnvOnly {
+			if envResp == nil {
+				envResp = &EnvRequirementsResponse{AgentID: id}
+			}
+			writeJSON(w, http.StatusAccepted, *envResp)
 			return
 		}
 		if envResp != nil && len(envResp.Needs) > 0 {

@@ -317,3 +317,151 @@ func TestRestartAgent_EnvGather_MissingEnvShortCircuitsAndRevertsRunID(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, "prior-restart-run", reloaded.RunID)
 }
+
+func TestCheckStartEnv_NoRunIDOrTokenMinted_ResolvesPass2AndSeedsContext(t *testing.T) {
+	m := newLDFixture(t, "check-start-env-pass2", ldOptions{})
+	gc := enableStartEnvGather(t, m)
+
+	_, err := m.store.SetAgentRunID(context.Background(), m.agent.ID, "existing-run-42", nil)
+	require.NoError(t, err)
+	m.agent.RunID = "existing-run-42"
+
+	m.asNeededEnv(t, "GOOGLE_CLOUD_PROJECT", "my-gcp-proj", store.ScopeProject)
+
+	gc.startWithGatherFunc = func(_ context.Context, env map[string]string, extras StartExtras) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+		assert.True(t, extras.CheckEnvOnly)
+		assert.True(t, extras.GatherEnv)
+		assert.Empty(t, extras.RunID, "CheckStartEnv must not mint a RunID")
+		assert.Empty(t, env["SCION_AUTH_TOKEN"], "CheckStartEnv must not mint an agent token")
+		if env["GOOGLE_CLOUD_PROJECT"] == "" {
+			return nil, &RemoteEnvRequirementsResponse{
+				AgentID: m.agent.Slug,
+				Needs:   []string{"GOOGLE_CLOUD_PROJECT"},
+			}, nil
+		}
+		return nil, &RemoteEnvRequirementsResponse{AgentID: m.agent.Slug}, nil
+	}
+
+	ctx := withSeededReprovisionGatheredEnv(context.Background(), m.agent)
+	err = m.d.CheckStartEnv(ctx, m.agent)
+	require.NoError(t, err)
+	require.Len(t, gc.startCalls, 2)
+
+	// Holder in ctx now contains GOOGLE_CLOUD_PROJECT for the start leg.
+	h := reprovisionGatheredEnvFrom(ctx)
+	require.NotNil(t, h)
+	canonical, ok := h.canonicalKey("GOOGLE_CLOUD_PROJECT")
+	assert.True(t, ok)
+	assert.Equal(t, "GOOGLE_CLOUD_PROJECT", canonical)
+
+	// Agent RunID was never mutated.
+	reloaded, err := m.store.GetAgent(context.Background(), m.agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "existing-run-42", reloaded.RunID)
+}
+
+// preStopCheckDispatcher is a minimal AgentDispatcher + startEnvCheckDispatcher
+// double for testing handleAgentLifecycle restart pre-stop env checks (#6109).
+type preStopCheckDispatcher struct {
+	AgentDispatcher
+	checkErr   error
+	checkCalls int
+	stopCalls  int
+	startCalls int
+}
+
+func (d *preStopCheckDispatcher) CheckStartEnv(_ context.Context, _ *store.Agent) error {
+	d.checkCalls++
+	return d.checkErr
+}
+
+func (d *preStopCheckDispatcher) DispatchAgentStop(_ context.Context, _ *store.Agent) error {
+	d.stopCalls++
+	return nil
+}
+
+func (d *preStopCheckDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+	d.startCalls++
+	return nil
+}
+
+func setupLifecycleRestartPreStopFixture(t *testing.T, checkErr error) (*Server, store.Store, *store.Agent, *preStopCheckDispatcher) {
+	t.Helper()
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: api.NewUUID(), Name: "PreStop Project", Slug: "prestop-project"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	broker := &store.RuntimeBroker{
+		ID:           api.NewUUID(),
+		Slug:         "prestop-broker",
+		Name:         "PreStop Broker",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{StartEnvGather: true},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: proj.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+	}))
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "agent-prestop",
+		Name:            "agent-prestop",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           string(state.PhaseRunning),
+		AppliedConfig:   &store.AgentAppliedConfig{HarnessConfig: "claude"},
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	disp := &preStopCheckDispatcher{checkErr: checkErr}
+	srv.SetDispatcher(disp)
+	return srv, st, ag, disp
+}
+
+func TestLifecycleRestart_PreStopCheck_Failing422LeavesAgentRunning(t *testing.T) {
+	srv, st, ag, disp := setupLifecycleRestartPreStopFixture(t, &ErrEnvStillMissing{
+		Requirements: &RemoteEnvRequirementsResponse{
+			AgentID: "agent-prestop",
+			Needs:   []string{"ANTHROPIC_API_KEY"},
+		},
+	})
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/restart", nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, disp.checkCalls)
+	assert.Equal(t, 0, disp.stopCalls, "DispatchAgentStop must NOT be called when pre-stop env check fails with 422")
+	assert.Equal(t, 0, disp.startCalls)
+
+	reloaded, err := st.GetAgent(context.Background(), ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), reloaded.Phase)
+}
+
+func TestLifecycleRestart_PreStopCheck_Failing503LeavesAgentRunning(t *testing.T) {
+	srv, st, ag, disp := setupLifecycleRestartPreStopFixture(t, &secretResolutionError{
+		Verb:   "restarted",
+		Source: resolutionSourceEnvSettings,
+		Err:    errors.New("secret store unavailable"),
+	})
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/restart", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, disp.checkCalls)
+	assert.Equal(t, 0, disp.stopCalls, "DispatchAgentStop must NOT be called when pre-stop env check fails with 503")
+	assert.Equal(t, 0, disp.startCalls)
+
+	reloaded, err := st.GetAgent(context.Background(), ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), reloaded.Phase)
+}
+
+func TestLifecycleRestart_PreStopCheck_PassingStopsAndRestarts(t *testing.T) {
+	srv, _, ag, disp := setupLifecycleRestartPreStopFixture(t, nil)
+
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/restart", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, disp.checkCalls)
+	assert.Equal(t, 1, disp.stopCalls)
+	assert.Equal(t, 1, disp.startCalls)
+}

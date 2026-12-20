@@ -958,6 +958,33 @@ func startFoldTrigger(opts StartOpts) string {
 // they are neither lost nor written early. The caller's copy takes the new
 // state version only if it was current; a stale copy keeps its version, so
 // its later whole-row write still fails its compare-and-set as before.
+// previewPendingConfigForRestart returns a read-only clone of agent with any
+// held PendingConfig edits folded in memory (without mutating the database),
+// so the pre-stop env check in handleAgentLifecycle (ptone/scion#6109)
+// evaluates the exact config the start leg will launch with.
+func previewPendingConfigForRestart(ctx context.Context, s *Server, agent *store.Agent) *store.Agent {
+	if agent == nil || agent.PendingConfig.IsEmpty() || !s.heldEditsEnabled() {
+		return agent
+	}
+	sup, err := s.agentBrokerStartSupport(ctx, agent)
+	if err != nil {
+		return agent
+	}
+	stored, err := s.store.GetAgent(ctx, agent.ID)
+	if err != nil || stored == nil {
+		return agent
+	}
+	plan, err := s.planPendingFold(ctx, stored, sup)
+	if err != nil {
+		return agent
+	}
+	preview := *agent
+	preview.AppliedConfig = cloneAppliedConfig(agent.AppliedConfig)
+	preview.PendingConfig = stored.PendingConfig.Clone()
+	s.foldPendingConfig(ctx, &preview, plan)
+	return &preview
+}
+
 func (s *Server) foldPendingConfigAtStart(ctx context.Context, agent *store.Agent, trigger string) (startPendingOutcome, error) {
 	var none startPendingOutcome
 	if agent.PendingConfig.IsEmpty() {
