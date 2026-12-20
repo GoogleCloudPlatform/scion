@@ -45,6 +45,10 @@ export class ScionAppConfirmDialog extends LitElement {
   @property({ type: Boolean }) submitting = false;
   @property({ type: Boolean }) unavailableRetry = false;
   @property({ type: String }) errorMessage = '';
+  @property({ attribute: false }) returnFocusTo: HTMLElement | null = null;
+
+  private previousFocusEl: HTMLElement | null = null;
+  private focusRestored = false;
 
   static override styles = [
     keyboardSafeDialogStyles,
@@ -129,14 +133,94 @@ export class ScionAppConfirmDialog extends LitElement {
         justify-content: flex-end;
         gap: 0.5rem;
       }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
     `,
   ];
 
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (this.open && this.proposal) {
+      this.captureReturnFocus();
+    }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.restoreFocus();
+  }
+
+  override updated(changed: Map<string, unknown>): void {
+    if (changed.has('open') || changed.has('proposal')) {
+      if (this.open && this.proposal) {
+        this.captureReturnFocus();
+      }
+    }
+  }
+
+  private captureReturnFocus(): void {
+    this.focusRestored = false;
+    if (this.returnFocusTo && this.returnFocusTo.isConnected) {
+      this.previousFocusEl = this.returnFocusTo;
+      return;
+    }
+    if (this.previousFocusEl && this.previousFocusEl.isConnected) return;
+    let active: Element | null = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      if (active === this) break;
+      active = active.shadowRoot.activeElement;
+    }
+    if (active instanceof HTMLElement && active !== this && !this.contains(active)) {
+      this.previousFocusEl = active;
+    }
+  }
+
+  private restoreFocus(): void {
+    if (this.focusRestored) return;
+    this.focusRestored = true;
+    const target =
+      this.returnFocusTo && this.returnFocusTo.isConnected
+        ? this.returnFocusTo
+        : this.previousFocusEl && this.previousFocusEl.isConnected
+          ? this.previousFocusEl
+          : null;
+    this.previousFocusEl = null;
+    if (target) {
+      queueMicrotask(() => {
+        if (target.isConnected) {
+          target.focus();
+        }
+      });
+    }
+  }
+
+  private onDialogAfterShow = (e: Event): void => {
+    if (e.composedPath()[0] !== e.currentTarget) return;
+    const primary = this.shadowRoot?.querySelector(
+      '[data-confirm-submit]:not([disabled]), [data-confirm-cancel]'
+    ) as HTMLElement | null;
+    primary?.focus();
+  };
+
   private onDialogHide = (e: Event): void => {
-    if (e.target !== e.currentTarget) return;
+    if (e.composedPath()[0] !== e.currentTarget) return;
     if (this.open) {
       this.dispatchEvent(new CustomEvent('app-confirm-cancel', { bubbles: true, composed: true }));
     }
+  };
+
+  private onDialogAfterHide = (e: Event): void => {
+    if (e.composedPath()[0] !== e.currentTarget) return;
+    this.restoreFocus();
   };
 
   private onCancelClick = (): void => {
@@ -153,30 +237,50 @@ export class ScionAppConfirmDialog extends LitElement {
     const entries = p
       ? Object.entries(p.normalizedInput).sort(([a], [b]) => a.localeCompare(b))
       : [];
+    const ownerName = p ? p.ownerDisplayName || 'Owning agent' : '';
+    const fieldSummary =
+      entries.length > 0 ? entries.map(([k, v]) => `${k}: ${String(v)}`).join(', ') : 'none';
+    const srSummary = p
+      ? `Confirm action ${p.action.label} with destination agent ${ownerName}. Normalized input fields: ${fieldSummary}.`
+      : '';
 
     return html`
       <sl-dialog
         label=${p ? `Confirm action: ${p.action.label}` : 'Confirm app action'}
         ?open=${this.open && p !== null}
+        @sl-after-show=${this.onDialogAfterShow}
         @sl-hide=${this.onDialogHide}
+        @sl-after-hide=${this.onDialogAfterHide}
       >
         ${p
           ? html`
-              <div class="confirm-meta">
+              <div
+                id="app-confirm-summary"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-confirm-sr-summary
+              >
+                ${srSummary}
+              </div>
+              <div class="confirm-meta" aria-describedby="app-confirm-summary">
                 <div class="dest-row">
                   <sl-icon name="cpu"></sl-icon>
                   <span class="dest-label">Destination agent:</span>
-                  <span class="dest-value" data-confirm-owner
-                    >${p.ownerDisplayName || 'Owning agent'}</span
-                  >
+                  <span class="dest-value" data-confirm-owner>${ownerName}</span>
                 </div>
                 <div class="dest-row">
                   <sl-icon name="lightning-charge"></sl-icon>
                   <span class="dest-label">Action:</span>
                   <span class="dest-value" data-confirm-action>${p.action.label}</span>
                 </div>
-                <div class="fields-heading">Input fields</div>
-                <dl class="field-list" data-confirm-fields>
+                <div class="fields-heading" id="app-confirm-fields-heading">Input fields</div>
+                <dl
+                  class="field-list"
+                  aria-labelledby="app-confirm-fields-heading"
+                  data-confirm-fields
+                >
                   ${entries.map(
                     ([k, v]) => html`
                       <dt>${k}</dt>

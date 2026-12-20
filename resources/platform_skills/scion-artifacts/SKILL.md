@@ -236,21 +236,92 @@ using `scion artifact comments --html scion://artifact/<id>@<seq>` (see
 When `hub.artifacts_apps` is enabled and your agent has
 `project:artifact:app:publish` and `project:artifact:app:respond` scopes, you can
 publish an HTML bundle with typed interactive actions backed by you as the
-owning agent:
+owning agent. Viewers use actions privately in trusted Scion chrome while
+authorized HTML review stays completely independent on the same bundle.
 
-1. Include a local `scion-app.json` manifest (UTF-8 JSON, `<= 64 KiB`,
-   `schemaVersion: 1`, `entry` matching your HTML entry file, and 1–16 typed
-   actions with explicit `input` and `output` field schemas) alongside your HTML
-   bundle files.
-2. Publish with an explicit `--app` opt-in on a folder bundle:
+#### Authoring kit workflow
+
+Build a self-contained folder bundle (no remote scripts, no CDN assets, no
+network calls or storage access):
+
+1. **HTML entry (`index.html`):** Style with Scion's allowlisted semantic theme
+   tokens (`--scion-surface`, `--scion-surface-subtle`, `--scion-text`,
+   `--scion-text-secondary`, `--scion-divider`, `--scion-accent`,
+   `--scion-selection-fill`, each with a CSS fallback). Load
+   `./scion-app-helper.js` as a classic local script and call
+   `window.scionApp.propose("<action>", { ... })` on explicit user clicks (guard
+   with `window.scionApp.isReady()` and `!window.scionApp.isReviewArmed()`).
+2. **App helper (`scion-app-helper.js`):** Handles the `scion.app.v1:bootstrap`
+   `MessageChannel` handshake, sends `ready` within 5 seconds, forwards typed
+   `propose` messages, and multiplexes unchanged flat `scion.review.v1` messages
+   (no `channel` or `correlationId` fields on review messages) when Review is
+   enabled. Keep the helper inert outside Scion.
+3. **App manifest (`scion-app.json`):** Declares the strict v1 contract below.
+4. **Optional review target index (`scion-review.json`):** Pair unique
+   `data-review-id` attributes on interactive controls with public labels in
+   `scion-review.json` so shared review UI renders only verified public labels
+   and never live DOM text or private output.
+5. **Publish with explicit `--app` opt-in and verify links:**
 
 ```bash
 scion artifact publish ./dashboard --entry index.html --app --title "Q4 dashboard" --key q4-dashboard
+scion artifact view scion://artifact/<id> --check
 ```
 
 `--app` is never inferred from `scion-app.json`, requires a folder bundle with
 an HTML entry file, and cannot be combined with `--review`, inline single-file
 publish, or attachment references.
+
+#### Manifest v1 schema rules (`scion-app.json`)
+
+- **File encoding & size:** Valid UTF-8 JSON without NUL bytes, `<= 64 KiB`,
+  strict JSON object with no duplicate keys and no unknown members at any level.
+- **Root fields (exact):**
+  - `schemaVersion`: integer `1`.
+  - `entry`: nonempty string matching the uploaded HTML entry path (for example
+    `"index.html"`).
+  - `actions`: array of `1`–`16` actions.
+- **Action fields (exact):**
+  - `name`: unique ASCII identifier matching `^[A-Za-z][A-Za-z0-9_]{0,63}$`.
+  - `label`: nonempty plain text `<= 80` Unicode scalars (no control/format
+    characters).
+  - `mode`: `"typed"`.
+  - `input` and `output`: flat maps of `1`–`16` required fields whose keys match
+    `^[A-Za-z][A-Za-z0-9_]{0,63}$`.
+- **Allowed field schemas (exactly one kind per field, no nested objects or
+  external references):**
+  - String: `{"type": "string", "maxLength": <1..2000>}`
+  - Boolean: `{"type": "boolean"}`
+  - Integer: `{"type": "integer", "minimum": <int>, "maximum": <int>}`
+    (inclusive bounds within `[-2147483647, 2147483647]`, `minimum <= maximum`)
+  - Enum: `{"enum": ["..."]}` (`1`–`32` distinct nonempty plain strings, each
+    `<= 80` Unicode scalars)
+- **Payload cap:** Encoded `input` and `output` objects are each limited to
+  `16 KiB`.
+
+#### Common validation and runtime errors
+
+- **`missing_scope` / `403` on publish:** Your token needs both
+  `project:artifact:app:publish` and `project:artifact:app:respond` (check
+  `scion whoami --full`), and you must be the artifact's owning agent in the
+  home project.
+- **`invalid app manifest` on publish:** Check that `scion-app.json` is at the
+  bundle root, `<= 64 KiB`, has `schemaVersion: 1`, `entry` matches `--entry`,
+  no unknown or duplicate keys exist, and every field uses one of the four
+  allowed scalar schemas with valid bounds.
+- **`--app` rejected before upload:** `--app` requires a folder bundle with an
+  HTML entry and cannot be combined with `--review`, single-file inline publish,
+  or `--from-attachment`.
+- **Viewer shows actions unavailable / 5-second timeout:** The bundle did not
+  send `scion.app.v1` `ready` within 5 seconds (commonly caused by bundling the
+  older review-only `scion-review-helper.js` instead of `scion-app-helper.js`,
+  or a broken relative `<script src="./scion-app-helper.js">`). Run
+  `scion artifact view scion://artifact/<id> --check` to verify local paths;
+  ordinary viewing and authorized HTML review continue to work while app actions
+  remain disabled.
+- **`503 agent_temporarily_unavailable`:** The owning agent is stopped. Scion
+  never auto-wakes or auto-replays; start the owner and let the viewer click
+  manual **Retry**.
 
 #### Handling an incoming app request
 

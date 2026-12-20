@@ -25,12 +25,14 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  isTerminalAppRequestState,
   listArtifactAppRequests,
   safeAppErrorMessage,
   type AppActionContract,
   type AppViewerRequestProjection,
 } from '../../client/artifacts-app.js';
 import { formatRelative } from '../../utils/time.js';
+import type { AppDiagnosticCode } from './app-controller.js';
 
 @customElement('scion-app-panel')
 export class ScionAppPanel extends LitElement {
@@ -42,6 +44,8 @@ export class ScionAppPanel extends LitElement {
   @property({ type: Boolean }) appEnabled = false;
   @property({ type: Boolean }) bridgeReady = false;
   @property({ type: Boolean }) bridgeTimedOut = false;
+  @property({ type: Boolean }) appSupported = false;
+  @property({ type: String }) diagnostic: AppDiagnosticCode = '';
   @property({ type: Boolean }) bindingExpired = false;
   @property({ attribute: false }) activeRequest: AppViewerRequestProjection | null = null;
   @property({ type: Boolean }) polling = false;
@@ -88,17 +92,65 @@ export class ScionAppPanel extends LitElement {
       display: flex;
       align-items: center;
       gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+    .panel-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.3rem 0.6rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font: inherit;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .panel-btn:hover:not(:disabled) {
+      background: var(--scion-bg-subtle);
+    }
+    .panel-btn:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
+    .panel-btn[aria-expanded='true'] {
+      border-color: var(--scion-primary);
+      background: var(--scion-bg-subtle);
+    }
+    .panel-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
     .notice-bar {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 0.5rem;
+      flex-wrap: wrap;
       padding: 0.5rem 0.75rem;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
       font-size: 0.8125rem;
       color: var(--scion-text-muted);
+    }
+    .notice-bar-content {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
     }
     .notice-bar.warning {
       border-color: var(--scion-warning-500);
@@ -332,9 +384,69 @@ export class ScionAppPanel extends LitElement {
     this.dispatchEvent(new CustomEvent('app-panel-close', { bubbles: true, composed: true }));
   };
 
+  private onRetryClick = (): void => {
+    this.dispatchEvent(new CustomEvent('app-panel-retry', { bubbles: true, composed: true }));
+  };
+
+  private onRefreshSessionClick = (): void => {
+    this.dispatchEvent(
+      new CustomEvent('app-panel-refresh-session', { bubbles: true, composed: true })
+    );
+  };
+
+  private computeLiveAnnouncement(): string {
+    if (this.statusError) {
+      return this.statusError;
+    }
+    if (this.activeRequest) {
+      const label = this.actionLabel(this.activeRequest.action);
+      if (this.activeRequest.state === 'completed') {
+        return `Answer ready for ${label} from ${this.ownerDisplayName || 'owning agent'}.`;
+      }
+      if (
+        this.activeRequest.state === 'failed' ||
+        this.activeRequest.state === 'expired' ||
+        this.activeRequest.state === 'canceled'
+      ) {
+        return `${label}: ${safeAppErrorMessage(this.activeRequest.error || this.activeRequest.state)}`;
+      }
+      if (this.polling) {
+        return `Waiting for ${this.ownerDisplayName || 'owning agent'} to answer ${label}.`;
+      }
+    }
+    if (this.bridgeTimedOut || this.diagnostic === 'helper_timeout') {
+      return 'Interactive actions are unavailable for this bundle. Ordinary viewing and authorized HTML review remain available.';
+    }
+    if (this.diagnostic === 'app_channel_unsupported') {
+      return 'Interactive actions are disabled because the bundle helper did not enable the app channel.';
+    }
+    if (!this.isCurrentVersion) {
+      return `Viewing older version v${this.viewedSeq}. New actions are disabled; previous answers remain available in History.`;
+    }
+    return '';
+  }
+
   override render() {
+    const showTimeoutDiagnostic = this.bridgeTimedOut || this.diagnostic === 'helper_timeout';
+    const showUnsupportedDiagnostic =
+      !showTimeoutDiagnostic && this.diagnostic === 'app_channel_unsupported';
+    const showStatusRetry =
+      Boolean(this.activeRequest) &&
+      !isTerminalAppRequestState(this.activeRequest!.state) &&
+      !this.polling;
+    const liveAnnouncement = this.computeLiveAnnouncement();
+
     return html`
       <section class="app-panel" aria-label="Interactive app">
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-app-live-status
+        >
+          ${liveAnnouncement}
+        </div>
         <div class="panel-header">
           <div class="panel-title">
             <sl-icon name="lightning-charge"></sl-icon>
@@ -344,28 +456,65 @@ export class ScionAppPanel extends LitElement {
               : nothing}
           </div>
           <div class="panel-actions">
-            <sl-button
-              size="small"
+            <button
+              type="button"
+              class="panel-btn"
+              aria-expanded=${this.historyOpen ? 'true' : 'false'}
+              aria-controls="app-history-section"
               data-app-history-toggle
               @click=${(): void => void this.toggleHistory()}
             >
-              <sl-icon slot="prefix" name="clock-history"></sl-icon>
-              ${this.historyOpen ? 'Hide history' : `History (v${this.viewedSeq})`}
-            </sl-button>
-            <sl-button size="small" data-app-panel-close @click=${this.onCloseClick}>
-              <sl-icon slot="prefix" name="x-lg"></sl-icon>
-              Close
-            </sl-button>
+              <sl-icon name="clock-history"></sl-icon>
+              <span>${this.historyOpen ? 'Hide history' : `History (v${this.viewedSeq})`}</span>
+            </button>
+            <button
+              type="button"
+              class="panel-btn"
+              aria-label="Close interactive app panel"
+              data-app-panel-close
+              @click=${this.onCloseClick}
+            >
+              <sl-icon name="x-lg"></sl-icon>
+              <span>Close</span>
+            </button>
           </div>
         </div>
 
-        ${this.bridgeTimedOut
+        ${showTimeoutDiagnostic
           ? html`
-              <div class="notice-bar warning" data-app-timeout-notice>
-                <sl-icon name="exclamation-triangle"></sl-icon>
-                <span>
-                  Interactive actions did not initialize within 5 seconds. Viewing and page review
-                  remain available.
+              <div
+                class="notice-bar"
+                role="status"
+                aria-live="polite"
+                data-app-timeout-notice
+                data-app-diagnostic="helper_timeout"
+              >
+                <span class="notice-bar-content">
+                  <sl-icon name="info-circle"></sl-icon>
+                  <span>
+                    Interactive actions are unavailable because this bundle did not acknowledge
+                    <code>scion.app.v1</code> within 5 seconds (it may use an older review-only
+                    helper instead of <code>scion-app-helper.js</code>). Ordinary viewing and
+                    authorized HTML review remain available.
+                  </span>
+                </span>
+              </div>
+            `
+          : nothing}
+        ${showUnsupportedDiagnostic
+          ? html`
+              <div
+                class="notice-bar"
+                role="status"
+                aria-live="polite"
+                data-app-diagnostic="app_channel_unsupported"
+              >
+                <span class="notice-bar-content">
+                  <sl-icon name="info-circle"></sl-icon>
+                  <span>
+                    Interactive actions are disabled because this bundle helper did not enable the
+                    app channel. Ordinary viewing and authorized HTML review remain available.
+                  </span>
                 </span>
               </div>
             `
@@ -373,34 +522,77 @@ export class ScionAppPanel extends LitElement {
         ${!this.isCurrentVersion
           ? html`
               <div class="notice-bar" data-app-old-version-notice>
-                <sl-icon name="shield-lock"></sl-icon>
-                <span>
-                  Viewing an older version (v${this.viewedSeq}). New actions are disabled here; you
-                  can still reopen your previous answers in History.
+                <span class="notice-bar-content">
+                  <sl-icon name="shield-lock"></sl-icon>
+                  <span>
+                    Viewing an older version (v${this.viewedSeq}). New actions are disabled here;
+                    you can still reopen your previous answers in History.
+                  </span>
                 </span>
               </div>
             `
           : nothing}
         ${this.bindingExpired
           ? html`
-              <div class="notice-bar warning" data-app-binding-expired>
-                <sl-icon name="exclamation-triangle"></sl-icon>
-                <span>App session expired. Reload the artifact to run new actions.</span>
+              <div class="notice-bar warning" role="status" data-app-binding-expired>
+                <span class="notice-bar-content">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span
+                    >App session expired. Refresh the session or reload to run new actions.</span
+                  >
+                </span>
+                <button
+                  type="button"
+                  class="panel-btn"
+                  data-app-refresh-session
+                  @click=${this.onRefreshSessionClick}
+                >
+                  <sl-icon name="arrow-clockwise"></sl-icon>
+                  <span>Refresh session</span>
+                </button>
               </div>
             `
           : nothing}
         ${this.statusError
           ? html`
               <div class="notice-bar warning" role="alert" data-app-status-error>
-                <sl-icon name="exclamation-triangle"></sl-icon>
-                <span>${this.statusError}</span>
+                <span class="notice-bar-content">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>${this.statusError}</span>
+                </span>
+                ${showStatusRetry
+                  ? html`
+                      <button
+                        type="button"
+                        class="panel-btn"
+                        data-app-retry-btn
+                        @click=${this.onRetryClick}
+                      >
+                        <sl-icon name="arrow-clockwise"></sl-icon>
+                        <span>Retry</span>
+                      </button>
+                    `
+                  : nothing}
               </div>
             `
           : nothing}
-        ${this.activeRequest ? this.renderRequestCard(this.activeRequest, false) : nothing}
+        <div
+          role="region"
+          aria-label="Active app request"
+          aria-live="polite"
+          data-app-status-region
+        >
+          ${this.activeRequest ? this.renderRequestCard(this.activeRequest, false) : nothing}
+        </div>
         ${this.historyOpen
           ? html`
-              <div class="history-section" data-app-history-list>
+              <div
+                id="app-history-section"
+                class="history-section"
+                role="region"
+                aria-label="Private request history for v${this.viewedSeq}"
+                data-app-history-list
+              >
                 ${this.historyLoading && this.historyItems.length === 0
                   ? html`<div class="history-empty">Loading your private history…</div>`
                   : nothing}
