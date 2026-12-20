@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -140,13 +141,83 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveConn(r.Context(), conn, admit.Snapshot)
 }
 
+func (h *Handler) buildSession(
+	ctx context.Context,
+	snap AuthSnapshot,
+	sessionID string,
+	sessCfg voiceproto.SessionConfig,
+) (*voiceproto.Session, func(), error) {
+	if h.cfg.SessionFactory != nil {
+		sess := h.cfg.SessionFactory(sessionID, sessCfg)
+		return sess, func() {
+			if sess != nil {
+				sess.Close()
+			}
+		}, nil
+	}
+
+	switch h.cfg.ProviderMode {
+	case ProviderModeSimulator:
+		sess := NewDefaultSimSession(sessionID, sessCfg)
+		return sess, sess.Close, nil
+
+	case ProviderModeGemini:
+		if h.cfg.Gemini.CredentialLookup == nil {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		if secret, err := h.cfg.Gemini.CredentialLookup(ctx); err != nil || secret == "" {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		dir, err := h.deps.ListAuthorizedDirectory(ctx, snap)
+		if err != nil {
+			return nil, nil, err
+		}
+		adapter, err := gemini.NewAdapter(gemini.Config{
+			EndpointURL:      h.cfg.Gemini.EndpointURL,
+			Model:            h.cfg.Gemini.Model,
+			ThinkingLevel:    h.cfg.Gemini.ThinkingLevel,
+			CredentialLookup: h.cfg.Gemini.CredentialLookup,
+			Directory:        dir,
+			RequireTLS:       !h.cfg.Gemini.AllowInsecureLoopbackWS,
+			TurnTimeout:      h.cfg.Gemini.TurnTimeout,
+		})
+		if err != nil {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		prov := &rateLimitedProvider{
+			inner:    adapter,
+			registry: h.registry,
+			userID:   snap.UserID,
+		}
+		disp := &delegateDispatcher{
+			deps: h.deps,
+			snap: snap,
+		}
+		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		onClose := func() {
+			sess.Close()
+			_ = adapter.Close()
+		}
+		return sess, onClose, nil
+
+	default:
+		return nil, nil, ErrProviderNotConfigured
+	}
+}
+
+func (h *Handler) isSimulatorMode() bool {
+	return h.cfg.ProviderMode == ProviderModeSimulator || (h.cfg.ProviderMode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
+}
+
 func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot) {
 	connCtx, cancelConn := context.WithCancel(reqCtx)
 	defer cancelConn()
 
 	var writeMu sync.Mutex
+	var flushMu sync.Mutex
 	var closeOnce sync.Once
 	var closedByServer atomic.Bool
+	var evictOnExit atomic.Bool
 
 	writeText := func(msg voiceproto.Message) error {
 		payload, err := voiceproto.MarshalMessage(msg)
@@ -199,6 +270,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 
 	closeForStanding := func(epoch uint64, res StandingResult) {
+		evictOnExit.Store(true)
 		switch res {
 		case StandingExperimentDisabled:
 			closeWithError(epoch, voiceproto.ErrCodeExperimentDisabled, "voice mode disabled", WSCloseExperimentOff)
@@ -211,13 +283,32 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		default:
 			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "standing verification failed", WSCloseUnauthorized)
 		}
+		cancelConn()
 	}
 
-	flushOutbound := func(sess *voiceproto.Session) error {
-		msgs, frames := sess.DrainOutbound()
+	flushReplyAcks := func(rec *SessionRecord) {
+		for _, ack := range rec.Session.DrainReplyAcks() {
+			if replyID, _, ok := rec.ReplyMeta(ack.MessageID); ok && replyID != "" {
+				_ = h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action))
+			}
+		}
+	}
+
+	flushOutbound := func(rec *SessionRecord) error {
+		flushMu.Lock()
+		defer flushMu.Unlock()
+		msgs, frames := rec.Session.DrainOutbound()
 		for _, m := range msgs {
 			if err := writeText(m); err != nil {
 				return err
+			}
+			// Mark presented strictly after a successful card write. Presented
+			// rows remain recoverable in ListDelegatePendingReplies until
+			// explicit terminal ack (completed playback or explicit dismissal).
+			if card, ok := m.(voiceproto.ReplyCardMessage); ok {
+				if replyID, _, has := rec.ReplyMeta(card.MessageID); has && replyID != "" {
+					_ = h.deps.AckPendingReply(connCtx, snap, replyID, "presented", "card_written")
+				}
 			}
 		}
 		for _, f := range frames {
@@ -271,19 +362,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		snap.Identity,
 		helloMsg.SessionID,
 		handle,
-		func(sessionID string) *voiceproto.Session {
-			return h.cfg.SessionFactory(sessionID, voiceproto.SessionConfig{
+		func(sessionID string) (*voiceproto.Session, func(), error) {
+			return h.buildSession(connCtx, snap, sessionID, voiceproto.SessionConfig{
 				SessionID:          sessionID,
 				IdleTimeout:        h.cfg.IdleTimeout,
 				Clock:              h.cfg.Clock,
 				MaxTimelineEvents:  h.cfg.MaxTimelineEvents,
 				MaxRetainedReplies: h.cfg.MaxRetainedReplies,
+				MaxUtteranceBytes:  h.cfg.MaxUtteranceBytes,
 			})
 		},
 	)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
 			closeWithError(0, voiceproto.ErrCodeSessionNotFound, "session not found", websocket.ClosePolicyViolation)
+			return
+		}
+		if errors.Is(err, ErrProviderNotConfigured) {
+			closeWithError(0, voiceproto.ErrCodeProviderError, "voice provider is not configured", websocket.ClosePolicyViolation)
 			return
 		}
 		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr)
@@ -293,13 +389,26 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		prevSupersede()
 	}
 
+	// Subscribe to delayed-reply wake events BEFORE listing pending rows so no
+	// wake firing during initial catch-up can be missed.
+	replyWakeCh, replyWakeUnsub := h.deps.SubscribeReplyWakes(snap.UserID)
+	if replyWakeUnsub == nil {
+		replyWakeUnsub = func() {}
+	}
+
 	var monitorWG sync.WaitGroup
+	var workerWG sync.WaitGroup
+	commitCh := make(chan voiceproto.InputEndMessage, 1)
 	cleanClose := false
 	defer func() {
 		cancelConn()
+		replyWakeUnsub()
 		monitorWG.Wait()
+		workerWG.Wait()
 		stillOwner := h.registry.Detach(rec.SessionID, handle)
-		if stillOwner && !cleanClose {
+		if evictOnExit.Load() {
+			h.registry.Evict(rec.SessionID)
+		} else if stillOwner && !cleanClose {
 			rec.Session.Disconnect()
 		}
 		_ = conn.Close()
@@ -316,8 +425,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError)
 		return
 	}
-	if err := flushOutbound(rec.Session); err != nil {
+	flushReplyAcks(rec)
+	if err := flushOutbound(rec); err != nil {
 		return
+	}
+
+	deliverResolvedReply := func(resolved ResolvedReply) {
+		rec.TrackReplyMeta(resolved.Incoming.MessageID, resolved.ReplyID, resolved.SenderAgentID)
+		if err := rec.Session.DeliverDelayedReply(connCtx, resolved.Incoming); err != nil {
+			return
+		}
+		_ = flushOutbound(rec)
+	}
+
+	// Initial catch-up of any already-pending replies (deduped by MessageID).
+	if initialReplies, listErr := h.deps.ListPendingReplies(connCtx, snap); listErr == nil {
+		for _, r := range initialReplies {
+			deliverResolvedReply(r)
+		}
 	}
 
 	h.logger().Info("voice session ready",
@@ -336,8 +461,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 
-	// Step 3: Background monitor for periodic standing rechecks, idle timeout,
-	// and same-user reconnect supersession.
+	// Step 2b: Bounded worker for committed utterance turns so the main read
+	// loop remains responsive to cancellation, presence updates, and close.
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case m := <-commitCh:
+				_ = rec.Session.HandleInputEnd(connCtx, m)
+				_ = flushOutbound(rec)
+			}
+		}
+	}()
+
+	// Step 3: Background monitor for periodic standing rechecks, delayed-reply
+	// wake pushes, idle timeout, and same-user reconnect supersession.
 	idlePoll := h.cfg.IdleTimeout / 4
 	if idlePoll > time.Second {
 		idlePoll = time.Second
@@ -369,6 +510,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				})
 				sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeSuperseded))
 				return
+			case wake, ok := <-replyWakeCh:
+				if !ok {
+					replyWakeCh = nil
+					continue
+				}
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), res)
+					return
+				}
+				if resolved, allowed, err := h.deps.ResolvePendingReply(connCtx, snap, wake.ReplyID); err == nil && allowed && resolved != nil {
+					deliverResolvedReply(*resolved)
+				}
 			case <-recheckTicker.C:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), res)
@@ -376,7 +529,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 			case <-idleTicker.C:
 				if rec.Session.CheckIdleTimeout() {
-					_ = flushOutbound(rec.Session)
+					_ = flushOutbound(rec)
 					sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeIdleTimeout))
 					return
 				}
@@ -415,11 +568,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				return
 			}
 			if err := rec.Session.HandleInputFrame(frame); err != nil {
-				_ = flushOutbound(rec.Session)
+				_ = flushOutbound(rec)
 				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid input audio frame state", websocket.CloseProtocolError)
 				return
 			}
-			if err := flushOutbound(rec.Session); err != nil {
+			if err := flushOutbound(rec); err != nil {
 				return
 			}
 
@@ -441,8 +594,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					return
 				}
 				utterance.Start(now)
-				if err := rec.Session.HandleInputStart(m, uuid.NewString(), DefaultSimPrompt); err != nil {
-					_ = flushOutbound(rec.Session)
+				prompt := ""
+				if h.isSimulatorMode() {
+					prompt = DefaultSimPrompt
+				}
+				if err := rec.Session.HandleInputStart(m, uuid.NewString(), prompt); err != nil {
+					_ = flushOutbound(rec)
 					closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError)
 					return
 				}
@@ -458,25 +615,56 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
 						return
 					}
+					utterance.Reset()
+					select {
+					case commitCh <- m:
+					default:
+						_ = writeText(voiceproto.SessionErrorMessage{
+							V:           voiceproto.ProtocolVersion,
+							Type:        voiceproto.TypeSessionError,
+							Epoch:       rec.Session.Epoch(),
+							Code:        voiceproto.ErrCodeProviderError,
+							Message:     "voice turn already in progress",
+							Recoverable: true,
+						})
+					}
+					continue
 				}
 				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
 					if !rec.Session.HasActiveInput() {
 						utterance.Reset()
 					}
-					_ = flushOutbound(rec.Session)
+					_ = flushOutbound(rec)
 					continue
 				}
 				utterance.Reset()
 
 			case voiceproto.PlaybackAckMessage:
 				_ = rec.Session.HandlePlaybackAck(connCtx, m)
+				flushReplyAcks(rec)
 
 			case voiceproto.CardActionMessage:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), res)
 					return
 				}
+				if m.Action == voiceproto.CardActionSelected {
+					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {
+						if !h.deps.CheckReplyAccess(connCtx, snap, senderAgentID) {
+							_ = writeText(voiceproto.SessionErrorMessage{
+								V:           voiceproto.ProtocolVersion,
+								Type:        voiceproto.TypeSessionError,
+								Epoch:       rec.Session.Epoch(),
+								Code:        voiceproto.ErrCodeForbidden,
+								Message:     "access to replying agent has been revoked",
+								Recoverable: true,
+							})
+							continue
+						}
+					}
+				}
 				if err := rec.Session.HandleCardAction(connCtx, m); err != nil {
+					flushMu.Lock()
 					msgs, frames := rec.Session.DrainOutbound()
 					hasErr := false
 					for _, om := range msgs {
@@ -484,14 +672,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							hasErr = true
 						}
 						if werr := writeText(om); werr != nil {
+							flushMu.Unlock()
 							return
 						}
 					}
 					for _, of := range frames {
 						if werr := writeBinary(of); werr != nil {
+							flushMu.Unlock()
 							return
 						}
 					}
+					flushMu.Unlock()
 					if !hasErr {
 						_ = writeText(voiceproto.SessionErrorMessage{
 							V:           voiceproto.ProtocolVersion,
@@ -504,6 +695,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 					continue
 				}
+				flushReplyAcks(rec)
 
 			case voiceproto.ActivityUpdateMessage:
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)
@@ -513,7 +705,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.SessionCloseMessage:
 				_ = rec.Session.HandleClose(m)
-				_ = flushOutbound(rec.Session)
+				_ = flushOutbound(rec)
 				cleanClose = true
 				sendClose(websocket.CloseNormalClosure, string(m.Code))
 				return
@@ -523,7 +715,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				return
 			}
 
-			if err := flushOutbound(rec.Session); err != nil {
+			if err := flushOutbound(rec); err != nil {
 				return
 			}
 

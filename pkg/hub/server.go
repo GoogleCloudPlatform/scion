@@ -155,6 +155,10 @@ type ServerConfig struct {
 	ImageDigestManifest *versionskew.DigestManifest
 	// Host is the address to bind to (e.g., "0.0.0.0" or "127.0.0.1").
 	Host string
+	// VoiceConfig optionally overrides operator Voice Mode provider config
+	// (when nil, resolved from operator environment variables; fails closed
+	// when unconfigured).
+	VoiceConfig *hubvoice.Config
 	// ReadTimeout is the maximum duration for reading the entire request.
 	ReadTimeout time.Duration
 	// WriteTimeout is the maximum duration before timing out writes.

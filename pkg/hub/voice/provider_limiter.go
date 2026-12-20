@@ -1,0 +1,104 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+var errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
+
+// rateLimitedProvider wraps a per-session voiceproto.Provider with per-user
+// turn rate limiting and a Hub-wide concurrent provider-turn semaphore.
+type rateLimitedProvider struct {
+	inner    voiceproto.Provider
+	registry *SessionRegistry
+	userID   string
+}
+
+func (p *rateLimitedProvider) acquireTurn(ctx context.Context) (func(), error) {
+	if !p.registry.AllowProviderTurn(p.userID) {
+		return nil, errProviderTurnRateLimited
+	}
+	select {
+	case p.registry.providerTurnSem <- struct{}{}:
+		return func() { <-p.registry.providerTurnSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *rateLimitedProvider) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	release, err := p.acquireTurn(ctx)
+	if err != nil {
+		return voiceproto.ProviderPlan{}, err
+	}
+	defer release()
+	return p.inner.PlanUtterance(ctx, req)
+}
+
+func (p *rateLimitedProvider) RespondToReceipt(ctx context.Context, providerToolCallID string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	release, err := p.acquireTurn(ctx)
+	if err != nil {
+		return voiceproto.SpokenResponse{}, err
+	}
+	defer release()
+	return p.inner.RespondToReceipt(ctx, providerToolCallID, receipt)
+}
+
+func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
+	// Local non-verbal cues do not incur upstream provider calls.
+	if isLocalCueRef(refID, text) {
+		return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	}
+	release, err := p.acquireTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+}
+
+func isLocalCueRef(refID, text string) bool {
+	if strings.EqualFold(strings.TrimSpace(text), "cue") {
+		return true
+	}
+	for _, prefix := range []string{"arrival_cue_", "queued_cue_", "return_catchup_cue", "waiting_cue_"} {
+		if strings.HasPrefix(refID, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// delegateDispatcher bridges voiceproto.Dispatcher to the Hub's live-authorized
+// personal delegate service via hubvoice.Deps, passing the caller's AuthSnapshot
+// verbatim on every Dispatch and Reconcile call.
+type delegateDispatcher struct {
+	deps Deps
+	snap AuthSnapshot
+}
+
+func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	return d.deps.DispatchDelegate(ctx, d.snap, req)
+}
+
+func (d *delegateDispatcher) Reconcile(ctx context.Context, requestID string) (voiceproto.DispatchReceipt, error) {
+	return d.deps.ReconcileDelegate(ctx, d.snap, requestID)
+}

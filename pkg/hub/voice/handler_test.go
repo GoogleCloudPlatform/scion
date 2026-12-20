@@ -119,6 +119,38 @@ func (d *fakeDeps) Logger() *slog.Logger {
 	return slog.Default()
 }
 
+func (d *fakeDeps) ListAuthorizedDirectory(_ context.Context, _ AuthSnapshot) ([]voiceproto.DirectoryAgent, error) {
+	return nil, nil
+}
+
+func (d *fakeDeps) DispatchDelegate(_ context.Context, _ AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "no dispatcher"}, nil
+}
+
+func (d *fakeDeps) ReconcileDelegate(_ context.Context, _ AuthSnapshot, requestID string) (voiceproto.DispatchReceipt, error) {
+	return voiceproto.DispatchReceipt{RequestID: requestID, Outcome: voiceproto.ToolOutcomeUnknown}, nil
+}
+
+func (d *fakeDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func()) {
+	return nil, func() {}
+}
+
+func (d *fakeDeps) ListPendingReplies(_ context.Context, _ AuthSnapshot) ([]ResolvedReply, error) {
+	return nil, nil
+}
+
+func (d *fakeDeps) ResolvePendingReply(_ context.Context, _ AuthSnapshot, _ string) (*ResolvedReply, bool, error) {
+	return nil, false, nil
+}
+
+func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, _ string) bool {
+	return true
+}
+
+func (d *fakeDeps) AckPendingReply(_ context.Context, _ AuthSnapshot, _, _, _ string) error {
+	return nil
+}
+
 // defaultTestOriginCheck mirrors hub.checkVoiceOrigin for unit tests inside pkg/hub/voice.
 func defaultTestOriginCheck(r *http.Request) bool {
 	sfs := r.Header.Get("Sec-Fetch-Site")
@@ -160,6 +192,9 @@ func testOriginMatchesHost(origin, host string) bool {
 
 func startTestServer(t *testing.T, deps Deps, cfg Config) (*httptest.Server, *Handler) {
 	t.Helper()
+	if cfg.ProviderMode == ProviderModeUnconfigured && cfg.SessionFactory == nil {
+		cfg.ProviderMode = ProviderModeSimulator
+	}
 	h := NewHandler(deps, cfg)
 	// Wrap with a tiny test cookie-bridge simulator so Web cookie tests exercise authctx.WithCookieBridged.
 	mux := http.NewServeMux()
@@ -1160,7 +1195,9 @@ func TestVoiceWS_LogHygiene(t *testing.T) {
 
 func TestVoiceWS_ParentContextCancellationClosesConn(t *testing.T) {
 	deps := newFakeDeps()
-	h := NewHandler(deps, DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	h := NewHandler(deps, cfg)
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	defer cancelReq()

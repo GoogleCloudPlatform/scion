@@ -59,15 +59,55 @@ type SessionRecord struct {
 	ActiveConn     *connHandle
 	CreatedAt      time.Time
 	DisconnectedAt time.Time
+	// OnClose tears down per-session upstream provider connections and state.
+	OnClose func()
+
+	replyMetaMu        sync.Mutex
+	replyIDByMsgID     map[string]string
+	senderAgentByMsgID map[string]string
 }
 
-// SessionRegistry tracks per-user active WebSocket connections and retained
-// in-memory voice sessions under a single mutex.
+// TrackReplyMeta records the durable reply ID and sender agent ID for a
+// delivered message ID so presentation, terminal acks, and card replay can
+// resolve durable state and live target authorization.
+func (r *SessionRecord) TrackReplyMeta(messageID, replyID, senderAgentID string) {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	if r.replyIDByMsgID == nil {
+		r.replyIDByMsgID = make(map[string]string)
+	}
+	if r.senderAgentByMsgID == nil {
+		r.senderAgentByMsgID = make(map[string]string)
+	}
+	if replyID != "" {
+		r.replyIDByMsgID[messageID] = replyID
+	}
+	if senderAgentID != "" {
+		r.senderAgentByMsgID[messageID] = senderAgentID
+	}
+}
+
+// ReplyMeta returns the tracked durable reply ID and sender agent ID for messageID.
+func (r *SessionRecord) ReplyMeta(messageID string) (replyID string, senderAgentID string, ok bool) {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	rid, hasRID := r.replyIDByMsgID[messageID]
+	sid, hasSID := r.senderAgentByMsgID[messageID]
+	return rid, sid, hasRID || hasSID
+}
+
+// SessionRegistry tracks per-user active WebSocket connections, per-user
+// provider-turn rate limiters, and retained in-memory voice sessions under a
+// single mutex.
 type SessionRegistry struct {
 	mu                         sync.Mutex
 	bySessionID                map[string]*SessionRecord
 	byUserID                   map[string][]*SessionRecord
 	activeConnsByUser          map[string]int
+	providerBucketsByUser      map[string]*tokenBucket
+	providerTurnRatePerSec     float64
+	providerTurnBurst          float64
+	providerTurnSem            chan struct{}
 	maxConcurrentConnsPerUser  int
 	maxRetainedSessionsPerUser int
 	disconnectedTTL            time.Duration
@@ -81,11 +121,29 @@ func NewSessionRegistry(cfg Config) *SessionRegistry {
 		bySessionID:                make(map[string]*SessionRecord),
 		byUserID:                   make(map[string][]*SessionRecord),
 		activeConnsByUser:          make(map[string]int),
+		providerBucketsByUser:      make(map[string]*tokenBucket),
+		providerTurnRatePerSec:     cfg.MaxProviderTurnsPerMinute / 60.0,
+		providerTurnBurst:          cfg.MaxProviderTurnsBurst,
+		providerTurnSem:            make(chan struct{}, cfg.MaxConcurrentProviderTurns),
 		maxConcurrentConnsPerUser:  cfg.MaxConcurrentConnsPerUser,
 		maxRetainedSessionsPerUser: cfg.MaxRetainedSessionsPerUser,
 		disconnectedTTL:            cfg.DisconnectedSessionTTL,
 		clock:                      cfg.Clock,
 	}
+}
+
+// AllowProviderTurn enforces the per-user provider-turn rate limit across all
+// concurrent sockets owned by userID.
+func (r *SessionRegistry) AllowProviderTurn(userID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	b, ok := r.providerBucketsByUser[userID]
+	if !ok {
+		b = newTokenBucket(r.providerTurnRatePerSec, r.providerTurnBurst, now)
+		r.providerBucketsByUser[userID] = b
+	}
+	return b.Allow(now)
 }
 
 // AcquireConn reserves a per-user concurrent WebSocket slot before upgrade.
@@ -121,17 +179,25 @@ func (r *SessionRegistry) AttachOrCreate(
 	liveIdentity any,
 	requestedSessionID string,
 	conn *connHandle,
-	newSession func(sessionID string) *voiceproto.Session,
+	newSession func(sessionID string) (*voiceproto.Session, func(), error),
 ) (rec *SessionRecord, prevSupersede func(), err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	var closers []func()
+	defer func() {
+		for _, fn := range closers {
+			if fn != nil {
+				fn()
+			}
+		}
+	}()
 
+	r.mu.Lock()
 	now := r.clock()
-	r.reapExpiredLocked(now)
+	closers = append(closers, r.reapExpiredLocked(now)...)
 
 	if requestedSessionID != "" {
 		existing, ok := r.bySessionID[requestedSessionID]
 		if !ok || existing.OwnerUserID != ownerUserID {
+			r.mu.Unlock()
 			return nil, nil, ErrSessionNotFound
 		}
 		if existing.ActiveConn != nil && existing.ActiveConn != conn {
@@ -141,13 +207,22 @@ func (r *SessionRegistry) AttachOrCreate(
 		existing.ActiveConn = conn
 		existing.Identity = liveIdentity
 		existing.DisconnectedAt = time.Time{}
+		r.mu.Unlock()
 		return existing, prevSupersede, nil
 	}
 
-	r.evictOldestDisconnectedLocked(ownerUserID)
-
+	closers = append(closers, r.evictOldestDisconnectedLocked(ownerUserID)...)
 	sid := "vs_" + uuid.NewString()
-	sess := newSession(sid)
+	r.mu.Unlock()
+
+	// Construct per-session provider/dispatcher outside the registry lock so
+	// directory lookup or credential validation never blocks other users.
+	sess, onClose, createErr := newSession(sid)
+	if createErr != nil {
+		return nil, nil, createErr
+	}
+
+	r.mu.Lock()
 	rec = &SessionRecord{
 		SessionID:   sid,
 		OwnerUserID: ownerUserID,
@@ -155,10 +230,31 @@ func (r *SessionRegistry) AttachOrCreate(
 		Session:     sess,
 		ActiveConn:  conn,
 		CreatedAt:   now,
+		OnClose:     onClose,
 	}
 	r.bySessionID[sid] = rec
 	r.byUserID[ownerUserID] = append(r.byUserID[ownerUserID], rec)
+	r.mu.Unlock()
 	return rec, nil, nil
+}
+
+// Evict immediately removes sessionID from the registry (bypassing
+// DisconnectedSessionTTL) and runs its teardown hook outside the registry lock.
+func (r *SessionRegistry) Evict(sessionID string) bool {
+	r.mu.Lock()
+	rec, ok := r.bySessionID[sessionID]
+	if !ok {
+		r.mu.Unlock()
+		return false
+	}
+	onClose := rec.OnClose
+	rec.OnClose = nil
+	r.removeRecordLocked(sessionID, rec.OwnerUserID)
+	r.mu.Unlock()
+	if onClose != nil {
+		onClose()
+	}
+	return true
 }
 
 // Detach clears rec.ActiveConn only if it still points to conn, preventing a
@@ -176,11 +272,18 @@ func (r *SessionRegistry) Detach(sessionID string, conn *connHandle) bool {
 	return true
 }
 
-// ReapExpired removes disconnected sessions older than DisconnectedSessionTTL.
+// ReapExpired removes disconnected sessions older than DisconnectedSessionTTL
+// and runs their teardown hooks outside the registry lock.
 func (r *SessionRegistry) ReapExpired() int {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.reapExpiredLocked(r.clock())
+	closers := r.reapExpiredLocked(r.clock())
+	r.mu.Unlock()
+	for _, fn := range closers {
+		if fn != nil {
+			fn()
+		}
+	}
+	return len(closers)
 }
 
 // SessionIdentity returns the live Identity stored on sessionID, if present.
@@ -201,24 +304,27 @@ func (r *SessionRegistry) SessionCountForUser(userID string) int {
 	return len(r.byUserID[userID])
 }
 
-func (r *SessionRegistry) reapExpiredLocked(now time.Time) int {
+func (r *SessionRegistry) reapExpiredLocked(now time.Time) []func() {
 	if r.disconnectedTTL <= 0 {
-		return 0
+		return nil
 	}
-	removed := 0
+	var closers []func()
 	for sid, rec := range r.bySessionID {
 		if rec.ActiveConn != nil || rec.DisconnectedAt.IsZero() {
 			continue
 		}
 		if now.Sub(rec.DisconnectedAt) >= r.disconnectedTTL {
+			fn := rec.OnClose
+			rec.OnClose = nil
 			r.removeRecordLocked(sid, rec.OwnerUserID)
-			removed++
+			closers = append(closers, fn)
 		}
 	}
-	return removed
+	return closers
 }
 
-func (r *SessionRegistry) evictOldestDisconnectedLocked(userID string) {
+func (r *SessionRegistry) evictOldestDisconnectedLocked(userID string) []func() {
+	var closers []func()
 	list := r.byUserID[userID]
 	for len(list) >= r.maxRetainedSessionsPerUser {
 		oldestIdx := -1
@@ -234,9 +340,13 @@ func (r *SessionRegistry) evictOldestDisconnectedLocked(userID string) {
 			break
 		}
 		victim := list[oldestIdx]
+		fn := victim.OnClose
+		victim.OnClose = nil
 		r.removeRecordLocked(victim.SessionID, userID)
+		closers = append(closers, fn)
 		list = r.byUserID[userID]
 	}
+	return closers
 }
 
 func (r *SessionRegistry) removeRecordLocked(sessionID, ownerUserID string) {
