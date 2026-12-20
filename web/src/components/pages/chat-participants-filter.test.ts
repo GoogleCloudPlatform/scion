@@ -112,7 +112,15 @@ function installApiRouter(
 }
 
 async function mountPage(
-  opts: { userId?: string; conversationKey?: string; conversationId?: string } = {}
+  opts: {
+    userId?: string;
+    conversationKey?: string;
+    conversationId?: string | undefined;
+    isDM?: boolean;
+    peerId?: string;
+    peerKind?: 'user' | 'agent';
+    peerName?: string;
+  } = {}
 ) {
   const page = document.createElement('scion-page-chat') as any;
   page.initV2 = async () => {};
@@ -125,15 +133,15 @@ async function mountPage(
   page.v2HumanMembers = makeHumanMembers();
   page.v2Conversation = {
     conversationKey: opts.conversationKey ?? 'project:p1:topic:general',
-    conversationId: opts.conversationId ?? 'conv-1',
+    conversationId: 'conversationId' in opts ? opts.conversationId : 'conv-1',
     projectId: 'p1',
     projectSlug: 'alpha',
     threadName: 'general',
     defaultAgent: '',
-    isDM: false,
-    peerName: '',
-    peerId: '',
-    peerKind: 'agent',
+    isDM: opts.isDM ?? false,
+    peerName: opts.peerName ?? '',
+    peerId: opts.peerId ?? '',
+    peerKind: opts.peerKind ?? 'agent',
   };
   document.body.appendChild(page);
   await page.updateComplete;
@@ -260,9 +268,7 @@ describe('chat page participants filter & mention candidates', () => {
       );
     });
 
-    const page = await mountPage();
-    page.v2Conversation = { ...page.v2Conversation, conversationId: undefined };
-    await page.updateComplete;
+    const page = await mountPage({ conversationId: undefined });
 
     toggleParticipantsFilter(page, true);
     await flushMicrotasks();
@@ -381,17 +387,14 @@ describe('chat page participants filter & mention candidates', () => {
 
   it('handles agent DMs and human DMs without requiring a network round trip', async () => {
     const calls = installApiRouter(() => new Response('{}', { status: 200 }));
-    const page = await mountPage();
-    page.v2Conversation = {
-      ...page.v2Conversation,
+    const page = await mountPage({
       conversationKey: 'dm:user:me:agent:a2',
       conversationId: undefined,
       isDM: true,
       peerId: 'a2',
       peerKind: 'agent',
       peerName: 'Reviewer',
-    };
-    await page.updateComplete;
+    });
 
     toggleParticipantsFilter(page, true);
     await flushMicrotasks();

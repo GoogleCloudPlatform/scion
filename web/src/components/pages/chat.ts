@@ -795,6 +795,7 @@ export class ScionPageChat extends LitElement {
   private _onPresenceUpdated = this.handlePresenceUpdated.bind(this);
   @state() private v2CanRemoveParticipant = false;
   private _resolvedGroupConversationId = '';
+  private _participantsLoadingKey = '';
   private _unsubscribeCurrentUser: (() => void) | null = null;
   private _onChatTyping = this.handleChatTyping.bind(this);
   private _onRailLoaded = this.handleRailLoaded.bind(this);
@@ -2476,6 +2477,7 @@ export class ScionPageChat extends LitElement {
         this.v2ParticipantAgentIds = null;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
+        this._participantsLoadingKey = '';
         this._participantsLoadedForKey = '';
       } else if (
         (!this.v2Conversation.isDM || this.v2ShowOnlyParticipants) &&
@@ -9042,11 +9044,16 @@ export class ScionPageChat extends LitElement {
     this.v2ShowOnlyParticipants = next;
     saveChatMembersPref(this.pageData?.user?.id || '', { showOnlyParticipants: next });
     if (next) {
-      if (this._participantsLoadedForKey !== convKey || this.v2ParticipantAgentIds === null) {
+      const convKey = this.v2Conversation?.conversationKey || '';
+      if (
+        (!convKey || this._participantsLoadingKey !== convKey) &&
+        (this._participantsLoadedForKey !== convKey || this.v2ParticipantAgentIds === null)
+      ) {
         void this.loadConversationParticipants(this.v2Conversation);
       }
     } else if (this.v2Conversation?.isDM) {
       this._participantsLoadSeq++;
+      this._participantsLoadingKey = '';
     }
   };
 
@@ -9097,6 +9104,7 @@ export class ScionPageChat extends LitElement {
       this.v2ParticipantAgentIds = null;
       this.v2CanRemoveParticipant = false;
       this._resolvedGroupConversationId = '';
+      this._participantsLoadingKey = '';
       this._participantsLoadedForKey = '';
       return;
     }
@@ -9105,6 +9113,7 @@ export class ScionPageChat extends LitElement {
     if (conv.isDM) {
       this.v2CanRemoveParticipant = false;
       this._resolvedGroupConversationId = '';
+      this._participantsLoadingKey = '';
       if (conv.peerKind === 'agent' && conv.peerId) {
         this.v2ParticipantAgentIds = new Set([conv.peerId]);
         this._participantsLoadedForKey = targetKey;
@@ -9120,6 +9129,7 @@ export class ScionPageChat extends LitElement {
     const isStale = (): boolean =>
       seq !== this._participantsLoadSeq || this.v2Conversation?.conversationKey !== targetKey;
 
+    this._participantsLoadingKey = targetKey;
     try {
       let convId = conv.conversationId;
       if (!convId) {
@@ -9199,6 +9209,10 @@ export class ScionPageChat extends LitElement {
         this.v2ParticipantAgentIds = null;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
+      }
+    } finally {
+      if (seq === this._participantsLoadSeq) {
+        this._participantsLoadingKey = '';
       }
     }
   }
