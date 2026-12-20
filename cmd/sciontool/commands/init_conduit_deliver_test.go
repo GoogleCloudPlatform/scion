@@ -137,7 +137,7 @@ func TestPortForwardingConduitDeliver(t *testing.T) {
 	case <-time.After(pfWait):
 		t.Fatal("no conduit Hello")
 	}
-	if got := hello.GetCapabilities().GetRpc(); !slices.Equal(got, []string{control.RouteRotateToken, control.RouteDeliverMessage}) {
+	if got := hello.GetCapabilities().GetRpc(); !slices.Equal(got, []string{control.RouteRotateToken, control.RouteDeliverMessage, agentcontrol.RouteDeliverAppReference}) {
 		t.Fatalf("Hello rpc = %v", got)
 	}
 	var s core.Session

@@ -4,6 +4,7 @@
     "agentMoveBundle",
     "agentMoveRecreate",
     "appSnapshots",
+    "artifact_app_reference_v1",
     "asyncLaunch",
     "asyncStart",
     "attach",

@@ -152,7 +152,7 @@ func (d *Dispatcher) auditLog(ctx context.Context, principalID, operation, actio
 		"principal", principalID,
 		"operation", operation,
 		"action", action,
-		"time", d.now().Format(time.RFC3339),
+		"time", d.now().UTC().Format(time.RFC3339),
 		"disposition", disposition,
 	)
 }
