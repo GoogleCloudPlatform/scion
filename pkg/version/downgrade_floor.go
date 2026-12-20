@@ -135,10 +135,10 @@ package version
 //     Older binaries read hub_settings["notifications"] directly without
 //     resolving secret_versions and fail Validate() on every migrated channel.
 //
-// Current floor (nightly-20261220):
+// Current floor (nightly-20261221):
 //   - Destructive drop of chat_trigger_bindings via dropChatTriggerBindingsTable
 //     in AutoMigrate, replaced by project-level chat_trigger_project_sources
 //     (ptone/scion#12066 Phase 3 Rev 4). Older binaries define ChatTriggerBinding
 //     and query chat_trigger_bindings, so downgrading below this floor would
 //     recreate an empty bindings table and break chat trigger source resolution.
-const DowngradeFloor = "nightly-20261220"
+const DowngradeFloor = "nightly-20261221"
