@@ -82,6 +82,82 @@ describe('markdown renderer: general rendering', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Per-call breaks option (ptone/scion#3158)
+// ---------------------------------------------------------------------------
+
+describe('markdown renderer: per-call breaks option', () => {
+  const bulletWithLabel = '- Status: done\n**Next:** open PR';
+
+  it('keeps breaks disabled by default', () => {
+    const html = renderer.render(bulletWithLabel);
+    expect(html).not.toContain('<br>');
+    expect(html).toContain('<li>Status: done');
+    expect(html).toContain('<strong>Next:</strong> open PR</li>');
+  });
+
+  it('renders single newlines as <br> when breaks: true is passed', () => {
+    const html = renderer.render(bulletWithLabel, { breaks: true });
+    expect(html).toContain('<li>Status: done<br><strong>Next:</strong> open PR</li>');
+
+    const fragment = renderer.renderFragment(bulletWithLabel, { breaks: true });
+    const li = fragment.querySelector('li');
+    expect(li?.querySelector('br')).not.toBeNull();
+    expect(li?.querySelector('strong')?.textContent).toBe('Next:');
+  });
+
+  it('does not leak breaks: true into subsequent default calls', () => {
+    const withBreaks = renderer.render(bulletWithLabel, { breaks: true });
+    expect(withBreaks).toContain('<br>');
+
+    const afterDefault = renderer.render(bulletWithLabel);
+    expect(afterDefault).not.toContain('<br>');
+
+    const afterExplicitFalse = renderer.renderFragment(bulletWithLabel, { breaks: false });
+    expect(afterExplicitFalse.querySelector('br')).toBeNull();
+  });
+
+  it('does not insert <br> inside fenced code blocks when breaks: true', () => {
+    const fenced = '```ts\nconst a = 1;\nconst b = 2;\n```';
+    const fragment = renderer.renderFragment(fenced, { breaks: true });
+    const code = fragment.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.querySelector('br')).toBeNull();
+    expect(code?.textContent).toBe('const a = 1;\nconst b = 2;\n');
+  });
+
+  it('preserves block quotes when breaks: true', () => {
+    const quote = '> line one\n> line two';
+    const fragment = renderer.renderFragment(quote, { breaks: true });
+    const bq = fragment.querySelector('blockquote');
+    expect(bq).not.toBeNull();
+    expect(bq?.querySelector('p')).not.toBeNull();
+    expect(bq?.querySelector('br')).not.toBeNull();
+  });
+
+  it('still escapes and sanitizes raw HTML when breaks: true', () => {
+    const input =
+      'Use <template> and <script>alert(1)</script>\n<img src="x" onerror="alert(1)">\n[click](javascript:alert(1))';
+    const html = renderer.render(input, { breaks: true });
+    expect(html).toContain('&lt;template&gt;');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('&lt;img');
+    expect(html).toContain('<br>');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('javascript:');
+
+    const fragment = renderer.renderFragment(input, { breaks: true });
+    expect(fragment.querySelector('script')).toBeNull();
+    expect(fragment.querySelector('template')).toBeNull();
+    expect(fragment.querySelector('img')).toBeNull();
+    expect(fragment.querySelector('[onerror]')).toBeNull();
+    expect(fragment.querySelector('a')?.getAttribute('href')).toBeNull();
+    expect(fragment.querySelector('br')).not.toBeNull();
+    expect(fragment.textContent).toContain('<template>');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Inert fragment rendering (ptone/scion#6674)
 // ---------------------------------------------------------------------------
 

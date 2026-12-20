@@ -3800,6 +3800,7 @@ export class ScionChatMessage extends LitElement {
     );
     if (
       changed.has('body') ||
+      changed.has('senderIsAgent') ||
       changed.has('decisionIntro') ||
       changed.has('secretRequestCard') ||
       changed.has('secretRequestError') ||
@@ -4536,7 +4537,10 @@ export class ScionChatMessage extends LitElement {
     try {
       const renderer = await getMarkdownRenderer();
       if (taskId !== this.renderTaskId) return;
-      const fragment = renderer.renderFragment(body, { sameOriginImagesOnly: true });
+      const fragment = renderer.renderFragment(body, {
+        sameOriginImagesOnly: true,
+        breaks: this.senderIsAgent,
+      });
       // gs:// links are gated on the message being agent-sent — a user-sent
       // message never links, however the body happens to be spelled.
       const codeSpans = codeSpanMentionsEnabled();

@@ -52,6 +52,11 @@ export interface MarkdownRenderOptions {
   criticMarks?: boolean;
   /** With criticMarks, the author shown in each comment's note header. */
   criticAuthor?: string;
+  /**
+   * Enable GFM line breaks (`<br>` for single newlines) for this render call
+   * only. Defaults to `false` and never mutates the shared renderer's options.
+   */
+  breaks?: boolean;
 }
 
 /** Result of the lazy-loaded renderer. */
@@ -205,7 +210,10 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
       /** Markdown to unsanitized HTML; only ever handed to the sanitizer. */
       const toRawHtml = (markdown: string, options?: MarkdownRenderOptions): string => {
         const source = options?.criticMarks ? criticToSentinels(markdown) : markdown;
-        const rawHtml = marked.parse(source, { async: false });
+        const rawHtml = marked.parse(source, {
+          async: false,
+          breaks: options?.breaks === true,
+        });
         return options?.criticMarks
           ? renderCriticSentinels(rawHtml, options.criticAuthor)
           : rawHtml;
