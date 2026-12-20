@@ -24,7 +24,12 @@ import { computePhaseOffset } from './phase-offset.js';
 import { POCKET_BOT_BODIES, POCKET_BOT_BODY_IDS } from './pocket-bots.js';
 import { POCKET_BOT_CATALOG, SAMPLE_AGENT_ASSIGNMENTS } from './pocket-bots-fixture.js';
 import { POCKET_BOT_FINISH_IDS } from './pocket-bots-palettes.js';
-import { isHubAvatarMotionEnabled, resolveRenderableAvatar } from './resolve.js';
+import {
+  isHubAvatarMotionEnabled,
+  isTerminalAvatarBurstState,
+  resolveAgentAvatarState,
+  resolveRenderableAvatar,
+} from './resolve.js';
 import { applyBranding } from '../../../client/branding.js';
 import type { AvatarRailState } from './types.js';
 
@@ -268,7 +273,9 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
 
     // All 20 character-specific active gestures retained
     for (const bodyId of POCKET_BOT_BODY_IDS) {
-      const preset = POCKET_BOT_BODIES[bodyId].gesture.preset;
+      const gesture = POCKET_BOT_BODIES[bodyId].gesture!;
+      expect(gesture).toBeDefined();
+      const preset = gesture.preset;
       expect(styles).toContain(`.avatar.motion-enabled.state-active .gesture-${preset}`);
       expect(styles).toContain(`@keyframes gesture-${preset}`);
     }
@@ -511,5 +518,153 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     standalone.label = '';
     await standalone.updateComplete;
     expect(imgSvg?.getAttribute('aria-label')).toBe('Rotor avatar');
+  });
+
+  it('renders distinct static state poses with animated=false and zero motion loops', async () => {
+    const idle = await mountAvatar({ body: 'pip', state: 'idle', animated: false });
+    const idleSvg = idle.shadowRoot!.querySelector('svg')!;
+    expect(idleSvg.classList.contains('motion-static')).toBe(true);
+    expect(idleSvg.classList.contains('motion-enabled')).toBe(false);
+    expect(idleSvg.getAttribute('data-state')).toBe('idle');
+    expect(idleSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+    expect(idleSvg.querySelector('[data-layer="status-error"]')).toBeNull();
+    const idleEyeHeight = Number(idleSvg.querySelector('.eye rect')?.getAttribute('height'));
+
+    const staticEl = await mountAvatar({ body: 'pip', state: 'static', animated: false });
+    const staticSvg = staticEl.shadowRoot!.querySelector('svg')!;
+    expect(staticSvg.classList.contains('motion-static')).toBe(true);
+    expect(staticSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+    expect(Number(staticSvg.querySelector('.eye rect')?.getAttribute('height'))).toBe(
+      idleEyeHeight
+    );
+
+    const active = await mountAvatar({ body: 'pip', state: 'active', animated: false });
+    const activeSvg = active.shadowRoot!.querySelector('svg')!;
+    expect(activeSvg.classList.contains('motion-static')).toBe(true);
+    expect(activeSvg.classList.contains('motion-enabled')).toBe(false);
+    expect(activeSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+    expect(Number(activeSvg.querySelector('.eye rect')?.getAttribute('height'))).toBeGreaterThan(
+      idleEyeHeight
+    );
+
+    const suspended = await mountAvatar({ body: 'pip', state: 'suspended', animated: false });
+    const suspSvg = suspended.shadowRoot!.querySelector('svg')!;
+    expect(suspSvg.classList.contains('motion-static')).toBe(true);
+    expect(suspSvg.querySelectorAll('.eye path')).toHaveLength(2);
+    expect(suspSvg.querySelector('.eye rect')).toBeNull();
+    expect(suspSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+
+    const err = await mountAvatar({ body: 'pip', state: 'error', animated: false });
+    const errSvg = err.shadowRoot!.querySelector('svg')!;
+    expect(errSvg.classList.contains('motion-static')).toBe(true);
+    expect(errSvg.querySelector('[data-layer="status-error"]')).not.toBeNull();
+    expect(errSvg.querySelector('[data-layer="eyes"] > path')?.getAttribute('d')).toContain('h10');
+    expect(errSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+
+    const waiting = await mountAvatar({
+      body: 'rotor',
+      placement: 'hero',
+      size: 88,
+      state: 'waiting',
+      animated: false,
+    });
+    const waitSvg = waiting.shadowRoot!.querySelector('svg')!;
+    expect(waitSvg.classList.contains('motion-static')).toBe(true);
+    expect(waitSvg.classList.contains('motion-enabled')).toBe(false);
+    expect(waitSvg.getAttribute('viewBox')).toBe('0 0 100 100');
+    expect(waitSvg.querySelector('.character')?.getAttribute('transform')).toBe('rotate(-6 50 50)');
+
+    // Enabling motion removes the static SVG tilt so the CSS waiting loop runs cleanly
+    waiting.animated = true;
+    await waiting.updateComplete;
+    expect(waitSvg.classList.contains('motion-enabled')).toBe(true);
+    expect(waitSvg.querySelector('.character')?.getAttribute('transform')).toBeNull();
+  });
+
+  it('applies the static waiting head tilt under prefers-reduced-motion: reduce even when animated=true', async () => {
+    const mql = {
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.spyOn(window, 'matchMedia').mockReturnValue(mql as unknown as MediaQueryList);
+
+    const waiting = await mountAvatar({ body: 'pip', state: 'waiting', animated: true });
+    const waitSvg = waiting.shadowRoot!.querySelector('svg')!;
+    expect(waitSvg.classList.contains('motion-static')).toBe(true);
+    expect(waitSvg.classList.contains('motion-enabled')).toBe(false);
+    expect(waitSvg.querySelector('.character')?.getAttribute('transform')).toBe('rotate(-6 50 50)');
+  });
+
+  it('resolves live agent avatar states for static placements via resolveAgentAvatarState', () => {
+    expect(resolveAgentAvatarState(undefined)).toBe('static');
+    expect(resolveAgentAvatarState(null)).toBe('static');
+    expect(resolveAgentAvatarState({ phase: '', activity: '' })).toBe('static');
+
+    expect(resolveAgentAvatarState({ phase: 'error', activity: 'executing' })).toBe('error');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'harness_error' })).toBe('error');
+    expect(resolveAgentAvatarState({ phase: 'stopped', activity: 'crashed' })).toBe('error');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'stalled' })).toBe('error');
+
+    expect(resolveAgentAvatarState({ phase: 'suspended', activity: 'idle' })).toBe('suspended');
+    expect(resolveAgentAvatarState({ phase: 'suspended', activity: 'waiting_for_input' })).toBe(
+      'suspended'
+    );
+
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'waiting_for_input' })).toBe(
+      'waiting'
+    );
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'blocked' })).toBe('waiting');
+
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'working' })).toBe('active');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'thinking' })).toBe('active');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'executing' })).toBe('active');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'initializing' })).toBe('active');
+    expect(resolveAgentAvatarState({ phase: 'starting', activity: '' })).toBe('active');
+
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'idle' })).toBe('idle');
+    expect(resolveAgentAvatarState({ phase: 'running', activity: '' })).toBe('idle');
+
+    expect(resolveAgentAvatarState({ phase: 'running', activity: 'completed' })).toBe('static');
+    expect(resolveAgentAvatarState({ phase: 'stopped', activity: 'completed' })).toBe('static');
+    expect(resolveAgentAvatarState({ phase: 'stopped', activity: 'waiting_for_input' })).toBe(
+      'static'
+    );
+    expect(resolveAgentAvatarState({ phase: 'created', activity: '' })).toBe('static');
+
+    // Animated mode matches the rail burst contract: idle at rest, active only during burst
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'executing' },
+        { animated: true, isActivityBurst: false }
+      )
+    ).toBe('idle');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'executing' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('active');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'waiting_for_input' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('waiting');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'suspended', activity: 'idle' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('suspended');
+
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'executing' })).toBe(false);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'thinking' })).toBe(false);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'idle' })).toBe(true);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'waiting_for_input' })).toBe(
+      true
+    );
+    expect(isTerminalAvatarBurstState({ phase: 'suspended', activity: 'executing' })).toBe(true);
   });
 });

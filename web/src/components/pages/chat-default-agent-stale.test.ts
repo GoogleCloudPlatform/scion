@@ -308,9 +308,11 @@ describe('scion-chat-thread does not mutate its parent-owned defaultAgent proper
         peerId: string;
         peerKind: 'user' | 'agent';
       } | null;
-      resolveConversationHero: (
-        conv: unknown
-      ) => { avatar: { family: string; body: string; finish: string }; seed: string } | null;
+      resolveConversationHero: (conv: unknown) => {
+        avatar: { family: string; body: string; finish: string };
+        seed: string;
+        state: string;
+      } | null;
       handleDefaultAgentChanged: (e: CustomEvent) => void;
     };
 
@@ -335,6 +337,7 @@ describe('scion-chat-thread does not mutate its parent-owned defaultAgent proper
     expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toEqual({
       avatar: { family: 'pocket-bots', body: 'pip', finish: 'jade' },
       seed: 'a-old',
+      state: 'static',
     });
 
     // Switching default agent updates hero immediately without navigation
@@ -344,6 +347,7 @@ describe('scion-chat-thread does not mutate its parent-owned defaultAgent proper
     expect(pageWithHero.resolveConversationHero(pageWithHero.v2Conversation)).toEqual({
       avatar: { family: 'pocket-bots', body: 'rotor', finish: 'honey' },
       seed: 'a-new',
+      state: 'static',
     });
 
     // Removing default agent clears hero immediately
@@ -389,6 +393,7 @@ describe('scion-chat-thread does not mutate its parent-owned defaultAgent proper
     ).toEqual({
       avatar: { family: 'pocket-bots', body: 'pip', finish: 'jade' },
       seed: 'a-old',
+      state: 'static',
     });
   });
 });
