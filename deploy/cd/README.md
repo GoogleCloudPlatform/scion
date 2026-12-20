@@ -235,18 +235,33 @@ gcloud compute ssl-certificates list --project=<project_id> --filter="name~^<hub
 
 ## Step 5: Cloud Build Trigger, Substitutions & Daily Cloud Scheduler
 
-Pass `--repository` (2nd-gen Cloud Build repository connection) or `--github-owner` + `--github-repo` (1st-gen GitHub App) to `setup-cd.sh` to create both the Cloud Build Trigger (using `^|^` delimiter escaping so multi-platform `_AGENT_PLATFORMS` values parse cleanly) and the daily Cloud Scheduler job (`0 5 * * *` UTC, posting a `RunBuildTriggerRequest` JSON payload—`{"source":{"branchName":"<branch>"}}` for 1st-gen GitHub triggers or `{}` for 2nd-gen `--repository` manual triggers—to `projects.locations.triggers.run`):
+Before running Step 5, **connect a GitHub repository that you control to Cloud Build** in `<project_id>` (`<region>`). External operators cannot link `GoogleCloudPlatform/scion` directly via the 1st-gen Cloud Build GitHub App; without a linked repository, Cloud Build trigger runs and scheduled jobs fail with `NOT_FOUND: Couldn't read commit`. The connected repository only needs to host `deploy/cd/cloudbuild-gke-cd.yaml` on `--trigger-branch` (for example, your fork or mirror of Scion)—`_REPO_URL` still defaults to `https://github.com/GoogleCloudPlatform/scion.git` so builds clone official release tags.
 
-```bash
-deploy/cd/scripts/setup-cd.sh \
-  --project <project_id> \
-  --region us-central1 \
-  --shared-prefix cdha \
-  --hub-name cdha-gke-1 \
-  --channel nightly \
-  --github-owner GoogleCloudPlatform \
-  --github-repo scion
-```
+Choose one of two connection methods before invoking `setup-cd.sh`:
+
+1. **2nd-gen Cloud Build repository connection (recommended):** Connect your repository under **Cloud Build -> Repositories (2nd gen)** in the Cloud Console (or via `gcloud builds connections create github` and `gcloud builds repositories create`), then pass `--repository`:
+   ```bash
+   deploy/cd/scripts/setup-cd.sh \
+     --project <project_id> \
+     --region us-central1 \
+     --shared-prefix cdha \
+     --hub-name cdha-gke-1 \
+     --channel nightly \
+     --repository projects/<project_id>/locations/us-central1/connections/<connection>/repositories/<repo>
+   ```
+2. **1st-gen Cloud Build GitHub App:** Connect **your own** GitHub repository under **Cloud Build -> Repositories (1st gen)** in the Cloud Console first, then pass `--github-owner` and `--github-repo`:
+   ```bash
+   deploy/cd/scripts/setup-cd.sh \
+     --project <project_id> \
+     --region us-central1 \
+     --shared-prefix cdha \
+     --hub-name cdha-gke-1 \
+     --channel nightly \
+     --github-owner <your-github-owner> \
+     --github-repo <your-scion-repo>
+   ```
+
+`setup-cd.sh` verifies that the target repository is connected to Cloud Build before creating the Cloud Build Trigger (using `^|^` delimiter escaping so multi-platform `_AGENT_PLATFORMS` values parse cleanly) and the daily Cloud Scheduler job (`0 5 * * *` UTC, posting a `RunBuildTriggerRequest` JSON payload—`{"source":{"branchName":"<branch>"}}` for 1st-gen GitHub triggers or `{}` for 2nd-gen `--repository` manual triggers—to `projects.locations.triggers.run`).
 
 ### Configurable Substitutions (`deploy/cd/cloudbuild-gke-cd.yaml`)
 

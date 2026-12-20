@@ -55,6 +55,8 @@ PROJECT_NUMBER_OVERRIDE=""
 BOOTSTRAP_STORAGE_ADMIN="false"
 REVOKE_BOOTSTRAP_STORAGE_ADMIN="false"
 DRY_RUN="false"
+IAM_PROPAGATION_MAX_ATTEMPTS="${IAM_PROPAGATION_MAX_ATTEMPTS:-12}"
+IAM_PROPAGATION_RETRY_DELAY="${IAM_PROPAGATION_RETRY_DELAY:-5}"
 
 usage() {
   cat <<EOF
@@ -181,6 +183,11 @@ validate_registry_path "${REGISTRY}"
 CD_SA_EMAIL="${CD_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 SCHEDULER_SA_EMAIL="${SCHEDULER_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
 
+[[ "${IAM_PROPAGATION_MAX_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] \
+  || die "IAM_PROPAGATION_MAX_ATTEMPTS must be a positive integer (got '${IAM_PROPAGATION_MAX_ATTEMPTS}')"
+[[ "${IAM_PROPAGATION_RETRY_DELAY}" =~ ^[0-9]+$ ]] \
+  || die "IAM_PROPAGATION_RETRY_DELAY must be a non-negative integer (got '${IAM_PROPAGATION_RETRY_DELAY}')"
+
 run_cmd() {
   printf '+ '
   local arg
@@ -191,6 +198,183 @@ run_cmd() {
   if [[ "${DRY_RUN}" != "true" ]]; then
     "$@"
   fi
+}
+
+# Wait for a newly created service account to become visible via IAM describe.
+wait_for_service_account() {
+  local sa_email="$1"
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+  local attempt=1
+  while [[ ${attempt} -le ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; do
+    if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT}" >/dev/null 2>&1; then
+      return 0
+    fi
+    if [[ ${attempt} -lt ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; then
+      log_warn "Waiting for newly created service account '${sa_email}' to propagate (attempt ${attempt}/${IAM_PROPAGATION_MAX_ATTEMPTS}; retrying in ${IAM_PROPAGATION_RETRY_DELAY}s)..."
+      if [[ "${IAM_PROPAGATION_RETRY_DELAY}" -gt 0 ]]; then
+        sleep "${IAM_PROPAGATION_RETRY_DELAY}"
+      fi
+    fi
+    attempt=$((attempt + 1))
+  done
+  die "Service account '${sa_email}' did not become visible after ${IAM_PROPAGATION_MAX_ATTEMPTS} attempts."
+}
+
+# Execute an IAM policy-binding command, retrying transient service-account
+# propagation errors (e.g. "Service account ... does not exist") across GCS,
+# Resource Manager, Artifact Registry, and IAM caches right after SA creation.
+run_iam_binding_cmd() {
+  printf '+ '
+  local arg
+  for arg in "$@"; do
+    printf '%q ' "${arg}"
+  done
+  printf '\n'
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+
+  local attempt=1 err_file="" err="" rc=0
+  while [[ ${attempt} -le ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; do
+    err_file="$(mktemp "${TMPDIR:-/tmp}/setup-cd-iam-err.XXXXXX")"
+    rc=0
+    "$@" 2>"${err_file}" || rc=$?
+    err="$(cat "${err_file}")"
+    rm -f -- "${err_file}"
+    if [[ ${rc} -eq 0 ]]; then
+      if [[ -n "${err}" ]]; then
+        printf '%s\n' "${err}" >&2
+      fi
+      return 0
+    fi
+    if grep -qiE '(service account|member|principal)[^[:cntrl:]]*does not exist|unknown service account' <<<"${err}" \
+      && [[ ${attempt} -lt ${IAM_PROPAGATION_MAX_ATTEMPTS} ]]; then
+      log_warn "IAM binding hit transient service-account propagation error (attempt ${attempt}/${IAM_PROPAGATION_MAX_ATTEMPTS}); retrying in ${IAM_PROPAGATION_RETRY_DELAY}s..."
+      if [[ "${IAM_PROPAGATION_RETRY_DELAY}" -gt 0 ]]; then
+        sleep "${IAM_PROPAGATION_RETRY_DELAY}"
+      fi
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if [[ -n "${err}" ]]; then
+      printf '%s\n' "${err}" >&2
+    fi
+    return "${rc}"
+  done
+  return "${rc}"
+}
+
+# Verify that the target Cloud Build repository is connected before creating
+# the manual trigger and Cloud Scheduler job.
+verify_cloud_build_repo_connection() {
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    return 0
+  fi
+
+  if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
+    local repo_err_file="" repo_rc=0 repo_err=""
+    repo_err_file="$(mktemp "${TMPDIR:-/tmp}/setup-cd-cb-repo-err.XXXXXX")"
+    gcloud builds repositories describe "${REPOSITORY_2ND_GEN}" \
+      --project="${PROJECT}" \
+      --format="value(name)" >/dev/null 2>"${repo_err_file}" || repo_rc=$?
+    repo_err="$(cat "${repo_err_file}")"
+    rm -f -- "${repo_err_file}"
+    if [[ ${repo_rc} -ne 0 ]]; then
+      if [[ -n "${repo_err}" ]]; then
+        printf '%s\n' "${repo_err}" >&2
+      fi
+      die "Cloud Build 2nd-gen repository '${REPOSITORY_2ND_GEN}' could not be verified in project '${PROJECT}'. Create a Cloud Build 2nd-gen GitHub connection and link your repository first (see deploy/cd/README.md Step 5)."
+    fi
+    return 0
+  fi
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_warn "python3 not found on PATH; cannot verify 1st-gen Cloud Build GitHub connection for '${GITHUB_OWNER}/${GITHUB_REPO}' before trigger creation. Ensure the repository is connected in Cloud Build -> Repositories (1st gen) or use --repository (2nd-gen)."
+    return 0
+  fi
+
+  local token=""
+  token="$(gcloud auth print-access-token 2>/dev/null || true)"
+  if [[ -z "${token}" ]]; then
+    log_warn "Could not obtain gcloud access token to verify 1st-gen Cloud Build GitHub connection for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding."
+    return 0
+  fi
+
+  local gh_resp=""
+  gh_resp="$(curl -sf \
+    "https://cloudbuild.googleapis.com/v1/projects/${PROJECT}/locations/${REGION}/github/installations" \
+    -H "Authorization: Bearer ${token}" \
+    2>/dev/null || true)"
+  if [[ -z "${gh_resp}" ]]; then
+    gh_resp="$(curl -sf \
+      "https://cloudbuild.googleapis.com/v1/projects/${PROJECT}/github/installations" \
+      -H "Authorization: Bearer ${token}" \
+      2>/dev/null || true)"
+  fi
+
+  if [[ -z "${gh_resp}" ]]; then
+    log_warn "Could not query Cloud Build 1st-gen GitHub App installations for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding. If trigger runs fail with NOT_FOUND ('Couldn't read commit'), connect your own repository in Cloud Build -> Repositories (1st gen) or use a 2nd-gen connection with --repository (see deploy/cd/README.md Step 5)."
+    return 0
+  fi
+
+  local gh_status=""
+  gh_status="$(python3 - "${gh_resp}" "${GITHUB_OWNER}" "${GITHUB_REPO}" <<'PY' 2>/dev/null
+import json
+import sys
+
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    print("unknown")
+    sys.exit(0)
+if not isinstance(data, dict):
+    print("unknown")
+    sys.exit(0)
+
+installations = data.get("installations") or []
+if not installations:
+    print("none")
+    sys.exit(0)
+
+want_owner = sys.argv[2].lower()
+want_repo = sys.argv[3].lower()
+has_unrestricted = False
+for inst in installations:
+    if not isinstance(inst, dict):
+        continue
+    setting_list = inst.get("repositorySettingList") or {}
+    settings = setting_list.get("repositorySettings") or []
+    if not settings:
+        has_unrestricted = True
+        continue
+    for s in settings:
+        if not isinstance(s, dict):
+            continue
+        if (s.get("owner") or "").lower() == want_owner and (s.get("name") or "").lower() == want_repo:
+            print("linked")
+            sys.exit(0)
+
+print("installation_present" if has_unrestricted else "not_linked")
+PY
+  )" || true
+
+  case "${gh_status}" in
+    linked|installation_present)
+      return 0
+      ;;
+    none)
+      die "No 1st-gen Cloud Build GitHub App installation is connected in project '${PROJECT}' (${REGION}); trigger '${TRIGGER_NAME}' for 'https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}' would fail at run time with NOT_FOUND ('Couldn't read commit'). Connect your own GitHub repository in Cloud Build -> Repositories (1st gen) in the Cloud Console and pass your --github-owner/--github-repo, or create a 2nd-gen Cloud Build GitHub connection and pass --repository instead (see deploy/cd/README.md Step 5)."
+      ;;
+    not_linked)
+      die "GitHub repository '${GITHUB_OWNER}/${GITHUB_REPO}' is not linked to any 1st-gen Cloud Build GitHub App installation in project '${PROJECT}' (${REGION}); trigger '${TRIGGER_NAME}' would fail at run time with NOT_FOUND ('Couldn't read commit'). Connect your own repository in Cloud Build -> Repositories (1st gen) and pass your --github-owner/--github-repo, or use a 2nd-gen connection with --repository (see deploy/cd/README.md Step 5)."
+      ;;
+    *)
+      log_warn "Could not parse Cloud Build 1st-gen GitHub App installations response for '${GITHUB_OWNER}/${GITHUB_REPO}'; proceeding."
+      return 0
+      ;;
+  esac
 }
 
 if [[ "${REVOKE_BOOTSTRAP_STORAGE_ADMIN}" == "true" ]]; then
@@ -374,20 +558,21 @@ if [[ "${DRY_RUN}" == "true" ]] || ! gcloud iam service-accounts describe "${CD_
   run_cmd gcloud iam service-accounts create "${CD_SA_NAME}" \
     --project="${PROJECT}" \
     --display-name="Scion GKE CD deployer (${HUB_NAME})"
+  wait_for_service_account "${CD_SA_EMAIL}"
 fi
 
 # 4. Resource-scoped & IAM-Condition-scoped grants for CD SA
 log_info "Step 4: Granting least-privilege IAM bindings to ${CD_SA_EMAIL}..."
 
 # 4a. Bucket-scoped objectAdmin on state bucket ONLY (not project-wide storage.objectAdmin)
-run_cmd gcloud storage buckets add-iam-policy-binding "gs://${STATE_BUCKET}" \
+run_iam_binding_cmd gcloud storage buckets add-iam-policy-binding "gs://${STATE_BUCKET}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/storage.objectAdmin" \
   --quiet
 
 # 4b. Repository-scoped writer on <shared_prefix>-scion Artifact Registry repo (if shared-infra already applied)
 if [[ "${DRY_RUN}" == "true" ]] || gcloud artifacts repositories describe "${AR_REPO}" --location="${REGION}" --project="${PROJECT}" >/dev/null 2>&1; then
-  run_cmd gcloud artifacts repositories add-iam-policy-binding "${AR_REPO}" \
+  run_iam_binding_cmd gcloud artifacts repositories add-iam-policy-binding "${AR_REPO}" \
     --project="${PROJECT}" \
     --location="${REGION}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
@@ -401,7 +586,7 @@ fi
 #     Secret Manager evaluates resource.name on secrets.create against the new child secret path
 #     (empirically verified against the live API in deploy/terraform/modules/hub-identity/main.tf).
 SM_CONDITION="expression=resource.name.startsWith(\"projects/${PROJECT_NUMBER}/secrets/${HUB_NAME}-\"),title=${HUB_NAME}-cd-secrets,description=Terraform-managed secrets for ${HUB_NAME} only"
-run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/secretmanager.admin" \
   --condition="${SM_CONDITION}" \
@@ -413,7 +598,7 @@ run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
 #     CD SA can create gs://<project>-<hub_name>-artifacts, then run --revoke-bootstrap-storage-admin
 #     after Pass 1 so steady-state runs keep only this bucket-prefix condition.
 GCS_CONDITION="expression=resource.name.startsWith(\"projects/_/buckets/${PROJECT}-${HUB_NAME}-\"),title=${HUB_NAME}-cd-buckets,description=Artifacts bucket for ${HUB_NAME} only"
-run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
   --member="serviceAccount:${CD_SA_EMAIL}" \
   --role="roles/storage.admin" \
   --condition="${GCS_CONDITION}" \
@@ -422,7 +607,7 @@ run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
 ARTIFACTS_BUCKET="${PROJECT}-${HUB_NAME}-artifacts"
 if [[ "${BOOTSTRAP_STORAGE_ADMIN}" == "true" ]]; then
   log_info "Granting temporary unconditioned roles/storage.admin for Pass 1 bucket creation (gs://${ARTIFACTS_BUCKET})..."
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
     --role="roles/storage.admin" \
     --condition=None \
@@ -448,7 +633,7 @@ PROJECT_ROLES=(
 )
 
 for role in "${PROJECT_ROLES[@]}"; do
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${CD_SA_EMAIL}" \
     --role="${role}" \
     --condition=None \
@@ -467,6 +652,8 @@ CD_SA_RESOURCE="projects/${PROJECT}/serviceAccounts/${CD_SA_EMAIL}"
 
 if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
   log_info "Step 5: Configuring Cloud Build Trigger (${TRIGGER_NAME}) and Cloud Scheduler (${SCHEDULER_JOB_NAME})..."
+
+  verify_cloud_build_repo_connection
 
   if [[ "${DRY_RUN}" == "true" ]] || ! gcloud builds triggers describe "${TRIGGER_NAME}" --region="${REGION}" --project="${PROJECT}" >/dev/null 2>&1; then
     if [[ -n "${REPOSITORY_2ND_GEN}" ]]; then
@@ -498,15 +685,16 @@ if [[ -n "${REPOSITORY_2ND_GEN}" || -n "${GITHUB_OWNER}" ]]; then
     run_cmd gcloud iam service-accounts create "${SCHEDULER_SA_NAME}" \
       --project="${PROJECT}" \
       --display-name="Scion CD Cloud Scheduler invoker (${HUB_NAME})"
+    wait_for_service_account "${SCHEDULER_SA_EMAIL}"
   fi
 
-  run_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
+  run_iam_binding_cmd gcloud projects add-iam-policy-binding "${PROJECT}" \
     --member="serviceAccount:${SCHEDULER_SA_EMAIL}" \
     --role="roles/cloudbuild.builds.editor" \
     --condition=None \
     --quiet
 
-  run_cmd gcloud iam service-accounts add-iam-policy-binding "${CD_SA_EMAIL}" \
+  run_iam_binding_cmd gcloud iam service-accounts add-iam-policy-binding "${CD_SA_EMAIL}" \
     --project="${PROJECT}" \
     --member="serviceAccount:${SCHEDULER_SA_EMAIL}" \
     --role="roles/iam.serviceAccountUser" \
