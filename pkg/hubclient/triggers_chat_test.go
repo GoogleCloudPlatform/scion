@@ -22,12 +22,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestTriggerService_ChatBindings(t *testing.T) {
-	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+func TestTriggerService_ChatSources(t *testing.T) {
+	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	boolPtr := func(v bool) *bool { return &v }
 	var seenMethod, seenPath string
 	var seenBody map[string]any
 
@@ -35,33 +37,44 @@ func TestTriggerService_ChatBindings(t *testing.T) {
 		seenMethod = r.Method
 		seenPath = r.URL.Path
 		seenBody = nil
-		if r.Body != nil && r.Method == http.MethodPost {
+		if r.Body != nil && r.Method == http.MethodPut {
 			_ = json.NewDecoder(r.Body).Decode(&seenBody)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat/bindings":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(ChatTriggerBinding{
-				ID:             "bind-1",
-				ProjectID:      "proj-1",
-				ConversationID: "conv-1",
-				BoundBy:        "user-1",
-				CreatedAt:      now,
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat/bindings":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(ListChatTriggerBindingsResponse{
-				Bindings: []ChatTriggerBinding{{
-					ID:             "bind-1",
-					ProjectID:      "proj-1",
-					ConversationID: "conv-1",
-					BoundBy:        "user-1",
-					CreatedAt:      now,
-				}},
+			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
+				Group:        true,
+				Direct:       true,
+				DirectActive: false,
+				UpdatedBy:    "user-uuid-1",
+				UpdatedAt:    &now,
 			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat/bindings/conv-1":
-			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
+				Group:        true,
+				Direct:       true,
+				DirectActive: true,
+				UpdatedBy:    "user-uuid-2",
+				UpdatedAt:    &now,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(ChatTriggerSources{
+				Group:        false,
+				Direct:       false,
+				DirectActive: false,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-exp-off/trigger-sources/chat":
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "validation_error",
+					"message": "Direct chat triggers require the hub.chat_triggers_direct experiment to be enabled",
+				},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -70,23 +83,56 @@ func TestTriggerService_ChatBindings(t *testing.T) {
 
 	c, err := New(ts.URL)
 	require.NoError(t, err)
-	svc := c.Triggers("proj-1")
 
-	created, err := svc.CreateChatBinding(context.Background(), "conv-1")
-	require.NoError(t, err)
-	assert.Equal(t, http.MethodPost, seenMethod)
-	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat/bindings", seenPath)
-	assert.Equal(t, "conv-1", seenBody["conversationId"])
-	assert.Equal(t, "bind-1", created.ID)
+	ctx := context.Background()
 
-	listed, err := svc.ListChatBindings(context.Background())
+	got, err := c.Triggers("proj-1").GetChatSources(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodGet, seenMethod)
-	require.Len(t, listed.Bindings, 1)
-	assert.Equal(t, "conv-1", listed.Bindings[0].ConversationID)
+	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
+	assert.True(t, got.Group)
+	assert.True(t, got.Direct)
+	assert.False(t, got.DirectActive)
+	assert.Equal(t, "user-uuid-1", got.UpdatedBy)
+	require.NotNil(t, got.UpdatedAt)
+	assert.True(t, got.UpdatedAt.Equal(now))
 
-	err = svc.DeleteChatBinding(context.Background(), "conv-1")
+	// Partial PUT sends only the specified field (direct omitted).
+	updated, err := c.Triggers("proj-1").PutChatSources(ctx, PutChatTriggerSourcesRequest{
+		Group: boolPtr(true),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, seenMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
+	assert.Equal(t, map[string]any{"group": true}, seenBody)
+	assert.True(t, updated.Group)
+	assert.True(t, updated.Direct)
+	assert.True(t, updated.DirectActive)
+	assert.Equal(t, "user-uuid-2", updated.UpdatedBy)
+
+	// Explicit direct=false omits group.
+	_, err = c.Triggers("proj-1").PutChatSources(ctx, PutChatTriggerSourcesRequest{
+		Direct: boolPtr(false),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"direct": false}, seenBody)
+
+	cleared, err := c.Triggers("proj-1").DeleteChatSources(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, http.MethodDelete, seenMethod)
-	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat/bindings/conv-1", seenPath)
+	assert.Equal(t, "/api/v1/projects/proj-1/trigger-sources/chat", seenPath)
+	assert.False(t, cleared.Group)
+	assert.False(t, cleared.Direct)
+	assert.False(t, cleared.DirectActive)
+	assert.Empty(t, cleared.UpdatedBy)
+	assert.Nil(t, cleared.UpdatedAt)
+
+	_, err = c.Triggers("proj-exp-off").PutChatSources(ctx, PutChatTriggerSourcesRequest{
+		Direct: boolPtr(true),
+	})
+	require.Error(t, err)
+	var apiErr *apiclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Contains(t, err.Error(), "hub.chat_triggers_direct")
 }

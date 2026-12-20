@@ -31,6 +31,8 @@ const (
 	RejectionBurst                  = 2000
 	PerEndpointRatePerSecond        = 10.0
 	PerEndpointBurst                = 60
+	PerAgentChatDirectRatePerSecond = 5.0
+	PerAgentChatDirectBurst         = 30
 	PerProjectVerifiedRatePerSecond = 50.0
 	PerProjectVerifiedBurst         = 300
 	HubVerifiedRatePerSecond        = 200.0

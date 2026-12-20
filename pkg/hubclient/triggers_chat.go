@@ -23,51 +23,50 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 )
 
-// ChatTriggerBinding represents a conversation bound as a chat trigger source.
-type ChatTriggerBinding struct {
-	ID             string    `json:"id"`
-	ProjectID      string    `json:"projectId"`
-	ConversationID string    `json:"conversationId"`
-	BoundBy        string    `json:"boundBy"`
-	CreatedAt      time.Time `json:"createdAt"`
+// ChatTriggerSources represents the project-level chat trigger source switch
+// returned by GET/PUT/DELETE /api/v1/projects/{projectId}/trigger-sources/chat.
+// Group and Direct carry the stored flags unmasked; DirectActive reports
+// whether direct coverage is active on the Hub (stored Direct && experiment enabled).
+type ChatTriggerSources struct {
+	Group        bool       `json:"group"`
+	Direct       bool       `json:"direct"`
+	DirectActive bool       `json:"directActive"`
+	UpdatedBy    string     `json:"updatedBy,omitempty"`
+	UpdatedAt    *time.Time `json:"updatedAt,omitempty"`
 }
 
-// CreateChatTriggerBindingRequest is the request body for POST .../trigger-sources/chat/bindings.
-type CreateChatTriggerBindingRequest struct {
-	ConversationID string `json:"conversationId"`
+// PutChatTriggerSourcesRequest is the partial-update request body for
+// PUT /api/v1/projects/{projectId}/trigger-sources/chat.
+// Nil fields are omitted and left unchanged on the Hub; at least one field must be set.
+type PutChatTriggerSourcesRequest struct {
+	Group  *bool `json:"group,omitempty"`
+	Direct *bool `json:"direct,omitempty"`
 }
 
-// ListChatTriggerBindingsResponse is the response body for GET .../trigger-sources/chat/bindings.
-type ListChatTriggerBindingsResponse struct {
-	Bindings []ChatTriggerBinding `json:"bindings"`
+func (s *triggerService) chatSourcesPath() string {
+	return fmt.Sprintf("/api/v1/projects/%s/trigger-sources/chat", url.PathEscape(s.projectID))
 }
 
-func (s *triggerService) chatBindingsBasePath() string {
-	return fmt.Sprintf("/api/v1/projects/%s/trigger-sources/chat/bindings", url.PathEscape(s.projectID))
-}
-
-func (s *triggerService) CreateChatBinding(ctx context.Context, conversationID string) (*ChatTriggerBinding, error) {
-	resp, err := s.c.transport.Post(ctx, s.chatBindingsBasePath(), CreateChatTriggerBindingRequest{
-		ConversationID: conversationID,
-	}, nil)
+func (s *triggerService) GetChatSources(ctx context.Context) (*ChatTriggerSources, error) {
+	resp, err := s.c.transport.Get(ctx, s.chatSourcesPath(), nil)
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeRequired[ChatTriggerBinding](resp)
+	return apiclient.DecodeRequired[ChatTriggerSources](resp)
 }
 
-func (s *triggerService) ListChatBindings(ctx context.Context) (*ListChatTriggerBindingsResponse, error) {
-	resp, err := s.c.transport.Get(ctx, s.chatBindingsBasePath(), nil)
+func (s *triggerService) PutChatSources(ctx context.Context, req PutChatTriggerSourcesRequest) (*ChatTriggerSources, error) {
+	resp, err := s.c.transport.Put(ctx, s.chatSourcesPath(), req, nil)
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeRequired[ListChatTriggerBindingsResponse](resp)
+	return apiclient.DecodeRequired[ChatTriggerSources](resp)
 }
 
-func (s *triggerService) DeleteChatBinding(ctx context.Context, idOrConversationID string) error {
-	resp, err := s.c.transport.Delete(ctx, s.chatBindingsBasePath()+"/"+url.PathEscape(idOrConversationID), nil)
+func (s *triggerService) DeleteChatSources(ctx context.Context) (*ChatTriggerSources, error) {
+	resp, err := s.c.transport.Delete(ctx, s.chatSourcesPath(), nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return apiclient.CheckResponse(resp)
+	return apiclient.DecodeRequired[ChatTriggerSources](resp)
 }

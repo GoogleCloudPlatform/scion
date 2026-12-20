@@ -479,21 +479,20 @@ func (l *conversationLifecycle) deleteTopic(ctx context.Context, wcs WebChatStor
 	return nil
 }
 
-// deleteChatTriggerDataOfConversation removes chat_trigger_bindings, chat
-// trigger_events (and facts snapshots), and trigger_fires for a deleted
-// conversation in a detached finalizationContext (R4-1 [D4] + triggers-arch H2
-// ruling). Failures are logged with counts and reconciled by the retention sweep.
+// deleteChatTriggerDataOfConversation removes chat trigger_events (and facts
+// snapshots) and trigger_fires for a deleted conversation in a detached
+// finalizationContext. Failures are logged with counts and reconciled by
+// generic trigger history retention.
 func (s *Server) deleteChatTriggerDataOfConversation(ctx context.Context, conversationID string) {
 	if s == nil || s.store == nil || conversationID == "" {
 		return
 	}
 	finCtx, finCancel := finalizationContext(ctx)
 	defer finCancel()
-	bindings, events, fires, err := s.store.DeleteChatTriggerDataForConversation(finCtx, conversationID)
+	events, fires, err := s.store.DeleteChatTriggerDataForConversation(finCtx, conversationID)
 	if err != nil {
 		slog.WarnContext(finCtx, "trigger.chat.conversation_delete_cleanup_failed",
 			"conversation_id", conversationID,
-			"bindings_deleted", bindings,
 			"events_deleted", events,
 			"fires_deleted", fires,
 			"error", err,

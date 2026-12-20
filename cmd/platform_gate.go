@@ -167,11 +167,12 @@ var windowsAllowed = map[string]bool{
 	"trigger.github.primary.list":  true,
 	"trigger.github.primary.set":   true,
 	"trigger.github.primary.unset": true,
-	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes).
-	"trigger.chat":          true,
-	"trigger.chat.bind":     true,
-	"trigger.chat.bindings": true,
-	"trigger.chat.unbind":   true,
+	// Chat trigger source management (ptone/scion#12066 Rev 4, decision
+	// p3-chat-cli-windows-12066): pure Hub API calls, no local writes.
+	"trigger.chat":         true,
+	"trigger.chat.enable":  true,
+	"trigger.chat.disable": true,
+	"trigger.chat.status":  true,
 	// Jira trigger source status and settings (ptone/scion#10055): pure Hub API
 	// calls, no local writes.
 	"trigger.jira":          true,

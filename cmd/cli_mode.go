@@ -352,11 +352,12 @@ var agentAllowed = map[string]bool{
 	"trigger.preset.list":           true,
 	"trigger.preset.show":           true,
 	"trigger.preset.apply":          true,
-	// R4-1 chat trigger bindings (ptone/scion#10048, decision card r4_1_cli_modes):
-	// trigger.chat and trigger.chat.bindings are agent-allowed (read-only);
-	// trigger.chat.bind and trigger.chat.unbind are human-only (API refuses agents 403).
-	"trigger.chat":          true,
-	"trigger.chat.bindings": true,
+	// Chat trigger source management (ptone/scion#12066 Rev 4, decisions
+	// p3-chat-cli-modes-12066 / p3-chat-cli-windows-12066):
+	// trigger.chat and trigger.chat.status are agent-allowed (read-only);
+	// trigger.chat.enable and trigger.chat.disable are human-only (API refuses agents 403).
+	"trigger.chat":        true,
+	"trigger.chat.status": true,
 	// Read-only GitHub trigger source status for the project (ptone/scion#11898,
 	// ptone decision trigger_github_status_v2 = get_only_redacted). The Hub
 	// redacts cross-project routing details for agent identities.

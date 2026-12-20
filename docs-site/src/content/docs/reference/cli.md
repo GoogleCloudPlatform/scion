@@ -2080,10 +2080,10 @@ Manage project event triggers, received trigger events, signed webhook ingress e
 - `scion trigger jira`: Inspect and configure Jira Cloud trigger integration for the current project (requires `hub.triggers`, `hub.jira_integration`, and `hub.jira_triggers`). Human-mode only (not available in agent mode); available on Windows.
     - `status`: Show Jira trigger readiness, linked Atlassian service account and bindings summary, and any stale-preset warnings.
     - `settings [--enable | --disable]`: View or toggle Jira trigger fan-out for the current project.
-- `scion trigger chat`: Manage group/topic conversation bindings for the `chat` trigger source (requires `hub.triggers` and `hub.chat_triggers`). Available on Windows.
-    - `bind <conversation-id>`: Bind a group/topic conversation as a chat trigger source (human-mode only; requires `trigger.create`).
-    - `bindings`: List conversations bound as chat trigger sources in the current project. Available in agent mode.
-    - `unbind <conversation-id-or-binding-id>`: Unbind a conversation from the chat trigger source (human-mode only).
+- `scion trigger chat`: Manage project-level chat trigger sources (group and direct conversations) for the `chat` trigger source (requires `hub.triggers` and `hub.chat_triggers`; enabling `--direct` or bare `enable` also requires `hub.chat_triggers_direct`). Available on Windows.
+    - `enable [--group] [--direct]`: Partially update project chat trigger sources to enable the named kind(s) (`PUT /api/v1/projects/{id}/trigger-sources/chat`, leaving unnamed kinds unchanged); omitting both flags sends both `true` (human-mode only; requires `trigger.chat_manage`).
+    - `disable [--group] [--direct]`: Partially update project chat trigger sources to disable the named kind(s) (`PUT` with `false` for each named flag); omitting both flags sends `DELETE` to disable both kinds (human-mode only; requires `trigger.chat_manage`). Explicit `--direct` and bare `disable` are honoured even when `hub.chat_triggers_direct` is off and purge direct-conversation trigger events and fires if direct was enabled.
+    - `status`: Show the stored `GROUP` and `DIRECT` flags and whether direct coverage is active (`DIRECT ACTIVE: yes/no`; `--json` returns stored flags plus `directActive`). Available in agent mode.
 
 ### `scion rule proposals`
 

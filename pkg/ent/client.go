@@ -47,7 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -238,8 +238,8 @@ type Client struct {
 	ChatRetentionCursor *ChatRetentionCursorClient
 	// ChatRetentionRun is the client for interacting with the ChatRetentionRun builders.
 	ChatRetentionRun *ChatRetentionRunClient
-	// ChatTriggerBinding is the client for interacting with the ChatTriggerBinding builders.
-	ChatTriggerBinding *ChatTriggerBindingClient
+	// ChatTriggerProjectSource is the client for interacting with the ChatTriggerProjectSource builders.
+	ChatTriggerProjectSource *ChatTriggerProjectSourceClient
 	// CommandRequest is the client for interacting with the CommandRequest builders.
 	CommandRequest *CommandRequestClient
 	// CommandRun is the client for interacting with the CommandRun builders.
@@ -524,7 +524,7 @@ func (c *Client) init() {
 	c.ChatLinkCode = NewChatLinkCodeClient(c.config)
 	c.ChatRetentionCursor = NewChatRetentionCursorClient(c.config)
 	c.ChatRetentionRun = NewChatRetentionRunClient(c.config)
-	c.ChatTriggerBinding = NewChatTriggerBindingClient(c.config)
+	c.ChatTriggerProjectSource = NewChatTriggerProjectSourceClient(c.config)
 	c.CommandRequest = NewCommandRequestClient(c.config)
 	c.CommandRun = NewCommandRunClient(c.config)
 	c.ConduitPrincipalEpoch = NewConduitPrincipalEpochClient(c.config)
@@ -769,7 +769,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
-		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
+		ChatTriggerProjectSource:      NewChatTriggerProjectSourceClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -941,7 +941,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ChatLinkCode:                  NewChatLinkCodeClient(cfg),
 		ChatRetentionCursor:           NewChatRetentionCursorClient(cfg),
 		ChatRetentionRun:              NewChatRetentionRunClient(cfg),
-		ChatTriggerBinding:            NewChatTriggerBindingClient(cfg),
+		ChatTriggerProjectSource:      NewChatTriggerProjectSourceClient(cfg),
 		CommandRequest:                NewCommandRequestClient(cfg),
 		CommandRun:                    NewCommandRunClient(cfg),
 		ConduitPrincipalEpoch:         NewConduitPrincipalEpochClient(cfg),
@@ -1100,7 +1100,7 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
 		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
 		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
+		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerProjectSource,
 		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
 		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
 		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
@@ -1152,7 +1152,7 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
 		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
 		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerBinding,
+		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerProjectSource,
 		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
 		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
 		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
@@ -1257,8 +1257,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ChatRetentionCursor.mutate(ctx, m)
 	case *ChatRetentionRunMutation:
 		return c.ChatRetentionRun.mutate(ctx, m)
-	case *ChatTriggerBindingMutation:
-		return c.ChatTriggerBinding.mutate(ctx, m)
+	case *ChatTriggerProjectSourceMutation:
+		return c.ChatTriggerProjectSource.mutate(ctx, m)
 	case *CommandRequestMutation:
 		return c.CommandRequest.mutate(ctx, m)
 	case *CommandRunMutation:
@@ -5821,107 +5821,107 @@ func (c *ChatRetentionRunClient) mutate(ctx context.Context, m *ChatRetentionRun
 	}
 }
 
-// ChatTriggerBindingClient is a client for the ChatTriggerBinding schema.
-type ChatTriggerBindingClient struct {
+// ChatTriggerProjectSourceClient is a client for the ChatTriggerProjectSource schema.
+type ChatTriggerProjectSourceClient struct {
 	config
 }
 
-// NewChatTriggerBindingClient returns a client for the ChatTriggerBinding from the given config.
-func NewChatTriggerBindingClient(c config) *ChatTriggerBindingClient {
-	return &ChatTriggerBindingClient{config: c}
+// NewChatTriggerProjectSourceClient returns a client for the ChatTriggerProjectSource from the given config.
+func NewChatTriggerProjectSourceClient(c config) *ChatTriggerProjectSourceClient {
+	return &ChatTriggerProjectSourceClient{config: c}
 }
 
 // Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `chattriggerbinding.Hooks(f(g(h())))`.
-func (c *ChatTriggerBindingClient) Use(hooks ...Hook) {
-	c.hooks.ChatTriggerBinding = append(c.hooks.ChatTriggerBinding, hooks...)
+// A call to `Use(f, g, h)` equals to `chattriggerprojectsource.Hooks(f(g(h())))`.
+func (c *ChatTriggerProjectSourceClient) Use(hooks ...Hook) {
+	c.hooks.ChatTriggerProjectSource = append(c.hooks.ChatTriggerProjectSource, hooks...)
 }
 
 // Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `chattriggerbinding.Intercept(f(g(h())))`.
-func (c *ChatTriggerBindingClient) Intercept(interceptors ...Interceptor) {
-	c.inters.ChatTriggerBinding = append(c.inters.ChatTriggerBinding, interceptors...)
+// A call to `Intercept(f, g, h)` equals to `chattriggerprojectsource.Intercept(f(g(h())))`.
+func (c *ChatTriggerProjectSourceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ChatTriggerProjectSource = append(c.inters.ChatTriggerProjectSource, interceptors...)
 }
 
-// Create returns a builder for creating a ChatTriggerBinding entity.
-func (c *ChatTriggerBindingClient) Create() *ChatTriggerBindingCreate {
-	mutation := newChatTriggerBindingMutation(c.config, OpCreate)
-	return &ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Create returns a builder for creating a ChatTriggerProjectSource entity.
+func (c *ChatTriggerProjectSourceClient) Create() *ChatTriggerProjectSourceCreate {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpCreate)
+	return &ChatTriggerProjectSourceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
-// CreateBulk returns a builder for creating a bulk of ChatTriggerBinding entities.
-func (c *ChatTriggerBindingClient) CreateBulk(builders ...*ChatTriggerBindingCreate) *ChatTriggerBindingCreateBulk {
-	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+// CreateBulk returns a builder for creating a bulk of ChatTriggerProjectSource entities.
+func (c *ChatTriggerProjectSourceClient) CreateBulk(builders ...*ChatTriggerProjectSourceCreate) *ChatTriggerProjectSourceCreateBulk {
+	return &ChatTriggerProjectSourceCreateBulk{config: c.config, builders: builders}
 }
 
 // MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
 // a builder and applies setFunc on it.
-func (c *ChatTriggerBindingClient) MapCreateBulk(slice any, setFunc func(*ChatTriggerBindingCreate, int)) *ChatTriggerBindingCreateBulk {
+func (c *ChatTriggerProjectSourceClient) MapCreateBulk(slice any, setFunc func(*ChatTriggerProjectSourceCreate, int)) *ChatTriggerProjectSourceCreateBulk {
 	rv := reflect.ValueOf(slice)
 	if rv.Kind() != reflect.Slice {
-		return &ChatTriggerBindingCreateBulk{err: fmt.Errorf("calling to ChatTriggerBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+		return &ChatTriggerProjectSourceCreateBulk{err: fmt.Errorf("calling to ChatTriggerProjectSourceClient.MapCreateBulk with wrong type %T, need slice", slice)}
 	}
-	builders := make([]*ChatTriggerBindingCreate, rv.Len())
+	builders := make([]*ChatTriggerProjectSourceCreate, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
 		builders[i] = c.Create()
 		setFunc(builders[i], i)
 	}
-	return &ChatTriggerBindingCreateBulk{config: c.config, builders: builders}
+	return &ChatTriggerProjectSourceCreateBulk{config: c.config, builders: builders}
 }
 
-// Update returns an update builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Update() *ChatTriggerBindingUpdate {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdate)
-	return &ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Update returns an update builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Update() *ChatTriggerProjectSourceUpdate {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdate)
+	return &ChatTriggerProjectSourceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // UpdateOne returns an update builder for the given entity.
-func (c *ChatTriggerBindingClient) UpdateOne(_m *ChatTriggerBinding) *ChatTriggerBindingUpdateOne {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBinding(_m))
-	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+func (c *ChatTriggerProjectSourceClient) UpdateOne(_m *ChatTriggerProjectSource) *ChatTriggerProjectSourceUpdateOne {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdateOne, withChatTriggerProjectSource(_m))
+	return &ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // UpdateOneID returns an update builder for the given id.
-func (c *ChatTriggerBindingClient) UpdateOneID(id uuid.UUID) *ChatTriggerBindingUpdateOne {
-	mutation := newChatTriggerBindingMutation(c.config, OpUpdateOne, withChatTriggerBindingID(id))
-	return &ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+func (c *ChatTriggerProjectSourceClient) UpdateOneID(id uuid.UUID) *ChatTriggerProjectSourceUpdateOne {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpUpdateOne, withChatTriggerProjectSourceID(id))
+	return &ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
-// Delete returns a delete builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Delete() *ChatTriggerBindingDelete {
-	mutation := newChatTriggerBindingMutation(c.config, OpDelete)
-	return &ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+// Delete returns a delete builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Delete() *ChatTriggerProjectSourceDelete {
+	mutation := newChatTriggerProjectSourceMutation(c.config, OpDelete)
+	return &ChatTriggerProjectSourceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
 }
 
 // DeleteOne returns a builder for deleting the given entity.
-func (c *ChatTriggerBindingClient) DeleteOne(_m *ChatTriggerBinding) *ChatTriggerBindingDeleteOne {
+func (c *ChatTriggerProjectSourceClient) DeleteOne(_m *ChatTriggerProjectSource) *ChatTriggerProjectSourceDeleteOne {
 	return c.DeleteOneID(_m.ID)
 }
 
 // DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *ChatTriggerBindingClient) DeleteOneID(id uuid.UUID) *ChatTriggerBindingDeleteOne {
-	builder := c.Delete().Where(chattriggerbinding.ID(id))
+func (c *ChatTriggerProjectSourceClient) DeleteOneID(id uuid.UUID) *ChatTriggerProjectSourceDeleteOne {
+	builder := c.Delete().Where(chattriggerprojectsource.ID(id))
 	builder.mutation.id = &id
 	builder.mutation.op = OpDeleteOne
-	return &ChatTriggerBindingDeleteOne{builder}
+	return &ChatTriggerProjectSourceDeleteOne{builder}
 }
 
-// Query returns a query builder for ChatTriggerBinding.
-func (c *ChatTriggerBindingClient) Query() *ChatTriggerBindingQuery {
-	return &ChatTriggerBindingQuery{
+// Query returns a query builder for ChatTriggerProjectSource.
+func (c *ChatTriggerProjectSourceClient) Query() *ChatTriggerProjectSourceQuery {
+	return &ChatTriggerProjectSourceQuery{
 		config: c.config,
-		ctx:    &QueryContext{Type: TypeChatTriggerBinding},
+		ctx:    &QueryContext{Type: TypeChatTriggerProjectSource},
 		inters: c.Interceptors(),
 	}
 }
 
-// Get returns a ChatTriggerBinding entity by its id.
-func (c *ChatTriggerBindingClient) Get(ctx context.Context, id uuid.UUID) (*ChatTriggerBinding, error) {
-	return c.Query().Where(chattriggerbinding.ID(id)).Only(ctx)
+// Get returns a ChatTriggerProjectSource entity by its id.
+func (c *ChatTriggerProjectSourceClient) Get(ctx context.Context, id uuid.UUID) (*ChatTriggerProjectSource, error) {
+	return c.Query().Where(chattriggerprojectsource.ID(id)).Only(ctx)
 }
 
 // GetX is like Get, but panics if an error occurs.
-func (c *ChatTriggerBindingClient) GetX(ctx context.Context, id uuid.UUID) *ChatTriggerBinding {
+func (c *ChatTriggerProjectSourceClient) GetX(ctx context.Context, id uuid.UUID) *ChatTriggerProjectSource {
 	obj, err := c.Get(ctx, id)
 	if err != nil {
 		panic(err)
@@ -5930,27 +5930,27 @@ func (c *ChatTriggerBindingClient) GetX(ctx context.Context, id uuid.UUID) *Chat
 }
 
 // Hooks returns the client hooks.
-func (c *ChatTriggerBindingClient) Hooks() []Hook {
-	return c.hooks.ChatTriggerBinding
+func (c *ChatTriggerProjectSourceClient) Hooks() []Hook {
+	return c.hooks.ChatTriggerProjectSource
 }
 
 // Interceptors returns the client interceptors.
-func (c *ChatTriggerBindingClient) Interceptors() []Interceptor {
-	return c.inters.ChatTriggerBinding
+func (c *ChatTriggerProjectSourceClient) Interceptors() []Interceptor {
+	return c.inters.ChatTriggerProjectSource
 }
 
-func (c *ChatTriggerBindingClient) mutate(ctx context.Context, m *ChatTriggerBindingMutation) (Value, error) {
+func (c *ChatTriggerProjectSourceClient) mutate(ctx context.Context, m *ChatTriggerProjectSourceMutation) (Value, error) {
 	switch m.Op() {
 	case OpCreate:
-		return (&ChatTriggerBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpUpdate:
-		return (&ChatTriggerBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpUpdateOne:
-		return (&ChatTriggerBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+		return (&ChatTriggerProjectSourceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
 	case OpDelete, OpDeleteOne:
-		return (&ChatTriggerBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+		return (&ChatTriggerProjectSourceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
-		return nil, fmt.Errorf("ent: unknown ChatTriggerBinding mutation op: %q", m.Op())
+		return nil, fmt.Errorf("ent: unknown ChatTriggerProjectSource mutation op: %q", m.Op())
 	}
 }
 
@@ -22857,7 +22857,7 @@ type (
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
 		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerProjectSource,
 		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
 		Conversation, ConversationParticipant, Decision, DecisionAnswer,
 		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
@@ -22897,7 +22897,7 @@ type (
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
 		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
 		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerBinding,
+		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerProjectSource,
 		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
 		Conversation, ConversationParticipant, Decision, DecisionAnswer,
 		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,

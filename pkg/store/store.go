@@ -684,8 +684,8 @@ type Store interface {
 	// Consumer-neutral agent rule proposals (ptone/scion#10464)
 	RuleProposalStore
 
-	// Conversation chat trigger bindings (ptone/scion#10048)
-	ChatTriggerBindingStore
+	// Project-level chat trigger source switch (ptone/scion#12066 Rev 4)
+	ChatTriggerProjectSourceStore
 
 	// Tokenomics Track 1 operational usage ledger (ptone/scion#9233)
 	UsageLedgerStore

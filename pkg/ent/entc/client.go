@@ -803,6 +803,9 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 	if err := dropDecisionAuditTable(ctx, client); err != nil {
 		return err
 	}
+	if err := dropChatTriggerBindingsTable(ctx, client); err != nil {
+		return err
+	}
 	if err := dropTemplateLegacyColumns(ctx, client); err != nil {
 		return err
 	}

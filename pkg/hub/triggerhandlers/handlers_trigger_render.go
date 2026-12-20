@@ -129,6 +129,10 @@ func (svc Service) RenderTrigger(w http.ResponseWriter, r *http.Request, project
 	if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
 		return
 	}
+	if trigger.DirectChatEventExcluded(tr, trigger.FireEventFromStored(ev, nil)) {
+		apierr.Forbidden(w)
+		return
+	}
 
 	project, pErr := st.GetProject(ctx, projectID)
 	if pErr != nil {

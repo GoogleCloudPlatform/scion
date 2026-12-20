@@ -65,8 +65,53 @@ const (
 	CandidateReasonInitiatorNotAuthorized = AuditReasonInitiatorNotAuthorized
 	CandidateReasonSourceKindDisabled     = "source_kind_disabled"
 	CandidateReasonAgentMessagesExcluded  = "agent_messages_excluded"
+	CandidateReasonDirectExcluded         = "direct_excluded"
 	CandidateReasonSelfCause              = "self_cause"
 )
+
+type authoringActionsOnlyReactKey struct{}
+
+// WithAuthoringActionsOnlyReact annotates ctx with whether the trigger being
+// authored has normalized actions that are exclusively `react`.
+func WithAuthoringActionsOnlyReact(ctx context.Context, reactOnly bool) context.Context {
+	return context.WithValue(ctx, authoringActionsOnlyReactKey{}, reactOnly)
+}
+
+// AuthoringActionsOnlyReact reports whether ctx was annotated with
+// react-only authoring actions.
+func AuthoringActionsOnlyReact(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(authoringActionsOnlyReactKey{}).(bool)
+	return v
+}
+
+// DirectChatEventExcluded reports whether tr must not match ev because ev is
+// a direct (1:1 DM) chat event and tr is not a user-initiated react-only
+// trigger. Decided strictly from the trigger row and the hub-written
+// conversation_kind attribute, never from facts.
+func DirectChatEventExcluded(tr *store.Trigger, ev *hubfire.FireEvent) bool {
+	if ev == nil || ev.SourceKind != store.TriggerSourceKindChat {
+		return false
+	}
+	if strings.TrimSpace(ev.Attributes["conversation_kind"]) != "direct" {
+		return false
+	}
+	if tr == nil || tr.InitiatorPrincipalKind != store.DelegationPrincipalUser {
+		return true
+	}
+	actions, err := Actions(*tr)
+	if err != nil || len(actions) == 0 {
+		return true
+	}
+	for _, a := range actions {
+		if a.Type != store.TriggerActionReact {
+			return true
+		}
+	}
+	return false
+}
 
 // ErrFireSelfCause is the content-free skip reason stored on trigger_fires rows
 // when a trigger is skipped because its own fire caused the lifecycle event
@@ -509,6 +554,17 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		if baseEvent.SourceKind == store.TriggerSourceKindChat && baseEvent.Origin != "user" && baseEvent.Origin != "bridge" && !tr.IncludeAgentMessages {
 			cand.Outcome = CandidateOutcomeNoMatch
 			cand.Reason = CandidateReasonAgentMessagesExcluded
+			results = append(results, cand)
+			continue
+		}
+
+		// Direct-conversation chat events are candidates only for user-initiated
+		// triggers whose normalized actions are exclusively react. Decided strictly
+		// from the trigger row and hub-written conversation_kind attribute, never
+		// from facts. Returns NoMatch (zero trigger_fires rows) before SourceAuthorizer.
+		if DirectChatEventExcluded(tr, &baseEvent) {
+			cand.Outcome = CandidateOutcomeNoMatch
+			cand.Reason = CandidateReasonDirectExcluded
 			results = append(results, cand)
 			continue
 		}

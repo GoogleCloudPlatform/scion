@@ -731,10 +731,6 @@ func (r *ReadOnlyStore) CreateBrokerSecret(_ context.Context, _ *store.BrokerSec
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) CreateChatTriggerBinding(_ context.Context, _ *store.ChatTriggerBinding) error {
-	return ErrReadOnly
-}
-
 func (r *ReadOnlyStore) CreateCommandRequestPrompt(_ context.Context, _ *store.CommandRequestPromptInput) (*store.CommandRequestPromptResult, error) {
 	return nil, ErrReadOnly
 }
@@ -1111,12 +1107,20 @@ func (r *ReadOnlyStore) DeleteBrokerSettings(_ context.Context, _ string) error 
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) DeleteChatTriggerBinding(_ context.Context, _ string, _ string) error {
-	return ErrReadOnly
+func (r *ReadOnlyStore) DeleteChatTriggerDataForConversation(_ context.Context, _ string) (int, int, error) {
+	return 0, 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) DeleteChatTriggerDataForConversation(_ context.Context, _ string) (int, int, int, error) {
-	return 0, 0, 0, ErrReadOnly
+func (r *ReadOnlyStore) DeleteChatTriggerDataForProject(_ context.Context, _ string) (int, int, int, []string, error) {
+	return 0, 0, 0, nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteChatTriggerDirectDataForProject(_ context.Context, _ string) (int, int, []string, error) {
+	return 0, 0, nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteChatTriggerProjectSource(_ context.Context, _ string) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeleteConversation(_ context.Context, _ string) error {
@@ -1840,18 +1844,11 @@ func (r *ReadOnlyStore) GetBrokerSettings(p0 context.Context, p1 string) (*store
 	return r.inner.GetBrokerSettings(p0, p1)
 }
 
-func (r *ReadOnlyStore) GetChatTriggerBinding(p0 context.Context, p1 string, p2 string) (*store.ChatTriggerBinding, error) {
+func (r *ReadOnlyStore) GetChatTriggerProjectSource(p0 context.Context, p1 string) (*store.ChatTriggerProjectSource, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
 	}
-	return r.inner.GetChatTriggerBinding(p0, p1, p2)
-}
-
-func (r *ReadOnlyStore) GetChatTriggerBindingByConversation(p0 context.Context, p1 string) (*store.ChatTriggerBinding, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.GetChatTriggerBindingByConversation(p0, p1)
+	return r.inner.GetChatTriggerProjectSource(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetCommandRequest(p0 context.Context, p1 string) (*store.CommandRequest, error) {
@@ -3504,13 +3501,6 @@ func (r *ReadOnlyStore) ListBrokerTargetInventory(p0 context.Context, p1 string)
 	return r.inner.ListBrokerTargetInventory(p0, p1)
 }
 
-func (r *ReadOnlyStore) ListChatTriggerBindings(p0 context.Context, p1 string) ([]store.ChatTriggerBinding, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListChatTriggerBindings(p0, p1)
-}
-
 func (r *ReadOnlyStore) ListCommandRunsPendingOutcomeDelivery(p0 context.Context, p1 time.Time, p2 time.Time, p3 int) ([]*store.CommandRun, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -3951,13 +3941,6 @@ func (r *ReadOnlyStore) ListOpenUsageBudgetStatesForUser(p0 context.Context, p1 
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListOpenUsageBudgetStatesForUser(p0, p1, p2)
-}
-
-func (r *ReadOnlyStore) ListOrphanChatTriggerBindingConversationIDs(p0 context.Context) ([]string, error) {
-	if r == nil || r.inner == nil {
-		return nil, ErrReadOnly
-	}
-	return r.inner.ListOrphanChatTriggerBindingConversationIDs(p0)
 }
 
 func (r *ReadOnlyStore) ListOrphanedBoundWebhookEndpoints(p0 context.Context, p1 int) ([]store.WebhookEndpoint, error) {
@@ -5898,6 +5881,10 @@ func (r *ReadOnlyStore) UpdateWebhookEndpoint(_ context.Context, _ *store.Webhoo
 }
 
 func (r *ReadOnlyStore) UpsertAgentAvatar(_ context.Context, _ *store.AgentAvatar) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertChatTriggerProjectSource(_ context.Context, _ *store.ChatTriggerProjectSource) error {
 	return ErrReadOnly
 }
 

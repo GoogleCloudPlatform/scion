@@ -25,43 +25,45 @@ import (
 	"github.com/google/uuid"
 )
 
-// ChatTriggerBinding records an opt-in binding of a group/topic conversation
-// as a `chat` trigger source for its project (ptone/scion#10048, R4-1 §3.4).
-type ChatTriggerBinding struct {
+// ChatTriggerProjectSource records the project-level singleton switch deciding
+// whether a project's group conversations and/or its members' direct
+// conversations with project agents are enabled as chat trigger sources
+// (ptone/scion#12066 Phase 3 Rev 4).
+type ChatTriggerProjectSource struct {
 	ent.Schema
 }
 
-// Fields of the ChatTriggerBinding.
-func (ChatTriggerBinding) Fields() []ent.Field {
+// Fields of the ChatTriggerProjectSource.
+func (ChatTriggerProjectSource) Fields() []ent.Field {
 	return []ent.Field{
 		field.UUID("id", uuid.UUID{}).
 			Default(uuid.New).
 			Immutable(),
 		field.UUID("project_id", uuid.UUID{}).
 			Immutable(),
-		field.UUID("conversation_id", uuid.UUID{}).
-			Immutable(),
-		field.String("bound_by").
-			NotEmpty().
-			Immutable(),
-		field.Time("created_at").
+		field.Bool("group_enabled").
+			Default(false),
+		field.Bool("direct_enabled").
+			Default(false),
+		field.String("updated_by").
+			NotEmpty(),
+		field.Time("updated_at").
 			Default(time.Now).
-			Immutable(),
+			UpdateDefault(time.Now),
 	}
 }
 
-// Indexes of the ChatTriggerBinding.
-func (ChatTriggerBinding) Indexes() []ent.Index {
+// Indexes of the ChatTriggerProjectSource.
+func (ChatTriggerProjectSource) Indexes() []ent.Index {
 	return []ent.Index{
-		index.Fields("project_id", "conversation_id").
+		index.Fields("project_id").
 			Unique(),
-		index.Fields("conversation_id"),
 	}
 }
 
-// Annotations of the ChatTriggerBinding.
-func (ChatTriggerBinding) Annotations() []schema.Annotation {
+// Annotations of the ChatTriggerProjectSource.
+func (ChatTriggerProjectSource) Annotations() []schema.Annotation {
 	return []schema.Annotation{
-		entsql.Annotation{Table: "chat_trigger_bindings"},
+		entsql.Annotation{Table: "chat_trigger_project_sources"},
 	}
 }

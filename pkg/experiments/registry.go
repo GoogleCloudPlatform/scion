@@ -741,6 +741,11 @@ const SystemOneBatching = "hub.system_one_batching"
 // or event emissions.
 const ChatTriggers = "hub.chat_triggers"
 
+// ChatTriggersDirect gates project-wide direct-conversation (1:1 DM) chat
+// trigger emission and fire-time authorization (ptone/scion#12066). Requires
+// hub.triggers and hub.chat_triggers to be enabled as well; server-only.
+const ChatTriggersDirect = "hub.chat_triggers_direct"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -1759,6 +1764,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#10048",
+		Owner:       "triggers",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ChatTriggersDirect,
+		Title:       "Direct conversation chat trigger source",
+		Description: "Enables project-wide opt-in for native user-to-agent direct (1:1 DM) conversations to emit chat.message.text trigger events and authorize user-initiated react triggers on DMs. Requires hub.triggers and hub.chat_triggers to be enabled as well. Server-only; while off, direct conversations emit zero events and perform zero opt-in store reads.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12066",
 		Owner:       "triggers",
 		ReviewBy:    "2027-06-30",
 	},

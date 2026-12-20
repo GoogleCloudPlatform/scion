@@ -170,6 +170,7 @@ var expectedSelectorRegistry = map[string][]string{
 	// github_trigger selectors (App comment action and project source settings).
 	"github_trigger:comment":   {"github_trigger.comment"},
 	"trigger:react_as_agent":   {"trigger.react_as_agent"},
+	"trigger:chat_manage":      {"trigger.chat_manage"},
 	"github_trigger:configure": {"github_trigger.configure"},
 
 	// trigger and webhook_endpoint selectors (ptone/scion#7961).

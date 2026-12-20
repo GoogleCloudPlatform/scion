@@ -535,7 +535,8 @@ func (a *reactAction) Authorize(
 	addresseeBasis, _ := objectStringField(addrObj, "basis")
 	if len(addresseeAgentIDs) == 0 ||
 		(addresseeBasis != rulefacts.AddresseeBasisMention &&
-			addresseeBasis != rulefacts.AddresseeBasisDefaultAgent) {
+			addresseeBasis != rulefacts.AddresseeBasisDefaultAgent &&
+			addresseeBasis != rulefacts.AddresseeBasisDMPeer) {
 		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
 	}
 	if attrBasis, hasBasis := req.Event.Attributes["addressee_basis"]; hasBasis && attrBasis != addresseeBasis {
@@ -545,7 +546,8 @@ func (a *reactAction) Authorize(
 		return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
 	}
 
-	// SEC-3.2: Live conversation liveness, kind, project equality, native surface, and binding.
+	// Verify live conversation liveness, kind, project equality, native surface,
+	// and the project-level group or direct chat trigger source flag.
 	conv, err := a.srv.store.GetConversation(ctx, convID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
@@ -556,31 +558,80 @@ func (a *reactAction) Authorize(
 	if conv == nil || conv.DeletedAt != nil {
 		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 	}
-	if mapHubConversationKind(conv.Kind) != "group" {
-		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
-	}
-	if conv.ProjectID == nil || *conv.ProjectID != req.ProjectID {
-		return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
-	}
-	if conv.Surface != "native" {
-		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSurface}, nil
-	}
-	binding, err := a.srv.store.GetChatTriggerBindingByConversation(ctx, conv.ID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+
+	mappedKind := mapHubConversationKind(conv.Kind)
+	var (
+		conversationKey string
+		dmUserID        string
+	)
+	switch mappedKind {
+	case "group":
+		if addresseeBasis == rulefacts.AddresseeBasisDMPeer {
+			return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+		}
+		if conv.ProjectID == nil || *conv.ProjectID != req.ProjectID {
+			return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+		}
+		if conv.Surface != "native" {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSurface}, nil
+		}
+		src, sErr := a.srv.store.GetChatTriggerProjectSource(ctx, req.ProjectID)
+		if sErr != nil {
+			if errors.Is(sErr, store.ErrNotFound) || errors.Is(sErr, store.ErrInvalidInput) {
+				return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+			}
+			return nil, nil, fmt.Errorf("react action: load chat trigger project source: %w", sErr)
+		}
+		if src == nil || !src.GroupEnabled {
 			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}
-		return nil, nil, fmt.Errorf("react action: load binding: %w", err)
-	}
-	if binding == nil || binding.ProjectID != req.ProjectID {
-		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
-	}
-
-	var conversationKey string
-	if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
-		conversationKey = topicID
-	} else {
+		if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
+			conversationKey = topicID
+		} else {
+			conversationKey = conv.ExternalRef
+		}
+	case "direct":
+		if !chatDirectTriggersEnabled(a.srv) {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		if addresseeBasis != rulefacts.AddresseeBasisDMPeer || len(addresseeAgentIDs) != 1 {
+			return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+		}
+		if conv.ProjectID != nil && *conv.ProjectID != req.ProjectID {
+			return nil, &FireRefusal{Reason: reactRefusalNotAuthorized}, nil
+		}
+		if conv.Surface != "native" {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSurface}, nil
+		}
+		kindA, idA, kindB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+		if parseErr != nil || kindA != "agent" || kindB != "user" {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		if strings.TrimSpace(addresseeAgentIDs[0]) != idA {
+			return nil, &FireRefusal{Reason: reactRefusalNoAddressee}, nil
+		}
+		src, sErr := a.srv.store.GetChatTriggerProjectSource(ctx, req.ProjectID)
+		if sErr != nil {
+			if errors.Is(sErr, store.ErrNotFound) || errors.Is(sErr, store.ErrInvalidInput) {
+				return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+			}
+			return nil, nil, fmt.Errorf("react action: load chat trigger project source: %w", sErr)
+		}
+		if src == nil || !src.DirectEnabled {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
 		conversationKey = conv.ExternalRef
+		// Assert canonical "dm:" key so SSE publishes strictly to
+		// user.<dmUserID>.chat.message.reactions, never project SSE.
+		if !strings.HasPrefix(conversationKey, "dm:") {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
+		}
+		dmUserID = idB
+	default:
+		return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 	}
 
 	// Verify target message exists, belongs to conv, and is live.
@@ -620,15 +671,27 @@ func (a *reactAction) Authorize(
 		}
 	}
 
-	// SEC-3.4: Load active conversation participants once for per-agent checks.
+	// SEC-3.4 / SEC3-6.2: Load active conversation participants once for per-agent checks.
 	participants, err := a.srv.store.ListParticipants(ctx, conv.ID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("react action: list participants: %w", err)
 	}
 	activeAgentParticipants := make(map[string]struct{}, len(participants))
+	activeUserParticipants := make(map[string]struct{}, len(participants))
 	for _, p := range participants {
-		if p.PrincipalKind == "agent" && p.LeftAt == nil {
+		if p.LeftAt != nil {
+			continue
+		}
+		switch p.PrincipalKind {
+		case "agent":
 			activeAgentParticipants[p.PrincipalID] = struct{}{}
+		case "user":
+			activeUserParticipants[p.PrincipalID] = struct{}{}
+		}
+	}
+	if mappedKind == "direct" {
+		if _, userActive := activeUserParticipants[dmUserID]; !userActive {
+			return nil, &FireRefusal{Reason: reactRefusalUnsupportedSource}, nil
 		}
 	}
 
@@ -689,18 +752,8 @@ func (a *reactAction) Authorize(
 			continue
 		}
 
-		// SEC-3.3: Respect agent thread post policy (specifically refuses MessageModeNone).
-		access, pErr := a.srv.agentThreadPostPolicy(ctx, agent, conv.ID)
-		if pErr != nil {
-			return nil, nil, fmt.Errorf("react action: evaluate thread post policy: %w", pErr)
-		}
-		if !access.Can(ChatActionReact) {
-			refusedReasons = append(refusedReasons, reactRefusalNotAuthorized)
-			continue
-		}
-
 		// SEC-9.2: Construct addressee agent's own AgentIdentity (with live
-		// CeilingFilteredAgentScopes and stored Ancestry) for notice authorization.
+		// CeilingFilteredAgentScopes and stored Ancestry) for policy/notice authorization.
 		scopes, sErr := a.srv.authzService.CeilingFilteredAgentScopes(ctx, agent, a.srv.authzService.MintCandidateScopes(agent))
 		if sErr != nil {
 			refusedReasons = append(refusedReasons, reactRefusalAddresseeInactive)
@@ -714,6 +767,28 @@ func (a *reactAction) Authorize(
 			Scopes:    scopes,
 			Ancestry:  ancestry,
 		}}
+
+		if mappedKind == "direct" {
+			// SEC3-6.2: Reuse authorizeAgentDMPeer (verifies non-suspended peer user
+			// and refuses MessageModeNone).
+			if dmErr := a.srv.authorizeAgentDMPeer(ctx, addresseeIdentity, agent, conv.ExternalRef); dmErr != nil {
+				if dmErr.Status == http.StatusServiceUnavailable {
+					return nil, nil, errors.New("react action: evaluate DM peer policy: service unavailable")
+				}
+				refusedReasons = append(refusedReasons, reactRefusalNotAuthorized)
+				continue
+			}
+		} else {
+			// SEC-3.3: Respect agent thread post policy (specifically refuses MessageModeNone).
+			access, pErr := a.srv.agentThreadPostPolicy(ctx, agent, conv.ID)
+			if pErr != nil {
+				return nil, nil, fmt.Errorf("react action: evaluate thread post policy: %w", pErr)
+			}
+			if !access.Can(ChatActionReact) {
+				refusedReasons = append(refusedReasons, reactRefusalNotAuthorized)
+				continue
+			}
+		}
 
 		targets = append(targets, authorizedReactTarget{
 			agent:             agent,
@@ -795,11 +870,19 @@ func (a *reactAction) Fire(
 		// SEC-4.5: Content-free history body (never includes target message text).
 		historyBody := fmt.Sprintf("%s reacted %s (%s)", displayActor, authz.glyph, authz.emojiName)
 
-		// SEC-9.1 / SEC-9.2 / SEC-9.3: Compute notice recipients using the addressee
-		// agent's identity (never the authoring admin's) and excluding actor itself.
-		noticeRecipients, recipientAgents, _ := a.srv.computeReactionNoticeRecipients(
-			ctx, target.addresseeIdentity, actor, store.ReactionOpAdd, displayActor, authz.glyph, authz.emojiName, authz.targetMsg, authz.wcs,
+		// SEC-9.1 / SEC-9.2 / SEC-9.3 / Q5 (SEC3-6.4): On direct conversations,
+		// suppress reaction notices completely (NoticeRecipients: nil) so
+		// third-party @mentioned agents never receive DM notices; the DM user
+		// receives updates solely via user.<dmUserID>.chat.message.reactions SSE.
+		var (
+			noticeRecipients []store.ReactionNoticeRecipient
+			recipientAgents  map[string]*store.Agent
 		)
+		if mapHubConversationKind(authz.conv.Kind) != "direct" {
+			noticeRecipients, recipientAgents, _ = a.srv.computeReactionNoticeRecipients(
+				ctx, target.addresseeIdentity, actor, store.ReactionOpAdd, displayActor, authz.glyph, authz.emojiName, authz.targetMsg, authz.wcs,
+			)
+		}
 
 		// SEC-4.1 / SEC-4.2 / SEC-5.1 / SEC-5.2 / SEC-5.3: Add-only, write-once
 		// provenance, default flap throttle preserved (FlapThrottleLimit/Window = 0).

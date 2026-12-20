@@ -1176,6 +1176,13 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'trigger:chat_manage',
+    label: 'trigger:chat_manage',
+    description: 'Enable or disable project-level chat trigger sources',
+    resource: 'trigger',
+    isAlias: false,
+  },
+  {
     value: 'trigger:read',
     label: 'trigger:read',
     description: 'Read triggers, trigger history and trigger events',

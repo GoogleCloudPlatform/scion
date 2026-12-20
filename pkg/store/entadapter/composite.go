@@ -725,8 +725,8 @@ func (c *CompositeStore) DeleteProject(ctx context.Context, id string) error {
 	if err := deleteProjectRuleProposals(ctx, c.client, uid); err != nil {
 		return err
 	}
-	// Chat trigger bindings and chat trigger_events/trigger_fires carry
-	// project_id with no DB-level FK edge; delete them in the same tx (R4-1 [D4]).
+	// Chat trigger project sources and chat trigger_events/trigger_fires carry
+	// project_id with no DB-level FK edge; delete them in the same tx.
 	if err := deleteProjectChatTriggerData(ctx, c.client, uid); err != nil {
 		return err
 	}

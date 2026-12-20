@@ -37,7 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentioncursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatretentionrun"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chattriggerprojectsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/commandrun"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conduitprincipalepoch"
@@ -1263,20 +1263,30 @@ func init() {
 	chatretentionrunDescID := chatretentionrunFields[0].Descriptor()
 	// chatretentionrun.DefaultID holds the default value on creation for the id field.
 	chatretentionrun.DefaultID = chatretentionrunDescID.Default.(func() uuid.UUID)
-	chattriggerbindingFields := schema.ChatTriggerBinding{}.Fields()
-	_ = chattriggerbindingFields
-	// chattriggerbindingDescBoundBy is the schema descriptor for bound_by field.
-	chattriggerbindingDescBoundBy := chattriggerbindingFields[3].Descriptor()
-	// chattriggerbinding.BoundByValidator is a validator for the "bound_by" field. It is called by the builders before save.
-	chattriggerbinding.BoundByValidator = chattriggerbindingDescBoundBy.Validators[0].(func(string) error)
-	// chattriggerbindingDescCreatedAt is the schema descriptor for created_at field.
-	chattriggerbindingDescCreatedAt := chattriggerbindingFields[4].Descriptor()
-	// chattriggerbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
-	chattriggerbinding.DefaultCreatedAt = chattriggerbindingDescCreatedAt.Default.(func() time.Time)
-	// chattriggerbindingDescID is the schema descriptor for id field.
-	chattriggerbindingDescID := chattriggerbindingFields[0].Descriptor()
-	// chattriggerbinding.DefaultID holds the default value on creation for the id field.
-	chattriggerbinding.DefaultID = chattriggerbindingDescID.Default.(func() uuid.UUID)
+	chattriggerprojectsourceFields := schema.ChatTriggerProjectSource{}.Fields()
+	_ = chattriggerprojectsourceFields
+	// chattriggerprojectsourceDescGroupEnabled is the schema descriptor for group_enabled field.
+	chattriggerprojectsourceDescGroupEnabled := chattriggerprojectsourceFields[2].Descriptor()
+	// chattriggerprojectsource.DefaultGroupEnabled holds the default value on creation for the group_enabled field.
+	chattriggerprojectsource.DefaultGroupEnabled = chattriggerprojectsourceDescGroupEnabled.Default.(bool)
+	// chattriggerprojectsourceDescDirectEnabled is the schema descriptor for direct_enabled field.
+	chattriggerprojectsourceDescDirectEnabled := chattriggerprojectsourceFields[3].Descriptor()
+	// chattriggerprojectsource.DefaultDirectEnabled holds the default value on creation for the direct_enabled field.
+	chattriggerprojectsource.DefaultDirectEnabled = chattriggerprojectsourceDescDirectEnabled.Default.(bool)
+	// chattriggerprojectsourceDescUpdatedBy is the schema descriptor for updated_by field.
+	chattriggerprojectsourceDescUpdatedBy := chattriggerprojectsourceFields[4].Descriptor()
+	// chattriggerprojectsource.UpdatedByValidator is a validator for the "updated_by" field. It is called by the builders before save.
+	chattriggerprojectsource.UpdatedByValidator = chattriggerprojectsourceDescUpdatedBy.Validators[0].(func(string) error)
+	// chattriggerprojectsourceDescUpdatedAt is the schema descriptor for updated_at field.
+	chattriggerprojectsourceDescUpdatedAt := chattriggerprojectsourceFields[5].Descriptor()
+	// chattriggerprojectsource.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	chattriggerprojectsource.DefaultUpdatedAt = chattriggerprojectsourceDescUpdatedAt.Default.(func() time.Time)
+	// chattriggerprojectsource.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	chattriggerprojectsource.UpdateDefaultUpdatedAt = chattriggerprojectsourceDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// chattriggerprojectsourceDescID is the schema descriptor for id field.
+	chattriggerprojectsourceDescID := chattriggerprojectsourceFields[0].Descriptor()
+	// chattriggerprojectsource.DefaultID holds the default value on creation for the id field.
+	chattriggerprojectsource.DefaultID = chattriggerprojectsourceDescID.Default.(func() uuid.UUID)
 	commandrequestFields := schema.CommandRequest{}.Fields()
 	_ = commandrequestFields
 	// commandrequestDescKey is the schema descriptor for key field.

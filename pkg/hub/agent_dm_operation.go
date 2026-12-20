@@ -802,9 +802,9 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	s.logMessageEnteredPending(pendingPathAgentDM, storeMsg)
 	s.recordAdmittedH2PolicyDecisions(ctx, &dmPolicyRes, msgID)
 
-	// R4-2: post-persist & post-policy [D5] chat trigger emission for agent
-	// mention copy units (copyIntent=true). Direct agent DMs (copyIntent=false)
-	// target direct conversations (not bindable per A1.1) and never emit.
+	// Post-persist and post-policy chat trigger emission for agent mention copy
+	// units (copyIntent=true). Agent-originated DMs (copyIntent=false) never
+	// emit direct chat trigger events (only native user->agent DMs do).
 	if input.copyIntent && storeMsg.ConversationID != "" && input.ProjectID != "" {
 		via := "body-mention"
 		if input.Metadata != nil && input.Metadata["mention_position"] == "default_agent" {

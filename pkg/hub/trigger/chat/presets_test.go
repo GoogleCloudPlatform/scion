@@ -99,6 +99,28 @@ func TestCompilePreset_Goldens(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:   "auto_react_direct",
+			golden: filepath.Join("..", "auto_react", "auto_react_direct.golden.json"),
+			req: CompilePresetRequest{
+				Preset: PresetAutoReact,
+				Fields: map[string]any{
+					"instance":          "fast-classifier",
+					"conversation_kind": ConversationKindDirect,
+				},
+			},
+		},
+		{
+			name:   "auto_react_group",
+			golden: filepath.Join("..", "auto_react", "auto_react_group.golden.json"),
+			req: CompilePresetRequest{
+				Preset: PresetAutoReact,
+				Fields: map[string]any{
+					"instance":          "fast-classifier",
+					"conversation_kind": ConversationKindGroup,
+				},
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -491,4 +513,80 @@ func TestCompilePreset_AutoReactV2_ValidationErrors(t *testing.T) {
 		require.ErrorAs(t, err, &cErr)
 		require.Len(t, cErr.Fields, 3)
 	})
+
+	t.Run("invalid_conversation_kind_type_and_enum", func(t *testing.T) {
+		_, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetAutoReact,
+			Fields: map[string]any{
+				"instance":          "inst-a",
+				"conversation_kind": 123,
+			},
+		})
+		var cErr *PresetCompileError
+		require.ErrorAs(t, err, &cErr)
+		require.Len(t, cErr.Fields, 1)
+		assert.Equal(t, "conversation_kind", cErr.Fields[0].Field)
+		assert.Equal(t, "invalid_type", cErr.Fields[0].Code)
+
+		_, err = CompilePreset(CompilePresetRequest{
+			Preset: PresetAutoReact,
+			Fields: map[string]any{
+				"instance":          "inst-a",
+				"conversation_kind": "channel",
+			},
+		})
+		cErr = nil
+		require.ErrorAs(t, err, &cErr)
+		require.Len(t, cErr.Fields, 1)
+		assert.Equal(t, "conversation_kind", cErr.Fields[0].Field)
+		assert.Equal(t, "invalid_enum", cErr.Fields[0].Code)
+	})
+}
+
+func TestCompilePreset_AutoReactV2_ConversationKind(t *testing.T) {
+	tr, err := triggerrule.NewDefault()
+	require.NoError(t, err)
+
+	// Default (omitted) and explicit "any" must produce byte-identical JSON,
+	// omit conversation_kind from Form.Fields, and emit no conversation.kind clause.
+	omitted, err := CompilePreset(CompilePresetRequest{
+		Preset: PresetAutoReact,
+		Fields: map[string]any{"instance": "fast-classifier"},
+	})
+	require.NoError(t, err)
+	explicitAny, err := CompilePreset(CompilePresetRequest{
+		Preset: PresetAutoReact,
+		Fields: map[string]any{"instance": "fast-classifier", "conversation_kind": ConversationKindAny},
+	})
+	require.NoError(t, err)
+
+	bOmitted, err := json.Marshal(omitted)
+	require.NoError(t, err)
+	bAny, err := json.Marshal(explicitAny)
+	require.NoError(t, err)
+	assert.Equal(t, string(bOmitted), string(bAny), "conversation_kind=any must be byte-identical to omitted")
+	_, hasKey := omitted.Form.Fields["conversation_kind"]
+	assert.False(t, hasKey, "conversation_kind must be omitted from Form.Fields when any")
+	assert.NotContains(t, omitted.Match.Rules[0].Expr, "conversation.kind", "conversation_kind=any must emit no kind clause")
+	assert.NotContains(t, omitted.Match.Rules[0].Expr, "conversation_kind", "conversation_kind=any must emit no attributes clause")
+
+	for _, kind := range []string{ConversationKindGroup, ConversationKindDirect} {
+		compiled, err := CompilePreset(CompilePresetRequest{
+			Preset: PresetAutoReact,
+			Fields: map[string]any{
+				"instance":          "fast-classifier",
+				"conversation_kind": kind,
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, PresetAutoReactVersion, compiled.Form.Version)
+		assert.Equal(t, kind, compiled.Form.Fields["conversation_kind"])
+		celExpr := compiled.Match.Rules[0].Expr
+		assert.Contains(t, celExpr, `event.message.context.conversation.kind == "`+kind+`"`)
+		assert.NotContains(t, celExpr, "event.attributes.conversation_kind")
+		require.NoError(t, tr.CompileMatch(context.Background(), triggerrule.Rule{
+			Dialect: DialectCEL,
+			Expr:    celExpr,
+		}))
+	}
 }

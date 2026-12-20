@@ -186,13 +186,7 @@ func (e *r42OracleEnv) postBroker(t *testing.T, path, surface string, payload an
 func (e *r42OracleEnv) bindGroupConversation(t *testing.T, convID string) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, e.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      e.project.ID,
-		ConversationID: convID,
-		BoundBy:        e.owner.ID,
-		CreatedAt:      time.Now().UTC(),
-	}))
+	require.NoError(t, e.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: e.project.ID, GroupEnabled: true, UpdatedBy: e.owner.ID}))
 }
 
 func (e *r42OracleEnv) createBoundExternalGroup(t *testing.T, surface, externalRef string) *store.Conversation {
@@ -762,12 +756,16 @@ func TestChatTriggerR4_2_MentionCopy_EmitsStandaloneAndNoDoubleEmit(t *testing.T
 	assert.NotContains(t, logBuf.String(), "trigger.chat.persist_failed", "ErrAlreadyExists must not log persist_failed")
 
 	// Also pin that FanoutCopy=true skips BEFORE any store read (even with a fresh MessageID and empty DedupKey).
-	var fanoutBindingLookups atomic.Int64
+	var fanoutSourceLookups atomic.Int64
 	fanoutHS := &hubstorefakes.HookStore{
 		Store: env.store,
-		OnGetChatTriggerBindingByConversation: func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
-			fanoutBindingLookups.Add(1)
-			return env.store.GetChatTriggerBindingByConversation(ctx, conversationID)
+		OnGetChatTriggerProjectSource: func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
+			fanoutSourceLookups.Add(1)
+			return env.store.GetChatTriggerProjectSource(ctx, projectID)
+		},
+		OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
+			fanoutSourceLookups.Add(1)
+			return env.store.GetConversation(ctx, id)
 		},
 	}
 	fanoutProbe := &Server{store: fanoutHS, experiments: env.srv.experiments}
@@ -781,7 +779,7 @@ func TestChatTriggerR4_2_MentionCopy_EmitsStandaloneAndNoDoubleEmit(t *testing.T
 		FanoutCopy:     true,
 		Copy:           true,
 	})
-	assert.Equal(t, int64(0), fanoutBindingLookups.Load(), "FanoutCopy=true must skip before any store read")
+	assert.Equal(t, int64(0), fanoutSourceLookups.Load(), "FanoutCopy=true must skip before any store read")
 
 	// 3. Pin (b): primary in group A + standalone copy in group B => 2 events total.
 	_, dmErr = env.srv.ExecuteAgentDM(ctx, &AgentDMInput{
@@ -900,9 +898,13 @@ func TestChatTriggerR4_2_ScheduledSelfDelivery_Filtered(t *testing.T) {
 	var bindingLookups atomic.Int64
 	hs := &hubstorefakes.HookStore{
 		Store: env.store,
-		OnGetChatTriggerBindingByConversation: func(ctx context.Context, conversationID string) (*store.ChatTriggerBinding, error) {
+		OnGetChatTriggerProjectSource: func(ctx context.Context, projectID string) (*store.ChatTriggerProjectSource, error) {
 			bindingLookups.Add(1)
-			return env.store.GetChatTriggerBindingByConversation(ctx, conversationID)
+			return env.store.GetChatTriggerProjectSource(ctx, projectID)
+		},
+		OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
+			bindingLookups.Add(1)
+			return env.store.GetConversation(ctx, id)
 		},
 	}
 	probeSrv := &Server{

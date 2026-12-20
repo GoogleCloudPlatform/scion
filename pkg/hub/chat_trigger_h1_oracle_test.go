@@ -112,13 +112,7 @@ func TestH1Oracle_AuthoringValidation(t *testing.T) {
 		PrincipalID:    owner.ID,
 		JoinedAt:       now,
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        owner.ID,
-		CreatedAt:      now,
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// Create a webhook endpoint to test non-chat rejection.
 	ep := &store.WebhookEndpoint{
@@ -284,13 +278,7 @@ func TestH1Oracle_VisibilityNonParticipantDeniedAndProceeds(t *testing.T) {
 		PrincipalID:    owner.ID,
 		JoinedAt:       now.Add(-10 * time.Minute),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        owner.ID,
-		CreatedAt:      now.Add(-10 * time.Minute),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// Seed a preceding message with secret content that must NOT be leaked.
 	const secretBody = "CONFIDENTIAL-PRIOR-MESSAGE-DO-NOT-LEAK"
@@ -449,13 +437,7 @@ func TestH1Oracle_ParticipantReceivesBoundedHistoryAndExclusions(t *testing.T) {
 		PrincipalID:    targetAgent.ID,
 		JoinedAt:       now.Add(-30 * time.Minute),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             uuid.NewString(),
-		ProjectID:      projA.ID,
-		ConversationID: conv.ID,
-		BoundBy:        owner.ID,
-		CreatedAt:      now.Add(-30 * time.Minute),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// Seed messages: 3 valid preceding + excluded system, reaction-notice, fanout copy, held, triggering, and post-trigger.
 	mkMsg := func(id, sender, senderID, body, msgType, dispatchState string, fanout bool, at time.Time) {
@@ -647,9 +629,7 @@ func TestH1Oracle_BoundsTruncationAnd64KiBCap(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-2 * time.Hour),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID, BoundBy: owner.ID, CreatedAt: now.Add(-2 * time.Hour),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// Seed 10 messages of 10 KiB each (~100 KiB total > 64 KiB cap), plus newest message > 16 KiB to test per-message body cap.
 	for i := 0; i < 10; i++ {
@@ -791,9 +771,7 @@ func TestH1Oracle_RetryReReadsUnderLiveVisibility(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "user", PrincipalID: owner.ID, JoinedAt: now.Add(-20 * time.Minute),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID, BoundBy: owner.ID, CreatedAt: now.Add(-20 * time.Minute),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             uuid.NewString(),
@@ -943,9 +921,7 @@ func TestH1Oracle_EnvelopeGoldenAndSinceWindow(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: base.Add(-3 * time.Hour),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID, BoundBy: owner.ID, CreatedAt: base.Add(-3 * time.Hour),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	// One message outside since=1h (-2h) and one inside since=1h (-15m).
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
@@ -1082,9 +1058,7 @@ func TestH1Oracle_StoreErrorOmitsHistoryAndProceeds(t *testing.T) {
 	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
 		ID: uuid.NewString(), ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: targetAgent.ID, JoinedAt: now.Add(-10 * time.Minute),
 	}))
-	require.NoError(t, s.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID: uuid.NewString(), ProjectID: projA.ID, ConversationID: conv.ID, BoundBy: owner.ID, CreatedAt: now.Add(-10 * time.Minute),
-	}))
+	require.NoError(t, s.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projA.ID, GroupEnabled: true, UpdatedBy: owner.ID}))
 
 	createResp := doChatTriggerOracleReq(t, srv, owner, http.MethodPost, "/api/v1/projects/"+projA.ID+"/triggers", map[string]any{
 		"name":   "h1-err-trigger",
@@ -1544,13 +1518,7 @@ func h1SetupChatOfflineStartFixture(t *testing.T, tag string, subjectMode string
 		Role:           "member",
 		JoinedAt:       time.Now().UTC(),
 	}))
-	require.NoError(t, f.sched.store.CreateChatTriggerBinding(ctx, &store.ChatTriggerBinding{
-		ID:             api.NewUUID(),
-		ProjectID:      projID,
-		ConversationID: conv.ID,
-		BoundBy:        f.sched.creator.ID,
-		CreatedAt:      time.Now().UTC(),
-	}))
+	require.NoError(t, f.sched.store.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{ProjectID: projID, GroupEnabled: true, UpdatedBy: f.sched.creator.ID}))
 
 	// Seed a stopped target agent so offline:start takes the creation path.
 	now := time.Now().UTC()

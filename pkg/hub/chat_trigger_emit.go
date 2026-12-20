@@ -90,13 +90,14 @@ type chatTriggerEmitInput struct {
 	Reaction *rulefacts.ReactionInput
 }
 
-// chatTriggerRateLimiter enforces per-conversation and per-project token-bucket
-// rate limits on chat trigger event emission using Stage 1 §4 constants.
+// chatTriggerRateLimiter enforces per-conversation, per-agent (direct DMs), and
+// per-project token-bucket rate limits on chat trigger event emission.
 type chatTriggerRateLimiter struct {
-	mu          sync.Mutex
-	convBuckets map[string]*chatTokenBucket
-	projBuckets map[string]*chatTokenBucket
-	lastPrune   time.Time
+	mu           sync.Mutex
+	convBuckets  map[string]*chatTokenBucket
+	agentBuckets map[string]*chatTokenBucket
+	projBuckets  map[string]*chatTokenBucket
+	lastPrune    time.Time
 }
 
 type chatTokenBucket struct {
@@ -106,34 +107,34 @@ type chatTokenBucket struct {
 	burst     int
 }
 
-func (b *chatTokenBucket) allow(now time.Time) bool {
+func (b *chatTokenBucket) previewRefill(now time.Time) (tokens float64, lastCheck time.Time, ok bool) {
 	if b.burst < 1 {
-		return false
+		return 0, b.lastCheck, false
 	}
 	if b.lastCheck.IsZero() {
-		b.lastCheck = now
-		b.tokens = float64(b.burst) - 1
-		return true
+		return float64(b.burst), now, true
 	}
+	tokens = b.tokens
+	lastCheck = b.lastCheck
 	if elapsed := now.Sub(b.lastCheck).Seconds(); elapsed > 0 {
-		b.tokens += elapsed * b.rate
-		if b.tokens > float64(b.burst) {
-			b.tokens = float64(b.burst)
+		tokens += elapsed * b.rate
+		if tokens > float64(b.burst) {
+			tokens = float64(b.burst)
 		}
-		b.lastCheck = now
+		lastCheck = now
 	}
-	if b.tokens < 1.0 {
-		return false
-	}
-	b.tokens -= 1.0
-	return true
+	return tokens, lastCheck, tokens >= 1.0
 }
 
-func (l *chatTriggerRateLimiter) allow(convID, projectID string, now time.Time) bool {
+// allow checks all applicable buckets in order (conv -> agent -> project)
+// before consuming any token. Group events pass agentID == "" and never touch
+// agentBuckets. On denial, returns (false, scope) with zero tokens consumed.
+func (l *chatTriggerRateLimiter) allow(convID, agentID, projectID string, now time.Time) (bool, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.convBuckets == nil {
 		l.convBuckets = make(map[string]*chatTokenBucket)
+		l.agentBuckets = make(map[string]*chatTokenBucket)
 		l.projBuckets = make(map[string]*chatTokenBucket)
 		l.lastPrune = now
 	}
@@ -143,6 +144,11 @@ func (l *chatTriggerRateLimiter) allow(convID, projectID string, now time.Time) 
 				delete(l.convBuckets, k)
 			}
 		}
+		for k, b := range l.agentBuckets {
+			if now.Sub(b.lastCheck) >= trigger.LimiterMaxAge {
+				delete(l.agentBuckets, k)
+			}
+		}
 		for k, b := range l.projBuckets {
 			if now.Sub(b.lastCheck) >= trigger.LimiterMaxAge {
 				delete(l.projBuckets, k)
@@ -150,26 +156,79 @@ func (l *chatTriggerRateLimiter) allow(convID, projectID string, now time.Time) 
 		}
 		l.lastPrune = now
 	}
+
+	// Phase 1: check all applicable buckets without consuming or inserting.
 	cb := l.convBuckets[convID]
+	cbNew := false
 	if cb == nil {
 		if len(l.convBuckets) >= trigger.LimiterMaxEntries {
-			return false
+			return false, "conversation"
 		}
 		cb = &chatTokenBucket{rate: trigger.PerEndpointRatePerSecond, burst: trigger.PerEndpointBurst}
-		l.convBuckets[convID] = cb
+		cbNew = true
 	}
-	if !cb.allow(now) {
-		return false
+	cbTokens, cbCheck, ok := cb.previewRefill(now)
+	if !ok {
+		return false, "conversation"
 	}
+
+	var (
+		ab       *chatTokenBucket
+		abNew    bool
+		abTokens float64
+		abCheck  time.Time
+	)
+	if agentID != "" {
+		ab = l.agentBuckets[agentID]
+		if ab == nil {
+			if len(l.agentBuckets) >= trigger.LimiterMaxEntries {
+				return false, "agent"
+			}
+			ab = &chatTokenBucket{rate: trigger.PerAgentChatDirectRatePerSecond, burst: trigger.PerAgentChatDirectBurst}
+			abNew = true
+		}
+		abTokens, abCheck, ok = ab.previewRefill(now)
+		if !ok {
+			return false, "agent"
+		}
+	}
+
 	pb := l.projBuckets[projectID]
+	pbNew := false
 	if pb == nil {
 		if len(l.projBuckets) >= trigger.LimiterMaxEntries {
-			return false
+			return false, "project"
 		}
 		pb = &chatTokenBucket{rate: trigger.PerProjectVerifiedRatePerSecond, burst: trigger.PerProjectVerifiedBurst}
+		pbNew = true
+	}
+	pbTokens, pbCheck, ok := pb.previewRefill(now)
+	if !ok {
+		return false, "project"
+	}
+
+	// Phase 2: all applicable buckets allow; commit insertions and consume 1 token each.
+	if cbNew {
+		l.convBuckets[convID] = cb
+	}
+	cb.tokens = cbTokens - 1.0
+	cb.lastCheck = cbCheck
+
+	if agentID != "" {
+		if abNew {
+			l.agentBuckets[agentID] = ab
+		}
+		ab.tokens = abTokens - 1.0
+		ab.lastCheck = abCheck
+	}
+
+	if pbNew {
 		l.projBuckets[projectID] = pb
 	}
-	return pb.allow(now)
+	pb.tokens = pbTokens - 1.0
+	pb.lastCheck = pbCheck
+
+	return true, ""
 }
 
 // mapHubConversationKind maps hub conversation kind spellings (e.g. "dm") to
@@ -264,22 +323,24 @@ func resolveChatTriggerAddressee(
 	return &rulefacts.AddresseeFacts{AgentIDs: []string{}, Basis: rulefacts.AddresseeBasisNone}
 }
 
-// emitChatTriggerEvent is the single R4-1 post-persist emission adapter for
-// group conversation posts (v1 §3.4, triggers-arch GO #2/#5):
-//   - Checks hub.triggers + hub.chat_triggers FIRST (zero store reads when off).
-//   - Enforces #9950 self-delivery skip from authenticated principals.
-//   - Checks active conversation binding ([D3]: project == conversation.project_id,
-//     kind == group).
-//   - Enforces per-conversation and per-project rate limits (S1 §4 constants).
+// emitChatTriggerEvent is the single post-persist emission adapter for group
+// and direct conversation posts:
+//   - Checks hub.triggers + hub.chat_triggers first (zero store reads when off).
+//   - Enforces self-delivery skip from authenticated principals.
+//   - Loads the conversation and checks the project-level chat trigger source
+//     switch keyed by conversation kind (group_enabled for project group
+//     conversations; hub.chat_triggers_direct + direct_enabled for native
+//     user->agent DMs with a live non-sealed peer agent in the project).
+//   - Enforces per-conversation, per-agent (DM), and per-project rate limits.
 //   - Builds rulefacts.Facts via FromMessage (fail-closed + content-free audit on error).
-//   - Persists bounded ProjectObjects(trigger_chat) snapshot ([D1]) + persisted
-//     Msg body ([D2]) + principal-derived origin into trigger_events and enqueues.
+//   - Persists bounded ProjectObjects(trigger_chat) snapshot + bounded persisted
+//     body + principal-derived origin into trigger_events and enqueues.
 func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInput) {
-	// Binding requirement #2: check experiment gate BEFORE any store read.
+	// Check experiment gate before any store read.
 	if s == nil || !s.chatTriggersEnabled() || s.store == nil {
 		return
 	}
-	// Dedup & #9950 self-delivery pre-checks BEFORE any store read.
+	// Dedup and self-delivery pre-checks before any store read.
 	if in.FanoutCopy || in.SelfDelivery {
 		return
 	}
@@ -287,7 +348,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		return
 	}
 
-	// #9950 self-delivery skip: computed once from authenticated principals, never from facts.
+	// Self-delivery skip: computed once from authenticated principals, never from facts.
 	if in.RecipientKind != "" && in.RecipientID != "" {
 		senderRef := messaging.PrincipalRef(in.SenderKind + ":" + in.SenderID)
 		recipientRef := messaging.PrincipalRef(in.RecipientKind + ":" + in.RecipientID)
@@ -296,33 +357,115 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		}
 	}
 
-	// Only bound group conversations in the matching project emit events.
-	binding, err := s.store.GetChatTriggerBindingByConversation(ctx, in.ConversationID)
-	if err != nil || binding == nil || binding.ProjectID != in.ProjectID {
-		return
-	}
-
-	conv, err := s.store.GetConversation(ctx, in.ConversationID)
+	// Load conversation first (for both group and direct), map kind,
+	// and check the project-level singleton switch keyed by kind.
+	var (
+		conv           *store.Conversation
+		mappedKind     string
+		limiterAgentID string
+	)
+	var err error
+	conv, err = s.store.GetConversation(ctx, in.ConversationID)
 	if err != nil || conv == nil || conv.DeletedAt != nil {
 		return
 	}
-	mappedKind := mapHubConversationKind(conv.Kind)
-	if mappedKind != "group" {
+	mappedKind = mapHubConversationKind(conv.Kind)
+	switch mappedKind {
+	case "group":
+		// Group conversations must carry a matching conv.ProjectID.
+		if conv.ProjectID == nil || *conv.ProjectID != in.ProjectID {
+			return
+		}
+		src, srcErr := s.store.GetChatTriggerProjectSource(ctx, *conv.ProjectID)
+		if srcErr != nil {
+			if !errors.Is(srcErr, store.ErrNotFound) && !errors.Is(srcErr, store.ErrInvalidInput) {
+				slog.WarnContext(ctx, "trigger.chat.project_source_lookup_failed",
+					"project_id", *conv.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID)
+			}
+			return
+		}
+		if src == nil || !src.GroupEnabled {
+			return
+		}
+	case "direct":
+		// Check hub.chat_triggers_direct experiment before any project-source lookup.
+		if !chatDirectTriggersEnabled(s) {
+			return
+		}
+		// Non-native / bridge DMs are excluded from direct chat triggers.
+		if in.IsBridgeSender || mapHubConversationSurface(conv.Surface) != "native" {
+			return
+		}
+		// Native user->agent canonical DM key only (excludes H2H, A2A, agent replies).
+		if in.SenderKind != "user" || in.RecipientKind != "agent" || in.RecipientID == "" {
+			return
+		}
+		kindA, idA, kindB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+		if parseErr != nil || kindA != "agent" || kindB != "user" || idA != in.RecipientID || idB != in.SenderID {
+			return
+		}
+		if canonical, cErr := messages.DMConversationKey(kindA, idA, kindB, idB); cErr != nil || canonical != conv.ExternalRef {
+			return
+		}
+		// Check the project-level direct_enabled flag.
+		src, srcErr := s.store.GetChatTriggerProjectSource(ctx, in.ProjectID)
+		if srcErr != nil {
+			if !errors.Is(srcErr, store.ErrNotFound) && !errors.Is(srcErr, store.ErrInvalidInput) {
+				slog.WarnContext(ctx, "trigger.chat.project_source_lookup_failed",
+					"project_id", in.ProjectID, "conversation_id", conv.ID, "message_id", in.MessageID)
+			}
+			return
+		}
+		if src == nil || !src.DirectEnabled {
+			return
+		}
+		// Load authoritative peer agent row fresh from store (must be live,
+		// non-sealed, in-project, and in good standing).
+		agent, agentErr := s.store.GetAgent(ctx, in.RecipientID)
+		if agentErr != nil {
+			if !errors.Is(agentErr, store.ErrNotFound) && !errors.Is(agentErr, store.ErrInvalidInput) {
+				slog.WarnContext(ctx, "trigger.chat.direct_agent_lookup_failed",
+					"project_id", in.ProjectID, "conversation_id", conv.ID, "agent_id", in.RecipientID, "message_id", in.MessageID)
+			}
+			return
+		}
+		if agent == nil || !agent.DeletedAt.IsZero() {
+			return
+		}
+		if agent.MessageMode == store.MessageModeNone || (agent.MessageMode != "" && !store.IsValidMessageMode(agent.MessageMode)) {
+			return
+		}
+		if agent.ProjectID == "" || agent.ProjectID != in.ProjectID {
+			return
+		}
+		if s.evaluateAgentRowStanding(ctx, agent, false) != nil {
+			return
+		}
+		in.RecipientAgent = agent
+		limiterAgentID = agent.ID
+	default:
 		return
 	}
-	// [D3]: conversation project from the conversation row must match binding project.
-	if conv.ProjectID == nil || *conv.ProjectID != in.ProjectID {
+
+	// Global DMs have conv.ProjectID == nil; any project-scoped DM must belong
+	// to the same project as the peer agent.
+	if conv.ProjectID != nil && *conv.ProjectID != in.ProjectID {
 		return
 	}
 
 	now := time.Now().UTC()
-	if !s.chatTriggerLimiter.allow(conv.ID, in.ProjectID, now) {
-		slog.WarnContext(ctx, "trigger.chat.rate_limited",
+	if allowed, limitScope := s.chatTriggerLimiter.allow(conv.ID, limiterAgentID, in.ProjectID, now); !allowed {
+		logAttrs := []any{
 			"event", "trigger.chat.rate_limited",
+			"scope", limitScope,
 			"project_id", in.ProjectID,
 			"conversation_id", conv.ID,
 			"message_id", in.MessageID,
-		)
+		}
+		if limiterAgentID != "" {
+			logAttrs = append(logAttrs, "agent_id", limiterAgentID)
+		}
+		slog.WarnContext(ctx, "trigger.chat.rate_limited", logAttrs...)
 		return
 	}
 
@@ -460,7 +603,7 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		ID:                  conv.ID,
 		Kind:                mappedKind,
 		Surface:             convSurface,
-		ProjectID:           *conv.ProjectID, // strictly from conversation row (A2/F-1)
+		ProjectID:           in.ProjectID, // verified == *conv.ProjectID for group, == agent.ProjectID for direct
 		DefaultAgentID:      defaultAgentID,
 		AgentCount:          len(agentIDs),
 		UserCount:           len(userIDs),
@@ -510,7 +653,9 @@ func (s *Server) emitChatTriggerEvent(ctx context.Context, in chatTriggerEmitInp
 		"attachments": in.AttachmentCount,
 	}
 	if facts.Message.Kind != rulefacts.KindReaction {
-		payloadMap["body"] = in.Body
+		// Bound payload body to rulefacts.MaxBodyBytes (16 KiB) matching
+		// facts.Message.Body for all chat trigger events.
+		payloadMap["body"] = facts.Message.Body
 	}
 	payloadBytes, _ := json.Marshal(payloadMap)
 

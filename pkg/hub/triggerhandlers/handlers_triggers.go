@@ -1298,7 +1298,20 @@ func (svc Service) CreateTriggerCore(
 		resolvedSourceID = ep.ID
 	} else {
 		var ok bool
-		resolvedSourceID, ok = svc.d.AuthorizeTriggerSourceCreate(w, r, sourceKind, project, req.Source.ID)
+		var createReactOnly bool
+		if req.Actions != nil && len(*req.Actions) > 0 {
+			createReactOnly = true
+			for _, a := range *req.Actions {
+				if strings.TrimSpace(a.Type) != store.TriggerActionReact {
+					createReactOnly = false
+					break
+				}
+			}
+		} else if !IsZeroTriggerActionSpec(req.Action) {
+			createReactOnly = strings.TrimSpace(req.Action.Type) == store.TriggerActionReact
+		}
+		authReq := r.WithContext(trigger.WithAuthoringActionsOnlyReact(r.Context(), createReactOnly))
+		resolvedSourceID, ok = svc.d.AuthorizeTriggerSourceCreate(w, authReq, sourceKind, project, req.Source.ID)
 		if !ok {
 			return nil, false
 		}
@@ -1798,7 +1811,30 @@ func (svc Service) UpdateTriggerCore(
 				return nil, false
 			}
 			matchTypesProvided := req.Match != nil && req.Match.Types != nil && len(*req.Match.Types) > 0
-			resolvedSourceID, ok := svc.d.ValidateAndAuthorizeTriggerSourceUpdate(w, r, sourceKind, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
+			var updateReactOnly bool
+			switch {
+			case req.Actions != nil && len(*req.Actions) > 0:
+				updateReactOnly = true
+				for _, a := range *req.Actions {
+					if strings.TrimSpace(a.Type) != store.TriggerActionReact {
+						updateReactOnly = false
+						break
+					}
+				}
+			case req.Action != nil && !IsZeroTriggerActionSpec(*req.Action):
+				updateReactOnly = strings.TrimSpace(req.Action.Type) == store.TriggerActionReact
+			default:
+				existingActions, actErr := trigger.Actions(*tr)
+				updateReactOnly = actErr == nil && len(existingActions) > 0
+				for _, a := range existingActions {
+					if a.Type != store.TriggerActionReact {
+						updateReactOnly = false
+						break
+					}
+				}
+			}
+			authReq := r.WithContext(trigger.WithAuthoringActionsOnlyReact(r.Context(), updateReactOnly))
+			resolvedSourceID, ok := svc.d.ValidateAndAuthorizeTriggerSourceUpdate(w, authReq, sourceKind, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
 			if !ok {
 				return nil, false
 			}

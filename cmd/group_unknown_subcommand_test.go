@@ -89,11 +89,11 @@ func TestGroupUnknownSubcommand_TriggerOracle(t *testing.T) {
 	})
 
 	t.Run("did you mean suggestion", func(t *testing.T) {
-		res := runSSHCLI(t, dir, home, nil, "trigger", "chatt")
+		res := runSSHCLI(t, dir, home, nil, "trigger", "githubb")
 		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
-		assert.Contains(t, res.stderr, `unknown command "chatt" for "scion trigger"`)
+		assert.Contains(t, res.stderr, `unknown command "githubb" for "scion trigger"`)
 		assert.Contains(t, res.stderr, "Did you mean this?")
-		assert.Contains(t, res.stderr, "\tchat\n")
+		assert.Contains(t, res.stderr, "\tgithub\n")
 		assert.NotContains(t, res.stderr, "\ufffd")
 	})
 
@@ -130,22 +130,22 @@ func TestGroupUnknownSubcommand_Regressions(t *testing.T) {
 		assert.Contains(t, res.stdout, "Usage:")
 	})
 
-	t.Run("bare nested group trigger chat prints help and exits 0", func(t *testing.T) {
-		res := runSSHCLI(t, dir, home, nil, "trigger", "chat")
+	t.Run("bare nested group trigger github prints help and exits 0", func(t *testing.T) {
+		res := runSSHCLI(t, dir, home, nil, "trigger", "github")
 		assert.Equal(t, 0, res.code, "stderr=%q", res.stderr)
 		assert.Contains(t, res.stdout, "Usage:")
 	})
 
-	t.Run("nested group trigger chat bogus errors non-zero", func(t *testing.T) {
-		res := runSSHCLI(t, dir, home, nil, "trigger", "chat", "bogus")
+	t.Run("nested group trigger github bogus errors non-zero", func(t *testing.T) {
+		res := runSSHCLI(t, dir, home, nil, "trigger", "github", "bogus")
 		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
-		assert.Contains(t, res.stderr, `unknown command "bogus" for "scion trigger chat"`)
+		assert.Contains(t, res.stderr, `unknown command "bogus" for "scion trigger github"`)
 	})
 
-	t.Run("nested group trigger chat bogus --help errors non-zero", func(t *testing.T) {
-		res := runSSHCLI(t, dir, home, nil, "trigger", "chat", "bogus", "--help")
+	t.Run("nested group trigger github bogus --help errors non-zero", func(t *testing.T) {
+		res := runSSHCLI(t, dir, home, nil, "trigger", "github", "bogus", "--help")
 		assert.NotEqual(t, 0, res.code, "stdout=%q", res.stdout)
-		assert.Contains(t, res.stderr, `unknown command "bogus" for "scion trigger chat"`)
+		assert.Contains(t, res.stderr, `unknown command "bogus" for "scion trigger github"`)
 	})
 
 	t.Run("runnable leaf with positional args still works", func(t *testing.T) {
@@ -264,9 +264,9 @@ func TestGroupUnknownSubcommand_BuiltBinaryExitCode(t *testing.T) {
 	assert.NotEqual(t, 0, code, "built binary must exit non-zero (stdout=%q)", stdout)
 	assert.Contains(t, stderr, `unknown command "chat-nonexistent" for "scion trigger"`)
 
-	code, stdout, stderr = runBin(nil, "trigger", "chat", "bogus")
+	code, stdout, stderr = runBin(nil, "trigger", "github", "bogus")
 	assert.NotEqual(t, 0, code, "built binary must exit non-zero for nested group (stdout=%q)", stdout)
-	assert.Contains(t, stderr, `unknown command "bogus" for "scion trigger chat"`)
+	assert.Contains(t, stderr, `unknown command "bogus" for "scion trigger github"`)
 
 	code, stdout, stderr = runBin(nil, "trigger")
 	assert.Equal(t, 0, code, "bare trigger must exit 0 (stderr=%q)", stderr)
@@ -279,7 +279,7 @@ func TestGroupUnknownSubcommand_BuiltBinaryExitCode(t *testing.T) {
 	assert.NotEqual(t, 0, code, "agent mode unknown subcommand must exit non-zero (stdout=%q)", stdout)
 	assert.Contains(t, stderr, `unknown command "bogus-subcmd" for "scion trigger"`)
 
-	code, stdout, stderr = runBin(agentEnv, "trigger", "chat", "bind")
+	code, stdout, stderr = runBin(agentEnv, "trigger", "github", "settings")
 	assert.NotEqual(t, 0, code, "agent mode removed subcommand must exit non-zero (stdout=%q)", stdout)
-	assert.Contains(t, stderr, `command "scion trigger chat bind" is not available in agent mode`)
+	assert.Contains(t, stderr, `command "scion trigger github settings" is not available in agent mode`)
 }
