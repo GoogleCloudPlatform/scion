@@ -1398,8 +1398,22 @@ EOF
 [{"revision":1,"status":"deployed","description":"Install complete"},{"revision":2,"status":"failed","description":"Upgrade failed"}]
 EOF
   prep_creds
-  env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" >/dev/null
+  local multi_out=""
+  multi_out="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
   assert_eq "multi-revision history ending in failed rev 2 is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "multi-revision history logs history > 1" "${multi_out}" "leaving untouched (history > 1)"
+
+  # 4b. Multi-entry history ending at revision 1 failed is still untouched (independently guards obj_count == 1)
+  rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
+  : > "${d}/helm-uninstall.log"
+  cat >"${d}/helm-state/cdha-gke-1.history.json" <<'EOF'
+[{"revision":2,"status":"deployed","description":"Prior revision"},{"revision":1,"status":"failed","description":"Failed revision"}]
+EOF
+  prep_creds
+  local multi_rev1_out=""
+  multi_rev1_out="$(env "${base_env[@]}" sh "${SCRIPT_DIR}/cleanup-failed-initial-helm.sh" 2>&1)"
+  assert_eq "multi-entry history ending in rev 1 failed is untouched" "$(cat "${d}/helm-uninstall.log")" ""
+  assert_contains "multi-entry history ending in rev 1 failed logs history > 1" "${multi_rev1_out}" "leaving untouched (history > 1)"
 
   # 5. Single-entry history with revision 2 failed (e.g. pruned history) untouched
   rm -rf "${d}/helm-state" && mkdir -p "${d}/helm-state"
