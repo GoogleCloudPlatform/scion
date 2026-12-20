@@ -448,7 +448,7 @@ func init() {
 	createCmd.Flags().StringVar(&harnessConfigFlag, "harness", "", "Named harness configuration to use (alias for --harness-config)")
 
 	// Model and thinking level (ptone/scion#378), as on scion start
-	createCmd.Flags().StringVar(&modelFlag, "model", "", "Model to use: alias (small, medium, large, extra-large/xl) or explicit model ID")
+	createCmd.Flags().StringVar(&modelFlag, "model", "", "Model to use: alias (auto, small, medium, large, extra-large/xl) or explicit model ID")
 	createCmd.Flags().StringVar(&thinkingLevelFlag, "thinking-level", "", thinkingLevelFlagUsage)
 
 	createCmd.Flags().StringVar(&harnessAuthFlag, "harness-auth", "", "Override auth method for the harness (api-key, oauth-token, auth-file, vertex-ai, bedrock)")

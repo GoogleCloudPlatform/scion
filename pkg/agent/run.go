@@ -6121,17 +6121,21 @@ func resolveEffectiveModelWithLevel(envModel string, cfg *api.ScionConfig, hcDef
 		return model, nil
 	}
 	// Normalize once ("L" -> "large"), so an alias a partial on-disk table
-	// lacks still falls through to the built-in table.
+	// lacks still falls through to the built-in table. An explicit mapping
+	// that resolves to the same string (such as auto -> auto) still counts as
+	// resolved so it does not fall through to the built-in table.
 	model = config.NormalizeModelAlias(model)
 	if len(hcAliases) > 0 {
-		if resolved := config.ResolveModelAliasWithLevel(model, hcAliases, hcLevels); resolved.Model != model {
+		resolved := config.ResolveModelAliasWithLevel(model, hcAliases, hcLevels)
+		if resolved.Model != model || hcAliases[model] != "" {
 			return resolved.Model, resolved.ThinkingLevel
 		}
 	}
 	if harnessName != "" {
 		if aliases := harness.DefaultModelAliases(harnessName); len(aliases) > 0 {
 			levels := harness.DefaultModelAliasThinkingLevels(harnessName)
-			if resolved := config.ResolveModelAliasWithLevel(model, aliases, levels); resolved.Model != model {
+			resolved := config.ResolveModelAliasWithLevel(model, aliases, levels)
+			if resolved.Model != model || aliases[model] != "" {
 				return resolved.Model, resolved.ThinkingLevel
 			}
 		}

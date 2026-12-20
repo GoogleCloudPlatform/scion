@@ -572,17 +572,17 @@ func (*copilotUsageRule) MatchLog(string, string, *logspb.LogRecord) (usageIncre
 	return usageIncrement{}, false, nil
 }
 
-// copilotPointModel resolves the model for one Copilot metric point. A real
-// capture confirms gen_ai.request.model/gen_ai.response.model are always on
-// the point itself, never only on the resource; the resource fallback below
-// is kept as a defensive no-op (design §3.2 names both attributes without
-// specifying placement), not because any observed payload has needed it.
+// copilotPointModel resolves the model for one Copilot metric point. Prefers
+// gen_ai.response.model (the concrete routed model, e.g. under --model auto)
+// over gen_ai.request.model, falling back to gen_ai.request.model when
+// gen_ai.response.model is absent. A real capture confirms these attributes
+// are on the point itself; the resource fallback is kept defensively.
 func copilotPointModel(pointAttrs, resourceAttrs []*commonpb.KeyValue) string {
 	for _, attrs := range [][]*commonpb.KeyValue{pointAttrs, resourceAttrs} {
-		if model := logAttrString(attrs, "gen_ai.request.model"); model != "" {
+		if model := logAttrString(attrs, "gen_ai.response.model"); model != "" {
 			return model
 		}
-		if model := logAttrString(attrs, "gen_ai.response.model"); model != "" {
+		if model := logAttrString(attrs, "gen_ai.request.model"); model != "" {
 			return model
 		}
 	}

@@ -343,9 +343,9 @@ func TestResumeEffectiveModelFallback_CarriesModelFlag(t *testing.T) {
 	if resolved.Config.Model == "" {
 		t.Fatal("expected antigravity harness config to declare a default model")
 	}
-	wantModel := resolved.Config.ModelAliases[config.NormalizeModelAlias(resolved.Config.Model)]
-	if wantModel == "" {
-		t.Fatalf("expected antigravity model_aliases[%q] to be non-empty", resolved.Config.Model)
+	wantModel := config.ResolveModelAlias(resolved.Config.Model, resolved.Config.ModelAliases)
+	if wantModel == "" || wantModel == resolved.Config.Model {
+		t.Fatalf("expected antigravity default model %q to resolve to a concrete model, got %q", resolved.Config.Model, wantModel)
 	}
 
 	// Simulate resume with empty SCION_MODEL and legacy scion-agent.json lacking model.
@@ -590,4 +590,43 @@ func TestStart_AntigravityDefaultModelAndPrecedence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveEffectiveModelWithLevel_AutoNativeAndFallback(t *testing.T) {
+	t.Run("copilot native auto resolves to explicit --model auto", func(t *testing.T) {
+		model, lvl := resolveEffectiveModelWithLevel("auto", nil, "auto", nil, nil, "copilot")
+		if model != "auto" || lvl != nil {
+			t.Fatalf("copilot auto = (%q, %v), want (%q, nil)", model, lvl, "auto")
+		}
+		args := modelCommandArgs(model, []string{"-i", "hi"})
+		if len(args) < 2 || args[0] != "--model" || args[1] != "auto" {
+			t.Fatalf("modelCommandArgs(auto) = %v, want [--model auto ...]", args)
+		}
+	})
+
+	t.Run("gemini-cli native auto resolves to auto", func(t *testing.T) {
+		model, lvl := resolveEffectiveModelWithLevel("", nil, "auto", nil, nil, "gemini-cli")
+		if model != "auto" || lvl != nil {
+			t.Fatalf("gemini-cli auto = (%q, %v), want (%q, nil)", model, lvl, "auto")
+		}
+	})
+
+	t.Run("antigravity auto falls back to medium with medium thinking level", func(t *testing.T) {
+		wantModel := harness.DefaultModelAliases("antigravity")["medium"]
+		model, lvl := resolveEffectiveModelWithLevel("auto", nil, "", nil, nil, "antigravity")
+		if model != wantModel {
+			t.Fatalf("antigravity auto model = %q, want %q", model, wantModel)
+		}
+		if lvl == nil || *lvl != 50 {
+			t.Fatalf("antigravity auto thinking level = %v, want 50", lvl)
+		}
+	})
+
+	t.Run("explicit on-disk auto:auto is not overwritten by built-in medium fallback", func(t *testing.T) {
+		hcAliases := map[string]string{"auto": "auto", "medium": "custom-medium"}
+		model, lvl := resolveEffectiveModelWithLevel("auto", nil, "", hcAliases, nil, "claude")
+		if model != "auto" || lvl != nil {
+			t.Fatalf("explicit on-disk auto:auto = (%q, %v), want (%q, nil)", model, lvl, "auto")
+		}
+	})
 }

@@ -95,36 +95,43 @@ func TestDefaultModelAliases_KnownHarnessReturnsBuiltInTable(t *testing.T) {
 }
 
 // TestGeminiCLIDefaultModel_ResolvesThroughAliases guards ptone/scion#2674:
-// the embedded gemini-cli config.yaml must declare the "medium" default tier,
-// and that tier must resolve through its own model_aliases to a concrete
-// model. ProvisionAgent (pkg/agent/provision.go) layers this model under the
-// template config and resolves it with config.ResolveModelAlias before
-// RunAgent injects it as SCION_MODEL, so an agent started with no model gets
-// the concrete medium model rather than an image-pinned one.
+// the embedded gemini-cli config.yaml declares "auto" as the default model and
+// maps it to native "auto" in model_aliases so Gemini CLI's built-in automatic
+// model router runs without an image-pinned model.
 func TestGeminiCLIDefaultModel_ResolvesThroughAliases(t *testing.T) {
 	data, err := fs.ReadFile(HarnessesFS(), "gemini-cli/config.yaml")
 	require.NoError(t, err)
 	entry, err := config.ParseHarnessConfigYAML(data)
 	require.NoError(t, err)
-	assert.Equal(t, "medium", entry.Model)
+	assert.Equal(t, "auto", entry.Model)
 	resolved := config.ResolveModelAlias(entry.Model, entry.ModelAliases)
-	assert.Equal(t, entry.ModelAliases["medium"], resolved)
-	assert.NotEmpty(t, resolved)
-	assert.NotEqual(t, "medium", resolved)
+	assert.Equal(t, "auto", resolved)
+	assert.Equal(t, "auto", entry.ModelAliases["auto"])
+}
+
+// TestCopilotDefaultModel_ResolvesToNativeAuto ensures the embedded copilot
+// config.yaml declares "auto" and explicitly maps auto -> auto so the broker
+// passes --model auto (omitting --model defaults to static claude-sonnet-5.5).
+func TestCopilotDefaultModel_ResolvesToNativeAuto(t *testing.T) {
+	data, err := fs.ReadFile(HarnessesFS(), "copilot/config.yaml")
+	require.NoError(t, err)
+	entry, err := config.ParseHarnessConfigYAML(data)
+	require.NoError(t, err)
+	assert.Equal(t, "auto", entry.Model)
+	assert.Equal(t, "auto", entry.ModelAliases["auto"])
+	assert.Equal(t, "auto", config.ResolveModelAlias(entry.Model, entry.ModelAliases))
 }
 
 // TestAntigravityDefaultModelAlias_ResolvesToConcreteModel guards ptone/scion#9153
-// and ptone/scion#9679: the embedded antigravity config.yaml must declare the
-// "medium" default tier so the broker passes --model <concrete> on argv (agy
-// 1.5.18's settings.json "model" field only matches display labels, whereas
-// --model accepts model IDs), and that tier must resolve through model_aliases
-// to a concrete, non-empty model.
+// and ptone/scion#9679: the embedded antigravity config.yaml declares "auto"
+// which falls back through model_aliases["medium"] to a concrete, non-empty
+// model ID so the broker passes --model <concrete> on argv.
 func TestAntigravityDefaultModelAlias_ResolvesToConcreteModel(t *testing.T) {
 	data, err := fs.ReadFile(HarnessesFS(), "antigravity/config.yaml")
 	require.NoError(t, err)
 	entry, err := config.ParseHarnessConfigYAML(data)
 	require.NoError(t, err)
-	assert.Equal(t, "medium", entry.Model)
+	assert.Equal(t, "auto", entry.Model)
 	resolved := config.ResolveModelAlias(entry.Model, entry.ModelAliases)
 	medium := entry.ModelAliases["medium"]
 	assert.Equal(t, medium, resolved)
@@ -132,6 +139,28 @@ func TestAntigravityDefaultModelAlias_ResolvesToConcreteModel(t *testing.T) {
 	assert.NotEqual(t, "medium", medium)
 	assert.NotContains(t, entry.ModelAliases, medium,
 		"medium alias %q must map to a concrete model, not another alias", medium)
+}
+
+// TestAllEmbeddedHarnessesDefaultToAuto checks that every embedded harness
+// config defaults to "auto", with gemini-cli and copilot using native "auto"
+// routing and all other harnesses falling back to their medium model.
+func TestAllEmbeddedHarnessesDefaultToAuto(t *testing.T) {
+	nativeAuto := map[string]bool{"gemini-cli": true, "copilot": true}
+	for _, name := range AllHarnessNames() {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "auto", DefaultModel(name))
+			aliases := DefaultModelAliases(name)
+			require.NotEmpty(t, aliases)
+			resolved := config.ResolveModelAlias("auto", aliases)
+			if nativeAuto[name] {
+				assert.Equal(t, "auto", resolved)
+			} else {
+				assert.NotContains(t, aliases, "auto")
+				assert.Equal(t, aliases["medium"], resolved)
+				assert.NotEmpty(t, resolved)
+			}
+		})
+	}
 }
 
 // TestOpenCodeDefaultModelAliases_UseProviderModelForm guards ptone/scion#2706:

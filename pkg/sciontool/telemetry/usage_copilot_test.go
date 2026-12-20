@@ -1238,3 +1238,20 @@ func TestPipelineForwardsCopilotUsageMetricsOnGenericOTLP(t *testing.T) {
 		t.Fatal("generic OTLP must also carry the derived canonical counters alongside the raw metrics")
 	}
 }
+
+func TestCopilotPointModel_PrefersResponseModelOverAutoRequest(t *testing.T) {
+	pointAttrs := []*commonpb.KeyValue{
+		metricStringLabel("gen_ai.request.model", "auto"),
+		metricStringLabel("gen_ai.response.model", "claude-sonnet-5.5"),
+	}
+	if got := copilotPointModel(pointAttrs, nil); got != "claude-sonnet-5.5" {
+		t.Fatalf("copilotPointModel(request=auto, response=claude-sonnet-5.5) = %q, want %q", got, "claude-sonnet-5.5")
+	}
+
+	reqOnly := []*commonpb.KeyValue{
+		metricStringLabel("gen_ai.request.model", "claude-opus-5.5"),
+	}
+	if got := copilotPointModel(reqOnly, nil); got != "claude-opus-5.5" {
+		t.Fatalf("copilotPointModel(request only) = %q, want %q", got, "claude-opus-5.5")
+	}
+}

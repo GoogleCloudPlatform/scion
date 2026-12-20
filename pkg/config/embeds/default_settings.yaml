@@ -31,6 +31,9 @@ default_template: default
 # Env: SCION_DEFAULT_HARNESS_CONFIG
 default_harness_config: antigravity
 
+# Default model alias or ID for new agents
+default_model: auto
+
 # Container image registry path (REQUIRED)
 # Set this to the registry where your scion images are hosted.
 # Public release images: ghcr.io/homebrew-scion
