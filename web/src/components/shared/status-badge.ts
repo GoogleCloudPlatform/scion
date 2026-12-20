@@ -254,7 +254,7 @@ export class ScionStatusBadge extends LitElement {
       text-overflow: ellipsis;
       white-space: nowrap;
       vertical-align: middle;
-      line-height: 1.4;
+      line-height: 1.25;
       padding: 0.25rem 0.625rem;
       border-radius: 9999px;
       font-weight: 500;

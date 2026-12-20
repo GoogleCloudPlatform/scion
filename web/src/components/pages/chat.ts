@@ -1796,9 +1796,7 @@ export class ScionPageChat extends LitElement {
 
     .v2-thread-header.compact {
       flex-wrap: wrap;
-      gap: 0.375rem;
       row-gap: 0.125rem;
-      padding: 0.375rem 0.75rem;
     }
 
     .v2-thread-header.compact .header-secondary {
