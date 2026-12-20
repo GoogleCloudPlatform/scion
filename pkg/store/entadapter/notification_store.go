@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agenthold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/subscriptiontemplate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -935,31 +936,58 @@ func (s *NotificationStore) PurgeOrphanedNotifications(ctx context.Context) (int
 	}
 }
 
-// PurgeStaleNotifications deletes notifications created before cutoff that are
-// either acknowledged (preserving non-zero decisions_waiting high-water marks)
-// or terminal-failed agent notifications, in batches of orphanPurgeBatchSize.
-// Unacknowledged user notifications are never deleted.
-func (s *NotificationStore) PurgeStaleNotifications(ctx context.Context, cutoff time.Time) (int, error) {
+// PurgeStaleNotifications deletes stale notifications in batches of
+// orphanPurgeBatchSize and returns how many it deleted:
+//   - When ackedCutoff is non-zero: notifications created before ackedCutoff
+//     that are either acknowledged (preserving non-zero decisions_waiting
+//     high-water marks) or terminal-failed agent notifications.
+//   - When unackedCutoff is non-zero: unacknowledged notifications created
+//     before unackedCutoff (preserving non-zero decisions_waiting high-water
+//     marks).
+func (s *NotificationStore) PurgeStaleNotifications(ctx context.Context, ackedCutoff, unackedCutoff time.Time) (int, error) {
+	var branches []predicate.Notification
+	if !ackedCutoff.IsZero() {
+		branches = append(branches, notification.And(
+			notification.CreatedLT(ackedCutoff),
+			notification.Or(
+				notification.And(
+					notification.AcknowledgedEQ(true),
+					notification.Or(
+						notification.KindNEQ(store.NotificationKindDecisionsWaiting),
+						notification.ResourceIDIn("", "0"),
+					),
+				),
+				notification.And(
+					notification.SubscriberTypeEQ(store.SubscriberTypeAgent),
+					notification.DispatchedEQ(true),
+					notification.DispatchOutcomeEQ(store.NotificationOutcomeFailed),
+				),
+			),
+		))
+	}
+	if !unackedCutoff.IsZero() {
+		branches = append(branches, notification.And(
+			notification.CreatedLT(unackedCutoff),
+			notification.AcknowledgedEQ(false),
+			notification.Or(
+				notification.KindNEQ(store.NotificationKindDecisionsWaiting),
+				notification.ResourceIDIn("", "0"),
+			),
+		))
+	}
+	if len(branches) == 0 {
+		return 0, nil
+	}
+
+	where := branches[0]
+	if len(branches) > 1 {
+		where = notification.Or(branches...)
+	}
+
 	total := 0
 	for {
 		ids, err := s.client.Notification.Query().
-			Where(
-				notification.CreatedLT(cutoff),
-				notification.Or(
-					notification.And(
-						notification.AcknowledgedEQ(true),
-						notification.Or(
-							notification.KindNEQ(store.NotificationKindDecisionsWaiting),
-							notification.ResourceIDIn("", "0"),
-						),
-					),
-					notification.And(
-						notification.SubscriberTypeEQ(store.SubscriberTypeAgent),
-						notification.DispatchedEQ(true),
-						notification.DispatchOutcomeEQ(store.NotificationOutcomeFailed),
-					),
-				),
-			).
+			Where(where).
 			Order(ent.Asc(notification.FieldID)).
 			Limit(orphanPurgeBatchSize).
 			IDs(ctx)

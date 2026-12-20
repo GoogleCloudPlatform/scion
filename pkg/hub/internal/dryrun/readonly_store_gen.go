@@ -4760,7 +4760,7 @@ func (r *ReadOnlyStore) PurgeSkill(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
-func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time) (int, error) {
+func (r *ReadOnlyStore) PurgeStaleNotifications(_ context.Context, _ time.Time, _ time.Time) (int, error) {
 	return 0, ErrReadOnly
 }
 

@@ -1216,9 +1216,11 @@ func TestPurgeStaleNotifications(t *testing.T) {
 	s := newTestNotificationStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
-	cutoff := now.Add(-30 * 24 * time.Hour)
-	oldTime := cutoff.Add(-24 * time.Hour)
-	recentTime := cutoff.Add(24 * time.Hour)
+	ackedCutoff := now.Add(-30 * 24 * time.Hour)
+	unackedCutoff := now.Add(-90 * 24 * time.Hour)
+	recentTime := ackedCutoff.Add(24 * time.Hour)     // newer than both cutoffs
+	midTime := ackedCutoff.Add(-24 * time.Hour)       // older than ackedCutoff, newer than unackedCutoff
+	veryOldTime := unackedCutoff.Add(-24 * time.Hour) // older than both cutoffs
 	agentID := uuid.NewString()
 	projectID := uuid.NewString()
 
@@ -1240,20 +1242,20 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		return n.ID
 	}
 
-	// Eligible for purge:
+	// Eligible for purge via ackedCutoff:
 	oldAckUser1 := mk(&store.Notification{
 		SubscriberType: store.SubscriberTypeUser,
 		SubscriberID:   "u1",
 		Message:        "old ack 1",
 		Acknowledged:   true,
-		CreatedAt:      oldTime,
+		CreatedAt:      midTime,
 	})
 	oldAckUser2 := mk(&store.Notification{
 		SubscriberType: store.SubscriberTypeUser,
 		SubscriberID:   "u1",
 		Message:        "old ack 2",
 		Acknowledged:   true,
-		CreatedAt:      oldTime.Add(-time.Minute),
+		CreatedAt:      midTime.Add(-time.Minute),
 	})
 	oldClearedDecisions := mk(&store.Notification{
 		SubscriberType: store.SubscriberTypeUser,
@@ -1264,7 +1266,7 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		Kind:           store.NotificationKindDecisionsWaiting,
 		ResourceType:   store.NotificationResourceDecisions,
 		ResourceID:     "0",
-		CreatedAt:      oldTime,
+		CreatedAt:      midTime,
 	})
 	oldFailedAgent := mk(&store.Notification{
 		SubscriberType:  store.SubscriberTypeAgent,
@@ -1274,7 +1276,36 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		Dispatched:      true,
 		DispatchOutcome: store.NotificationOutcomeFailed,
 		DispatchReason:  store.NotificationReasonExpired,
-		CreatedAt:       oldTime,
+		CreatedAt:       midTime,
+	})
+
+	// Eligible for purge via unackedCutoff:
+	veryOldUnackUser := mk(&store.Notification{
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Message:        "very old unack user",
+		Acknowledged:   false,
+		CreatedAt:      veryOldTime,
+	})
+	veryOldDeliveredAgent := mk(&store.Notification{
+		SubscriberType:  store.SubscriberTypeAgent,
+		SubscriberID:    "a1",
+		Message:         "very old delivered unacked agent notif",
+		Acknowledged:    false,
+		Dispatched:      true,
+		DispatchOutcome: store.NotificationOutcomeDelivered,
+		CreatedAt:       veryOldTime,
+	})
+	veryOldClearedUnackDecisions := mk(&store.Notification{
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Status:         store.NotificationStatusDecisionsWaiting,
+		Message:        "very old cleared unack decisions",
+		Acknowledged:   false,
+		Kind:           store.NotificationKindDecisionsWaiting,
+		ResourceType:   store.NotificationResourceDecisions,
+		ResourceID:     "0",
+		CreatedAt:      veryOldTime,
 	})
 
 	// Must be preserved:
@@ -1285,12 +1316,19 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		Acknowledged:   true,
 		CreatedAt:      recentTime,
 	})
-	oldUnackUser := mk(&store.Notification{
+	recentUnackUser := mk(&store.Notification{
 		SubscriberType: store.SubscriberTypeUser,
 		SubscriberID:   "u1",
-		Message:        "old unack user",
+		Message:        "recent unack user",
 		Acknowledged:   false,
-		CreatedAt:      oldTime,
+		CreatedAt:      recentTime,
+	})
+	midUnackUser := mk(&store.Notification{
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Message:        "mid-age unack user",
+		Acknowledged:   false,
+		CreatedAt:      midTime,
 	})
 	oldActiveDecisions := mk(&store.Notification{
 		SubscriberType: store.SubscriberTypeUser,
@@ -1301,7 +1339,18 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		Kind:           store.NotificationKindDecisionsWaiting,
 		ResourceType:   store.NotificationResourceDecisions,
 		ResourceID:     "3",
-		CreatedAt:      oldTime,
+		CreatedAt:      veryOldTime,
+	})
+	veryOldUnackActiveDecisions := mk(&store.Notification{
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Status:         store.NotificationStatusDecisionsWaiting,
+		Message:        "active unack decisions",
+		Acknowledged:   false,
+		Kind:           store.NotificationKindDecisionsWaiting,
+		ResourceType:   store.NotificationResourceDecisions,
+		ResourceID:     "2",
+		CreatedAt:      veryOldTime,
 	})
 	recentFailedAgent := mk(&store.Notification{
 		SubscriberType:  store.SubscriberTypeAgent,
@@ -1312,31 +1361,87 @@ func TestPurgeStaleNotifications(t *testing.T) {
 		DispatchOutcome: store.NotificationOutcomeFailed,
 		CreatedAt:       recentTime,
 	})
-	oldDeliveredAgent := mk(&store.Notification{
+	midDeliveredAgent := mk(&store.Notification{
 		SubscriberType:  store.SubscriberTypeAgent,
 		SubscriberID:    "a1",
-		Message:         "old delivered unacked agent notif",
+		Message:         "mid-age delivered unacked agent notif",
 		Acknowledged:    false,
 		Dispatched:      true,
 		DispatchOutcome: store.NotificationOutcomeDelivered,
-		CreatedAt:       oldTime,
+		CreatedAt:       midTime,
 	})
 
-	purged, err := s.PurgeStaleNotifications(ctx, cutoff)
+	purged, err := s.PurgeStaleNotifications(ctx, ackedCutoff, unackedCutoff)
 	require.NoError(t, err)
-	assert.Equal(t, 4, purged)
+	assert.Equal(t, 7, purged)
 
-	for _, id := range []string{oldAckUser1, oldAckUser2, oldClearedDecisions, oldFailedAgent} {
+	for _, id := range []string{
+		oldAckUser1, oldAckUser2, oldClearedDecisions, oldFailedAgent,
+		veryOldUnackUser, veryOldDeliveredAgent, veryOldClearedUnackDecisions,
+	} {
 		_, err := s.GetNotification(ctx, id)
 		assert.ErrorIs(t, err, store.ErrNotFound, "expected %s to be purged", id)
 	}
-	for _, id := range []string{recentAckUser, oldUnackUser, oldActiveDecisions, recentFailedAgent, oldDeliveredAgent} {
+	for _, id := range []string{
+		recentAckUser, recentUnackUser, midUnackUser,
+		oldActiveDecisions, veryOldUnackActiveDecisions,
+		recentFailedAgent, midDeliveredAgent,
+	} {
 		_, err := s.GetNotification(ctx, id)
 		assert.NoError(t, err, "expected %s to be preserved", id)
 	}
 
 	// Second call is idempotent.
-	purged, err = s.PurgeStaleNotifications(ctx, cutoff)
+	purged, err = s.PurgeStaleNotifications(ctx, ackedCutoff, unackedCutoff)
 	require.NoError(t, err)
 	assert.Equal(t, 0, purged)
+}
+
+func TestPurgeStaleNotifications_ZeroCutoffs(t *testing.T) {
+	s := newTestNotificationStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	ackedCutoff := now.Add(-30 * 24 * time.Hour)
+	veryOldTime := now.Add(-120 * 24 * time.Hour)
+
+	oldAck := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: store.CreatorFallbackSubscriptionID,
+		AgentID:        uuid.NewString(),
+		ProjectID:      uuid.NewString(),
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Status:         "COMPLETED",
+		Message:        "old ack",
+		Acknowledged:   true,
+		CreatedAt:      veryOldTime,
+	}
+	oldUnack := &store.Notification{
+		ID:             uuid.NewString(),
+		SubscriptionID: store.CreatorFallbackSubscriptionID,
+		AgentID:        uuid.NewString(),
+		ProjectID:      uuid.NewString(),
+		SubscriberType: store.SubscriberTypeUser,
+		SubscriberID:   "u1",
+		Status:         "COMPLETED",
+		Message:        "old unack",
+		Acknowledged:   false,
+		CreatedAt:      veryOldTime,
+	}
+	require.NoError(t, s.CreateNotification(ctx, oldAck))
+	require.NoError(t, s.CreateNotification(ctx, oldUnack))
+
+	// Both cutoffs zero: no-op.
+	purged, err := s.PurgeStaleNotifications(ctx, time.Time{}, time.Time{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, purged)
+
+	// Zero unackedCutoff: only acknowledged notifications are purged.
+	purged, err = s.PurgeStaleNotifications(ctx, ackedCutoff, time.Time{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, purged)
+	_, err = s.GetNotification(ctx, oldAck.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = s.GetNotification(ctx, oldUnack.ID)
+	assert.NoError(t, err)
 }
