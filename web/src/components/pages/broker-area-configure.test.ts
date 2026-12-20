@@ -28,6 +28,11 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 vi.mock('../../utils/toast.js', () => ({ showToast: vi.fn() }));
 
 import { showToast } from '../../utils/toast.js';
+import {
+  ADMIN_MANAGED_BROKERS_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 import type { BrokerSettingsResponse, RuntimeBroker } from '../../shared/types.js';
 import { FLAT_DOCKER, FLAT_K8S, LEGACY, jsonResponse, settle } from './__fixtures__/broker-area.js';
 
@@ -104,6 +109,7 @@ describe('scion-broker-area-configure', () => {
 
   beforeEach(() => {
     vi.mocked(showToast).mockClear();
+    resetServerFlagStateForTests();
     patchStatus = 200;
     settingsPatchStatus = 200;
     fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -137,6 +143,7 @@ describe('scion-broker-area-configure', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()!.remove();
+    resetServerFlagStateForTests();
     vi.unstubAllGlobals();
   });
 
@@ -402,5 +409,107 @@ describe('scion-broker-area-configure', () => {
     expect(el.shadowRoot!.querySelector('.sa-mappings-config .form-error')?.textContent).toContain(
       'Settings were changed by someone else. Reload the page.'
     );
+  });
+
+  describe('management mode toggle', () => {
+    it('is hidden when the experiment is off or caller lacks manage capability', async () => {
+      setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, false);
+      const offEl = await mount({
+        ...LEGACY,
+        _capabilities: { actions: ['read', 'update', 'manage'] },
+      });
+      expect(offEl.shadowRoot!.querySelector('[data-testid="broker-management-mode"]')).toBeNull();
+
+      setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
+      const noCapEl = await mount({
+        ...LEGACY,
+        _capabilities: { actions: ['read', 'update'] },
+      });
+      expect(
+        noCapEl.shadowRoot!.querySelector('[data-testid="broker-management-mode"]')
+      ).toBeNull();
+    });
+
+    it('sends PATCH adminManaged on toggle and dispatches broker-updated', async () => {
+      setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
+      const start: RuntimeBroker = {
+        ...FLAT_K8S,
+        adminManaged: false,
+        policyEligible: false,
+        _capabilities: { actions: ['read', 'manage'] },
+      };
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && String(url).endsWith(`/runtime-brokers/${start.id}`)) {
+          const parsed = JSON.parse(init.body as string) as { adminManaged: boolean };
+          return jsonResponse({
+            id: start.id,
+            name: start.name,
+            adminManaged: parsed.adminManaged,
+            policyEligible: parsed.adminManaged,
+          });
+        }
+        return jsonResponse(start);
+      });
+
+      const el = await mount(start, null);
+      const section = el.shadowRoot!.querySelector('[data-testid="broker-management-mode"]');
+      expect(section?.querySelector('h2')?.textContent).toBe('Management mode');
+
+      const updated: RuntimeBroker[] = [];
+      el.addEventListener('broker-updated', ((e: CustomEvent<RuntimeBroker>) => {
+        updated.push(e.detail);
+        el.broker = e.detail;
+      }) as EventListener);
+
+      const toggle = el.shadowRoot!.querySelector(
+        '[data-testid="broker-approval-toggle"]'
+      ) as HTMLElement & { checked: boolean };
+      expect(toggle).not.toBeNull();
+      expect(toggle.hasAttribute('checked')).toBe(false);
+
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+      await settle(el);
+
+      expect(bodyOf('PATCH', `/runtime-brokers/${start.id}`)).toEqual({ adminManaged: true });
+      expect(updated).toHaveLength(1);
+      expect(updated[0].adminManaged).toBe(true);
+      expect(updated[0].hostedByThisServer).toBe(true);
+
+      fetchMock.mockClear();
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+      await settle(el);
+
+      expect(bodyOf('PATCH', `/runtime-brokers/${start.id}`)).toEqual({ adminManaged: false });
+      expect(updated).toHaveLength(2);
+      expect(updated[1].adminManaged).toBe(false);
+    });
+
+    it('reverts toggle and shows error on PATCH failure', async () => {
+      setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
+      patchStatus = 403;
+      const el = await mount(
+        {
+          ...LEGACY,
+          adminManaged: false,
+          _capabilities: { actions: ['read', 'manage'] },
+        },
+        null
+      );
+
+      const toggle = el.shadowRoot!.querySelector(
+        '[data-testid="broker-approval-toggle"]'
+      ) as HTMLElement & { checked: boolean };
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+      await settle(el);
+
+      expect(toggle.checked).toBe(false);
+      expect(
+        el.shadowRoot!.querySelector('.management-mode-section .form-error')?.textContent
+      ).toContain('the name "dup" is already used');
+      expect(showToast).toHaveBeenCalledWith('the name "dup" is already used', 'danger');
+    });
   });
 });

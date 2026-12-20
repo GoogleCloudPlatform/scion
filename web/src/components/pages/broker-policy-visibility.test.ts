@@ -144,15 +144,14 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       ).toBeNull();
     });
 
-    it('renders Admin-managed badge, Not approved tag, and calls PATCH on Approve/Revoke', async () => {
+    it('renders Admin-managed badge and Not approved tag without row action buttons', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
-      const patchCalls: Array<{ url: string; body: unknown }> = [];
       const blocked = makeBroker({
         id: 'b-blocked',
         name: 'blocked-host',
         adminManaged: false,
         policyEligible: false,
-        _capabilities: { actions: ['read', 'manage'] },
+        _capabilities: { actions: ['read', 'manage', 'delete'] },
       });
       const readonlyBroker = makeBroker({
         id: 'b-ro',
@@ -164,21 +163,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
 
       vi.stubGlobal(
         'fetch',
-        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-          const url = reqUrl(input);
-          if (init?.method === 'PATCH' && url.includes('/api/v1/runtime-brokers/b-blocked')) {
-            const parsed = JSON.parse(reqBody(init)) as { adminManaged: boolean };
-            patchCalls.push({ url, body: parsed });
-            return Promise.resolve(
-              jsonResponse({
-                ...blocked,
-                adminManaged: parsed.adminManaged,
-                policyEligible: parsed.adminManaged,
-              })
-            );
-          }
-          return Promise.resolve(jsonResponse({ brokers: [blocked, readonlyBroker] }));
-        })
+        vi.fn(() => Promise.resolve(jsonResponse({ brokers: [blocked, readonlyBroker] })))
       );
 
       element = document.createElement('scion-page-brokers-area') as HTMLElement & {
@@ -187,7 +172,7 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       document.body.appendChild(element);
       await flush(element);
 
-      // readonly-host shows Admin-managed badge, no Approve/Revoke button.
+      // readonly-host shows Admin-managed badge.
       const badges = element.shadowRoot?.querySelectorAll('[data-testid="admin-managed-badge"]');
       expect(badges?.length).toBe(1);
       expect(badges?.[0]?.textContent).toContain('Admin-managed');
@@ -199,53 +184,22 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       expect(blockedTags?.length).toBe(1);
       expect(blockedTags?.[0]?.textContent).toContain('Not approved — new agents blocked');
 
-      // Only blocked-host (which has manage capability) has an approval button,
-      // and it must not be nested inside the card's <a> anchor (O4).
-      const buttons = element.shadowRoot?.querySelectorAll(
-        '[data-testid="broker-approval-action"]'
-      );
-      expect(buttons?.length).toBe(1);
-      expect(buttons?.[0]?.textContent?.trim()).toContain('Approve');
-      expect(buttons?.[0]?.closest('a')).toBeNull();
-      expect(buttons?.[0]?.closest('sl-tooltip')?.getAttribute('content')).toContain(
-        'admin-managed'
-      );
-
-      // Click Approve -> sends PATCH {"adminManaged": true} and updates UI.
-      (buttons![0] as HTMLElement).click();
-      await flush(element);
-
-      expect(patchCalls).toEqual([
-        { url: '/api/v1/runtime-brokers/b-blocked', body: { adminManaged: true } },
-      ]);
-      expect(element.shadowRoot?.querySelector('[data-testid="policy-blocked-tag"]')).toBeNull();
+      // List rows have no Approve/Revoke or De-register buttons.
       expect(
-        element.shadowRoot?.querySelectorAll('[data-testid="admin-managed-badge"]').length
-      ).toBe(2);
-
-      // Click Revoke -> sends PATCH {"adminManaged": false}.
-      const revokeBtn = element.shadowRoot?.querySelector(
-        '[data-testid="broker-approval-action"]'
-      ) as HTMLElement;
-      expect(revokeBtn?.textContent?.trim()).toContain('Revoke');
-      expect(revokeBtn?.closest('sl-tooltip')?.getAttribute('content')).toContain('Revoke');
-      revokeBtn.click();
-      await flush(element);
-
-      expect(patchCalls[1]).toEqual({
-        url: '/api/v1/runtime-brokers/b-blocked',
-        body: { adminManaged: false },
-      });
+        element.shadowRoot?.querySelector('[data-testid="broker-approval-action"]')
+      ).toBeNull();
       expect(
-        element.shadowRoot?.querySelectorAll('[data-testid="policy-blocked-tag"]').length
-      ).toBe(1);
+        element.shadowRoot?.querySelector('[data-testid="broker-deregister-action"]')
+      ).toBeNull();
     });
+  });
 
-    it('preserves existing broker detail fields in stateManager when PATCH returns a sparse record (O3)', async () => {
+  describe('scion-page-broker-area-detail', () => {
+    it('shows badges in header and management-mode toggle in Configure for hub-admin (manage cap, non-super-admin role)', async () => {
       setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
-      const richBroker = makeBroker({
-        id: 'b-rich',
-        name: 'rich-host',
+      const broker = makeBroker({
+        id: 'b-detail',
+        name: 'detail-host',
         endpoint: 'https://broker.example.internal',
         agentLimit: 12,
         agentCount: 3,
@@ -253,68 +207,23 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
         policyEligible: false,
         _capabilities: { actions: ['read', 'manage'] },
       });
-
-      vi.stubGlobal(
-        'fetch',
-        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-          const url = reqUrl(input);
-          if (init?.method === 'PATCH' && url.includes('/api/v1/runtime-brokers/b-rich')) {
-            // Bare PATCH response omitting detail/capacity fields.
-            return Promise.resolve(
-              jsonResponse({
-                id: 'b-rich',
-                name: 'rich-host',
-                adminManaged: true,
-                policyEligible: true,
-              })
-            );
-          }
-          return Promise.resolve(jsonResponse({ brokers: [richBroker] }));
-        })
-      );
-
-      element = document.createElement('scion-page-brokers-area') as HTMLElement & {
-        updateComplete: Promise<boolean>;
-      };
-      document.body.appendChild(element);
-      await flush(element);
-
-      const btn = element.shadowRoot?.querySelector(
-        '[data-testid="broker-approval-action"]'
-      ) as HTMLElement | null;
-      expect(btn).not.toBeNull();
-      btn!.click();
-      await flush(element);
-
-      const cached = stateManager.getBroker('b-rich');
-      expect(cached?.adminManaged).toBe(true);
-      expect(cached?.policyEligible).toBe(true);
-      expect(cached?.endpoint).toBe('https://broker.example.internal');
-      expect(cached?.agentLimit).toBe(12);
-      expect(cached?.agentCount).toBe(3);
-    });
-  });
-
-  describe('scion-page-broker-area-detail', () => {
-    it('shows badges and Approve action for hub-admin (manage cap, non-super-admin role) and calls PATCH', async () => {
-      setFeatureFlag(ADMIN_MANAGED_BROKERS_FLAG, true);
-      const broker = makeBroker({
-        id: 'b-detail',
-        name: 'detail-host',
-        adminManaged: false,
-        policyEligible: false,
-        _capabilities: { actions: ['read', 'manage'] },
-      });
-      let patchBody: unknown = null;
+      const patchBodies: unknown[] = [];
 
       vi.stubGlobal(
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
           const url = reqUrl(input);
           if (init?.method === 'PATCH' && url === '/api/v1/runtime-brokers/b-detail') {
-            patchBody = JSON.parse(reqBody(init));
+            const parsed = JSON.parse(reqBody(init)) as { adminManaged: boolean };
+            patchBodies.push(parsed);
+            // Bare PATCH response omitting detail/capacity fields (O3).
             return Promise.resolve(
-              jsonResponse({ ...broker, adminManaged: true, policyEligible: true })
+              jsonResponse({
+                id: 'b-detail',
+                name: 'detail-host',
+                adminManaged: parsed.adminManaged,
+                policyEligible: parsed.adminManaged,
+              })
             );
           }
           if (url === '/api/v1/runtime-brokers/b-detail') {
@@ -342,31 +251,57 @@ describe('Admin-managed Runtime Brokers UI (hub.admin_managed_brokers, ptone/sci
       document.body.appendChild(element);
       await flush(element);
 
+      // Header shows policy-blocked tag, no Approve/Revoke button.
       expect(
         element.shadowRoot?.querySelector('[data-testid="policy-blocked-tag"]')?.textContent
       ).toContain('Not approved — new agents blocked');
-      const btn = element.shadowRoot?.querySelector(
-        '[data-testid="broker-approval-action"]'
-      ) as HTMLElement | null;
-      expect(btn).not.toBeNull();
-      expect(btn?.textContent?.trim()).toContain('Approve');
-      const approveTooltip = btn?.closest('sl-tooltip');
-      expect(approveTooltip).not.toBeNull();
-      expect(approveTooltip?.getAttribute('content')).toContain('admin-managed');
+      expect(
+        element.shadowRoot?.querySelector('[data-testid="broker-approval-action"]')
+      ).toBeNull();
 
-      btn!.click();
+      // Configure tab is shown for manage-only hub-admin and holds the toggle.
+      const cfg = element.shadowRoot?.querySelector('scion-broker-area-configure') as
+        | (HTMLElement & { updateComplete: Promise<boolean> })
+        | null;
+      expect(cfg).not.toBeNull();
+      await cfg!.updateComplete;
+
+      const toggle = cfg!.shadowRoot?.querySelector('[data-testid="broker-approval-toggle"]') as
+        | (HTMLElement & { checked: boolean })
+        | null;
+      expect(toggle).not.toBeNull();
+      expect(toggle!.hasAttribute('checked')).toBe(false);
+
+      // Toggle ON -> sends PATCH {"adminManaged": true}, updates header badges and stateManager.
+      toggle!.checked = true;
+      toggle!.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
       await flush(element);
+      await cfg!.updateComplete;
 
-      expect(patchBody).toEqual({ adminManaged: true });
+      expect(patchBodies[0]).toEqual({ adminManaged: true });
       expect(
         element.shadowRoot?.querySelector('[data-testid="admin-managed-badge"]')?.textContent
       ).toContain('Admin-managed');
       expect(element.shadowRoot?.querySelector('[data-testid="policy-blocked-tag"]')).toBeNull();
-      const revokeBtn = element.shadowRoot?.querySelector(
-        '[data-testid="broker-approval-action"]'
-      ) as HTMLElement | null;
-      expect(revokeBtn?.textContent?.trim()).toContain('Revoke');
-      expect(revokeBtn?.closest('sl-tooltip')?.getAttribute('content')).toContain('Revoke');
+
+      const cached = stateManager.getBroker('b-detail');
+      expect(cached?.adminManaged).toBe(true);
+      expect(cached?.policyEligible).toBe(true);
+      expect(cached?.endpoint).toBe('https://broker.example.internal');
+      expect(cached?.agentLimit).toBe(12);
+      expect(cached?.agentCount).toBe(3);
+
+      // Toggle OFF -> sends PATCH {"adminManaged": false} and restores policy-blocked tag.
+      toggle!.checked = false;
+      toggle!.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+      await flush(element);
+      await cfg!.updateComplete;
+
+      expect(patchBodies[1]).toEqual({ adminManaged: false });
+      expect(element.shadowRoot?.querySelector('[data-testid="admin-managed-badge"]')).toBeNull();
+      expect(
+        element.shadowRoot?.querySelector('[data-testid="policy-blocked-tag"]')?.textContent
+      ).toContain('Not approved — new agents blocked');
     });
   });
 
