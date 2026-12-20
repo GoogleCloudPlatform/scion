@@ -52,6 +52,13 @@ const (
 	MinIdleTimeoutMs = 1000
 	// MaxIdleTimeoutMs is the longest valid idle timeout (10m).
 	MaxIdleTimeoutMs = 600000
+
+	// MaxCursorIDs bounds the number of IDs in PlaybackCursor slices.
+	MaxCursorIDs = 256
+	// MaxIdentifierLen bounds protocol identifier and view string lengths.
+	MaxIdentifierLen = 128
+	// MaxReasonLen bounds client-supplied close/cancel reason lengths.
+	MaxReasonLen = 512
 )
 
 // MessageType identifies a v1 control envelope on the Voice Mode WebSocket.
@@ -154,6 +161,9 @@ type PlaybackCursor struct {
 
 // Validate checks cursor invariants.
 func (c PlaybackCursor) Validate() error {
+	if len(c.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id exceeds max length %d", MaxIdentifierLen)
+	}
 	if c.LastAckedSeq < -1 || c.CommittedSeq < -1 || c.BufferedSeq < -1 {
 		return errors.New("playback cursor sequences must be >= -1")
 	}
@@ -162,6 +172,22 @@ func (c PlaybackCursor) Validate() error {
 	}
 	if c.BufferedSeq < c.CommittedSeq {
 		return fmt.Errorf("buffered_seq (%d) cannot be less than committed_seq (%d)", c.BufferedSeq, c.CommittedSeq)
+	}
+	if len(c.CompletedIDs) > MaxCursorIDs {
+		return fmt.Errorf("completed_ids length %d exceeds max %d", len(c.CompletedIDs), MaxCursorIDs)
+	}
+	for i, id := range c.CompletedIDs {
+		if id == "" || len(id) > MaxIdentifierLen {
+			return fmt.Errorf("completed_ids[%d] must be non-empty and <= %d bytes", i, MaxIdentifierLen)
+		}
+	}
+	if len(c.SupersededIDs) > MaxCursorIDs {
+		return fmt.Errorf("superseded_ids length %d exceeds max %d", len(c.SupersededIDs), MaxCursorIDs)
+	}
+	for i, id := range c.SupersededIDs {
+		if id == "" || len(id) > MaxIdentifierLen {
+			return fmt.Errorf("superseded_ids[%d] must be non-empty and <= %d bytes", i, MaxIdentifierLen)
+		}
 	}
 	return nil
 }
@@ -331,6 +357,11 @@ const (
 	ErrCodeIdleTimeout        ErrorCode = "idle_timeout"
 	ErrCodeProviderError      ErrorCode = "provider_error"
 	ErrCodeSpeechFailed       ErrorCode = "speech_failed"
+	ErrCodeSessionNotFound    ErrorCode = "session_not_found"
+	ErrCodePolicyViolation    ErrorCode = "policy_violation"
+	ErrCodeUnauthorized       ErrorCode = "unauthorized"
+	ErrCodeForbidden          ErrorCode = "forbidden"
+	ErrCodeExperimentDisabled ErrorCode = "experiment_disabled"
 )
 
 // Message is implemented by every v1 control envelope.
@@ -364,6 +395,9 @@ func (m SessionHelloMessage) Version() int             { return m.V }
 func (m SessionHelloMessage) Validate() error {
 	if err := validateHeader(m.V, m.Type, TypeSessionHello); err != nil {
 		return err
+	}
+	if len(m.SessionID) > MaxIdentifierLen {
+		return fmt.Errorf("session_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.ClientKind != ClientKindWeb && m.ClientKind != ClientKindCLI {
 		return fmt.Errorf("invalid client_kind %q", m.ClientKind)
@@ -406,6 +440,9 @@ func (m SessionReadyMessage) Validate() error {
 	}
 	if m.SessionID == "" {
 		return errors.New("session_id is required")
+	}
+	if len(m.SessionID) > MaxIdentifierLen {
+		return fmt.Errorf("session_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.Epoch == 0 {
 		return errors.New("epoch must be >= 1")
@@ -452,6 +489,9 @@ func (m InputStartMessage) Validate() error {
 	if m.UtteranceID == "" {
 		return errors.New("utterance_id is required")
 	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
 	if m.StreamID == 0 {
 		return errors.New("stream_id must be >= 1")
 	}
@@ -490,6 +530,9 @@ func (m InputEndMessage) Validate() error {
 	}
 	if m.UtteranceID == "" {
 		return errors.New("utterance_id is required")
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.StreamID == 0 {
 		return errors.New("stream_id must be >= 1")
@@ -536,6 +579,9 @@ func (m PlaybackAckMessage) Validate() error {
 	if m.PlaybackID == "" {
 		return errors.New("playback_id is required")
 	}
+	if len(m.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id exceeds max length %d", MaxIdentifierLen)
+	}
 	if m.Generation == 0 {
 		return errors.New("generation must be >= 1")
 	}
@@ -576,6 +622,9 @@ func (m CardActionMessage) Validate() error {
 	if m.MessageID == "" {
 		return errors.New("message_id is required")
 	}
+	if len(m.MessageID) > MaxIdentifierLen {
+		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+	}
 	switch m.Action {
 	case CardActionDisplayed, CardActionSelected, CardActionDismissed:
 	default:
@@ -603,6 +652,9 @@ func (m ActivityUpdateMessage) Validate() error {
 	}
 	if m.Epoch == 0 {
 		return errors.New("epoch must be >= 1")
+	}
+	if len(m.ActiveView) > MaxIdentifierLen {
+		return fmt.Errorf("active_view exceeds max length %d", MaxIdentifierLen)
 	}
 	switch m.Presence {
 	case PresenceActive, PresenceTalking, PresenceAway, PresenceBackground:
@@ -642,8 +694,14 @@ func (m SessionCancelMessage) Validate() error {
 	if m.Generation == 0 {
 		return errors.New("generation must be >= 1")
 	}
+	if len(m.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id exceeds max length %d", MaxIdentifierLen)
+	}
 	if m.Reason == "" {
 		return errors.New("reason is required")
+	}
+	if len(m.Reason) > MaxReasonLen {
+		return fmt.Errorf("reason exceeds max length %d", MaxReasonLen)
 	}
 	return nil
 }
@@ -668,6 +726,9 @@ func (m SessionCloseMessage) Validate() error {
 	case CloseCodeNormal, CloseCodeIdleTimeout, CloseCodeSuperseded, CloseCodeClientExit, CloseCodeError:
 	default:
 		return fmt.Errorf("invalid close code %q", m.Code)
+	}
+	if len(m.Reason) > MaxReasonLen {
+		return fmt.Errorf("reason exceeds max length %d", MaxReasonLen)
 	}
 	return nil
 }
@@ -701,6 +762,15 @@ func (m ToolResultMessage) Validate() error {
 	}
 	if m.RequestID == "" {
 		return errors.New("request_id is required")
+	}
+	if len(m.RequestID) > MaxIdentifierLen {
+		return fmt.Errorf("request_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.MessageID) > MaxIdentifierLen {
+		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
 	}
 	switch m.Outcome {
 	case ToolOutcomeAccepted:
@@ -759,6 +829,9 @@ func (m ReplyCardMessage) Validate() error {
 	if m.MessageID == "" {
 		return errors.New("message_id is required")
 	}
+	if len(m.MessageID) > MaxIdentifierLen {
+		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+	}
 	if m.Sender == "" {
 		return errors.New("sender is required")
 	}
@@ -806,6 +879,9 @@ func (m PlaybackStartMessage) Validate() error {
 	}
 	if m.PlaybackID == "" {
 		return errors.New("playback_id is required")
+	}
+	if len(m.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.StreamID == 0 {
 		return errors.New("stream_id must be >= 1")
@@ -856,6 +932,9 @@ func (m PlaybackEndMessage) Validate() error {
 	}
 	if m.PlaybackID == "" {
 		return errors.New("playback_id is required")
+	}
+	if len(m.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.Generation == 0 {
 		return errors.New("generation must be >= 1")
@@ -929,6 +1008,9 @@ func (m SessionErrorMessage) Validate() error {
 	}
 	if m.Message == "" {
 		return errors.New("message is required")
+	}
+	if len(m.RequestID) > MaxIdentifierLen {
+		return fmt.Errorf("request_id exceeds max length %d", MaxIdentifierLen)
 	}
 	return nil
 }

@@ -84,6 +84,11 @@ type SessionConfig struct {
 	CreditWindowFrames int
 	IdleTimeout        time.Duration
 	Clock              func() time.Time
+	// MaxTimelineEvents caps the in-memory timeline ring when > 0 (0 = unlimited).
+	MaxTimelineEvents int
+	// MaxRetainedReplies caps retained replies when > 0, pruning oldest
+	// completed or dismissed replies first (0 = unlimited).
+	MaxRetainedReplies int
 }
 
 type activeInputState struct {
@@ -92,6 +97,9 @@ type activeInputState struct {
 	Trigger     InputTrigger
 	Transcript  string
 	RequestID   string
+	NextSeq     uint64
+	FrameCount  int
+	ByteCount   int64
 }
 
 type activePlaybackState struct {
@@ -149,6 +157,8 @@ type Session struct {
 	idleTimeout        time.Duration
 	creditWindowFrames int
 	audioFormat        AudioFormat
+	maxTimelineEvents  int
+	maxRetainedReplies int
 
 	epoch          uint64
 	generation     uint64
@@ -222,6 +232,8 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		idleTimeout:        idle,
 		creditWindowFrames: cw,
 		audioFormat:        DefaultAudioFormat(),
+		maxTimelineEvents:  cfg.MaxTimelineEvents,
+		maxRetainedReplies: cfg.MaxRetainedReplies,
 		userPresent:        true,
 		replies:            make(map[string]*ReplyRecord),
 	}
@@ -257,6 +269,18 @@ func (s *Session) OutboundFrames() []AudioFrame {
 	out := make([]AudioFrame, len(s.outboundFrames))
 	copy(out, s.outboundFrames)
 	return out
+}
+
+// DrainOutbound atomically removes and returns all queued outbound control
+// messages and binary audio frames.
+func (s *Session) DrainOutbound() ([]Message, []AudioFrame) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs := s.outboundMessages
+	frames := s.outboundFrames
+	s.outboundMessages = nil
+	s.outboundFrames = nil
+	return msgs, frames
 }
 
 // Timeline returns a snapshot of the session's structured timeline log.
@@ -415,6 +439,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 						s.recordTimelineLocked(TimelineCompletion, upb.Generation, mid, upb.PlaybackID, "reconciled_via_hello_acked_eof")
 					}
 				}
+				s.pruneRetainedRepliesLocked()
 			default:
 				nextSeq := hello.Cursor.HighestKnownSeq() + 1
 				if nextSeq >= 0 && nextSeq < int64(len(upb.Frames)) && s.canEmitAudioLocked() {
@@ -580,6 +605,43 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		Transcript:  transcript,
 		RequestID:   requestID,
 	}
+	return nil
+}
+
+// HandleInputFrame validates an inbound client binary audio frame against the
+// active input stream, updates frame/byte accounting, and immediately discards
+// raw PCM payload bytes without retaining them in Session or TimelineEvent.
+func (s *Session) HandleInputFrame(frame AudioFrame) error {
+	if err := frame.Validate(); err != nil {
+		return err
+	}
+	if frame.Kind != FrameKindInput {
+		return fmt.Errorf("expected input frame kind %d, got %d", FrameKindInput, frame.Kind)
+	}
+	if frame.Generation != 0 {
+		return fmt.Errorf("input frame generation must be 0, got %d", frame.Generation)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.requireEpochAndReconciledLocked(frame.Epoch); err != nil {
+		return err
+	}
+	if s.activeInput == nil {
+		return errors.New("no active input stream for binary audio frame")
+	}
+	if frame.StreamID != s.activeInput.StreamID {
+		return fmt.Errorf("input frame stream_id %d does not match active stream %d", frame.StreamID, s.activeInput.StreamID)
+	}
+	if frame.Sequence < s.activeInput.NextSeq {
+		return fmt.Errorf("input frame sequence %d is not monotonic (want >= %d)", frame.Sequence, s.activeInput.NextSeq)
+	}
+
+	s.lastActivity = s.clock()
+	s.activeInput.NextSeq = frame.Sequence + 1
+	s.activeInput.FrameCount++
+	s.activeInput.ByteCount += int64(len(frame.Payload))
 	return nil
 }
 
@@ -817,6 +879,7 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	}
 	s.replies[reply.MessageID] = rec
 	s.pendingOrder = append(s.pendingOrder, reply.MessageID)
+	s.pruneRetainedRepliesLocked()
 	s.recordTimelineLocked(TimelineArrival, s.generation, reply.MessageID, "", fmt.Sprintf("sender=%s project=%s", reply.Sender, reply.Project))
 
 	// Case 4: Away, disconnected, or not reconciled -> retain pending (held for
@@ -882,6 +945,7 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 	case CardActionDismissed:
 		rec.Dismissed = true
 		s.removePendingLocked(msg.MessageID)
+		s.pruneRetainedRepliesLocked()
 		return nil
 
 	case CardActionSelected:
@@ -1028,6 +1092,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 					s.emitReplyCardLocked(rec)
 				}
 			}
+			s.pruneRetainedRepliesLocked()
 		}
 
 		// Flush any deferred single return cue now that the output stream is free.
@@ -1611,6 +1676,34 @@ func (s *Session) recordTimelineLocked(kind TimelineEventKind, gen uint64, msgID
 		PlaybackID: pbID,
 		Detail:     detail,
 	})
+	if s.maxTimelineEvents > 0 && len(s.timeline) > s.maxTimelineEvents {
+		drop := len(s.timeline) - s.maxTimelineEvents
+		copy(s.timeline, s.timeline[drop:])
+		s.timeline = s.timeline[:s.maxTimelineEvents]
+	}
+}
+
+func (s *Session) pruneRetainedRepliesLocked() {
+	if s.maxRetainedReplies <= 0 || len(s.replies) <= s.maxRetainedReplies {
+		return
+	}
+	for len(s.replies) > s.maxRetainedReplies {
+		var oldestID string
+		var oldestSeq uint64
+		for id, rec := range s.replies {
+			if !rec.Completed && !rec.Dismissed {
+				continue
+			}
+			if oldestID == "" || rec.ArrivalSeq < oldestSeq {
+				oldestID = id
+				oldestSeq = rec.ArrivalSeq
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(s.replies, oldestID)
+	}
 }
 
 func (s *Session) pendingCountLocked() int {
