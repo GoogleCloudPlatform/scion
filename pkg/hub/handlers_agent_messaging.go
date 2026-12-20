@@ -3054,7 +3054,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		}
 	}
 
-	// A user's message to an agent the hub suspended wakes it as --wake
+	// A user or delegated send to an agent the hub suspended wakes it as --wake
 	// does (auto_wake.go); an agent sender's is woken by ExecuteAgentDM.
 	// A target the hub suspended is resumed, and one whose hub wake is
 	// already in flight (starting) is waited for (autoWakeModeOf).
@@ -3063,7 +3063,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	wakeStillInitializing := false
 	holdSuspended := false
 	holdStarting := false
-	if autoWakeUser && !senderIsAgent && !delegatedSender && !deferDelivery {
+	if autoWakeUser && !senderIsAgent && !deferDelivery {
 		if ctx.Err() != nil {
 			WriteAgentDMError(w, requestEndedRefusal().dmError())
 			return
@@ -4007,48 +4007,46 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			defer retryCancel()
 
 			var retryOpts []dispatchRetryOption
-			if !delegatedSender {
-				retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
-					s.extendWriteDeadlineForDMWake(ctx, w)
-					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
-					defer wcancel()
-					wctx = withWakeResumeCause(wctx, WakeResumeCause{
-						MessageID: persistedMsgID,
-						Sender:    wakeSenderLabel(GetIdentityFromContext(ctx)),
-					})
-					endWakeDelivery := s.beginWakeDelivery(target.ID)
-					if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
-						if errors.Is(err, errWakeStillInitializing) {
-							if persistedMsgID != "" {
-								holdCtx, holdCancel := dispatchContext(dispatchCtx, 30*time.Second)
-								heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
-								holdCancel()
-								if holdErr != nil {
-									endWakeDelivery()
-									return nil, nil, holdErr
-								}
-								if heldAfterWake {
-									endWakeDelivery()
-									return nil, nil, errHeldAfterAutoWake
-								}
+			retryOpts = append(retryOpts, withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
+				s.extendWriteDeadlineForDMWake(ctx, w)
+				wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
+				defer wcancel()
+				wctx = withWakeResumeCause(wctx, WakeResumeCause{
+					MessageID: persistedMsgID,
+					Sender:    wakeSenderLabel(GetIdentityFromContext(ctx)),
+				})
+				endWakeDelivery := s.beginWakeDelivery(target.ID)
+				if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
+					if errors.Is(err, errWakeStillInitializing) {
+						if persistedMsgID != "" {
+							holdCtx, holdCancel := dispatchContext(dispatchCtx, 30*time.Second)
+							heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
+							holdCancel()
+							if holdErr != nil {
+								endWakeDelivery()
+								return nil, nil, holdErr
 							}
-						} else {
-							endWakeDelivery()
-							return nil, nil, err
+							if heldAfterWake {
+								endWakeDelivery()
+								return nil, nil, errHeldAfterAutoWake
+							}
 						}
-					}
-					newCtx, newCancel := dispatchContext(dispatchCtx, 30*time.Second)
-					if err := s.refreshHoldLaunchAfterWake(newCtx, target, persistedMsgID, nil); err != nil {
-						newCancel()
+					} else {
 						endWakeDelivery()
 						return nil, nil, err
 					}
-					return newCtx, func() {
-						newCancel()
-						endWakeDelivery()
-					}, nil
-				}))
-			}
+				}
+				newCtx, newCancel := dispatchContext(dispatchCtx, 30*time.Second)
+				if err := s.refreshHoldLaunchAfterWake(newCtx, target, persistedMsgID, nil); err != nil {
+					newCancel()
+					endWakeDelivery()
+					return nil, nil, err
+				}
+				return newCtx, func() {
+					newCancel()
+					endWakeDelivery()
+				}, nil
+			}))
 
 			var dispatchErr error
 			if holdSuspended && persistedMsgID != "" {

@@ -265,6 +265,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 	}
 
 	// --- Primary agent: authorize, resolve conversation, dispatch, persist ---
+	beforeWake := func() { s.extendWriteDeadlineForDMWake(r.Context(), w) }
 	primaryResult := s.dispatchRoutedRecipient(r.Context(), dispatchRoutedParams{
 		agent:        primaryAgent,
 		isPrimary:    true,
@@ -274,6 +275,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 		plan:         &plan,
 		coAddressees: coAddressees,
 		now:          now,
+		beforeWake:   beforeWake,
 	})
 	results = append(results, primaryResult)
 
@@ -347,6 +349,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 			plan:                         &plan,
 			coAddressees:                 coAddressees,
 			now:                          now,
+			beforeWake:                   beforeWake,
 			primaryRecipient:             "agent:" + primaryAgent.Slug,
 			primaryMessageID:             primaryResult.MessageID,
 			primaryPersistedConversation: primaryResult.persistedConversationID,
@@ -367,6 +370,21 @@ const routedRefusalError = "message delivery refused"
 // dispatch, which runs per recipient without the request at hand.
 const routedInboundRoute = "/api/v1/broker/inbound/routed"
 
+// routedStatusForDMError maps an AgentDMError from auto-wake to the routed
+// inbound per-recipient status vocabulary.
+func routedStatusForDMError(dmErr *AgentDMError) string {
+	if dmErr == nil {
+		return "error"
+	}
+	if dmErr.HTTPStatus == http.StatusInternalServerError && dmErr.Message == heldLookupFaultDMError().Message {
+		return routedStatusHoldLookupFailed
+	}
+	if dmErr.HTTPStatus == http.StatusConflict {
+		return "not_running"
+	}
+	return "error"
+}
+
 // dispatchRoutedParams holds parameters for a single recipient dispatch.
 type dispatchRoutedParams struct {
 	agent                        *store.Agent
@@ -377,6 +395,7 @@ type dispatchRoutedParams struct {
 	plan                         *RoutingPlan
 	coAddressees                 []messaging.Addressee
 	now                          time.Time
+	beforeWake                   func() // extends HTTP write deadline before synchronous auto-wake
 	primaryRecipient             string // "agent:<slug>" of primary, for mention metadata
 	primaryMessageID             string // persisted primary message ID (T) for recipient recording
 	primaryPersistedConversation string // primary's conversation ID only when primary persistence succeeded
@@ -419,22 +438,11 @@ func (s *Server) dispatchRoutedRecipient(
 		return result
 	}
 
-	// --- Phase check ---
-	if agent.IdleSuspendClaimActive {
-		result.Status = "not_running"
-		result.Error = "agent is suspended"
-		return result
-	}
-	if phase := state.Phase(agent.Phase); phase != state.PhaseRunning {
-		result.Status = "not_running"
-		result.Error = fmt.Sprintf("agent is %s", agent.Phase)
-		return result
-	}
-
 	// --- Hold check ---
 	// A held agent (ptone/scion#3433) is refused like a suspended one, with
 	// the refusal the other send paths use (ptone/scion#6859); a lookup
-	// fault refuses. Before conversation resolution, so nothing is written.
+	// fault refuses. Runs before auto-wake and conversation resolution, so a
+	// held target is never woken and nothing is written.
 	if dmErr := s.heldTargetRefusal(ctx, agent); dmErr != nil {
 		result.Status = "not_running"
 		if dmErr.HTTPStatus == http.StatusInternalServerError {
@@ -445,13 +453,61 @@ func (s *Server) dispatchRoutedRecipient(
 	}
 
 	// --- Dispatcher availability ---
-	// Check before conversation resolution to avoid creating orphan
-	// conversation rows when no dispatcher is available.
+	// Check before auto-wake and conversation resolution to avoid waking or
+	// creating orphan conversation rows when no dispatcher is available.
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		result.Status = "error"
 		result.Error = "no dispatcher available"
 		return result
+	}
+
+	// --- Phase check / auto-wake ---
+	// An agent the hub suspended (suspend_reason idle or stalled, with
+	// lifecycle.idle_suspend on and no hold) is woken automatically through
+	// the shared auto-wake helper (auto_wake.go).
+	wakeStillInitializing := false
+	if s.autoWakeModeOf(agent) != autoWakeNone {
+		if ctx.Err() != nil {
+			result.Status = "error"
+			result.Error = requestEndedRefusal().dmError().Message
+			return result
+		}
+		if params.beforeWake != nil {
+			params.beforeWake()
+		}
+		var cancelWakeSend context.CancelFunc
+		ctx, cancelWakeSend = detachDMWakeSend(ctx)
+		defer cancelWakeSend()
+		endWakeDelivery := s.beginWakeDelivery(agent.ID)
+		defer endWakeDelivery()
+		wakeCtx := withWakeResumeCause(ctx, WakeResumeCause{Sender: wakeSenderLabel(params.sender)})
+		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(wakeCtx, agent)
+		if dmErr != nil {
+			result.Status = routedStatusForDMError(dmErr)
+			result.Error = dmErr.Message
+			return result
+		}
+		if awaitErr != nil {
+			dmErr := startInProgressDMError(agent, awaitErr)
+			result.Status = routedStatusForDMError(dmErr)
+			result.Error = dmErr.Message
+			return result
+		}
+		if stillInit {
+			wakeStillInitializing = true
+		}
+	} else {
+		if agent.IdleSuspendClaimActive {
+			result.Status = "not_running"
+			result.Error = "agent is suspended"
+			return result
+		}
+		if phase := state.Phase(agent.Phase); phase != state.PhaseRunning {
+			result.Status = "not_running"
+			result.Error = fmt.Sprintf("agent is %s", agent.Phase)
+			return result
+		}
 	}
 
 	// --- Build structured message ---
@@ -682,18 +738,70 @@ func (s *Server) dispatchRoutedRecipient(
 		recordMsg.ConversationID = effectiveConv.ConversationID
 	}
 	logMessageRecord(s.recordLog(), agent, &recordMsg)
-	if _, err := s.holdOrDispatch(retryCtx, agent, routedMsgID, routedStorePtr, func() error {
-		return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, msg.Msg, msg.Urgent, msg)
-	}); errors.Is(err, ErrBrokerTimeout) {
+	retryOpts := []dispatchRetryOption{
+		withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
+			if params.beforeWake != nil {
+				params.beforeWake()
+			}
+			wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
+			defer wcancel()
+			wctx = withWakeResumeCause(wctx, WakeResumeCause{
+				MessageID: routedMsgID,
+				Sender:    wakeSenderLabel(params.sender),
+			})
+			endWakeDelivery := s.beginWakeDelivery(target.ID)
+			if err := s.syncWakeForDM(wctx, target, false, params.sender); err != nil {
+				if errors.Is(err, errWakeStillInitializing) {
+					if persisted && routedMsgID != "" {
+						holdCtx, holdCancel := dispatchContext(dispatchParent, 30*time.Second)
+						heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, routedMsgID, routedStorePtr)
+						holdCancel()
+						if holdErr != nil {
+							endWakeDelivery()
+							return nil, nil, holdErr
+						}
+						if heldAfterWake {
+							endWakeDelivery()
+							return nil, nil, errHeldAfterAutoWake
+						}
+					}
+				} else {
+					endWakeDelivery()
+					return nil, nil, err
+				}
+			}
+			newCtx, newCancel := dispatchContext(dispatchParent, 30*time.Second)
+			if err := s.refreshHoldLaunchAfterWake(newCtx, target, routedMsgID, routedStorePtr); err != nil {
+				newCancel()
+				endWakeDelivery()
+				return nil, nil, err
+			}
+			return newCtx, func() {
+				newCancel()
+				endWakeDelivery()
+			}, nil
+		}),
+	}
+	var dispatchErr error
+	var heldDelivery bool
+	if wakeStillInitializing && persisted && routedMsgID != "" {
+		heldDelivery, dispatchErr = s.holdMessageAwaitingReady(retryCtx, agent, routedMsgID, routedStorePtr)
+	}
+	if !heldDelivery && dispatchErr == nil {
+		_, dispatchErr = s.holdOrDispatch(retryCtx, agent, routedMsgID, routedStorePtr, func() error {
+			return dispatchWithBrokerRetry(retryCtx, s.deliveryMarker(), nil, dispatcher, agent, msg.Msg, msg.Urgent, msg, retryOpts...)
+		})
+	}
+	if errors.Is(dispatchErr, ErrBrokerTimeout) {
 		if persisted {
-			_ = s.markFailed(ctx, msgID, err.Error())
+			_ = s.markFailed(ctx, msgID, dispatchErr.Error())
 		}
 		result.Status = "error"
 		result.Error = "broker unreachable after 30s deadline"
 		return result
-	} else if err != nil {
-		if isHoldQueueLimitErr(err) {
-			qErr := s.agentMessageQueueFullError(agent, err)
+	} else if dispatchErr != nil {
+		if isHoldQueueLimitErr(dispatchErr) {
+			qErr := s.agentMessageQueueFullError(agent, dispatchErr)
 			if persisted {
 				_ = s.markFailed(ctx, msgID, qErr.Message)
 			}
@@ -701,8 +809,17 @@ func (s *Server) dispatchRoutedRecipient(
 			result.Error = qErr.Message
 			return result
 		}
+		var wakeRefused *errAutoWakeRefused
+		if errors.As(dispatchErr, &wakeRefused) && wakeRefused.dmErr != nil {
+			if persisted {
+				_ = s.markFailed(ctx, msgID, wakeRefused.dmErr.Message)
+			}
+			result.Status = routedStatusForDMError(wakeRefused.dmErr)
+			result.Error = wakeRefused.dmErr.Message
+			return result
+		}
 		var idleErr *errAgentIdleSuspending
-		if errors.As(err, &idleErr) {
+		if errors.As(dispatchErr, &idleErr) {
 			susp := idleErr.asSuspendedAgent()
 			phase := "suspended"
 			if susp != nil && susp.Phase != "" {
@@ -717,12 +834,12 @@ func (s *Server) dispatchRoutedRecipient(
 			return result
 		}
 		if persisted {
-			_ = s.markFailed(ctx, msgID, err.Error())
+			_ = s.markFailed(ctx, msgID, dispatchErr.Error())
 		}
 		s.messageLog.Error("routed inbound dispatch failed",
-			"agent_slug", agent.Slug, "error", err)
+			"agent_slug", agent.Slug, "error", dispatchErr)
 		result.Status = "error"
-		result.Error = "dispatch failed: " + err.Error()
+		result.Error = "dispatch failed: " + dispatchErr.Error()
 		return result
 	}
 

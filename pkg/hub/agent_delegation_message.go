@@ -106,7 +106,8 @@ func senderAgentProjectID(ctx context.Context) string {
 // (checkDispatchAvailability), then, unless delivery is deferred for a
 // migrating target, the target's hold (a held target is refused like a
 // suspended one; a lookup fault refuses) and its phase
-// (validateAgentDeliverable). It returns nil when the send may proceed.
+// (validateAgentDeliverable), except when the target qualifies for hub
+// auto-wake (autoWakeModeOf). It returns nil when the send may proceed.
 func (s *Server) delegatedDeliveryRefusal(ctx context.Context, target *store.Agent, deferred bool) *AgentDMError {
 	if dmErr := s.checkDispatchAvailability(&AgentDMInput{TargetAgent: target}); dmErr != nil {
 		return dmErr
@@ -116,6 +117,9 @@ func (s *Server) delegatedDeliveryRefusal(ctx context.Context, target *store.Age
 	}
 	if dmErr := s.heldTargetRefusal(ctx, target); dmErr != nil {
 		return dmErr
+	}
+	if s.autoWakeModeOf(target) != autoWakeNone {
+		return nil
 	}
 	return s.validateAgentDeliverable(target)
 }
