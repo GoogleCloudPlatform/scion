@@ -83,6 +83,10 @@ type CommandHandler struct {
 	cachedProjects []ProjectOption
 	projectsMu     sync.Mutex // guards cachedProjects
 
+	// templateBrokers is the template_brokers plugin config value
+	// ("template=broker,..."); empty falls back to the environment.
+	templateBrokers string
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry

@@ -210,6 +210,13 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	}
 
 	agentRole := templateRole(os.Getenv(templateRolesEnv), template)
+	brokerSpec := h.templateBrokers
+	if brokerSpec == "" {
+		brokerSpec = os.Getenv(templateBrokersEnv)
+	}
+	if b := templateBroker(brokerSpec, template); b != "" {
+		broker = b
+	}
 
 	slug := api.Slugify(name)
 	if slug == "" {
@@ -397,4 +404,53 @@ func templateRole(spec, template string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	// templateBrokersEnv names the optional environment variable that sets the
+	// runtime broker requested for agents created from a template:
+	// "template=broker,template2=broker2". The plugin config key
+	// template_brokers wins over it. The broker is an id, name or slug of a
+	// runtime broker; the Hub resolves it. A listed template's broker replaces
+	// the project default broker; a template not listed keeps it. Template
+	// names are matched case-sensitively.
+	templateBrokersEnv = "SCION_TELEGRAM_TEMPLATE_BROKERS"
+
+	// removedTemplateProfilesEnv and removedTemplateProfilesKey are the retired
+	// per-template broker profile settings. Hubs no longer have broker
+	// profiles, so a leftover setting must stop the plugin instead of being
+	// ignored.
+	removedTemplateProfilesEnv = "SCION_TELEGRAM_TEMPLATE_PROFILES"
+	removedTemplateProfilesKey = "template_profiles"
+)
+
+// templateBroker parses a templateBrokersEnv value and returns the broker of
+// one template, or "" when it is not listed. Malformed entries and broker
+// values containing whitespace are ignored.
+func templateBroker(spec, template string) string {
+	if template == "" {
+		return ""
+	}
+	for _, item := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok || strings.TrimSpace(k) != template {
+			continue
+		}
+		if b := strings.TrimSpace(v); b != "" && !strings.ContainsAny(b, " \t\r\n") {
+			return b
+		}
+	}
+	return ""
+}
+
+// checkRemovedTemplateProfiles fails when a retired per-template broker
+// profile setting is still present in the plugin config or environment.
+func checkRemovedTemplateProfiles(config map[string]string) error {
+	if config[removedTemplateProfilesKey] != "" {
+		return fmt.Errorf("config key %s was removed: broker profiles no longer exist; use template_brokers (template=broker) instead", removedTemplateProfilesKey)
+	}
+	if os.Getenv(removedTemplateProfilesEnv) != "" {
+		return fmt.Errorf("environment variable %s was removed: broker profiles no longer exist; use template_brokers or %s (template=broker) instead", removedTemplateProfilesEnv, templateBrokersEnv)
+	}
+	return nil
 }

@@ -387,6 +387,10 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		return nil, fmt.Errorf("telegram v2 broker is closed")
 	}
 
+	if err := checkRemovedTemplateProfiles(config); err != nil {
+		return nil, err
+	}
+
 	botToken := config["bot_token"]
 	if botToken == "" {
 		return nil, fmt.Errorf("bot_token is required")
@@ -676,6 +680,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		gen.active.Add(1)
 		return gen.active.Done
 	}
+	b.gen.commands.templateBrokers = config["template_brokers"]
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
