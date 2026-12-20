@@ -28,6 +28,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { vi } from 'vitest';
 import { setPreferredTimeZone } from '../../../utils/time.js';
+import type { ScionChatAvatar } from './chat-avatar.js';
 
 const renderFragmentSpy = vi.fn();
 
@@ -3046,5 +3047,111 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(bubble.classList.contains('has-react')).toBe(false);
     expect(bubble.classList.contains('react-corner')).toBe(false);
     expect(bubble.classList.contains('actions-corner')).toBe(true);
+  });
+});
+
+describe('scion-chat-message human sender avatar (ptone/scion#12218)', () => {
+  it('renders profile image via scion-chat-avatar when senderAvatarUrl is set', async () => {
+    const el = await mount('Hi team');
+    el.fromAgent = true;
+    el.senderIsAgent = false;
+    el.showHeader = true;
+    el.sender = 'user:alice@example.com';
+    el.senderId = 'u-alice';
+    el.senderName = 'Alice Anderson';
+    el.senderAvatarUrl = 'https://cdn.example.com/alice.png';
+    await el.updateComplete;
+
+    const chatAvatar = el.shadowRoot!.querySelector<ScionChatAvatar>('scion-chat-avatar.avatar');
+    expect(chatAvatar).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-agent-avatar')).toBeNull();
+    await chatAvatar!.updateComplete;
+
+    const img = chatAvatar!.shadowRoot!.querySelector<HTMLImageElement>('img');
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute('src')).toBe('https://cdn.example.com/alice.png');
+    expect(img!.getAttribute('alt')).toBe('Alice Anderson');
+    expect(img!.getAttribute('referrerpolicy')).toBe('no-referrer');
+  });
+
+  it('falls back to initials when senderAvatarUrl is empty', async () => {
+    const el = await mount('Hi team');
+    el.fromAgent = true;
+    el.senderIsAgent = false;
+    el.showHeader = true;
+    el.sender = 'user:alice@example.com';
+    el.senderId = 'u-alice';
+    el.senderName = 'Alice Anderson';
+    el.senderAvatarUrl = '';
+    await el.updateComplete;
+
+    const chatAvatar = el.shadowRoot!.querySelector<ScionChatAvatar>('scion-chat-avatar.avatar');
+    expect(chatAvatar).not.toBeNull();
+    await chatAvatar!.updateComplete;
+
+    expect(chatAvatar!.shadowRoot!.querySelector('img')).toBeNull();
+    expect(chatAvatar!.shadowRoot!.querySelector('.avatar')?.textContent?.trim()).toBe('AA');
+  });
+
+  it('falls back to initials when the profile image fails to load', async () => {
+    const el = await mount('Hi team');
+    el.fromAgent = true;
+    el.senderIsAgent = false;
+    el.showHeader = true;
+    el.sender = 'user:alice@example.com';
+    el.senderId = 'u-alice';
+    el.senderName = 'Alice Anderson';
+    el.senderAvatarUrl = 'https://cdn.example.com/broken.png';
+    await el.updateComplete;
+
+    const chatAvatar = el.shadowRoot!.querySelector<ScionChatAvatar>('scion-chat-avatar.avatar')!;
+    await chatAvatar.updateComplete;
+
+    const img = chatAvatar.shadowRoot!.querySelector<HTMLImageElement>('img')!;
+    expect(img).not.toBeNull();
+    img.dispatchEvent(new Event('error'));
+    await chatAvatar.updateComplete;
+
+    expect(chatAvatar.shadowRoot!.querySelector('img')).toBeNull();
+    expect(chatAvatar.shadowRoot!.querySelector('.avatar')?.textContent?.trim()).toBe('AA');
+  });
+
+  it('preserves deleted-sender styling and suppresses profile image on deleted human senders', async () => {
+    const el = await mount('Past message');
+    el.fromAgent = true;
+    el.senderIsAgent = false;
+    el.showHeader = true;
+    el.sender = 'user:alice@example.com';
+    el.senderId = 'u-alice';
+    el.senderName = 'Alice Anderson';
+    el.senderAvatarUrl = 'https://cdn.example.com/alice.png';
+    el.senderDeleted = true;
+    await el.updateComplete;
+
+    const chatAvatar = el.shadowRoot!.querySelector<ScionChatAvatar>('scion-chat-avatar.avatar');
+    expect(chatAvatar).not.toBeNull();
+    expect(chatAvatar!.classList.contains('deleted')).toBe(true);
+    expect(el.shadowRoot!.querySelector('.sender-name')?.classList.contains('deleted')).toBe(true);
+    await chatAvatar!.updateComplete;
+    expect(chatAvatar!.shadowRoot!.querySelector('img')).toBeNull();
+    expect(chatAvatar!.shadowRoot!.querySelector('.avatar')?.textContent?.trim()).toBe('AA');
+  });
+
+  it('does not use scion-chat-avatar or senderAvatarUrl for agent senders', async () => {
+    const el = await mount('Agent reply');
+    el.fromAgent = true;
+    el.senderIsAgent = true;
+    el.showHeader = true;
+    el.sender = 'agent:scout';
+    el.senderId = 'a-scout';
+    el.senderName = 'scout';
+    el.agentSlug = 'scout';
+    el.senderAvatarUrl = 'https://cdn.example.com/should-not-render.png';
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('scion-chat-avatar')).toBeNull();
+    const divAvatar = el.shadowRoot!.querySelector<HTMLDivElement>('div.avatar');
+    expect(divAvatar).not.toBeNull();
+    expect(divAvatar!.textContent?.trim()).toBe('SC');
   });
 });

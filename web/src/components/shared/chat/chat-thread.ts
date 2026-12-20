@@ -600,10 +600,11 @@ interface RowTime {
   dateLabel: string;
 }
 
-/** A message sender's display name and whether it is an agent. */
+/** A message sender's display name, kind, and profile avatar URL. */
 interface SenderInfo {
   name: string;
   isAgent: boolean;
+  avatarUrl: string;
   /** The message fields these were derived from. */
   sender: string;
   senderId: string | undefined;
@@ -2570,14 +2571,14 @@ export class ScionChatThread extends LitElement {
       const byId = new Map<string, number>();
       const byEmail = new Map<string, number>();
       this.members.forEach((m, i) => {
-        if (!byId.has(m.id)) byId.set(m.id, i);
-        if (!byEmail.has(m.email)) byEmail.set(m.email, i);
+        if (m.id && !byId.has(m.id)) byId.set(m.id, i);
+        if (m.email && !byEmail.has(m.email)) byEmail.set(m.email, i);
       });
       this._memberIndex = { byId, byEmail };
     }
     const { byId, byEmail } = this._memberIndex;
-    const idIdx = msg.senderId !== undefined ? byId.get(msg.senderId) : undefined;
-    const emailIdx = byEmail.get(msg.sender);
+    const idIdx = msg.senderId ? byId.get(msg.senderId) : undefined;
+    const emailIdx = msg.sender ? byEmail.get(msg.sender) : undefined;
     // The first member matching either way wins, as in a linear find.
     const idx =
       idIdx === undefined ? emailIdx : emailIdx === undefined ? idIdx : Math.min(idIdx, emailIdx);
@@ -2608,7 +2609,15 @@ export class ScionChatThread extends LitElement {
       : member
         ? member.kind === 'agent'
         : msg.type === 'assistant-reply' || msg.type === 'mention-reply';
-    const info = { name, isAgent, sender: msg.sender, senderId: msg.senderId, type: msg.type };
+    const avatarUrl = member && member.kind === 'user' ? member.avatarUrl || '' : '';
+    const info = {
+      name,
+      isAgent,
+      avatarUrl,
+      sender: msg.sender,
+      senderId: msg.senderId,
+      type: msg.type,
+    };
     this._senderCache.set(msg, info);
     return info;
   }
@@ -8640,6 +8649,7 @@ export class ScionChatThread extends LitElement {
             senderId=${msg.senderId || ''}
             senderName=${senderDisplayName}
             .senderAvatar=${isAgentSender ? this.resolveSenderAvatar(msg) : undefined}
+            senderAvatarUrl=${!isAgentSender ? this.senderInfo(msg).avatarUrl : ''}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
             ?senderDeleted=${senderDeleted}

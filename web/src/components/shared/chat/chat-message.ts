@@ -1670,6 +1670,10 @@ export class ScionChatMessage extends LitElement {
   @property({ attribute: false })
   senderAvatar?: ResolvedAgentAvatar;
 
+  /** Profile image URL for human senders from the thread's members list. */
+  @property()
+  senderAvatarUrl = '';
+
   /** True when this message was authored by an agent that has since been deleted. */
   @property({ type: Boolean })
   senderDeleted = false;
@@ -4850,12 +4854,20 @@ export class ScionChatMessage extends LitElement {
                           phase-seed=${this.senderId || this.sender}
                         ></scion-agent-avatar>
                       </div>`
-                    : html`<div
-                        class="avatar${this.senderDeleted ? ' deleted' : ''}"
-                        style="background: ${this.getAvatarColor()}"
-                      >
-                        ${this.getInitials()}
-                      </div>`}
+                    : !this.senderIsAgent
+                      ? html`<scion-chat-avatar
+                          class="avatar${this.senderDeleted ? ' deleted' : ''}"
+                          name=${this.senderName || this.agentSlug || this.sender || ''}
+                          color-seed=${this.senderId || ''}
+                          avatar-url=${this.senderDeleted ? '' : this.senderAvatarUrl || ''}
+                          size="32"
+                        ></scion-chat-avatar>`
+                      : html`<div
+                          class="avatar${this.senderDeleted ? ' deleted' : ''}"
+                          style="background: ${this.getAvatarColor()}"
+                        >
+                          ${this.getInitials()}
+                        </div>`}
                   <div class="bubble-header">
                     <span
                       class="sender-name${this.senderDeleted ? ' deleted' : ''}"
