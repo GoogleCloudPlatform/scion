@@ -439,6 +439,11 @@ const (
 	// delegation edges.
 	LockTableRetentionSweep AdvisoryLockKey = 0x5C100052
 
+	// LockTrajectoryRetention guards the periodic trajectory segment and
+	// harvest retention sweeper ("trajectory-retention", ptone/scion#12275),
+	// ensuring at most one replica per tick purges old confirmed rows.
+	LockTrajectoryRetention AdvisoryLockKey = 0x5C100053
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).

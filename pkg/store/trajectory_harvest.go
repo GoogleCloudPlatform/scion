@@ -58,4 +58,12 @@ type TrajectoryHarvestStore interface {
 	// agentID matching trigger (or across all triggers if trigger is empty),
 	// ordered by created_at DESC, id DESC. Returns ErrNotFound if none exists.
 	LatestTrajectoryHarvest(ctx context.Context, agentID, trigger string) (*TrajectoryHarvest, error)
+
+	// SweepTrajectoryHarvestsBatch deletes at most batchSize trajectory_harvests
+	// rows whose upload is confirmed (outcome IN ('complete', 'nothing_pending'),
+	// pending_bytes=0, usage_events_pending=0), whose created_at is strictly
+	// before cutoff, and (when run_id is non-empty) for which no
+	// trajectory_segments rows remain for (agent_id, run_id). Failed, partial,
+	// unavailable, forced (capture_gap), or pending rows are never deleted.
+	SweepTrajectoryHarvestsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }

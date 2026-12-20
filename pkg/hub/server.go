@@ -8685,6 +8685,7 @@ func (s *Server) registerSchedulerHandlers() {
 	s.registerSecretRequestExpiry(s.scheduler)
 	s.registerRuleProposalExpiry(s.scheduler)
 	s.registerTrajectoryManifestRepair(s.scheduler)
+	registerTrajectoryRetention(s.scheduler, s.store, s.trajectoryNow)
 	// Not a singleton: this instance can only self-heal the providers of
 	// brokers it personally holds a live local control-channel socket for
 	// (see brokerProviderSelfHealHandler), so every instance must run it.

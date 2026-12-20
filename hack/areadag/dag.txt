@@ -55,6 +55,7 @@ leaf        retention
 leaf        scim
 leaf        tablesweep
 leaf        trajectoryrepair
+leaf        trajectoryretention
 leaf        trigger/chat            # imports trigger/source
 leaf        trigger/github          # imports trigger/source
 leaf        trigger/jira            # imports trigger/source

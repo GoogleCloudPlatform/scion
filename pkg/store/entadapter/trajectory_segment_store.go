@@ -970,3 +970,59 @@ func (s *TrajectorySegmentStore) ReconcileTrajectorySegmentToManifest(
 	}
 	return n > 0, nil
 }
+
+// SweepTrajectorySegmentsBatch implements store.TrajectorySegmentStore.
+// Deletes up to batchSize confirmed-upload trajectory_segments rows
+// (status='committed', manifest_state='written', committed_at IS NOT NULL)
+// with committed_at < cutoff inside a single transaction.
+func (s *TrajectorySegmentStore) SweepTrajectorySegmentsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		return 0, fmt.Errorf("%w: batch_size must be positive, got %d", store.ErrInvalidInput, batchSize)
+	}
+	const query = `
+DELETE FROM trajectory_segments
+WHERE id IN (
+	SELECT id FROM trajectory_segments
+	WHERE status = ?
+	  AND manifest_state = ?
+	  AND committed_at IS NOT NULL
+	  AND committed_at < ?
+	ORDER BY committed_at ASC, id ASC
+	LIMIT ?
+)`
+	args := []any{
+		telemetrycontract.TrajectorySegmentStatusCommitted,
+		store.TrajectoryManifestStateWritten,
+		cutoff.UTC(),
+		batchSize,
+	}
+	run := func(client *ent.Client) (int64, error) {
+		drv := client.Driver()
+		rebound := usageRebindSQL(drv.Dialect(), query)
+		var res sql.Result
+		if err := drv.Exec(ctx, rebound, args, &res); err != nil {
+			return 0, mapError(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+		return n, nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	n, err := run(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}

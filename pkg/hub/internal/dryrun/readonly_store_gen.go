@@ -5485,6 +5485,14 @@ func (r *ReadOnlyStore) SweepStaleDeliveries(_ context.Context, _ time.Time, _ s
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SweepTrajectoryHarvestsBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepTrajectorySegmentsBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SweepUsageBudgetStateBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
