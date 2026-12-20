@@ -68,8 +68,10 @@ resource "google_compute_managed_ssl_certificate" "this" {
 # that Service exists, so on a fresh hub these reads happen during apply,
 # after the Service is created. If the controller has not finished creating
 # a NEG by then, the read fails with a not-found error. That race is
-# deliberately NOT papered over with a sleep: re-running the apply succeeds
-# once the NEGs exist. See the README.
+# deliberately NOT papered over with a sleep in this module: re-running the
+# apply succeeds once the NEGs exist (the CD wrapper in
+# deploy/cd/scripts/terraform-apply-hub-gke.sh performs a bounded plan/apply
+# retry for this error). See the README.
 #
 # Building the NEG IDs statically from var.neg_zones would not remove that
 # race: the backend-service API rejects a backend group that does not exist
