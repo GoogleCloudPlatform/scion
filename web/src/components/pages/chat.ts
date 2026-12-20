@@ -1796,7 +1796,9 @@ export class ScionPageChat extends LitElement {
 
     .v2-thread-header.compact {
       flex-wrap: wrap;
-      row-gap: 0.125rem;
+      gap: 0.375rem;
+      row-gap: 0.25rem;
+      padding: 0.5rem 0.75rem;
     }
 
     .v2-thread-header.compact .header-secondary {
@@ -7947,6 +7949,11 @@ export class ScionPageChat extends LitElement {
     const compact = this.isHeaderCompact(conv);
     const heroSize = compact ? 40 : 56;
     const hero = this.resolveConversationHero(conv);
+    // On desktop DMs, render the 56 px hero beside the DM title; in compact
+    // headers (mobile/narrow center), place the 40 px hero in the wrapped
+    // agent-context row so Row 1 keeps room for the title and toolbar icons.
+    const titleHero = conv.isDM && !compact ? hero : null;
+    const contextHero = !conv.isDM || compact ? hero : null;
 
     // The header renders for every open conversation, not only once the name
     // has resolved: on a deep link or reload the name arrives from the topic
@@ -7963,16 +7970,16 @@ export class ScionPageChat extends LitElement {
                       name="person"
                       style="font-size: var(--chat-fs-lg); color: var(--scion-text-muted)"
                     ></sl-icon>`
-                  : hero
+                  : titleHero
                     ? html`<scion-agent-avatar
                         class="conv-hero-avatar"
-                        family=${hero.avatar.family}
-                        body=${hero.avatar.body}
-                        finish=${hero.avatar.finish}
+                        family=${titleHero.avatar.family}
+                        body=${titleHero.avatar.body}
+                        finish=${titleHero.avatar.finish}
                         placement="conversation"
                         size=${heroSize}
                         state="static"
-                        phase-seed=${hero.seed}
+                        phase-seed=${titleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
                 <span class="conv-text">${conv.peerName}</span>
@@ -7988,7 +7995,7 @@ export class ScionPageChat extends LitElement {
                   </div>`
                 : nothing}
             `}
-        ${this.renderHeaderAgentContext(conv, conv.isDM ? null : hero, heroSize)}
+        ${this.renderHeaderAgentContext(conv, contextHero, heroSize)}
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId
