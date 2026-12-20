@@ -73,9 +73,23 @@ func IsHaltEvidence(reason string) bool {
 
 // GuardTerminalSelfReport protects a settled phase from a late explicit
 // self-report. A Hub lifecycle write is free to change the phase.
-func GuardTerminalSelfReport(agent *Agent, update *AgentStatusUpdate) bool {
+// reportedExit includes a valid exit reason discarded by later write rules.
+func GuardTerminalSelfReport(agent *Agent, update *AgentStatusUpdate, reportedExit bool) bool {
 	if (agent.Phase == string(state.PhaseStopped) || agent.Phase == string(state.PhaseError)) &&
 		update.Phase != "" && update.Phase != agent.Phase {
+		// An ambiguous restart's start leg may have reached the runtime.
+		// The Hub rests the phase at stopped while retaining its unconfirmed
+		// claim and reservation (ptone/scion#5143). Accept the new run's
+		// running report so the reaper can settle the claim as running.
+		// The provisional start can retain the previous run's exit fields.
+		if agent.Phase == string(state.PhaseStopped) && update.Phase == string(state.PhaseRunning) &&
+			agent.StartClaimID != "" && agent.StartClaimKind == StartClaimRestart &&
+			agent.StartClaimState == StartClaimUnconfirmed && agent.RunIntent == RunIntentRunning &&
+			update.ReportAgentToken && update.ReportRunID != "" && update.ReportRunID == agent.RunID &&
+			agent.StartClaimAt != nil && agent.RunIDUpdatedAt != nil && !agent.RunIDUpdatedAt.Before(*agent.StartClaimAt) &&
+			!reportedExit {
+			return false
+		}
 		DropReportedStatus(update)
 		return true
 	}

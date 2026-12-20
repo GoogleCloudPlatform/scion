@@ -479,7 +479,7 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 		return false
 	}
 
-	if store.GuardTerminalSelfReport(agent, status) {
+	if store.GuardTerminalSelfReport(agent, status, status.ExitCode != nil || status.ExitReason != "") {
 		return true
 	}
 

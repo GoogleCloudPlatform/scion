@@ -20,6 +20,7 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -110,6 +111,92 @@ func TestUpdateAgentStatus_TerminalAgentReportGuard(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.from, got.Phase)
 			assert.Equal(t, "original", got.Message)
+		})
+	}
+}
+
+func TestUpdateAgentStatus_AmbiguousRestartRunningReport(t *testing.T) {
+	zero := 0
+	for _, tc := range []struct {
+		name       string
+		phase      string
+		claim      store.StartClaimKind
+		liveClaim  bool
+		preMint    bool
+		reportRun  string
+		agentToken bool
+		stopIntent bool
+		report     string
+		exitCode   *int
+		exitReason string
+		want       string
+	}{
+		{name: "new run", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, want: "running"},
+		{name: "no claim", reportRun: "run-new", agentToken: true, want: "stopped"},
+		{name: "other claim", claim: store.StartClaimUser, reportRun: "run-new", agentToken: true, want: "stopped"},
+		{name: "live claim", claim: store.StartClaimRestart, liveClaim: true, reportRun: "run-new", agentToken: true, want: "stopped"},
+		{name: "pre-mint run", claim: store.StartClaimRestart, preMint: true, reportRun: "run-old", agentToken: true, want: "stopped"},
+		{name: "old run", claim: store.StartClaimRestart, reportRun: "run-old", agentToken: true, want: "stopped"},
+		{name: "runless token", claim: store.StartClaimRestart, agentToken: true, want: "stopped"},
+		{name: "no agent token", claim: store.StartClaimRestart, reportRun: "run-new", want: "stopped"},
+		{name: "stop intent", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, stopIntent: true, want: "stopped"},
+		{name: "exit code", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, exitCode: &zero, want: "stopped"},
+		{name: "exit reason", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, exitReason: "signaled", want: "stopped"},
+		{name: "runtime-only exit reason", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, exitReason: "preempted", want: "stopped"},
+		{name: "error report", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, report: "error", want: "stopped"},
+		{name: "error phase", phase: "error", claim: store.StartClaimRestart, reportRun: "run-new", agentToken: true, want: "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, projectID := newTestAgentStore(t)
+			a := newClaimAgent(t, ctx, s, projectID, "ambiguous-restart")
+			// A provisional restart can retain the previous run's exit fields
+			// until the new container first reports running.
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				ExitCode: &zero, ExitReason: "signaled", Message: "Previous run stopped",
+			}))
+			_, err := s.SetAgentRunID(ctx, a.ID, "run-old", nil)
+			require.NoError(t, err)
+			_, err = s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+			require.NoError(t, err)
+			if tc.claim != "" {
+				c, err := s.ClaimAgentStart(ctx, a.ID, "hub-1", tc.claim, "", time.Minute)
+				require.NoError(t, err)
+				if !tc.liveClaim {
+					held, err := s.MarkStartUnconfirmed(ctx, a.ID, c.ID, "hub-1", time.Minute)
+					require.NoError(t, err)
+					require.True(t, held)
+				}
+			}
+			if !tc.preMint {
+				_, err := s.SetAgentRunID(ctx, a.ID, "run-new", nil)
+				require.NoError(t, err)
+			}
+			if tc.stopIntent {
+				_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentStopped)
+				require.NoError(t, err)
+			}
+			if tc.phase != "" {
+				require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: tc.phase}))
+			}
+			report := tc.report
+			if report == "" {
+				report = "running"
+			}
+			require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+				Phase: report, Message: "New run started", ExitCode: tc.exitCode, ExitReason: tc.exitReason,
+				ReportSource: store.StatusReportSourceAgent, ReportAgentToken: tc.agentToken, ReportRunID: tc.reportRun,
+			}))
+			got, err := s.GetAgent(ctx, a.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Phase)
+			if tc.want == "running" {
+				assert.Nil(t, got.ExitCode)
+				assert.Empty(t, got.ExitReason)
+				assert.Equal(t, "New run started", got.Message)
+			} else {
+				assert.Equal(t, "Previous run stopped", got.Message)
+			}
 		})
 	}
 }

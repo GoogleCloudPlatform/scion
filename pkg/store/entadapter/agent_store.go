@@ -2122,6 +2122,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	if su.ExitReason != "" && !state.ExitReason(su.ExitReason).IsValid() {
 		su.ExitReason = ""
 	}
+	// The terminal report guard must see a reported exit reason even if
+	// the reason cannot overwrite an existing one below.
+	reportedExit := su.ExitCode != nil || su.ExitReason != ""
 	// A reason that says the platform ended the run (store.IsHaltEvidence)
 	// is recorded only from the agent runtime's own report; any other write
 	// carrying one has it dropped. The container-missing CAS sets its own.
@@ -2254,7 +2257,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	}
 
 	if statusOwned && su.ReportSource == store.StatusReportSourceAgent && !su.Restore {
-		if store.GuardTerminalSelfReport(sa, &su) {
+		if store.GuardTerminalSelfReport(sa, &su, reportedExit) {
 			statusOwned = false
 		} else {
 			currentPhase, reportPhase := state.Phase(current.Phase), state.Phase(su.Phase)
