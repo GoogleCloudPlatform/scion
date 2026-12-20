@@ -11,10 +11,10 @@ inject_when: hub_enabled
 
 Agents cannot create, list, revoke, or read Scion User Access Tokens (UATs).
 When a user asks for help setting up an access token (for CI/CD, automation,
-or an external tool), run a short interview, recommend the narrowest
-permissions that satisfy the job, explain every permission in plain language,
-and generate a prefilled `/profile/tokens?...` link that the human opens to
-review and submit.
+an external tool, or user-mediated agent deputization for a specific task), run
+a short interview, recommend the narrowest permissions that satisfy the job,
+explain every permission in plain language, and generate a prefilled
+`/profile/tokens?...` link that the human opens to review and submit.
 
 ## 1. Run a Short Interview First
 
@@ -87,11 +87,60 @@ Always include right next to the link:
   the form — nothing is created automatically, every field can be edited, and
   they must review the permissions and click **Create Token** themselves.
 
+## 5. User-Mediated Agent Deputization
+
+When an explicit human-directed task requires Hub permissions that your own
+agent token does not have, you may request a narrowly scoped, short-lived UAT
+through **user-mediated deputization**:
+
+- **Human-initiated and task-bounded:** Only request deputization for an
+  explicit human-directed task. The human reviews the scope, boundary, and
+  expiry and mints the token on `/profile/tokens`; never attempt to mint a
+  token yourself, widen the requested scope, or silently reuse a deputized
+  token across unrelated tasks.
+- **Shortest lifetime and distinct task metadata:** Recommend the narrowest
+  individual scopes, a single-project boundary unless hub-wide access is
+  required, and the shortest practical expiry for the task. Give each deputized
+  task a distinct, descriptive `name` and `purpose` (without secrets or
+  reserved actor/credential labels). Hub API calls made with a UAT are audited
+  under the **minting user and token ID**, not the agent's own identity.
+- **Safe handoff (`on_demand` secret request):** Pair the prefilled
+  `/profile/tokens?...` link with an `on_demand` secret request using
+  `scion message --secret-request <KEY> --secret-description "..."` (see
+  `scion-messaging/references/secret-requests.md`). Always use `on_demand` (the
+  default for `--secret-request`) so the UAT is never placed in container
+  environment variables or written to disk as a file secret. Pick a clear,
+  non-reserved key name such as `DEPUTIZED_HUB_TOKEN` (note that `SCION_*` and
+  `GCE_METADATA_*` are reserved key prefixes for `environment` secrets).
+- **Inline consumption:** After the user submits the secret request and you
+  receive a `secret-response` message, read the token inline per Hub API call
+  against `<hubEndpoint>/api/v1/...` (from `SCION_HUB_ENDPOINT` or
+  `scion whoami --format json`), pinning `--scope agent` so lookups cannot fall
+  back to a project-scoped secret of the same name:
+
+  ```bash
+  curl -sS -H "Authorization: Bearer $(scion secret get --value --scope agent DEPUTIZED_HUB_TOKEN)" \
+    "${SCION_HUB_ENDPOINT%/}/api/v1/..."
+  ```
+
+  Never echo, print, log, write to disk (workspace, `/tmp`, or shared mounts),
+  commit, or forward the token to other agents.
+- **Post-task cleanup:** Delete the agent-scoped secret as soon as the task
+  finishes, and remind the user that they can revoke the token immediately on
+  `/profile/tokens`:
+
+  ```bash
+  sciontool secret delete --scope agent DEPUTIZED_HUB_TOKEN
+  ```
+
 ## Hard Rules
 
 - **Never put secrets, tokens, API keys, or sensitive values in URL parameters.**
   Query strings appear in browser history, chat logs, and redirects.
-- **Never ask the user to paste a created access token back into chat**, and
-  never use a user-minted token to escalate your own agent permissions.
+- **Never ask the user to paste a created access token back into chat.** For
+  user-mediated agent deputization, always hand off the token through an
+  `on_demand` `--secret-request` and consume it inline with `--scope agent`.
+- **Never mint, widen, persist, forward, or silently reuse a deputized token
+  across unrelated tasks.**
 - **Never claim the link creates a token automatically** or instruct the user
   to click through without reviewing the summary.
