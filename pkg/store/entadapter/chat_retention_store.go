@@ -686,6 +686,176 @@ func (s *ChatRetentionStore) selectMessagesWhere(ctx context.Context, where stri
 	return out, nil
 }
 
+// PurgeDeletedConversation implements store.ChatRetentionStore.
+func (s *ChatRetentionStore) PurgeDeletedConversation(ctx context.Context, conversationID string, graceCutoff time.Time) (store.ChatRetentionConversationPurgeResult, error) {
+	res := store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	if conversationID == "" {
+		return res, nil
+	}
+	if err := s.requireDB(); err != nil {
+		return res, err
+	}
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return res, fmt.Errorf("chat retention: begin purge deleted conversation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Never hard-delete while any message (including pending/deferred) still
+	// references this conversation.
+	var hasMsg int
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1`), conversationID).Scan(&hasMsg)
+	if err == nil {
+		return res, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return res, fmt.Errorf("chat retention: check remaining messages: %w", err)
+	}
+
+	var convDeleted bool
+	var convProject string
+	if err := s.deleteReturning(ctx, tx,
+		s.rebind(`DELETE FROM conversations WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING COALESCE(CAST(project_id AS TEXT), '')`),
+		[]any{conversationID, graceCutoff.UTC()},
+		func(rows *sql.Rows) error {
+			convDeleted = true
+			return rows.Scan(&convProject)
+		}); err != nil {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete conversation: %w", err)
+	}
+	if convDeleted {
+		c := res.ByProject[convProject]
+		c.Conversations++
+		pRes, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM conversation_participants WHERE conversation_id = ?`), conversationID)
+		if err != nil {
+			return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete conversation participants: %w", err)
+		}
+		if n, err := pRes.RowsAffected(); err == nil {
+			c.Participants += n
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM thread_group_members WHERE conversation_id = ?`), conversationID); err != nil {
+			return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete thread group members: %w", err)
+		}
+		res.ByProject[convProject] = c
+	}
+
+	if err := s.deleteReturning(ctx, tx,
+		s.rebind(`DELETE FROM webchat_topic WHERE conversation_id = ? AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING project_id`),
+		[]any{conversationID, s.webchatTimeArg(graceCutoff)},
+		func(rows *sql.Rows) error {
+			var projectID string
+			if err := rows.Scan(&projectID); err != nil {
+				return err
+			}
+			c := res.ByProject[projectID]
+			c.Topics++
+			res.ByProject[projectID] = c
+			return nil
+		}); err != nil {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete topic: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: commit purge deleted conversation: %w", err)
+	}
+	return res, nil
+}
+
+// PurgeDeletedTopic implements store.ChatRetentionStore.
+func (s *ChatRetentionStore) PurgeDeletedTopic(ctx context.Context, topicID string, graceCutoff time.Time) (store.ChatRetentionConversationPurgeResult, error) {
+	res := store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
+	if topicID == "" {
+		return res, nil
+	}
+	if err := s.requireDB(); err != nil {
+		return res, err
+	}
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return res, fmt.Errorf("chat retention: begin purge deleted topic: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.deleteReturning(ctx, tx,
+		s.rebind(`DELETE FROM webchat_topic WHERE id = ? AND (conversation_id IS NULL OR conversation_id = '') AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING project_id`),
+		[]any{topicID, s.webchatTimeArg(graceCutoff)},
+		func(rows *sql.Rows) error {
+			var projectID string
+			if err := rows.Scan(&projectID); err != nil {
+				return err
+			}
+			c := res.ByProject[projectID]
+			c.Topics++
+			res.ByProject[projectID] = c
+			return nil
+		}); err != nil {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: hard-delete unlinked topic: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return store.ChatRetentionConversationPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}, fmt.Errorf("chat retention: commit purge deleted topic: %w", err)
+	}
+	return res, nil
+}
+
+// SoftDeleteOrphanedAgentDMs implements store.ChatRetentionStore.
+func (s *ChatRetentionStore) SoftDeleteOrphanedAgentDMs(ctx context.Context, inactivityCutoff, deletedAt time.Time, limit int) (map[string]int64, error) {
+	out := map[string]int64{}
+	if limit <= 0 {
+		return out, nil
+	}
+	if err := s.requireDB(); err != nil {
+		return out, err
+	}
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return out, fmt.Errorf("chat retention: begin soft-delete orphaned agent DMs: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const q = `UPDATE conversations
+SET deleted_at = ?
+WHERE id IN (
+  SELECT c.id FROM conversations c
+  WHERE c.kind = 'direct'
+    AND c.deleted_at IS NULL
+    AND c.last_activity_at < ?
+    AND EXISTS (
+      SELECT 1 FROM conversation_participants cp
+      WHERE cp.conversation_id = c.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM conversation_participants cp
+      WHERE cp.conversation_id = c.id
+        AND cp.principal_kind <> 'agent'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM conversation_participants cp
+      JOIN agents a ON CAST(a.id AS TEXT) = cp.principal_id
+      WHERE cp.conversation_id = c.id
+        AND cp.principal_kind = 'agent'
+    )
+  ORDER BY c.last_activity_at ASC, c.id ASC
+  LIMIT ?
+)
+RETURNING COALESCE(CAST(project_id AS TEXT), '')`
+
+	if err := s.deleteReturning(ctx, tx, s.rebind(q), []any{deletedAt.UTC(), inactivityCutoff.UTC(), limit}, func(rows *sql.Rows) error {
+		var projectID string
+		if err := rows.Scan(&projectID); err != nil {
+			return err
+		}
+		out[projectID]++
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("chat retention: soft-delete orphaned agent DMs: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("chat retention: commit soft-delete orphaned agent DMs: %w", err)
+	}
+	return out, nil
+}
+
 // ChatAttachmentLinked implements store.ChatRetentionStore.
 func (s *ChatRetentionStore) ChatAttachmentLinked(ctx context.Context, id string) (bool, error) {
 	if err := s.requireDB(); err != nil {
