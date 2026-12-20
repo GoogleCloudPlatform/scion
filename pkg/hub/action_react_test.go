@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
@@ -1697,7 +1698,7 @@ func TestReactAction_SEC7_8_ClassifierEgressAndPersistedTraces(t *testing.T) {
 	assert.NotContains(t, reqStr, apiKey)
 
 	// 8A + EM item (b): trigger_fires.rule_trace carries answer/p_top only, NEVER canaryBody;
-	// HistoryMsgBody matches handlers_reactions.go format verbatim ("<displayActor> reacted <glyph> (<emojiName>)") and never contains canaryBody.
+	// HistoryMsgBody carries the trigger provenance suffix ("<displayActor> reacted <glyph> (<emojiName>) via trigger <name>") and never contains canaryBody.
 	var ruleTrace, fireErr, resultRef string
 	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT COALESCE(rule_trace, ''), COALESCE(error, ''), COALESCE(result_ref, '') FROM trigger_fires WHERE event_id = ? AND action_type = 'react'`, ev.ID).Scan(&ruleTrace, &fireErr, &resultRef))
 	assert.Contains(t, ruleTrace, `"answer"`)
@@ -1708,7 +1709,7 @@ func TestReactAction_SEC7_8_ClassifierEgressAndPersistedTraces(t *testing.T) {
 
 	var histBody string
 	require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT msg FROM messages WHERE id = ?`, resultRef).Scan(&histBody))
-	assert.Equal(t, fmt.Sprintf("%s reacted 👍 (+1)", ag.Name), histBody, "HistoryMsgBody must match handlers_reactions.go format verbatim")
+	assert.Equal(t, fmt.Sprintf("%s reacted 👍 (+1) via trigger sec78-trig", ag.Name), histBody, "HistoryMsgBody must include trigger display name provenance suffix")
 	assert.NotContains(t, histBody, canaryBody)
 
 	// 8B: Store error sanitization — raw SQL/slug error from ApplyReaction is sanitized to "react failed".
@@ -2412,4 +2413,223 @@ func TestReactAction_Phase2a_EndToEndChoiceRuleAndIdempotency(t *testing.T) {
 	).Scan(&unmappedStatus, &unmappedErr))
 	assert.Equal(t, string(store.TriggerFireStatusRefused), unmappedStatus)
 	assert.Equal(t, reactRefusalUnmappedAnswer, unmappedErr)
+}
+
+func TestReactAction_FormatHistoryBody_Reducer(t *testing.T) {
+	longASCII := strings.Repeat("a", 70)
+	longMultibyte := strings.Repeat("é", 70)
+	exact64 := strings.Repeat("z", 64)
+
+	cases := []struct {
+		name         string
+		actor        string
+		glyph        string
+		emojiName    string
+		definitionID string
+		triggerName  string
+		want         string
+	}{
+		{
+			name:         "normal single-line trigger name",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  "auto-ack",
+			want:         "helper-agent reacted 👍 (+1) via trigger auto-ack",
+		},
+		{
+			name:         "multi-line and extra whitespace collapsed to single spaces",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  "  line1\n\r\n  line2\t\tline3  \u0085line4 ",
+			want:         "helper-agent reacted 👍 (+1) via trigger line1 line2 line3 line4",
+		},
+		{
+			name:         "control characters stripped",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  "ack\x00\x07\x1b[31m\x7f\u009b-bot",
+			want:         "helper-agent reacted 👍 (+1) via trigger ack[31m-bot",
+		},
+		{
+			name:         "ascii longer than 64 runes truncated to 64",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  longASCII,
+			want:         "helper-agent reacted 👍 (+1) via trigger " + strings.Repeat("a", 64),
+		},
+		{
+			name:         "multibyte longer than 64 runes truncated on rune boundary",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  longMultibyte,
+			want:         "helper-agent reacted 👍 (+1) via trigger " + strings.Repeat("é", 64),
+		},
+		{
+			name:         "exact 64 runes preserved",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "12345678-aaaa-bbbb-cccc-dddddddddddd",
+			triggerName:  exact64,
+			want:         "helper-agent reacted 👍 (+1) via trigger " + exact64,
+		},
+		{
+			name:         "empty trigger name falls back to first 8 chars of definition id",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "abcdef12-3456-7890-abcd-ef1234567890",
+			triggerName:  "",
+			want:         "helper-agent reacted 👍 (+1) via trigger abcdef12",
+		},
+		{
+			name:         "whitespace and control chars only falls back to short id",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "abcdef12-3456-7890-abcd-ef1234567890",
+			triggerName:  " \t\r\n\x00\x07\x1f\x7f ",
+			want:         "helper-agent reacted 👍 (+1) via trigger abcdef12",
+		},
+		{
+			name:         "short definition id under 8 chars preserved on fallback",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "tr-1",
+			triggerName:  "",
+			want:         "helper-agent reacted 👍 (+1) via trigger tr-1",
+		},
+		{
+			name:         "no authority omits suffix byte-identically",
+			actor:        "helper-agent",
+			glyph:        "👍",
+			emojiName:    "+1",
+			definitionID: "",
+			triggerName:  "ignored-without-authority",
+			want:         "helper-agent reacted 👍 (+1)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatReactHistoryBody(tc.actor, tc.glyph, tc.emojiName, tc.definitionID, tc.triggerName)
+			assert.Equal(t, tc.want, got)
+			assert.True(t, utf8.ValidString(got))
+			if tc.definitionID != "" {
+				suffix := strings.TrimPrefix(got, fmt.Sprintf("%s reacted %s (%s) via trigger ", tc.actor, tc.glyph, tc.emojiName))
+				assert.LessOrEqual(t, utf8.RuneCountInString(suffix), 64)
+			}
+		})
+	}
+}
+
+func TestReactAction_Fire_HistoryProvenanceFallbackAndNoAuthority(t *testing.T) {
+	f := newReactTestFixture(t)
+	ctx := context.Background()
+	ag := f.addAgent(t, f.projA.ID, "prov-agent", "running", "", true)
+	act := &reactAction{srv: f.srv}
+
+	newAuthorized := func(t *testing.T, msgID string) *authorizedReactFire {
+		t.Helper()
+		targetMsg, err := f.s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		return &authorizedReactFire{
+			glyph:           "👍",
+			emojiName:       "+1",
+			projectID:       f.projA.ID,
+			conv:            f.conv,
+			conversationKey: f.conv.ExternalRef,
+			targetMsg:       targetMsg,
+			targets: []authorizedReactTarget{
+				{
+					agent:             ag,
+					addresseeIdentity: &agentIdentityWrapper{&AgentTokenClaims{Claims: jwt.Claims{Subject: ag.ID}, ProjectID: ag.ProjectID}},
+				},
+			},
+			wcs: f.srv.webChatStore,
+		}
+	}
+
+	t.Run("missing trigger falls back to short id without refusal", func(t *testing.T) {
+		msgID, _ := f.postUserMessageAndEmit(t, "@prov-agent missing trigger check", []string{ag.ID})
+		missingID := "deadbeef-1111-2222-3333-444444444444"
+		out, err := act.Fire(ctx, hubfire.FireRequest{
+			ProjectID: f.projA.ID,
+			Authority: hubfire.RecordedAuthority{
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   missingID,
+				FireID:         uuid.NewString(),
+			},
+		}, newAuthorized(t, msgID))
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		require.NotEmpty(t, out.ResultRef)
+
+		var histBody string
+		require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT msg FROM messages WHERE id = ?`, out.ResultRef).Scan(&histBody))
+		assert.Equal(t, fmt.Sprintf("%s reacted 👍 (+1) via trigger deadbeef", ag.Name), histBody)
+	})
+
+	t.Run("cross-project trigger falls back to short id without leaking other project name", func(t *testing.T) {
+		otherTr := &store.Trigger{
+			ID:             "cafebabe-9999-8888-7777-666666666666",
+			ProjectID:      f.projB.ID,
+			Name:           "secret-other-project-trigger",
+			Status:         store.TriggerStatusActive,
+			StatusReason:   store.TriggerStatusReasonNone,
+			SourceKind:     store.TriggerSourceKindChat,
+			SourceID:       f.conv.ID,
+			MatchTypes:     []string{"chat.message.text"},
+			MatchDialect:   "cel",
+			ActionType:     store.TriggerActionReact,
+			ActionPayload:  `{"emoji":"👍","emojiName":"+1"}`,
+			SubjectDialect: "cel",
+			SubjectMode:    store.TriggerSubjectModeNew,
+			CreatedBy:      f.owner.ID,
+		}
+		require.NoError(t, f.s.CreateTrigger(ctx, otherTr))
+
+		msgID, _ := f.postUserMessageAndEmit(t, "@prov-agent cross project check", []string{ag.ID})
+		out, err := act.Fire(ctx, hubfire.FireRequest{
+			ProjectID: f.projA.ID,
+			Authority: hubfire.RecordedAuthority{
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   otherTr.ID,
+				FireID:         uuid.NewString(),
+			},
+		}, newAuthorized(t, msgID))
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		require.NotEmpty(t, out.ResultRef)
+
+		var histBody string
+		require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT msg FROM messages WHERE id = ?`, out.ResultRef).Scan(&histBody))
+		assert.Equal(t, fmt.Sprintf("%s reacted 👍 (+1) via trigger cafebabe", ag.Name), histBody)
+		assert.NotContains(t, histBody, "secret-other-project-trigger")
+	})
+
+	t.Run("no authority omits trigger suffix", func(t *testing.T) {
+		msgID, _ := f.postUserMessageAndEmit(t, "@prov-agent no authority check", []string{ag.ID})
+		out, err := act.Fire(ctx, hubfire.FireRequest{
+			ProjectID: f.projA.ID,
+		}, newAuthorized(t, msgID))
+		require.NoError(t, err)
+		assert.Equal(t, hubfire.FireStatusFired, out.Status)
+		require.NotEmpty(t, out.ResultRef)
+
+		var histBody string
+		require.NoError(t, f.sqlDB.QueryRowContext(ctx, `SELECT msg FROM messages WHERE id = ?`, out.ResultRef).Scan(&histBody))
+		assert.Equal(t, fmt.Sprintf("%s reacted 👍 (+1)", ag.Name), histBody)
+	})
 }

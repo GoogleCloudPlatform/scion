@@ -27,6 +27,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4/jwt"
 
@@ -52,6 +54,13 @@ const (
 	// MaxReactByAnswerEntries caps react action by_answer map entries to the
 	// curated allowlist size (len(webchat.AllowedReactionEmojis()) == 12).
 	MaxReactByAnswerEntries = 12
+
+	// reactTriggerNameMaxRunes bounds the trigger display name included in
+	// reaction history rows.
+	reactTriggerNameMaxRunes = 64
+	// reactTriggerShortIDRunes is the fallback prefix length of DefinitionID
+	// used when the trigger cannot be loaded or its reduced display name is empty.
+	reactTriggerShortIDRunes = 8
 
 	reactRefusalReactionsDisabled       = "reactions_disabled"
 	reactRefusalUnsupportedSource       = "unsupported_source"
@@ -835,9 +844,22 @@ func (a *reactAction) Fire(
 		return hubfire.FireOutcome{Status: hubfire.FireStatusFailed, Error: reactFallbackError}, errors.New("react action: store does not implement ReactionWriter")
 	}
 
-	var source string
-	if req.Authority.DefinitionID != "" {
-		source = "trigger:" + req.Authority.DefinitionID
+	var (
+		source      string
+		triggerName string
+	)
+	if defID := req.Authority.DefinitionID; defID != "" {
+		source = "trigger:" + defID
+		tr, trErr := a.srv.store.GetTrigger(ctx, defID)
+		if trErr != nil {
+			slog.DebugContext(ctx, "react action: trigger name lookup failed; falling back to short id",
+				"fire_id", req.Authority.FireID,
+				"trigger_id", defID,
+				"project_id", authz.projectID,
+				"error", trErr)
+		} else if tr != nil && tr.ProjectID == authz.projectID {
+			triggerName = tr.Name
+		}
 	}
 
 	appliedCount := 0
@@ -868,7 +890,7 @@ func (a *reactAction) Fire(
 		}
 
 		// SEC-4.5: Content-free history body (never includes target message text).
-		historyBody := fmt.Sprintf("%s reacted %s (%s)", displayActor, authz.glyph, authz.emojiName)
+		historyBody := formatReactHistoryBody(displayActor, authz.glyph, authz.emojiName, req.Authority.DefinitionID, triggerName)
 
 		// SEC-9.1 / SEC-9.2 / SEC-9.3 / Q5 (SEC3-6.4): On direct conversations,
 		// suppress reaction notices completely (NoticeRecipients: nil) so
@@ -1001,6 +1023,42 @@ func (a *reactAction) Fire(
 		TargetAgentID: targetAgentID,
 		Error:         joinSanitizedReactReasons(fireReasons),
 	}, nil
+}
+
+// reduceReactTriggerDisplayName reduces a trigger display name for reaction
+// history provenance: strips control characters, collapses whitespace/newlines
+// to single ASCII spaces, truncates to 64 runes, and falls back to the first 8
+// characters of definitionID if empty.
+func reduceReactTriggerDisplayName(name, definitionID string) string {
+	stripped := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, name)
+	cleaned := strings.Join(strings.Fields(stripped), " ")
+	if utf8.RuneCountInString(cleaned) > reactTriggerNameMaxRunes {
+		cleaned = string([]rune(cleaned)[:reactTriggerNameMaxRunes])
+	}
+	if cleaned != "" {
+		return cleaned
+	}
+	runes := []rune(definitionID)
+	if len(runes) > reactTriggerShortIDRunes {
+		return string(runes[:reactTriggerShortIDRunes])
+	}
+	return definitionID
+}
+
+// formatReactHistoryBody formats the content-free reaction history row body.
+// When definitionID is empty (no trigger authority), the trigger suffix is
+// omitted and the body matches handlers_reactions.go verbatim.
+func formatReactHistoryBody(displayActor, glyph, emojiName, definitionID, triggerName string) string {
+	base := fmt.Sprintf("%s reacted %s (%s)", displayActor, glyph, emojiName)
+	if definitionID == "" {
+		return base
+	}
+	return fmt.Sprintf("%s via trigger %s", base, reduceReactTriggerDisplayName(triggerName, definitionID))
 }
 
 func joinSanitizedReactReasons(reasons []string) string {
