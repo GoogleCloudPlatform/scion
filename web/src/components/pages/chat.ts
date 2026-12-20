@@ -3369,7 +3369,8 @@ export class ScionPageChat extends LitElement {
         latest.avatar?.family !== m.avatar?.family ||
         latest.avatar?.version !== m.avatar?.version ||
         latest.avatar?.body !== m.avatar?.body ||
-        latest.avatar?.palette !== m.avatar?.palette
+        latest.avatar?.palette !== m.avatar?.palette ||
+        latest.avatar?.manifest !== m.avatar?.manifest
       );
     });
     const existingRosterIds =

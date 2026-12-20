@@ -1586,8 +1586,10 @@ export class ScionChatComposer extends LitElement {
               ? html`<scion-agent-avatar
                   class="destination-avatar"
                   family=${resolvedAvatar.family}
+                  version=${resolvedAvatar.version ?? ''}
                   body=${resolvedAvatar.body}
                   finish=${resolvedAvatar.finish}
+                  .manifest=${resolvedAvatar.manifest ?? null}
                   placement="list"
                   size="18"
                   state="static"
@@ -1660,8 +1662,10 @@ export class ScionChatComposer extends LitElement {
                     slot="prefix"
                     class="agent-menu-avatar"
                     family=${resolvedAvatar.family}
+                    version=${resolvedAvatar.version ?? ''}
                     body=${resolvedAvatar.body}
                     finish=${resolvedAvatar.finish}
+                    .manifest=${resolvedAvatar.manifest ?? null}
                     placement="list"
                     size="18"
                     state="static"
