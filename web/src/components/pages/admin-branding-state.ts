@@ -40,10 +40,12 @@ export const MAX_BRAND_FONT_SANS_LEN = 64;
 export const MAX_BRAND_HTTPS_URL_LEN = 2048;
 export const MAX_BRAND_PATH_LEN = 512;
 
-/** Maximum decoded bytes per embedded data: image asset (128 KiB). */
+/** Maximum decoded bytes per stored embedded data: image asset (128 KiB). */
 export const MAX_BRAND_ASSET_BYTES = 128 * 1024;
-/** Maximum total decoded bytes across all embedded data: assets (512 KiB). */
+/** Maximum total decoded bytes across all stored embedded data: assets (512 KiB). */
 export const MAX_BRAND_TOTAL_BYTES = 512 * 1024;
+/** Maximum raw file upload size sent to the hub for normalisation (4 MiB). */
+export const MAX_BRAND_RAW_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 /** Stock Scion primary fallback when --scion-primary is unavailable. */
 export const DEFAULT_ACCENT_PICKER_COLOR = `#${'3b82f6'}`;
@@ -127,6 +129,7 @@ export type AssetSlotPath = `logo.${LogoSlotKey}` | `icons.${IconSlotKey}`;
 
 export interface AssetSlotDef {
   key: AssetSlotPath;
+  slotName: string;
   group: 'logo' | 'icons';
   field: LogoSlotKey | IconSlotKey;
   label: string;
@@ -138,93 +141,101 @@ export interface AssetSlotDef {
   dimensionHint?: string;
 }
 
+const RASTER_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+const RASTER_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'] as const;
+const RASTER_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif';
+const VECTOR_AND_RASTER_MIMES = ['image/svg+xml', ...RASTER_MIMES] as const;
+const VECTOR_AND_RASTER_EXTENSIONS = ['.svg', ...RASTER_EXTENSIONS] as const;
+const VECTOR_AND_RASTER_ACCEPT = '.svg,.png,.jpg,.jpeg,.webp,.gif';
+
 export const ASSET_SLOTS: readonly AssetSlotDef[] = [
   {
     key: 'logo.light',
+    slotName: 'logo-light',
     group: 'logo',
     field: 'light',
     label: 'Light Logo',
-    accept: '.svg,.png,.webp',
-    allowedMimes: ['image/svg+xml', 'image/png', 'image/webp'],
-    allowedExtensions: ['.svg', '.png', '.webp'],
+    accept: VECTOR_AND_RASTER_ACCEPT,
+    allowedMimes: VECTOR_AND_RASTER_MIMES,
+    allowedExtensions: VECTOR_AND_RASTER_EXTENSIONS,
     pngOnly: false,
-    hint: 'Displayed on light backgrounds (SVG, PNG, or WebP).',
+    hint: 'Displayed on light backgrounds (SVG, PNG, JPEG, WebP, or GIF; raster uploads are resized and converted to PNG by the hub).',
   },
   {
     key: 'logo.dark',
+    slotName: 'logo-dark',
     group: 'logo',
     field: 'dark',
     label: 'Dark Logo',
-    accept: '.svg,.png,.webp',
-    allowedMimes: ['image/svg+xml', 'image/png', 'image/webp'],
-    allowedExtensions: ['.svg', '.png', '.webp'],
+    accept: VECTOR_AND_RASTER_ACCEPT,
+    allowedMimes: VECTOR_AND_RASTER_MIMES,
+    allowedExtensions: VECTOR_AND_RASTER_EXTENSIONS,
     pngOnly: false,
     hint: 'Displayed on dark backgrounds. Falls back to Light Logo when unset.',
   },
   {
     key: 'icons.favicon',
+    slotName: 'favicon',
     group: 'icons',
     field: 'favicon',
     label: 'Favicon',
-    accept: '.svg,.png,.ico,.webp',
-    allowedMimes: [
-      'image/svg+xml',
-      'image/png',
-      'image/x-icon',
-      'image/vnd.microsoft.icon',
-      'image/webp',
-    ],
-    allowedExtensions: ['.svg', '.png', '.ico', '.webp'],
+    accept: VECTOR_AND_RASTER_ACCEPT,
+    allowedMimes: VECTOR_AND_RASTER_MIMES,
+    allowedExtensions: VECTOR_AND_RASTER_EXTENSIONS,
     pngOnly: false,
-    hint: 'Browser tab icon (SVG, PNG, ICO, or WebP).',
-    dimensionHint: '32×32 or SVG',
+    hint: 'Browser tab icon (SVG, PNG, JPEG, WebP, or GIF; raster uploads are resized to 64×64 PNG).',
+    dimensionHint: '64×64 PNG or SVG',
   },
   {
     key: 'icons.apple_touch_icon',
+    slotName: 'apple-touch-icon',
     group: 'icons',
     field: 'apple_touch_icon',
     label: 'Apple Touch Icon',
-    accept: '.png',
-    allowedMimes: ['image/png'],
-    allowedExtensions: ['.png'],
-    pngOnly: true,
-    hint: 'iOS home screen icon (PNG only).',
+    accept: RASTER_ACCEPT,
+    allowedMimes: RASTER_MIMES,
+    allowedExtensions: RASTER_EXTENSIONS,
+    pngOnly: false,
+    hint: 'iOS home screen icon (PNG, JPEG, WebP, or GIF; resized and converted to PNG by the hub).',
     dimensionHint: '180×180 PNG',
   },
   {
     key: 'icons.icon_192',
+    slotName: 'icon-192',
     group: 'icons',
     field: 'icon_192',
     label: 'PWA Icon (192×192)',
-    accept: '.png',
-    allowedMimes: ['image/png'],
-    allowedExtensions: ['.png'],
-    pngOnly: true,
-    hint: 'Web app manifest icon (PNG only).',
+    accept: RASTER_ACCEPT,
+    allowedMimes: RASTER_MIMES,
+    allowedExtensions: RASTER_EXTENSIONS,
+    pngOnly: false,
+    hint: 'Web app manifest icon (PNG, JPEG, WebP, or GIF; resized and converted to PNG by the hub).',
     dimensionHint: '192×192 PNG',
   },
   {
     key: 'icons.icon_512',
+    slotName: 'icon-512',
     group: 'icons',
     field: 'icon_512',
     label: 'PWA Icon (512×512)',
-    accept: '.png',
-    allowedMimes: ['image/png'],
-    allowedExtensions: ['.png'],
-    pngOnly: true,
-    hint: 'High-resolution web app manifest icon (PNG only).',
+    accept: RASTER_ACCEPT,
+    allowedMimes: RASTER_MIMES,
+    allowedExtensions: RASTER_EXTENSIONS,
+    pngOnly: false,
+    hint: 'High-resolution web app manifest icon (PNG, JPEG, WebP, or GIF; resized and converted to PNG by the hub).',
     dimensionHint: '512×512 PNG',
   },
   {
     key: 'icons.icon_maskable_512',
+    slotName: 'icon-maskable-512',
     group: 'icons',
     field: 'icon_maskable_512',
     label: 'Maskable PWA Icon (512×512)',
-    accept: '.png',
-    allowedMimes: ['image/png'],
-    allowedExtensions: ['.png'],
-    pngOnly: true,
-    hint: 'Adaptive launcher icon with safe-zone padding (PNG only).',
+    accept: RASTER_ACCEPT,
+    allowedMimes: RASTER_MIMES,
+    allowedExtensions: RASTER_EXTENSIONS,
+    pngOnly: false,
+    hint: 'Adaptive launcher icon with safe-zone padding (PNG, JPEG, WebP, or GIF; resized and converted to PNG by the hub).',
     dimensionHint: '512×512 PNG',
   },
 ];
@@ -941,43 +952,33 @@ export function formatKiB(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
+export function formatMiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 export function validateAssetFile(
   file: { name: string; type: string; size: number },
   slot: AssetSlotDef,
-  otherSlotsDataBytes: number
+  _otherSlotsDataBytes = 0
 ): string | null {
   const lowerName = file.name.toLowerCase();
   const mime = file.type.toLowerCase();
   const extOk = slot.allowedExtensions.some((ext) => lowerName.endsWith(ext));
   const mimeOk = mime !== '' && slot.allowedMimes.includes(mime);
 
-  if (slot.pngOnly) {
-    if (mime !== '' && mime !== 'image/png') {
-      return `${slot.label} must be a PNG image (.png), got ${mime}.`;
-    }
-    if (!mimeOk && !extOk) {
-      return `${slot.label} must be a PNG image (.png).`;
-    }
-  } else {
-    if (mime !== '' && !mimeOk) {
-      return `Unsupported file type ${mime} for ${slot.label}. Allowed: ${slot.allowedExtensions.join(', ')}.`;
-    }
-    if (!mimeOk && !extOk) {
-      return `Unsupported file format for ${slot.label}. Allowed: ${slot.allowedExtensions.join(', ')}.`;
-    }
+  if (mime !== '' && mime !== 'application/octet-stream' && !mimeOk) {
+    return `Unsupported file type ${mime} for ${slot.label}. Allowed: ${slot.allowedExtensions.join(', ')}.`;
+  }
+  if (!mimeOk && !extOk) {
+    return `Unsupported file format for ${slot.label}. Allowed: ${slot.allowedExtensions.join(', ')}.`;
   }
 
   if (file.size === 0) {
     return 'Selected file is empty.';
   }
 
-  if (file.size > MAX_BRAND_ASSET_BYTES) {
-    return `File is ${formatKiB(file.size)}, which exceeds the 128 KiB per-asset limit.`;
-  }
-
-  if (otherSlotsDataBytes + file.size > MAX_BRAND_TOTAL_BYTES) {
-    const remaining = Math.max(0, MAX_BRAND_TOTAL_BYTES - otherSlotsDataBytes);
-    return `Adding ${formatKiB(file.size)} exceeds the 512 KiB total embedded asset budget (${formatKiB(remaining)} remaining).`;
+  if (file.size > MAX_BRAND_RAW_UPLOAD_BYTES) {
+    return `File is ${formatMiB(file.size)}, which exceeds the 4 MiB raw upload limit.`;
   }
 
   return null;
@@ -986,9 +987,32 @@ export function validateAssetFile(
 const EXT_TO_MIME: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
 };
+
+/**
+ * Resolves the declared MIME type to send to the hub normalisation endpoint.
+ * Preserves explicit non-generic `file.type` values so the hub can reject
+ * mismatched MIME types, and falls back to the allowed extension when the OS
+ * omits `file.type` or supplies `application/octet-stream`.
+ */
+export function resolveUploadMime(fileName: string, fileType: string, slot: AssetSlotDef): string {
+  const mime = fileType.trim().toLowerCase();
+  if (mime !== '' && mime !== 'application/octet-stream') {
+    return mime;
+  }
+  const lowerName = fileName.toLowerCase();
+  for (const ext of slot.allowedExtensions) {
+    if (lowerName.endsWith(ext) && EXT_TO_MIME[ext]) {
+      return EXT_TO_MIME[ext];
+    }
+  }
+  return mime;
+}
 
 /**
  * Rewrites generic `data:application/octet-stream;base64,...` or empty-MIME

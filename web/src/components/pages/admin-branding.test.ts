@@ -74,11 +74,13 @@ function createHandler(
     config?: Record<string, unknown>;
     put?: { status: number; body: unknown };
     del?: { status: number; body: unknown };
+    normalize?: { status: number; body: unknown };
   } = {}
-): MockHandler {
+): MockHandler & { normalizes: FormData[] } {
   let gets = 0;
   const puts: Record<string, unknown>[] = [];
   const deletes: string[] = [];
+  const normalizes: FormData[] = [];
 
   const defaultConfig = {
     settings_tier: 'db',
@@ -107,9 +109,24 @@ function createHandler(
   return {
     puts,
     deletes,
+    normalizes,
     gets: () => gets,
     fetch: (url, init) => {
       const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/api/v1/admin/branding/normalize-asset') && init?.method === 'POST') {
+        normalizes.push(init.body as FormData);
+        return Promise.resolve(
+          opts.normalize
+            ? json(opts.normalize.body, opts.normalize.status)
+            : json({
+                dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+                mediaType: 'image/png',
+                bytes: 1200,
+                width: 192,
+                height: 192,
+              })
+        );
+      }
       if (path.endsWith('/api/v1/admin/server-config/schema')) {
         return Promise.resolve(json(BRANDING_SCHEMA));
       }
@@ -1143,5 +1160,63 @@ describe('scion-page-admin-branding', () => {
         },
       },
     });
+  });
+
+  it('uploads >128 KiB raster files to the hub normalize-asset endpoint and stores the returned PNG data URL', async () => {
+    const normalizedUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+    const handler = createHandler({
+      normalize: {
+        status: 200,
+        body: {
+          dataUrl: normalizedUrl,
+          mediaType: 'image/png',
+          bytes: 2048,
+          width: 192,
+          height: 192,
+        },
+      },
+    });
+    element = await mountPage(handler);
+
+    const fileInput = query<HTMLInputElement>(
+      element,
+      'input[type="file"][data-slot="icons.icon_192"]'
+    )!;
+    const bigJpeg = new File([new Uint8Array(256 * 1024)], 'big-icon.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(fileInput, 'files', { value: [bigJpeg], configurable: true });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.normalizes).toHaveLength(1);
+    expect(handler.normalizes[0].get('slot')).toBe('icon-192');
+    expect(handler.normalizes[0].get('declared_mime')).toBe('image/jpeg');
+    expect(query(element, '[data-data-uri-chip="icons.icon_192"]')).not.toBeNull();
+    expect(query(element, '[data-client-error="icons.icon_192"]')).toBeNull();
+  });
+
+  it('surfaces hub validation errors returned by normalize-asset', async () => {
+    const handler = createHandler({
+      normalize: {
+        status: 422,
+        body: { error: { code: 'validation_error', message: 'image dimensions exceed maximum' } },
+      },
+    });
+    element = await mountPage(handler);
+
+    const fileInput = query<HTMLInputElement>(
+      element,
+      'input[type="file"][data-slot="logo.light"]'
+    )!;
+    const badPng = new File([new Uint8Array(1024)], 'bomb.png', { type: 'image/png' });
+    Object.defineProperty(fileInput, 'files', { value: [badPng], configurable: true });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.normalizes).toHaveLength(1);
+    expect(query(element, '[data-client-error="logo.light"]')?.textContent).toContain(
+      'image dimensions exceed maximum'
+    );
   });
 });

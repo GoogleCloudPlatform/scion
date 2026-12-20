@@ -81,7 +81,7 @@ import {
   isCuratedOrBuiltinFont,
   isPaletteRelPathLocked,
   matchBrandingPreset,
-  normalizeAssetDataUrl,
+  resolveUploadMime,
   paletteFormToRawConfig,
   parseDataUriInfo,
   setSlotValue,
@@ -159,20 +159,13 @@ interface ServerConfigBrandingResponse {
   section_metadata?: Record<string, SectionMetadataInfo>;
 }
 
-/** Reads a File as a `data:` URL in the browser. */
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Failed to read file as data URL'));
-      }
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-    reader.readAsDataURL(file);
-  });
+interface NormalizeAssetApiResponse {
+  dataUrl?: string;
+  mediaType?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  error?: { message?: string };
 }
 
 @customElement('scion-page-admin-branding')
@@ -200,6 +193,7 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private resetDialogOpen = false;
   @state() private resetError: string | null = null;
   @state() private slotUploadErrors: Record<string, string> = {};
+  @state() private slotUploading: Record<string, boolean> = {};
   @state() private presetMenuOpen = false;
   @state() private presetUndoBackup: PresetUndoBackup | null = null;
 
@@ -1872,15 +1866,58 @@ export class ScionPageAdminBranding extends LitElement {
       return;
     }
 
+    const nextErrs = { ...this.slotUploadErrors };
+    delete nextErrs[slot.key];
+    this.slotUploadErrors = nextErrs;
+    this.slotUploading = { ...this.slotUploading, [slot.key]: true };
+
     try {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      const dataUrl = normalizeAssetDataUrl(rawDataUrl, file.name, slot);
+      const formData = new FormData();
+      formData.append('slot', slot.slotName);
+      const declaredMime = resolveUploadMime(file.name, file.type, slot);
+      if (declaredMime) {
+        formData.append('declared_mime', declaredMime);
+      }
+      formData.append('file', file, file.name);
+
+      const res = await apiFetch('/api/v1/admin/branding/normalize-asset', {
+        method: 'POST',
+        body: formData,
+      });
+      const payload = (await res.json().catch(() => ({}))) as NormalizeAssetApiResponse;
+      if (!res.ok) {
+        const msg =
+          payload.error?.message || `Failed to normalise uploaded image (HTTP ${res.status}).`;
+        this.slotUploadErrors = { ...this.slotUploadErrors, [slot.key]: msg };
+        return;
+      }
+      const dataUrl = payload.dataUrl ?? '';
+      const storedBytes = payload.bytes ?? parseDataUriInfo(dataUrl)?.decodedBytes ?? 0;
+      if (!dataUrl) {
+        this.slotUploadErrors = {
+          ...this.slotUploadErrors,
+          [slot.key]: 'Hub returned an empty normalised image.',
+        };
+        return;
+      }
+      if (otherBytes + storedBytes > MAX_BRAND_TOTAL_BYTES) {
+        const remaining = Math.max(0, MAX_BRAND_TOTAL_BYTES - otherBytes);
+        this.slotUploadErrors = {
+          ...this.slotUploadErrors,
+          [slot.key]: `Normalised asset (${formatKiB(storedBytes)}) exceeds the 512 KiB total embedded asset budget (${formatKiB(remaining)} remaining).`,
+        };
+        return;
+      }
       this.updateSlot(slot, dataUrl);
     } catch {
       this.slotUploadErrors = {
         ...this.slotUploadErrors,
-        [slot.key]: 'Failed to read selected file.',
+        [slot.key]: 'Failed to upload image for normalisation.',
       };
+    } finally {
+      const nextUploading = { ...this.slotUploading };
+      delete nextUploading[slot.key];
+      this.slotUploading = nextUploading;
     }
   }
 
@@ -2071,6 +2108,7 @@ export class ScionPageAdminBranding extends LitElement {
     const value = getSlotValue(this.draft, slot);
     const dataInfo = parseDataUriInfo(value);
     const uploadErr = this.slotUploadErrors[slot.key];
+    const uploading = Boolean(this.slotUploading[slot.key]);
     const urlErr = clientErrs[slot.key];
     const serverErrs = this.fieldErrors(slot.key);
     const disabled = !this.canEdit || this.saving;
@@ -2128,7 +2166,8 @@ export class ScionPageAdminBranding extends LitElement {
                 <sl-button
                   size="small"
                   variant="default"
-                  ?disabled=${disabled}
+                  ?loading=${uploading}
+                  ?disabled=${disabled || uploading}
                   @click=${() => this.triggerFilePicker(slot.key)}
                 >
                   <sl-icon slot="prefix" name="upload"></sl-icon>
@@ -2170,7 +2209,8 @@ export class ScionPageAdminBranding extends LitElement {
                 size="medium"
                 variant="default"
                 data-upload-btn=${slot.key}
-                ?disabled=${disabled}
+                ?loading=${uploading}
+                ?disabled=${disabled || uploading}
                 @click=${() => this.triggerFilePicker(slot.key)}
               >
                 <sl-icon slot="prefix" name="upload"></sl-icon>
@@ -3033,9 +3073,9 @@ export class ScionPageAdminBranding extends LitElement {
             label="Embedded asset storage budget"
           ></sl-progress-bar>
           <span class="hint">
-            Max 128 KiB per uploaded file, 512 KiB total across all slots. External
-            <code>https://</code> and same-origin <code>/</code> paths do not count toward this
-            budget.
+            Upload images up to 4 MiB; raster uploads are resized and converted to PNG by the hub
+            (max 128 KiB stored per slot, 512 KiB total). External <code>https://</code> and
+            same-origin <code>/</code> paths do not count toward this budget.
           </span>
           ${clientErrs._totalBytes
             ? html`<span class="field-error">${clientErrs._totalBytes}</span>`

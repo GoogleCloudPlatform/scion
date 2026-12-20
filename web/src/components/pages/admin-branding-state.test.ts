@@ -20,6 +20,7 @@ import {
   BRANDING_KOANF_PREFIX,
   BRANDING_PRESETS,
   MAX_BRAND_ASSET_BYTES,
+  MAX_BRAND_RAW_UPLOAD_BYTES,
   MAX_BRAND_TOTAL_BYTES,
   brandingFromConfig,
   buildBrandingDiff,
@@ -38,6 +39,7 @@ import {
   normalizeAssetDataUrl,
   paletteFormToRawConfig,
   parseDataUriInfo,
+  resolveUploadMime,
   totalDataUriBytes,
   validateAccentColorInput,
   validateAssetFile,
@@ -460,14 +462,14 @@ describe('admin-branding-state', () => {
       expect(formatKiB(1536)).toBe('1.5 KiB');
     });
 
-    it('enforces PNG-only and rejects mismatched MIME types on all slots', () => {
+    it('enforces slot MIME allowlists and accepts raster formats for icon slots', () => {
       const appleSlot = ASSET_SLOTS.find((s) => s.key === 'icons.apple_touch_icon')!;
       expect(
         validateAssetFile({ name: 'icon.svg', type: 'image/svg+xml', size: 1024 }, appleSlot, 0)
-      ).toMatch(/PNG/i);
+      ).toMatch(/Unsupported file type/i);
       expect(
-        validateAssetFile({ name: 'x.png', type: 'image/jpeg', size: 1024 }, appleSlot, 0)
-      ).toMatch(/PNG/i);
+        validateAssetFile({ name: 'icon.jpg', type: 'image/jpeg', size: 1024 }, appleSlot, 0)
+      ).toBeNull();
       expect(
         validateAssetFile({ name: 'icon.png', type: 'image/png', size: 1024 }, appleSlot, 0)
       ).toBeNull();
@@ -477,6 +479,15 @@ describe('admin-branding-state', () => {
         validateAssetFile({ name: 'foo.svg', type: 'text/html', size: 500 }, logoSlot, 0)
       ).toMatch(/Unsupported file type/i);
       expect(validateAssetFile({ name: 'foo.svg', type: '', size: 500 }, logoSlot, 0)).toBeNull();
+    });
+
+    it('resolves upload MIME preserving explicit types and falling back to extension', () => {
+      const logoSlot = ASSET_SLOTS.find((s) => s.key === 'logo.light')!;
+      expect(resolveUploadMime('brand.svg', '', logoSlot)).toBe('image/svg+xml');
+      expect(resolveUploadMime('photo.jpg', 'application/octet-stream', logoSlot)).toBe(
+        'image/jpeg'
+      );
+      expect(resolveUploadMime('fake.png', 'image/jpeg', logoSlot)).toBe('image/jpeg');
     });
 
     it('rewrites generic octet-stream data: URI header from allowed extension', () => {
@@ -489,22 +500,26 @@ describe('admin-branding-state', () => {
       expect(rewritten).toBe('data:image/svg+xml;base64,AAAA');
     });
 
-    it('rejects files over 128 KiB per asset and over 512 KiB total budget', () => {
+    it('accepts uploads up to 4 MiB raw cap and rejects files over 4 MiB', () => {
       const logoSlot = ASSET_SLOTS.find((s) => s.key === 'logo.light')!;
+      // Larger than 128 KiB stored cap is accepted by browser and left to hub normalisation.
       expect(
         validateAssetFile(
-          { name: 'big.png', type: 'image/png', size: MAX_BRAND_ASSET_BYTES + 1 },
-          logoSlot,
-          0
-        )
-      ).toMatch(/128 KiB/);
-      expect(
-        validateAssetFile(
-          { name: 'ok.png', type: 'image/png', size: 64 * 1024 },
+          { name: 'large.png', type: 'image/png', size: MAX_BRAND_ASSET_BYTES + 1024 * 1024 },
           logoSlot,
           MAX_BRAND_TOTAL_BYTES - 32 * 1024
         )
-      ).toMatch(/512 KiB/);
+      ).toBeNull();
+      expect(
+        validateAssetFile(
+          { name: 'huge.png', type: 'image/png', size: MAX_BRAND_RAW_UPLOAD_BYTES + 1 },
+          logoSlot,
+          0
+        )
+      ).toMatch(/4 MiB/);
+      expect(
+        validateAssetFile({ name: 'empty.png', type: 'image/png', size: 0 }, logoSlot, 0)
+      ).toMatch(/empty/i);
     });
   });
 
