@@ -381,6 +381,9 @@ func TestList_FailedStartRecord_KubernetesPendingPod(t *testing.T) {
 	for _, a := range agents {
 		if a.Name == "tz-agent" && a.RunID == "run-2" {
 			found = true
+			if !a.StartFailed {
+				t.Error("heartbeat List omitted the broker-owned failed-start evidence")
+			}
 			if a.Phase != "error" {
 				t.Errorf("heartbeat List phase = %q, want error", a.Phase)
 			}

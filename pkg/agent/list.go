@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -79,6 +80,8 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 		// The runtime Phase (derived from container state) is authoritative
 		// for running/stopped reconciliation below.
 		runtimePhases[agents[i].Name] = agents[i].Phase
+		// Kubernetes leaves the phase unset for running pods until the startup gate opens.
+		runningPod := agents[i].Phase == "" && strings.EqualFold(agents[i].ContainerStatus, "running")
 		runningNames[agents[i].Name] = true
 		// A vanished-pod report (a Kubernetes pod already removed by a
 		// preemption or eviction) describes a previous generation: neither
@@ -112,9 +115,24 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 				if err := json.Unmarshal(data, &info); err == nil {
 					parsedInfo = &info
 					if terminalPhase == "" && runtimePhases[agents[i].Name] != string(state.PhaseSuspended) {
-						agents[i].Phase = info.Phase
-						agents[i].Activity = info.Activity
-						agents[i].InitRunID = info.InitRunID
+						// A runtime-confirmed running container owns its phase. A
+						// Kubernetes running pod can still be behind the startup
+						// gate, so retain its nonterminal local startup phase.
+						runtimeRunning := agents[i].Phase == string(state.PhaseRunning)
+						localPhase := state.Phase(info.Phase)
+						staleTerminal := localPhase == state.PhaseError || localPhase == state.PhaseStopped ||
+							localPhase == state.PhaseHalted || localPhase == state.PhaseSuspended
+						if !runtimeRunning && !(runningPod && staleTerminal) {
+							agents[i].Phase = info.Phase
+						} else if runningPod {
+							agents[i].Phase = string(state.PhaseRunning)
+						}
+						if !(staleTerminal && (runtimeRunning || runningPod)) {
+							agents[i].Activity = info.Activity
+							agents[i].InitRunID = info.InitRunID
+						} else {
+							info.Detail = nil
+						}
 					}
 					if agents[i].Template == "" {
 						agents[i].Template = info.Template
@@ -162,7 +180,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			// from project settings), so this must never feed a delete,
 			// cleanup or ownership decision. Any refusal, error or invalid
 			// record means no overlay.
-			if rp := runtimePhases[agents[i].Name]; rp != string(state.PhaseRunning) &&
+			if rp := runtimePhases[agents[i].Name]; rp != string(state.PhaseRunning) && !runningPod &&
 				agents[i].RunID != "" && agents[i].Phase != "deleted" {
 				t := RunOwnerTarget{
 					ProjectPath:  agents[i].ProjectPath,
@@ -173,6 +191,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 					agents[i].Phase = string(state.PhaseError)
 					agents[i].Activity = ""
 					startFailed = true
+					agents[i].StartFailed = true
 				}
 			}
 
@@ -365,6 +384,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 						agentEntry.Phase = string(state.PhaseError)
 						agentEntry.Activity = ""
 						agentEntry.ProvisionedOnly = false
+						agentEntry.StartFailed = true
 					}
 				}
 

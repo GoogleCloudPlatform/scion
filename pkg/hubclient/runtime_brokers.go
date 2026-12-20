@@ -500,6 +500,7 @@ type AgentHeartbeat struct {
 	Profile         string `json:"profile,omitempty"`     // Settings profile used
 	ExitCode        *int   `json:"exitCode,omitempty"`    // Structured exit code from runtime (nil = unknown)
 	ExitReason      string `json:"exitReason,omitempty"`  // Terminal reason (see state.ExitReason), e.g. "crashed", "preempted", "oom_killed"
+	StartFailed     bool   `json:"startFailed,omitempty"` // Broker-owned failed-start record for this entry
 	// Template, HarnessConfig, HarnessConfigSource, Image and Runtime are
 	// the agent config the runtime resolved for the listed entry (its
 	// labels), the same values a synchronous dispatch answer carries. The

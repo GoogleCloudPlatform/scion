@@ -607,6 +607,21 @@ func TestHeartbeatService_IncludesPhaseActivity(t *testing.T) {
 	}
 }
 
+func TestHeartbeatService_ForwardsFailedStartEvidence(t *testing.T) {
+	client := &mockRuntimeBrokerService{}
+	manager := &heartbeatMockManager{agents: []api.AgentInfo{{
+		Name: "failed-start", ProjectID: "project-1", Phase: "error", ContainerStatus: "Pending", StartFailed: true,
+	}}}
+	svc := NewHeartbeatService(client, "test-host", time.Hour, manager, nil, slog.Default())
+	if err := svc.ForceHeartbeat(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sent := client.getHeartbeatCalls()[0].Heartbeat.Projects[0].Agents[0]
+	if !sent.StartFailed || sent.Phase != "error" {
+		t.Fatalf("failed-start evidence lost: %+v", sent)
+	}
+}
+
 func TestHeartbeatService_DoubleStart(t *testing.T) {
 	client := &mockRuntimeBrokerService{}
 	svc := NewHeartbeatService(client, "test-host", time.Hour, nil, nil, slog.Default())

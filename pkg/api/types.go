@@ -903,6 +903,9 @@ type AgentInfo struct {
 	// than for a pod that still exists (see runtime.IsVanishedPodReport).
 	// Never serialized.
 	VanishedPodReport bool `json:"-"`
+	// StartFailed is set only from the broker-owned failed-start record.
+	// Never serialized in agent-info.json.
+	StartFailed bool `json:"-"`
 	// GCPIdentity is the GCP identity the Hub applied to the agent. Set
 	// only for agents listed through a Hub; nil when none is recorded.
 	GCPIdentity *AgentGCPIdentity `json:"gcpIdentity,omitempty"`

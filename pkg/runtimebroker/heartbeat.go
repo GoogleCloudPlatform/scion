@@ -875,6 +875,7 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 			Profile:         heartbeatAgentProfile(ag, s.flat),
 			ExitCode:        ag.ExitCode,
 			ExitReason:      ag.ExitReason,
+			StartFailed:     ag.StartFailed,
 			RuntimeTarget:   agentTargets[heartbeatAgentKey(ag)],
 			RunID:           ag.RunID,
 			AgentID:         heartbeatAgentID(ag),
