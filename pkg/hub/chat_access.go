@@ -51,19 +51,20 @@ import (
 // _capabilities field with the same helpers it uses for project
 // capabilities.
 const (
-	ChatActionRead            = "read"
-	ChatActionPost            = "post"
-	ChatActionCreateThread    = "create_thread"
-	ChatActionCreateGroup     = "create_group"
-	ChatActionRename          = "rename"
-	ChatActionDelete          = "delete"
-	ChatActionArchive         = "archive"
-	ChatActionSetDefaultAgent = "set_default_agent"
-	ChatActionAddParticipant  = "add_participant"
-	ChatActionEditOwn         = "edit_own"
-	ChatActionDeleteOwn       = "delete_own"
-	ChatActionSetEmoji        = "set_emoji"
-	ChatActionReact           = "react"
+	ChatActionRead              = "read"
+	ChatActionPost              = "post"
+	ChatActionCreateThread      = "create_thread"
+	ChatActionCreateGroup       = "create_group"
+	ChatActionRename            = "rename"
+	ChatActionDelete            = "delete"
+	ChatActionArchive           = "archive"
+	ChatActionSetDefaultAgent   = "set_default_agent"
+	ChatActionAddParticipant    = "add_participant"
+	ChatActionRemoveParticipant = "remove_participant"
+	ChatActionEditOwn           = "edit_own"
+	ChatActionDeleteOwn         = "delete_own"
+	ChatActionSetEmoji          = "set_emoji"
+	ChatActionReact             = "react"
 )
 
 // Reasons a ChatAccess gives for missing write actions.
@@ -91,6 +92,7 @@ var chatThreadWriteActions = []string{
 	ChatActionArchive,
 	ChatActionSetDefaultAgent,
 	ChatActionAddParticipant,
+	ChatActionRemoveParticipant,
 	ChatActionEditOwn,
 }
 

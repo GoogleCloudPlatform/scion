@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -453,6 +454,16 @@ func (s *Server) handleConversationRoutes(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if rest, ok := strings.CutPrefix(action, "participants/"); ok {
+		principalKind, principalID, hasID := strings.Cut(rest, "/")
+		if hasID && principalKind != "" && principalID != "" && !strings.Contains(principalID, "/") {
+			handleRemoveParticipant(s, w, r, id, principalKind, principalID)
+			return
+		}
+		NotFound(w, "Participant")
+		return
+	}
+
 	switch action {
 	case "":
 		switch r.Method {
@@ -553,11 +564,24 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request, i
 	labeled := []conversationResponse{{Conversation: *conv}}
 	s.labelListedConversations(ctx, labeled, identity.Type(), identity.ID())
 
+	var caps *ChatAccess
+	if conv.Kind == "group" && conv.ProjectID != nil && *conv.ProjectID != "" {
+		if project, projErr := s.store.GetProject(ctx, *conv.ProjectID); projErr == nil && project != nil {
+			if access, accErr := s.chatThreadAccess(ctx, identity, chatThreadRef{
+				Project:        project,
+				ConversationID: conv.ID,
+			}); accErr == nil && len(access.Actions) > 0 {
+				caps = &access
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, conversationGetResponse{
 		Conversation: *conv,
 		Participants: s.conversationParticipantViews(ctx, conv, participants),
 		DMPeer:       labeled[0].DMPeer,
 		ThreadName:   labeled[0].ThreadName,
+		Capabilities: caps,
 	})
 }
 
@@ -1432,7 +1456,167 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
+	publishConversationParticipantEvent(ctx, s, conv, req.PrincipalKind, resolvedPrincipalID, ChatParticipantActionAdded)
+
 	writeJSON(w, http.StatusCreated, participant)
+}
+
+// handleRemoveParticipant handles
+// DELETE /api/v1/conversations/{id}/participants/{principalKind}/{principalId}.
+func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, id, principalKind, principalID string) {
+	if r.Method != http.MethodDelete {
+		MethodNotAllowed(w, http.MethodDelete)
+		return
+	}
+
+	ctx := r.Context()
+	// 1. Authenticated user principals only (agents get 403).
+	user := GetUserIdentityFromContext(ctx)
+	if user == nil {
+		Forbidden(w)
+		return
+	}
+	// 2. Credential check.
+	cls, token, ok := requireInboxCredential(w, r)
+	if !ok {
+		return
+	}
+
+	// 3. Caller must be an active participant of the conversation.
+	isParticipant, err := isConversationParticipant(ctx, s.store, id, user.Type(), user.ID())
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if !isParticipant {
+		logReferenceRefused(ctx, logging.RequestPath(r), "caller is not a participant of the conversation", user)
+		NotFound(w, "Conversation")
+		return
+	}
+
+	// 4. Load conversation and reject direct conversations.
+	conv, err := s.store.GetConversation(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Conversation")
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if conv.Kind == "direct" {
+		BadRequest(w, "cannot remove participants from a direct conversation")
+		return
+	}
+
+	// 5. Scoped UAT requires inbox:write for the conversation's project.
+	if cls == inboxCredentialToken && !s.authorizeTokenConversation(w, r, token, permInboxWrite, conv) {
+		return
+	}
+	// 6. Project read check (answers 404 Conversation on deny).
+	if !s.authorizeGroupConversationReadAsNotFound(w, r, conv) {
+		return
+	}
+	// 7. Chat write action check (project.chat_post via chatThreadAccess).
+	if !s.requireChatConversationAction(w, r, conv, ChatActionRemoveParticipant) {
+		return
+	}
+
+	// 8. Target validation runs only after all conversation authz checks pass.
+	if principalKind != "agent" {
+		BadRequest(w, "only agent participants can be removed")
+		return
+	}
+	resolvedPrincipalID := strings.TrimSpace(principalID)
+	if resolvedPrincipalID == "" {
+		BadRequest(w, "principalId is required")
+		return
+	}
+	if conv.ProjectID != nil && *conv.ProjectID != "" {
+		projectID := *conv.ProjectID
+		if agent, err := s.store.GetAgent(ctx, resolvedPrincipalID); err == nil && agent != nil {
+			if agent.ProjectID != projectID {
+				writeError(w, http.StatusNotFound, "not_found", "participant not found", nil)
+				return
+			}
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeErrorFromErr(w, err, "")
+			return
+		} else {
+			if bySlug, slugErr := s.store.GetAgentBySlug(ctx, projectID, resolvedPrincipalID); slugErr == nil && bySlug != nil && bySlug.ProjectID == projectID {
+				resolvedPrincipalID = bySlug.ID
+			} else if slugErr != nil && !errors.Is(slugErr, store.ErrNotFound) {
+				writeErrorFromErr(w, slugErr, "")
+				return
+			}
+		}
+	}
+
+	// Verify target is an active participant before clearing default_agent so
+	// unknown, cross-project, or already-removed targets never mutate state.
+	targetActive, err := isConversationParticipant(ctx, s.store, id, "agent", resolvedPrincipalID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if !targetActive {
+		writeError(w, http.StatusNotFound, "not_found", "participant not found", nil)
+		return
+	}
+
+	// Clear default_agent before soft-deleting the participant so a store fault
+	// while clearing default_agent leaves the participant active and retryable.
+	if conv.DefaultAgentID != nil && *conv.DefaultAgentID == resolvedPrincipalID {
+		if err := s.setGroupDefaultAgent(ctx, conv, nil); err != nil {
+			slog.ErrorContext(ctx, "handleRemoveParticipant: failed to clear default agent",
+				"conversationID", id, "agentID", resolvedPrincipalID, "error", err)
+			writeErrorFromErr(w, err, "")
+			return
+		}
+	}
+
+	// 9. Soft-remove the participant.
+	if err := s.store.RemoveParticipant(ctx, id, "agent", resolvedPrincipalID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "participant not found", nil)
+			return
+		}
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	publishConversationParticipantEvent(ctx, s, conv, "agent", resolvedPrincipalID, ChatParticipantActionRemoved)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func publishConversationParticipantEvent(ctx context.Context, s *Server, conv *store.Conversation, principalKind, principalID, action string) {
+	if conv == nil || conv.Kind != "group" {
+		return
+	}
+	var projectID string
+	if conv.ProjectID != nil {
+		projectID = *conv.ProjectID
+	}
+	var topicKey string
+	if refProjectID, topicID, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil {
+		if projectID == "" {
+			projectID = refProjectID
+		}
+		topicKey = topicID
+	}
+	if projectID == "" {
+		return
+	}
+	evt := ChatParticipantEvent{
+		ConversationID: conv.ID,
+		ProjectID:      projectID,
+		TopicKey:       topicKey,
+		PrincipalKind:  principalKind,
+		PrincipalID:    principalID,
+		Action:         action,
+	}
+	s.events.PublishChatParticipantEvent(ctx, projectID, evt)
 }
 
 type participantResolveError struct {
@@ -1714,8 +1898,10 @@ func (s *Server) handleLeaveConversation(w http.ResponseWriter, r *http.Request,
 	}
 
 	// A token needs inbox:write for the conversation's project.
+	var conv *store.Conversation
 	if cls == inboxCredentialToken {
-		conv, err := s.store.GetConversation(ctx, id)
+		var err error
+		conv, err = s.store.GetConversation(ctx, id)
 		if err != nil {
 			writeStoreErr(w, err, "Conversation")
 			return
@@ -1733,6 +1919,13 @@ func (s *Server) handleLeaveConversation(w http.ResponseWriter, r *http.Request,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+
+	if conv == nil {
+		if loaded, loadErr := s.store.GetConversation(ctx, id); loadErr == nil {
+			conv = loaded
+		}
+	}
+	publishConversationParticipantEvent(ctx, s, conv, identity.Type(), identity.ID(), ChatParticipantActionLeft)
 
 	w.WriteHeader(http.StatusNoContent)
 }

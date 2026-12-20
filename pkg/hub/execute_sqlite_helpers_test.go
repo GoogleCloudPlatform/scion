@@ -295,6 +295,9 @@ func (e *agentKeysEventSpy) PublishChatTopicEvent(_ context.Context, _ string, _
 func (e *agentKeysEventSpy) PublishChatThreadGroupEvent(_ context.Context, _ string, _ string, _ ThreadGroupResponse) {
 	e.record("PublishChatThreadGroupEvent")
 }
+func (e *agentKeysEventSpy) PublishChatParticipantEvent(_ context.Context, _ string, _ ChatParticipantEvent) {
+	e.record("PublishChatParticipantEvent")
+}
 func (e *agentKeysEventSpy) PublishChatReadStateEvent(_ context.Context, _, _, _ string) {
 	e.record("PublishChatReadStateEvent")
 }

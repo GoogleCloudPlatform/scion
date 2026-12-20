@@ -45,6 +45,7 @@ type conversationGetResponse struct {
 	Participants []conversationParticipantView `json:"participants,omitempty"`
 	DMPeer       *conversationPeer             `json:"dmPeer,omitempty"`
 	ThreadName   string                        `json:"threadName,omitempty"`
+	Capabilities *ChatAccess                   `json:"_capabilities,omitempty"`
 }
 
 // conversationModeProject returns the project whose agents' message modes
