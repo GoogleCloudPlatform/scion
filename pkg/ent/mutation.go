@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -204,6 +205,7 @@ const (
 	TypeAllowListEntry                = "AllowListEntry"
 	TypeApiKey                        = "ApiKey"
 	TypeAppSnapshot                   = "AppSnapshot"
+	TypeAvatarPack                    = "AvatarPack"
 	TypeBrokerDispatch                = "BrokerDispatch"
 	TypeBrokerJoinToken               = "BrokerJoinToken"
 	TypeBrokerReportedRun             = "BrokerReportedRun"
@@ -32993,6 +32995,1101 @@ func (m *AppSnapshotMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *AppSnapshotMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown AppSnapshot edge %s", name)
+}
+
+// AvatarPackMutation represents an operation that mutates the AvatarPack nodes in the graph.
+type AvatarPackMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	pack_id           *string
+	content_version   *string
+	format_version    *int
+	addformat_version *int
+	kind              *string
+	display_name      *string
+	author            *string
+	license           *string
+	description       *string
+	content_hash      *string
+	manifest_json     *string
+	created_by        *string
+	created_at        *time.Time
+	updated_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*AvatarPack, error)
+	predicates        []predicate.AvatarPack
+}
+
+var _ ent.Mutation = (*AvatarPackMutation)(nil)
+
+// avatarpackOption allows management of the mutation configuration using functional options.
+type avatarpackOption func(*AvatarPackMutation)
+
+// newAvatarPackMutation creates new mutation for the AvatarPack entity.
+func newAvatarPackMutation(c config, op Op, opts ...avatarpackOption) *AvatarPackMutation {
+	m := &AvatarPackMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeAvatarPack,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withAvatarPackID sets the ID field of the mutation.
+func withAvatarPackID(id uuid.UUID) avatarpackOption {
+	return func(m *AvatarPackMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *AvatarPack
+		)
+		m.oldValue = func(ctx context.Context) (*AvatarPack, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().AvatarPack.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withAvatarPack sets the old AvatarPack of the mutation.
+func withAvatarPack(node *AvatarPack) avatarpackOption {
+	return func(m *AvatarPackMutation) {
+		m.oldValue = func(context.Context) (*AvatarPack, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m AvatarPackMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m AvatarPackMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of AvatarPack entities.
+func (m *AvatarPackMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *AvatarPackMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *AvatarPackMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().AvatarPack.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetPackID sets the "pack_id" field.
+func (m *AvatarPackMutation) SetPackID(s string) {
+	m.pack_id = &s
+}
+
+// PackID returns the value of the "pack_id" field in the mutation.
+func (m *AvatarPackMutation) PackID() (r string, exists bool) {
+	v := m.pack_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPackID returns the old "pack_id" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldPackID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPackID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPackID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPackID: %w", err)
+	}
+	return oldValue.PackID, nil
+}
+
+// ResetPackID resets all changes to the "pack_id" field.
+func (m *AvatarPackMutation) ResetPackID() {
+	m.pack_id = nil
+}
+
+// SetContentVersion sets the "content_version" field.
+func (m *AvatarPackMutation) SetContentVersion(s string) {
+	m.content_version = &s
+}
+
+// ContentVersion returns the value of the "content_version" field in the mutation.
+func (m *AvatarPackMutation) ContentVersion() (r string, exists bool) {
+	v := m.content_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentVersion returns the old "content_version" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldContentVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentVersion: %w", err)
+	}
+	return oldValue.ContentVersion, nil
+}
+
+// ResetContentVersion resets all changes to the "content_version" field.
+func (m *AvatarPackMutation) ResetContentVersion() {
+	m.content_version = nil
+}
+
+// SetFormatVersion sets the "format_version" field.
+func (m *AvatarPackMutation) SetFormatVersion(i int) {
+	m.format_version = &i
+	m.addformat_version = nil
+}
+
+// FormatVersion returns the value of the "format_version" field in the mutation.
+func (m *AvatarPackMutation) FormatVersion() (r int, exists bool) {
+	v := m.format_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFormatVersion returns the old "format_version" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldFormatVersion(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFormatVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFormatVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFormatVersion: %w", err)
+	}
+	return oldValue.FormatVersion, nil
+}
+
+// AddFormatVersion adds i to the "format_version" field.
+func (m *AvatarPackMutation) AddFormatVersion(i int) {
+	if m.addformat_version != nil {
+		*m.addformat_version += i
+	} else {
+		m.addformat_version = &i
+	}
+}
+
+// AddedFormatVersion returns the value that was added to the "format_version" field in this mutation.
+func (m *AvatarPackMutation) AddedFormatVersion() (r int, exists bool) {
+	v := m.addformat_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetFormatVersion resets all changes to the "format_version" field.
+func (m *AvatarPackMutation) ResetFormatVersion() {
+	m.format_version = nil
+	m.addformat_version = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *AvatarPackMutation) SetKind(s string) {
+	m.kind = &s
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *AvatarPackMutation) Kind() (r string, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *AvatarPackMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *AvatarPackMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *AvatarPackMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldDisplayName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *AvatarPackMutation) ResetDisplayName() {
+	m.display_name = nil
+}
+
+// SetAuthor sets the "author" field.
+func (m *AvatarPackMutation) SetAuthor(s string) {
+	m.author = &s
+}
+
+// Author returns the value of the "author" field in the mutation.
+func (m *AvatarPackMutation) Author() (r string, exists bool) {
+	v := m.author
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAuthor returns the old "author" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldAuthor(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAuthor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAuthor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAuthor: %w", err)
+	}
+	return oldValue.Author, nil
+}
+
+// ClearAuthor clears the value of the "author" field.
+func (m *AvatarPackMutation) ClearAuthor() {
+	m.author = nil
+	m.clearedFields[avatarpack.FieldAuthor] = struct{}{}
+}
+
+// AuthorCleared returns if the "author" field was cleared in this mutation.
+func (m *AvatarPackMutation) AuthorCleared() bool {
+	_, ok := m.clearedFields[avatarpack.FieldAuthor]
+	return ok
+}
+
+// ResetAuthor resets all changes to the "author" field.
+func (m *AvatarPackMutation) ResetAuthor() {
+	m.author = nil
+	delete(m.clearedFields, avatarpack.FieldAuthor)
+}
+
+// SetLicense sets the "license" field.
+func (m *AvatarPackMutation) SetLicense(s string) {
+	m.license = &s
+}
+
+// License returns the value of the "license" field in the mutation.
+func (m *AvatarPackMutation) License() (r string, exists bool) {
+	v := m.license
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLicense returns the old "license" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldLicense(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLicense is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLicense requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLicense: %w", err)
+	}
+	return oldValue.License, nil
+}
+
+// ClearLicense clears the value of the "license" field.
+func (m *AvatarPackMutation) ClearLicense() {
+	m.license = nil
+	m.clearedFields[avatarpack.FieldLicense] = struct{}{}
+}
+
+// LicenseCleared returns if the "license" field was cleared in this mutation.
+func (m *AvatarPackMutation) LicenseCleared() bool {
+	_, ok := m.clearedFields[avatarpack.FieldLicense]
+	return ok
+}
+
+// ResetLicense resets all changes to the "license" field.
+func (m *AvatarPackMutation) ResetLicense() {
+	m.license = nil
+	delete(m.clearedFields, avatarpack.FieldLicense)
+}
+
+// SetDescription sets the "description" field.
+func (m *AvatarPackMutation) SetDescription(s string) {
+	m.description = &s
+}
+
+// Description returns the value of the "description" field in the mutation.
+func (m *AvatarPackMutation) Description() (r string, exists bool) {
+	v := m.description
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDescription returns the old "description" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldDescription(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDescription is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDescription requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDescription: %w", err)
+	}
+	return oldValue.Description, nil
+}
+
+// ClearDescription clears the value of the "description" field.
+func (m *AvatarPackMutation) ClearDescription() {
+	m.description = nil
+	m.clearedFields[avatarpack.FieldDescription] = struct{}{}
+}
+
+// DescriptionCleared returns if the "description" field was cleared in this mutation.
+func (m *AvatarPackMutation) DescriptionCleared() bool {
+	_, ok := m.clearedFields[avatarpack.FieldDescription]
+	return ok
+}
+
+// ResetDescription resets all changes to the "description" field.
+func (m *AvatarPackMutation) ResetDescription() {
+	m.description = nil
+	delete(m.clearedFields, avatarpack.FieldDescription)
+}
+
+// SetContentHash sets the "content_hash" field.
+func (m *AvatarPackMutation) SetContentHash(s string) {
+	m.content_hash = &s
+}
+
+// ContentHash returns the value of the "content_hash" field in the mutation.
+func (m *AvatarPackMutation) ContentHash() (r string, exists bool) {
+	v := m.content_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentHash returns the old "content_hash" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldContentHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentHash: %w", err)
+	}
+	return oldValue.ContentHash, nil
+}
+
+// ResetContentHash resets all changes to the "content_hash" field.
+func (m *AvatarPackMutation) ResetContentHash() {
+	m.content_hash = nil
+}
+
+// SetManifestJSON sets the "manifest_json" field.
+func (m *AvatarPackMutation) SetManifestJSON(s string) {
+	m.manifest_json = &s
+}
+
+// ManifestJSON returns the value of the "manifest_json" field in the mutation.
+func (m *AvatarPackMutation) ManifestJSON() (r string, exists bool) {
+	v := m.manifest_json
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManifestJSON returns the old "manifest_json" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldManifestJSON(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManifestJSON is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManifestJSON requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManifestJSON: %w", err)
+	}
+	return oldValue.ManifestJSON, nil
+}
+
+// ResetManifestJSON resets all changes to the "manifest_json" field.
+func (m *AvatarPackMutation) ResetManifestJSON() {
+	m.manifest_json = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *AvatarPackMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *AvatarPackMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ClearCreatedBy clears the value of the "created_by" field.
+func (m *AvatarPackMutation) ClearCreatedBy() {
+	m.created_by = nil
+	m.clearedFields[avatarpack.FieldCreatedBy] = struct{}{}
+}
+
+// CreatedByCleared returns if the "created_by" field was cleared in this mutation.
+func (m *AvatarPackMutation) CreatedByCleared() bool {
+	_, ok := m.clearedFields[avatarpack.FieldCreatedBy]
+	return ok
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *AvatarPackMutation) ResetCreatedBy() {
+	m.created_by = nil
+	delete(m.clearedFields, avatarpack.FieldCreatedBy)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *AvatarPackMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *AvatarPackMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *AvatarPackMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *AvatarPackMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *AvatarPackMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the AvatarPack entity.
+// If the AvatarPack object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AvatarPackMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *AvatarPackMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the AvatarPackMutation builder.
+func (m *AvatarPackMutation) Where(ps ...predicate.AvatarPack) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the AvatarPackMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *AvatarPackMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.AvatarPack, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *AvatarPackMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *AvatarPackMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (AvatarPack).
+func (m *AvatarPackMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *AvatarPackMutation) Fields() []string {
+	fields := make([]string, 0, 13)
+	if m.pack_id != nil {
+		fields = append(fields, avatarpack.FieldPackID)
+	}
+	if m.content_version != nil {
+		fields = append(fields, avatarpack.FieldContentVersion)
+	}
+	if m.format_version != nil {
+		fields = append(fields, avatarpack.FieldFormatVersion)
+	}
+	if m.kind != nil {
+		fields = append(fields, avatarpack.FieldKind)
+	}
+	if m.display_name != nil {
+		fields = append(fields, avatarpack.FieldDisplayName)
+	}
+	if m.author != nil {
+		fields = append(fields, avatarpack.FieldAuthor)
+	}
+	if m.license != nil {
+		fields = append(fields, avatarpack.FieldLicense)
+	}
+	if m.description != nil {
+		fields = append(fields, avatarpack.FieldDescription)
+	}
+	if m.content_hash != nil {
+		fields = append(fields, avatarpack.FieldContentHash)
+	}
+	if m.manifest_json != nil {
+		fields = append(fields, avatarpack.FieldManifestJSON)
+	}
+	if m.created_by != nil {
+		fields = append(fields, avatarpack.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, avatarpack.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, avatarpack.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *AvatarPackMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case avatarpack.FieldPackID:
+		return m.PackID()
+	case avatarpack.FieldContentVersion:
+		return m.ContentVersion()
+	case avatarpack.FieldFormatVersion:
+		return m.FormatVersion()
+	case avatarpack.FieldKind:
+		return m.Kind()
+	case avatarpack.FieldDisplayName:
+		return m.DisplayName()
+	case avatarpack.FieldAuthor:
+		return m.Author()
+	case avatarpack.FieldLicense:
+		return m.License()
+	case avatarpack.FieldDescription:
+		return m.Description()
+	case avatarpack.FieldContentHash:
+		return m.ContentHash()
+	case avatarpack.FieldManifestJSON:
+		return m.ManifestJSON()
+	case avatarpack.FieldCreatedBy:
+		return m.CreatedBy()
+	case avatarpack.FieldCreatedAt:
+		return m.CreatedAt()
+	case avatarpack.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *AvatarPackMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case avatarpack.FieldPackID:
+		return m.OldPackID(ctx)
+	case avatarpack.FieldContentVersion:
+		return m.OldContentVersion(ctx)
+	case avatarpack.FieldFormatVersion:
+		return m.OldFormatVersion(ctx)
+	case avatarpack.FieldKind:
+		return m.OldKind(ctx)
+	case avatarpack.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case avatarpack.FieldAuthor:
+		return m.OldAuthor(ctx)
+	case avatarpack.FieldLicense:
+		return m.OldLicense(ctx)
+	case avatarpack.FieldDescription:
+		return m.OldDescription(ctx)
+	case avatarpack.FieldContentHash:
+		return m.OldContentHash(ctx)
+	case avatarpack.FieldManifestJSON:
+		return m.OldManifestJSON(ctx)
+	case avatarpack.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case avatarpack.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case avatarpack.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown AvatarPack field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AvatarPackMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case avatarpack.FieldPackID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPackID(v)
+		return nil
+	case avatarpack.FieldContentVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentVersion(v)
+		return nil
+	case avatarpack.FieldFormatVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFormatVersion(v)
+		return nil
+	case avatarpack.FieldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case avatarpack.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case avatarpack.FieldAuthor:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAuthor(v)
+		return nil
+	case avatarpack.FieldLicense:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLicense(v)
+		return nil
+	case avatarpack.FieldDescription:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDescription(v)
+		return nil
+	case avatarpack.FieldContentHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentHash(v)
+		return nil
+	case avatarpack.FieldManifestJSON:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManifestJSON(v)
+		return nil
+	case avatarpack.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case avatarpack.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case avatarpack.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AvatarPack field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *AvatarPackMutation) AddedFields() []string {
+	var fields []string
+	if m.addformat_version != nil {
+		fields = append(fields, avatarpack.FieldFormatVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *AvatarPackMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case avatarpack.FieldFormatVersion:
+		return m.AddedFormatVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *AvatarPackMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case avatarpack.FieldFormatVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddFormatVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown AvatarPack numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *AvatarPackMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(avatarpack.FieldAuthor) {
+		fields = append(fields, avatarpack.FieldAuthor)
+	}
+	if m.FieldCleared(avatarpack.FieldLicense) {
+		fields = append(fields, avatarpack.FieldLicense)
+	}
+	if m.FieldCleared(avatarpack.FieldDescription) {
+		fields = append(fields, avatarpack.FieldDescription)
+	}
+	if m.FieldCleared(avatarpack.FieldCreatedBy) {
+		fields = append(fields, avatarpack.FieldCreatedBy)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *AvatarPackMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *AvatarPackMutation) ClearField(name string) error {
+	switch name {
+	case avatarpack.FieldAuthor:
+		m.ClearAuthor()
+		return nil
+	case avatarpack.FieldLicense:
+		m.ClearLicense()
+		return nil
+	case avatarpack.FieldDescription:
+		m.ClearDescription()
+		return nil
+	case avatarpack.FieldCreatedBy:
+		m.ClearCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown AvatarPack nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *AvatarPackMutation) ResetField(name string) error {
+	switch name {
+	case avatarpack.FieldPackID:
+		m.ResetPackID()
+		return nil
+	case avatarpack.FieldContentVersion:
+		m.ResetContentVersion()
+		return nil
+	case avatarpack.FieldFormatVersion:
+		m.ResetFormatVersion()
+		return nil
+	case avatarpack.FieldKind:
+		m.ResetKind()
+		return nil
+	case avatarpack.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case avatarpack.FieldAuthor:
+		m.ResetAuthor()
+		return nil
+	case avatarpack.FieldLicense:
+		m.ResetLicense()
+		return nil
+	case avatarpack.FieldDescription:
+		m.ResetDescription()
+		return nil
+	case avatarpack.FieldContentHash:
+		m.ResetContentHash()
+		return nil
+	case avatarpack.FieldManifestJSON:
+		m.ResetManifestJSON()
+		return nil
+	case avatarpack.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case avatarpack.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case avatarpack.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown AvatarPack field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *AvatarPackMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *AvatarPackMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *AvatarPackMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *AvatarPackMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *AvatarPackMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *AvatarPackMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *AvatarPackMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown AvatarPack unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *AvatarPackMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown AvatarPack edge %s", name)
 }
 
 // BrokerDispatchMutation represents an operation that mutates the BrokerDispatch nodes in the graph.

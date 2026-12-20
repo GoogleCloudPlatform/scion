@@ -130,6 +130,15 @@ func IsValidBrandSlot(slot string) bool {
 	}
 }
 
+// agentAvatarPackSlugRe permits lowercase ASCII pack identifiers matching the
+// portable avatar pack manifest format (1..64 chars, starting with [a-z0-9]).
+var agentAvatarPackSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// IsValidAgentAvatarPackSlug reports whether s is a valid avatar pack slug.
+func IsValidAgentAvatarPackSlug(s string) bool {
+	return agentAvatarPackSlugRe.MatchString(s)
+}
+
 // googleFontFamilyRe permits only ASCII alphanumeric characters, internal
 // spaces, and hyphens (1..64 chars, starting with alphanumeric and not ending
 // in whitespace). Rejects leading/trailing whitespace, quotes, semicolons,
@@ -660,13 +669,16 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 
 	agentAvatars := AgentAvatarsOff
 	if cfg.AgentAvatars != "" {
-		switch cfg.AgentAvatars {
-		case AgentAvatarsOff, AgentAvatarsMix, AgentAvatarsPocketBots:
+		switch {
+		case cfg.AgentAvatars == AgentAvatarsOff ||
+			cfg.AgentAvatars == AgentAvatarsMix ||
+			cfg.AgentAvatars == AgentAvatarsPocketBots ||
+			IsValidAgentAvatarPackSlug(cfg.AgentAvatars):
 			agentAvatars = cfg.AgentAvatars
 		default:
 			errs = append(errs, ValidationError{
 				Path:    BrandingSectionKey + ".agent_avatars",
-				Message: fmt.Sprintf("must be %q, %q, or %q", AgentAvatarsOff, AgentAvatarsPocketBots, AgentAvatarsMix),
+				Message: fmt.Sprintf("must be %q, %q, %q, or a valid installed pack slug ([a-z0-9][a-z0-9-]{0,63})", AgentAvatarsOff, AgentAvatarsPocketBots, AgentAvatarsMix),
 			})
 		}
 	}

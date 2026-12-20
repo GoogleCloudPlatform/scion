@@ -1034,6 +1034,46 @@ var (
 			},
 		},
 	}
+	// AvatarPacksColumns holds the columns for the "avatar_packs" table.
+	AvatarPacksColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "pack_id", Type: field.TypeString},
+		{Name: "content_version", Type: field.TypeString},
+		{Name: "format_version", Type: field.TypeInt, Default: 1},
+		{Name: "kind", Type: field.TypeString, Default: "family"},
+		{Name: "display_name", Type: field.TypeString},
+		{Name: "author", Type: field.TypeString, Nullable: true},
+		{Name: "license", Type: field.TypeString, Nullable: true},
+		{Name: "description", Type: field.TypeString, Nullable: true},
+		{Name: "content_hash", Type: field.TypeString},
+		{Name: "manifest_json", Type: field.TypeString, Size: 2147483647},
+		{Name: "created_by", Type: field.TypeString, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// AvatarPacksTable holds the schema information for the "avatar_packs" table.
+	AvatarPacksTable = &schema.Table{
+		Name:       "avatar_packs",
+		Columns:    AvatarPacksColumns,
+		PrimaryKey: []*schema.Column{AvatarPacksColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "avatarpack_pack_id_content_version",
+				Unique:  true,
+				Columns: []*schema.Column{AvatarPacksColumns[1], AvatarPacksColumns[2]},
+			},
+			{
+				Name:    "avatarpack_pack_id",
+				Unique:  false,
+				Columns: []*schema.Column{AvatarPacksColumns[1]},
+			},
+			{
+				Name:    "avatarpack_kind",
+				Unique:  false,
+				Columns: []*schema.Column{AvatarPacksColumns[4]},
+			},
+		},
+	}
 	// BrokerDispatchColumns holds the columns for the "broker_dispatch" table.
 	BrokerDispatchColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6498,6 +6538,7 @@ var (
 		AllowListTable,
 		APIKeysTable,
 		AppSnapshotsTable,
+		AvatarPacksTable,
 		BrokerDispatchTable,
 		BrokerJoinTokensTable,
 		BrokerReportedRunsTable,

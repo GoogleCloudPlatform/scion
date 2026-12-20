@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -220,6 +221,8 @@ type Client struct {
 	ApiKey *ApiKeyClient
 	// AppSnapshot is the client for interacting with the AppSnapshot builders.
 	AppSnapshot *AppSnapshotClient
+	// AvatarPack is the client for interacting with the AvatarPack builders.
+	AvatarPack *AvatarPackClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
 	BrokerDispatch *BrokerDispatchClient
 	// BrokerJoinToken is the client for interacting with the BrokerJoinToken builders.
@@ -515,6 +518,7 @@ func (c *Client) init() {
 	c.AllowListEntry = NewAllowListEntryClient(c.config)
 	c.ApiKey = NewApiKeyClient(c.config)
 	c.AppSnapshot = NewAppSnapshotClient(c.config)
+	c.AvatarPack = NewAvatarPackClient(c.config)
 	c.BrokerDispatch = NewBrokerDispatchClient(c.config)
 	c.BrokerJoinToken = NewBrokerJoinTokenClient(c.config)
 	c.BrokerReportedRun = NewBrokerReportedRunClient(c.config)
@@ -760,6 +764,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -932,6 +937,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
 		BrokerReportedRun:             NewBrokerReportedRunClient(cfg),
@@ -1098,19 +1104,20 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
 		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
-		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
-		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerProjectSource,
-		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
-		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
-		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
-		c.DelegatePendingReply, c.DelegationAdoption, c.DelegationEdge,
-		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
-		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
-		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
-		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
+		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
+		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
+		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
+		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
+		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
+		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
+		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
+		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
+		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
 		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
 		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
@@ -1150,19 +1157,20 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
 		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
-		c.AppSnapshot, c.BrokerDispatch, c.BrokerJoinToken, c.BrokerReportedRun,
-		c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory, c.ChatLinkCode,
-		c.ChatRetentionCursor, c.ChatRetentionRun, c.ChatTriggerProjectSource,
-		c.CommandRequest, c.CommandRun, c.ConduitPrincipalEpoch, c.ConduitSession,
-		c.Conversation, c.ConversationParticipant, c.Decision, c.DecisionAnswer,
-		c.DecisionFacetEntry, c.DecisionKeyCounter, c.DecisionRetentionRun,
-		c.DelegatePendingReply, c.DelegationAdoption, c.DelegationEdge,
-		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
-		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
-		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
-		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
+		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
+		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
+		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
+		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
+		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
+		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
+		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
+		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
+		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
+		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
+		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
 		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
 		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
@@ -1239,6 +1247,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ApiKey.mutate(ctx, m)
 	case *AppSnapshotMutation:
 		return c.AppSnapshot.mutate(ctx, m)
+	case *AvatarPackMutation:
+		return c.AvatarPack.mutate(ctx, m)
 	case *BrokerDispatchMutation:
 		return c.BrokerDispatch.mutate(ctx, m)
 	case *BrokerJoinTokenMutation:
@@ -4605,6 +4615,139 @@ func (c *AppSnapshotClient) mutate(ctx context.Context, m *AppSnapshotMutation) 
 		return (&AppSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown AppSnapshot mutation op: %q", m.Op())
+	}
+}
+
+// AvatarPackClient is a client for the AvatarPack schema.
+type AvatarPackClient struct {
+	config
+}
+
+// NewAvatarPackClient returns a client for the AvatarPack from the given config.
+func NewAvatarPackClient(c config) *AvatarPackClient {
+	return &AvatarPackClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `avatarpack.Hooks(f(g(h())))`.
+func (c *AvatarPackClient) Use(hooks ...Hook) {
+	c.hooks.AvatarPack = append(c.hooks.AvatarPack, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `avatarpack.Intercept(f(g(h())))`.
+func (c *AvatarPackClient) Intercept(interceptors ...Interceptor) {
+	c.inters.AvatarPack = append(c.inters.AvatarPack, interceptors...)
+}
+
+// Create returns a builder for creating a AvatarPack entity.
+func (c *AvatarPackClient) Create() *AvatarPackCreate {
+	mutation := newAvatarPackMutation(c.config, OpCreate)
+	return &AvatarPackCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of AvatarPack entities.
+func (c *AvatarPackClient) CreateBulk(builders ...*AvatarPackCreate) *AvatarPackCreateBulk {
+	return &AvatarPackCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *AvatarPackClient) MapCreateBulk(slice any, setFunc func(*AvatarPackCreate, int)) *AvatarPackCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &AvatarPackCreateBulk{err: fmt.Errorf("calling to AvatarPackClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*AvatarPackCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &AvatarPackCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for AvatarPack.
+func (c *AvatarPackClient) Update() *AvatarPackUpdate {
+	mutation := newAvatarPackMutation(c.config, OpUpdate)
+	return &AvatarPackUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *AvatarPackClient) UpdateOne(_m *AvatarPack) *AvatarPackUpdateOne {
+	mutation := newAvatarPackMutation(c.config, OpUpdateOne, withAvatarPack(_m))
+	return &AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *AvatarPackClient) UpdateOneID(id uuid.UUID) *AvatarPackUpdateOne {
+	mutation := newAvatarPackMutation(c.config, OpUpdateOne, withAvatarPackID(id))
+	return &AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for AvatarPack.
+func (c *AvatarPackClient) Delete() *AvatarPackDelete {
+	mutation := newAvatarPackMutation(c.config, OpDelete)
+	return &AvatarPackDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *AvatarPackClient) DeleteOne(_m *AvatarPack) *AvatarPackDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *AvatarPackClient) DeleteOneID(id uuid.UUID) *AvatarPackDeleteOne {
+	builder := c.Delete().Where(avatarpack.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &AvatarPackDeleteOne{builder}
+}
+
+// Query returns a query builder for AvatarPack.
+func (c *AvatarPackClient) Query() *AvatarPackQuery {
+	return &AvatarPackQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeAvatarPack},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a AvatarPack entity by its id.
+func (c *AvatarPackClient) Get(ctx context.Context, id uuid.UUID) (*AvatarPack, error) {
+	return c.Query().Where(avatarpack.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *AvatarPackClient) GetX(ctx context.Context, id uuid.UUID) *AvatarPack {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *AvatarPackClient) Hooks() []Hook {
+	return c.hooks.AvatarPack
+}
+
+// Interceptors returns the client interceptors.
+func (c *AvatarPackClient) Interceptors() []Interceptor {
+	return c.inters.AvatarPack
+}
+
+func (c *AvatarPackClient) mutate(ctx context.Context, m *AvatarPackMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&AvatarPackCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&AvatarPackUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&AvatarPackUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&AvatarPackDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown AvatarPack mutation op: %q", m.Op())
 	}
 }
 
@@ -22855,12 +22998,12 @@ type (
 		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
 		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerProjectSource,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
 		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
@@ -22895,12 +23038,12 @@ type (
 		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
 		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, BrokerDispatch, BrokerJoinToken,
-		BrokerReportedRun, BrokerSecret, BrokerSetting, BrokerTargetInventory,
-		ChatLinkCode, ChatRetentionCursor, ChatRetentionRun, ChatTriggerProjectSource,
-		CommandRequest, CommandRun, ConduitPrincipalEpoch, ConduitSession,
-		Conversation, ConversationParticipant, Decision, DecisionAnswer,
-		DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
+		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
+		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
+		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
+		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
+		ConduitSession, Conversation, ConversationParticipant, Decision,
+		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
 		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
 		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,

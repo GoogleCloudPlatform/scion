@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -247,6 +248,7 @@ func checkColumn(t, c string) error {
 			allowlistentry.Table:                allowlistentry.ValidColumn,
 			apikey.Table:                        apikey.ValidColumn,
 			appsnapshot.Table:                   appsnapshot.ValidColumn,
+			avatarpack.Table:                    avatarpack.ValidColumn,
 			brokerdispatch.Table:                brokerdispatch.ValidColumn,
 			brokerjointoken.Table:               brokerjointoken.ValidColumn,
 			brokerreportedrun.Table:             brokerreportedrun.ValidColumn,

@@ -273,6 +273,18 @@ func (f AppSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value,
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AppSnapshotMutation", m)
 }
 
+// The AvatarPackFunc type is an adapter to allow the use of ordinary
+// function as AvatarPack mutator.
+type AvatarPackFunc func(context.Context, *ent.AvatarPackMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AvatarPackFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.AvatarPackMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AvatarPackMutation", m)
+}
+
 // The BrokerDispatchFunc type is an adapter to allow the use of ordinary
 // function as BrokerDispatch mutator.
 type BrokerDispatchFunc func(context.Context, *ent.BrokerDispatchMutation) (ent.Value, error)

@@ -1354,6 +1354,18 @@ func Spec() []TableFixture {
 			},
 		}},
 
+		// ---- Avatar packs ----
+		{Table: "avatar_packs", Rows: []row{
+			{
+				"id": "a2b00000-0000-0000-0000-000000000001", "pack_id": "fixture-pack",
+				"content_version": "1.0.0", "format_version": 1, "kind": "family",
+				"display_name": "Fixture Pack", "author": "Scion", "license": "Apache-2.0",
+				"description": "Fixture avatar pack", "content_hash": "deadbeef",
+				"manifest_json": `{"format_version":1,"pack_id":"fixture-pack","content_version":"1.0.0"}`,
+				"created_by":    userID, "created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+
 		// ---- External identities ----
 		{Table: "external_identities", Rows: []row{
 			{ // NULL email exercises the optional/informational field

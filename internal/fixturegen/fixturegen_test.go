@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 154
+const expectedTableCount = 155
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -106,6 +106,12 @@ func TestFixtureLoadable(t *testing.T) {
 	assert.Equal(t, "pocket-bots", avatars[0].Family)
 	assert.Equal(t, "pip", avatars[0].Body)
 	assert.Equal(t, "jade", avatars[0].Palette)
+
+	packs, err := entadapter.NewAvatarPackStore(client).ListAvatarPacks(ctx)
+	require.NoError(t, err, "avatar_packs fixture row must be readable via AvatarPackStore")
+	require.Len(t, packs, 1)
+	assert.Equal(t, "fixture-pack", packs[0].PackID)
+	assert.Equal(t, "1.0.0", packs[0].ContentVersion)
 
 	identity, err := entadapter.NewExternalIdentityStore(client).GetExternalIdentity(
 		ctx, "fixture-provider", "https://issuer.fixture.example", "fixture-subject-001")

@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -1113,6 +1114,50 @@ func init() {
 	appsnapshotDescID := appsnapshotFields[0].Descriptor()
 	// appsnapshot.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	appsnapshot.IDValidator = appsnapshotDescID.Validators[0].(func(string) error)
+	avatarpackFields := schema.AvatarPack{}.Fields()
+	_ = avatarpackFields
+	// avatarpackDescPackID is the schema descriptor for pack_id field.
+	avatarpackDescPackID := avatarpackFields[1].Descriptor()
+	// avatarpack.PackIDValidator is a validator for the "pack_id" field. It is called by the builders before save.
+	avatarpack.PackIDValidator = avatarpackDescPackID.Validators[0].(func(string) error)
+	// avatarpackDescContentVersion is the schema descriptor for content_version field.
+	avatarpackDescContentVersion := avatarpackFields[2].Descriptor()
+	// avatarpack.ContentVersionValidator is a validator for the "content_version" field. It is called by the builders before save.
+	avatarpack.ContentVersionValidator = avatarpackDescContentVersion.Validators[0].(func(string) error)
+	// avatarpackDescFormatVersion is the schema descriptor for format_version field.
+	avatarpackDescFormatVersion := avatarpackFields[3].Descriptor()
+	// avatarpack.DefaultFormatVersion holds the default value on creation for the format_version field.
+	avatarpack.DefaultFormatVersion = avatarpackDescFormatVersion.Default.(int)
+	// avatarpackDescKind is the schema descriptor for kind field.
+	avatarpackDescKind := avatarpackFields[4].Descriptor()
+	// avatarpack.DefaultKind holds the default value on creation for the kind field.
+	avatarpack.DefaultKind = avatarpackDescKind.Default.(string)
+	// avatarpackDescDisplayName is the schema descriptor for display_name field.
+	avatarpackDescDisplayName := avatarpackFields[5].Descriptor()
+	// avatarpack.DisplayNameValidator is a validator for the "display_name" field. It is called by the builders before save.
+	avatarpack.DisplayNameValidator = avatarpackDescDisplayName.Validators[0].(func(string) error)
+	// avatarpackDescContentHash is the schema descriptor for content_hash field.
+	avatarpackDescContentHash := avatarpackFields[9].Descriptor()
+	// avatarpack.ContentHashValidator is a validator for the "content_hash" field. It is called by the builders before save.
+	avatarpack.ContentHashValidator = avatarpackDescContentHash.Validators[0].(func(string) error)
+	// avatarpackDescManifestJSON is the schema descriptor for manifest_json field.
+	avatarpackDescManifestJSON := avatarpackFields[10].Descriptor()
+	// avatarpack.ManifestJSONValidator is a validator for the "manifest_json" field. It is called by the builders before save.
+	avatarpack.ManifestJSONValidator = avatarpackDescManifestJSON.Validators[0].(func(string) error)
+	// avatarpackDescCreatedAt is the schema descriptor for created_at field.
+	avatarpackDescCreatedAt := avatarpackFields[12].Descriptor()
+	// avatarpack.DefaultCreatedAt holds the default value on creation for the created_at field.
+	avatarpack.DefaultCreatedAt = avatarpackDescCreatedAt.Default.(func() time.Time)
+	// avatarpackDescUpdatedAt is the schema descriptor for updated_at field.
+	avatarpackDescUpdatedAt := avatarpackFields[13].Descriptor()
+	// avatarpack.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	avatarpack.DefaultUpdatedAt = avatarpackDescUpdatedAt.Default.(func() time.Time)
+	// avatarpack.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	avatarpack.UpdateDefaultUpdatedAt = avatarpackDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// avatarpackDescID is the schema descriptor for id field.
+	avatarpackDescID := avatarpackFields[0].Descriptor()
+	// avatarpack.DefaultID holds the default value on creation for the id field.
+	avatarpack.DefaultID = avatarpackDescID.Default.(func() uuid.UUID)
 	brokerdispatchFields := schema.BrokerDispatch{}.Fields()
 	_ = brokerdispatchFields
 	// brokerdispatchDescOp is the schema descriptor for op field.

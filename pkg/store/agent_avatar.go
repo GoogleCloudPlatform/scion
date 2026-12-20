@@ -28,8 +28,11 @@ const (
 	// Hub was in "mix" mode.
 	AgentAvatarSourceMix = "mix"
 	// AgentAvatarSourceExplicit marks an assignment explicitly requested via
-	// agent create/edit or template pinning.
+	// agent create/edit.
 	AgentAvatarSourceExplicit = "explicit"
+	// AgentAvatarSourceTemplate marks an assignment resolved from a template's
+	// bundled portrait or pinned pack entry.
+	AgentAvatarSourceTemplate = "template"
 )
 
 // AgentAvatar is a persisted avatar assignment for an agent in one family.

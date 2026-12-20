@@ -4154,8 +4154,9 @@
         },
         "agent_avatars": {
           "type": "string",
-          "enum": ["off", "pocket-bots", "mix"],
-          "description": "Hub-wide agent avatar selection mode: 'off' (default on existing Hubs), an installed family ID ('pocket-bots'), or 'mix' across installed families.",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "description": "Hub-wide agent avatar selection mode: 'off' (default on existing Hubs), an installed family pack slug (e.g. 'pocket-bots'), or 'mix' across installed families.",
           "x-env-var": "SCION_SERVER_HUB_BRANDING_AGENTAVATARS"
         },
         "agent_avatar_motion": {

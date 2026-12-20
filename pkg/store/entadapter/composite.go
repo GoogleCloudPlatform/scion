@@ -123,6 +123,7 @@ type CompositeStore struct {
 	*AgentDelegationStore
 	*AgentIdentityKeyStore
 	*AgentAvatarStore
+	*AvatarPackStore
 	*MutationAuditStore
 	*QuotaStore
 	*AccessConstraintStore
@@ -397,6 +398,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		AgentDelegationStore:           NewAgentDelegationStore(client),
 		AgentIdentityKeyStore:          NewAgentIdentityKeyStore(client),
 		AgentAvatarStore:               NewAgentAvatarStore(client),
+		AvatarPackStore:                NewAvatarPackStore(client),
 		MutationAuditStore:             NewMutationAuditStore(client),
 		QuotaStore:                     NewQuotaStore(client),
 		AccessConstraintStore:          NewAccessConstraintStore(client),

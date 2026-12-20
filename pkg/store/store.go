@@ -645,6 +645,9 @@ type Store interface {
 	// Agent Avatar operations (stable per-agent avatar assignments)
 	AgentAvatarStore
 
+	// Avatar Pack operations (installed portable family packs & template portraits)
+	AvatarPackStore
+
 	// Mutation Audit operations (Authorization Mutation Audit Phase 1I)
 	MutationAuditStore
 

@@ -636,6 +636,12 @@ type ScionConfig struct {
 	// template-relative paths.
 	AgentPlugins []AgentPluginReference `json:"agent_plugins,omitempty" yaml:"agent_plugins,omitempty" koanf:"agent_plugins"`
 
+	// Avatar declares an optional template-level agent avatar: either a pinned
+	// installed pack entry or a bundled single-portrait manifest. Resolved by
+	// the Hub at agent creation when Hub agent avatars are enabled (Off wins
+	// globally).
+	Avatar *TemplateAvatarConfig `json:"avatar,omitempty" yaml:"avatar,omitempty"`
+
 	// Agnostic template fields
 	AgentInstructions    string `json:"agent_instructions,omitempty" yaml:"agent_instructions,omitempty"`
 	SystemPrompt         string `json:"system_prompt,omitempty" yaml:"system_prompt,omitempty"`

@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerreportedrun"
@@ -301,6 +302,12 @@ var EntityTables = []EntityTable{
 		Table:   appsnapshot.Table,
 		PK:      appsnapshot.FieldID,
 		Columns: appsnapshot.Columns,
+	},
+	{
+		Client:  "AvatarPack",
+		Table:   avatarpack.Table,
+		PK:      avatarpack.FieldID,
+		Columns: avatarpack.Columns,
 	},
 	{
 		Client:  "BrokerDispatch",

@@ -727,6 +727,10 @@ func (r *ReadOnlyStore) CreateAndApproveMarkdownCommandRequest(_ context.Context
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateAvatarPack(_ context.Context, _ *store.AvatarPack) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateBrokerSecret(_ context.Context, _ *store.BrokerSecret) error {
 	return ErrReadOnly
 }
@@ -1096,6 +1100,10 @@ func (r *ReadOnlyStore) DeleteAgentSuspendScreen(_ context.Context, _ string) er
 }
 
 func (r *ReadOnlyStore) DeleteAppSnapshot(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteAvatarPack(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }
 
@@ -1817,6 +1825,13 @@ func (r *ReadOnlyStore) GetAppSnapshot(p0 context.Context, p1 string) (*store.Ap
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetAppSnapshot(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetAvatarPack(p0 context.Context, p1 string, p2 string) (*store.AvatarPack, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetAvatarPack(p0, p1, p2)
 }
 
 func (r *ReadOnlyStore) GetBrokerDispatch(p0 context.Context, p1 string) (*store.BrokerDispatch, error) {
@@ -3492,6 +3507,13 @@ func (r *ReadOnlyStore) ListAppSnapshots(p0 context.Context) ([]*store.AppSnapsh
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListAppSnapshots(p0)
+}
+
+func (r *ReadOnlyStore) ListAvatarPacks(p0 context.Context) ([]*store.AvatarPack, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListAvatarPacks(p0)
 }
 
 func (r *ReadOnlyStore) ListBrokerTargetInventory(p0 context.Context, p1 string) ([]store.BrokerTargetInventory, error) {

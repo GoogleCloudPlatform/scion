@@ -70,6 +70,7 @@ GetAgentsByIDs
 GetAgentsByIDsIncludingDeleted
 GetAllowListEntry
 GetAppSnapshot
+GetAvatarPack
 GetBrokerDispatch
 GetBrokerProjects
 GetBrokerSettings
@@ -295,6 +296,7 @@ ListAllRoleBindings
 ListAllowListEntries
 ListAllowListEntriesWithInvites
 ListAppSnapshots
+ListAvatarPacks
 ListBrokerTargetInventory
 ListCommandRunsPendingOutcomeDelivery
 ListCommittedTrajectoryRuns
