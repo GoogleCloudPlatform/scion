@@ -113,12 +113,15 @@ export class ScionProjectImportPanel extends LitElement {
   @state() private gitRemoteOverride = '';
   @state() private workspaceModeChoice = 'git';
   @state() private readmeExpanded = false;
+  @state() private readmeOverflows = false;
   @state() private contentsOpen = false;
   @state() private conflictsOpen = false;
   @state() private executableOpen = false;
 
   private dryRunGeneration = 0;
   private renderedReadmeSource = '';
+  private readmeResizeObserver: ResizeObserver | null = null;
+  private observedReadmeHost: HTMLElement | null = null;
 
   static override styles = css`
     :host {
@@ -392,14 +395,6 @@ export class ScionProjectImportPanel extends LitElement {
       gap: 0.4rem;
     }
 
-    .section-head.warn-head h3 {
-      color: var(--scion-warning-text);
-    }
-
-    .section-head.danger-head h3 {
-      color: var(--scion-error-text);
-    }
-
     .meta-title-row {
       display: flex;
       align-items: center;
@@ -440,7 +435,7 @@ export class ScionProjectImportPanel extends LitElement {
       overflow: hidden;
     }
 
-    .readme-content.is-collapsed::after {
+    .readme-content.is-collapsed.has-overflow::after {
       content: '';
       position: absolute;
       left: 0;
@@ -648,21 +643,74 @@ export class ScionProjectImportPanel extends LitElement {
     }
   `;
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.disconnectReadmeObserver();
+  }
+
   override updated(changed: PropertyValues): void {
     super.updated(changed);
-    if (this.plan?.readme && this.renderedReadmeSource !== this.plan.readme) {
-      void this.renderSanitizedReadme(this.plan.readme);
+    if (this.plan?.readme) {
+      this.syncReadmeObserver();
+      if (this.renderedReadmeSource !== this.plan.readme) {
+        void this.renderSanitizedReadme(this.plan.readme);
+      } else if (changed.has('readmeExpanded') && !this.readmeExpanded) {
+        this.measureReadmeOverflow();
+      }
+    } else {
+      this.disconnectReadmeObserver();
+      if (this.readmeOverflows) {
+        this.readmeOverflows = false;
+      }
+    }
+  }
+
+  private disconnectReadmeObserver(): void {
+    this.readmeResizeObserver?.disconnect();
+    this.readmeResizeObserver = null;
+    this.observedReadmeHost = null;
+  }
+
+  private syncReadmeObserver(): void {
+    if (typeof ResizeObserver === 'undefined') return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]') ?? null;
+    if (!host) {
+      this.disconnectReadmeObserver();
+      return;
+    }
+    if (this.observedReadmeHost === host) return;
+    this.disconnectReadmeObserver();
+    this.readmeResizeObserver = new ResizeObserver(() => {
+      this.measureReadmeOverflow();
+    });
+    this.readmeResizeObserver.observe(host);
+    this.observedReadmeHost = host;
+  }
+
+  private measureReadmeOverflow(): void {
+    if (this.readmeExpanded) return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]');
+    if (!host || !this.plan?.readme) {
+      if (this.readmeOverflows) this.readmeOverflows = false;
+      return;
+    }
+    const overflows = host.scrollHeight > host.clientHeight + 1;
+    if (overflows !== this.readmeOverflows) {
+      this.readmeOverflows = overflows;
     }
   }
 
   private async renderSanitizedReadme(markdown: string): Promise<void> {
     const renderer = await getMarkdownRenderer();
-    const host = this.shadowRoot?.querySelector('[data-readme-host]');
+    if (this.plan?.readme !== markdown) return;
+    const host = this.shadowRoot?.querySelector<HTMLElement>('[data-readme-host]');
     if (!host) return;
     const inert = renderer.renderInertFragment(markdown, { sameOriginImagesOnly: true });
     const adopted = document.adoptNode(inert);
     host.replaceChildren(adopted);
     this.renderedReadmeSource = markdown;
+    this.syncReadmeObserver();
+    this.measureReadmeOverflow();
   }
 
   private buildResolutionsMap(): Record<string, string> {
@@ -802,6 +850,7 @@ export class ScionProjectImportPanel extends LitElement {
     this.acknowledged = false;
     this.gitRemoteOverride = '';
     this.readmeExpanded = false;
+    this.readmeOverflows = false;
     this.contentsOpen = false;
     this.conflictsOpen = false;
     this.executableOpen = false;
@@ -884,6 +933,7 @@ export class ScionProjectImportPanel extends LitElement {
         this.acknowledged = false;
         this.gitRemoteOverride = '';
         this.readmeExpanded = false;
+        this.readmeOverflows = false;
         this.contentsOpen = false;
         this.conflictsOpen = false;
         this.executableOpen = false;
@@ -1314,22 +1364,30 @@ export class ScionProjectImportPanel extends LitElement {
           ? html`
               <div class="readme-box" data-readme-box>
                 <div
-                  class="readme-content ${this.readmeExpanded ? 'is-expanded' : 'is-collapsed'}"
+                  class="readme-content ${this.readmeExpanded
+                    ? 'is-expanded'
+                    : this.readmeOverflows
+                      ? 'is-collapsed has-overflow'
+                      : 'is-collapsed'}"
                   data-readme-host
                 ></div>
-                <div class="readme-actions">
-                  <button
-                    type="button"
-                    class="readme-toggle-btn"
-                    aria-expanded=${this.readmeExpanded ? 'true' : 'false'}
-                    data-readme-toggle
-                    @click=${() => {
-                      this.readmeExpanded = !this.readmeExpanded;
-                    }}
-                  >
-                    ${this.readmeExpanded ? 'Show less' : 'Read all…'}
-                  </button>
-                </div>
+                ${this.readmeOverflows || this.readmeExpanded
+                  ? html`
+                      <div class="readme-actions">
+                        <button
+                          type="button"
+                          class="readme-toggle-btn"
+                          aria-expanded=${this.readmeExpanded ? 'true' : 'false'}
+                          data-readme-toggle
+                          @click=${() => {
+                            this.readmeExpanded = !this.readmeExpanded;
+                          }}
+                        >
+                          ${this.readmeExpanded ? 'Show less' : 'Read all…'}
+                        </button>
+                      </div>
+                    `
+                  : nothing}
               </div>
             `
           : nothing}

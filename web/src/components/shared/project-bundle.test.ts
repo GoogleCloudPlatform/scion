@@ -466,6 +466,7 @@ describe('scion-project-import-panel remote URL mode', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
     el.remove();
   });
 
@@ -722,6 +723,7 @@ describe('scion-project-import-panel compact sections and consent surface', () =
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
     el.remove();
   });
 
@@ -791,6 +793,55 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     expect(lastState?.request.acknowledgeExecutableContent).toBe(true);
   });
 
+  it('keeps acknowledged and canSubmit unchanged when toggling executable disclosure via sl-show and sl-hide', async () => {
+    await loadPlan(makeCompactPlan());
+
+    const execDetails = el.shadowRoot?.querySelector(
+      '[data-import-executable-details]'
+    ) as HTMLElement;
+    const ackCheckbox = el.shadowRoot?.querySelector(
+      '[data-ack-executable-checkbox]'
+    ) as HTMLElement & { checked: boolean };
+
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+
+    // Expanding executable disclosure must not auto-check acknowledgement or unblock submission
+    execDetails.dispatchEvent(new CustomEvent('sl-show', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(true);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.request.acknowledgeExecutableContent).toBeUndefined();
+
+    // Collapsing executable disclosure keeps acknowledgement unchecked and submission blocked
+    execDetails.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(false);
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.request.acknowledgeExecutableContent).toBeUndefined();
+
+    // After acknowledging, toggling sl-show and sl-hide preserves acknowledged and canSubmit
+    ackCheckbox.checked = true;
+    ackCheckbox.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(lastState?.canSubmit).toBe(true);
+
+    execDetails.dispatchEvent(new CustomEvent('sl-show', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(true);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(true);
+    expect(lastState?.canSubmit).toBe(true);
+
+    execDetails.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(execDetails.hasAttribute('open')).toBe(false);
+    expect(ackCheckbox.hasAttribute('checked')).toBe(true);
+    expect(lastState?.canSubmit).toBe(true);
+  });
+
   it('computes executable summary count and danger badge from the full mixed acknowledgement list', async () => {
     const mixedAcks = [
       ...Array.from({ length: 4 }, (_, i) => ({
@@ -843,7 +894,32 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     ).toBe('danger');
   });
 
-  it('shows README in a height-bounded box (not sl-details) and reveals full text in place on Read all…', async () => {
+  it('renders a short README without bottom fade or Read all… button when content fits', async () => {
+    // HappyDOM does not compute CSS layout geometry; stub scrollHeight/clientHeight to simulate a short README fitting inside the 9rem box.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(60);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(144);
+
+    await loadPlan(makeCompactPlan({ readme: '# Short README\n\nOne concise line.' }));
+
+    expect(el.shadowRoot?.querySelector('[data-readme-details]')).toBeNull();
+    const readmeHost = el.shadowRoot?.querySelector('[data-readme-host]');
+    expect(readmeHost).toBeTruthy();
+
+    await vi.waitFor(() => {
+      expect(readmeHost?.textContent).toContain('Short README');
+    });
+    await el.updateComplete;
+
+    expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(false);
+    expect(el.shadowRoot?.querySelector('[data-readme-toggle]')).toBeNull();
+  });
+
+  it('shows an overflowing README in a height-bounded box (not sl-details) with fade and reveals full text in place on Read all…', async () => {
+    // HappyDOM does not compute CSS layout geometry; stub scrollHeight > clientHeight to simulate an overflowing README.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(420);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(144);
+
     await loadPlan(makeCompactPlan());
 
     // Must not use sl-details for README
@@ -855,9 +931,11 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     await vi.waitFor(() => {
       expect(readmeHost?.textContent).toContain('Compact App');
     });
+    await el.updateComplete;
 
-    // Bounded by default, not expanded
+    // Bounded with fade by default, not expanded
     expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(true);
     expect(readmeHost?.classList.contains('is-expanded')).toBe(false);
 
     const toggleBtn = el.shadowRoot?.querySelector('[data-readme-toggle]') as HTMLButtonElement;
@@ -865,20 +943,22 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     expect(toggleBtn.textContent?.trim()).toBe('Read all…');
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
 
-    // Clicking Read all… reveals full text in place
+    // Clicking Read all… reveals full text in place and removes fade
     toggleBtn.click();
     await el.updateComplete;
 
     expect(readmeHost?.classList.contains('is-collapsed')).toBe(false);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(false);
     expect(readmeHost?.classList.contains('is-expanded')).toBe(true);
     expect(toggleBtn.textContent?.trim()).toBe('Show less');
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
 
-    // Clicking Show less bounds it again
+    // Clicking Show less bounds it again with fade
     toggleBtn.click();
     await el.updateComplete;
 
     expect(readmeHost?.classList.contains('is-collapsed')).toBe(true);
+    expect(readmeHost?.classList.contains('has-overflow')).toBe(true);
     expect(toggleBtn.textContent?.trim()).toBe('Read all…');
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
   });
