@@ -1068,7 +1068,9 @@ func TestJSONBodyLimits_UploadAndManifestFileCountCap(t *testing.T) {
 
 	t.Run("workspace-sync", func(t *testing.T) {
 		srv, _, owner, outsider, _, _, runningAgent := setupAgentBodyLimitFixture(t)
-		stor := &panicOnSignStorage{contentMockStorage: newContentMockStorage("test-bucket")}
+		mockStor := newContentMockStorage("test-bucket")
+		mockStor.provider = storage.ProviderGCS
+		stor := &panicOnSignStorage{contentMockStorage: mockStor}
 		srv.SetStorage(stor)
 
 		// Regression: a ~25,000-entry realistic workspace manifest (above
