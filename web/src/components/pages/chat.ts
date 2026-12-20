@@ -446,6 +446,7 @@ function agentMemberToAgent(m: import('../shared/chat/chat-members.js').ChatAgen
     ...(m.detailMessage ? { detail: { message: m.detailMessage } } : {}),
     lastActivityEvent: m.lastActivityEvent || '',
     deletion: m.deletion ?? null,
+    ...(m.avatar ? { avatar: m.avatar } : {}),
   };
 }
 
@@ -516,6 +517,7 @@ function hubAgentMember(a: Agent): import('../shared/chat/chat-members.js').Chat
     lastActivityEvent: realTimestamp(a.lastActivityEvent) || realTimestamp(a.updated),
     deletion: a.deletion ?? null,
     canAttach: undefined,
+    avatar: a.avatar,
   };
 }
 

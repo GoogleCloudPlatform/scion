@@ -433,6 +433,7 @@ export const PROJECT_COMPACT_KEYS: ReadonlySet<string> = new Set([
   // Agent badge fields (ptone/scion#5502), omitted when empty.
   'harnessVendor',
   'modelSize',
+  'avatar',
 ]);
 
 /** The keys of a compact row from the hub's agent list, which adds messageability. */

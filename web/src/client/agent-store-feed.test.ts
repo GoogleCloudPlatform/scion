@@ -1083,6 +1083,7 @@ describe('AgentStore compact rows clear the compact keys they omit', () => {
       _messageability: { canMessage: true },
       harnessVendor: 'anthropic',
       modelSize: 'large',
+      avatar: { family: 'pocket-bots', version: '1', body: 'pip', palette: 'jade' },
       appliedConfig: { creatorName: 'Ada' },
     } as unknown as Partial<Agent>);
 
