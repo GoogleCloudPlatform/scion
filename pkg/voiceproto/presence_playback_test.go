@@ -685,7 +685,7 @@ func TestDispatchErrorEmitsStructuredUnknownOutcome(t *testing.T) {
 		t.Fatalf("dispatch calls = %d, want 1 (no blind retry)", disp.calls)
 	}
 	tr := findToolResult(t, sess.OutboundMessages(), "req_err_unk_1")
-	if tr.Outcome != ToolOutcomeUnknown || tr.MessageID != "" || !strings.Contains(tr.Reason, "hub rpc timeout") {
+	if tr.Outcome != ToolOutcomeUnknown || tr.MessageID != "" || tr.Reason == "" || strings.Contains(tr.Reason, "hub rpc timeout") {
 		t.Fatalf("unexpected tool.result on dispatch error: %+v", tr)
 	}
 	pb := lastPlaybackStart(t, sess.OutboundMessages())

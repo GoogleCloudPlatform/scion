@@ -58,10 +58,16 @@ type Adapter struct {
 
 	// stateMu guards audioCache, missingAudio, and stats independently so
 	// SynthesizeSpeech cache hits and Stats reads do not block on wire I/O.
-	stateMu      sync.Mutex
-	audioCache   map[string][]byte
-	missingAudio map[string]bool
-	stats        AdapterStats
+	stateMu           sync.Mutex
+	audioCache        map[string][]byte
+	audioCacheOrder   []string
+	audioCacheBytes   int
+	missingAudio      map[string]bool
+	missingAudioOrder []string
+	stats             AdapterStats
+
+	// synthSem bounds concurrent isolated delayed-reply synthesis connections.
+	synthSem chan struct{}
 }
 
 // NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
@@ -78,6 +84,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		},
 		audioCache:   make(map[string][]byte),
 		missingAudio: make(map[string]bool),
+		synthSem:     make(chan struct{}, norm.MaxConcurrentSyntheses),
 	}, nil
 }
 
@@ -97,13 +104,14 @@ func (a *Adapter) Connect(ctx context.Context) error {
 	return a.ensureConnectedLocked(ctx)
 }
 
-// Close closes any active Gemini Live WebSocket connection and marks the
-// adapter closed.
+// Close closes any active Gemini Live WebSocket connection, clears cached
+// audio state, and marks the adapter closed.
 func (a *Adapter) Close() error {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 	a.closed = true
 	a.expectTrailingToolTurnComplete = false
+	a.clearCaches()
 	if a.conn == nil {
 		return nil
 	}
@@ -125,8 +133,10 @@ func (a *Adapter) Close() error {
 // unmuted immediately. All other no-tool routing or action-claiming speech and
 // captions are suppressed when there is no Hub receipt.
 func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
-	if strings.TrimSpace(req.Transcript) == "" {
-		return voiceproto.ProviderPlan{}, errors.New("gemini live: utterance transcript is required")
+	hasAudio := len(req.AudioPCM16) > 0
+	hasTranscript := strings.TrimSpace(req.Transcript) != ""
+	if !hasAudio && !hasTranscript {
+		return voiceproto.ProviderPlan{}, errors.New("gemini live: utterance audio or transcript is required")
 	}
 
 	a.turnMu.Lock()
@@ -143,23 +153,29 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		return voiceproto.ProviderPlan{}, err
 	}
 
-	userText := req.Transcript
-	if req.ActiveView != "" {
-		userText = fmt.Sprintf("[active_view=%s] %s", req.ActiveView, req.Transcript)
-	}
-	turnMsg := clientContentEnvelope{
-		ClientContent: clientContentPayload{
-			Turns: []wireContent{
-				{
-					Role:  "user",
-					Parts: []wirePart{{Text: userText}},
+	if hasAudio {
+		if err := a.sendAudioUtteranceLocked(ctx, req.AudioPCM16, req.AudioFormat); err != nil {
+			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send audio utterance: %w", err)
+		}
+	} else {
+		userText := req.Transcript
+		if view := sanitizeActiveView(req.ActiveView); view != "" {
+			userText = fmt.Sprintf("[active_view=%s] %s", view, req.Transcript)
+		}
+		turnMsg := clientContentEnvelope{
+			ClientContent: clientContentPayload{
+				Turns: []wireContent{
+					{
+						Role:  "user",
+						Parts: []wirePart{{Text: userText}},
+					},
 				},
+				TurnComplete: true,
 			},
-			TurnComplete: true,
-		},
-	}
-	if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
-		return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send utterance: %w", err)
+		}
+		if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
+			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send utterance: %w", err)
+		}
 	}
 
 	var audioBuf bytes.Buffer
@@ -178,7 +194,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		// Buffer pre-outcome audio and transcript chunks until we know whether
 		// this turn routes to a tool call or resolves as an unmuted clarification.
 		if env.ServerContent != nil {
-			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
+			if err := appendServerContent(env.ServerContent, &audioBuf, &transcriptParts, a.cfg.MaxTurnAudioBytes); err != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, err
+			}
 		}
 
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
@@ -310,7 +329,10 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 			return voiceproto.SpokenResponse{}, fmt.Errorf("%w: during receipt response", ErrUnexpectedToolCall)
 		}
 		if env.ServerContent != nil {
-			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
+			if err := appendServerContent(env.ServerContent, &audioBuf, &transcriptParts, a.cfg.MaxTurnAudioBytes); err != nil {
+				a.resetConnLocked()
+				return voiceproto.SpokenResponse{}, err
+			}
 			if env.ServerContent.TurnComplete {
 				// Absorb at most one stale empty turnComplete trailing the prior
 				// toolCall turn so receipt audio cannot slip into a later turn.
@@ -415,54 +437,94 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 		return nil, ErrSpeechUnavailable
 	}
 
-	// 4. Delayed reply or standalone speech synthesis over Gemini Live.
+	// 4. Delayed reply or standalone speech synthesis over a dedicated,
+	//    short-lived, tool-free Gemini Live WebSocket connection isolated
+	//    from PlanUtterance routing state and history.
 	if strings.TrimSpace(text) == "" {
 		return nil, errors.New("gemini live: synthesis text is required")
 	}
 
-	a.turnMu.Lock()
-	defer a.turnMu.Unlock()
+	return a.synthesizeIsolated(ctx, text, format)
+}
 
-	if a.expectTrailingToolTurnComplete {
-		a.resetConnLocked()
+func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error) {
+	a.turnMu.Lock()
+	closed := a.closed
+	a.turnMu.Unlock()
+	if closed {
+		return nil, errors.New("gemini live: adapter is closed")
 	}
 
-	if err := a.ensureConnectedLocked(ctx); err != nil {
+	select {
+	case a.synthSem <- struct{}{}:
+		defer func() { <-a.synthSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	secret, err := a.cfg.resolveCredential(ctx)
+	if err != nil {
 		return nil, err
 	}
 
-	prompt := fmt.Sprintf("[SPEAK_DELAYED_REPLY ref_id=%s] Speak this attributed reply clearly and concisely without calling any tools: %s", refID, text)
+	headers := http.Header{}
+	headers.Set("x-goog-api-key", secret)
+
+	dialCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
+	defer cancel()
+
+	conn, resp, err := a.dialer.DialContext(dialCtx, a.cfg.EndpointURL, headers)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("gemini live: dial synthesis endpoint: %s", redactSecret(err.Error(), secret))
+	}
+	defer func() { _ = conn.Close() }()
+	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
+
+	if err := a.writeJSONConn(ctx, conn, buildSynthesisSetupEnvelope(a.cfg)); err != nil {
+		return nil, fmt.Errorf("gemini live: send synthesis setup: %s", redactSecret(err.Error(), secret))
+	}
+	setupEnv, err := a.readEnvelopeConn(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("gemini live: read synthesis setupComplete: %s", redactSecret(err.Error(), secret))
+	}
+	if setupEnv.SetupComplete == nil {
+		return nil, errors.New("gemini live: expected setupComplete for synthesis connection")
+	}
+
 	turnMsg := clientContentEnvelope{
 		ClientContent: clientContentPayload{
 			Turns: []wireContent{
 				{
 					Role:  "user",
-					Parts: []wirePart{{Text: prompt}},
+					Parts: []wirePart{{Text: text}},
 				},
 			},
 			TurnComplete: true,
 		},
 	}
-	if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
+	if err := a.writeJSONConn(ctx, conn, turnMsg); err != nil {
 		return nil, fmt.Errorf("gemini live: send synthesis turn: %w", err)
 	}
 
 	var audioBuf bytes.Buffer
 	for {
-		env, err := a.readEnvelopeLocked(ctx)
+		env, err := a.readEnvelopeConn(ctx, conn)
 		if err != nil {
 			return nil, fmt.Errorf("gemini live: read synthesis response: %w", err)
 		}
 		if env.GoAway != nil {
-			a.resetConnLocked()
 			return nil, errors.New("gemini live: server sent goAway during speech synthesis")
 		}
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
-			a.resetConnLocked()
 			return nil, ErrUnexpectedToolCall
 		}
 		if env.ServerContent != nil {
-			appendServerContent(env.ServerContent, &audioBuf, nil)
+			if err := appendServerContent(env.ServerContent, &audioBuf, nil, a.cfg.MaxTurnAudioBytes); err != nil {
+				return nil, err
+			}
 			if env.ServerContent.TurnComplete {
 				break
 			}
@@ -470,7 +532,6 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 	}
 
 	if audioBuf.Len() == 0 {
-		a.resetConnLocked()
 		return nil, ErrSpeechUnavailable
 	}
 
@@ -479,6 +540,52 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 	a.stateMu.Unlock()
 
 	return framePCM16(audioBuf.Bytes(), format)
+}
+
+func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm []byte, format voiceproto.AudioFormat) error {
+	if format == (voiceproto.AudioFormat{}) {
+		format = a.cfg.AudioFormat
+	}
+	if err := format.Validate(); err != nil {
+		return fmt.Errorf("invalid utterance audio format: %w", err)
+	}
+	mimeType := fmt.Sprintf("audio/pcm;rate=%d", format.SampleRateHz)
+
+	if err := a.writeJSONLocked(ctx, realtimeInputEnvelope{
+		RealtimeInput: realtimeInputPayload{
+			ActivityStart: &wireEmptyObject{},
+		},
+	}); err != nil {
+		return err
+	}
+
+	chunkSize := DefaultAudioChunkBytes
+	if chunkSize%2 != 0 {
+		chunkSize--
+	}
+	for offset := 0; offset < len(pcm); offset += chunkSize {
+		end := offset + chunkSize
+		if end > len(pcm) {
+			end = len(pcm)
+		}
+		chunk := pcm[offset:end]
+		if err := a.writeJSONLocked(ctx, realtimeInputEnvelope{
+			RealtimeInput: realtimeInputPayload{
+				Audio: &wireBlob{
+					MimeType: mimeType,
+					Data:     base64.StdEncoding.EncodeToString(chunk),
+				},
+			},
+		}); err != nil {
+			return err
+		}
+	}
+
+	return a.writeJSONLocked(ctx, realtimeInputEnvelope{
+		RealtimeInput: realtimeInputPayload{
+			ActivityEnd: &wireEmptyObject{},
+		},
+	})
 }
 
 // --- Internal helpers (caller must hold a.turnMu) ---
@@ -510,6 +617,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 		return fmt.Errorf("gemini live: dial endpoint: %s", redactSecret(err.Error(), secret))
 	}
 
+	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 	a.conn = conn
 	a.expectTrailingToolTurnComplete = false
 
@@ -533,10 +641,52 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 
 func (a *Adapter) resetConnLocked() {
 	a.expectTrailingToolTurnComplete = false
+	a.clearCaches()
 	if a.conn != nil {
 		_ = a.conn.Close()
 		a.conn = nil
 	}
+}
+
+func (a *Adapter) writeJSONConn(ctx context.Context, conn *websocket.Conn, payload any) error {
+	if conn == nil {
+		return errors.New("connection is not open")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline, fromCtx := a.effectiveDeadline(ctx)
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	stopWatch := a.watchContextCancel(ctx, conn)
+	err := conn.WriteJSON(payload)
+	stopWatch()
+	if err != nil {
+		return classifyIOError(ctx, err, fromCtx)
+	}
+	return nil
+}
+
+func (a *Adapter) readEnvelopeConn(ctx context.Context, conn *websocket.Conn) (serverEnvelope, error) {
+	if conn == nil {
+		return serverEnvelope{}, errors.New("connection is not open")
+	}
+	if err := ctx.Err(); err != nil {
+		return serverEnvelope{}, err
+	}
+	deadline, fromCtx := a.effectiveDeadline(ctx)
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return serverEnvelope{}, err
+	}
+	stopWatch := a.watchContextCancel(ctx, conn)
+	var env serverEnvelope
+	err := conn.ReadJSON(&env)
+	stopWatch()
+	if err != nil {
+		return serverEnvelope{}, classifyIOError(ctx, err, fromCtx)
+	}
+	return env, nil
 }
 
 func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
@@ -629,16 +779,50 @@ func (a *Adapter) watchContextCancel(ctx context.Context, conn *websocket.Conn) 
 	}
 }
 
+func (a *Adapter) clearCaches() {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	for k, pcm := range a.audioCache {
+		clear(pcm)
+		delete(a.audioCache, k)
+	}
+	a.audioCacheOrder = nil
+	a.audioCacheBytes = 0
+	clear(a.missingAudio)
+	a.missingAudioOrder = nil
+}
+
 func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	if refID == "" || len(pcm) == 0 {
+		return
+	}
+	if a.cfg.MaxAudioCacheBytes > 0 && len(pcm) > a.cfg.MaxAudioCacheBytes {
 		return
 	}
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
 	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
 	delete(a.missingAudio, refID)
+	if prev, exists := a.audioCache[refID]; exists {
+		a.audioCacheBytes -= len(prev)
+		clear(prev)
+	} else {
+		a.audioCacheOrder = append(a.audioCacheOrder, refID)
+	}
 	a.audioCache[refID] = cp
-	a.stateMu.Unlock()
+	a.audioCacheBytes += len(cp)
+
+	for len(a.audioCacheOrder) > 0 &&
+		(len(a.audioCache) > a.cfg.MaxAudioCacheEntries || a.audioCacheBytes > a.cfg.MaxAudioCacheBytes) {
+		oldest := a.audioCacheOrder[0]
+		a.audioCacheOrder = a.audioCacheOrder[1:]
+		if victim, ok := a.audioCache[oldest]; ok {
+			a.audioCacheBytes -= len(victim)
+			clear(victim)
+			delete(a.audioCache, oldest)
+		}
+	}
 }
 
 func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
@@ -649,6 +833,7 @@ func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 	defer a.stateMu.Unlock()
 	pcm, ok := a.audioCache[refID]
 	if ok {
+		a.audioCacheBytes -= len(pcm)
 		delete(a.audioCache, refID)
 	}
 	return pcm, ok
@@ -659,9 +844,21 @@ func (a *Adapter) markMissingAudio(refID string) {
 		return
 	}
 	a.stateMu.Lock()
-	delete(a.audioCache, refID)
+	defer a.stateMu.Unlock()
+	if prev, ok := a.audioCache[refID]; ok {
+		a.audioCacheBytes -= len(prev)
+		clear(prev)
+		delete(a.audioCache, refID)
+	}
+	if !a.missingAudio[refID] {
+		a.missingAudioOrder = append(a.missingAudioOrder, refID)
+	}
 	a.missingAudio[refID] = true
-	a.stateMu.Unlock()
+	for len(a.missingAudioOrder) > 0 && len(a.missingAudio) > a.cfg.MaxMissingAudioEntries {
+		oldest := a.missingAudioOrder[0]
+		a.missingAudioOrder = a.missingAudioOrder[1:]
+		delete(a.missingAudio, oldest)
+	}
 }
 
 func (a *Adapter) takeMissingAudio(refID string) bool {
@@ -677,9 +874,9 @@ func (a *Adapter) takeMissingAudio(refID string) bool {
 	return ok
 }
 
-func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, transcriptParts *[]string) {
+func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, transcriptParts *[]string, maxAudioBytes int) error {
 	if sc == nil {
-		return
+		return nil
 	}
 	if sc.OutputTranscription != nil {
 		if t := strings.TrimSpace(sc.OutputTranscription.Text); t != "" && transcriptParts != nil {
@@ -687,7 +884,7 @@ func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, trans
 		}
 	}
 	if sc.ModelTurn == nil {
-		return
+		return nil
 	}
 	for _, p := range sc.ModelTurn.Parts {
 		if p.Text != "" && transcriptParts != nil && sc.OutputTranscription == nil {
@@ -696,11 +893,16 @@ func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, trans
 			}
 		}
 		if p.InlineData != nil && p.InlineData.Data != "" && audioBuf != nil {
-			if decoded, err := base64.StdEncoding.DecodeString(p.InlineData.Data); err == nil {
+			decoded, err := base64.StdEncoding.DecodeString(p.InlineData.Data)
+			if err == nil {
+				if maxAudioBytes > 0 && audioBuf.Len()+len(decoded) > maxAudioBytes {
+					return errors.New("gemini live: upstream audio response exceeded per-turn byte limit")
+				}
 				_, _ = audioBuf.Write(decoded)
 			}
 		}
 	}
+	return nil
 }
 
 func extractSendToolCall(calls []wireFunctionCall) (wireFunctionCall, error) {
