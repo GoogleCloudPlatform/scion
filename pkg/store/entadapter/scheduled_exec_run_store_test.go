@@ -1162,11 +1162,12 @@ func TestCheckedExecQuota_CrossEventAndScheduleLastSlotAndSelfUpdate(t *testing.
 	}
 }
 
-// TestCreateScheduledExecRun_RequiresClaimedEventStatus (ptone/scion#8210):
-// CreateScheduledExecRun inserts a run only while the parent event is claimed
-// (fired or expired), refusing pending, firing, skipped, failed, and cancelled
-// events for both one-shot and recurring runs while preserving ErrAlreadyExists
-// when a run for that event already exists.
+// TestCreateScheduledExecRun_RequiresClaimedEventStatus (ptone/scion#8210,
+// ptone/scion#7887): CreateScheduledExecRun inserts a run only while the
+// parent event is claimed or provisionally active for wake (fired, expired,
+// firing, or waiting), refusing pending, skipped, failed, and cancelled events
+// for both one-shot and recurring runs while preserving ErrAlreadyExists when
+// a run for that event already exists.
 func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 	s := newTestScheduleStore(t)
 	ctx := context.Background()
@@ -1174,7 +1175,12 @@ func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	sc := newTestExecSchedule(t, s, project, "status-guard", store.ScheduleStatusActive)
 
-	for _, status := range []string{store.ScheduledEventFired, store.ScheduledEventExpired} {
+	for _, status := range []string{
+		store.ScheduledEventFired,
+		store.ScheduledEventExpired,
+		store.ScheduledEventFiring,
+		store.ScheduledEventWaiting,
+	} {
 		evt := newExecEvent(t, s, project, status, now)
 		require.NoError(t, s.CreateScheduledExecRun(ctx, newExecRun(evt)), "status %s must admit", status)
 		_, err := s.FinishScheduledExecRun(ctx, store.ScheduledExecRunFinish{
@@ -1188,7 +1194,6 @@ func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 
 	for _, status := range []string{
 		store.ScheduledEventPending,
-		store.ScheduledEventFiring,
 		store.ScheduledEventSkipped,
 		store.ScheduledEventFailed,
 		store.ScheduledEventCancelled,
