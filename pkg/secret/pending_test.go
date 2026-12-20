@@ -18,6 +18,7 @@ package secret
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ import (
 	smpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -344,4 +347,58 @@ func TestGCPBackend_ReadPending_NilPayload(t *testing.T) {
 		require.NoError(t, err, "a non-nil SecretPayload with empty Data is distinct from a nil payload")
 		assert.Empty(t, got)
 	})
+}
+
+func TestGCPBackend_PredictPendingRef(t *testing.T) {
+	backend, mock := createTestGCPBackend(t)
+	ctx := context.Background()
+
+	// LocalBackend stores values inline and does not implement PendingRefPredictor.
+	var localHolder PendingHolder = &LocalBackend{}
+	_, localPredicts := localHolder.(PendingRefPredictor)
+	assert.False(t, localPredicts, "LocalBackend must not implement PendingRefPredictor")
+
+	// GCPBackend implements PendingRefPredictor and predicts the exact ref HoldPending returns.
+	var gcpHolder PendingHolder = backend
+	predictor, ok := gcpHolder.(PendingRefPredictor)
+	require.True(t, ok, "GCPBackend must implement PendingRefPredictor")
+
+	id := api.NewUUID()
+	predicted, err := predictor.PredictPendingRef(id)
+	require.NoError(t, err)
+	assert.Empty(t, mock.secrets, "PredictPendingRef must not contact Secret Manager")
+
+	actual, err := backend.HoldPending(ctx, id, []byte("test-value-1"))
+	require.NoError(t, err)
+	assert.Equal(t, predicted, actual)
+
+	for _, badID := range []string{"", "a/b", "../x", strings.Repeat("a", maxPendingIDLen+1)} {
+		_, err := predictor.PredictPendingRef(badID)
+		assert.Error(t, err, "invalid id %q must be rejected", badID)
+	}
+}
+
+type listDeniedSMClient struct {
+	*mockSMClient
+}
+
+func (m *listDeniedSMClient) ListSecrets(context.Context, *smpb.ListSecretsRequest) ([]*smpb.Secret, error) {
+	return nil, status.Error(codes.PermissionDenied, "Permission 'secretmanager.secrets.list' denied on resource 'projects/test-project'")
+}
+
+func TestGCPBackend_ListHeldPending_PermissionDenied(t *testing.T) {
+	base, mock := createTestGCPBackend(t)
+	backend := NewGCPBackendWithClient(base.store, &listDeniedSMClient{mockSMClient: mock}, base.projectID, base.hubID)
+
+	held, err := backend.ListHeldPending(context.Background())
+	require.Error(t, err)
+	assert.Nil(t, held)
+
+	var permErr *PermissionError
+	require.ErrorAs(t, err, &permErr)
+	assert.Equal(t, "list secrets", permErr.Operation)
+	assert.NotContains(t, err.Error(), "roles/secretmanager.admin", "must never suggest granting project-wide admin role")
+	assert.NotContains(t, err.Error(), "roles/secretmanager.viewer", "must never suggest granting project-wide viewer role")
+	assert.Contains(t, err.Error(), "database-tracked held references")
+	assert.True(t, errors.Is(err, permErr.Unwrap()))
 }

@@ -229,10 +229,44 @@ func (s *Server) agentWritePendingUserSecret(w http.ResponseWriter, r *http.Requ
 	}
 
 	pendingID := api.NewUUID()
+	var predictedRef string
+	if predictor, ok := s.secretBackend.(secret.PendingRefPredictor); ok {
+		var predErr error
+		predictedRef, predErr = predictor.PredictPendingRef(pendingID)
+		if predErr != nil {
+			writeErrorFromErr(w, predErr, "")
+			return
+		}
+		if isExternalPendingRef(predictedRef) {
+			if err := s.store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+				PendingID: pendingID,
+				ValueRef:  predictedRef,
+				CreatedAt: time.Now().UTC(),
+			}); err != nil {
+				writeErrorFromErr(w, err, "")
+				return
+			}
+		}
+	}
+
 	ref, err := s.secretBackend.HoldPending(ctx, pendingID, value)
 	if err != nil {
+		if predictedRef != "" {
+			s.dropPendingValues(ctx, []string{predictedRef})
+		}
 		writeErrorFromErr(w, err, "")
 		return
+	}
+	if ref != predictedRef && isExternalPendingRef(ref) {
+		if err := s.store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+			PendingID: pendingID,
+			ValueRef:  ref,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			s.dropPendingValues(ctx, []string{ref})
+			writeErrorFromErr(w, err, "")
+			return
+		}
 	}
 
 	res, err := s.store.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
@@ -393,14 +427,20 @@ func (s *Server) pendingSecretProvenanceNames(ctx context.Context, agentID, proj
 	return agentSlug, projectName, nil
 }
 
-// dropPendingValues releases held pending values after the pending rows
-// that referenced them are gone. It runs on a context that the request's
-// cancellation does not end, since the rows are already gone. A failure
-// is logged (never the value or its reference) and does not fail the
-// request. With no secret backend configured nothing is released: a
-// warning with the number of values is logged.
-func (s *Server) dropPendingValues(ctx context.Context, refs []string) {
-	backend := s.secretBackend
+// isExternalPendingRef reports whether ref names a value held outside the
+// pending_secrets table (e.g., in GCP Secret Manager) rather than inline.
+func isExternalPendingRef(ref string) bool {
+	return strings.HasPrefix(ref, "gcpsm:")
+}
+
+// dropPendingValuesWithBackend releases held pending values after the pending
+// rows that referenced them are gone, then removes their tracking rows from
+// pending_secret_held_refs. When dropping an external ref fails transiently,
+// the ref is recorded (idempotently) in pending_secret_held_refs so the hourly
+// orphan sweep can retry it. It runs on a context that the request's
+// cancellation does not end, since the rows are already gone. A failure is
+// logged (never the value or its reference) and does not fail the request.
+func dropPendingValuesWithBackend(ctx context.Context, backend secret.SecretBackend, st store.Store, refs []string) {
 	if backend == nil {
 		if n := countNonEmpty(refs); n > 0 {
 			slog.Warn("pending secret: no secret backend configured; held values were not released", "count", n)
@@ -408,14 +448,43 @@ func (s *Server) dropPendingValues(ctx context.Context, refs []string) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
+	var droppedExternal []string
 	for _, ref := range refs {
 		if ref == "" {
 			continue
 		}
 		if err := backend.DropPending(ctx, ref); err != nil {
 			slog.Warn("pending secret: releasing a held value failed", "error", err)
+			if st != nil && isExternalPendingRef(ref) {
+				if recErr := st.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+					PendingID: "drop-retry",
+					ValueRef:  ref,
+					CreatedAt: time.Now().UTC(),
+				}); recErr != nil {
+					slog.Warn("pending secret: recording held value for sweep retry failed", "error", recErr)
+				}
+			}
+			continue
+		}
+		if isExternalPendingRef(ref) {
+			droppedExternal = append(droppedExternal, ref)
 		}
 	}
+	if st != nil && len(droppedExternal) > 0 {
+		if err := st.DeletePendingSecretHeldRefs(ctx, droppedExternal); err != nil {
+			slog.Warn("pending secret: removing held-value tracking rows failed", "count", len(droppedExternal), "error", err)
+		}
+	}
+}
+
+// dropPendingValues releases held pending values after the pending rows
+// that referenced them are gone. It runs on a context that the request's
+// cancellation does not end, since the rows are already gone. A failure
+// is logged (never the value or its reference) and does not fail the
+// request. With no secret backend configured nothing is released: a
+// warning with the number of values is logged.
+func (s *Server) dropPendingValues(ctx context.Context, refs []string) {
+	dropPendingValuesWithBackend(ctx, s.secretBackend, s.store, refs)
 }
 
 // countNonEmpty returns the number of non-empty strings in refs.

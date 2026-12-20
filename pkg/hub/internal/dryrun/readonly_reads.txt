@@ -366,6 +366,7 @@ ListParkedNotificationSubscribers
 ListParticipants
 ListPendingDispatch
 ListPendingScheduledEvents
+ListPendingSecretHeldRefsOlderThan
 ListPendingSecretScopeIDs
 ListPendingSecretsByOwner
 ListPinnedHashes

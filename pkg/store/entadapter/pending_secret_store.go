@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	entpendingsecret "github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	entpendingsecretheldref "github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecretheldref"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	entsecret "github.com/GoogleCloudPlatform/scion/pkg/ent/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -608,4 +610,68 @@ func (s *PendingSecretStore) PendingSecretValueRefsInUse(ctx context.Context, re
 		}
 	}
 	return inUse, nil
+}
+
+// RecordPendingSecretHeldRef implements store.PendingSecretStore.
+func (s *PendingSecretStore) RecordPendingSecretHeldRef(ctx context.Context, ref *store.PendingSecretHeldRef) error {
+	if ref == nil || ref.PendingID == "" || !strings.HasPrefix(ref.ValueRef, "gcpsm:") || ref.CreatedAt.IsZero() {
+		return store.ErrInvalidInput
+	}
+	create := s.client.PendingSecretHeldRef.Create().
+		SetPendingID(ref.PendingID).
+		SetValueRef(ref.ValueRef).
+		SetCreatedAt(ref.CreatedAt.UTC().Truncate(time.Microsecond))
+	if err := s.client.PendingSecretHeldRef.CreateBulk(create).
+		OnConflictColumns(entpendingsecretheldref.FieldValueRef).
+		Ignore().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
+// ListPendingSecretHeldRefsOlderThan implements store.PendingSecretStore.
+func (s *PendingSecretStore) ListPendingSecretHeldRefsOlderThan(ctx context.Context, cutoff time.Time, afterValueRef string, limit int) ([]store.PendingSecretHeldRef, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	q := s.client.PendingSecretHeldRef.Query().
+		Where(entpendingsecretheldref.CreatedAtLTE(cutoff.UTC()))
+	if afterValueRef != "" {
+		q = q.Where(entpendingsecretheldref.ValueRefGT(afterValueRef))
+	}
+	rows, err := q.Order(ent.Asc(entpendingsecretheldref.FieldValueRef)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.PendingSecretHeldRef, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, store.PendingSecretHeldRef{
+			PendingID: row.PendingID,
+			ValueRef:  row.ValueRef,
+			CreatedAt: row.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// DeletePendingSecretHeldRefs implements store.PendingSecretStore.
+func (s *PendingSecretStore) DeletePendingSecretHeldRefs(ctx context.Context, refs []string) error {
+	var filtered []string
+	for _, ref := range refs {
+		if ref != "" {
+			filtered = append(filtered, ref)
+		}
+	}
+	for start := 0; start < len(filtered); start += pendingValueRefBatch {
+		end := min(start+pendingValueRefBatch, len(filtered))
+		if _, err := s.client.PendingSecretHeldRef.Delete().
+			Where(entpendingsecretheldref.ValueRefIn(filtered[start:end]...)).
+			Exec(ctx); err != nil {
+			return mapError(err)
+		}
+	}
+	return nil
 }

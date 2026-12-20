@@ -45,9 +45,17 @@ type PermissionError struct {
 	// somehow left them unset.
 	HubPrefix string
 	ProjectID string
+	// Hint, when non-empty, replaces the default IAM grant suggestion.
+	// Used for project-scoped operations (such as "list secrets") that
+	// cannot be satisfied by a hub-prefixed resource condition and must
+	// not suggest granting project-wide Secret Manager roles.
+	Hint string
 }
 
 func (e *PermissionError) Error() string {
+	if e.Hint != "" {
+		return fmt.Sprintf("failed to %s: %s", e.Operation, e.Hint)
+	}
 	msg := fmt.Sprintf("failed to %s: the Hub service account lacks the required Secret Manager permission. "+
 		"Grant roles/secretmanager.admin to the Hub Runner service account", e.Operation)
 	if e.HubPrefix != "" {
@@ -435,4 +443,12 @@ type HeldPendingValue struct {
 	Ref       string    // the reference HoldPending returned
 	PendingID string    // the pending id it was held for
 	Created   time.Time // when the backend stored it
+}
+
+// PendingRefPredictor is optionally implemented by a PendingHolder that
+// stores pending values externally under a deterministic reference derived
+// from the pending ID. Recording the predicted reference before HoldPending
+// closes the crash window during HoldPending itself.
+type PendingRefPredictor interface {
+	PredictPendingRef(id string) (string, error)
 }

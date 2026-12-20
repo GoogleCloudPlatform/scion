@@ -105,6 +105,16 @@ func validPendingID(id string) bool {
 	return id != "" && len(id) <= maxPendingIDLen && !invalidSecretIDChars.MatchString(id)
 }
 
+// PredictPendingRef implements PendingRefPredictor: it returns the exact
+// "gcpsm:..." reference HoldPending will create for id, without contacting
+// Secret Manager.
+func (b *GCPBackend) PredictPendingRef(id string) (string, error) {
+	if !validPendingID(id) {
+		return "", errors.New("pending secret id is not valid in a Secret Manager name")
+	}
+	return "gcpsm:" + b.smSecretPath(b.pendingSMName(id)), nil
+}
+
 // HoldPending implements PendingHolder. The value is stored as the only
 // version of a new Secret Manager secret named by pendingSMName; the
 // reference is "gcpsm:" plus its path. The pending id must be new: an
@@ -213,8 +223,12 @@ func (b *GCPBackend) ListHeldPending(ctx context.Context) ([]HeldPendingValue, e
 		Filter: fmt.Sprintf("labels.scion-pending=true AND name:%s", namePrefix),
 	})
 	if err != nil {
-		if permErr := b.wrapGCPError(err, "list secrets"); permErr != nil {
-			return nil, permErr
+		if status.Code(err) == codes.PermissionDenied {
+			return nil, &PermissionError{
+				Operation: "list secrets",
+				Err:       err,
+				Hint:      "project-level Secret Manager listing is not permitted under hub-prefixed IAM conditions; orphan cleanup relies on database-tracked held references",
+			}
 		}
 		return nil, fmt.Errorf("failed to list pending values in GCP SM: %w", err)
 	}

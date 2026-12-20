@@ -17,11 +17,16 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -351,15 +356,280 @@ func TestPendingSecretExpiry_ReleasesUnreferencedHeldValues(t *testing.T) {
 }
 
 // TestPendingSecretExpiry_LocalBackendHoldsNothingElsewhere: with the
-// local backend every value lives on its row, so nothing is released.
+// local backend every value lives on its row, so nothing is released and
+// no pending_secret_held_refs rows are recorded.
 func TestPendingSecretExpiry_LocalBackendHoldsNothingElsewhere(t *testing.T) {
 	f := newPendingFixture(t, "pend-orphan-local")
 	decodePendingResponse(t, agentPut(t, f.Server, f.AgentID, f.Token, "LOCAL_KEY", userScopeWrite("test-value-1", false)))
 	dropsBefore := len(f.drops.dropped)
+	heldRows, err := f.Store.ListPendingSecretHeldRefsOlderThan(context.Background(), time.Now().Add(48*time.Hour), "", 100)
+	require.NoError(t, err)
+	assert.Empty(t, heldRows, "LocalBackend must never record rows in pending_secret_held_refs")
 	n, err := f.Server.releaseUnreferencedPendingValues(context.Background(), time.Now().Add(48*time.Hour))
 	require.NoError(t, err)
 	assert.Zero(t, n)
 	assert.Len(t, f.drops.dropped, dropsBefore)
+}
+
+// deniedListExternalBackend simulates a GCP-like backend under hub-prefixed
+// Secret Manager IAM where ListHeldPending fails with *secret.PermissionError.
+type deniedListExternalBackend struct {
+	secret.SecretBackend
+	listErr   error
+	listCalls int
+	dropErr   map[string]error
+	dropped   []string
+}
+
+func (b *deniedListExternalBackend) ListHeldPending(context.Context) ([]secret.HeldPendingValue, error) {
+	b.listCalls++
+	return nil, b.listErr
+}
+
+func (b *deniedListExternalBackend) DropPending(_ context.Context, ref string) error {
+	if err := b.dropErr[ref]; err != nil {
+		return err
+	}
+	b.dropped = append(b.dropped, ref)
+	return nil
+}
+
+type pendingSecretExpiryLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *pendingSecretExpiryLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *pendingSecretExpiryLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestPendingSecretExpiry_DBTrackedOrphansWhenListingDenied verifies that
+// DB-tracked external refs are swept across all orphan windows even when
+// ListHeldPending returns *secret.PermissionError, while live rows and young
+// refs are kept and transient DropPending failures retry on the next tick.
+func TestPendingSecretExpiry_DBTrackedOrphansWhenListingDenied(t *testing.T) {
+	f := newPendingFixture(t, "pend-db-orphan")
+	audit := recordPendingAudit(f.Server)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	old := now.Add(-pendingHeldValueGrace - time.Minute)
+	young := now.Add(-pendingHeldValueGrace + time.Minute)
+
+	const (
+		liveRef      = "gcpsm:projects/test-project/secrets/scion-testhub-pending-live"
+		crash1Ref    = "gcpsm:projects/test-project/secrets/scion-testhub-pending-crash1"
+		crash2Ref    = "gcpsm:projects/test-project/secrets/scion-testhub-pending-crash2"
+		youngRef     = "gcpsm:projects/test-project/secrets/scion-testhub-pending-young"
+		flakyDropRef = "gcpsm:projects/test-project/secrets/scion-testhub-pending-flaky"
+	)
+
+	// Live pending row older than grace: must be kept.
+	liveWrite, err := f.Store.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+		Key: "LIVE_EXT", SecretType: store.SecretTypeEnvironment, Scope: store.ScopeUser, ScopeID: f.UserID,
+		ValueRef: liveRef, ValueLen: 10,
+		AgentID: f.AgentID, AgentSlug: "a", ProjectID: f.ProjectID, ProjectName: f.ProjectName,
+	}, old)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: liveWrite.Secret.ID, ValueRef: liveRef, CreatedAt: old,
+	}))
+
+	// Crash window 1: pre-hold recorded, pending_secrets row never inserted.
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: "pend-crash-1", ValueRef: crash1Ref, CreatedAt: old,
+	}))
+
+	// Crash window 2: row created, claimed for approval (deleted), never dropped.
+	claimedWrite, err := f.Store.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+		Key: "CLAIMED_EXT", SecretType: store.SecretTypeEnvironment, Scope: store.ScopeUser, ScopeID: f.UserID,
+		ValueRef: crash2Ref, ValueLen: 10,
+		AgentID: f.AgentID, AgentSlug: "a", ProjectID: f.ProjectID, ProjectName: f.ProjectName,
+	}, old)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: claimedWrite.Secret.ID, ValueRef: crash2Ref, CreatedAt: old,
+	}))
+	_, err = f.Store.ClaimPendingSecretForApproval(ctx, claimedWrite.Secret.ID, store.ScopeUser, f.UserID, now)
+	require.NoError(t, err)
+
+	// Young unreferenced ref: younger than grace, kept on first tick.
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: "pend-young-ext", ValueRef: youngRef, CreatedAt: young,
+	}))
+
+	// Transient DropPending failure: kept on first tick, dropped on second tick.
+	require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+		PendingID: "pend-flaky-ext", ValueRef: flakyDropRef, CreatedAt: old,
+	}))
+
+	backend := &deniedListExternalBackend{
+		SecretBackend: f.Server.secretBackend,
+		listErr: &secret.PermissionError{
+			Operation: "list secrets",
+			Err:       errors.New("permission denied"),
+			Hint:      "project-level Secret Manager listing is not permitted under hub-prefixed IAM conditions; orphan cleanup relies on database-tracked held references",
+		},
+		dropErr: map[string]error{flakyDropRef: errors.New("transient sm error")},
+	}
+	f.Server.SetSecretBackend(backend)
+
+	n, err := f.Server.releaseUnreferencedPendingValues(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.ElementsMatch(t, []string{crash1Ref, crash2Ref}, backend.dropped)
+	assert.Equal(t, 1, backend.listCalls)
+
+	// Audit events emitted for crash1 and crash2.
+	expires := audit.ofType(PendingSecretEventExpire)
+	require.Len(t, expires, 2)
+	var ids []string
+	for _, e := range expires {
+		ids = append(ids, e.PendingID)
+		assert.Equal(t, PendingSecretActorSystem, e.ActorKind)
+		assert.Equal(t, pendingSecretOrphanedValue, e.Reason)
+	}
+	assert.ElementsMatch(t, []string{"pend-crash-1", claimedWrite.Secret.ID}, ids)
+
+	// Ledger rows for crash1 and crash2 are gone; live, young, and flaky remain.
+	remaining, err := f.Store.ListPendingSecretHeldRefsOlderThan(ctx, now, "", 100)
+	require.NoError(t, err)
+	var remRefs []string
+	for _, r := range remaining {
+		remRefs = append(remRefs, r.ValueRef)
+	}
+	assert.ElementsMatch(t, []string{liveRef, youngRef, flakyDropRef}, remRefs)
+
+	// Second tick: flaky DropPending succeeds, young ref is now past grace, ListHeldPending is skipped.
+	delete(backend.dropErr, flakyDropRef)
+	backend.dropped = nil
+	n, err = f.Server.releaseUnreferencedPendingValues(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.ElementsMatch(t, []string{flakyDropRef, youngRef}, backend.dropped)
+	assert.Equal(t, 1, backend.listCalls, "ListHeldPending must be skipped after PermissionError")
+
+	// Only liveRef remains in the ledger and its pending_secrets row is untouched.
+	remaining, err = f.Store.ListPendingSecretHeldRefsOlderThan(ctx, now.Add(2*time.Minute), "", 100)
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, liveRef, remaining[0].ValueRef)
+	f.pendingRow(t, liveWrite.Secret.ID)
+}
+
+// TestPendingSecretExpiry_DBTrackedPaginationPastLiveRows verifies keyset
+// pagination advances past more than one batch of live pending_secrets rows
+// older than pendingHeldValueGrace and still releases orphans sorting after them.
+func TestPendingSecretExpiry_DBTrackedPaginationPastLiveRows(t *testing.T) {
+	f := newPendingFixture(t, "pend-db-page")
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	old := now.Add(-pendingHeldValueGrace - time.Hour)
+
+	liveCount := pendingSecretExpiryBatch + 5
+	for i := 0; i < liveCount; i++ {
+		owner := tid(fmt.Sprintf("pend-db-page-owner-%d", i/store.PendingSecretOwnerCap))
+		agent := tid(fmt.Sprintf("pend-db-page-agent-%d", i/store.PendingSecretAgentCap))
+		ref := fmt.Sprintf("gcpsm:projects/test-project/secrets/scion-testhub-pending-a-%04d", i)
+		res, err := f.Store.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+			Key: fmt.Sprintf("LIVE_%04d", i), SecretType: store.SecretTypeEnvironment,
+			Scope: store.ScopeUser, ScopeID: owner, ValueRef: ref, ValueLen: 4,
+			AgentID: agent, AgentSlug: "a", ProjectID: f.ProjectID, ProjectName: f.ProjectName,
+		}, old)
+		require.NoError(t, err)
+		require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+			PendingID: res.Secret.ID, ValueRef: ref, CreatedAt: old,
+		}))
+	}
+
+	orphanRefs := []string{
+		"gcpsm:projects/test-project/secrets/scion-testhub-pending-z-0001",
+		"gcpsm:projects/test-project/secrets/scion-testhub-pending-z-0002",
+		"gcpsm:projects/test-project/secrets/scion-testhub-pending-z-0003",
+	}
+	for i, ref := range orphanRefs {
+		require.NoError(t, f.Store.RecordPendingSecretHeldRef(ctx, &store.PendingSecretHeldRef{
+			PendingID: fmt.Sprintf("orphan-%d", i), ValueRef: ref, CreatedAt: old,
+		}))
+	}
+
+	backend := &deniedListExternalBackend{
+		SecretBackend: f.Server.secretBackend,
+		listErr: &secret.PermissionError{
+			Operation: "list secrets",
+			Err:       errors.New("permission denied"),
+			Hint:      "project-level Secret Manager listing is not permitted under hub-prefixed IAM conditions; orphan cleanup relies on database-tracked held references",
+		},
+	}
+	f.Server.SetSecretBackend(backend)
+
+	n, err := f.Server.releaseUnreferencedPendingValues(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, len(orphanRefs), n)
+	assert.ElementsMatch(t, orphanRefs, backend.dropped)
+}
+
+// TestPendingSecretExpiry_ListHeldPendingPermissionDeniedReportOnce verifies
+// that a PermissionError from ListHeldPending logs once at Info (never ERROR,
+// never suggesting broad IAM roles), skips subsequent calls, and that
+// non-permission errors are still returned.
+func TestPendingSecretExpiry_ListHeldPendingPermissionDeniedReportOnce(t *testing.T) {
+	f := newPendingFixture(t, "pend-perm-once")
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	origSlog := slog.Default()
+	origLogWriter := log.Writer()
+	origLogFlags := log.Flags()
+	var buf pendingSecretExpiryLogBuffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.SetOutput(origLogWriter)
+		log.SetFlags(origLogFlags)
+	})
+
+	backend := &deniedListExternalBackend{
+		SecretBackend: f.Server.secretBackend,
+		listErr: &secret.PermissionError{
+			Operation: "list secrets",
+			Err:       errors.New("permission denied"),
+			Hint:      "project-level Secret Manager listing is not permitted under hub-prefixed IAM conditions; orphan cleanup relies on database-tracked held references",
+		},
+	}
+	f.Server.SetSecretBackend(backend)
+
+	n, err := f.Server.releaseUnreferencedPendingValues(ctx, now)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, backend.listCalls)
+
+	n, err = f.Server.releaseUnreferencedPendingValues(ctx, now.Add(time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, backend.listCalls, "second tick must skip ListHeldPending")
+
+	logged := buf.String()
+	assert.Equal(t, 1, strings.Count(logged, "backend listing of held values is not permitted"))
+	assert.NotContains(t, logged, "level=ERROR")
+	assert.NotContains(t, logged, "roles/secretmanager.admin")
+	assert.NotContains(t, logged, "roles/secretmanager.viewer")
+
+	// Non-permission errors must still propagate.
+	transientErr := errors.New("backend timeout")
+	f.Server.SetSecretBackend(&deniedListExternalBackend{
+		SecretBackend: f.Server.secretBackend,
+		listErr:       transientErr,
+	})
+	_, err = f.Server.releaseUnreferencedPendingValues(ctx, now)
+	assert.ErrorIs(t, err, transientErr)
 }
 
 // TestSecretsList_IncludePendingOnlyOnTheList: the single-key env and

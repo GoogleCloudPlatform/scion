@@ -282,6 +282,9 @@ type NotificationSubscription func(*sql.Selector)
 // PendingSecret is the predicate function for pendingsecret builders.
 type PendingSecret func(*sql.Selector)
 
+// PendingSecretHeldRef is the predicate function for pendingsecretheldref builders.
+type PendingSecretHeldRef func(*sql.Selector)
+
 // PersonalDelegate is the predicate function for personaldelegate builders.
 type PersonalDelegate func(*sql.Selector)
 

@@ -1113,6 +1113,18 @@ func (f PendingSecretFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PendingSecretMutation", m)
 }
 
+// The PendingSecretHeldRefFunc type is an adapter to allow the use of ordinary
+// function as PendingSecretHeldRef mutator.
+type PendingSecretHeldRefFunc func(context.Context, *ent.PendingSecretHeldRefMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PendingSecretHeldRefFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.PendingSecretHeldRefMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.PendingSecretHeldRefMutation", m)
+}
+
 // The PersonalDelegateFunc type is an adapter to allow the use of ordinary
 // function as PersonalDelegate mutator.
 type PersonalDelegateFunc func(context.Context, *ent.PersonalDelegateMutation) (ent.Value, error)

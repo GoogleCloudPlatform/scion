@@ -108,6 +108,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecretheldref"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
@@ -361,6 +362,8 @@ type Client struct {
 	NotificationSubscription *NotificationSubscriptionClient
 	// PendingSecret is the client for interacting with the PendingSecret builders.
 	PendingSecret *PendingSecretClient
+	// PendingSecretHeldRef is the client for interacting with the PendingSecretHeldRef builders.
+	PendingSecretHeldRef *PendingSecretHeldRefClient
 	// PersonalDelegate is the client for interacting with the PersonalDelegate builders.
 	PersonalDelegate *PersonalDelegateClient
 	// PolicyBinding is the client for interacting with the PolicyBinding builders.
@@ -588,6 +591,7 @@ func (c *Client) init() {
 	c.Notification = NewNotificationClient(c.config)
 	c.NotificationSubscription = NewNotificationSubscriptionClient(c.config)
 	c.PendingSecret = NewPendingSecretClient(c.config)
+	c.PendingSecretHeldRef = NewPendingSecretHeldRefClient(c.config)
 	c.PersonalDelegate = NewPersonalDelegateClient(c.config)
 	c.PolicyBinding = NewPolicyBindingClient(c.config)
 	c.PricingAlias = NewPricingAliasClient(c.config)
@@ -834,6 +838,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Notification:                  NewNotificationClient(cfg),
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
+		PendingSecretHeldRef:          NewPendingSecretHeldRefClient(cfg),
 		PersonalDelegate:              NewPersonalDelegateClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		PricingAlias:                  NewPricingAliasClient(cfg),
@@ -1007,6 +1012,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Notification:                  NewNotificationClient(cfg),
 		NotificationSubscription:      NewNotificationSubscriptionClient(cfg),
 		PendingSecret:                 NewPendingSecretClient(cfg),
+		PendingSecretHeldRef:          NewPendingSecretHeldRefClient(cfg),
 		PersonalDelegate:              NewPersonalDelegateClient(cfg),
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		PricingAlias:                  NewPricingAliasClient(cfg),
@@ -1124,15 +1130,15 @@ func (c *Client) Use(hooks ...Hook) {
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PersonalDelegate,
-		c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision, c.PricingOverride,
-		c.Project, c.ProjectAppBinding, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.NotificationSubscription, c.PendingSecret, c.PendingSecretHeldRef,
+		c.PersonalDelegate, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1177,15 +1183,15 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
 		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
 		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PersonalDelegate,
-		c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision, c.PricingOverride,
-		c.Project, c.ProjectAppBinding, c.ProjectContributor, c.ProjectGitSSHKey,
-		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
-		c.ProjectVisitorRule, c.ProjectWorkspaceMigration, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.NotificationSubscription, c.PendingSecret, c.PendingSecretHeldRef,
+		c.PersonalDelegate, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
+		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
+		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
+		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1387,6 +1393,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.NotificationSubscription.mutate(ctx, m)
 	case *PendingSecretMutation:
 		return c.PendingSecret.mutate(ctx, m)
+	case *PendingSecretHeldRefMutation:
+		return c.PendingSecretHeldRef.mutate(ctx, m)
 	case *PersonalDelegateMutation:
 		return c.PersonalDelegate.mutate(ctx, m)
 	case *PolicyBindingMutation:
@@ -14232,6 +14240,139 @@ func (c *PendingSecretClient) mutate(ctx context.Context, m *PendingSecretMutati
 	}
 }
 
+// PendingSecretHeldRefClient is a client for the PendingSecretHeldRef schema.
+type PendingSecretHeldRefClient struct {
+	config
+}
+
+// NewPendingSecretHeldRefClient returns a client for the PendingSecretHeldRef from the given config.
+func NewPendingSecretHeldRefClient(c config) *PendingSecretHeldRefClient {
+	return &PendingSecretHeldRefClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `pendingsecretheldref.Hooks(f(g(h())))`.
+func (c *PendingSecretHeldRefClient) Use(hooks ...Hook) {
+	c.hooks.PendingSecretHeldRef = append(c.hooks.PendingSecretHeldRef, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `pendingsecretheldref.Intercept(f(g(h())))`.
+func (c *PendingSecretHeldRefClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PendingSecretHeldRef = append(c.inters.PendingSecretHeldRef, interceptors...)
+}
+
+// Create returns a builder for creating a PendingSecretHeldRef entity.
+func (c *PendingSecretHeldRefClient) Create() *PendingSecretHeldRefCreate {
+	mutation := newPendingSecretHeldRefMutation(c.config, OpCreate)
+	return &PendingSecretHeldRefCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PendingSecretHeldRef entities.
+func (c *PendingSecretHeldRefClient) CreateBulk(builders ...*PendingSecretHeldRefCreate) *PendingSecretHeldRefCreateBulk {
+	return &PendingSecretHeldRefCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PendingSecretHeldRefClient) MapCreateBulk(slice any, setFunc func(*PendingSecretHeldRefCreate, int)) *PendingSecretHeldRefCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PendingSecretHeldRefCreateBulk{err: fmt.Errorf("calling to PendingSecretHeldRefClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PendingSecretHeldRefCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PendingSecretHeldRefCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PendingSecretHeldRef.
+func (c *PendingSecretHeldRefClient) Update() *PendingSecretHeldRefUpdate {
+	mutation := newPendingSecretHeldRefMutation(c.config, OpUpdate)
+	return &PendingSecretHeldRefUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PendingSecretHeldRefClient) UpdateOne(_m *PendingSecretHeldRef) *PendingSecretHeldRefUpdateOne {
+	mutation := newPendingSecretHeldRefMutation(c.config, OpUpdateOne, withPendingSecretHeldRef(_m))
+	return &PendingSecretHeldRefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PendingSecretHeldRefClient) UpdateOneID(id uuid.UUID) *PendingSecretHeldRefUpdateOne {
+	mutation := newPendingSecretHeldRefMutation(c.config, OpUpdateOne, withPendingSecretHeldRefID(id))
+	return &PendingSecretHeldRefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PendingSecretHeldRef.
+func (c *PendingSecretHeldRefClient) Delete() *PendingSecretHeldRefDelete {
+	mutation := newPendingSecretHeldRefMutation(c.config, OpDelete)
+	return &PendingSecretHeldRefDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PendingSecretHeldRefClient) DeleteOne(_m *PendingSecretHeldRef) *PendingSecretHeldRefDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PendingSecretHeldRefClient) DeleteOneID(id uuid.UUID) *PendingSecretHeldRefDeleteOne {
+	builder := c.Delete().Where(pendingsecretheldref.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PendingSecretHeldRefDeleteOne{builder}
+}
+
+// Query returns a query builder for PendingSecretHeldRef.
+func (c *PendingSecretHeldRefClient) Query() *PendingSecretHeldRefQuery {
+	return &PendingSecretHeldRefQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePendingSecretHeldRef},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PendingSecretHeldRef entity by its id.
+func (c *PendingSecretHeldRefClient) Get(ctx context.Context, id uuid.UUID) (*PendingSecretHeldRef, error) {
+	return c.Query().Where(pendingsecretheldref.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PendingSecretHeldRefClient) GetX(ctx context.Context, id uuid.UUID) *PendingSecretHeldRef {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PendingSecretHeldRefClient) Hooks() []Hook {
+	return c.hooks.PendingSecretHeldRef
+}
+
+// Interceptors returns the client interceptors.
+func (c *PendingSecretHeldRefClient) Interceptors() []Interceptor {
+	return c.inters.PendingSecretHeldRef
+}
+
+func (c *PendingSecretHeldRefClient) mutate(ctx context.Context, m *PendingSecretHeldRefMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PendingSecretHeldRefCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PendingSecretHeldRefUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PendingSecretHeldRefUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PendingSecretHeldRefDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown PendingSecretHeldRef mutation op: %q", m.Op())
+	}
+}
+
 // PersonalDelegateClient is a client for the PersonalDelegate schema.
 type PersonalDelegateClient struct {
 	config
@@ -23015,22 +23156,22 @@ type (
 		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PersonalDelegate,
-		PolicyBinding, PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
-		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
+		PersonalDelegate, PolicyBinding, PricingAlias, PricingConfigRevision,
+		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
@@ -23055,21 +23196,21 @@ type (
 		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PersonalDelegate,
-		PolicyBinding, PricingAlias, PricingConfigRevision, PricingOverride, Project,
-		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, RelayInstance, RoleBinding, RoleDefinition,
-		RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
+		PersonalDelegate, PolicyBinding, PricingAlias, PricingConfigRevision,
+		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
+		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
+		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

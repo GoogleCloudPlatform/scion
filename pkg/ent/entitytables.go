@@ -95,6 +95,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecretheldref"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
@@ -722,6 +723,12 @@ var EntityTables = []EntityTable{
 		Table:   pendingsecret.Table,
 		PK:      pendingsecret.FieldID,
 		Columns: pendingsecret.Columns,
+	},
+	{
+		Client:  "PendingSecretHeldRef",
+		Table:   pendingsecretheldref.Table,
+		PK:      pendingsecretheldref.FieldID,
+		Columns: pendingsecretheldref.Columns,
 	},
 	{
 		Client:  "PersonalDelegate",

@@ -97,6 +97,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/notificationsubscription"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecret"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/pendingsecretheldref"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/personaldelegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/pricingalias"
@@ -3677,6 +3678,20 @@ func init() {
 	pendingsecretDescID := pendingsecretFields[0].Descriptor()
 	// pendingsecret.DefaultID holds the default value on creation for the id field.
 	pendingsecret.DefaultID = pendingsecretDescID.Default.(func() uuid.UUID)
+	pendingsecretheldrefFields := schema.PendingSecretHeldRef{}.Fields()
+	_ = pendingsecretheldrefFields
+	// pendingsecretheldrefDescPendingID is the schema descriptor for pending_id field.
+	pendingsecretheldrefDescPendingID := pendingsecretheldrefFields[1].Descriptor()
+	// pendingsecretheldref.PendingIDValidator is a validator for the "pending_id" field. It is called by the builders before save.
+	pendingsecretheldref.PendingIDValidator = pendingsecretheldrefDescPendingID.Validators[0].(func(string) error)
+	// pendingsecretheldrefDescValueRef is the schema descriptor for value_ref field.
+	pendingsecretheldrefDescValueRef := pendingsecretheldrefFields[2].Descriptor()
+	// pendingsecretheldref.ValueRefValidator is a validator for the "value_ref" field. It is called by the builders before save.
+	pendingsecretheldref.ValueRefValidator = pendingsecretheldrefDescValueRef.Validators[0].(func(string) error)
+	// pendingsecretheldrefDescID is the schema descriptor for id field.
+	pendingsecretheldrefDescID := pendingsecretheldrefFields[0].Descriptor()
+	// pendingsecretheldref.DefaultID holds the default value on creation for the id field.
+	pendingsecretheldref.DefaultID = pendingsecretheldrefDescID.Default.(func() uuid.UUID)
 	personaldelegateFields := schema.PersonalDelegate{}.Fields()
 	_ = personaldelegateFields
 	// personaldelegateDescDisplayName is the schema descriptor for display_name field.

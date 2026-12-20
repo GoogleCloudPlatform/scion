@@ -216,6 +216,8 @@ var SecurityMutationSymbols = map[string]string{
 	"DeletePendingSecretsByScope":   "delete-resource",
 	"DeletePendingSecretsByProject": "delete-resource",
 	"ScanPendingSecretPayloads":     "read-secret",
+	"RecordPendingSecretHeldRef":    "create-resource",
+	"DeletePendingSecretHeldRefs":   "delete-resource",
 
 	// Broker secret operations
 	"CreateBrokerSecret":            "create-resource",
@@ -607,6 +609,12 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/user_delete_data.go", Function: "removeUserPendingSecrets", Symbol: "DeletePendingSecretsByScope", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Deletes the pending secrets awaiting a deleted user's decision and releases their held values; runs after user.admin.delete or the allow-list delete commits, or from the startup sweep for users that no longer exist", Scope: "pkg/hub/user_delete_data.go"}},
 	// pkg/hub/handlers_pending_secrets.go — pending secrets (agent write, owner decision)
 	{File: "pkg/hub/handlers_pending_secrets.go", Function: "agentWritePendingUserSecret", Symbol: "CreateOrReplacePendingSecret", OperationID: "agent.secrets.access"},
+	{File: "pkg/hub/handlers_pending_secrets.go", Function: "agentWritePendingUserSecret", Symbol: "RecordPendingSecretHeldRef", OperationID: "agent.secrets.access"},
+	{File: "pkg/hub/handlers_pending_secrets.go", Function: "agentWritePendingUserSecret", Symbol: "RecordPendingSecretHeldRef", OperationID: "agent.secrets.access"},
+	{File: "pkg/hub/handlers_pending_secrets.go", Function: "dropPendingValuesWithBackend", Symbol: "RecordPendingSecretHeldRef", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Records an externally held pending value ref for hourly sweep retry after a transient post-commit DropPending failure; internal cleanup only", Scope: "pkg/hub/handlers_pending_secrets.go"}},
+	{File: "pkg/hub/handlers_pending_secrets.go", Function: "dropPendingValuesWithBackend", Symbol: "DeletePendingSecretHeldRefs", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Removes held-ref tracking rows after DropPending succeeds; internal cleanup only", Scope: "pkg/hub/handlers_pending_secrets.go"}},
+	{File: "pkg/hub/pending_secret_expiry.go", Function: "releaseDBTrackedPendingValues", Symbol: "DeletePendingSecretHeldRefs", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Removes held-ref tracking rows after the hourly orphan sweep drops unreferenced externally held values; system-only background sweep", Scope: "pkg/hub/pending_secret_expiry.go"}},
+	{File: "pkg/hub/pending_secret_expiry.go", Function: "releaseListedPendingValues", Symbol: "DeletePendingSecretHeldRefs", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Removes held-ref tracking rows after the optional ListHeldPending fallback drops unreferenced externally held values; system-only background sweep", Scope: "pkg/hub/pending_secret_expiry.go"}},
 	{File: "pkg/hub/handlers_pending_secrets.go", Function: "approvePendingSecret", Symbol: "ClaimPendingSecretForApproval", OperationID: "secret.user.pending.decide"},
 	{File: "pkg/hub/handlers_pending_secrets.go", Function: "restoreClaimedPendingSecret", Symbol: "RestorePendingSecret", OperationID: "secret.user.pending.decide"},
 	{File: "pkg/hub/handlers_pending_secrets.go", Function: "rejectPendingSecret", Symbol: "ClaimPendingSecret", OperationID: "secret.user.pending.decide"},
