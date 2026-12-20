@@ -219,6 +219,7 @@ var serverConfigNonWritableSections = map[string]string{
 	opsettings.SCIMSectionName:                  "written through PUT /api/v1/admin/scim/config (rejectSCIMSettingsWrite)",
 	opsettings.AgentDelegationPolicySectionName: "DB-only narrowing policy, not writable through PUT /api/v1/admin/server-config",
 	opsettings.RuleProposalsSectionName:         "DB-only rule-proposals policy, not writable through PUT /api/v1/admin/server-config",
+	opsettings.VoiceSectionName:                 "written through PUT /api/v1/admin/voice",
 }
 
 // serverConfigNonWritableProperties lists individual section schema properties
