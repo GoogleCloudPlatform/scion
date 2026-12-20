@@ -1026,12 +1026,12 @@ func (a *reactAction) Fire(
 }
 
 // reduceReactTriggerDisplayName reduces a trigger display name for reaction
-// history provenance: strips control characters, collapses whitespace/newlines
-// to single ASCII spaces, truncates to 64 runes, and falls back to the first 8
-// characters of definitionID if empty.
+// history provenance: strips control and format characters, collapses
+// whitespace/newlines to single ASCII spaces, truncates to 64 runes, and falls
+// back to the first 8 characters of definitionID if empty.
 func reduceReactTriggerDisplayName(name, definitionID string) string {
 	stripped := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+		if (unicode.IsControl(r) && !unicode.IsSpace(r)) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
