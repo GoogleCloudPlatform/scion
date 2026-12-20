@@ -608,14 +608,22 @@ func (b *DiscordBroker) Unsubscribe(pattern string) error {
 	return nil
 }
 
+// errNoLinkedDiscordAccount is returned by resolveRecipientDMChannel when the
+// addressed Scion user has no linked Discord account in the plugin store.
+var errNoLinkedDiscordAccount = errors.New("user has no linked Discord account")
+
 // Publish sends a message to Discord channels using dynamic routing.
 // Routing priority:
+//  0. Explicit Discord channel/thread from Conversation.ExternalRef
 //  1. Direct channel ID from metadata (discord_channel_id)
+//     1b. Per-user subscription notifications (state-change / input-needed
+//     addressed to a single user without an explicit Discord channel) go
+//     directly to the recipient's Discord DM channel and never fall back
+//     to shared project channels
 //  2. ConversationContext for recipient
-//  3. Broadcast to all ChannelLinks for project
-//
-// A direct message to a user is never broadcast: with no stored channel it
-// goes to the user's Discord DM channel, or Publish returns an error.
+//     2b. Direct messages with no stored channel go to the recipient's Discord DM
+//  3. Broadcast to all ChannelLinks for project (never used for direct
+//     messages or per-user notifications)
 func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages.StructuredMessage) error {
 	b.mu.RLock()
 	if b.closed {
@@ -722,6 +730,18 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 		}
 	}
 
+	// Subscription notifications addressed to a single user (state-change and
+	// input-needed without an explicit Discord channel/thread target) always
+	// route to that user's Discord DM — never to a shared project channel via
+	// ConversationContext or ChannelLinks.
+	isUserNotification := (msg.Type == messages.TypeStateChange || msg.Type == messages.TypeInputNeeded) &&
+		strings.HasPrefix(msg.Recipient, "user:")
+	metadataChannelID := ""
+	if msg.Metadata != nil {
+		metadataChannelID = msg.Metadata["discord_channel_id"]
+	}
+	dmNotification := isUserNotification && discordThreadID == "" && metadataChannelID == ""
+
 	// Collect target channel IDs via dynamic routing.
 	var channelIDs []string
 
@@ -733,14 +753,28 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	}
 
 	// Priority 1: Direct channel ID from metadata.
-	if len(channelIDs) == 0 && msg != nil && msg.Metadata != nil {
-		if chID, ok := msg.Metadata["discord_channel_id"]; ok && chID != "" {
-			channelIDs = append(channelIDs, chID)
+	if len(channelIDs) == 0 && metadataChannelID != "" {
+		channelIDs = append(channelIDs, metadataChannelID)
+	}
+
+	// Priority 1b: Per-user subscription notifications always go to the
+	// recipient's Discord DM, bypassing shared-channel ConversationContext
+	// and project ChannelLinks fallbacks.
+	if len(channelIDs) == 0 && dmNotification {
+		dmChannelID, err := b.resolveRecipientDMChannel(ctx, msg.Recipient, msg.RecipientID)
+		if err != nil {
+			if errors.Is(err, errNoLinkedDiscordAccount) && msg.Channel == "" {
+				b.log.Debug("No linked Discord account for user notification recipient, dropping message",
+					"topic", topic, "recipient", msg.Recipient, "type", msg.Type)
+				return nil
+			}
+			return fmt.Errorf("discord: cannot deliver user notification to %s: %w", msg.Recipient, err)
 		}
+		channelIDs = append(channelIDs, dmChannelID)
 	}
 
 	// Priority 2: Look up via ConversationContext for the recipient.
-	if len(channelIDs) == 0 && msg != nil && msg.Recipient != "" && store != nil {
+	if len(channelIDs) == 0 && !dmNotification && msg != nil && msg.Recipient != "" && store != nil {
 		ccSlug := agentSlug
 		if ccSlug == "" && msg.Sender != "" && strings.HasPrefix(msg.Sender, "agent:") {
 			ccSlug = strings.TrimPrefix(msg.Sender, "agent:")
@@ -759,8 +793,8 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	}
 
 	// Priority 3: Broadcast to all ChannelLinks for the project. Never
-	// used for direct messages.
-	if len(channelIDs) == 0 && !recipientRouted && projectID != "" && store != nil {
+	// used for direct messages or per-user notifications.
+	if len(channelIDs) == 0 && !recipientRouted && !dmNotification && projectID != "" && store != nil {
 		links, err := store.GetChannelLinksForProject(ctx, projectID)
 		if err != nil {
 			b.log.Warn("Failed to get channel links for broadcast", "project_id", projectID, "error", err)
@@ -816,11 +850,13 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	}
 
 	// Per-channel filtering based on channel link settings.
+	// The channel's ShowStateChanges toggle governs channel-wide state cards,
+	// not per-user notifications delivered to a Discord DM.
 	isAgentToAgent := msg != nil &&
 		strings.HasPrefix(msg.Sender, "agent:") &&
 		strings.HasPrefix(msg.Recipient, "agent:")
 	isStateChange := msg != nil && msg.Type == messages.TypeStateChange
-	needsFilter := isAgentToAgent || isStateChange
+	needsFilter := isAgentToAgent || (isStateChange && !dmNotification)
 
 	// Build an embed for observed agent-to-agent messages so they are
 	// visually distinct from direct messages (gray sidebar, sender→recipient title).
@@ -2646,7 +2682,7 @@ func (b *DiscordBroker) resolveRecipientDMChannel(ctx context.Context, recipient
 	}
 	mapping := b.lookupRecipientMapping(ctx, store, email, recipientID)
 	if mapping == nil {
-		return "", fmt.Errorf("user has no linked Discord account")
+		return "", errNoLinkedDiscordAccount
 	}
 
 	if createDM == nil {
