@@ -74,6 +74,8 @@ import { DeletionLeaseController } from './deletion-badge.js';
 import { getMessageModeDisplay, getDenialMessage } from '../../shared/message-mode.js';
 import type { MessageMode } from '../../shared/types.js';
 import './quick-message-dialog.js';
+import './avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from './avatars/resolve.js';
 import { agentBadges } from './agent-badges.js';
 import { AGENT_BADGES_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
 import { terminalHref } from '../../client/open-terminal.js';
@@ -537,9 +539,9 @@ export class ScionAgentTreeView extends LitElement {
     .node {
       position: relative; /* establishes stacking context for z-index */
       box-sizing: border-box;
-      width: 180px;
-      height: 76px;
-      padding: 8px 10px;
+      width: 224px;
+      height: 112px;
+      padding: 32px 10px 12px 10px;
       border: 1px solid var(--sl-color-neutral-300);
       border-left-width: 4px;
       border-radius: var(--sl-border-radius-medium, 6px);
@@ -548,8 +550,8 @@ export class ScionAgentTreeView extends LitElement {
       color: inherit;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-      gap: 2px;
+      justify-content: flex-start;
+      gap: 4px;
       transition:
         opacity 0.2s ease,
         box-shadow 0.15s ease,
@@ -596,32 +598,44 @@ export class ScionAgentTreeView extends LitElement {
       box-shadow: 0 0 0 4px var(--sl-color-primary-300);
     }
 
+    .node .node-avatar {
+      position: absolute;
+      top: 8px;
+      left: 10px;
+    }
+
+    .node .mode-icon {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.875rem;
+    }
+
     .node .name {
       font-weight: 600;
-      font-size: 0.95rem;
+      font-size: 0.9rem;
+      line-height: 1.25;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      padding-right: 20px; /* clearance for mode icon */
     }
 
     /*
      * Agent badges (web.agent_badges): the vendor mark and size chip sit
-     * before the name on the name line. They are 16 px tall, under the
-     * name's line height, so the fixed 180x76 card keeps its layout; the
-     * name truncates sooner instead.
+     * before the name on the name line. Because the mode icon lives on the
+     * top row with the avatar, the name row uses the full card width.
      */
     .node .name-row {
       display: flex;
       align-items: center;
       gap: 4px;
       min-width: 0;
-      padding-right: 20px; /* clearance for mode icon */
     }
 
     .node .name-row .name {
       min-width: 0;
-      padding-right: 0;
     }
 
     .node:hover .name {
@@ -650,18 +664,28 @@ export class ScionAgentTreeView extends LitElement {
       align-items: center;
       gap: 4px;
       min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .node .badges scion-deletion-badge {
+      flex-shrink: 0;
     }
 
     .node .meta {
       font-size: 0.72rem;
+      line-height: 1.25;
       color: var(--sl-color-neutral-600);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      flex-shrink: 0;
     }
 
     .node scion-status-badge {
       align-self: flex-start;
+      flex: 0 1 auto;
+      min-width: 0;
       max-width: 100%;
     }
 
@@ -1641,6 +1665,24 @@ export class ScionAgentTreeView extends LitElement {
                 ><sl-icon name="diagram-3"></sl-icon> ancestor not loaded</span
               >`
             : nothing}
+          ${(() => {
+            const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+            return resolvedAvatar
+              ? html`<scion-agent-avatar
+                  class="node-avatar"
+                  family=${resolvedAvatar.family}
+                  body=${resolvedAvatar.body}
+                  finish=${resolvedAvatar.finish}
+                  placement="graph"
+                  size="20"
+                  state="static"
+                  phase-seed=${agent.id}
+                ></scion-agent-avatar>`
+              : nothing;
+          })()}
+          <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
+            <sl-icon name=${modeDisplay.icon}></sl-icon>
+          </span>
           ${badgesOn
             ? html`<span class="name-row"
                 >${agentBadges(agent)}<span class="name">${agent.name}</span></span
@@ -1655,12 +1697,6 @@ export class ScionAgentTreeView extends LitElement {
             ></scion-deletion-badge>
           </span>
           ${agent.template ? html`<span class="meta">${agent.template}</span>` : nothing}
-          <span
-            class="mode-icon"
-            style="position: absolute; top: 4px; right: 6px; font-size: 0.875rem; color: var(--sl-color-${modeDisplay.color}-600);"
-          >
-            <sl-icon name=${modeDisplay.icon}></sl-icon>
-          </span>
         </a>
         ${agent.messageMode === 'none'
           ? nothing

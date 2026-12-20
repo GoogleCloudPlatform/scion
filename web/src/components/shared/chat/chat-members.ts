@@ -60,6 +60,10 @@ import {
 import type { ActionSheetSelectDetail } from './chat-action-sheet.js';
 import './chat-action-sheet.js';
 import './chat-avatar.js';
+import '../avatars/agent-avatar.js';
+import { isHubAvatarMotionEnabled, resolveRenderableAvatar } from '../avatars/resolve.js';
+import type { AvatarRailState } from '../avatars/types.js';
+import { BRANDING_UPDATED_EVENT } from '../../../client/branding.js';
 import '../status-badge.js';
 import { DeletionLeaseController } from '../deletion-badge.js';
 import '../deletion-badge.js';
@@ -92,6 +96,57 @@ const TERMINAL_STATUSES = new Set([
 
 /** How long an agent avatar wobbles after a state change. */
 const WOBBLE_DURATION_MS = 3000;
+
+const ERROR_STATUSES = new Set([
+  'error',
+  'harness_error',
+  'limits_exceeded',
+  'quota_exhausted',
+  'degenerate_output',
+  'stalled',
+]);
+
+const WAITING_STATUSES = new Set(['waiting_for_input', 'blocked']);
+
+const STATIC_SETTLED_STATUSES = new Set(['completed', 'stopped', 'offline', 'created']);
+
+/**
+ * Resolve an agent's chat-rail avatar state from its phase/activity and
+ * whether an activity burst window is active. Explicit error, suspended,
+ * waiting, and completed/stopped states take precedence over an activity burst.
+ */
+export function resolveAgentRailState(
+  a: Pick<ChatAgentMember, 'phase' | 'activity'>,
+  isActivityBurst: boolean
+): AvatarRailState {
+  const phase = (a.phase || '').toLowerCase();
+  const activity = (a.activity || '').toLowerCase();
+  const badgeStatus = (agentMemberBadgeStatus(a) || '').toLowerCase();
+
+  if (phase === 'error' || ERROR_STATUSES.has(activity) || ERROR_STATUSES.has(badgeStatus)) {
+    return 'error';
+  }
+  if (phase === 'suspended' || badgeStatus === 'suspended') {
+    return 'suspended';
+  }
+  if (WAITING_STATUSES.has(activity) || WAITING_STATUSES.has(badgeStatus)) {
+    return 'waiting';
+  }
+  if (
+    STATIC_SETTLED_STATUSES.has(activity) ||
+    STATIC_SETTLED_STATUSES.has(phase) ||
+    STATIC_SETTLED_STATUSES.has(badgeStatus)
+  ) {
+    return 'static';
+  }
+  if (isActivityBurst) {
+    return 'active';
+  }
+  if (!phase && !activity) {
+    return 'static';
+  }
+  return 'idle';
+}
 
 /** A foldable section of the members sidebar. */
 export type MembersSection = 'people' | 'agents';
@@ -283,12 +338,17 @@ export class ScionChatMembers extends LitElement {
   /** The `currentUserId` that `collapsedSections` was last restored for. */
   private _collapseRestoredFor: string | null = null;
 
-  /** Agent IDs that recently changed state — drives wobble animation. */
+  /** Agent IDs that recently changed state — drives wobble / active-burst animation. */
   @state() private recentlyChangedAgents = new Set<string>();
+  /** Hub-level avatar motion switch from PublicBranding (`agent_avatar_motion`). */
+  @state() private hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
   /** Timers for clearing the recently-changed state after WOBBLE_DURATION_MS. */
   private _wobbleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Previous agent state snapshots for change detection. */
   private _prevAgentStates = new Map<string, string>();
+  private readonly _handleBrandingUpdated = (): void => {
+    this.hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+  };
 
   /** The member the right-click/long-press context menu targets, if open. */
   @state() private contextMenuTarget: { peerId: string } | null = null;
@@ -602,6 +662,12 @@ export class ScionChatMembers extends LitElement {
       animation: agent-wobble 0.8s ease-in-out infinite;
     }
 
+    @media (prefers-reduced-motion: reduce) {
+      .avatar-wrapper.active {
+        animation: none;
+      }
+    }
+
     @keyframes typing-dot-bounce {
       0%,
       60%,
@@ -678,6 +744,8 @@ export class ScionChatMembers extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+    window.addEventListener(BRANDING_UPDATED_EVENT, this._handleBrandingUpdated);
     // Close the context menu on outside click, same as the space rail's.
     this._outsideClickHandler = () => {
       if (!this.contextMenuTarget) return;
@@ -689,6 +757,7 @@ export class ScionChatMembers extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(BRANDING_UPDATED_EVENT, this._handleBrandingUpdated);
     // Clean up wobble timers
     for (const timer of this._wobbleTimers.values()) clearTimeout(timer);
     this._wobbleTimers.clear();
@@ -769,7 +838,9 @@ export class ScionChatMembers extends LitElement {
    * would not schedule a re-render and the wobble would never appear.
    */
   private checkAgentStateChanges(): void {
+    const liveIds = new Set<string>();
     for (const a of this.agents) {
+      liveIds.add(a.id);
       const currentState = `${a.phase}:${a.activity}`;
       const prevState = this._prevAgentStates.get(a.id);
 
@@ -785,6 +856,14 @@ export class ScionChatMembers extends LitElement {
       }
 
       this._prevAgentStates.set(a.id, currentState);
+    }
+
+    // Cancel stale timers for agents removed from the sidebar.
+    for (const id of [...this._prevAgentStates.keys()]) {
+      if (!liveIds.has(id)) {
+        this._prevAgentStates.delete(id);
+        this.stopWobble(id);
+      }
     }
   }
 
@@ -1238,6 +1317,11 @@ export class ScionChatMembers extends LitElement {
       .filter(Boolean)
       .join('\n');
 
+    const resolvedAvatar = resolveRenderableAvatar(a.avatar);
+    const isActivityBurst = this.recentlyChangedAgents.has(a.id);
+    const useLegacyWobble = !resolvedAvatar && isActivityBurst && this.hubAvatarMotionEnabled;
+    const railState = resolvedAvatar ? resolveAgentRailState(a, isActivityBurst) : 'static';
+
     const agentRow = html`
       <div
         class="member-item ${isActive ? 'active-peer' : ''}"
@@ -1245,12 +1329,23 @@ export class ScionChatMembers extends LitElement {
         @pointerdown=${(e: PointerEvent): void => this.handleMemberPointerDown(e, a.id)}
         @contextmenu=${(e: MouseEvent) => this.handleContextMenu(e, a.id)}
       >
-        <div class="avatar-wrapper ${this.recentlyChangedAgents.has(a.id) ? 'active' : ''}">
-          <scion-chat-avatar
-            name="${a.slug || a.displayName}"
-            color-seed="${a.id}"
-            size="28"
-          ></scion-chat-avatar>
+        <div class="avatar-wrapper ${useLegacyWobble ? 'active' : ''}">
+          ${resolvedAvatar
+            ? html`<scion-agent-avatar
+                family=${resolvedAvatar.family}
+                body=${resolvedAvatar.body}
+                finish=${resolvedAvatar.finish}
+                placement="rail"
+                size="28"
+                state=${railState}
+                ?animated=${this.hubAvatarMotionEnabled}
+                phase-seed=${a.id}
+              ></scion-agent-avatar>`
+            : html`<scion-chat-avatar
+                name="${a.slug || a.displayName}"
+                color-seed="${a.id}"
+                size="28"
+              ></scion-chat-avatar>`}
           ${hasUnread ? html`<div class="unread-dot"></div>` : nothing}
           ${isTyping
             ? html`<div class="typing-overlay"><span></span><span></span><span></span></div>`

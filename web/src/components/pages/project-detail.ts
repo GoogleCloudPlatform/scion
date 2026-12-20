@@ -210,6 +210,8 @@ import {
 } from '../../shared/agent-columns.js';
 import { renderColumnPicker } from '../shared/column-picker.js';
 import { agentBadges } from '../shared/agent-badges.js';
+import '../shared/avatars/agent-avatar.js';
+import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 import '../shared/measurement-status-badge.js';
 import type {
   DashboardMeasurement,
@@ -5075,12 +5077,29 @@ export class ScionPageProjectDetail extends LitElement {
     const isLoading = this.actionLoading[agent.id] || false;
     // While the hub is deleting, hide every lifecycle action and Delete.
     const deleting = this.deletionLease.isDeleting(agent);
+    const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+    const dense = this.controls.isCompact;
 
     return html`
       <tr>
         <td>
           <span class="name-cell">
-            ${badgesOn ? agentBadges(agent) : html`<sl-icon name="cpu"></sl-icon>`}
+            ${resolvedAvatar
+              ? html`<scion-agent-avatar
+                  family=${resolvedAvatar.family}
+                  body=${resolvedAvatar.body}
+                  finish=${resolvedAvatar.finish}
+                  placement=${dense ? 'dense' : 'list'}
+                  size=${dense ? 16 : 24}
+                  state="static"
+                  phase-seed=${agent.id}
+                ></scion-agent-avatar>`
+              : nothing}
+            ${badgesOn
+              ? agentBadges(agent)
+              : resolvedAvatar
+                ? nothing
+                : html`<sl-icon name="cpu"></sl-icon>`}
             <a href="/agents/${agent.id}">${agent.name}</a>
           </span>
           ${visibleColumns.has('status') ? nothing : this.renderDeletionBanner(agent, true)}
@@ -5157,13 +5176,29 @@ export class ScionPageProjectDetail extends LitElement {
     const isLoading = this.actionLoading[agent.id] || false;
     // While the hub is deleting, hide every lifecycle action and Delete.
     const deleting = this.deletionLease.isDeleting(agent);
+    const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
 
     return html`
       <div class="agent-card">
         <div class="agent-header">
           <div>
             <h3 class="agent-name">
-              ${badgesOn ? agentBadges(agent) : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar
+                ? html`<scion-agent-avatar
+                    family=${resolvedAvatar.family}
+                    body=${resolvedAvatar.body}
+                    finish=${resolvedAvatar.finish}
+                    placement="list"
+                    size="24"
+                    state="static"
+                    phase-seed=${agent.id}
+                  ></scion-agent-avatar>`
+                : nothing}
+              ${badgesOn
+                ? agentBadges(agent)
+                : resolvedAvatar
+                  ? nothing
+                  : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
                 ${agent.name}
               </a>

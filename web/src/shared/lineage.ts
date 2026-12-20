@@ -65,8 +65,8 @@ export interface ForestLayout {
   height: number;
 }
 
-export const NODE_W = 180;
-export const NODE_H = 76;
+export const NODE_W = 224;
+export const NODE_H = 112;
 export const GAP_X = 24;
 export const GAP_Y = 52;
 export const PAD = 24;
@@ -75,7 +75,7 @@ export const PAD = 24;
 export type Orientation = 'vertical' | 'horizontal';
 
 /**
- * Horizontal-orientation spacing. Cards keep their 180×76 size, so the
+ * Horizontal-orientation spacing. Cards keep their 224×112 size, so the
  * along-depth gap between columns must clear the wide edge curves (cards are
  * wider than tall), while sibling rows can pack tighter.
  */

@@ -24,11 +24,19 @@
  * gating, and offscreen animation suspension.
  */
 
-import { LitElement, html, svg, css, nothing, type SVGTemplateResult } from 'lit';
+import {
+  LitElement,
+  html,
+  svg,
+  css,
+  nothing,
+  type PropertyValues,
+  type SVGTemplateResult,
+} from 'lit';
 import { customElement, property, state as litState } from 'lit/decorators.js';
 
 import { getPocketBotBody } from './pocket-bots.js';
-import { computePhaseOffset } from './pocket-bots-fixture.js';
+import { computePhaseOffset } from './phase-offset.js';
 import {
   getPocketBotFinish,
   POCKET_BOT_FINISHES,
@@ -46,6 +54,51 @@ import type {
 } from './types.js';
 
 let nextAvatarInstanceId = 0;
+
+/**
+ * Shared module-level IntersectionObserver so scrolling a large roster of
+ * animated avatars creates a single observer rather than one per instance.
+ */
+type ViewportCallback = (inViewport: boolean) => void;
+let sharedViewportObserver: IntersectionObserver | null = null;
+const viewportCallbacks = new WeakMap<Element, ViewportCallback>();
+let observedAvatarCount = 0;
+
+function observeAvatarViewport(el: Element, cb: ViewportCallback): void {
+  if (typeof IntersectionObserver === 'undefined') {
+    return;
+  }
+  if (!sharedViewportObserver) {
+    sharedViewportObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const listener = viewportCallbacks.get(entry.target);
+        if (listener) {
+          listener(entry.isIntersecting);
+        }
+      }
+    });
+  }
+  if (!viewportCallbacks.has(el)) {
+    observedAvatarCount++;
+  }
+  viewportCallbacks.set(el, cb);
+  sharedViewportObserver.observe(el);
+}
+
+function unobserveAvatarViewport(el: Element): void {
+  if (!viewportCallbacks.has(el)) {
+    return;
+  }
+  viewportCallbacks.delete(el);
+  observedAvatarCount = Math.max(0, observedAvatarCount - 1);
+  if (sharedViewportObserver) {
+    sharedViewportObserver.unobserve(el);
+    if (observedAvatarCount === 0) {
+      sharedViewportObserver.disconnect();
+      sharedViewportObserver = null;
+    }
+  }
+}
 
 /**
  * Resolve the effective rendering variant from an explicit `variant` prop or
@@ -147,11 +200,28 @@ export class ScionAgentAvatar extends LitElement {
   private readonly instanceId = `scion-av-${++nextAvatarInstanceId}`;
 
   private mediaQuery: MediaQueryList | null = null;
-  private intersectionObserver: IntersectionObserver | null = null;
+  private viewportObserved = false;
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
   };
+
+  private readonly handleViewportChange = (isIntersecting: boolean): void => {
+    this.inViewport = isIntersecting;
+  };
+
+  private syncViewportObserver(): void {
+    if (this.animated && this.isConnected) {
+      if (!this.viewportObserved) {
+        observeAvatarViewport(this, this.handleViewportChange);
+        this.viewportObserved = true;
+      }
+    } else if (this.viewportObserved) {
+      unobserveAvatarViewport(this);
+      this.viewportObserved = false;
+      this.inViewport = true;
+    }
+  }
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -160,15 +230,12 @@ export class ScionAgentAvatar extends LitElement {
       this.reducedMotion = this.mediaQuery.matches;
       this.mediaQuery.addEventListener?.('change', this.handleReducedMotionChange);
     }
-    if (typeof IntersectionObserver !== 'undefined') {
-      this.intersectionObserver = new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-          if (entry.target === this) {
-            this.inViewport = entry.isIntersecting;
-          }
-        }
-      });
-      this.intersectionObserver.observe(this);
+    this.syncViewportObserver();
+  }
+
+  protected override updated(changedProperties: PropertyValues<this>): void {
+    if (changedProperties.has('animated')) {
+      this.syncViewportObserver();
     }
   }
 
@@ -178,9 +245,10 @@ export class ScionAgentAvatar extends LitElement {
       this.mediaQuery.removeEventListener?.('change', this.handleReducedMotionChange);
       this.mediaQuery = null;
     }
-    if (this.intersectionObserver) {
-      this.intersectionObserver.disconnect();
-      this.intersectionObserver = null;
+    if (this.viewportObserved) {
+      unobserveAvatarViewport(this);
+      this.viewportObserved = false;
+      this.inViewport = true;
     }
   }
 
