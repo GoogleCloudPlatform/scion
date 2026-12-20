@@ -17,16 +17,13 @@ package hub
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -197,190 +194,6 @@ var scheduledExecFireHook func(stage, eventID string)
 func scheduledExecFireStage(stage, eventID string) {
 	if hook := scheduledExecFireHook; hook != nil {
 		hook(stage, eventID)
-	}
-}
-
-// execWakeSkipError indicates that a wake attempt found the target in a
-// non-wakeable phase (e.g. stopped after settling an idle-suspend) and should
-// record a skip rather than a failure.
-type execWakeSkipError struct {
-	detail string
-}
-
-func (e *execWakeSkipError) Error() string { return execReasonTargetNotRunning }
-
-// execWakeRefuseError indicates that an authorization or standing check
-// refused the wake (e.g. after settling an in-flight idle-suspend).
-type execWakeRefuseError struct {
-	err error
-}
-
-func (e *execWakeRefuseError) Error() string { return e.err.Error() }
-func (e *execWakeRefuseError) Unwrap() error { return e.err }
-
-// scheduledExecTargetState maps a refreshed agent row to a Conduit readiness
-// polling state for scheduled exec. Unlike command runs, scheduled exec does
-// not wait for LLM harness readiness (ActivityInitializing -> Idle): as soon
-// as Phase == running with a non-empty RunID and a matching Conduit session
-// advertising exec-start/exec-status, the target is ready.
-func scheduledExecTargetState(agent *store.Agent) conduitExecTargetState {
-	if agent == nil || !agent.DeletedAt.IsZero() || isManagedAgentRuntime(agent.Runtime) || reincarnationInFlight(agent) {
-		return conduitExecTargetStopped
-	}
-	switch state.Phase(agent.Phase) {
-	case state.PhaseRunning:
-		return conduitExecTargetReady
-	case state.PhaseStarting, state.PhaseProvisioning, state.PhaseSuspended:
-		return conduitExecTargetStarting
-	default:
-		return conduitExecTargetStopped
-	}
-}
-
-// isScheduledExecStartInProgress reports whether a startAgentCore error
-// indicates another start of agentID is already in progress elsewhere.
-func isScheduledExecStartInProgress(ctx context.Context, s *Server, agentID string, err error) bool {
-	if err == nil {
-		return false
-	}
-	var held *store.ClaimHeldError
-	if errors.As(err, &held) && held.Kind != store.StartClaimStop {
-		return true
-	}
-	if errors.Is(err, ErrLaunchInFlight) {
-		return true
-	}
-	if errors.Is(err, errStartingWrite) && errors.Is(err, store.ErrPhaseMismatch) {
-		if fresh, gerr := s.store.GetAgent(ctx, agentID); gerr == nil && fresh != nil {
-			p := state.Phase(fresh.Phase)
-			return p == state.PhaseStarting || p == state.PhaseRunning
-		}
-	}
-	return false
-}
-
-// wakeExecTarget resumes a suspended target (or awaits an in-progress start /
-// settling idle-suspend) and waits for its new incarnation's Conduit session to
-// advertise exec-start, exec-status, and (when requireCapture is true)
-// exec_capture.v1, all within scheduledWakeBudget (ptone/scion#7887).
-//
-// It returns the refreshed *store.Agent carrying the post-wake RunID, or an
-// error:
-//   - *scheduler.WakeCapacityError when broker capacity (max_agents_per_broker)
-//     blocks the resume (deferred onto WakeRetryManager under D2);
-//   - *execWakeSkipError when the target settled into a non-wakeable phase;
-//   - *execWakeRefuseError when post-settle wake authorization or standing fails;
-//   - a generic execReason* error for wake/Conduit failure or shutdown.
-func wakeExecTarget(
-	ctx context.Context,
-	s *Server,
-	fireID, scheduleID string,
-	auth FireAuthority,
-	identity Identity,
-	target *store.Agent,
-	requireCapture bool,
-) (*store.Agent, error) {
-	detached, cancelDetached := detachKeepFireAbort(ctx)
-	defer cancelDetached()
-	deadline := time.Now().Add(scheduledWakeBudget)
-	wakeCtx, cancel := context.WithDeadline(detached, deadline)
-	defer cancel()
-	wakeCtx = withWakeResumeCause(wakeCtx, WakeResumeCause{Kind: "a scheduled exec"})
-
-	// Step 1: settle any in-flight hub auto-suspend before attempting resume.
-	if s.isHubAutoSuspending(target) || (target.IdleSuspendClaimUntil != nil && !deletionActive(target) && !reincarnationInFlight(target)) {
-		if err := s.waitForHubAutoSuspendToSettle(wakeCtx, target); err != nil {
-			if scheduledFireAborted(ctx) {
-				return nil, errors.New(execReasonShuttingDown)
-			}
-			slog.Warn("Scheduler: scheduled exec target did not finish suspending in time",
-				"eventID", fireID, "scheduleID", scheduleID, "agent_id", target.ID, "error", err)
-			return nil, errors.New(execReasonWakeTimeout)
-		}
-		if !target.DeletedAt.IsZero() || isManagedAgentRuntime(target.Runtime) || reincarnationInFlight(target) {
-			return nil, &execWakeSkipError{detail: "post_settle_not_running"}
-		}
-		if err := s.fireStanding(wakeCtx, auth, target); err != nil {
-			return nil, &execWakeRefuseError{err: fmt.Errorf("%w: standing: %v", errScheduledAuthorityDenied, err)}
-		}
-		if scheduledWakeNeedsResume(target) {
-			if err := s.authorizeScheduledWake(wakeCtx, auth, identity, target); err != nil {
-				return nil, &execWakeRefuseError{err: err}
-			}
-		} else if state.Phase(target.Phase) != state.PhaseRunning && state.Phase(target.Phase) != state.PhaseStarting {
-			return nil, &execWakeSkipError{detail: "phase_" + store.EffectiveRestingPhase(target)}
-		}
-	}
-
-	// Step 2: resume if suspended.
-	if scheduledWakeNeedsResume(target) {
-		startErr := s.startAgentCore(wakeCtx, target, StartOpts{
-			Kind:               store.StartClaimWake,
-			Resume:             true,
-			KeepCallerDeadline: true,
-			SyncDispatchBound:  true,
-		})
-		if startErr != nil {
-			if scheduledFireAborted(ctx) {
-				return nil, errors.New(execReasonShuttingDown)
-			}
-			var quotaErr *startQuotaError
-			if errors.As(startErr, &quotaErr) && errors.Is(startErr, store.ErrQuotaExceeded) {
-				message, details := quotaRefusal(store.LimitMaxAgentsPerBroker, startErr)
-				brokerID, _ := details["runtimeBrokerId"].(string)
-				if brokerID == "" {
-					brokerID = target.RuntimeBrokerID
-				}
-				count, _ := details["count"].(int)
-				limit, _ := details["limit"].(int)
-				return nil, &scheduler.WakeCapacityError{
-					AgentSlug:       target.Slug,
-					RuntimeBrokerID: brokerID,
-					Count:           count,
-					Limit:           limit,
-					Code:            ErrCodeQuotaExceeded,
-					Message:         message,
-				}
-			}
-			if !isScheduledExecStartInProgress(wakeCtx, s, target.ID, startErr) {
-				slog.Warn("Scheduler: scheduled exec wake resume failed",
-					"eventID", fireID, "scheduleID", scheduleID, "agent_id", target.ID, "error", startErr)
-				return nil, errors.New(execReasonWakeFailed)
-			}
-			slog.Info("Scheduler: scheduled exec target already starting; waiting for Conduit readiness",
-				"eventID", fireID, "scheduleID", scheduleID, "agent_id", target.ID)
-		}
-	} else if state.Phase(target.Phase) == state.PhaseStarting {
-		slog.Info("Scheduler: scheduled exec target is already starting; waiting for Conduit readiness",
-			"eventID", fireID, "scheduleID", scheduleID, "agent_id", target.ID)
-	}
-
-	// Step 3: wait for the target's Conduit session on the new incarnation to
-	// advertise exec-start, exec-status, and any required features.
-	var requiredFeatures []string
-	if requireCapture {
-		requiredFeatures = []string{agentcontrol.FeatureExecCapture}
-	}
-	refreshed, _, failReason := waitForConduitExecReadyWith(wakeCtx, s, target.ID, deadline, requiredFeatures, scheduledExecTargetState)
-	if scheduledFireAborted(ctx) {
-		return nil, errors.New(execReasonShuttingDown)
-	}
-	switch failReason {
-	case "":
-		if refreshed == nil {
-			return nil, errors.New(execReasonWakeTimeout)
-		}
-		return refreshed, nil
-	case "wake_timeout":
-		return nil, errors.New(execReasonWakeTimeout)
-	case "feature_unsupported:" + agentcontrol.FeatureExecCapture:
-		return nil, errors.New(execReasonCaptureUnsupported)
-	case "exec_unsupported":
-		return nil, errors.New(execReasonUnavailable)
-	case "container_stopped", "container_changed":
-		return nil, errors.New(execReasonWakeStopped)
-	default:
-		return nil, errors.New(execReasonWakeFailed)
 	}
 }
 
