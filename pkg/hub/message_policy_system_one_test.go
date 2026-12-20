@@ -2023,7 +2023,7 @@ func TestMessagePolicySystemOne_TestRoute_LiveJudgmentRequiresManageBoundary(t *
 		Body:      "Choose A or B?",
 		Recipient: &messagepolicy.RecipientFacts{Kind: "user", ID: f.alice.ID, Slug: "alice"},
 		StepJudgments: map[string]json.RawMessage{
-			chainSpec.Steps[0].ID: json.RawMessage(`{"class":"success","answers":{"asks_choice":{"type":"binary","value":true}}}`),
+			chainSpec.Steps[0].ID: json.RawMessage(`{"answers":{"asks_choice":{"status":"answered","bool":true}}}`),
 		},
 	}
 
