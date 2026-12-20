@@ -51,6 +51,7 @@ leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
 leaf        retention
 leaf        scim
+leaf        tablesweep
 leaf        trajectoryrepair
 leaf        trigger/chat            # imports trigger/source
 leaf        trigger/github          # imports trigger/source

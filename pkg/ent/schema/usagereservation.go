@@ -73,6 +73,9 @@ func (UsageReservation) Indexes() []ent.Index {
 		index.Fields("limit_definition_id", "resource_id").
 			Unique().
 			Annotations(entsql.IndexWhere("released_at IS NULL")),
+		// Supports bounded retention sweeps of released reservations.
+		index.Fields("released_at").
+			Annotations(entsql.IndexWhere("released_at IS NOT NULL")),
 	}
 }
 

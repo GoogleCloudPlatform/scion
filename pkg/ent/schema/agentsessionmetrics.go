@@ -100,6 +100,10 @@ func (AgentSessionMetrics) Indexes() []ent.Index {
 		index.Fields("project_id").
 			StorageKey("agentsessionmetrics_grove_id"),
 		index.Fields("started_at"),
+		// Supports bounded retention sweeps of converted session metrics.
+		index.Fields("started_at").
+			StorageKey("agentsessionmetrics_converted_started_at").
+			Annotations(entsql.IndexWhere("converted_at IS NOT NULL")),
 		// Supports bounded catch-up scans of unconverted rows (WHERE converted_at IS NULL).
 		index.Fields("converted_at", "id"),
 		// One row per agent, session and segment start: a repeated report

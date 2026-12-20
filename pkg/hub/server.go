@@ -79,6 +79,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/retention"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scimserver"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/tablesweep"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
@@ -8618,6 +8619,19 @@ func (s *Server) registerSchedulerHandlers() {
 	// deletes rows past the post-expiry retention grace window in bounded
 	// batches (ptone/scion#12281).
 	s.scheduler.RegisterRecurringSingleton("agent-credential-purge", 60, store.LockAgentCredentialPurge, newAgentCredentialPurgeHandler(s.store, time.Now))
+	// Hourly: bounded retention sweeps for inactive SA assignments, released
+	// usage reservations, converted session metrics, and terminal leaf
+	// delegation edges (ptone/scion#12276).
+	s.scheduler.RegisterRecurringSingleton(
+		tablesweep.JobName,
+		tablesweep.SweepIntervalMinutes,
+		store.LockTableRetentionSweep,
+		tablesweep.NewHandler(s.store, time.Now, tablesweep.Config{
+			SessionMetricsRetentionDays: func() int {
+				return s.usageRetentionConfig().DailyRollupsDays
+			},
+		}),
+	)
 	// Hourly: a pending secret past its expiry is already treated as gone
 	// on every path; this deletes its row and releases its held value.
 	s.registerPendingSecretExpiry(s.scheduler)

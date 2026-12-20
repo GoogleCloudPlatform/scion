@@ -176,6 +176,11 @@ var SecurityMutationSymbols = map[string]string{
 	"RevokeAgentDelegatedCredential": "revoke-authority",
 	"PurgeAgentDelegatedCredentials": "delete-resource",
 
+	// Table retention sweeps (ptone/scion#12276): bounded deletion of expired
+	// inactive SA assignment and terminal leaf delegation edge rows.
+	"PurgeInactiveAgentServiceAccountAssignments": "delete-resource",
+	"PurgeInactiveDelegationEdges":                "delete-resource",
+
 	// Secret operations
 	"CreateSecret":                          "create-resource",
 	"UpdateSecret":                          "update-resource",
@@ -430,6 +435,12 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/handlers_agent_delegation.go", Function: "handleExchangeAgentDelegation", Symbol: "RevokeAgentDelegatedCredential", OperationID: "agent.delegation.exchange"},
 	{File: "pkg/hub/handlers_agent_delegation_manage.go", Function: "handleRevokeAgentDelegatedCredential", Symbol: "RevokeAgentDelegatedCredential", OperationID: "agent.delegation.credential.revoke"},
 	{File: "pkg/hub/handlers_agent_delegation_manage.go", Function: "agentDelegatedCredentialPurgeHandler", Symbol: "PurgeAgentDelegatedCredentials", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Scheduled deletion of delegated credential rows whose expiry is more than the retention period in the past; such a credential is already refused at use, so the deletion changes no authorization outcome", Scope: "pkg/hub/handlers_agent_delegation_manage.go"}},
+	// -----------------------------------------------------------------------
+	// Table retention sweeps (ptone/scion#12276): bounded hourly purge of
+	// expired inactive SA assignments and terminal leaf delegation edges.
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/tablesweep/sweeper.go", Function: "RunTick", Symbol: "PurgeInactiveAgentServiceAccountAssignments", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Scheduled retention sweep deleting inactive agent service account assignment rows past the retention cutoff, excluding rows needed for live soft-deleted agent restore or in-flight reincarnation rollback; active rows are never deleted", Scope: "pkg/hub/tablesweep/sweeper.go"}},
+	{File: "pkg/hub/tablesweep/sweeper.go", Function: "RunTick", Symbol: "PurgeInactiveDelegationEdges", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Scheduled retention sweep deleting inactive terminal leaf agent delegation edges past the retention cutoff whose delegate no longer exists, has no outgoing delegation edges, and is not referenced by delegation_adoptions; preserves live authority chains and ListDelegationDescendants bridges", Scope: "pkg/hub/tablesweep/sweeper.go"}},
 	// -----------------------------------------------------------------------
 	// Project visitor grants (ptone/scion#4603): the grant routes, and first
 	// contact in the auth middleware's visitor lookup. The revoke route's

@@ -872,6 +872,14 @@ var (
 					Where: "active = true",
 				},
 			},
+			{
+				Name:    "agentserviceaccountassignment_deactivated_at",
+				Unique:  false,
+				Columns: []*schema.Column{AgentServiceAccountAssignmentsColumns[20]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "active = false",
+				},
+			},
 		},
 	}
 	// AgentSessionMetricsColumns holds the columns for the "agent_session_metrics" table.
@@ -914,6 +922,14 @@ var (
 				Name:    "agentsessionmetrics_started_at",
 				Unique:  false,
 				Columns: []*schema.Column{AgentSessionMetricsColumns[4]},
+			},
+			{
+				Name:    "agentsessionmetrics_converted_started_at",
+				Unique:  false,
+				Columns: []*schema.Column{AgentSessionMetricsColumns[4]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "converted_at IS NOT NULL",
+				},
 			},
 			{
 				Name:    "agentsessionmetrics_converted_at_id",
@@ -2028,6 +2044,14 @@ var (
 				Name:    "delegationedge_delegator_type_delegator_id_active",
 				Unique:  false,
 				Columns: []*schema.Column{DelegationEdgesColumns[22], DelegationEdgesColumns[23], DelegationEdgesColumns[29]},
+			},
+			{
+				Name:    "delegationedge_deactivated_at",
+				Unique:  false,
+				Columns: []*schema.Column{DelegationEdgesColumns[20]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "active = false",
+				},
 			},
 		},
 	}
@@ -6081,6 +6105,14 @@ var (
 				Columns: []*schema.Column{UsageReservationsColumns[8], UsageReservationsColumns[4]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "released_at IS NULL",
+				},
+			},
+			{
+				Name:    "usagereservation_released_at",
+				Unique:  false,
+				Columns: []*schema.Column{UsageReservationsColumns[7]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "released_at IS NOT NULL",
 				},
 			},
 		},

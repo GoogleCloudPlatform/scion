@@ -325,4 +325,53 @@ func (s *SAAssignmentStore) RemarkDeactivatedAgentServiceAccountAssignments(ctx 
 	return n, nil
 }
 
+// PurgeInactiveAgentServiceAccountAssignments deletes up to batchSize inactive
+// rows older than cutoff (by deactivated_at, falling back to updated when
+// deactivated_at IS NULL). Rows needed to restore a soft-deleted agent
+// (deactivation_cause = 'agent_soft_delete' while the soft-deleted agent row
+// still exists) or an in-flight reincarnation (deactivation_cause =
+// 'reincarnate_replaced' while the agent_reincarnations row is non-terminal)
+// are excluded.
+func (s *SAAssignmentStore) PurgeInactiveAgentServiceAccountAssignments(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	cutoffUTC := cutoff.UTC()
+	const query = `
+DELETE FROM agent_service_account_assignments
+WHERE id IN (
+	SELECT asaa.id FROM agent_service_account_assignments asaa
+	WHERE asaa.active = ?
+	  AND (
+		(asaa.deactivated_at IS NOT NULL AND asaa.deactivated_at < ?)
+		OR (asaa.deactivated_at IS NULL AND asaa.updated < ?)
+	  )
+	  AND NOT (
+		asaa.deactivation_cause = ?
+		AND EXISTS (
+			SELECT 1 FROM agents a
+			WHERE CAST(a.id AS TEXT) = asaa.agent_id
+			  AND a.deleted_at IS NOT NULL
+			  AND (asaa.deactivation_op_id = '' OR a.soft_delete_op_id = asaa.deactivation_op_id)
+		)
+	  )
+	  AND NOT (
+		asaa.deactivation_cause = ?
+		AND EXISTS (
+			SELECT 1 FROM agent_reincarnations ar
+			WHERE CAST(ar.id AS TEXT) = asaa.deactivation_op_id
+			  AND ar.state NOT IN ('completed', 'failed')
+		)
+	  )
+	ORDER BY COALESCE(asaa.deactivated_at, asaa.updated) ASC
+	LIMIT ?
+)`
+	args := []any{
+		false,
+		cutoffUTC,
+		cutoffUTC,
+		string(store.EdgeDeactivationAgentSoftDelete),
+		string(store.EdgeDeactivationReincarnateReplaced),
+		batchSize,
+	}
+	return execRetentionDeleteBatch(ctx, s.client, query, args, batchSize)
+}
+
 var _ store.AgentServiceAccountAssignmentStore = (*SAAssignmentStore)(nil)

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	entsql "entgo.io/ent/dialect/sql"
 	entasm "github.com/GoogleCloudPlatform/scion/pkg/ent/agentsessionmetrics"
@@ -373,4 +374,21 @@ func (s *AgentSessionMetricsStore) CountSessionMetrics(ctx context.Context, q st
 		return res.Sessions[i].StartedAt.Before(res.Sessions[j].StartedAt)
 	})
 	return res, nil
+}
+
+// PurgeConvertedAgentSessionMetrics deletes up to batchSize rows from
+// agent_session_metrics where converted_at IS NOT NULL and
+// started_at < cutoff, oldest first. Unconverted rows (converted_at IS NULL)
+// are never deleted so legacy usage backfill is never skipped.
+func (s *AgentSessionMetricsStore) PurgeConvertedAgentSessionMetrics(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	const query = `
+DELETE FROM agent_session_metrics
+WHERE id IN (
+	SELECT id FROM agent_session_metrics
+	WHERE converted_at IS NOT NULL
+	  AND started_at < ?
+	ORDER BY started_at ASC
+	LIMIT ?
+)`
+	return execRetentionDeleteBatch(ctx, s.client, query, []any{cutoff.UTC(), batchSize}, batchSize)
 }
