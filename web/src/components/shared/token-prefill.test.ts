@@ -16,8 +16,12 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  PREFILL_DEFAULT_EXPIRY,
   PREFILL_MAX_LABELS,
   PREFILL_MAX_SCOPES,
+  TOKEN_EXPIRY_PRESETS,
+  formatExpiryPresetLabel,
+  getExpiryPresetDurationMs,
   hasUnsafeRune,
   isReservedLabelKey,
   isValidLabelKey,
@@ -51,7 +55,7 @@ describe('token-prefill parser and validators', () => {
         projectSpecified: false,
         scopes: [],
         name: undefined,
-        expiry: '90',
+        expiry: '1d',
         purpose: undefined,
         labels: [],
         drops: [],
@@ -100,17 +104,58 @@ describe('token-prefill parser and validators', () => {
     expect(prefill!.drops).toContain('Project ignored for hub boundary');
   });
 
-  it('drops non-preset expiry values and keeps default 90 days', () => {
-    for (const valid of ['7', '30', '90', '180', '365']) {
+  it('accepts allow-listed expiry presets shortest-to-longest and fails safe to 1d on invalid values without echoing them', () => {
+    expect(PREFILL_DEFAULT_EXPIRY).toBe('1d');
+    expect(TOKEN_EXPIRY_PRESETS.map((p) => p.value)).toEqual([
+      '10m',
+      '1h',
+      '1d',
+      '7',
+      '30',
+      '90',
+      '180',
+      '365',
+    ]);
+
+    for (const valid of ['10m', '1h', '1d', '7', '30', '90', '180', '365']) {
       const { prefill } = parseTokenPrefillFromSearch(`?expiry=${valid}`);
       expect(prefill!.expiry).toBe(valid);
       expect(prefill!.drops).toEqual([]);
     }
 
-    for (const invalid of ['14', '0', '-5', '400', '999', 'never', '30d']) {
+    expect(getExpiryPresetDurationMs('10m')).toBe(10 * 60 * 1000);
+    expect(getExpiryPresetDurationMs('1h')).toBe(60 * 60 * 1000);
+    expect(getExpiryPresetDurationMs('1d')).toBe(24 * 60 * 60 * 1000);
+    expect(getExpiryPresetDurationMs('7')).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(getExpiryPresetDurationMs('365')).toBe(365 * 24 * 60 * 60 * 1000);
+    expect(getExpiryPresetDurationMs('15m')).toBeUndefined();
+    expect(getExpiryPresetDurationMs('toString')).toBeUndefined();
+
+    expect(formatExpiryPresetLabel('10m')).toBe('10 minutes');
+    expect(formatExpiryPresetLabel('1h')).toBe('1 hour');
+    expect(formatExpiryPresetLabel('1d')).toBe('1 day');
+    expect(formatExpiryPresetLabel('7')).toBe('7 days');
+    expect(formatExpiryPresetLabel('365')).toBe('365 days');
+
+    for (const invalid of [
+      '15m',
+      '10m;foo',
+      '0m',
+      '-1h',
+      '999d',
+      '14',
+      '0',
+      '-5',
+      '400',
+      '999',
+      'never',
+      '30d',
+      'scion_pat_secret_expiry',
+    ]) {
       const { prefill } = parseTokenPrefillFromSearch(`?expiry=${encodeURIComponent(invalid)}`);
-      expect(prefill!.expiry).toBe('90');
-      expect(prefill!.drops).toContain('Dropped invalid expiry parameter; defaulted to 90 days');
+      expect(prefill!.expiry).toBe('1d');
+      expect(prefill!.drops).toContain('Dropped invalid expiry parameter; defaulted to 1 day');
+      expect(prefill!.drops.join(' ')).not.toContain(invalid);
     }
   });
 

@@ -830,3 +830,97 @@ func TestAccountKindConsistency_SessionAndUATValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateToken_SubDayExpiryAndBearerRecheck(t *testing.T) {
+	ctx := context.Background()
+	userID := tid("user-1")
+	projectID := tid("project-1")
+
+	presets := []struct {
+		name     string
+		duration time.Duration
+	}{
+		{"10m", 10 * time.Minute},
+		{"1h", time.Hour},
+		{"1d", 24 * time.Hour},
+	}
+
+	for _, tc := range presets {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, tokenStore, _ := newTestValidateService()
+			baseTime := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+			currentTime := baseTime
+			svc.nowFunc = func() time.Time { return currentTime }
+
+			tok := seedTestToken(t, tokenStore, userID, projectID, []string{"agent:read"})
+			exp := baseTime.Add(tc.duration)
+			tokenStore.mutate(t, tok.stored.ID, func(stored *store.UserAccessToken) {
+				stored.ExpiresAt = &exp
+			})
+
+			// Valid just before expiry.
+			currentTime = exp.Add(-time.Second)
+			identity, err := svc.ValidateToken(ctx, tok.plaintext)
+			if err != nil {
+				t.Fatalf("ValidateToken before expiry (%s) failed: %v", tc.name, err)
+			}
+			if identity.CredentialID() != tok.stored.ID {
+				t.Errorf("CredentialID = %q, want %q", identity.CredentialID(), tok.stored.ID)
+			}
+
+			// Rejected at exact expiry timestamp.
+			currentTime = exp
+			_, err = svc.ValidateToken(ctx, tok.plaintext)
+			if !errors.Is(err, ErrUATExpired) {
+				t.Fatalf("ValidateToken at exact expiry (%s) = %v, want ErrUATExpired", tc.name, err)
+			}
+			var rej *UATRejection
+			if !errors.As(err, &rej) || rej.Reason != "expired" || !rej.Found || rej.TokenID != tok.stored.ID {
+				t.Errorf("unexpected rejection at exact expiry: %+v", rej)
+			}
+
+			// Rejected immediately after expiry.
+			currentTime = exp.Add(time.Second)
+			_, err = svc.ValidateToken(ctx, tok.plaintext)
+			if !errors.Is(err, ErrUATExpired) {
+				t.Fatalf("ValidateToken after expiry (%s) = %v, want ErrUATExpired", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("bearerStillValid enforces short-lived expiry", func(t *testing.T) {
+		tokenStore := newMockUATStore()
+		pStore := newProxyAuthStore()
+		pStore.users[userID] = &store.User{
+			ID:          userID,
+			Email:       "short-lived@example.com",
+			DisplayName: "Short Lived",
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+			Kind:        store.UserKindHuman,
+		}
+		tok := seedTestToken(t, tokenStore, userID, projectID, []string{"agent:read"})
+		srv := &Server{store: newUATBearerCheckStore(pStore, tokenStore)}
+		authUser := NewAuthenticatedUser(userID, "short-lived@example.com", "Short Lived", store.UserRoleMember, string(ClientTypeAPI))
+		recheckCtx := contextWithCredentialContext(
+			contextWithIdentity(ctx, authUser),
+			CredentialContext{Kind: CredentialKindUAT, ID: tok.stored.ID},
+		)
+
+		liveExp := time.Now().Add(10 * time.Minute)
+		tokenStore.mutate(t, tok.stored.ID, func(stored *store.UserAccessToken) {
+			stored.ExpiresAt = &liveExp
+		})
+		if !srv.bearerStillValid(recheckCtx) {
+			t.Fatal("bearerStillValid returned false for live 10m token")
+		}
+
+		expiredExp := time.Now().Add(-time.Second)
+		tokenStore.mutate(t, tok.stored.ID, func(stored *store.UserAccessToken) {
+			stored.ExpiresAt = &expiredExp
+		})
+		if srv.bearerStillValid(recheckCtx) {
+			t.Fatal("bearerStillValid returned true for expired short-lived token")
+		}
+	})
+}

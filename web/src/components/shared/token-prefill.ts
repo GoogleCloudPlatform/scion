@@ -55,8 +55,50 @@ export const PREFILL_MAX_PURPOSE_BYTES = 128;
 export const PREFILL_MAX_LABELS = 8;
 export const PREFILL_MAX_LABEL_KEY_BYTES = 32;
 export const PREFILL_MAX_LABEL_VALUE_BYTES = 64;
-export const PREFILL_DEFAULT_EXPIRY = '90';
-export const PREFILL_ALLOWED_EXPIRY_PRESETS = new Set(['7', '30', '90', '180', '365']);
+export interface TokenExpiryPreset {
+  readonly value: string;
+  readonly label: string;
+  readonly selectLabel: string;
+  readonly durationMs: number;
+}
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+export const TOKEN_EXPIRY_PRESETS: readonly TokenExpiryPreset[] = [
+  { value: '10m', label: '10 minutes', selectLabel: '10 minutes', durationMs: 10 * MINUTE_MS },
+  { value: '1h', label: '1 hour', selectLabel: '1 hour', durationMs: HOUR_MS },
+  { value: '1d', label: '1 day', selectLabel: '1 day', durationMs: DAY_MS },
+  { value: '7', label: '7 days', selectLabel: '7 days', durationMs: 7 * DAY_MS },
+  { value: '30', label: '30 days', selectLabel: '30 days', durationMs: 30 * DAY_MS },
+  { value: '90', label: '90 days', selectLabel: '90 days', durationMs: 90 * DAY_MS },
+  { value: '180', label: '180 days', selectLabel: '180 days', durationMs: 180 * DAY_MS },
+  { value: '365', label: '365 days', selectLabel: '365 days (maximum)', durationMs: 365 * DAY_MS },
+] as const;
+
+export const TOKEN_EXPIRY_DURATION_MS: Readonly<Record<string, number>> = Object.freeze(
+  Object.fromEntries(TOKEN_EXPIRY_PRESETS.map((p) => [p.value, p.durationMs]))
+);
+
+const TOKEN_EXPIRY_LABELS: Readonly<Record<string, string>> = Object.freeze(
+  Object.fromEntries(TOKEN_EXPIRY_PRESETS.map((p) => [p.value, p.label]))
+);
+
+export function formatExpiryPresetLabel(preset: string): string {
+  return Object.prototype.hasOwnProperty.call(TOKEN_EXPIRY_LABELS, preset)
+    ? TOKEN_EXPIRY_LABELS[preset]
+    : preset;
+}
+
+export function getExpiryPresetDurationMs(preset: string): number | undefined {
+  return Object.prototype.hasOwnProperty.call(TOKEN_EXPIRY_DURATION_MS, preset)
+    ? TOKEN_EXPIRY_DURATION_MS[preset]
+    : undefined;
+}
+
+export const PREFILL_DEFAULT_EXPIRY = '1d';
+export const PREFILL_ALLOWED_EXPIRY_PRESETS = new Set(TOKEN_EXPIRY_PRESETS.map((p) => p.value));
 
 const ALLOWED_PREFILL_KEYS = new Set([
   'create',
@@ -368,7 +410,9 @@ export function parseTokenPrefillFromSearch(search: string): ParsedTokenPrefillR
     if (PREFILL_ALLOWED_EXPIRY_PRESETS.has(trimmed)) {
       expiry = trimmed;
     } else {
-      drops.push('Dropped invalid expiry parameter; defaulted to 90 days');
+      drops.push(
+        `Dropped invalid expiry parameter; defaulted to ${formatExpiryPresetLabel(PREFILL_DEFAULT_EXPIRY)}`
+      );
     }
   }
 

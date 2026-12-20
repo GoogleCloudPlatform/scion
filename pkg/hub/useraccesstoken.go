@@ -444,7 +444,7 @@ func (s *UserAccessTokenService) CreateTokenWithParams(ctx context.Context, para
 		defaultExpiry := now.Add(store.UATDefaultExpiry)
 		expiresAt = &defaultExpiry
 	}
-	if expiresAt.Before(now) {
+	if !expiresAt.After(now) {
 		return "", nil, ErrUATExpiryPast
 	}
 	if expiresAt.After(now.Add(store.UATMaxExpiry)) {
@@ -632,7 +632,11 @@ func (s *UserAccessTokenService) ValidateToken(ctx context.Context, key string) 
 		return nil, &UATRejection{err: ErrUATRevoked, Reason: "revoked", Found: true, TokenID: token.ID}
 	}
 
-	if token.ExpiresAt != nil && time.Now().After(*token.ExpiresAt) {
+	now := time.Now()
+	if s.nowFunc != nil {
+		now = s.nowFunc()
+	}
+	if token.ExpiresAt != nil && !now.Before(*token.ExpiresAt) {
 		return nil, &UATRejection{err: ErrUATExpired, Reason: "expired", Found: true, TokenID: token.ID}
 	}
 

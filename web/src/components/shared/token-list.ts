@@ -36,7 +36,13 @@ import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { showConfirm } from './confirm-dialog.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
-import { resolvePrefillProject, type TokenPrefill } from './token-prefill.js';
+import {
+  TOKEN_EXPIRY_PRESETS,
+  formatExpiryPresetLabel,
+  getExpiryPresetDurationMs,
+  resolvePrefillProject,
+  type TokenPrefill,
+} from './token-prefill.js';
 
 /** A boundary a token is issued under, or that scopes are listed for. */
 export type TokenBoundaryKind = 'project' | 'hub';
@@ -2278,13 +2284,17 @@ export class ScionTokenList extends LitElement {
       return;
     }
 
+    const durationMs = getExpiryPresetDurationMs(this.createExpiry);
+    if (durationMs === undefined) {
+      this.createError = 'Invalid expiration preset';
+      return;
+    }
+
     this.createLoading = true;
     this.createError = null;
 
     try {
-      const days = parseInt(this.createExpiry, 10) || 90;
-      const expiresAt = new Date();
-      expiresAt.setDate(expiresAt.getDate() + days);
+      const expiresAt = new Date(Date.now() + durationMs);
 
       const body: Record<string, unknown> = {
         name,
@@ -2649,7 +2659,7 @@ export class ScionTokenList extends LitElement {
         <div class="prefill-review-row">
           <div class="prefill-review-label">Expiry</div>
           <div class="prefill-review-value" data-testid="prefill-summary-expiry">
-            <span>${this.createExpiry} days</span>
+            <span>${formatExpiryPresetLabel(this.createExpiry)}</span>
             ${isLongExpiry
               ? html`<span class="prefill-summary-expiry-callout">Long lifetime</span>`
               : nothing}
@@ -2818,11 +2828,9 @@ export class ScionTokenList extends LitElement {
               this.createExpiry = (e.target as HTMLSelectElement).value;
             }}
           >
-            <sl-option value="7">7 days</sl-option>
-            <sl-option value="30">30 days</sl-option>
-            <sl-option value="90">90 days</sl-option>
-            <sl-option value="180">180 days</sl-option>
-            <sl-option value="365">365 days (maximum)</sl-option>
+            ${TOKEN_EXPIRY_PRESETS.map(
+              (preset) => html`<sl-option value=${preset.value}>${preset.selectLabel}</sl-option>`
+            )}
           </sl-select>
 
           <sl-input
