@@ -620,6 +620,9 @@ export class ScionChatMembers extends LitElement {
     /* Typing indicator overlay on avatar */
     .avatar-wrapper {
       position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       flex-shrink: 0;
     }
 
@@ -1350,7 +1353,7 @@ export class ScionChatMembers extends LitElement {
                 finish=${resolvedAvatar.finish}
                 .manifest=${resolvedAvatar.manifest ?? null}
                 placement="rail"
-                size="28"
+                size="36"
                 state=${railState}
                 ?animated=${this.hubAvatarMotionEnabled}
                 phase-seed=${a.id}

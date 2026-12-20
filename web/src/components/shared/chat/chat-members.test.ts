@@ -41,6 +41,7 @@ vi.mock('../../../client/main.js', () => import('../../../client/__fixtures__/ma
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import './chat-members.js';
 import type { ScionChatMembers, ChatAgentMember } from './chat-members.js';
+import type { ScionAgentAvatar } from '../avatars/agent-avatar.js';
 
 function agent(overrides: Partial<ChatAgentMember> = {}): ChatAgentMember {
   return {
@@ -653,5 +654,91 @@ describe('scion-chat-members async/failed deletion badge', () => {
     expect(failBadge?.shadowRoot?.textContent).toContain('Delete failed');
     // Once failed (no active delete), terminal gating reverts to canAttach.
     expect(failedEl.shadowRoot?.querySelector('a.agent-terminal')).not.toBeNull();
+  });
+});
+
+describe('scion-chat-members agent avatar slot sizing & offscreen pause', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('renders 36px <scion-agent-avatar> with padded viewBox for agents while keeping 28px user circles and overlays', async () => {
+    const el = await mount([
+      agent({
+        id: 'agent-1',
+        displayName: 'FinBot',
+        slug: 'finbot',
+        avatar: { family: 'pocket-bots', version: '1', body: 'fin', palette: 'sky' },
+      }),
+    ]);
+    el.humans = [{ id: 'user-1', kind: 'user', displayName: 'Alice' }];
+    el.unreadFromIds = ['agent-1', 'user-1'];
+    el.typingUserIds = ['agent-1', 'user-1'];
+    await el.updateComplete;
+
+    const userAvatar = el.shadowRoot?.querySelector('scion-chat-avatar');
+    expect(userAvatar?.getAttribute('size')).toBe('28');
+
+    const agentAvatar = el.shadowRoot?.querySelector<ScionAgentAvatar>('scion-agent-avatar');
+    expect(agentAvatar).not.toBeNull();
+    expect(agentAvatar?.getAttribute('size')).toBe('36');
+    expect(agentAvatar?.size).toBe(36);
+    expect(agentAvatar?.placement).toBe('rail');
+    await agentAvatar?.updateComplete;
+    expect(agentAvatar?.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
+      '-8 -8 116 116'
+    );
+
+    const agentWrapper = agentAvatar?.closest('.avatar-wrapper');
+    expect(agentWrapper?.querySelector('.unread-dot')).not.toBeNull();
+    expect(agentWrapper?.querySelector('.typing-overlay')).not.toBeNull();
+  });
+
+  it('suspends animated rail avatar motion via IntersectionObserver when scrolled offscreen', async () => {
+    const observerHolder: { cb: IntersectionObserverCallback | null } = { cb: null };
+    const observe = vi.fn();
+
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerHolder.cb = cb;
+      }
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+
+    const el = await mount([
+      agent({
+        id: 'agent-1',
+        displayName: 'FinBot',
+        slug: 'finbot',
+        avatar: { family: 'pocket-bots', version: '1', body: 'fin', palette: 'sky' },
+      }),
+    ]);
+    const agentAvatar = el.shadowRoot?.querySelector<ScionAgentAvatar>('scion-agent-avatar');
+    expect(agentAvatar).not.toBeNull();
+    await agentAvatar?.updateComplete;
+
+    const svgEl = agentAvatar?.shadowRoot?.querySelector('svg');
+    expect(observe).toHaveBeenCalledWith(agentAvatar);
+    expect(svgEl?.classList.contains('offscreen')).toBe(false);
+
+    observerHolder.cb?.(
+      [{ target: agentAvatar!, isIntersecting: false } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await agentAvatar?.updateComplete;
+    expect(svgEl?.classList.contains('offscreen')).toBe(true);
+
+    observerHolder.cb?.(
+      [{ target: agentAvatar!, isIntersecting: true } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await agentAvatar?.updateComplete;
+    expect(svgEl?.classList.contains('offscreen')).toBe(false);
   });
 });

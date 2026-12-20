@@ -102,18 +102,24 @@ describe('Phase 3: chat member rail motion & overlays', () => {
     document.body.appendChild(members);
     await members.updateComplete;
 
-    // Human row keeps scion-chat-avatar
-    expect(members.shadowRoot!.querySelectorAll('scion-chat-avatar')).toHaveLength(1);
+    // Human row keeps scion-chat-avatar at 28px circle reference
+    const humanAvatars = members.shadowRoot!.querySelectorAll('scion-chat-avatar');
+    expect(humanAvatars).toHaveLength(1);
+    expect(humanAvatars[0].getAttribute('size')).toBe('28');
 
-    // Agent row renders scion-agent-avatar at 28px rail placement, idle initially
+    // Agent row renders scion-agent-avatar at 36px rail placement with padded viewBox, idle initially
     const avatarEl = members.shadowRoot!.querySelector<ScionAgentAvatar>('scion-agent-avatar')!;
     expect(avatarEl).not.toBeNull();
     expect(avatarEl.placement).toBe('rail');
-    expect(avatarEl.size).toBe(28);
+    expect(avatarEl.size).toBe(36);
     expect(avatarEl.body).toBe('pip');
     expect(avatarEl.finish).toBe('jade');
     expect(avatarEl.state).toBe('idle');
     expect(avatarEl.animated).toBe(true);
+    await avatarEl.updateComplete;
+    expect(avatarEl.shadowRoot?.querySelector('svg')?.getAttribute('viewBox')).toBe(
+      '-8 -8 116 116'
+    );
 
     // Unread dot and typing overlay preserved
     const wrapper = avatarEl.closest('.avatar-wrapper')!;

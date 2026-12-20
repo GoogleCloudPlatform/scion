@@ -169,7 +169,7 @@ export class ScionAgentAvatar extends LitElement {
   @property({ type: String })
   placement: AvatarPlacement = 'rail';
 
-  /** Rendered width and height in CSS pixels (e.g. 16, 20, 24, 28, 35, 40, 56, 88). */
+  /** Rendered width and height in CSS pixels (e.g. 16, 20, 24, 28, 35, 36, 40, 56, 88). */
   @property({ type: Number })
   size = 28;
 
@@ -319,9 +319,9 @@ export class ScionAgentAvatar extends LitElement {
       animation: avatar-blink 5.2s linear var(--avatar-phase, 0s) infinite;
     }
 
-    /* Active: 2 Hz bounce over 0.5 Hz slide (4 bounces per round trip) + glance */
+    /* Active: 2 Hz bounce over 0.4 Hz slide (5 bounces per 2.5s round trip) + glance */
     .avatar.motion-enabled.state-active .slide {
-      animation: avatar-shift 2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-shift 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .character {
@@ -329,7 +329,7 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .eye {
-      animation: avatar-glance 2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-glance 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     /* Suspended: closed eyes + slow 4s breath */
@@ -459,10 +459,10 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-shift {
       0%,
       100% {
-        transform: translateX(-4px);
+        transform: translateX(-8px);
       }
       50% {
-        transform: translateX(4px);
+        transform: translateX(8px);
       }
     }
 
@@ -1271,9 +1271,13 @@ export class ScionAgentAvatar extends LitElement {
 
     const accessibleLabel = this.label || `${bodyDef.name} avatar`;
     // Keep 0 0 100 100 for static placements so 16 px silhouettes keep full size;
-    // use a constant padded motion box for rail placement across all rail states
-    // (including motion off) so activity transitions never cause a size jump.
-    const viewBox = this.placement === 'rail' ? '-8 -8 116 116' : '0 0 100 100';
+    // use a constant padded motion box for rail and conversation placements across
+    // all states (including motion off) so activity transitions never cause a size
+    // jump and ±8-unit slides never clip.
+    const viewBox =
+      this.placement === 'rail' || this.placement === 'conversation'
+        ? '-8 -8 116 116'
+        : '0 0 100 100';
 
     return html`
       <svg
