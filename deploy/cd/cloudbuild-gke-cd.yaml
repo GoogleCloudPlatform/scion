@@ -133,7 +133,7 @@ substitutions:
 
 options:
   dynamicSubstitutions: true
-  machineType: 'E2_HIGHCPU_8'
+  machineType: 'E2_HIGHCPU_32'
   logging: 'CLOUD_LOGGING_ONLY'
 
 timeout: 14400s
