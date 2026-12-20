@@ -1,0 +1,240 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package gemini implements a turn-based Gemini Live (BidiGenerateContent)
+// provider adapter behind the frozen v1 pkg/voiceproto Provider boundary.
+//
+// All Gemini-specific wire types, WebSocket framing, and credential handling
+// remain strictly inside this package so vendor details never cross the
+// client-facing voiceproto contract.
+package gemini
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+const (
+	// DefaultModel is the primary verified turn-based Gemini Live model.
+	DefaultModel = "gemini-4-live"
+
+	// DefaultEndpointURL is the Gemini Live BidiGenerateContent WebSocket endpoint.
+	// Credentials are supplied strictly via server-side HTTP headers, never in the URL.
+	DefaultEndpointURL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+	// DefaultCredentialEnvVar is the server-side environment variable used by
+	// EnvCredentialLookup when no custom env var name is supplied.
+	DefaultCredentialEnvVar = "GEMINI_API_KEY"
+
+	// DefaultTurnTimeout bounds a single turn-based provider round-trip.
+	DefaultTurnTimeout = 30 * time.Second
+
+	// DefaultThinkingLevel configures built-in Gemini Live reasoning depth.
+	DefaultThinkingLevel = "MINIMAL"
+)
+
+var (
+	// ErrMissingCredentials is returned (fail-closed) when server-side
+	// credentials are not configured or resolve to an empty value.
+	ErrMissingCredentials = errors.New("gemini live: server-side credentials are missing or empty")
+
+	// ErrInvalidConfig is returned when Config fails validation.
+	ErrInvalidConfig = errors.New("gemini live: invalid adapter configuration")
+
+	// ErrUnexpectedToolCall is returned if the provider emits a tool call
+	// during an operation that forbids tool invocation (such as delayed-reply synthesis).
+	ErrUnexpectedToolCall = errors.New("gemini live: unexpected tool call during speech synthesis")
+
+	// ErrSpeechUnavailable is returned when no valid speech audio is available
+	// (e.g., provider receipt output violated the hard receipt invariant and no
+	// CanonicalSynthesizer is configured, or the provider returned text-only /
+	// zero audio bytes). Callers treat this as a recoverable no-speech outcome
+	// while preserving visible Hub receipts and reply cards.
+	ErrSpeechUnavailable = errors.New("gemini live: no valid speech audio available")
+)
+
+// CredentialLookup resolves a server-side Gemini API credential at connect time.
+// Callers in the Hub should inject a server-side secret store lookup or
+// EnvCredentialLookup; credentials must never originate from clients.
+type CredentialLookup func(ctx context.Context) (string, error)
+
+// EnvCredentialLookup returns a server-side CredentialLookup that reads from
+// the named environment variable (defaulting to DefaultCredentialEnvVar).
+// It fails closed with ErrMissingCredentials when the variable is unset or blank.
+func EnvCredentialLookup(envVar string) CredentialLookup {
+	name := strings.TrimSpace(envVar)
+	if name == "" {
+		name = DefaultCredentialEnvVar
+	}
+	return func(_ context.Context) (string, error) {
+		val := strings.TrimSpace(os.Getenv(name))
+		if val == "" {
+			return "", fmt.Errorf("%w (env %s not set)", ErrMissingCredentials, name)
+		}
+		return val, nil
+	}
+}
+
+// StaticCredentialLookup returns a CredentialLookup backed by an in-memory value.
+// Intended for server-side secret injection and offline loopback tests.
+// Fails closed with ErrMissingCredentials if the value is empty or whitespace.
+func StaticCredentialLookup(secret string) CredentialLookup {
+	trimmed := strings.TrimSpace(secret)
+	return func(_ context.Context) (string, error) {
+		if trimmed == "" {
+			return "", ErrMissingCredentials
+		}
+		return trimmed, nil
+	}
+}
+
+// WaitingCueHook is invoked when quiet routing suppresses pre-receipt speech
+// and WaitingCueEnabled is true. It receives a short, non-verbal PCM16 cue
+// payload that callers may forward as a PlaybackKindCue stream.
+type WaitingCueHook func(ctx context.Context, requestID string, cuePCM []byte)
+
+// CanonicalSynthesizer optionally synthesizes real speech audio for an approved
+// canonical receipt caption when provider audio was discarded or missing.
+// When nil (or on error), the adapter fails closed with ErrSpeechUnavailable
+// rather than fabricating synthetic counter frames.
+type CanonicalSynthesizer func(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error)
+
+// Config configures the Gemini Live turn-based provider adapter.
+type Config struct {
+	// EndpointURL is the Gemini Live WebSocket URL (ws:// or wss://).
+	// Defaults to DefaultEndpointURL. Must not contain embedded credentials or
+	// API key query parameters.
+	EndpointURL string
+
+	// Model is the Gemini Live model ID (defaults to DefaultModel).
+	Model string
+
+	// ThinkingLevel sets optional built-in thinking depth (e.g. "MINIMAL", "LOW").
+	// Defaults to DefaultThinkingLevel.
+	ThinkingLevel string
+
+	// CredentialLookup resolves server-side credentials. Required; nil fails closed.
+	CredentialLookup CredentialLookup
+
+	// Directory lists the agents the user may route to. Passed to the model
+	// with equal standing unless DefaultProject is explicitly provided.
+	Directory []voiceproto.DirectoryAgent
+
+	// DefaultProject optionally identifies the user's active project context
+	// (e.g. "this project"). Leave empty for neutral/equal-standing ambiguity.
+	DefaultProject string
+
+	// AudioFormat sets the expected PCM16 output framing format.
+	// Defaults to voiceproto.DefaultAudioFormat().
+	AudioFormat voiceproto.AudioFormat
+
+	// WaitingCueEnabled enables emitting a short non-verbal waiting cue when
+	// quiet routing suppresses pre-receipt speech during tool dispatch.
+	WaitingCueEnabled bool
+
+	// OnWaitingCue is called when WaitingCueEnabled is true and a routing turn
+	// enters tool dispatch.
+	OnWaitingCue WaitingCueHook
+
+	// CanonicalSynthesizer optionally renders valid speech for an approved
+	// canonical receipt text when provider audio was overridden or absent.
+	// If nil, no-speech outcomes return ErrSpeechUnavailable while preserving
+	// truthful visible Hub status.
+	CanonicalSynthesizer CanonicalSynthesizer
+
+	// TurnTimeout bounds individual WebSocket turn exchanges.
+	// Defaults to DefaultTurnTimeout.
+	TurnTimeout time.Duration
+}
+
+// Validate checks configuration invariants and returns a normalized copy.
+func (c Config) normalized() (Config, error) {
+	out := c
+	if strings.TrimSpace(out.EndpointURL) == "" {
+		out.EndpointURL = DefaultEndpointURL
+	}
+	parsed, err := url.Parse(out.EndpointURL)
+	if err != nil {
+		return Config{}, fmt.Errorf("%w: parse endpoint url: %v", ErrInvalidConfig, err)
+	}
+	if parsed.Scheme != "ws" && parsed.Scheme != "wss" {
+		return Config{}, fmt.Errorf("%w: endpoint url scheme %q must be ws or wss", ErrInvalidConfig, parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return Config{}, fmt.Errorf("%w: endpoint url missing host", ErrInvalidConfig)
+	}
+	if parsed.User != nil {
+		return Config{}, fmt.Errorf("%w: endpoint url must not contain embedded user credentials", ErrInvalidConfig)
+	}
+	if parsed.Query().Has("key") || parsed.Query().Has("api_key") {
+		return Config{}, fmt.Errorf("%w: endpoint url must not pass credentials in query parameters", ErrInvalidConfig)
+	}
+
+	if strings.TrimSpace(out.Model) == "" {
+		out.Model = DefaultModel
+	}
+	if strings.TrimSpace(out.ThinkingLevel) == "" {
+		out.ThinkingLevel = DefaultThinkingLevel
+	}
+	if out.AudioFormat == (voiceproto.AudioFormat{}) {
+		out.AudioFormat = voiceproto.DefaultAudioFormat()
+	}
+	if err := out.AudioFormat.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%w: audio format: %v", ErrInvalidConfig, err)
+	}
+	if out.TurnTimeout <= 0 {
+		out.TurnTimeout = DefaultTurnTimeout
+	}
+	if len(c.Directory) > 0 {
+		out.Directory = make([]voiceproto.DirectoryAgent, len(c.Directory))
+		copy(out.Directory, c.Directory)
+	}
+	return out, nil
+}
+
+// resolveCredential invokes server-side CredentialLookup and fails closed if
+// missing, errored, or empty.
+func (c Config) resolveCredential(ctx context.Context) (string, error) {
+	if c.CredentialLookup == nil {
+		return "", ErrMissingCredentials
+	}
+	secret, err := c.CredentialLookup(ctx)
+	if err != nil {
+		if errors.Is(err, ErrMissingCredentials) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", ErrMissingCredentials, err)
+	}
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return "", ErrMissingCredentials
+	}
+	return secret, nil
+}
+
+// redactSecret scrubs any occurrence of secret from s so credentials cannot
+// leak into error messages or logs.
+func redactSecret(s, secret string) string {
+	if secret == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[REDACTED]")
+}
