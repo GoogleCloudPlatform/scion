@@ -118,25 +118,36 @@ func runtimeSelectionOpts(opts api.StartOptions, agentName string, mustExist boo
 }
 
 // writeImageProvenanceError reports a runtimeSelectionOpts failure. An
-// *agent.ImageProvenanceError is a conflict with the agent's on-disk state
-// (409, re-provision); its message carries no host path, which is logged
-// instead. Any other error keeps the generic runtime-error mapping.
+// *agent.ImageProvenanceError or *agent.AgentStateDirError is a conflict with
+// the agent's on-disk state (409, re-provision) answered with fixed user-safe
+// text while logging the host path and sanitized cause at WARN, matching
+// start_context.go. Any other error keeps the generic runtime-error mapping.
 func (s *Server) writeImageProvenanceError(w http.ResponseWriter, err error, op, agentID string) {
 	var pe *agent.ImageProvenanceError
 	if errors.As(err, &pe) {
-		s.agentLifecycleLog.Error("image provenance unusable", "operation", op, "agent_id", agentID, "path", pe.Path, "error", pe.Err)
-		writeError(w, http.StatusConflict, ErrCodeConflict, "Failed to "+op+": "+pe.Error(), nil)
+		var errText string
+		if pe.Err != nil {
+			errText = sanitizeFailureCause(pe.Err.Error())
+		}
+		s.agentLifecycleLog.Warn("image provenance unusable", "operation", op, "agent_id", agentID, "path", pe.Path, "error", errText)
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"Failed to "+op+": the agent's image provenance record is unusable; re-provision the agent (scion reincarnate, or delete and re-create it)", nil)
 		return
 	}
 	var de *agent.AgentStateDirError
 	if errors.As(err, &de) {
-		s.agentLifecycleLog.Error("agent state directory unavailable", "operation", op, "agent_id", agentID, "path", de.Path, "error", de.Err)
-		writeError(w, http.StatusConflict, ErrCodeConflict, "Failed to "+op+": "+de.Error(), nil)
+		var errText string
+		if de.Err != nil {
+			errText = sanitizeFailureCause(de.Err.Error())
+		}
+		s.agentLifecycleLog.Warn("agent state directory unavailable", "operation", op, "agent_id", agentID, "path", de.Path, "error", errText)
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"Failed to "+op+": the agent's broker-side state directory is unavailable; re-provision the agent (scion reincarnate, or delete and re-create it)", nil)
 		return
 	}
 	var me *profileRecordMissingError
 	if errors.As(err, &me) {
-		s.agentLifecycleLog.Warn("agent profile unknown", "operation", op, "agent_id", agentID, "error", err)
+		s.agentLifecycleLog.Warn("agent profile unknown", "operation", op, "agent_id", agentID, "error", sanitizeFailureCause(err.Error()))
 		writeError(w, http.StatusConflict, ErrCodeConflict, "Failed to "+op+": "+me.Error(), nil)
 		return
 	}

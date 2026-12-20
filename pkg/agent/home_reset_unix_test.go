@@ -281,14 +281,60 @@ func TestResetAgentHome(t *testing.T) {
 		if err := os.Symlink(target, home); err != nil {
 			t.Fatal(err)
 		}
-		if err := resetAgentHome(context.Background(), agentDir, home, "r1"); !errors.Is(err, ErrReprovisionRefused) {
+		err := resetAgentHome(context.Background(), agentDir, home, "r1")
+		if !errors.Is(err, ErrReprovisionRefused) {
 			t.Fatalf("err = %v, want ErrReprovisionRefused", err)
+		}
+		if strings.Contains(err.Error(), home) || strings.ContainsAny(err.Error(), `/\`) {
+			t.Errorf("refusal Error() leaked host path: %q", err.Error())
+		}
+		var re *ReprovisionRefusedError
+		if !errors.As(err, &re) || re.Path != home {
+			t.Errorf("expected *ReprovisionRefusedError with Path=%q, got %#v", home, err)
 		}
 		if fi, err := os.Lstat(home); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			t.Fatalf("symlinked home changed (err=%v)", err)
 		}
 		if _, err := os.Stat(filepath.Join(agentDir, homeResetRecordFile)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("reset recorded for a refused home (err=%v)", err)
+		}
+	})
+	t.Run("non-directory home refused without host path", func(t *testing.T) {
+		agentDir := t.TempDir()
+		home := filepath.Join(agentDir, "home")
+		if err := os.WriteFile(home, []byte("not a dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := resetAgentHome(context.Background(), agentDir, home, "r1")
+		if !errors.Is(err, ErrReprovisionRefused) {
+			t.Fatalf("err = %v, want ErrReprovisionRefused", err)
+		}
+		if strings.Contains(err.Error(), home) || strings.ContainsAny(err.Error(), `/\`) {
+			t.Errorf("refusal Error() leaked host path: %q", err.Error())
+		}
+		var re *ReprovisionRefusedError
+		if !errors.As(err, &re) || re.Path != home {
+			t.Errorf("expected *ReprovisionRefusedError with Path=%q, got %#v", home, err)
+		}
+	})
+	t.Run("invalid reset ID and bad home path refused without paths", func(t *testing.T) {
+		agentDir := t.TempDir()
+		if err := resetAgentHome(context.Background(), agentDir, filepath.Join(agentDir, "home"), "../bad/id"); !errors.Is(err, ErrReprovisionRefused) {
+			t.Fatalf("err = %v, want ErrReprovisionRefused", err)
+		} else if strings.ContainsAny(err.Error(), `/\`) {
+			t.Errorf("invalid reset ID refusal leaked path separators: %q", err.Error())
+		}
+		badHome := filepath.Join(agentDir, "not-home")
+		err := resetAgentHome(context.Background(), agentDir, badHome, "r1")
+		if !errors.Is(err, ErrReprovisionRefused) {
+			t.Fatalf("err = %v, want ErrReprovisionRefused", err)
+		}
+		if strings.Contains(err.Error(), badHome) || strings.ContainsAny(err.Error(), `/\`) {
+			t.Errorf("bad home refusal leaked host path: %q", err.Error())
+		}
+		var re *ReprovisionRefusedError
+		if !errors.As(err, &re) || re.Path != badHome {
+			t.Errorf("expected *ReprovisionRefusedError with Path=%q, got %#v", badHome, err)
 		}
 	})
 }

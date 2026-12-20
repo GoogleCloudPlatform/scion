@@ -49,10 +49,16 @@ import (
 // and does not.
 func resetAgentHome(ctx context.Context, agentDir, agentHome, resetID string) error {
 	if !api.ValidResetHomeID(resetID) {
-		return fmt.Errorf("%w: invalid home reset ID %q", ErrReprovisionRefused, resetID)
+		return &ReprovisionRefusedError{
+			Reason: "invalid home reset ID",
+			Err:    fmt.Errorf("invalid home reset ID %q", resetID),
+		}
 	}
 	if agentDir == "" || agentHome == "" || filepath.Base(agentHome) != "home" {
-		return fmt.Errorf("%w: cannot reset agent home %q", ErrReprovisionRefused, agentHome)
+		return &ReprovisionRefusedError{
+			Path:   agentHome,
+			Reason: "cannot reset agent home",
+		}
 	}
 	homeParent := filepath.Dir(agentHome)
 	return provision.WithAgentDirLock(ctx, agentDir, 0, func() error {
@@ -64,9 +70,15 @@ func resetAgentHome(ctx context.Context, agentDir, agentHome, resetID string) er
 		case err != nil:
 			return fmt.Errorf("reset agent home: %w", err)
 		case fi.Mode()&os.ModeSymlink != 0:
-			return fmt.Errorf("%w: agent home %s is a symbolic link; it cannot be reset", ErrReprovisionRefused, agentHome)
+			return &ReprovisionRefusedError{
+				Path:   agentHome,
+				Reason: "agent home is a symbolic link; it cannot be reset",
+			}
 		case !fi.IsDir():
-			return fmt.Errorf("%w: agent home %s is not a directory", ErrReprovisionRefused, agentHome)
+			return &ReprovisionRefusedError{
+				Path:   agentHome,
+				Reason: "agent home is not a directory",
+			}
 		default:
 			aside, err := freeAsideName(homeParent, removingHomePrefix+resetID)
 			if err != nil {

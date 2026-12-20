@@ -1132,6 +1132,33 @@ func mayBeProjectsEntry(a api.AgentInfo, projectName, projectID string) bool {
 // AgentReincarnation record either way.
 var ErrReprovisionRefused = errors.New("reprovision refused")
 
+// ReprovisionRefusedError reports a reprovision precondition refusal whose
+// diagnostic detail (such as a broker filesystem path or underlying error)
+// belongs in server-side WARN logs rather than HTTP 409 response bodies.
+// Error() stays path-free so the Hub's message filter (relayableBrokerMessage)
+// can relay the refusal reason cleanly; Path and Err carry diagnostics for
+// server-side logging.
+type ReprovisionRefusedError struct {
+	Path   string
+	Reason string
+	Err    error
+}
+
+func (e *ReprovisionRefusedError) Error() string {
+	if e.Reason == "" {
+		return ErrReprovisionRefused.Error()
+	}
+	return ErrReprovisionRefused.Error() + ": " + e.Reason
+}
+
+func (e *ReprovisionRefusedError) Unwrap() error { return e.Err }
+
+// Is makes errors.Is(err, ErrReprovisionRefused) hold for every
+// ReprovisionRefusedError, preserving the broker's 409 mapping.
+func (e *ReprovisionRefusedError) Is(target error) bool {
+	return target == ErrReprovisionRefused
+}
+
 // Reprovision re-renders an existing agent's on-disk configuration
 // (scion-agent.json, agent-info.json, home dotfiles, and skills) from the
 // current template/harness-config catalog, for a `scion reincarnate` request
@@ -1193,7 +1220,10 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 		return nil, fmt.Errorf("%w: agent %q is neither clone-per-agent, empty-per-agent, nor has an explicit workspace; reincarnate currently supports those workspace modes only", ErrReprovisionRefused, opts.Name)
 	}
 	if opts.ResetHome && !api.ValidResetHomeID(opts.ResetHomeID) {
-		return nil, fmt.Errorf("%w: a home reset needs a valid reset ID (got %q)", ErrReprovisionRefused, opts.ResetHomeID)
+		return nil, &ReprovisionRefusedError{
+			Reason: "a home reset needs a valid reset ID",
+			Err:    fmt.Errorf("invalid reset ID %q", opts.ResetHomeID),
+		}
 	}
 	// Empty-per-agent combined with another workspace source is
 	// contradictory. ProvisionAgent refuses it too, but with an untyped
@@ -1218,7 +1248,10 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 	provCtx, _ := buildProvisionContext(ctx, opts)
 	_, resolvedAgentDir, _, resolveErr := withAgentStateDir(provCtx, projectDir, opts.Name)
 	if resolveErr != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, resolveErr)
+		return nil, &ReprovisionRefusedError{
+			Reason: fmt.Sprintf("agent %q broker-side state directory is unavailable", opts.Name),
+			Err:    resolveErr,
+		}
 	}
 	var agentDir string
 
@@ -1231,14 +1264,20 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 		if isClonePerAgentStart(opts) {
 			sharedWS, sharedErr := sharedLayoutAgentWorkspace(ctx, nil, projectDir, opts.Name, agentDir)
 			if sharedErr != nil {
-				return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, sharedErr)
+				return nil, &ReprovisionRefusedError{
+					Reason: fmt.Sprintf("agent %q workspace on the shared project tree is unavailable", opts.Name),
+					Err:    sharedErr,
+				}
 			}
 			if sharedWS != "" {
 				agentWorkspace = sharedWS
 			}
 		}
 		if info, statErr := os.Stat(filepath.Join(agentWorkspace, ".git")); statErr != nil || !info.IsDir() {
-			return nil, fmt.Errorf("%w: agent %q has no existing git clone at %s; reincarnate does not create or recreate the workspace", ErrReprovisionRefused, opts.Name, agentWorkspace)
+			return nil, &ReprovisionRefusedError{
+				Path:   agentWorkspace,
+				Reason: fmt.Sprintf("agent %q has no existing git clone; reincarnate does not create or recreate the workspace", opts.Name),
+			}
 		}
 	} else if opts.EmptyPerAgentWorkspace {
 		dir, err := reprovisionEmptyPerAgentPreflight(ctx, projectDir, opts.Name, m.Runtime)
@@ -1257,14 +1296,21 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 		// creating the missing piece).
 		dir := resolvedAgentDir
 		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
-			return nil, fmt.Errorf("%w: agent %q has no existing agent directory at %s; reincarnate does not create it", ErrReprovisionRefused, opts.Name, dir)
+			return nil, &ReprovisionRefusedError{
+				Path:   dir,
+				Reason: fmt.Sprintf("agent %q has no existing agent directory; reincarnate does not create it", opts.Name),
+			}
 		}
 		agentDir = dir
 
 		if filepath.IsAbs(opts.Workspace) {
 			if opts.HostedMode {
 				if err := validateHostedAbsoluteWorkspace(ctx, opts.ProjectPath, projectDir, opts.Workspace); err != nil {
-					return nil, fmt.Errorf("%w: %w", ErrReprovisionRefused, err)
+					return nil, &ReprovisionRefusedError{
+						Path:   opts.Workspace,
+						Reason: fmt.Sprintf("agent %q workspace path is not permitted", opts.Name),
+						Err:    err,
+					}
 				}
 			}
 			// Upstream review (GoogleCloudPlatform/scion#2037, comment
@@ -1275,10 +1321,16 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 			// below already makes.
 			info, statErr := os.Stat(opts.Workspace)
 			if statErr != nil {
-				return nil, fmt.Errorf("%w: agent %q workspace path does not exist: %s; reincarnate does not create it", ErrReprovisionRefused, opts.Name, opts.Workspace)
+				return nil, &ReprovisionRefusedError{
+					Path:   opts.Workspace,
+					Reason: fmt.Sprintf("agent %q workspace path does not exist; reincarnate does not create it", opts.Name),
+				}
 			}
 			if !info.IsDir() {
-				return nil, fmt.Errorf("%w: agent %q workspace path is not a directory: %s", ErrReprovisionRefused, opts.Name, opts.Workspace)
+				return nil, &ReprovisionRefusedError{
+					Path:   opts.Workspace,
+					Reason: fmt.Sprintf("agent %q workspace path is not a directory", opts.Name),
+				}
 			}
 		} else {
 			// Upstream review (GoogleCloudPlatform/scion#2037, comment
@@ -1304,14 +1356,21 @@ func (m *AgentManager) Reprovision(ctx context.Context, opts api.StartOptions) (
 			projectRoot := resolveProjectRoot(settings, projectDir)
 			resolved, err := resolveWorkspaceSubdir(projectRoot, opts.Workspace)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrReprovisionRefused, err)
+				return nil, &ReprovisionRefusedError{
+					Path:   opts.Workspace,
+					Reason: fmt.Sprintf("agent %q workspace path could not be resolved", opts.Name),
+					Err:    err,
+				}
 			}
 			// O2 (review p1b-r1): resolveWorkspaceSubdir already confirms
 			// the resolved path exists, but not that it is a directory —
 			// unlike the absolute-path branch above. A relative workspace
 			// that resolves to a regular file must be refused the same way.
 			if info, statErr := os.Stat(resolved); statErr != nil || !info.IsDir() {
-				return nil, fmt.Errorf("%w: agent %q workspace path is not a directory: %s", ErrReprovisionRefused, opts.Name, resolved)
+				return nil, &ReprovisionRefusedError{
+					Path:   resolved,
+					Reason: fmt.Sprintf("agent %q workspace path is not a directory", opts.Name),
+				}
 			}
 		}
 	}
@@ -1407,7 +1466,10 @@ func writeReprovisionPrompt(agentDir, task string) error {
 func reprovisionEmptyPerAgentPreflight(ctx context.Context, projectDir, agentName string, rt runtime.Runtime) (string, error) {
 	agentDir, err := CheckAgentDirContained(projectDir, agentName, false)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrReprovisionRefused, err)
+		return "", &ReprovisionRefusedError{
+			Reason: fmt.Sprintf("agent %q directory could not be resolved", agentName),
+			Err:    err,
+		}
 	}
 	if !persistedEmptyPerAgent([]string{filepath.Dir(agentDir)}, "", agentName) {
 		return "", fmt.Errorf("%w: agent %q was not created empty-per-agent", ErrReprovisionRefused, agentName)
@@ -1415,14 +1477,20 @@ func reprovisionEmptyPerAgentPreflight(ctx context.Context, projectDir, agentNam
 	agentWorkspace := filepath.Join(agentDir, "workspace")
 	sharedWS, err := sharedLayoutAgentWorkspace(ctx, nil, projectDir, agentName, agentDir)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrReprovisionRefused, err)
+		return "", &ReprovisionRefusedError{
+			Reason: fmt.Sprintf("agent %q workspace on the shared project tree is unavailable", agentName),
+			Err:    err,
+		}
 	}
 	if sharedWS != "" {
 		agentWorkspace = sharedWS
 	}
 	info, statErr := os.Lstat(agentWorkspace)
 	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", fmt.Errorf("%w: agent %q workspace missing or not a real directory at %s; reincarnate never recreates it", ErrReprovisionRefused, agentName, agentWorkspace)
+		return "", &ReprovisionRefusedError{
+			Path:   agentWorkspace,
+			Reason: fmt.Sprintf("agent %q workspace missing or not a real directory; reincarnate never recreates it", agentName),
+		}
 	}
 	// Defence in depth, on the same allow-list the hub gates on
 	// (api.IsLocalDiskRuntime): on Kubernetes the empty-per-agent workspace
@@ -2118,7 +2186,10 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	reprovision := api.IsReprovisionFromContext(ctx)
 	if emptyPerAgent && reprovision {
 		if info, statErr := os.Lstat(agentWorkspace); statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", "", nil, fmt.Errorf("%w: agent %q workspace at %s is gone or no longer a real directory at provision time; reincarnate never recreates it", ErrReprovisionRefused, agentName, agentWorkspace)
+			return "", "", nil, &ReprovisionRefusedError{
+				Path:   agentWorkspace,
+				Reason: fmt.Sprintf("agent %q workspace is gone or no longer a real directory at provision time; reincarnate never recreates it", agentName),
+			}
 		}
 	}
 

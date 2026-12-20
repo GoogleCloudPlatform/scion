@@ -15,7 +15,6 @@
 package runtimebroker
 
 import (
-	"fmt"
 	"net/http"
 )
 
@@ -64,7 +63,8 @@ func (s *Server) handleImageStatus(w http.ResponseWriter, r *http.Request) {
 		state := &ImageEntityState{}
 		exists, err := defRT.ImageExists(ctx, shortImage)
 		if err != nil {
-			RuntimeError(w, fmt.Sprintf("failed to check image %q: %v", shortImage, err))
+			s.agentLifecycleLog.Warn("failed to check image", "image", sanitizeFailureCause(shortImage), "error", sanitizeFailureCause(err.Error()))
+			RuntimeError(w, runtimeOpError("check image", err).Error())
 			return
 		}
 		state.Exists = exists
@@ -80,7 +80,8 @@ func (s *Server) handleImageStatus(w http.ResponseWriter, r *http.Request) {
 		state := &ImageEntityState{}
 		exists, err := defRT.ImageExists(ctx, longImage)
 		if err != nil {
-			RuntimeError(w, fmt.Sprintf("failed to check image %q: %v", longImage, err))
+			s.agentLifecycleLog.Warn("failed to check image", "image", sanitizeFailureCause(longImage), "error", sanitizeFailureCause(err.Error()))
+			RuntimeError(w, runtimeOpError("check image", err).Error())
 			return
 		}
 		state.Exists = exists
@@ -113,7 +114,8 @@ func (s *Server) handleImagePull(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	if err := defRT.PullImage(ctx, req.Image); err != nil {
-		RuntimeError(w, fmt.Sprintf("failed to pull image %q: %v", req.Image, err))
+		s.agentLifecycleLog.Warn("failed to pull image", "image", sanitizeFailureCause(req.Image), "error", sanitizeFailureCause(err.Error()))
+		RuntimeError(w, runtimeOpError("pull image", err).Error())
 		return
 	}
 
@@ -140,7 +142,8 @@ func (s *Server) handleImageDeleteLocal(w http.ResponseWriter, r *http.Request) 
 
 	exists, err := defRT.ImageExists(ctx, req.Image)
 	if err != nil {
-		RuntimeError(w, fmt.Sprintf("failed to check image %q: %v", req.Image, err))
+		s.agentLifecycleLog.Warn("failed to check image", "image", sanitizeFailureCause(req.Image), "error", sanitizeFailureCause(err.Error()))
+		RuntimeError(w, runtimeOpError("check image", err).Error())
 		return
 	}
 	if !exists {
@@ -149,7 +152,8 @@ func (s *Server) handleImageDeleteLocal(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := defRT.RemoveImage(ctx, req.Image); err != nil {
-		RuntimeError(w, fmt.Sprintf("failed to remove image %q: %v", req.Image, err))
+		s.agentLifecycleLog.Warn("failed to remove image", "image", sanitizeFailureCause(req.Image), "error", sanitizeFailureCause(err.Error()))
+		RuntimeError(w, runtimeOpError("remove image", err).Error())
 		return
 	}
 

@@ -378,7 +378,7 @@ func (s *Server) recancelLocalLaunch(key launchKey, agentID, runID string, woken
 func (s *Server) writeCreateRegistrationError(w http.ResponseWriter, span trace.Span, req CreateAgentRequest, err error) {
 	s.agentLifecycleLog.Warn("Agent create refused before start",
 		"agent_id", req.ID, "project_id", req.ProjectID, "run_id", req.RunID,
-		"name", req.Name, "slug", req.Slug, "error", err)
+		"name", req.Name, "slug", req.Slug, "error", sanitizeFailureCause(err.Error()))
 	span.SetStatus(codes.Error, err.Error())
 	switch {
 	case errors.Is(err, errInvalidLaunchSlug):
@@ -420,7 +420,7 @@ func (s *Server) refuseCancelledStart(w http.ResponseWriter, span trace.Span, ss
 // A start has no dispatch attempt to mark.
 func (s *Server) writeStartRegistrationError(w http.ResponseWriter, span trace.Span, id, projectID, runID string, err error) {
 	s.agentLifecycleLog.Warn("Agent start refused before start",
-		"agent_id", id, "project_id", projectID, "run_id", runID, "error", err)
+		"agent_id", id, "project_id", projectID, "run_id", runID, "error", sanitizeFailureCause(err.Error()))
 	span.SetStatus(codes.Error, err.Error())
 	switch {
 	case errors.Is(err, errInvalidLaunchSlug):

@@ -411,7 +411,11 @@ func TestReprovision_SharedLayoutClonePerAgentChecksShare(t *testing.T) {
 	_, err = m.Reprovision(context.Background(), opts)
 	require.Error(t, err, "no clone on the share yet")
 	assert.ErrorIs(t, err, ErrReprovisionRefused)
-	assert.Contains(t, err.Error(), "has no existing git clone at "+shareWS)
+	assert.Contains(t, err.Error(), "has no existing git clone")
+	assert.NotContains(t, err.Error(), shareWS, "client-facing refusal must not expose broker path")
+	var re *ReprovisionRefusedError
+	require.ErrorAs(t, err, &re)
+	assert.Equal(t, shareWS, re.Path)
 
 	mustMkdirAll(t, filepath.Join(shareWS, ".git"))
 	_, err = m.Reprovision(context.Background(), opts)
@@ -443,8 +447,12 @@ func TestReprovision_SharedLayoutWorktreeKeepsOldWorkspace(t *testing.T) {
 	_, err = m.Reprovision(context.Background(), wt)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrReprovisionRefused)
-	assert.Contains(t, err.Error(), "has no existing git clone at "+filepath.Join(ext, "workspace"))
+	assert.Contains(t, err.Error(), "has no existing git clone")
+	assert.NotContains(t, err.Error(), ext, "client-facing refusal must not expose broker path")
 	assert.NotContains(t, err.Error(), shareWS)
+	var re *ReprovisionRefusedError
+	require.ErrorAs(t, err, &re)
+	assert.Equal(t, filepath.Join(ext, "workspace"), re.Path)
 }
 
 // A fresh agent-scoped agent on the nfs workspace backend: its workspace on
@@ -764,7 +772,10 @@ func TestReprovision_SharedLayoutDockerChecksShare(t *testing.T) {
 		require.NoError(t, os.RemoveAll(shareWS))
 		_, err = m.Reprovision(context.Background(), opts)
 		require.ErrorIs(t, err, ErrReprovisionRefused)
-		assert.Contains(t, err.Error(), shareWS, "the refusal names the workspace on the share")
+		assert.NotContains(t, err.Error(), shareWS, "client-facing refusal must not expose broker path")
+		var re *ReprovisionRefusedError
+		require.ErrorAs(t, err, &re)
+		assert.Equal(t, shareWS, re.Path, "the refusal records the workspace on the share for server-side logging")
 		assert.NoDirExists(t, shareWS, "reincarnate never recreates it")
 	})
 	t.Run("clone-per-agent", func(t *testing.T) {
@@ -775,7 +786,11 @@ func TestReprovision_SharedLayoutDockerChecksShare(t *testing.T) {
 
 		_, err = m.Reprovision(context.Background(), opts)
 		require.ErrorIs(t, err, ErrReprovisionRefused, "no clone on the share yet")
-		assert.Contains(t, err.Error(), "has no existing git clone at "+shareWS)
+		assert.Contains(t, err.Error(), "has no existing git clone")
+		assert.NotContains(t, err.Error(), shareWS, "client-facing refusal must not expose broker path")
+		var re *ReprovisionRefusedError
+		require.ErrorAs(t, err, &re)
+		assert.Equal(t, shareWS, re.Path)
 
 		mustMkdirAll(t, filepath.Join(shareWS, ".git"))
 		_, err = m.Reprovision(context.Background(), opts)
