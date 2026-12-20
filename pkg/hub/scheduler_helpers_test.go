@@ -116,6 +116,7 @@ func newMockStore() *mockScheduledEventStore {
 		OnCreateMutationAudit:                     m.CreateMutationAudit,
 		OnGetTemplate:                             m.GetTemplate,
 		OnGetTemplateBySlug:                       m.GetTemplateBySlug,
+		OnGetHarnessConfig:                        m.GetHarnessConfig,
 		OnGetHarnessConfigBySlug:                  m.GetHarnessConfigBySlug,
 		OnGetEnvVar:                               m.GetEnvVar,
 		OnGetSecret:                               m.GetSecret,
@@ -630,6 +631,10 @@ func (m *mockScheduledEventStore) GetTemplate(_ context.Context, _ string) (*sto
 }
 
 func (m *mockScheduledEventStore) GetTemplateBySlug(_ context.Context, _, _, _ string) (*store.Template, error) {
+	return nil, store.ErrNotFound
+}
+
+func (m *mockScheduledEventStore) GetHarnessConfig(_ context.Context, _ string) (*store.HarnessConfig, error) {
 	return nil, store.ErrNotFound
 }
 
