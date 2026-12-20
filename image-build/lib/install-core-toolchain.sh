@@ -423,17 +423,49 @@ step_gcsfuse() {
   apt_cleanup
 }
 
-step_gcloud() {
-  if command -v gcloud >/dev/null 2>&1; then
-    skip "gcloud already present ($(command -v gcloud)) — not installing a second copy"
+# Overridable so hermetic tests can verify repo setup without root.
+GOOGLE_CLOUD_SDK_LIST="${GOOGLE_CLOUD_SDK_LIST:-/etc/apt/sources.list.d/google-cloud-sdk.list}"
+
+# ensure_google_cloud_sdk_repo <pkg...> — make sure apt can resolve the
+# requested Google Cloud SDK packages. If the base image already configured
+# the cloud-sdk apt source (under any filename or deb822 .sources file),
+# reuse it instead of writing a second entry that could conflict on Signed-By.
+ensure_google_cloud_sdk_repo() {
+  ensure_apt_updated
+  if apt-get install -s --no-install-recommends "$@" >/dev/null 2>&1; then
     return 0
   fi
   ensure_google_keyring
-  log "installing google-cloud-cli"
   echo "deb [signed-by=${KEYRING}] https://packages.cloud.google.com/apt cloud-sdk main" \
-    >/etc/apt/sources.list.d/google-cloud-sdk.list
+    >"$GOOGLE_CLOUD_SDK_LIST"
   apt-get update -qq
-  apt-get install -y google-cloud-cli
+}
+
+# Reconcile both gcloud and gke-gcloud-auth-plugin independently: bases such as
+# Cloud Workstations (thick-prep) already ship /usr/bin/gcloud without
+# gke-gcloud-auth-plugin, so skipping google-cloud-cli must not skip the auth
+# plugin that GKE 1.26+ kubeconfigs require.
+step_gcloud() {
+  local pkgs=()
+  if command -v gcloud >/dev/null 2>&1; then
+    skip "gcloud already present ($(command -v gcloud)) — not installing a second copy"
+  else
+    pkgs+=(google-cloud-cli)
+  fi
+
+  if command -v gke-gcloud-auth-plugin >/dev/null 2>&1; then
+    skip "gke-gcloud-auth-plugin already present ($(command -v gke-gcloud-auth-plugin))"
+  else
+    pkgs+=(google-cloud-cli-gke-gcloud-auth-plugin)
+  fi
+
+  if [ "${#pkgs[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  ensure_google_cloud_sdk_repo "${pkgs[@]}"
+  log "installing ${pkgs[*]}"
+  apt-get install -y --no-install-recommends "${pkgs[@]}"
   apt_cleanup
 }
 

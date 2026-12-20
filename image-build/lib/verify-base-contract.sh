@@ -668,6 +668,22 @@ else
   fail "shellcheck missing — shell script linting in agent containers (install via install-core-toolchain.sh apt-common)"
 fi
 
+# gke-gcloud-auth-plugin — GKE 1.26+ kubeconfigs produced by
+# `gcloud container clusters get-credentials` exec this credential plugin from
+# kubectl (see also pkg/k8s/client.go). Installed by install-core-toolchain.sh
+# gcloud even when gcloud itself is already provided by the base image.
+if command -v gke-gcloud-auth-plugin >/dev/null 2>&1; then
+  gke_auth_path="$(command -v gke-gcloud-auth-plugin)"
+  if gke_auth_out="$(gke-gcloud-auth-plugin --version 2>&1)"; then
+    ok "gke-gcloud-auth-plugin executes (${gke_auth_out%%$'\n'*}, $gke_auth_path)"
+  else
+    fail "gke-gcloud-auth-plugin at $gke_auth_path does not run ('gke-gcloud-auth-plugin --version' failed):
+${gke_auth_out:-(no output)}"
+  fi
+else
+  fail "gke-gcloud-auth-plugin missing — GKE 1.26+ kubeconfigs from 'gcloud container clusters get-credentials' require it (install via install-core-toolchain.sh gcloud)"
+fi
+
 # helm — an exact pin, not a floor (install-core-toolchain.sh step_helm): chart
 # work on deploy/helm/scion-hub regenerates golden output, and two helm
 # versions can render different manifests. The Dockerfiles forward the pin as
