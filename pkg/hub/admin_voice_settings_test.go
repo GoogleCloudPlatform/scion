@@ -17,14 +17,18 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -34,6 +38,7 @@ import (
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 )
 
@@ -336,4 +341,241 @@ func TestUpdateUser_Preferences_VoiceSettings(t *testing.T) {
 		"preferences": map[string]any{"voiceMode": "push_to_talk"},
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code, "cross-user voice preference PATCH must be 403")
+
+	// Scoped UAT self-PATCH of voice preferences is forbidden (interactive session only).
+	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read")
+	rec = doRequestWithToken(t, srv, memberUAT, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voiceMode": "push_to_talk"},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "UAT self-PATCH of voice preferences must be 403")
+
+	// Non-human user (test fixture) cannot PATCH voice preferences.
+	exp := time.Now().Add(time.Hour)
+	issuer := admin.ID
+	nonHuman := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "voice-nonhuman@" + store.TestFixtureEmailDomain,
+		DisplayName: "Non-Human",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestFixture,
+		ExpiresAt:   &exp,
+		IssuedBy:    &issuer,
+	}
+	require.NoError(t, s.CreateTestFixtureUser(ctx, nonHuman))
+	nonHumanIdent := NewAuthenticatedUser(nonHuman.ID, nonHuman.Email, nonHuman.DisplayName, nonHuman.Role, string(ClientTypeWeb))
+	nhReq := httptest.NewRequest(http.MethodPatch, "/api/v1/users/"+nonHuman.ID, bytes.NewBufferString(`{"preferences":{"voiceMode":"push_to_talk"}}`))
+	nhReq.Header.Set("Content-Type", "application/json")
+	nhCtx := contextWithIdentity(nhReq.Context(), nonHumanIdent)
+	nhCtx = contextWithCredentialContext(nhCtx, credentialContextForIdentity(nonHumanIdent))
+	nhReq = nhReq.WithContext(nhCtx)
+	nhRR := httptest.NewRecorder()
+	srv.mux.ServeHTTP(nhRR, nhReq)
+	assert.Equal(t, http.StatusForbidden, nhRR.Code, "non-human voice preference PATCH must be 403: %s", nhRR.Body.String())
+}
+
+func TestAdminVoiceSettings_RawAPIKeyTestAdminViewAsMemberAndProjectOwner(t *testing.T) {
+	ctx := context.Background()
+	srv, s, admin, member := voiceAdminTestServer(t)
+
+	// 1. Hyphen-free raw Google API key rejected with 400, never echoed, never persisted or audited.
+	const rawCanary = "AIzaSyD1234567890abcdefghijklmnopqrstuv"
+	rec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":              "gemini",
+		"gemini_credential_ref": rawCanary,
+		"expected_revision":     0,
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), rawCanary, "error response must not echo raw API key")
+	assert.Equal(t, "", srv.GetOperationalSettings().Voice().GeminiCredentialRef, "raw key must not be persisted")
+	audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: opsettings.VoiceSectionName, Limit: 50})
+	require.NoError(t, err)
+	assert.Empty(t, audits, "rejected raw key must not emit an audit record")
+
+	// 2. Non-admin project owner is denied (403) on GET, PUT, DELETE /api/v1/admin/voice.
+	projID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:      projID,
+		Name:    "voice-owner-proj",
+		Slug:    "voice-owner-proj",
+		OwnerID: member.ID,
+	}))
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		rec = doRequestAsUser(t, srv, member, method, voiceAdminPath, map[string]any{"expected_revision": 0})
+		assert.Equal(t, http.StatusForbidden, rec.Code, "project owner %s must be 403", method)
+	}
+
+	// 3. Test-admin identity is denied (403 test_admin_policy) on PUT and DELETE /api/v1/admin/voice.
+	testAdminExp := time.Now().Add(time.Hour)
+	testAdminIssuer := admin.ID
+	testAdminIssuanceID := uuid.NewString()
+	testAdmin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "voice-test-admin@" + store.TestSuperAdminEmailDomain,
+		DisplayName: "Test Super Admin",
+		Role:        store.TestAdminRole(store.UserKindTestSuperAdmin),
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestSuperAdmin,
+		ExpiresAt:   &testAdminExp,
+		IssuedBy:    &testAdminIssuer,
+		IssuanceID:  &testAdminIssuanceID,
+	}
+	saRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateTestAdminUser(ctx, testAdmin, saRD.ID)
+	require.NoError(t, err)
+	testAdminIdent := NewAuthenticatedUser(testAdmin.ID, testAdmin.Email, testAdmin.DisplayName, testAdmin.Role, string(ClientTypeWeb))
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		req := httptest.NewRequest(method, voiceAdminPath, bytes.NewBufferString(`{"provider":"gemini","expected_revision":0}`))
+		req.Header.Set("Content-Type", "application/json")
+		reqCtx := contextWithIdentity(req.Context(), testAdminIdent)
+		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(testAdminIdent))
+		req = req.WithContext(reqCtx)
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		assert.Equal(t, http.StatusForbidden, rr.Code, "test-admin %s must be 403: %s", method, rr.Body.String())
+	}
+
+	// 4. view_as_member clamps Hub admin and denies GET, PUT, DELETE /api/v1/admin/voice.
+	vamIdent := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, string(ClientTypeWeb)).WithViewAsMember()
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		var bodyBuf bytes.Buffer
+		if method != http.MethodGet {
+			bodyBuf.WriteString(`{"provider":"gemini","expected_revision":0}`)
+		}
+		req := httptest.NewRequest(method, voiceAdminPath, &bodyBuf)
+		req.Header.Set("Content-Type", "application/json")
+		reqCtx := contextWithIdentity(req.Context(), vamIdent)
+		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(vamIdent))
+		reqCtx = contextWithViewAsMember(reqCtx, admin.ID)
+		req = req.WithContext(reqCtx)
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		assert.Equal(t, http.StatusForbidden, rr.Code, "view_as_member %s must be 403: %s", method, rr.Body.String())
+	}
+}
+
+func TestAdminVoiceSettings_LiveReloadAndActiveSessionEviction(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "simulator")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_ENDPOINT", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+
+	srv, _, admin, _ := voiceAdminTestServer(t)
+
+	// Enable hub.voice_mode via admin experiments API.
+	expGet := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/admin/experiments", nil)
+	require.Equal(t, http.StatusOK, expGet.Code)
+	var expState struct {
+		Revision int64 `json:"revision"`
+	}
+	require.NoError(t, json.Unmarshal(expGet.Body.Bytes(), &expState))
+	expPut := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/experiments", map[string]any{
+		"expected_revision": expState.Revision,
+		"overrides":         map[string]any{experiments.VoiceMode: true},
+	})
+	require.Equal(t, http.StatusOK, expPut.Code, expPut.Body.String())
+	require.NoError(t, json.Unmarshal(expPut.Body.Bytes(), &expState))
+
+	// Mint a real session JWT for admin to dial /api/v1/voice/ws.
+	accessToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		admin.ID, admin.Email, admin.DisplayName, admin.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/voice/ws"
+
+	dialAndHello := func() *websocket.Conn {
+		t.Helper()
+		hdr := http.Header{}
+		hdr.Set("Authorization", "Bearer "+accessToken)
+		hdr.Set("Origin", ts.URL)
+		hdr.Set("Sec-Fetch-Site", "same-origin")
+		dialer := websocket.Dialer{Subprotocols: []string{hubvoice.SubprotocolV1}}
+		conn, resp, err := dialer.Dial(wsURL, hdr)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		require.NoError(t, err)
+
+		require.NoError(t, conn.WriteJSON(voiceproto.SessionHelloMessage{
+			V:                     voiceproto.ProtocolVersion,
+			Type:                  voiceproto.TypeSessionHello,
+			ClientKind:            voiceproto.ClientKindWeb,
+			Audio:                 voiceproto.DefaultAudioFormat(),
+			RequestedCreditWindow: 12,
+		}))
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"type":"session.ready"`)
+		return conn
+	}
+
+	// 1. PUT /api/v1/admin/voice immediately evicts active WS session and updates live provider config.
+	conn1 := dialAndHello()
+	defer func() { _ = conn1.Close() }()
+
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":              "gemini",
+		"gemini_model":          "gemini-live-reloaded",
+		"gemini_credential_ref": "VOICE_LIVE_KEY",
+		"expected_revision":     0,
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	_ = conn1.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var sawError1 bool
+	var closeErr1 *websocket.CloseError
+	for i := 0; i < 4; i++ {
+		_, msg, rerr := conn1.ReadMessage()
+		if rerr != nil {
+			errors.As(rerr, &closeErr1)
+			break
+		}
+		if strings.Contains(string(msg), `"type":"session.error"`) {
+			sawError1 = true
+		}
+	}
+	assert.True(t, sawError1 || closeErr1 != nil, "active session must be closed promptly on PUT /api/v1/admin/voice")
+
+	// Live provider resolution reflects the new DB config without server restart.
+	mode, gcfg := resolveLiveHubVoiceProvider(srv)
+	assert.Equal(t, hubvoice.ProviderModeGemini, mode)
+	assert.Equal(t, "gemini-live-reloaded", gcfg.Model)
+	assert.NotNil(t, gcfg.CredentialLookup)
+
+	// 2. Reset to env simulator, open a new WS session, and disable hub.voice_mode -> immediate 4404 close.
+	delRec := doRequestAsUser(t, srv, admin, http.MethodDelete, voiceAdminPath, map[string]any{
+		"expected_revision": 1,
+	})
+	require.Equal(t, http.StatusOK, delRec.Code, delRec.Body.String())
+
+	conn2 := dialAndHello()
+	defer func() { _ = conn2.Close() }()
+
+	expOff := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/experiments", map[string]any{
+		"expected_revision": expState.Revision,
+		"overrides":         map[string]any{experiments.VoiceMode: false},
+	})
+	require.Equal(t, http.StatusOK, expOff.Code, expOff.Body.String())
+
+	_ = conn2.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var sawExpDisabled bool
+	var closeErr2 *websocket.CloseError
+	for i := 0; i < 4; i++ {
+		_, msg, rerr := conn2.ReadMessage()
+		if rerr != nil {
+			errors.As(rerr, &closeErr2)
+			break
+		}
+		if strings.Contains(string(msg), `"code":"experiment_disabled"`) {
+			sawExpDisabled = true
+		}
+	}
+	assert.True(t, sawExpDisabled, "expected session.error with experiment_disabled")
+	require.NotNil(t, closeErr2, "expected WebSocket close error on hub.voice_mode disable")
+	assert.Equal(t, hubvoice.WSCloseExperimentOff, closeErr2.Code)
 }

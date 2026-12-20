@@ -173,6 +173,28 @@ func TestAdminSettingsHandler_ValidationAuditAndTeardown(t *testing.T) {
 		t.Fatalf("PUT simulator status = %d, want 400 (body: %s)", rr.Code, rr.Body.String())
 	}
 
+	// Reject hyphen-free raw Google API key as gemini_credential_ref without echoing it.
+	const rawCanary = "AIzaSyD1234567890abcdefghijklmnopqrstuv"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_credential_ref":"`+rawCanary+`","expected_revision":1}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("PUT raw AIza credential ref status = %d, want 400", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), rawCanary) {
+		t.Fatalf("error response must not echo raw API key canary")
+	}
+
+	// Reject test-admin write via RejectTestAdminWrite hook.
+	deps.rejectTestAdm = true
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","expected_revision":1}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("PUT test-admin status = %d, want 403", rr.Code)
+	}
+	deps.rejectTestAdm = false
+
 	// Reject raw API key / unknown fields.
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","api_key":"AIza-secret","expected_revision":1}`))
 	rr = httptest.NewRecorder()

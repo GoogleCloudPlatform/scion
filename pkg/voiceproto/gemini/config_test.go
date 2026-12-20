@@ -65,7 +65,9 @@ func TestIsCanonicalEndpointURL(t *testing.T) {
 		"wss://generativelanguage.googleapis.com.evil.example/ws/foo",
 		"wss://user:pass@generativelanguage.googleapis.com/ws/foo",
 		"wss://generativelanguage.googleapis.com/ws/foo?key=secret",
+		"wss://generativelanguage.googleapis.com/ws/foo?KEY=secret",
 		"wss://generativelanguage.googleapis.com/ws/foo?api_key=secret",
+		"wss://generativelanguage.googleapis.com/ws/foo?API_KEY=secret",
 		"https://generativelanguage.googleapis.com/ws/foo",
 	}
 	for _, u := range rejected {
@@ -91,7 +93,9 @@ func TestConfigNormalized_RequireTLS_BlocksPrivateLoopbackMetadata(t *testing.T)
 		"wss://[fe80::1]/ws",
 		"wss://user:secret@generativelanguage.googleapis.com/ws",
 		"wss://generativelanguage.googleapis.com/ws?key=abc",
+		"wss://generativelanguage.googleapis.com/ws?KEY=abc",
 		"wss://generativelanguage.googleapis.com/ws?api_key=abc",
+		"wss://generativelanguage.googleapis.com/ws?API_KEY=abc",
 	}
 	for _, u := range blocked {
 		_, err := NewAdapter(Config{

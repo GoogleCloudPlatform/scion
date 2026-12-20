@@ -74,6 +74,7 @@ export class ScionPageAdminVoice extends LitElement {
   // Experiment state (from /api/v1/admin/experiments)
   @state() private experimentEnabled = false;
   @state() private experimentRevision = 0;
+  @state() private canManageExperiments = true;
   @state() private experimentSaving = false;
   @state() private experimentError: string | null = null;
   @state() private experimentSuccess: string | null = null;
@@ -235,7 +236,7 @@ export class ScionPageAdminVoice extends LitElement {
         apiFetch('/api/v1/admin/experiments'),
       ]);
 
-      if (voiceRes.status === 403 || expRes.status === 403) {
+      if (voiceRes.status === 403) {
         this.forbidden = true;
         return;
       }
@@ -248,8 +249,10 @@ export class ScionPageAdminVoice extends LitElement {
 
       if (expRes.ok) {
         const expData = (await expRes.json()) as AdminExperimentsPayload;
+        this.canManageExperiments = true;
         this.applyExperimentsPayload(expData);
       } else {
+        this.canManageExperiments = expRes.status !== 403;
         this.experimentEnabled = voiceData.experiment_enabled;
       }
     } catch (err) {
@@ -283,8 +286,11 @@ export class ScionPageAdminVoice extends LitElement {
   }
 
   private async handleToggleExperiment(e: Event): Promise<void> {
-    if (this.experimentSaving) return;
     const target = e.target as { checked?: boolean } | null;
+    if (this.experimentSaving || !this.canManageExperiments) {
+      if (target) target.checked = this.experimentEnabled;
+      return;
+    }
     const desired = Boolean(target?.checked);
     this.experimentSaving = true;
     this.experimentError = null;
@@ -300,6 +306,7 @@ export class ScionPageAdminVoice extends LitElement {
         }),
       });
       if (!res.ok) {
+        if (target) target.checked = this.experimentEnabled;
         this.experimentError = await extractApiError(
           res,
           'Failed to update hub.voice_mode experiment.'
@@ -313,6 +320,7 @@ export class ScionPageAdminVoice extends LitElement {
         ? 'Voice Mode enabled for this Hub.'
         : 'Voice Mode disabled. Active voice sessions have been closed.';
     } catch (err) {
+      if (target) target.checked = this.experimentEnabled;
       this.experimentError =
         err instanceof Error ? err.message : 'Failed to update hub.voice_mode experiment.';
     } finally {
@@ -453,11 +461,15 @@ export class ScionPageAdminVoice extends LitElement {
               ${this.experimentEnabled
                 ? 'Voice Mode is enabled for authenticated human users on this Hub.'
                 : 'Voice Mode is off (default). Microphone permissions remain disabled.'}
+              ${!this.canManageExperiments
+                ? ' (Read-only: requires hub.experiments.update permission to change.)'
+                : ''}
             </span>
           </div>
           <sl-switch
+            .checked=${this.experimentEnabled}
             ?checked=${this.experimentEnabled}
-            ?disabled=${this.experimentSaving}
+            ?disabled=${this.experimentSaving || !this.canManageExperiments}
             @sl-change=${this.handleToggleExperiment}
           >
             ${this.experimentEnabled ? 'Enabled' : 'Disabled'}

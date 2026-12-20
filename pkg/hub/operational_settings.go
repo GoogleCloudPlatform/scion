@@ -1464,15 +1464,19 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 		ApplySnapshot(server, snap)
 		ApplyMaintenanceFromSnapshot(server, snap)
 		if server != nil {
+			var voiceChanged, expDisabled bool
 			for _, sec := range changed {
 				if sec == opsettings.VoiceSectionName {
-					server.closeVoiceSessions(1001, "provider_error", "voice session closed because hub voice configuration changed")
-					break
+					voiceChanged = true
 				}
 				if sec == "experiments" && !server.experimentEnabled(experiments.VoiceMode) {
-					server.closeVoiceSessions(4404, "experiment_disabled", "voice mode experiment has been disabled")
-					break
+					expDisabled = true
 				}
+			}
+			if expDisabled {
+				server.closeVoiceSessions(4404, "experiment_disabled", "voice mode experiment has been disabled")
+			} else if voiceChanged {
+				server.closeVoiceSessions(1001, "provider_error", "voice session closed because hub voice configuration changed")
 			}
 		}
 	} else if server != nil && server.notificationApply.pendingRetry() {

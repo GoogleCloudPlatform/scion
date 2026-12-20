@@ -51,10 +51,36 @@ func DefaultVoiceSettings() VoiceSettings {
 	return VoiceSettings{}
 }
 
+// looksLikeRawAPIKey reports whether name matches a known raw API key or token
+// prefix so raw credentials cannot be stored as a credential reference name.
+func looksLikeRawAPIKey(name string) bool {
+	for _, prefix := range []string{
+		"AIza",
+		"AKIA",
+		"ASIA",
+		"ghp_",
+		"gho_",
+		"ghu_",
+		"ghs_",
+		"ghr_",
+		"github_pat_",
+		"glpat_",
+		"sk_",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsValidVoiceCredentialRefName checks strict server-side credential reference
-// identifier grammar: ^[A-Za-z_][A-Za-z0-9_]{0,127}$.
+// identifier grammar: ^[A-Za-z_][A-Za-z0-9_]{0,127}$, and rejects raw API key prefixes.
 func IsValidVoiceCredentialRefName(name string) bool {
 	if len(name) == 0 || len(name) > VoiceMaxCredentialRefLength {
+		return false
+	}
+	if looksLikeRawAPIKey(name) {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
@@ -105,7 +131,10 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 		return VoiceSettings{}, fmt.Errorf("invalid gemini_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.GeminiModel, VoiceMaxModelLength)
 	}
 	if out.GeminiCredentialRef != "" && !IsValidVoiceCredentialRefName(out.GeminiCredentialRef) {
-		return VoiceSettings{}, fmt.Errorf("invalid gemini_credential_ref %q: must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$", out.GeminiCredentialRef)
+		if looksLikeRawAPIKey(out.GeminiCredentialRef) {
+			return VoiceSettings{}, fmt.Errorf("invalid gemini_credential_ref: raw API keys are not permitted; provide a Hub-scoped secret reference name")
+		}
+		return VoiceSettings{}, fmt.Errorf("invalid gemini_credential_ref: must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 	}
 	return out, nil
 }

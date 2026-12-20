@@ -680,7 +680,7 @@ func (d voiceAdminDeps) UpdateStoredSettings(ctx context.Context, settings opset
 
 func (d voiceAdminDeps) ValidateHubCredentialRef(ctx context.Context, refName string) error {
 	if !opsettings.IsValidVoiceCredentialRefName(refName) {
-		return fmt.Errorf("invalid gemini_credential_ref %q", refName)
+		return errors.New("invalid gemini_credential_ref: must be a valid Hub-scoped secret reference name")
 	}
 	if isHubInfrastructureSecretKey(refName) || isSystemOneReservedSecretKey(refName) {
 		return fmt.Errorf("credential reference %q is reserved and cannot be used for Voice Mode", refName)

@@ -255,6 +255,15 @@ func ValidateModel(model string) error {
 	return nil
 }
 
+func hasCredentialQueryParam(q url.Values) bool {
+	for k := range q {
+		if strings.EqualFold(k, "key") || strings.EqualFold(k, "api_key") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsCanonicalEndpointURL reports whether rawURL is a valid wss:// URL targeting
 // the canonical Gemini Live host with no embedded credentials or query keys.
 func IsCanonicalEndpointURL(rawURL string) bool {
@@ -266,7 +275,7 @@ func IsCanonicalEndpointURL(rawURL string) bool {
 	if err != nil || parsed.Scheme != "wss" || parsed.Host == "" || parsed.User != nil {
 		return false
 	}
-	if parsed.Query().Has("key") || parsed.Query().Has("api_key") {
+	if hasCredentialQueryParam(parsed.Query()) {
 		return false
 	}
 	return strings.EqualFold(parsed.Hostname(), CanonicalHost)
@@ -275,7 +284,8 @@ func IsCanonicalEndpointURL(rawURL string) bool {
 // Validate checks configuration invariants and returns a normalized copy.
 func (c Config) normalized() (Config, error) {
 	out := c
-	if strings.TrimSpace(out.EndpointURL) == "" {
+	out.EndpointURL = strings.TrimSpace(out.EndpointURL)
+	if out.EndpointURL == "" {
 		out.EndpointURL = DefaultEndpointURL
 	}
 	parsed, err := url.Parse(out.EndpointURL)
@@ -296,7 +306,7 @@ func (c Config) normalized() (Config, error) {
 	if parsed.User != nil {
 		return Config{}, fmt.Errorf("%w: endpoint url must not contain embedded user credentials", ErrInvalidConfig)
 	}
-	if parsed.Query().Has("key") || parsed.Query().Has("api_key") {
+	if hasCredentialQueryParam(parsed.Query()) {
 		return Config{}, fmt.Errorf("%w: endpoint url must not pass credentials in query parameters", ErrInvalidConfig)
 	}
 	if out.RequireTLS {

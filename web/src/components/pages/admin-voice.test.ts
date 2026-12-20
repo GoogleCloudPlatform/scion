@@ -69,6 +69,7 @@ describe('scion-page-admin-voice', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -219,6 +220,52 @@ describe('scion-page-admin-voice', () => {
       gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
       expected_revision: 3,
     });
+  });
+
+  it('renders read-only view when voice GET succeeds (200) and experiments GET returns 403', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...SAMPLE_VOICE_PAYLOAD, experiment_enabled: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    fetchMock.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('sl-switch')).toBeTruthy();
+    });
+
+    const text = el.shadowRoot?.textContent ?? '';
+    expect(text).not.toContain('do not have permission');
+    expect(text).toContain('Read-only: requires hub.experiments.update');
+    const sw = el.shadowRoot?.querySelector('sl-switch');
+    expect(sw?.hasAttribute('disabled')).toBe(true);
+    expect(sw?.hasAttribute('checked')).toBe(true);
+  });
+
+  it('reverts sl-switch checked state when PUT /api/v1/admin/experiments fails', async () => {
+    await mountLoaded();
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'revision_conflict', message: 'Conflict' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const sw = el.shadowRoot?.querySelector('sl-switch') as unknown as {
+      checked: boolean;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    sw.checked = true;
+    sw.dispatchEvent(new Event('sl-change'));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('Conflict');
+    });
+    expect(sw.checked).toBe(false);
+    expect(voiceModeEnabled()).toBe(false);
   });
 
   it('shows forbidden message on 403', async () => {

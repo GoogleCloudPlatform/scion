@@ -556,6 +556,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					errMsg = "voice session closed due to hub configuration change"
 				}
 				closeWithError(rec.Session.Epoch(), errCode, errMsg, wsCode)
+				cancelConn()
 				return
 			case wake, ok := <-replyWakeCh:
 				if !ok {
