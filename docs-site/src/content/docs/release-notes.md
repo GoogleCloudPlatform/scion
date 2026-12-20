@@ -20,6 +20,12 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Hub-managed plugins start with a minimal explicit environment
+
+Hub-managed message-broker plugin subprocesses (`mode: plugin`) no longer inherit the Hub process's full environment. They now receive only `go-plugin`'s handshake variables plus a minimal base set when present in the Hub process (`PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`); plugin configuration continues to be delivered through the `Configure` RPC.
+
+- **Action required for plugins relying on inherited variables:** If a hub-managed plugin depended on additional Hub process environment variables (such as `HTTPS_PROXY`, `NO_PROXY`, or `SCION_TELEGRAM_V1`), add those variable names to `server.plugins.broker.<name>.env_allowlist` in `settings.yaml` (names only, never values). See [Hub-Managed Plugin Environment](/scion/hosted/user/external-channels/#hub-managed-plugin-environment).
+
 ## System One: `gemini-decision-2` model catalog support
 
 The `gemini_decisions` System One provider adapter now lists `gemini-decision-2` (`Gemini Decision 2`, 256 Ki input token limit) in its static model catalog (`KnownModels`) ahead of `gemini-decision-1`, and CLI help and documentation now recommend `gemini-decision-2` for new instances.

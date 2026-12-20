@@ -6252,6 +6252,7 @@ func initPluginManager(ctx context.Context, secretBackend secret.SecretBackend, 
 			AuthAudience:  entry.AuthAudience,
 			Surface:       entry.Surface,
 			Disabled:      entry.Disabled,
+			EnvAllowlist:  entry.EnvAllowlist,
 		}
 	}
 

@@ -342,7 +342,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 
 | Variable | Value | Description |
 |----------|-------|-------------|
-| `SCION_TELEGRAM_V1` | `1` | Optional. Falls back to the legacy v1 broker (v2 is the default) |
+| `SCION_TELEGRAM_V1` | `1` | Optional. Falls back to the legacy v1 broker (v2 is the default). In hub-managed plugin mode, also add `SCION_TELEGRAM_V1` to `server.plugins.broker.telegram.env_allowlist` in `settings.yaml` so the Hub forwards it to the plugin subprocess. |
 | `SCION_MAINTENANCE_REPO_BRANCH` | e.g., `scion/chat-tee` | Optional. Use a development branch for hub provisioning |
 
 ### Example settings.yaml (Complete)

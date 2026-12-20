@@ -319,3 +319,26 @@ The Hub's plugin manager (`StartSupervisor`) supervises every loaded message-bro
 - **Bounded spoke and observer timeouts:** Fan-out publish and subscribe calls without a caller deadline are capped at `30s` (`DefaultSpokePublishTimeout`). Out-of-process observer spokes are awaited for at most `2s` (`DefaultObserverWait`) on a detached context capped at `30s` (`DefaultObserverCallTimeout`); while an overrunning observer call is still in flight, subsequent publishes to that observer spoke are skipped (`ObserverSkipped`) so a slow or wedged plugin cannot stall message delivery or agent status updates.
 - **Runtime disable and re-enable:** Hub administrators can disable and re-enable a chat integration at runtime without restarting the Hub (from the Admin UI, or via `POST /api/v1/admin/integrations/{name}/disable` and `POST /api/v1/admin/integrations/{name}/enable`). Disabling an integration tears down its spoke, persists `disabled: true` in `settings.yaml`, and reports health `disabled` (`"Integration is disabled"`); re-enabling loads the plugin and replays its subscriptions.
 - **Health status, dashboard, and `scion doctor`:** While the supervisor is recovering a plugin, `GET /api/v1/admin/integrations`, `GET /api/v1/admin/integrations/:name`, and `GET /api/v1/admin/integrations/:name/health` report `connected: false`. During the first four failed attempts (`State: "restarting"`), `health` is `degraded` with message `"plugin session lost; restarting (attempt <N>, <D> messages dropped this outage)"`. After five consecutive failed attempts (`failingAfter = 5`, `State: "failing"`), `health` becomes `unhealthy` with message `"plugin session lost; repeatedly failing to restart (attempt <N>, <D> messages dropped this outage)"`. Each Hub instance writes these statuses to its registry row every 15 seconds, surfacing them in `GET /api/v1/admin/health/summary`, the [Health Dashboard](/scion/workstation/dashboard/#integrations-across-hub-instances) (`"Integration <name> is degraded"` or `"Integration <name> is unhealthy"`), and [`scion doctor`](/scion/reference/cli/#scion-doctor) (`Platform Health`).
+
+## Hub-Managed Plugin Environment
+
+Hub-managed broker plugin subprocesses (`mode: plugin`, the default) start with a minimal explicit environment rather than inheriting the Hub process environment. Only the following base variables are forwarded when set in the Hub process (in addition to `go-plugin`'s handshake variables):
+
+- `PATH`, `HOME`, `TMPDIR`
+- `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`
+- `SSL_CERT_FILE`, `SSL_CERT_DIR`
+
+Plugin configuration and credentials are delivered exclusively through the `Configure` RPC (from `config_file`, inline `config`, and the Hub's secret backend). Proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) and other Hub process variables are not inherited by default.
+
+If a hub-managed plugin needs additional environment variables from the Hub process, opt them in by variable name (names only, matching `^[A-Za-z_][A-Za-z0-9_]*$`, never values) using `env_allowlist` under `server.plugins.broker.<name>` in `settings.yaml`:
+
+```yaml
+server:
+  plugins:
+    broker:
+      telegram:
+        env_allowlist:
+          - HTTPS_PROXY
+          - NO_PROXY
+```
+

@@ -14,6 +14,8 @@
 
 package plugin
 
+import "slices"
+
 // V1PluginsConfigAdapter converts versioned settings plugin entries to PluginsConfig.
 // This avoids a circular dependency between pkg/config and pkg/plugin.
 //
@@ -23,13 +25,14 @@ package plugin
 //	    cfg := plugin.PluginsConfigFromEntries(vs.Server.Plugins.Broker)
 //	}
 type V1PluginEntryLike struct {
-	Path        string
-	Config      map[string]string
-	ConfigFile  string
-	SelfManaged bool
-	Address     string
-	Surface     string
-	Disabled    bool
+	Path         string
+	Config       map[string]string
+	ConfigFile   string
+	SelfManaged  bool
+	Address      string
+	Surface      string
+	Disabled     bool
+	EnvAllowlist []string
 }
 
 // PluginsConfigFromEntries builds a PluginsConfig from a broker entry map.
@@ -39,13 +42,14 @@ func PluginsConfigFromEntries(brokerEntries map[string]V1PluginEntryLike) Plugin
 	}
 	for name, entry := range brokerEntries {
 		cfg.Broker[name] = PluginEntry{
-			Path:        entry.Path,
-			Config:      entry.Config,
-			ConfigFile:  entry.ConfigFile,
-			SelfManaged: entry.SelfManaged,
-			Address:     entry.Address,
-			Surface:     entry.Surface,
-			Disabled:    entry.Disabled,
+			Path:         entry.Path,
+			Config:       entry.Config,
+			ConfigFile:   entry.ConfigFile,
+			SelfManaged:  entry.SelfManaged,
+			Address:      entry.Address,
+			Surface:      entry.Surface,
+			Disabled:     entry.Disabled,
+			EnvAllowlist: slices.Clone(entry.EnvAllowlist),
 		}
 	}
 	return cfg
