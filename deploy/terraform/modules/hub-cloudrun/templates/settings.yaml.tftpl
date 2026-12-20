@@ -5,13 +5,6 @@ schema_version: "1"
 # (pkg/agent/run.go), GKE pulls them from Docker Hub where they don't
 # exist, and agent start fails with ImagePullBackOff.
 image_registry: ${image_registry}
-active_profile: remote
-profiles:
-  # REQUIRED (proven via config.LoadGlobalSettings): without this, "remote"
-  # resolves to the embedded default 'kubernetes' runtime and the
-  # runtimes.remote block below (namespace, gke) is silently ignored.
-  remote:
-    runtime: remote
 server:
   mode: hosted
   hub:
@@ -67,19 +60,31 @@ server:
     enabled: true
     port: 9800
     host: 127.0.0.1
-    # Must be a UUID, not "<hub_name>-broker" — the Postgres store's
-    # runtime_brokers.id column rejects anything else, and Terraform
-    # (hub-cloudrun's local.broker_id) is the one source of truth for it, so
-    # it never diverges across max_instances replicas. broker_name carries
-    # the human-readable form instead, for the UI.
-    broker_id: ${broker_id}
-    broker_name: ${broker_name}
     # The default of 120s (pkg/config/hub_config.go:685) is close enough to
     # observed slow-create durations (113.66s) that the co-located broker's
     # own response write could independently fail here even after
     # server.hub.write_timeout above is raised.
     write_timeout: ${broker_write_timeout}
     auto_provide: true
+    # Flat Runtime Broker instance configuration (hosted profiles
+    # active_profile/profiles/runtimes are retired). Under hosted co-located
+    # mode, the hub derives deterministic broker/target UUIDs from
+    # (hub_id, key, scope) and supports rolling-update takeover across Cloud
+    # Run revisions/instances. Using name "Kubernetes" avoids colliding with
+    # legacy "<hub_name>-broker" rows in Postgres during upgrade.
+    instances:
+      - key: kubernetes
+        name: Kubernetes
+        runtime_target:
+          type: kubernetes
+          # false is deliberate: true would build a SecretProviderClass that the
+          # agent SA can no longer read, since the agent SA intentionally holds no
+          # Secret Manager role at all — that's what closes the cross-hub
+          # signing-key escalation where an agent in one hub could read another
+          # hub's signing key. Autopilot scheduling tolerance is auto-detected
+          # regardless (GKEAutoDetected), so nothing else depends on this being true.
+          gke: false
+          namespace: ${namespace}
   # The one storage block (workspace, shared dirs and homes). It replaces
   # workspace_storage, shared_dir_storage and home_storage; the hub refuses
   # to start with it and any of those together.
@@ -109,14 +114,3 @@ server:
       gid: ${nfs_gid}
       subpath_root: ${nfs_subpath_root}
       shares: ${jsonencode([{ id = hub_name, server = nfs_server, export = nfs_export, pv_name = pv_name }])}
-runtimes:
-  remote:
-    type: kubernetes
-    # false is deliberate: true would build a SecretProviderClass that the
-    # agent SA can no longer read, since the agent SA intentionally holds no
-    # Secret Manager role at all — that's what closes the cross-hub
-    # signing-key escalation where an agent in one hub could read another
-    # hub's signing key. Autopilot scheduling tolerance is auto-detected
-    # regardless (GKEAutoDetected), so nothing else depends on this being true.
-    gke: false
-    namespace: ${namespace}

@@ -77,7 +77,7 @@ variable "init_job_image" {
 }
 
 variable "create_hub_rbac" {
-  description = "Create the hub's namespaced Role and RoleBinding (subjects: the hub GSA's email and numeric unique_id). Default true, which is what every Cloud Run hub needs and leaves its plan unchanged. hub-gke passes false: its Helm chart grants the hub pod's own Kubernetes service account in this namespace (rbac.create with runtime.namespace), and a second Role here would be an unused grant to identities the pod never presents."
+  description = "Create the hub's namespaced Role/RoleBinding and least-privilege kube-system namespace ClusterRole/ClusterRoleBinding (subjects: the hub GSA's email and numeric unique_id). Default true, which is what every Cloud Run hub needs. hub-gke passes false: its Helm chart grants the hub pod's own Kubernetes service account in this namespace and cluster scope (rbac.create with runtime.namespace), and a second set of bindings here would be unused grants to identities the pod never presents."
   type        = bool
   default     = true
   nullable    = false

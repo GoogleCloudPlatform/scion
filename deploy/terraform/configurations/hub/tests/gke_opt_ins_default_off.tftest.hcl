@@ -46,13 +46,18 @@ run "agent_runtime_k8s_keeps_hub_rbac_by_default" {
   }
 
   assert {
-    condition     = output.hub_rbac_created && length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1
-    error_message = "create_hub_rbac must default to true: Cloud Run hubs keep their Role/RoleBinding."
+    condition     = output.hub_rbac_created && length(kubernetes_role.hub) == 1 && length(kubernetes_role_binding.hub) == 1 && length(kubernetes_cluster_role_v1.hub_kube_system) == 1 && length(kubernetes_cluster_role_binding_v1.hub_kube_system) == 1
+    error_message = "create_hub_rbac must default to true: Cloud Run hubs keep their Role/RoleBinding and kube-system ClusterRole/ClusterRoleBinding."
   }
 
   assert {
     condition     = toset([for s in kubernetes_role_binding.hub[0].subject : s.name]) == toset(["tfha-h2-hub@tfha-test-project.iam.gserviceaccount.com", "115656325337183068810"])
     error_message = "the RoleBinding must keep both subjects (hub GSA email and unique_id)."
+  }
+
+  assert {
+    condition     = toset([for s in kubernetes_cluster_role_binding_v1.hub_kube_system[0].subject : s.name]) == toset(["tfha-h2-hub@tfha-test-project.iam.gserviceaccount.com", "115656325337183068810"])
+    error_message = "the kube-system ClusterRoleBinding must keep both subjects (hub GSA email and unique_id)."
   }
 }
 
