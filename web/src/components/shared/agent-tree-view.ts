@@ -75,7 +75,7 @@ import { getMessageModeDisplay, getDenialMessage } from '../../shared/message-mo
 import type { MessageMode } from '../../shared/types.js';
 import './quick-message-dialog.js';
 import './avatars/agent-avatar.js';
-import { resolveRenderableAvatar } from './avatars/resolve.js';
+import { resolveAgentAvatarState, resolveRenderableAvatar } from './avatars/resolve.js';
 import { agentBadges } from './agent-badges.js';
 import { AGENT_BADGES_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
 import { terminalHref } from '../../client/open-terminal.js';
@@ -1677,7 +1677,8 @@ export class ScionAgentTreeView extends LitElement {
                   .manifest=${resolvedAvatar.manifest ?? null}
                   placement="graph"
                   size="20"
-                  state="static"
+                  state=${resolveAgentAvatarState(agent)}
+                  .animated=${false}
                   phase-seed=${agent.id}
                 ></scion-agent-avatar>`
               : nothing;

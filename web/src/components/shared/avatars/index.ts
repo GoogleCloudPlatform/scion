@@ -16,7 +16,12 @@
 
 export { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
 export { computePhaseOffset } from './phase-offset.js';
-export { resolveRenderableAvatar, isHubAvatarMotionEnabled } from './resolve.js';
+export {
+  resolveRenderableAvatar,
+  resolveAgentAvatarState,
+  isHubAvatarMotionEnabled,
+  type AgentAvatarStateInput,
+} from './resolve.js';
 export {
   AVATAR_PACK_FORMAT_VERSION,
   applyAvatarCatalogPayload,

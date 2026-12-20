@@ -227,4 +227,47 @@ describe('scion-page-agents agent badges', () => {
     // badges themselves fetch nothing.
     expect(requests.filter((u) => !u.startsWith('/api/v1/agents/a4')).length).toBe(1);
   });
+
+  it('forwards live agent state pose to list and card avatars with animated=false', async () => {
+    const avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'pip',
+      palette: 'jade',
+    } as const;
+    const el = await mount([
+      agent('a-wait', { phase: 'running', activity: 'waiting_for_input', avatar }),
+      agent('a-susp', { phase: 'suspended', activity: 'idle', avatar }),
+      agent('a-act', { phase: 'running', activity: 'executing', avatar }),
+      agent('a-err', { phase: 'error', activity: 'harness_error', avatar }),
+    ]);
+
+    const avatarFor = (id: string) => {
+      const link = Array.from(el.shadowRoot!.querySelectorAll<HTMLAnchorElement>('a')).find(
+        (a) => a.getAttribute('href') === `/agents/${id}`
+      );
+      return link?.closest('.agent-card, tr')?.querySelector('scion-agent-avatar') as
+        | (HTMLElement & { state: string; animated: boolean })
+        | null;
+    };
+
+    // Grid / card view
+    expect(avatarFor('a-wait')?.state).toBe('waiting');
+    expect(avatarFor('a-wait')?.animated).toBe(false);
+    expect(avatarFor('a-susp')?.state).toBe('suspended');
+    expect(avatarFor('a-susp')?.animated).toBe(false);
+    expect(avatarFor('a-act')?.state).toBe('active');
+    expect(avatarFor('a-act')?.animated).toBe(false);
+    expect(avatarFor('a-err')?.state).toBe('error');
+    expect(avatarFor('a-err')?.animated).toBe(false);
+
+    // Table / list view
+    (el as unknown as { viewMode: string }).viewMode = 'list';
+    await el.updateComplete;
+    expect(avatarFor('a-wait')?.state).toBe('waiting');
+    expect(avatarFor('a-wait')?.animated).toBe(false);
+    expect(avatarFor('a-susp')?.state).toBe('suspended');
+    expect(avatarFor('a-act')?.state).toBe('active');
+    expect(avatarFor('a-err')?.state).toBe('error');
+  });
 });

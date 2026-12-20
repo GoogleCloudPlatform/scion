@@ -447,4 +447,56 @@ describe('phone conversation header — style contract', () => {
       expect(body, key).not.toMatch(keyboardTokens);
     }
   });
+
+  it('forwards live agent state pose to DM and group conversation header avatars with animated=false', () => {
+    const avatar = {
+      family: 'pocket-bots',
+      version: '1',
+      body: 'fin',
+      palette: 'sky',
+    } as const;
+
+    // Desktop DM peer hero in .conv-title
+    const dmDesktop = phonePageWithAgentDM('coord');
+    dmDesktop.isMobileLayout = false;
+    dmDesktop.v2AgentMembers[0].avatar = avatar;
+    dmDesktop.v2AgentMembers[0].phase = 'running';
+    dmDesktop.v2AgentMembers[0].activity = 'waiting_for_input';
+    const dmDesktopHeader = renderToFragment(dmDesktop.renderV2Conversation());
+    const dmDesktopAv = dmDesktopHeader.querySelector(
+      '.conv-title scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(dmDesktopAv).not.toBeNull();
+    expect(dmDesktopAv.placement).toBe('conversation');
+    expect(dmDesktopAv.state).toBe('waiting');
+    expect(dmDesktopAv.animated).toBe(false);
+
+    // Compact DM peer hero in .conv-agent-context
+    const dmCompact = phonePageWithAgentDM('coord');
+    dmCompact.v2AgentMembers[0].avatar = avatar;
+    dmCompact.v2AgentMembers[0].phase = 'suspended';
+    dmCompact.v2AgentMembers[0].activity = 'idle';
+    const dmCompactHeader = renderToFragment(dmCompact.renderV2Conversation());
+    const dmCompactAv = dmCompactHeader.querySelector(
+      '.conv-agent-context scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(dmCompactAv).not.toBeNull();
+    expect(dmCompactAv.placement).toBe('conversation');
+    expect(dmCompactAv.state).toBe('suspended');
+    expect(dmCompactAv.animated).toBe(false);
+
+    // Group conversation default agent hero
+    const groupPage = pageWithGroupConversation('preston-agent');
+    groupPage.v2AgentMembers[0].avatar = avatar;
+    groupPage.v2AgentMembers[0].phase = 'running';
+    groupPage.v2AgentMembers[0].activity = 'working';
+    const groupHeader = renderToFragment(groupPage.renderV2Conversation());
+    const groupAv = groupHeader.querySelector(
+      '.conv-agent-context scion-agent-avatar.conv-hero-avatar'
+    ) as HTMLElement & { state: string; animated: boolean; placement: string };
+    expect(groupAv).not.toBeNull();
+    expect(groupAv.placement).toBe('conversation');
+    expect(groupAv.state).toBe('active');
+    expect(groupAv.animated).toBe(false);
+  });
 });

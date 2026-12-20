@@ -92,7 +92,7 @@ import type { AgentDeleteRequest } from '../../client/agent-delete.js';
 import '../shared/message-mode-badge.js';
 import { agentBadges } from '../shared/agent-badges.js';
 import '../shared/avatars/agent-avatar.js';
-import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 import {
   AGENT_BADGES_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -2161,6 +2161,7 @@ export class ScionPageAgents extends LitElement {
 
   private renderAgentCard(agent: Agent, badgesOn: boolean) {
     const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+    const avatarState = resolveAgentAvatarState(agent);
     return html`
       <div class="agent-card">
         <div class="agent-header">
@@ -2175,7 +2176,8 @@ export class ScionPageAgents extends LitElement {
                     .manifest=${resolvedAvatar.manifest ?? null}
                     placement="list"
                     size="24"
-                    state="static"
+                    state=${avatarState}
+                    .animated=${false}
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`
                 : nothing}
@@ -2418,6 +2420,7 @@ export class ScionPageAgents extends LitElement {
     switch (col.id) {
       case 'name': {
         const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+        const avatarState = resolveAgentAvatarState(agent);
         const dense = this.controls.isCompact;
         return html`
           <td>
@@ -2431,7 +2434,8 @@ export class ScionPageAgents extends LitElement {
                     .manifest=${resolvedAvatar.manifest ?? null}
                     placement=${dense ? 'dense' : 'list'}
                     size=${dense ? 16 : 24}
-                    state="static"
+                    state=${avatarState}
+                    .animated=${false}
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`
                 : nothing}

@@ -31,7 +31,78 @@ import {
   getCompiledAvatarPack,
   type AvatarPackManifest,
 } from './manifest.js';
-import type { AgentAvatarAssignment } from './types.js';
+import type { AgentAvatarAssignment, AvatarRailState } from './types.js';
+
+export interface AgentAvatarStateInput {
+  readonly phase?: string | null;
+  readonly activity?: string | null;
+}
+
+const ERROR_STATUSES = new Set([
+  'error',
+  'crashed',
+  'harness_error',
+  'limits_exceeded',
+  'quota_exhausted',
+  'degenerate_output',
+  'stalled',
+]);
+
+const WAITING_STATUSES = new Set(['waiting_for_input', 'blocked']);
+
+const STATIC_SETTLED_PHASES = new Set(['stopped', 'offline', 'created']);
+
+const STATIC_SETTLED_ACTIVITIES = new Set(['completed', 'stopped', 'offline', 'created']);
+
+const ACTIVE_ACTIVITIES = new Set(['working', 'thinking', 'executing', 'initializing']);
+
+const ACTIVE_PHASES = new Set(['provisioning', 'cloning', 'starting']);
+
+/**
+ * Resolve an agent's live visual avatar pose state from its phase and activity
+ * for static (non-animated) placements.
+ *
+ * Precedence:
+ * 1. Error (`phase === 'error'` or error activity) -> `'error'`
+ * 2. Suspended (`phase === 'suspended'`) -> `'suspended'`
+ * 3. Settled non-running phase (`stopped`, `offline`, `created`) -> `'static'`
+ * 4. Waiting (`waiting_for_input`, `blocked`) -> `'waiting'`
+ * 5. Completed/settled activity -> `'static'`
+ * 6. Active (`working`, `thinking`, `executing`, `initializing`, or launch phases) -> `'active'`
+ * 7. Running at rest (`idle` or other running state) -> `'idle'`
+ */
+export function resolveAgentAvatarState(
+  agent: AgentAvatarStateInput | null | undefined
+): AvatarRailState {
+  if (!agent) {
+    return 'static';
+  }
+  const phase = (agent.phase || '').toLowerCase();
+  const activity = (agent.activity || '').toLowerCase();
+
+  if (phase === 'error' || ERROR_STATUSES.has(activity)) {
+    return 'error';
+  }
+  if (phase === 'suspended') {
+    return 'suspended';
+  }
+  if (STATIC_SETTLED_PHASES.has(phase)) {
+    return 'static';
+  }
+  if (WAITING_STATUSES.has(activity)) {
+    return 'waiting';
+  }
+  if (STATIC_SETTLED_ACTIVITIES.has(activity)) {
+    return 'static';
+  }
+  if (ACTIVE_ACTIVITIES.has(activity) || ACTIVE_PHASES.has(phase)) {
+    return 'active';
+  }
+  if (!phase && !activity) {
+    return 'static';
+  }
+  return 'idle';
+}
 
 /**
  * Resolve a Hub-supplied `ResolvedAgentAvatar` into a renderable assignment

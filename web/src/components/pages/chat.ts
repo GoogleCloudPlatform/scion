@@ -50,8 +50,8 @@ import type {
   ResolvedAgentAvatar,
 } from '../../shared/types.js';
 import '../shared/avatars/agent-avatar.js';
-import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
-import type { AgentAvatarAssignment } from '../shared/avatars/types.js';
+import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import type { AgentAvatarAssignment, AvatarRailState } from '../shared/avatars/types.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
@@ -7830,24 +7830,30 @@ export class ScionPageChat extends LitElement {
    */
   private resolveConversationHero(
     conv: V2ConversationState
-  ): { avatar: AgentAvatarAssignment; seed: string } | null {
+  ): { avatar: AgentAvatarAssignment; seed: string; state: AvatarRailState } | null {
     if (conv.isDM) {
       if (conv.peerKind !== 'agent') return null;
       const peerId = conv.peerId || '';
       if (peerId && stateManager.getDeletedAgentIds?.().has(peerId)) return null;
       const member = peerId ? this.v2AgentMembers.find((a) => a.id === peerId) : undefined;
-      const raw =
-        member?.avatar ??
-        (peerId ? stateManager.getAgent?.(peerId)?.avatar : undefined) ??
-        conv.peerAvatar;
+      const liveAgent = peerId ? stateManager.getAgent?.(peerId) : undefined;
+      const raw = member?.avatar ?? liveAgent?.avatar ?? conv.peerAvatar;
       const resolved = resolveRenderableAvatar(raw);
-      return resolved ? { avatar: resolved, seed: peerId || conv.peerName } : null;
+      return resolved
+        ? {
+            avatar: resolved,
+            seed: peerId || conv.peerName,
+            state: resolveAgentAvatarState(member ?? liveAgent),
+          }
+        : null;
     }
     if (!conv.defaultAgent) return null;
     const member = this.findDefaultAgentMember(conv.defaultAgent);
     if (!member || stateManager.getDeletedAgentIds?.().has(member.id)) return null;
     const resolved = resolveRenderableAvatar(member.avatar);
-    return resolved ? { avatar: resolved, seed: member.id } : null;
+    return resolved
+      ? { avatar: resolved, seed: member.id, state: resolveAgentAvatarState(member) }
+      : null;
   }
 
   /**
@@ -7858,7 +7864,7 @@ export class ScionPageChat extends LitElement {
    */
   private renderHeaderAgentContext(
     conv: V2ConversationState,
-    contextHero: { avatar: AgentAvatarAssignment; seed: string } | null,
+    contextHero: { avatar: AgentAvatarAssignment; seed: string; state: AvatarRailState } | null,
     heroSize: number
   ): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
@@ -7935,7 +7941,8 @@ export class ScionPageChat extends LitElement {
                         .manifest=${contextHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
-                        state="static"
+                        state=${contextHero.state}
+                        .animated=${false}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -7952,7 +7959,8 @@ export class ScionPageChat extends LitElement {
                         .manifest=${contextHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
-                        state="static"
+                        state=${contextHero.state}
+                        .animated=${false}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -8006,7 +8014,8 @@ export class ScionPageChat extends LitElement {
                         .manifest=${dmTitleHero.avatar.manifest ?? null}
                         placement="conversation"
                         size=${heroSize}
-                        state="static"
+                        state=${dmTitleHero.state}
+                        .animated=${false}
                         phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
@@ -8030,8 +8039,8 @@ export class ScionPageChat extends LitElement {
                           .manifest=${groupTitleHero.avatar.manifest ?? null}
                           placement="conversation"
                           size=${groupHeroSize}
-                          state="static"
-                          ?animated=${false}
+                          state=${groupTitleHero.state}
+                          .animated=${false}
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}

@@ -60,7 +60,7 @@ import { agentParentTrail, current, type Named } from '../../client/crumbs.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import { isZeroDurationLimit } from '../../shared/duration-limit.js';
 import '../shared/avatars/agent-avatar.js';
-import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 
 const IDLE_SUSPEND_ACTIVITIES = new Set<string>([
   'idle',
@@ -2813,6 +2813,7 @@ export class ScionPageAgentDetail extends LitElement {
     // than Resume (best effort).
     const restingPhase = effectiveRestingPhase(agent);
     const resolvedAvatar = resolveRenderableAvatar(agent.avatar);
+    const avatarState = resolveAgentAvatarState(agent);
     return html`
       <scion-detail-header heading=${agent.name}>
         <scion-breadcrumb
@@ -2829,7 +2830,8 @@ export class ScionPageAgentDetail extends LitElement {
               .manifest=${resolvedAvatar.manifest ?? null}
               placement="hero"
               size="88"
-              state="static"
+              state=${avatarState}
+              .animated=${false}
               phase-seed=${agent.id}
             ></scion-agent-avatar>`
           : html`<sl-icon slot="icon" name="cpu"></sl-icon>`}
