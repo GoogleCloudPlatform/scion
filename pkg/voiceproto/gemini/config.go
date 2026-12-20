@@ -62,6 +62,13 @@ var (
 	// ErrUnexpectedToolCall is returned if the provider emits a tool call
 	// during an operation that forbids tool invocation (such as delayed-reply synthesis).
 	ErrUnexpectedToolCall = errors.New("gemini live: unexpected tool call during speech synthesis")
+
+	// ErrSpeechUnavailable is returned when no valid speech audio is available
+	// (e.g., provider receipt output violated the hard receipt invariant and no
+	// CanonicalSynthesizer is configured, or the provider returned text-only /
+	// zero audio bytes). Callers treat this as a recoverable no-speech outcome
+	// while preserving visible Hub receipts and reply cards.
+	ErrSpeechUnavailable = errors.New("gemini live: no valid speech audio available")
 )
 
 // CredentialLookup resolves a server-side Gemini API credential at connect time.
@@ -104,6 +111,12 @@ func StaticCredentialLookup(secret string) CredentialLookup {
 // payload that callers may forward as a PlaybackKindCue stream.
 type WaitingCueHook func(ctx context.Context, requestID string, cuePCM []byte)
 
+// CanonicalSynthesizer optionally synthesizes real speech audio for an approved
+// canonical receipt caption when provider audio was discarded or missing.
+// When nil (or on error), the adapter fails closed with ErrSpeechUnavailable
+// rather than fabricating synthetic counter frames.
+type CanonicalSynthesizer func(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error)
+
 // Config configures the Gemini Live turn-based provider adapter.
 type Config struct {
 	// EndpointURL is the Gemini Live WebSocket URL (ws:// or wss://).
@@ -140,6 +153,12 @@ type Config struct {
 	// OnWaitingCue is called when WaitingCueEnabled is true and a routing turn
 	// enters tool dispatch.
 	OnWaitingCue WaitingCueHook
+
+	// CanonicalSynthesizer optionally renders valid speech for an approved
+	// canonical receipt text when provider audio was overridden or absent.
+	// If nil, no-speech outcomes return ErrSpeechUnavailable while preserving
+	// truthful visible Hub status.
+	CanonicalSynthesizer CanonicalSynthesizer
 
 	// TurnTimeout bounds individual WebSocket turn exchanges.
 	// Defaults to DefaultTurnTimeout.

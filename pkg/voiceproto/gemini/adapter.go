@@ -50,15 +50,17 @@ type Adapter struct {
 
 	// turnMu serializes WebSocket lifecycle and turn-based wire exchanges so
 	// concurrent callers never interleave reads/writes on the connection.
-	turnMu sync.Mutex
-	conn   *websocket.Conn
-	closed bool
+	turnMu                         sync.Mutex
+	conn                           *websocket.Conn
+	closed                         bool
+	expectTrailingToolTurnComplete bool
 
-	// stateMu guards audioCache and stats independently so SynthesizeSpeech
-	// cache hits and Stats reads do not block on wire I/O.
-	stateMu    sync.Mutex
-	audioCache map[string][]byte
-	stats      AdapterStats
+	// stateMu guards audioCache, missingAudio, and stats independently so
+	// SynthesizeSpeech cache hits and Stats reads do not block on wire I/O.
+	stateMu      sync.Mutex
+	audioCache   map[string][]byte
+	missingAudio map[string]bool
+	stats        AdapterStats
 }
 
 // NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
@@ -73,7 +75,8 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		dialer: &websocket.Dialer{
 			HandshakeTimeout: norm.TurnTimeout,
 		},
-		audioCache: make(map[string][]byte),
+		audioCache:   make(map[string][]byte),
+		missingAudio: make(map[string]bool),
 	}, nil
 }
 
@@ -99,6 +102,7 @@ func (a *Adapter) Close() error {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
 	a.closed = true
+	a.expectTrailingToolTurnComplete = false
 	if a.conn == nil {
 		return nil
 	}
@@ -108,16 +112,17 @@ func (a *Adapter) Close() error {
 }
 
 // PlanUtterance sends a committed user utterance turn to Gemini Live and waits
-// for either a send_agent_message tool call or an unmuted direct reply.
+// for either a send_agent_message tool call or an unmuted clarification reply.
 //
 // Quiet routing: any pre-outcome audio or transcript emitted before a toolCall
 // is buffered and discarded so the assistant never states or implies a send
 // succeeded prior to a Hub receipt. When WaitingCueEnabled is set, a short
 // non-verbal PCM16 waiting cue is emitted via OnWaitingCue.
 //
-// Unmuted clarification: when the turn completes without a tool call (e.g.
-// asking the user to disambiguate multiple agents), all buffered audio and
-// transcript chunks are preserved unmuted and cached for SynthesizeSpeech.
+// No-tool DirectReply gating: when the turn completes without a tool call,
+// genuine clarification questions (IsAllowedDirectClarification) are preserved
+// unmuted immediately. All other no-tool routing or action-claiming speech and
+// captions are suppressed when there is no Hub receipt.
 func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
 	if strings.TrimSpace(req.Transcript) == "" {
 		return voiceproto.ProviderPlan{}, errors.New("gemini live: utterance transcript is required")
@@ -163,7 +168,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 
 		// Buffer pre-outcome audio and transcript chunks until we know whether
-		// this turn routes to a tool call or resolves as an unmuted direct reply.
+		// this turn routes to a tool call or resolves as an unmuted clarification.
 		if env.ServerContent != nil {
 			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
 		}
@@ -171,6 +176,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
 			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
 			if err != nil {
+				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
 			}
 
@@ -178,6 +184,11 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			suppressed := audioBuf.Len() > 0 || len(transcriptParts) > 0
 			audioBuf.Reset()
 			transcriptParts = nil
+
+			// Gemini Live may emit one trailing empty serverContent.turnComplete
+			// immediately after toolCall; mark the boundary so RespondToReceipt
+			// does not misattribute it as the toolResponse completion.
+			a.expectTrailingToolTurnComplete = true
 
 			a.stateMu.Lock()
 			a.stats.ToolCallsReceived++
@@ -212,13 +223,27 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 
 		if env.ServerContent != nil && env.ServerContent.TurnComplete {
-			// Unmuted direct reply / ambiguous clarification: preserve buffered audio & text.
+			a.expectTrailingToolTurnComplete = false
 			replyText := strings.TrimSpace(strings.Join(transcriptParts, " "))
+
+			// Gate no-tool DirectReply: allow genuine clarification questions
+			// unmuted; suppress all other routing/action-claiming speech when
+			// there is no Hub receipt.
+			if !IsAllowedDirectClarification(replyText) {
+				if audioBuf.Len() > 0 || replyText != "" {
+					a.stateMu.Lock()
+					a.stats.SuppressedPreambles++
+					a.stateMu.Unlock()
+				}
+				audioBuf.Reset()
+				return voiceproto.ProviderPlan{}, nil
+			}
+
 			if req.UtteranceID != "" {
 				if audioBuf.Len() > 0 {
 					a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
-				} else if replyText != "" {
-					a.putCachedAudio(req.UtteranceID, fallbackPCMBytes(a.cfg.AudioFormat, 4))
+				} else {
+					a.markMissingAudio(req.UtteranceID)
 				}
 			}
 			return voiceproto.ProviderPlan{DirectReply: replyText}, nil
@@ -228,7 +253,8 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 // RespondToReceipt delivers the Hub's authoritative ToolResultMessage back to
 // Gemini Live as a toolResponse bound to providerToolCallID, collects the
-// spoken response, and enforces the hard receipt invariant before returning.
+// spoken response, and enforces the constrained canonical receipt invariant
+// before returning.
 func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
 	if strings.TrimSpace(providerToolCallID) == "" {
 		return voiceproto.SpokenResponse{}, errors.New("gemini live: provider_tool_call_id is required")
@@ -272,45 +298,65 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 			return voiceproto.SpokenResponse{}, errors.New("gemini live: server sent goAway during receipt response")
 		}
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			a.resetConnLocked()
 			return voiceproto.SpokenResponse{}, fmt.Errorf("%w: during receipt response", ErrUnexpectedToolCall)
 		}
 		if env.ServerContent != nil {
 			appendServerContent(env.ServerContent, &audioBuf, &transcriptParts)
 			if env.ServerContent.TurnComplete {
+				// Absorb at most one stale empty turnComplete trailing the prior
+				// toolCall turn so receipt audio cannot slip into a later turn.
+				if a.expectTrailingToolTurnComplete && audioBuf.Len() == 0 && len(transcriptParts) == 0 {
+					a.expectTrailingToolTurnComplete = false
+					continue
+				}
+				a.expectTrailingToolTurnComplete = false
 				break
+			}
+			if audioBuf.Len() > 0 || len(transcriptParts) > 0 {
+				a.expectTrailingToolTurnComplete = false
 			}
 		}
 	}
 
 	rawText := strings.TrimSpace(strings.Join(transcriptParts, " "))
+	if audioBuf.Len() == 0 && rawText == "" {
+		// Uncertain/empty turn completion: reset stream state before reuse so
+		// any late server frames cannot bleed into subsequent turns.
+		a.resetConnLocked()
+	}
+
 	safeText, overridden := EnforceReceiptInvariant(receipt, rawText)
 	if overridden {
 		a.stateMu.Lock()
 		a.stats.InvariantOverrides++
 		a.stateMu.Unlock()
-		// Discard non-compliant provider audio so spoken audio never contradicts
-		// the safe receipt caption, and cache deterministic fallback PCM for
-		// the immediately following SynthesizeSpeech call.
-		const fallbackFrames = 6
-		a.putCachedAudio(receipt.RequestID, fallbackPCMBytes(a.cfg.AudioFormat, fallbackFrames))
+		// Discard non-compliant provider audio; SynthesizeSpeech will either
+		// use CanonicalSynthesizer for safeText or return ErrSpeechUnavailable.
+		a.markMissingAudio(receipt.RequestID)
 		return voiceproto.SpokenResponse{
 			Text:       safeText,
-			FrameCount: fallbackFrames,
+			FrameCount: 1,
 		}, nil
 	}
 
-	frameCount := 6
-	if audioBuf.Len() > 0 {
-		rawPCM := audioBuf.Bytes()
-		a.putCachedAudio(receipt.RequestID, rawPCM)
-		if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
-			frameCount = (len(rawPCM) + bpf - 1) / bpf
-			if frameCount < 1 {
-				frameCount = 1
-			}
+	if audioBuf.Len() == 0 {
+		// Text-only provider output: never fabricate synthetic counter frames.
+		a.markMissingAudio(receipt.RequestID)
+		return voiceproto.SpokenResponse{
+			Text:       safeText,
+			FrameCount: 1,
+		}, nil
+	}
+
+	rawPCM := audioBuf.Bytes()
+	a.putCachedAudio(receipt.RequestID, rawPCM)
+	frameCount := 1
+	if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
+		frameCount = (len(rawPCM) + bpf - 1) / bpf
+		if frameCount < 1 {
+			frameCount = 1
 		}
-	} else {
-		a.putCachedAudio(receipt.RequestID, fallbackPCMBytes(a.cfg.AudioFormat, frameCount))
 	}
 
 	return voiceproto.SpokenResponse{
@@ -320,13 +366,17 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 }
 
 // SynthesizeSpeech returns framed PCM16 audio for refID.
-//   - If provider audio was already produced during PlanUtterance or RespondToReceipt
-//     for refID, it returns those framed bytes directly without another round-trip.
 //   - If refID/text represents a non-verbal cue, it returns a deterministic
 //     non-verbal chime frame locally with zero tool or network calls.
+//   - If provider audio was already produced during PlanUtterance or RespondToReceipt
+//     for refID, it returns those framed bytes directly without another round-trip.
+//   - If refID was marked missing/overridden audio, it delegates to
+//     Config.CanonicalSynthesizer if configured, or fails closed with
+//     ErrSpeechUnavailable (never fabricating synthetic counter frames).
 //   - Otherwise (e.g. a delayed agent reply), it requests turn-based speech
-//     synthesis over Gemini Live while forbidding any tool calls.
-func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
+//     synthesis over Gemini Live while forbidding any tool calls and resetting
+//     stream state on empty/error turns so reply cards are preserved.
+func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
 	if err := format.Validate(); err != nil {
 		return nil, fmt.Errorf("gemini live: invalid audio format: %w", err)
 	}
@@ -338,10 +388,26 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 
 	// 2. Return cached provider audio produced during PlanUtterance or RespondToReceipt.
 	if cached, ok := a.takeCachedAudio(refID); ok {
-		return framePCM16(cached, format, frameCount), nil
+		return framePCM16(cached, format)
 	}
 
-	// 3. Delayed reply or standalone speech synthesis over Gemini Live.
+	// 3. Overridden or text-only turn: synthesize canonical speech if configured,
+	//    otherwise return an explicit recoverable no-speech error.
+	if a.takeMissingAudio(refID) {
+		if a.cfg.CanonicalSynthesizer != nil {
+			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
+			if err != nil {
+				return nil, fmt.Errorf("%w: canonical synthesizer: %v", ErrSpeechUnavailable, err)
+			}
+			if len(frames) == 0 {
+				return nil, ErrSpeechUnavailable
+			}
+			return frames, nil
+		}
+		return nil, ErrSpeechUnavailable
+	}
+
+	// 4. Delayed reply or standalone speech synthesis over Gemini Live.
 	if strings.TrimSpace(text) == "" {
 		return nil, errors.New("gemini live: synthesis text is required")
 	}
@@ -380,6 +446,7 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 			return nil, errors.New("gemini live: server sent goAway during speech synthesis")
 		}
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			a.resetConnLocked()
 			return nil, ErrUnexpectedToolCall
 		}
 		if env.ServerContent != nil {
@@ -390,14 +457,16 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 		}
 	}
 
+	if audioBuf.Len() == 0 {
+		a.resetConnLocked()
+		return nil, ErrSpeechUnavailable
+	}
+
 	a.stateMu.Lock()
 	a.stats.DelayedRepliesSpoken++
 	a.stateMu.Unlock()
 
-	if audioBuf.Len() == 0 {
-		return nil, errors.New("gemini live: provider returned zero audio bytes for speech synthesis")
-	}
-	return framePCM16(audioBuf.Bytes(), format, frameCount), nil
+	return framePCM16(audioBuf.Bytes(), format)
 }
 
 // --- Internal helpers (caller must hold a.turnMu) ---
@@ -430,6 +499,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	}
 
 	a.conn = conn
+	a.expectTrailingToolTurnComplete = false
 
 	// Send BidiGenerateContent setup frame and wait for setupComplete.
 	if err := a.writeJSONLocked(ctx, buildSetupEnvelope(a.cfg)); err != nil {
@@ -450,6 +520,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 }
 
 func (a *Adapter) resetConnLocked() {
+	a.expectTrailingToolTurnComplete = false
 	if a.conn != nil {
 		_ = a.conn.Close()
 		a.conn = nil
@@ -546,6 +617,7 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
 	a.stateMu.Lock()
+	delete(a.missingAudio, refID)
 	a.audioCache[refID] = cp
 	a.stateMu.Unlock()
 }
@@ -561,6 +633,29 @@ func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 		delete(a.audioCache, refID)
 	}
 	return pcm, ok
+}
+
+func (a *Adapter) markMissingAudio(refID string) {
+	if refID == "" {
+		return
+	}
+	a.stateMu.Lock()
+	delete(a.audioCache, refID)
+	a.missingAudio[refID] = true
+	a.stateMu.Unlock()
+}
+
+func (a *Adapter) takeMissingAudio(refID string) bool {
+	if refID == "" {
+		return false
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	ok := a.missingAudio[refID]
+	if ok {
+		delete(a.missingAudio, refID)
+	}
+	return ok
 }
 
 func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, transcriptParts *[]string) {

@@ -25,87 +25,198 @@ import (
 )
 
 var (
-	// readClaimPatterns detect prohibited claims that the recipient read, saw,
-	// or already processed a message. Hub acceptance only proves "sent".
-	readClaimPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`\b(has|have|already)\s+read\b`),
-		regexp.MustCompile(`\bread\s+(your|the|it|that)\b`),
-		regexp.MustCompile(`\b(has|have|already)\s+seen\b`),
-		regexp.MustCompile(`\bsaw\s+(your|the|it|that)\b`),
-		regexp.MustCompile(`\breceived\s+and\s+read\b`),
-		regexp.MustCompile(`\bopened\s+(your|the|it|that)\b`),
-	}
+	// clarificationInterrogative requires a genuine disambiguation/clarification
+	// question cue for unmuted no-tool DirectReply passthrough.
+	clarificationInterrogative = regexp.MustCompile(`\b(which|who|what|where|did\s+you\s+mean|do\s+you\s+mean|should\s+i|would\s+you\s+like|could\s+you\s+clarify|can\s+you\s+clarify|can\s+you\s+specify|could\s+you\s+specify)\b`)
 
-	// successClaimPatterns detect claims that a message was sent, accepted,
-	// delivered, or forwarded. These are forbidden for denied, unknown, and
-	// ambiguous outcomes.
-	successClaimPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`\b(i('ve| have)?|it('s| is| was)?|message|request)\s+(was\s+|has\s+been\s+)?(sent|delivered|accepted|dispatched|forwarded)\b`),
-		regexp.MustCompile(`^(sent|delivered|dispatched)\b`),
-		regexp.MustCompile(`\bsent\s+(to|your|the|that|it)\b`),
-		regexp.MustCompile(`\bsuccessfully\s+(sent|delivered|contacted|messaged)\b`),
-		regexp.MustCompile(`\bi('ve| have)?\s+(contacted|messaged|asked|notified)\b`),
-	}
+	// forbiddenPreReceiptClaims blocks any routing, delivery, contact, read, or
+	// future-action claim in a no-tool DirectReply or clarification, even when
+	// phrased with a trailing question mark.
+	forbiddenPreReceiptClaims = regexp.MustCompile(`\b(sent|send\s+it|sending|delivered|accepted|dispatched|forwarded|passed\s+.*along|passed\s+it|went\s+through|on\s+its\s+way|contacted|contact\s+them|messaged|notified|told\s+them|asked\s+them|got\s+it|has\s+your|have\s+your|read\s+(your|the|it|that)|has\s+read|have\s+read|already\s+read|saw\s+(your|the|it|that)|already\s+saw|has\s+seen|have\s+seen|looked\s+at|opened\s+(your|the|it|that)|i'll\s+(contact|ask|message|send|tell|notify|reach\s+out)|i\s+will\s+(contact|ask|message|send|tell|notify|reach\s+out)|all\s+set)\b`)
 
-	// unknownKeywordPattern checks that an unknown receipt response explicitly
-	// preserves unknown/unconfirmed/reconciling status.
-	unknownKeywordPattern = regexp.MustCompile(`\b(unknown|uncertain|unconfirmed|reconcil\w*|checking|not\s+sure|couldn't\s+confirm|could\s+not\s+confirm)\b`)
+	multiSpaceRe = regexp.MustCompile(`\s+`)
 )
 
-// EnforceReceiptInvariant validates provider-generated spoken text against the
-// Hub's authoritative ToolResultMessage.
+// IsAllowedDirectClarification reports whether a no-tool DirectReply is a
+// genuine, unmuted clarification question with zero routing or action claims.
 //
-// Hard invariants enforced:
-//   - ToolOutcomeAccepted: permits saying "sent", NEVER that the recipient "read" or "saw" it.
-//   - ToolOutcomeDenied: NEVER claims the send succeeded or was accepted.
-//   - ToolOutcomeUnknown: NEVER claims the send succeeded; MUST preserve unknown status while reconciling.
-//   - ToolOutcomeAmbiguous: NEVER claims the send succeeded; keeps clarification question unmuted.
-//
-// When the provider text satisfies the invariant, EnforceReceiptInvariant
-// returns (trimmedText, false). When the provider text violates the invariant
-// or is empty, it returns (safeDeterministicFallback, true) so callers discard
-// non-compliant provider audio and speak the safe fallback instead.
-func EnforceReceiptInvariant(receipt voiceproto.ToolResultMessage, providerText string) (text string, overridden bool) {
-	trimmed := strings.TrimSpace(providerText)
-	if trimmed == "" {
-		return safeReceiptFallback(receipt), true
+// Any non-question output or any output claiming a send, contact, delivery,
+// read, or future routing action (even with a question mark appended) is
+// rejected so unsupported no-tool speech never reaches the client.
+func IsAllowedDirectClarification(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || !strings.HasSuffix(trimmed, "?") {
+		return false
+	}
+	// Reject multi-sentence outputs that smuggle an assertion before a question.
+	if strings.ContainsAny(trimmed[:len(trimmed)-1], ".!") {
+		return false
 	}
 	lower := strings.ToLower(trimmed)
+	if forbiddenPreReceiptClaims.MatchString(lower) {
+		return false
+	}
+	return clarificationInterrogative.MatchString(lower)
+}
+
+// EnforceReceiptInvariant validates provider-generated spoken text against the
+// Hub's authoritative ToolResultMessage using constrained canonical responses
+// derived strictly from the Hub receipt (rather than an open-ended denylist).
+//
+// Hard invariants enforced:
+//   - ToolOutcomeAccepted: permits only constrained canonical "sent" forms bound
+//     to the exact receipt.Recipient and receipt.Project; NEVER permits wrong
+//     recipients, "read"/"saw" claims, or arbitrary appended clauses/questions.
+//   - ToolOutcomeDenied: permits only constrained canonical refusal forms bound
+//     to receipt.Recipient; rejects all paraphrases and false-success claims.
+//   - ToolOutcomeUnknown: permits only constrained canonical unknown-status forms
+//     bound to receipt.Recipient; rejects all false-success or confirmation claims.
+//   - ToolOutcomeAmbiguous: permits only a genuine clarification question naming
+//     the receipt's candidates with zero send/action claims.
+//
+// When providerText matches the constrained canonical allowlist for receipt,
+// EnforceReceiptInvariant returns (trimmedText, false). Otherwise it returns
+// (canonicalReceiptText(receipt), true) so callers discard non-compliant
+// provider audio.
+func EnforceReceiptInvariant(receipt voiceproto.ToolResultMessage, providerText string) (text string, overridden bool) {
+	trimmed := strings.TrimSpace(providerText)
+	canonical := canonicalReceiptText(receipt)
+	if trimmed == "" {
+		return canonical, true
+	}
 
 	switch receipt.Outcome {
 	case voiceproto.ToolOutcomeAccepted:
-		if matchesAny(lower, readClaimPatterns) {
-			return safeReceiptFallback(receipt), true
+		if matchesAcceptedCanonical(receipt, trimmed) {
+			return trimmed, false
 		}
-		return trimmed, false
+		return canonical, true
 
 	case voiceproto.ToolOutcomeDenied:
-		if matchesAny(lower, successClaimPatterns) || matchesAny(lower, readClaimPatterns) {
-			return safeReceiptFallback(receipt), true
+		if matchesDeniedCanonical(receipt, trimmed) {
+			return trimmed, false
 		}
-		return trimmed, false
+		return canonical, true
 
 	case voiceproto.ToolOutcomeUnknown:
-		if matchesAny(lower, successClaimPatterns) || matchesAny(lower, readClaimPatterns) {
-			return safeReceiptFallback(receipt), true
+		if matchesUnknownCanonical(receipt, trimmed) {
+			return trimmed, false
 		}
-		if !unknownKeywordPattern.MatchString(lower) {
-			return safeReceiptFallback(receipt), true
-		}
-		return trimmed, false
+		return canonical, true
 
 	case voiceproto.ToolOutcomeAmbiguous:
-		if matchesAny(lower, successClaimPatterns) || matchesAny(lower, readClaimPatterns) {
-			return safeReceiptFallback(receipt), true
+		if matchesAmbiguousCanonical(receipt, trimmed) {
+			return trimmed, false
 		}
-		return trimmed, false
+		return canonical, true
 
 	default:
-		return safeReceiptFallback(receipt), true
+		return canonical, true
 	}
 }
 
-func safeReceiptFallback(receipt voiceproto.ToolResultMessage) string {
+func normalizeSentence(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimRight(s, ".!")
+	s = strings.TrimSpace(s)
+	return multiSpaceRe.ReplaceAllString(s, " ")
+}
+
+func matchesAcceptedCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
+	norm := normalizeSentence(providerText)
+	recip := strings.ToLower(strings.TrimSpace(receipt.Recipient))
+	proj := strings.ToLower(strings.TrimSpace(receipt.Project))
+	if recip == "" {
+		return false
+	}
+	var allowed []string
+	if proj != "" {
+		allowed = []string{
+			fmt.Sprintf("sent to %s in project %s", recip, proj),
+			fmt.Sprintf("message sent to %s in project %s", recip, proj),
+			fmt.Sprintf("your message was sent to %s in project %s", recip, proj),
+			fmt.Sprintf("i sent your message to %s in project %s", recip, proj),
+			fmt.Sprintf("sent to %s in %s", recip, proj),
+		}
+	} else {
+		allowed = []string{
+			fmt.Sprintf("sent to %s", recip),
+			fmt.Sprintf("message sent to %s", recip),
+			fmt.Sprintf("your message was sent to %s", recip),
+			fmt.Sprintf("i sent your message to %s", recip),
+		}
+	}
+	for _, cand := range allowed {
+		if norm == cand {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesDeniedCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
+	norm := normalizeSentence(providerText)
+	target := strings.ToLower(strings.TrimSpace(receipt.Recipient))
+	if target == "" {
+		target = "that agent"
+	}
+	reason := normalizeSentence(receipt.Reason)
+	allowed := []string{
+		fmt.Sprintf("cannot send to %s: permission denied", target),
+		fmt.Sprintf("cannot send to %s", target),
+		fmt.Sprintf("i cannot send to %s: permission denied", target),
+		fmt.Sprintf("i cannot send that to %s because permission was denied", target),
+		fmt.Sprintf("permission denied for %s", target),
+	}
+	if reason != "" {
+		allowed = append(allowed, fmt.Sprintf("cannot send to %s: %s", target, reason))
+	}
+	for _, cand := range allowed {
+		if norm == cand {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesUnknownCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
+	norm := normalizeSentence(providerText)
+	target := strings.ToLower(strings.TrimSpace(receipt.Recipient))
+	if target == "" {
+		target = "that request"
+	}
+	allowed := []string{
+		fmt.Sprintf("delivery status for %s is unknown; checking with the hub", target),
+		fmt.Sprintf("delivery status for %s is unknown", target),
+		"delivery status is unknown; checking with the hub",
+		"delivery status is unknown right now; checking with the hub",
+	}
+	for _, cand := range allowed {
+		if norm == cand {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesAmbiguousCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
+	if !IsAllowedDirectClarification(providerText) {
+		return false
+	}
+	if len(receipt.Candidates) < 2 {
+		return false
+	}
+	lower := strings.ToLower(providerText)
+	for _, c := range receipt.Candidates {
+		id := strings.ToLower(strings.TrimSpace(c.AgentID))
+		if id == "" || !strings.Contains(lower, id) {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalReceiptText(receipt voiceproto.ToolResultMessage) string {
 	switch receipt.Outcome {
 	case voiceproto.ToolOutcomeAccepted:
 		if receipt.Project != "" {
@@ -146,15 +257,6 @@ func safeReceiptFallback(receipt voiceproto.ToolResultMessage) string {
 	}
 }
 
-func matchesAny(s string, patterns []*regexp.Regexp) bool {
-	for _, re := range patterns {
-		if re.MatchString(s) {
-			return true
-		}
-	}
-	return false
-}
-
 // GenerateWaitingCuePCM produces a short, deterministic, non-verbal PCM16
 // waiting/arrival cue frame for the requested AudioFormat (440 Hz soft chime
 // with linear fade-in/fade-out). Zero verbal claims, zero network calls.
@@ -188,28 +290,18 @@ func GenerateWaitingCuePCM(format voiceproto.AudioFormat) []byte {
 
 // framePCM16 slices raw PCM16 bytes into exact format.BytesPerFrame() frames,
 // zero-padding the final frame if partial and clamping each frame within
-// voiceproto.MaxAudioFramePayloadBytes.
-func framePCM16(raw []byte, format voiceproto.AudioFormat, fallbackFrameCount int) [][]byte {
+// voiceproto.MaxAudioFramePayloadBytes. Fails closed with ErrSpeechUnavailable
+// when raw is empty rather than fabricating synthetic counter frames.
+func framePCM16(raw []byte, format voiceproto.AudioFormat) ([][]byte, error) {
+	if len(raw) == 0 {
+		return nil, ErrSpeechUnavailable
+	}
 	if err := format.Validate(); err != nil {
-		format = voiceproto.DefaultAudioFormat()
+		return nil, fmt.Errorf("gemini live: invalid audio format: %w", err)
 	}
 	frameBytes := format.BytesPerFrame()
 	if frameBytes <= 0 || frameBytes > voiceproto.MaxAudioFramePayloadBytes {
-		frameBytes = voiceproto.DefaultAudioFormat().BytesPerFrame()
-	}
-	if len(raw) == 0 {
-		if fallbackFrameCount <= 0 {
-			fallbackFrameCount = 4
-		}
-		frames := make([][]byte, fallbackFrameCount)
-		for i := range fallbackFrameCount {
-			buf := make([]byte, frameBytes)
-			if len(buf) >= 4 {
-				binary.BigEndian.PutUint32(buf[:4], uint32(i+1))
-			}
-			frames[i] = buf
-		}
-		return frames
+		return nil, fmt.Errorf("gemini live: unsupported frame byte size %d", frameBytes)
 	}
 
 	numFrames := (len(raw) + frameBytes - 1) / frameBytes
@@ -224,21 +316,5 @@ func framePCM16(raw []byte, format voiceproto.AudioFormat, fallbackFrameCount in
 		}
 		frames = append(frames, chunk)
 	}
-	return frames
-}
-
-// fallbackPCMBytes builds a deterministic contiguous PCM16 byte buffer of
-// frameCount frames in format, used when provider audio is discarded due to a
-// receipt-invariant override or when a mock/provider returns text-only output.
-func fallbackPCMBytes(format voiceproto.AudioFormat, frameCount int) []byte {
-	frames := framePCM16(nil, format, frameCount)
-	total := 0
-	for _, f := range frames {
-		total += len(f)
-	}
-	out := make([]byte, 0, total)
-	for _, f := range frames {
-		out = append(out, f...)
-	}
-	return out
+	return frames, nil
 }

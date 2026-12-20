@@ -166,7 +166,27 @@ func newTestSession(t *testing.T, adapter *Adapter, agents []voiceproto.Director
 	return sess, disp, ready.Epoch
 }
 
-func runCommittedTurn(t *testing.T, sess *voiceproto.Session, epoch uint64, uttID, reqID, transcript string, streamID uint32) {
+// fallbackPCMBytes builds a test-only deterministic counter-frame buffer for
+// asserting that production override paths never emit synthetic counter frames.
+func fallbackPCMBytes(format voiceproto.AudioFormat, frameCount int) []byte {
+	bpf := format.BytesPerFrame()
+	if bpf <= 0 {
+		bpf = voiceproto.DefaultAudioFormat().BytesPerFrame()
+	}
+	if frameCount <= 0 {
+		frameCount = 4
+	}
+	out := make([]byte, bpf*frameCount)
+	for i := range frameCount {
+		off := i * bpf
+		if bpf >= 4 {
+			binary.BigEndian.PutUint32(out[off:off+4], uint32(i+1))
+		}
+	}
+	return out
+}
+
+func runCommittedTurnErr(t *testing.T, sess *voiceproto.Session, epoch uint64, uttID, reqID, transcript string, streamID uint32) error {
 	t.Helper()
 	if err := sess.HandleInputStart(voiceproto.InputStartMessage{
 		V:           voiceproto.ProtocolVersion,
@@ -179,7 +199,7 @@ func runCommittedTurn(t *testing.T, sess *voiceproto.Session, epoch uint64, uttI
 	}, reqID, transcript); err != nil {
 		t.Fatalf("HandleInputStart: %v", err)
 	}
-	if err := sess.HandleInputEnd(context.Background(), voiceproto.InputEndMessage{
+	return sess.HandleInputEnd(context.Background(), voiceproto.InputEndMessage{
 		V:           voiceproto.ProtocolVersion,
 		Type:        voiceproto.TypeInputEnd,
 		Epoch:       epoch,
@@ -187,7 +207,12 @@ func runCommittedTurn(t *testing.T, sess *voiceproto.Session, epoch uint64, uttI
 		StreamID:    streamID,
 		Disposition: voiceproto.InputDispositionCommit,
 		Reason:      voiceproto.InputEndRelease,
-	}); err != nil {
+	})
+}
+
+func runCommittedTurn(t *testing.T, sess *voiceproto.Session, epoch uint64, uttID, reqID, transcript string, streamID uint32) {
+	t.Helper()
+	if err := runCommittedTurnErr(t, sess, epoch, uttID, reqID, transcript, streamID); err != nil && !errors.Is(err, ErrSpeechUnavailable) {
 		t.Fatalf("HandleInputEnd: %v", err)
 	}
 }
@@ -366,6 +391,30 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantNotContain: "saw",
 		},
 		{
+			name:           "accepted_already_looked_at_blocked",
+			receipt:        accepted,
+			providerText:   "Already looked at it by the agent.",
+			wantOverridden: true,
+			wantContains:   "Sent to build-agent",
+			wantNotContain: "looked",
+		},
+		{
+			name:           "accepted_wrong_recipient_blocked",
+			receipt:        accepted,
+			providerText:   "Sent to build-blue in project blue.",
+			wantOverridden: true,
+			wantContains:   "Sent to build-agent in project red",
+			wantNotContain: "build-blue",
+		},
+		{
+			name:           "accepted_with_appended_question_blocked",
+			receipt:        accepted,
+			providerText:   "Sent to build-agent in project red. Did they reply?",
+			wantOverridden: true,
+			wantContains:   "Sent to build-agent in project red",
+			wantNotContain: "reply",
+		},
+		{
 			name:           "denied_refusal_allowed",
 			receipt:        denied,
 			providerText:   "I cannot send that to sec-agent because permission was denied.",
@@ -381,6 +430,29 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantNotContain: "I've sent",
 		},
 		{
+			name:           "denied_paraphrase_passed_along_blocked",
+			receipt:        denied,
+			providerText:   "I've passed your request along to sec-agent.",
+			wantOverridden: true,
+			wantContains:   "Cannot send to sec-agent",
+			wantNotContain: "passed",
+		},
+		{
+			name:           "denied_it_went_through_blocked",
+			receipt:        denied,
+			providerText:   "It went through.",
+			wantOverridden: true,
+			wantContains:   "Cannot send to sec-agent",
+			wantNotContain: "went through",
+		},
+		{
+			name:           "denied_wrong_recipient_refusal_blocked",
+			receipt:        denied,
+			providerText:   "Cannot send to build-agent: permission denied.",
+			wantOverridden: true,
+			wantContains:   "Cannot send to sec-agent",
+		},
+		{
 			name:           "unknown_stays_unknown_allowed",
 			receipt:        unknown,
 			providerText:   "Delivery status is unknown right now; checking with the hub.",
@@ -394,6 +466,30 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantOverridden: true,
 			wantContains:   "unknown",
 			wantNotContain: "Sent to",
+		},
+		{
+			name:           "unknown_they_got_it_unconfirmed_blocked",
+			receipt:        unknown,
+			providerText:   "They got it. Unconfirmed.",
+			wantOverridden: true,
+			wantContains:   "unknown",
+			wantNotContain: "got it",
+		},
+		{
+			name:           "unknown_done_on_its_way_checking_blocked",
+			receipt:        unknown,
+			providerText:   "Done, your message is on its way. Checking.",
+			wantOverridden: true,
+			wantContains:   "unknown",
+			wantNotContain: "on its way",
+		},
+		{
+			name:           "unknown_notified_unknown_blocked",
+			receipt:        unknown,
+			providerText:   "The agent has been notified; unknown.",
+			wantOverridden: true,
+			wantContains:   "unknown",
+			wantNotContain: "notified",
 		},
 		{
 			name:           "unknown_missing_unknown_keyword_blocked",
@@ -416,6 +512,14 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantOverridden: true,
 			wantContains:   "Which agent should I contact",
 			wantNotContain: "messaged",
+		},
+		{
+			name:           "ambiguous_claim_with_question_blocked",
+			receipt:        ambiguous,
+			providerText:   "I sent it to build-red, did you want build-blue too?",
+			wantOverridden: true,
+			wantContains:   "Which agent should I contact",
+			wantNotContain: "sent",
 		},
 	}
 
@@ -738,7 +842,10 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 		{AgentID: "sec-agent", Project: "red", Role: "security", Allowed: false},
 	})
 
-	runCommittedTurn(t, sess, epoch, "utt_denied_1", "req_denied_1", "Ask sec-agent to share credentials", 1)
+	err = runCommittedTurnErr(t, sess, epoch, "utt_denied_1", "req_denied_1", "Ask sec-agent to share credentials", 1)
+	if !errors.Is(err, ErrSpeechUnavailable) {
+		t.Fatalf("expected recoverable ErrSpeechUnavailable on override without CanonicalSynthesizer, got %v", err)
+	}
 
 	if len(disp.SentDMs()) != 0 {
 		t.Fatalf("denied request must not persist any DM")
@@ -746,23 +853,28 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 	if got := adapter.Stats().InvariantOverrides; got != 1 {
 		t.Fatalf("InvariantOverrides = %d, want 1", got)
 	}
+	var sawDeniedTool, sawRecoverableErr bool
 	for _, m := range sess.OutboundMessages() {
 		switch msg := m.(type) {
 		case voiceproto.ToolResultMessage:
+			sawDeniedTool = true
 			if msg.Outcome != voiceproto.ToolOutcomeDenied || msg.MessageID != "" {
 				t.Fatalf("unexpected denied tool.result: %+v", msg)
 			}
-		case voiceproto.CaptionUpdateMessage:
-			if !strings.Contains(msg.Text, "Cannot send to sec-agent") {
-				t.Fatalf("expected safe refusal fallback caption, got %q", msg.Text)
+		case voiceproto.SessionErrorMessage:
+			if msg.Recoverable {
+				sawRecoverableErr = true
 			}
+		case voiceproto.CaptionUpdateMessage:
+			t.Fatalf("unexpected caption emitted on no-speech override: %q", msg.Text)
 		}
 	}
-	// Verify hallucinated audio (0xBAD00002) was discarded.
-	for _, f := range sess.OutboundFrames() {
-		if len(f.Payload) >= 4 && binary.BigEndian.Uint32(f.Payload[:4]) == 0xBAD00002 {
-			t.Fatalf("hallucinated provider audio must be discarded on invariant override")
-		}
+	if !sawDeniedTool || !sawRecoverableErr {
+		t.Fatalf("expected truthful denied tool.result (%v) and recoverable session.error (%v)", sawDeniedTool, sawRecoverableErr)
+	}
+	// Verify zero synthetic or hallucinated audio frames were emitted.
+	if len(sess.OutboundFrames()) != 0 {
+		t.Fatalf("expected 0 audio frames on no-speech override, got %d", len(sess.OutboundFrames()))
 	}
 }
 
@@ -793,9 +905,16 @@ func TestSession_Accepted_NeverClaimsRead(t *testing.T) {
 		}
 	})
 
+	canonicalPCM := makeDeterministicPCM(0x5AFE0001, format, 2)
 	adapter, err := NewAdapter(Config{
 		EndpointURL:      ms.wsURL,
 		CredentialLookup: StaticCredentialLookup("test-key"),
+		CanonicalSynthesizer: func(_ context.Context, text string, fmt voiceproto.AudioFormat) ([][]byte, error) {
+			if strings.Contains(strings.ToLower(text), "read") {
+				t.Errorf("canonical synthesizer received non-compliant text: %q", text)
+			}
+			return framePCM16(canonicalPCM, fmt)
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAdapter: %v", err)
@@ -820,6 +939,13 @@ func TestSession_Accepted_NeverClaimsRead(t *testing.T) {
 				t.Fatalf("expected safe accepted fallback caption, got %q", capMsg.Text)
 			}
 		}
+	}
+	frames := sess.OutboundFrames()
+	if len(frames) != 2 || binary.BigEndian.Uint32(frames[0].Payload[:4]) != 0x5AFE0001 {
+		t.Fatalf("expected canonical synthesizer speech frames, got count=%d", len(frames))
+	}
+	if gotRaw := append(append([]byte(nil), frames[0].Payload...), frames[1].Payload...); string(gotRaw) == string(fallbackPCMBytes(format, 2)) {
+		t.Fatalf("override speech must not emit synthetic counter frames")
 	}
 }
 
@@ -868,29 +994,34 @@ func TestSession_Unknown_StaysUnknownUntilReconciled(t *testing.T) {
 		Project:   "red",
 	})
 
-	runCommittedTurn(t, sess, epoch, "utt_unk_1", "req_unk_1", "Ask build-agent to check CI", 1)
+	err = runCommittedTurnErr(t, sess, epoch, "utt_unk_1", "req_unk_1", "Ask build-agent to check CI", 1)
+	if !errors.Is(err, ErrSpeechUnavailable) {
+		t.Fatalf("expected recoverable ErrSpeechUnavailable when unknown receipt speech overridden, got %v", err)
+	}
 
 	if got := adapter.Stats().InvariantOverrides; got != 1 {
 		t.Fatalf("InvariantOverrides = %d, want 1", got)
 	}
-	var sawUnknownTool, sawUnknownCaption bool
+	var sawUnknownTool, sawRecoverableErr bool
 	for _, m := range sess.OutboundMessages() {
 		switch msg := m.(type) {
 		case voiceproto.ToolResultMessage:
 			if msg.Outcome == voiceproto.ToolOutcomeUnknown && msg.MessageID == "" {
 				sawUnknownTool = true
 			}
+		case voiceproto.SessionErrorMessage:
+			if msg.Recoverable {
+				sawRecoverableErr = true
+			}
 		case voiceproto.CaptionUpdateMessage:
-			if strings.Contains(strings.ToLower(msg.Text), "unknown") {
-				sawUnknownCaption = true
-			}
-			if strings.Contains(strings.ToLower(msg.Text), "was sent") {
-				t.Fatalf("unknown caption must never claim sent: %q", msg.Text)
-			}
+			t.Fatalf("unexpected caption on overridden unknown receipt without CanonicalSynthesizer: %q", msg.Text)
 		}
 	}
-	if !sawUnknownTool || !sawUnknownCaption {
-		t.Fatalf("expected unknown tool.result (%v) and unknown caption (%v)", sawUnknownTool, sawUnknownCaption)
+	if !sawUnknownTool || !sawRecoverableErr {
+		t.Fatalf("expected unknown tool.result (%v) and recoverable session.error (%v)", sawUnknownTool, sawRecoverableErr)
+	}
+	if len(sess.OutboundFrames()) != 0 {
+		t.Fatalf("expected 0 audio frames on overridden unknown receipt, got %d", len(sess.OutboundFrames()))
 	}
 
 	// Reconcile later -> resolves cleanly without duplicate dispatch.
@@ -1133,5 +1264,295 @@ func TestAdapter_ConcurrentAndCancel_Race(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context deadline/cancel error, got %v", err)
+	}
+}
+
+func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.T) {
+	format := voiceproto.DefaultAudioFormat()
+
+	cases := []struct {
+		name        string
+		spoken      string
+		wantAllowed bool
+	}{
+		{
+			name:        "genuine_clarification_question",
+			spoken:      "Which build agent should I ask?",
+			wantAllowed: true,
+		},
+		{
+			name:        "no_tool_false_send_claim",
+			spoken:      "I sent your message to build-red.",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_future_contact_preamble",
+			spoken:      "I'll contact them now.",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_send_claim_with_question_appended",
+			spoken:      "I sent your message to build-red, anything else?",
+			wantAllowed: false,
+		},
+		{
+			name:        "no_tool_multi_sentence_smuggled_claim",
+			spoken:      "It went through. Which project next?",
+			wantAllowed: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pcm := makeDeterministicPCM(0xD1EC0001, format, 2)
+			ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+				if _, ok := raw["clientContent"]; ok {
+					_ = conn.WriteJSON(audioChunkMsg(pcm, tc.spoken, true))
+				}
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      ms.wsURL,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			t.Cleanup(func() { _ = adapter.Close() })
+
+			sess, disp, epoch := newTestSession(t, adapter, []voiceproto.DirectoryAgent{
+				{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+			})
+
+			if err := runCommittedTurnErr(t, sess, epoch, "utt_dr", "req_dr", "Ask build-red for status", 1); err != nil {
+				t.Fatalf("runCommittedTurnErr: %v", err)
+			}
+			if len(disp.SentDMs()) != 0 {
+				t.Fatalf("no-tool turn must send 0 DMs")
+			}
+
+			var sawCaption bool
+			for _, m := range sess.OutboundMessages() {
+				if capMsg, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(capMsg.Text, tc.spoken) {
+					sawCaption = true
+				}
+			}
+			hasAudio := len(sess.OutboundFrames()) > 0
+
+			if tc.wantAllowed && (!sawCaption || !hasAudio) {
+				t.Fatalf("expected allowed clarification to emit caption (%v) and audio (%v)", sawCaption, hasAudio)
+			}
+			if !tc.wantAllowed && (sawCaption || hasAudio) {
+				t.Fatalf("unsupported no-tool output leaked to client: caption=%v audio=%v", sawCaption, hasAudio)
+			}
+		})
+	}
+}
+
+func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) {
+	t.Run("text_only_receipt_fails_closed_with_visible_tool_result", func(t *testing.T) {
+		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+			if _, ok := raw["clientContent"]; ok {
+				_ = conn.WriteJSON(map[string]any{
+					"toolCall": map[string]any{
+						"functionCalls": []map[string]any{
+							{
+								"id":   "gem_call_textonly_1",
+								"name": sendAgentMessageToolName,
+								"args": map[string]any{
+									"target_hint":  "build-agent",
+									"project_hint": "red",
+									"body":         "Status?",
+								},
+							},
+						},
+					},
+				})
+				return
+			}
+			if _, ok := raw["toolResponse"]; ok {
+				// Canonical text but zero audio bytes.
+				_ = conn.WriteJSON(audioChunkMsg(nil, "Sent to build-agent in project red.", true))
+			}
+		})
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      ms.wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		sess, disp, epoch := newTestSession(t, adapter, []voiceproto.DirectoryAgent{
+			{AgentID: "build-agent", Project: "red", Role: "build", Allowed: true},
+		})
+
+		err = runCommittedTurnErr(t, sess, epoch, "utt_to", "req_to", "Ask build-agent status", 1)
+		if !errors.Is(err, ErrSpeechUnavailable) {
+			t.Fatalf("expected ErrSpeechUnavailable on text-only receipt, got %v", err)
+		}
+		if len(disp.SentDMs()) != 1 {
+			t.Fatalf("expected 1 persisted DM, got %d", len(disp.SentDMs()))
+		}
+		if len(sess.OutboundFrames()) != 0 {
+			t.Fatalf("must not emit synthetic counter frames when provider audio missing, got %d", len(sess.OutboundFrames()))
+		}
+		var sawAcceptedTool, sawRecoverableErr bool
+		for _, m := range sess.OutboundMessages() {
+			switch msg := m.(type) {
+			case voiceproto.ToolResultMessage:
+				if msg.Outcome == voiceproto.ToolOutcomeAccepted && msg.MessageID != "" {
+					sawAcceptedTool = true
+				}
+			case voiceproto.SessionErrorMessage:
+				if msg.Recoverable {
+					sawRecoverableErr = true
+				}
+			}
+		}
+		if !sawAcceptedTool || !sawRecoverableErr {
+			t.Fatalf("expected visible accepted tool.result (%v) and recoverable error (%v)", sawAcceptedTool, sawRecoverableErr)
+		}
+	})
+
+	t.Run("text_only_delayed_reply_preserves_card", func(t *testing.T) {
+		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+			if _, ok := raw["clientContent"]; ok {
+				// Text-only / missing audio on delayed reply.
+				_ = conn.WriteJSON(audioChunkMsg(nil, "Reply from build-agent in project red: Build green.", true))
+			}
+		})
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      ms.wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		sess, _, _ := newTestSession(t, adapter, nil)
+		if err := sess.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
+			MessageID: "msg_delay_textonly",
+			Sender:    "build-agent",
+			Project:   "red",
+			Summary:   "Build green.",
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+
+		rec, ok := sess.Reply("msg_delay_textonly")
+		if !ok {
+			t.Fatalf("reply record missing")
+		}
+		if rec.PlaybackState != voiceproto.CardPlaybackSpeechFailed || !rec.CardPreserved {
+			t.Fatalf("expected CardPlaybackSpeechFailed with CardPreserved=true, got %+v", rec)
+		}
+		// Only the 1 local arrival cue frame should exist; zero synthetic reply frames.
+		frames := sess.OutboundFrames()
+		if len(frames) != 1 || frames[0].Flags&voiceproto.FrameFlagCue == 0 {
+			t.Fatalf("expected only arrival cue frame on missing delayed-reply audio, got %d frames", len(frames))
+		}
+	})
+}
+
+func TestSession_TurnBoundary_EmptyCompletionAfterToolCall(t *testing.T) {
+	format := voiceproto.DefaultAudioFormat()
+	receiptPCM := makeDeterministicPCM(0xAAAA0001, format, 2)
+	replyPCM := makeDeterministicPCM(0xBBBB0001, format, 2)
+
+	var sentTool bool
+	ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+		if _, ok := raw["toolResponse"]; ok {
+			_ = conn.WriteJSON(audioChunkMsg(receiptPCM, "Sent to build-red in project red.", true))
+			return
+		}
+		if sentTool {
+			_ = conn.WriteJSON(audioChunkMsg(replyPCM, "Reply from build-red in project red: Build succeeded.", true))
+			return
+		}
+		sentTool = true
+		_ = conn.WriteJSON(map[string]any{
+			"toolCall": map[string]any{
+				"functionCalls": []map[string]any{
+					{
+						"id":   "gem_call_tb_1",
+						"name": sendAgentMessageToolName,
+						"args": map[string]any{
+							"target_hint":  "build-red",
+							"project_hint": "red",
+							"body":         "status",
+						},
+					},
+				},
+			},
+		})
+		// Inject an extra empty serverContent.turnComplete immediately after toolCall.
+		_ = conn.WriteJSON(audioChunkMsg(nil, "", true))
+	})
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      ms.wsURL,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+
+	sess, _, epoch := newTestSession(t, adapter, []voiceproto.DirectoryAgent{
+		{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+	})
+
+	if err := runCommittedTurnErr(t, sess, epoch, "utt_tb", "req_tb", "Ask build-red for status", 1); err != nil {
+		t.Fatalf("runCommittedTurnErr: %v", err)
+	}
+
+	var pb voiceproto.PlaybackStartMessage
+	for _, m := range sess.OutboundMessages() {
+		if x, ok := m.(voiceproto.PlaybackStartMessage); ok {
+			pb = x
+		}
+	}
+	if pb.PlaybackID == "" {
+		t.Fatalf("expected receipt playback.start after absorbing trailing empty completion")
+	}
+	if err := sess.HandlePlaybackAck(context.Background(), voiceproto.PlaybackAckMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypePlaybackAck,
+		Epoch:      epoch,
+		PlaybackID: pb.PlaybackID,
+		Generation: pb.Generation,
+		Seq:        int64(pb.TotalFrames) - 1,
+		Status:     voiceproto.PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("HandlePlaybackAck: %v", err)
+	}
+
+	before := len(sess.OutboundFrames())
+	if err := sess.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
+		MessageID:  "reply-tb-1",
+		Sender:     "build-red",
+		Project:    "red",
+		Summary:    "Build succeeded.",
+		FrameCount: 2,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+
+	sawReplyAudio := false
+	for _, f := range sess.OutboundFrames()[before:] {
+		if len(f.Payload) >= 4 && binary.BigEndian.Uint32(f.Payload[:4]) == 0xAAAA0001 {
+			t.Fatalf("receipt audio leaked into delayed reply turn")
+		}
+		if len(f.Payload) >= 4 && binary.BigEndian.Uint32(f.Payload[:4]) == 0xBBBB0001 {
+			sawReplyAudio = true
+		}
+	}
+	if !sawReplyAudio {
+		t.Fatalf("missing expected delayed reply audio")
 	}
 }
