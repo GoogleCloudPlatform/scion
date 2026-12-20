@@ -831,11 +831,17 @@ func (s *UsageLedgerStore) BackfillActiveRunAttributions(ctx context.Context, hu
 }
 
 // BackfillRunAttributionLegacyUsage implements store.UsageLedgerStore.BackfillRunAttributionLegacyUsage.
-// Idempotently marks pre-upgrade run_attribution rows with has_legacy_usage=true
-// when legacy_session_metrics rows exist in usage_events so measurement_status
-// probes remain accurate immediately after upgrade and after 7d sweeps.
+// Idempotently backfills pre-upgrade run_attribution source columns from
+// retained usage_events:
+//  1. Sets has_legacy_usage=true where legacy_session_metrics events exist.
+//  2. Stamps usage_live_source from the earliest non-legacy usage_events row
+//     where usage_live_source is empty (never overwriting an already-stamped
+//     value).
+//
+// Ensures measurement_status probes remain accurate immediately on upgrade and
+// after 7d usage_events sweeps.
 func (s *UsageLedgerStore) BackfillRunAttributionLegacyUsage(ctx context.Context) (int64, error) {
-	const query = `
+	const legacyQuery = `
 UPDATE run_attribution
 SET has_legacy_usage = ?
 WHERE has_legacy_usage = ?
@@ -845,18 +851,48 @@ WHERE has_legacy_usage = ?
 	  AND ue.agent_id = run_attribution.agent_id
 	  AND ue.usage_source = ?
   )`
+	const liveSourceQuery = `
+UPDATE run_attribution
+SET usage_live_source = (
+	SELECT ue.usage_source
+	FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source <> ''
+	  AND ue.usage_source <> ?
+	ORDER BY ue.received_at ASC, ue.event_id ASC
+	LIMIT 1
+)
+WHERE (usage_live_source IS NULL OR usage_live_source = '')
+  AND EXISTS (
+	SELECT 1 FROM usage_events ue
+	WHERE ue.run_id = run_attribution.run_id
+	  AND ue.agent_id = run_attribution.agent_id
+	  AND ue.usage_source <> ''
+	  AND ue.usage_source <> ?
+  )`
 	run := func(client *ent.Client) (int64, error) {
 		drv := client.Driver()
-		rebound := usageRebindSQL(drv.Dialect(), query)
-		var res sql.Result
-		if err := drv.Exec(ctx, rebound, []any{true, false, store.UsageSourceLegacySessionMetrics}, &res); err != nil {
+		dialectName := drv.Dialect()
+
+		var resLegacy sql.Result
+		if err := drv.Exec(ctx, usageRebindSQL(dialectName, legacyQuery), []any{true, false, store.UsageSourceLegacySessionMetrics}, &resLegacy); err != nil {
 			return 0, mapError(err)
 		}
-		n, err := res.RowsAffected()
+		nLegacy, err := resLegacy.RowsAffected()
 		if err != nil {
 			return 0, mapError(err)
 		}
-		return n, nil
+
+		var resLive sql.Result
+		if err := drv.Exec(ctx, usageRebindSQL(dialectName, liveSourceQuery), []any{store.UsageSourceLegacySessionMetrics, store.UsageSourceLegacySessionMetrics}, &resLive); err != nil {
+			return 0, mapError(err)
+		}
+		nLive, err := resLive.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+		return nLegacy + nLive, nil
 	}
 	if s.inTx {
 		return run(s.client)
