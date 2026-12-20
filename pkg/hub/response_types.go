@@ -275,10 +275,12 @@ func (t TemplateWithCapabilities) MarshalJSON() ([]byte, error) {
 	type TemplateAlias store.Template
 	return json.Marshal(&struct {
 		TemplateAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+		AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 	}{
 		TemplateAlias: TemplateAlias(t.Template),
 		Cap:           t.Cap,
+		AvatarPreview: t.AvatarPreview,
 	})
 }
 
@@ -289,7 +291,8 @@ func (t *TemplateWithCapabilities) UnmarshalJSON(data []byte) error {
 	type TemplateAlias store.Template
 	aux := &struct {
 		*TemplateAlias
-		Cap *Capabilities `json:"_capabilities,omitempty"`
+		Cap           *Capabilities                  `json:"_capabilities,omitempty"`
+		AvatarPreview *avatars.TemplateAvatarPreview `json:"avatarPreview,omitempty"`
 	}{
 		TemplateAlias: (*TemplateAlias)(&t.Template),
 	}
@@ -297,6 +300,7 @@ func (t *TemplateWithCapabilities) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	t.Cap = aux.Cap
+	t.AvatarPreview = aux.AvatarPreview
 	return nil
 }
 
