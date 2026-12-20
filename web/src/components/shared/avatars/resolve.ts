@@ -58,9 +58,55 @@ const ACTIVE_ACTIVITIES = new Set(['working', 'thinking', 'executing', 'initiali
 
 const ACTIVE_PHASES = new Set(['provisioning', 'cloning', 'starting']);
 
+export interface AgentAvatarStateOptions {
+  /**
+   * When true, matches the animated rail motion contract: running non-settled
+   * agents rest in `'idle'` and enter `'active'` only while `isActivityBurst`
+   * is true. When false (default), active activities map directly to the
+   * static `'active'` alert-eyes pose.
+   */
+  readonly animated?: boolean;
+  /** True during a short post-transition activity burst window (e.g. 3s). */
+  readonly isActivityBurst?: boolean;
+}
+
+const TERMINAL_BURST_STATUSES = new Set([
+  'blocked',
+  'completed',
+  'idle',
+  'stalled',
+  'error',
+  'crashed',
+  'waiting_for_input',
+  'limits_exceeded',
+  'harness_error',
+  'quota_exhausted',
+  'degenerate_output',
+  'offline',
+  'stopped',
+  'suspended',
+]);
+
 /**
- * Resolve an agent's live visual avatar pose state from its phase and activity
- * for static (non-animated) placements.
+ * Report whether an agent's current `(phase, activity)` represents a settled or
+ * terminal state that should stop (rather than start) an activity burst.
+ */
+export function isTerminalAvatarBurstState(
+  agent: AgentAvatarStateInput | null | undefined
+): boolean {
+  if (!agent) {
+    return true;
+  }
+  const phase = (agent.phase || '').toLowerCase();
+  const activity = (agent.activity || '').toLowerCase();
+  if (phase === 'running' && activity) {
+    return TERMINAL_BURST_STATUSES.has(activity);
+  }
+  return TERMINAL_BURST_STATUSES.has(phase) || TERMINAL_BURST_STATUSES.has(activity);
+}
+
+/**
+ * Resolve an agent's live visual avatar pose state from its phase and activity.
  *
  * Precedence:
  * 1. Error (`phase === 'error'` or error activity) -> `'error'`
@@ -68,11 +114,12 @@ const ACTIVE_PHASES = new Set(['provisioning', 'cloning', 'starting']);
  * 3. Settled non-running phase (`stopped`, `offline`, `created`) -> `'static'`
  * 4. Waiting (`waiting_for_input`, `blocked`) -> `'waiting'`
  * 5. Completed/settled activity -> `'static'`
- * 6. Active (`working`, `thinking`, `executing`, `initializing`, or launch phases) -> `'active'`
- * 7. Running at rest (`idle` or other running state) -> `'idle'`
+ * 6. Animated mode: `'active'` only while `isActivityBurst` is true, else `'idle'`
+ * 7. Static mode: `'active'` for active activities/launch phases, else `'idle'`
  */
 export function resolveAgentAvatarState(
-  agent: AgentAvatarStateInput | null | undefined
+  agent: AgentAvatarStateInput | null | undefined,
+  options: AgentAvatarStateOptions = {}
 ): AvatarRailState {
   if (!agent) {
     return 'static';
@@ -94,6 +141,15 @@ export function resolveAgentAvatarState(
   }
   if (STATIC_SETTLED_ACTIVITIES.has(activity)) {
     return 'static';
+  }
+  if (options.animated) {
+    if (options.isActivityBurst) {
+      return 'active';
+    }
+    if (!phase && !activity) {
+      return 'static';
+    }
+    return 'idle';
   }
   if (ACTIVE_ACTIVITIES.has(activity) || ACTIVE_PHASES.has(phase)) {
     return 'active';

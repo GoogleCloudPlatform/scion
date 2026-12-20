@@ -26,6 +26,7 @@ import { POCKET_BOT_CATALOG, SAMPLE_AGENT_ASSIGNMENTS } from './pocket-bots-fixt
 import { POCKET_BOT_FINISH_IDS } from './pocket-bots-palettes.js';
 import {
   isHubAvatarMotionEnabled,
+  isTerminalAvatarBurstState,
   resolveAgentAvatarState,
   resolveRenderableAvatar,
 } from './resolve.js';
@@ -629,5 +630,39 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
       'static'
     );
     expect(resolveAgentAvatarState({ phase: 'created', activity: '' })).toBe('static');
+
+    // Animated mode matches the rail burst contract: idle at rest, active only during burst
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'executing' },
+        { animated: true, isActivityBurst: false }
+      )
+    ).toBe('idle');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'executing' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('active');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'running', activity: 'waiting_for_input' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('waiting');
+    expect(
+      resolveAgentAvatarState(
+        { phase: 'suspended', activity: 'idle' },
+        { animated: true, isActivityBurst: true }
+      )
+    ).toBe('suspended');
+
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'executing' })).toBe(false);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'thinking' })).toBe(false);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'idle' })).toBe(true);
+    expect(isTerminalAvatarBurstState({ phase: 'running', activity: 'waiting_for_input' })).toBe(
+      true
+    );
+    expect(isTerminalAvatarBurstState({ phase: 'suspended', activity: 'executing' })).toBe(true);
   });
 });

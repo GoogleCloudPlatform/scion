@@ -20,7 +20,9 @@ export {
   resolveRenderableAvatar,
   resolveAgentAvatarState,
   isHubAvatarMotionEnabled,
+  isTerminalAvatarBurstState,
   type AgentAvatarStateInput,
+  type AgentAvatarStateOptions,
 } from './resolve.js';
 export {
   AVATAR_PACK_FORMAT_VERSION,

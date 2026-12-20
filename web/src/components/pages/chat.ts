@@ -50,8 +50,14 @@ import type {
   ResolvedAgentAvatar,
 } from '../../shared/types.js';
 import '../shared/avatars/agent-avatar.js';
-import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
+import {
+  isHubAvatarMotionEnabled,
+  isTerminalAvatarBurstState,
+  resolveAgentAvatarState,
+  resolveRenderableAvatar,
+} from '../shared/avatars/resolve.js';
 import type { AgentAvatarAssignment, AvatarRailState } from '../shared/avatars/types.js';
+import { BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
@@ -768,6 +774,17 @@ export class ScionPageChat extends LitElement {
   private _hubSearchAbort: AbortController | null = null;
   /** Agent members for the members sidebar. */
   @state() private v2AgentMembers: import('../shared/chat/chat-members.js').ChatAgentMember[] = [];
+  /** Hub-level avatar motion switch from PublicBranding (`agent_avatar_motion`). */
+  @state() private hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+  /** Agent IDs currently in a 3s activity-burst window for conversation header motion. */
+  @state() private _headerBurstAgents = new Set<string>();
+  /** Timers clearing `_headerBurstAgents` after the 3s burst window. */
+  private _headerBurstTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Previous `(phase, activity)` snapshots for detecting header avatar state transitions. */
+  private _prevHeaderAgentStates = new Map<string, string>();
+  private readonly _handleBrandingUpdated = (): void => {
+    this.hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+  };
   private _onChatMessage = this.handleChatMessage.bind(this);
   private _onChatTopic = this.handleChatTopic.bind(this);
   private _onChatThreadGroup = this.handleChatThreadGroup.bind(this);
@@ -2103,6 +2120,8 @@ export class ScionPageChat extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.hubAvatarMotionEnabled = isHubAvatarMotionEnabled();
+    window.addEventListener(BRANDING_UPDATED_EVENT, this._handleBrandingUpdated);
     this._mobileLayoutQuery = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT_PX}px)`);
     this.isMobileLayout = this._mobileLayoutQuery.matches;
     this._mobileLayoutQuery.addEventListener('change', this._onMobileLayoutChange);
@@ -2207,6 +2226,9 @@ export class ScionPageChat extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(BRANDING_UPDATED_EVENT, this._handleBrandingUpdated);
+    for (const timer of this._headerBurstTimers.values()) clearTimeout(timer);
+    this._headerBurstTimers.clear();
     this._unsubscribeCurrentUser?.();
     this._unsubscribeCurrentUser = null;
     this._cancelPalettePreload?.();
@@ -2450,8 +2472,67 @@ export class ScionPageChat extends LitElement {
         void this.loadConversationParticipants(this.v2Conversation);
       }
     }
+    if (changedProperties.has('v2AgentMembers')) {
+      this.checkHeaderAgentStateChanges();
+    }
     if (changedProperties.has('v2Conversation') || changedProperties.has('v2AgentMembers')) {
       this.syncHeaderCurrentAgent();
+    }
+  }
+
+  private checkHeaderAgentStateChanges(): void {
+    const liveIds = new Set<string>();
+    for (const a of this.v2AgentMembers) {
+      liveIds.add(a.id);
+      const currentState = `${a.phase}:${a.activity}`;
+      const prevState = this._prevHeaderAgentStates.get(a.id);
+
+      if (prevState !== undefined && prevState !== currentState) {
+        if (isTerminalAvatarBurstState(a)) {
+          this.stopHeaderBurst(a.id);
+        } else {
+          this.startHeaderBurst(a.id);
+        }
+      }
+
+      this._prevHeaderAgentStates.set(a.id, currentState);
+    }
+
+    for (const id of [...this._prevHeaderAgentStates.keys()]) {
+      if (!liveIds.has(id)) {
+        this._prevHeaderAgentStates.delete(id);
+        this.stopHeaderBurst(id);
+      }
+    }
+  }
+
+  private startHeaderBurst(agentId: string): void {
+    const existing = this._headerBurstTimers.get(agentId);
+    if (existing) clearTimeout(existing);
+
+    const next = new Set(this._headerBurstAgents);
+    next.add(agentId);
+    this._headerBurstAgents = next;
+
+    const timer = setTimeout(() => {
+      this._headerBurstTimers.delete(agentId);
+      const updated = new Set(this._headerBurstAgents);
+      updated.delete(agentId);
+      this._headerBurstAgents = updated;
+    }, 3000);
+    this._headerBurstTimers.set(agentId, timer);
+  }
+
+  private stopHeaderBurst(agentId: string): void {
+    const existing = this._headerBurstTimers.get(agentId);
+    if (existing) {
+      clearTimeout(existing);
+      this._headerBurstTimers.delete(agentId);
+    }
+    if (this._headerBurstAgents.has(agentId)) {
+      const updated = new Set(this._headerBurstAgents);
+      updated.delete(agentId);
+      this._headerBurstAgents = updated;
     }
   }
 
@@ -7839,11 +7920,16 @@ export class ScionPageChat extends LitElement {
       const liveAgent = peerId ? stateManager.getAgent?.(peerId) : undefined;
       const raw = member?.avatar ?? liveAgent?.avatar ?? conv.peerAvatar;
       const resolved = resolveRenderableAvatar(raw);
+      const stateTarget = member ?? liveAgent;
+      const isActivityBurst = !!peerId && this._headerBurstAgents.has(peerId);
       return resolved
         ? {
             avatar: resolved,
             seed: peerId || conv.peerName,
-            state: resolveAgentAvatarState(member ?? liveAgent),
+            state: resolveAgentAvatarState(stateTarget, {
+              animated: this.hubAvatarMotionEnabled,
+              isActivityBurst,
+            }),
           }
         : null;
     }
@@ -7851,8 +7937,16 @@ export class ScionPageChat extends LitElement {
     const member = this.findDefaultAgentMember(conv.defaultAgent);
     if (!member || stateManager.getDeletedAgentIds?.().has(member.id)) return null;
     const resolved = resolveRenderableAvatar(member.avatar);
+    const isActivityBurst = this._headerBurstAgents.has(member.id);
     return resolved
-      ? { avatar: resolved, seed: member.id, state: resolveAgentAvatarState(member) }
+      ? {
+          avatar: resolved,
+          seed: member.id,
+          state: resolveAgentAvatarState(member, {
+            animated: this.hubAvatarMotionEnabled,
+            isActivityBurst,
+          }),
+        }
       : null;
   }
 
@@ -7942,7 +8036,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${contextHero.state}
-                        .animated=${false}
+                        ?animated=${this.hubAvatarMotionEnabled}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -7960,7 +8054,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${contextHero.state}
-                        .animated=${false}
+                        ?animated=${this.hubAvatarMotionEnabled}
                         phase-seed=${contextHero.seed}
                       ></scion-agent-avatar>`
                     : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
@@ -8015,7 +8109,7 @@ export class ScionPageChat extends LitElement {
                         placement="conversation"
                         size=${heroSize}
                         state=${dmTitleHero.state}
-                        .animated=${false}
+                        ?animated=${this.hubAvatarMotionEnabled}
                         phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
@@ -8040,7 +8134,7 @@ export class ScionPageChat extends LitElement {
                           placement="conversation"
                           size=${groupHeroSize}
                           state=${groupTitleHero.state}
-                          .animated=${false}
+                          ?animated=${this.hubAvatarMotionEnabled}
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}
