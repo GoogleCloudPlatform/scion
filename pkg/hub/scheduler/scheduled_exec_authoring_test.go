@@ -98,12 +98,11 @@ func TestScheduledExecAuthoring_PayloadBounds(t *testing.T) {
 		"timeout -1":         body(func(m map[string]any) { m["timeoutSeconds"] = -1 }),
 		"empty command":      body(func(m map[string]any) { m["command"] = []string{} }),
 		"empty argv0":        body(func(m map[string]any) { m["command"] = []string{""} }),
-		"wake in payload":    {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"wake":true}`},
 		"unknown field":      {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"cwd":"/"}`},
 		"trailing data":      {"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]} {}`},
 		"payload and fields": {"eventType": "exec", "fireIn": "1h", "agentId": f.sibling.ID, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
+		"payload and wake":   {"eventType": "exec", "fireIn": "1h", "wake": true, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
 		"message field":      body(func(m map[string]any) { m["message"] = "hi" }),
-		"wake field":         body(func(m map[string]any) { m["wake"] = true }),
 		"template field":     body(func(m map[string]any) { m["template"] = "x" }),
 		"no target":          {"eventType": "exec", "fireIn": "1h", "command": []string{"true"}},
 	}
@@ -119,6 +118,26 @@ func TestScheduledExecAuthoring_PayloadBounds(t *testing.T) {
 		rec := doSchedulerRequest(t, f.deps, f.svc, ownerIdent, http.MethodPost, eventsPath,
 			map[string]any{"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"timeoutSeconds":3600}`})
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+
+	t.Run("wake convenience field and raw payload accepted", func(t *testing.T) {
+		rec := doSchedulerRequest(t, f.deps, f.svc, ownerIdent, http.MethodPost, eventsPath,
+			body(func(m map[string]any) { m["wake"] = true }))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var evt store.ScheduledEvent
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &evt))
+		p, err := firepayload.DecodeScheduledExecPayload(evt.Payload)
+		require.NoError(t, err)
+		assert.True(t, p.Wake)
+
+		rec2 := doSchedulerRequest(t, f.deps, f.svc, ownerIdent, http.MethodPost, eventsPath,
+			map[string]any{"eventType": "exec", "fireIn": "1h", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"wake":true}`})
+		require.Equal(t, http.StatusCreated, rec2.Code, rec2.Body.String())
+		var evt2 store.ScheduledEvent
+		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &evt2))
+		p2, err := firepayload.DecodeScheduledExecPayload(evt2.Payload)
+		require.NoError(t, err)
+		assert.True(t, p2.Wake)
 	})
 
 	t.Run("exec fields on a message event", func(t *testing.T) {
