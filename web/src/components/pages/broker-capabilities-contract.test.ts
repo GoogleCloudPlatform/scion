@@ -64,6 +64,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'reprovisionResetHomeRuntimes',
   'restartingRuntimes',
   'scmSkillProviders',
+  'startEnvGather',
   'startsInFlight',
   'templateTiers',
   'unlimitedCountLimits',
