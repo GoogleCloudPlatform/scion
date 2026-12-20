@@ -37,6 +37,7 @@ import {
   settingsErrorStyles,
 } from '../shared/settings-error-views.js';
 import { copyWithToast } from '../../utils/clipboard.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 // ── Type definitions matching the Go API response ──
 
@@ -555,8 +556,21 @@ export class ScionAdminIntegrationsChat extends LitElement {
   // Available projects for A2A project selector
   @state() private availableProjects: ProjectInfo[] = [];
 
+  // Remove / unregister dialog state
+  @state() private removeDialogOpen = false;
+  @state() private removing = false;
+  @state() private removeError: string | null = null;
+  @state() private removeConflict: {
+    activeConversations: number;
+    triggerBindings: number;
+    message: string;
+  } | null = null;
+
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   static override styles = css`
     ${settingsErrorStyles}
+    ${keyboardSafeDialogStyles}
 
     :host {
       display: block;
@@ -947,6 +961,41 @@ export class ScionAdminIntegrationsChat extends LitElement {
       color: var(--scion-text-muted, #64748b);
       font-size: 0.875rem;
     }
+
+    .remove-dialog-body {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .remove-dialog-body p {
+      margin: 0;
+    }
+
+    .remove-dialog-list {
+      margin: 0.25rem 0 0;
+      padding-left: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .remove-dialog-section-label {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .remove-dialog-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+    }
+
+    .remove-action-btn {
+      margin-left: auto;
+    }
   `;
 
   private get currentName(): string | null {
@@ -1322,6 +1371,77 @@ export class ScionAdminIntegrationsChat extends LitElement {
     }
   }
 
+  private openRemoveDialog(): void {
+    this.removeError = null;
+    this.removeConflict = null;
+    this.removeDialogOpen = true;
+  }
+
+  private closeRemoveDialog(): void {
+    if (this.removing) return;
+    this.removeDialogOpen = false;
+    this.removeError = null;
+    this.removeConflict = null;
+  }
+
+  private async handleRemoveIntegration(force: boolean): Promise<void> {
+    if (!this.detail) return;
+    const isSelfManaged = Boolean(
+      this.detail.self_managed || this.detail.deployment_mode === 'external'
+    );
+    const verb = isSelfManaged ? 'unregister' : 'remove';
+    this.removing = true;
+    this.removeError = null;
+    try {
+      const qs = force ? '?force=true' : '';
+      const res = await apiFetch(
+        `/api/v1/admin/integrations/${encodeURIComponent(this.detail.name)}${qs}`,
+        { method: 'DELETE' }
+      );
+      if (res.status === 409) {
+        let activeConversations = 0;
+        let triggerBindings = 0;
+        let message =
+          'Active bound chat state exists for this integration. Confirm force removal to proceed while preserving chat history and trigger bindings.';
+        try {
+          const payload = (await res.json()) as {
+            error?: {
+              message?: string;
+              details?: {
+                active_conversations?: number;
+                trigger_bindings?: number;
+              };
+            };
+          };
+          if (payload.error?.message) {
+            message = payload.error.message;
+          }
+          if (typeof payload.error?.details?.active_conversations === 'number') {
+            activeConversations = payload.error.details.active_conversations;
+          }
+          if (typeof payload.error?.details?.trigger_bindings === 'number') {
+            triggerBindings = payload.error.details.trigger_bindings;
+          }
+        } catch {
+          // Use fallback conflict copy if response is not JSON.
+        }
+        this.removeConflict = { activeConversations, triggerBindings, message };
+        return;
+      }
+      if (!res.ok) {
+        this.removeError = await extractApiError(res, `Failed to ${verb} integration`);
+        return;
+      }
+      this.removeDialogOpen = false;
+      this.removeConflict = null;
+      this.navigateTo('/admin/integrations/chat');
+    } catch {
+      this.removeError = `Failed to ${verb} integration`;
+    } finally {
+      this.removing = false;
+    }
+  }
+
   private navigateTo(path: string): void {
     this.dispatchEvent(
       new CustomEvent('nav-click', { detail: { path }, bubbles: true, composed: true })
@@ -1604,7 +1724,7 @@ export class ScionAdminIntegrationsChat extends LitElement {
       ${this.renderSelfManagedSetupSection(d)} ${this.renderSecretsSection(d)}
       ${this.renderConfigSection(d)} ${this.renderA2AProjectsSection(d)}
       ${this.renderDiscordInviteLink(d)} ${this.renderTeamsSetupSection(d)}
-      ${this.renderActionsSection()}
+      ${this.renderActionsSection()} ${this.renderRemoveDialog()}
     `;
   }
 
@@ -2336,8 +2456,10 @@ export class ScionAdminIntegrationsChat extends LitElement {
   private renderActionsSection() {
     const mode = this.detail?.deployment_mode ?? 'plugin';
     const isDisabled = Boolean(this.detail?.disabled);
+    const isSelfManaged = Boolean(this.detail?.self_managed || mode === 'external');
     const showUpdate = this.detail && mode !== 'external';
     const restartLabel = mode === 'external' ? 'Reconnect' : 'Restart';
+    const removeLabel = isSelfManaged ? 'Unregister' : 'Remove';
     return html`
       <div class="actions">
         <sl-button
@@ -2398,8 +2520,164 @@ export class ScionAdminIntegrationsChat extends LitElement {
                 Disable
               </sl-button>
             `}
+        <sl-button
+          class="remove-action-btn"
+          variant="danger"
+          outline
+          data-action="remove-integration"
+          ?disabled=${this.removing}
+          @click=${() => {
+            this.openRemoveDialog();
+          }}
+        >
+          <sl-icon slot="prefix" name="trash"></sl-icon>
+          ${removeLabel}
+        </sl-button>
       </div>
       ${this.updateState ? this.renderUpdateProgress() : nothing}
+    `;
+  }
+
+  private renderRemoveDialog() {
+    if (!this.detail) return nothing;
+    const mode = this.detail.deployment_mode ?? 'plugin';
+    const isSelfManaged = Boolean(this.detail.self_managed || mode === 'external');
+    const name = this.detail.name;
+    const actionLabel = isSelfManaged ? 'Unregister' : 'Remove';
+    const forceLabel = isSelfManaged ? 'Force Unregister' : 'Force Remove';
+    const dialogTitle = `${actionLabel} ${name}`;
+
+    return html`
+      <sl-dialog
+        label=${dialogTitle}
+        data-dialog="remove-integration"
+        ?open=${this.removeDialogOpen}
+        @sl-request-close=${(e: CustomEvent) => {
+          if (e.target !== e.currentTarget) return;
+          if (this.removing) {
+            e.preventDefault();
+          }
+        }}
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.closeRemoveDialog();
+        }}
+      >
+        <div class="remove-dialog-body">
+          <p>
+            ${isSelfManaged
+              ? `Unregister "${name}" from this Hub?`
+              : `Remove the "${name}" chat integration from this Hub?`}
+          </p>
+
+          <div>
+            <span class="remove-dialog-section-label">What will be deleted</span>
+            <ul class="remove-dialog-list">
+              ${isSelfManaged
+                ? html`
+                    <li>
+                      Disconnects the Hub from the external service and removes its event bus
+                      routing.
+                    </li>
+                    <li>
+                      Removes its entry from <code>settings.yaml</code> and
+                      <code>message_broker.types</code>.
+                    </li>
+                    <li>
+                      Deletes Hub-scoped integration secrets and revokes its Hub broker HMAC
+                      credentials.
+                    </li>
+                    <li>
+                      Deletes the Hub-managed admin config
+                      (<code>~/.scion/scion-${name}-admin.yaml</code>).
+                    </li>
+                  `
+                : html`
+                    <li>Stops and unloads the plugin process and removes its event bus routing.</li>
+                    <li>
+                      Removes its entry from <code>settings.yaml</code> and
+                      <code>message_broker.types</code>.
+                    </li>
+                    <li>
+                      Deletes Hub-scoped integration secrets, revokes its Hub broker HMAC
+                      credentials, and clears pending account-link codes.
+                    </li>
+                    <li>
+                      Deletes the Hub-managed config file (<code>~/.scion/scion-${name}.yaml</code>)
+                      and Hub-managed plugin binary
+                      (<code>~/.scion/plugins/broker/scion-plugin-${name}</code>).
+                    </li>
+                  `}
+            </ul>
+          </div>
+
+          <div>
+            <span class="remove-dialog-section-label">What will be preserved</span>
+            <ul class="remove-dialog-list">
+              ${isSelfManaged
+                ? html`
+                    <li>
+                      The external service process, its operator bootstrap config
+                      (<code>~/.scion/scion-${name}.yaml</code>), and its external database are not
+                      touched.
+                    </li>
+                  `
+                : html`
+                    <li>
+                      External binaries on <code>PATH</code> and plugin-private databases are not
+                      touched.
+                    </li>
+                  `}
+              <li>
+                Historical Hub conversations, messages, and chat trigger bindings remain readable.
+              </li>
+            </ul>
+          </div>
+
+          ${this.removeConflict
+            ? html`
+                <sl-alert variant="warning" open data-alert="remove-conflict">
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  <strong>Active bound chat state found:</strong>
+                  ${this.removeConflict.activeConversations} active conversation(s) and
+                  ${this.removeConflict.triggerBindings} trigger binding(s). Confirming
+                  <strong>${forceLabel}</strong> will ${actionLabel.toLowerCase()} this integration
+                  while keeping conversations, messages, and trigger bindings readable.
+                </sl-alert>
+              `
+            : nothing}
+          ${this.removeError
+            ? html`
+                <sl-alert variant="danger" open data-alert="remove-error">
+                  <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                  ${this.removeError}
+                </sl-alert>
+              `
+            : nothing}
+        </div>
+
+        <div slot="footer" class="remove-dialog-footer">
+          <sl-button
+            variant="default"
+            ?disabled=${this.removing}
+            @click=${() => {
+              this.closeRemoveDialog();
+            }}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            variant="danger"
+            data-action="confirm-remove-integration"
+            ?loading=${this.removing}
+            @click=${() => {
+              void this.handleRemoveIntegration(this.removeConflict !== null);
+            }}
+          >
+            ${this.removeConflict ? forceLabel : actionLabel}
+          </sl-button>
+        </div>
+      </sl-dialog>
     `;
   }
 

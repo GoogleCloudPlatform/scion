@@ -1856,3 +1856,298 @@ describe('scion-admin-integrations-chat — installable integrations heading', (
     expect(headings).not.toContain('Available Integrations');
   });
 });
+
+describe('Admin integrations — remove and unregister dialog', () => {
+  let element: ScionAdminIntegrationsChat | null = null;
+
+  beforeAll(async () => {
+    await import('./admin-integrations-chat.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+  });
+
+  it('opens confirmation dialog for managed integration and navigates to list on DELETE success', async () => {
+    const calls: string[] = [];
+    const navEvents: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${parsed.pathname}${parsed.search}`);
+
+        if (method === 'DELETE' && parsed.pathname === '/api/v1/admin/integrations/telegram') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                status: 'ok',
+                name: 'telegram',
+                self_managed: false,
+                forced: false,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: 'telegram',
+              platform: 'telegram',
+              self_managed: false,
+              deployment_mode: 'plugin',
+              disabled: false,
+              settings: {},
+              has_secrets: { bot_token: true },
+              status: { connected: true, health: 'healthy', version: '0.1.0' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = 'telegram';
+    el.addEventListener('nav-click', (e: Event) => {
+      navEvents.push((e as CustomEvent<{ path: string }>).detail.path);
+    });
+    document.body.appendChild(el);
+    element = el;
+
+    const removeBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const dialog = () =>
+      el.shadowRoot?.querySelector('sl-dialog[data-dialog="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const confirmBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="confirm-remove-integration"]') as
+        | HTMLElement
+        | undefined;
+
+    await vi.waitFor(() => {
+      expect(removeBtn()).toBeTruthy();
+    });
+    expect(removeBtn()!.textContent?.trim()).toBe('Remove');
+    expect(dialog()!.hasAttribute('open')).toBe(false);
+
+    removeBtn()!.click();
+    await vi.waitFor(() => {
+      expect(dialog()!.hasAttribute('open')).toBe(true);
+    });
+    const dialogText = dialog()!.textContent ?? '';
+    expect(dialogText).toContain('What will be deleted');
+    expect(dialogText).toContain('What will be preserved');
+    expect(dialogText).toContain('scion-plugin-telegram');
+
+    confirmBtn()!.click();
+    await vi.waitFor(() => {
+      expect(calls).toContain('DELETE /api/v1/admin/integrations/telegram');
+      expect(navEvents).toEqual(['/admin/integrations/chat']);
+    });
+  });
+
+  it('labels action Unregister for self-managed integrations and notes external process is untouched', async () => {
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${parsed.pathname}${parsed.search}`);
+
+        if (method === 'DELETE' && parsed.pathname === '/api/v1/admin/integrations/chat-app') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ status: 'ok', name: 'chat-app', self_managed: true, forced: false }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: 'chat-app',
+              platform: 'gchat',
+              self_managed: true,
+              deployment_mode: 'external',
+              disabled: false,
+              settings: {},
+              has_secrets: {},
+              status: { connected: true, health: 'healthy' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = 'chat-app';
+    document.body.appendChild(el);
+    element = el;
+
+    const removeBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const dialog = () =>
+      el.shadowRoot?.querySelector('sl-dialog[data-dialog="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const confirmBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="confirm-remove-integration"]') as
+        | HTMLElement
+        | undefined;
+
+    await vi.waitFor(() => {
+      expect(removeBtn()).toBeTruthy();
+    });
+    expect(removeBtn()!.textContent?.trim()).toBe('Unregister');
+
+    removeBtn()!.click();
+    await vi.waitFor(() => {
+      expect(dialog()!.hasAttribute('open')).toBe(true);
+    });
+    const dialogText = dialog()!.textContent ?? '';
+    expect(dialogText).toContain('external service process');
+    expect(dialogText).toContain('scion-chat-app.yaml');
+    expect(dialogText).toContain('scion-chat-app-admin.yaml');
+
+    confirmBtn()!.click();
+    await vi.waitFor(() => {
+      expect(calls).toContain('DELETE /api/v1/admin/integrations/chat-app');
+    });
+  });
+
+  it('shows bound state on 409 Conflict and retries with force=true on Force Remove', async () => {
+    const calls: string[] = [];
+    const navEvents: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, 'http://localhost');
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${parsed.pathname}${parsed.search}`);
+
+        if (method === 'DELETE' && parsed.pathname === '/api/v1/admin/integrations/telegram') {
+          if (parsed.searchParams.get('force') !== 'true') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'conflict',
+                    message:
+                      'Integration "telegram" has active bound chat state (3 active conversation(s), 2 trigger binding(s)); pass ?force=true to remove',
+                    details: {
+                      integration: 'telegram',
+                      surface: 'telegram',
+                      active_conversations: 3,
+                      trigger_bindings: 2,
+                      force_required: true,
+                    },
+                  },
+                }),
+                { status: 409, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ status: 'ok', name: 'telegram', self_managed: false, forced: true }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: 'telegram',
+              platform: 'telegram',
+              self_managed: false,
+              deployment_mode: 'plugin',
+              disabled: false,
+              settings: {},
+              has_secrets: {},
+              status: { connected: true, health: 'healthy' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = document.createElement(
+      'scion-admin-integrations-chat'
+    ) as ScionAdminIntegrationsChat;
+    el.integrationName = 'telegram';
+    el.addEventListener('nav-click', (e: Event) => {
+      navEvents.push((e as CustomEvent<{ path: string }>).detail.path);
+    });
+    document.body.appendChild(el);
+    element = el;
+
+    const removeBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const dialog = () =>
+      el.shadowRoot?.querySelector('sl-dialog[data-dialog="remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const confirmBtn = () =>
+      el.shadowRoot?.querySelector('sl-button[data-action="confirm-remove-integration"]') as
+        | HTMLElement
+        | undefined;
+    const conflictAlert = () =>
+      el.shadowRoot?.querySelector('sl-alert[data-alert="remove-conflict"]') as
+        | HTMLElement
+        | undefined;
+
+    await vi.waitFor(() => {
+      expect(removeBtn()).toBeTruthy();
+    });
+    removeBtn()!.click();
+    await vi.waitFor(() => {
+      expect(dialog()!.hasAttribute('open')).toBe(true);
+    });
+
+    // First click triggers 409; dialog stays open showing bound counts.
+    confirmBtn()!.click();
+    await vi.waitFor(() => {
+      expect(conflictAlert()).toBeTruthy();
+    });
+    expect(dialog()!.hasAttribute('open')).toBe(true);
+    expect(conflictAlert()!.textContent ?? '').toContain('3 active conversation(s)');
+    expect(conflictAlert()!.textContent ?? '').toContain('2 trigger binding(s)');
+    expect(confirmBtn()!.textContent?.trim()).toBe('Force Remove');
+    expect(navEvents).toEqual([]);
+
+    // Second click sends ?force=true and navigates to list.
+    confirmBtn()!.click();
+    await vi.waitFor(() => {
+      expect(calls).toContain('DELETE /api/v1/admin/integrations/telegram?force=true');
+      expect(navEvents).toEqual(['/admin/integrations/chat']);
+    });
+  });
+});
