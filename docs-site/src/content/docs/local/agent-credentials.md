@@ -59,17 +59,9 @@ two-part collaboration:
 
 The selection logic lives in each bundle's `provision.py` via `scion_harness.AuthSpec` /
 `ctx.select_auth(...)`. The order of methods in that spec — not the `config.yaml` `autodetect`
-map — determines which credential wins when several are present.
-
-When Scion picks the auth type before provisioning (at agent start, and in
-the broker's preflight check, which use the same auto-detect), a file
-credential normally wins over an environment variable. Two exceptions match
-the harness `provision.py` order: for harnesses whose default auth type is
-`api-key` (Claude, Gemini CLI, Grok Build, Hermes), an API key in the
-environment wins over a `gcloud-adc` file credential; and for Claude, an
-`AWS_BEARER_TOKEN_BEDROCK` token in the environment wins over both
-`~/.claude/.credentials.json` (`auth-file`) and `gcloud-adc` (`vertex-ai`).
-Every other file credential still wins.
+map — determines which credential wins when several are present. For how Scion chooses the auth
+method before provisioning (explicit precedence, auto-detection order, and GCP identity), see
+[How a Harness Auth Method Is Chosen](#how-a-harness-auth-method-is-chosen).
 
 ### Source precedence
 
@@ -132,6 +124,48 @@ The per-harness login and capture details:
 | **Hermes** | `hermes setup` | *(none — Hermes is API-key only; provide the key up front)* |
 | **Pi** | `pi`, then `/login` | `PI_AUTH` (file `~/.pi/agent/auth.json`) |
 | **Antigravity** | `agy` | `AGY_TOKEN` (file `~/.gemini/antigravity-cli/antigravity-oauth-token`, with a gnome-keyring fallback) |
+
+---
+
+## How a Harness Auth Method Is Chosen
+
+Scion resolves an agent's harness auth method in two phases: **explicit settings first**, then **auto-detection** only when no explicit setting is present.
+
+### 1. Explicit-setting precedence
+
+An explicit auth method always wins over auto-detection. From highest to lowest precedence:
+
+1. **Agent `harnessAuth`** — set on the create/start request (`--harness-auth`, top-level `harnessAuth`, or `config.auth_selectedType`, persisted as `auth_selectedType` in `scion-agent.json`).
+   - When left unset at agent creation on a Hub, the Hub fills `harnessAuth` from the **project default** annotation `scion.io/default-harness-auth` (configured in **Project Settings > Configuration > Auth & Security**), and if that is also unset, from the **Hub operational default** `agent_defaults.default_harness_auth`. Because these populate `harnessAuth` at create time, they outrank template, profile, and settings values below.
+2. **Template `auth_selectedType`** — declared in the template's `scion-agent.yaml` / `scion-agent.json`.
+3. **Profile override `auth_selected_type`** — `profiles.<name>.harness_overrides.<harness>.auth_selected_type` (or `agent_defaults.harness_overrides.<harness>.auth_selected_type` on a flat instance).
+4. **Settings `auth_selected_type`** — `harness_configs.<name>.auth_selected_type` in `settings.yaml`.
+
+Bundled harness-config `config.yaml` files leave `auth_selected_type` unset, so items 1–4 apply as listed above. If a custom harness-config bundle's `config.yaml` sets `auth_selected_type`, provisioning merges it ahead of `settings.yaml` `harness_configs` and profile `harness_overrides` (while Runtime Broker preflight lets profile `harness_overrides` override it).
+
+### 2. Auto-detection order (when no explicit method is set)
+
+Only when none of the explicit settings above is set does Scion run auto-detection (used by both the Runtime Broker preflight and agent start), in this order:
+
+1. **File credentials** — file secrets matching the harness's `auth.autodetect.files` map (e.g. `CLAUDE_AUTH`, `GEMINI_OAUTH_CREDS`, `gcloud-adc`).
+2. **Environment credentials** — environment variables and environment secrets matching the harness's `auth.autodetect.env` map (e.g. `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`).
+3. **GCP identity** — selects `vertex-ai` only when the agent's effective GCP identity mode is `assign` or `passthrough` and the harness declares a `vertex-ai` auth type.
+
+Two exceptions between the file and environment steps match the harness `provision.py` order: for harnesses whose `default_type` is `api-key` (`claude`, `gemini-cli`, `grok-build`, `hermes`), an API key in the environment wins over a `gcloud-adc` file credential; and for `claude`, `AWS_BEARER_TOKEN_BEDROCK` in the environment wins over both `~/.claude/.credentials.json` (`auth-file`) and `gcloud-adc` (`vertex-ai`). Every other file credential still wins over environment credentials.
+
+**Why a user API key beats an assigned GCP service account:** When the Hub merges environment variables and secrets into an agent's environment, **user scope** has the highest priority among the shared scopes (`runtime_broker` < `hub` < `project` < `user`, with agent-scoped secrets above user; see [Secrets — Resolution Hierarchy](/scion/hosted/user/secrets/#resolution-hierarchy)). Any API key stored in a user's profile (for example `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`) is therefore present in the environment step and is detected **before** the GCP identity step runs.
+
+### 3. GCP identity `assign` / `passthrough` is not an auth method choice
+
+Setting an agent's GCP identity mode to `assign` or `passthrough` provides Google Cloud credentials (via the metadata server or Workload Identity) and removes the need for a `gcloud-adc` file secret when `vertex-ai` is used, but it does **not** set `harnessAuth` or `auth_selectedType`. It only feeds the final auto-detection step when no file or environment credential was detected.
+
+:::tip[Force Vertex AI with an assigned service account for a project]
+To make a project use Vertex AI with an assigned GCP service account regardless of API keys in users' profiles, set the project's default harness auth to **`vertex-ai`** (in **Project Settings > Configuration > Auth & Security**, or via the `scion.io/default-harness-auth` project annotation). Because that fills `harnessAuth` on new agents at create time, explicit `vertex-ai` auth wins and auto-detection does not run. Users can still override it for a single agent with `--harness-auth`.
+:::
+
+### 4. Affected harnesses
+
+This interaction applies to every harness that declares both environment-detected credentials and a `vertex-ai` auth type: **`gemini-cli`**, **`antigravity`**, **`claude`**, **`hermes`**, **`opencode`**, and **`grok-build`**.
 
 ---
 
@@ -223,7 +257,11 @@ This is also the token that Claude's `capture_auth.py` stores automatically afte
 
 ### Vertex Model Garden (`vertex-ai`)
 
-Uses Google Cloud's Vertex AI endpoints with Application Default Credentials (ADC). On a Hub, Scion supports two primary ways to authenticate: via an assigned GCP Identity (Service Account) or an injected ADC file secret. Supported by Claude, Gemini, OpenCode, and Antigravity (Codex, Copilot, and Hermes do not support Vertex AI).
+Uses Google Cloud's Vertex AI endpoints with Application Default Credentials (ADC). On a Hub, Scion supports two primary ways to authenticate: via an assigned GCP Identity (Service Account) or an injected ADC file secret. Supported by `gemini-cli`, `antigravity`, `claude`, `hermes`, `opencode`, and `grok-build` (`codex`, `copilot`, `muse-code`, and `pi` do not support Vertex AI).
+
+:::note
+Assigning a GCP service account (`assign` or `passthrough`) does not select `vertex-ai` when a user-scope API key is present. To make a project always use Vertex AI with its assigned service account, set the project's default harness auth to `vertex-ai` — see [How a Harness Auth Method Is Chosen](#how-a-harness-auth-method-is-chosen).
+:::
 
 **Required Sources:**
 - **Assigned GCP Identity**: If the agent is assigned a Hub-managed GCP Service Account via metadata emulation, Vertex AI will automatically use it. This is the recommended and most secure approach.
