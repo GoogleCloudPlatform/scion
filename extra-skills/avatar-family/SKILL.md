@@ -6,8 +6,9 @@ description: >-
   motif, palette constraints, and provenance; authoring declarative layered SVG
   bodies with safe primitives and allowlisted active gestures; validating packs
   locally with scripts/validate-pack.mjs; generating shaded hero, 16/28 px
-  collision, and six-state motion review sheets with scripts/render-preview.mjs;
-  and explicit Hub admin staging/installation or template pinning.
+  collision, and flat rail + shaded conversation six-state motion review sheets
+  with scripts/render-preview.mjs; publishing the character sheet as a Scion
+  artifact; and explicit Hub admin staging/installation or template pinning.
 ---
 
 # Authoring Portable Scion Avatar Packs (`avatar-family`)
@@ -25,16 +26,26 @@ gesture presets, and minimal valid examples.
 
 - **One geometry, two variants:** Every body is authored once in a `100 × 100`
   viewBox (`0 0 100 100`). Scion's renderer derives both **shaded** portraits
-  (88 px hero, 56/40 px conversation headers) and **flat** portraits (35 px
-  messages, 28 px chat rail, 24 px list, 20 px graph, 16 px dense rows) from
-  the same declarative layers.
-- **Transparent backgrounds & motion margins:** Never draw a full-bleed
-  background box. Keep primary silhouettes roughly inside `x ∈ [10, 90]`,
-  `y ∈ [8, 90]` so 28 px rail motion (`-8 -8 116 116` viewBox) never clips.
+  (88 px static hero, plus 56/40 px DM and 28/24 px group conversation headers)
+  and **flat** portraits (36 px chat rail, 35 px messages, 24 px list, 20 px
+  graph, 16 px dense rows) from the same declarative layers.
+- **Transparent backgrounds & motion margins (both flat rail and shaded
+  conversation headers):** Never draw a full-bleed background box. Both the
+  **flat 36 px chat rail** (`placement="rail"`) and **shaded conversation
+  headers** (`placement="conversation"`, 56/40 px DM and 28/24 px group) animate
+  with the padded `-8 -8 116 116` motion viewBox, `±8`-unit horizontal active
+  slide, `±9°` waiting tilt, and per-body active gestures. Keep primary
+  silhouettes—including `hero_layers` and `hero_only` accents—roughly inside
+  `x ∈ [10, 90]`, `y ∈ [8, 90]` so neither flat rail nor animated shaded
+  conversation headers clip.
 - **Recognizable at 16 px and 88 px:** Distinct outer silhouettes matter more
   than fine interior detail. Mark small accents with `"detail": true` so they
   automatically drop at compact sizes (`<= 20 px`), and reserve highlights or
-  shading accents for `"hero_only": true` or `hero_layers`.
+  shading accents for `"hero_only": true` or `hero_layers`. Because shaded
+  conversation headers also animate, tag any `hero_only` or `hero_layers`
+  accent that sits on an animated accessory with the same `part` (or
+  `mirror_part`) as that gesture part—otherwise the shading accent stays fixed
+  to the shell while the accessory moves underneath it.
 - **Declarative & zero-script:** Packs contain only JSON declarative vector
   primitives, palette hex colors, local semantic paint references, and
   allowlisted motion preset bindings. The Hub and browser unconditionally
@@ -111,16 +122,31 @@ For each entry in `bodies`, the renderer paints layers in this exact order:
    - `panel: "visor"` (default when omitted): renders a recessed display screen
      (`@glass`, or `@light` when `pale: true`) with shaded bezel/gloss.
    - `panel: "none"`: omits the visor rectangle so eyes and mouth sit directly
-     on the shell; pair with `pigment` (e.g. `"rim"` or `"shadow"`) for crisp
-     contrast against `enamel`.
+     on the shell; pair with `pigment` (e.g. `"rim"` or `"shadow"` for
+     `round`/`square`/`smile`) for crisp contrast against `enamel`.
 4. Eyes & mouth — generated automatically by the renderer from `face` bounds,
    `expression` (`"round"`, `"square"`, `"smile"`, or `"lens"`), and live rail
    state (alert eyes in `active`, closed eyes in `suspended`, flat mouth in
-   `error`).
+   `error`):
+   - **Horizontal centering:** Eyes (`50 ± face.width * 0.222`) and mouth
+     (`x = 45..55`) are **always centered on `x = 50`** regardless of `face.x`.
+     `face.x` only positions the visor box when `panel: "visor"`, so keep
+     `face.x` symmetric around `50` (`x = 50 - width / 2`). Vertical placement
+     uses `face.y` and `face.height` (`ey = y + height * 0.45`,
+     `mouthY = y + height * 0.73`).
+   - **`expression: "lens"` pupil color:** The outer iris uses `face.pigment`
+     (resolved as a flat paint token; defaulting to `palette.rim` when
+     `pale: true`, else `palette.eyes`), while the **inner pupil is always
+     `palette.rim`**. With `panel: "none"`, setting `pigment: "rim"` makes the
+     iris and pupil identical (a solid circle); use `"highlight"` or `"light"`
+     (or `"eyes"`) for `pigment` instead so the dark `rim` pupil reads cleanly.
 5. `front_accessories` (optional) — forehead crests, collar lines, specular
    arcs, cheek details
-6. `hero_layers` (optional) — rendered **only** in shaded hero/conversation
-   mode (never in flat or 28 px rail mode)
+6. `hero_layers` (optional) — rendered **only** in shaded hero and conversation
+   header modes (never in flat or 36 px rail mode). Because conversation headers
+   animate, any `hero_layers` primitive that belongs to an animated accessory
+   should carry the same `part` (or `mirror_part`) as that gesture part, and all
+   `hero_layers` geometry should respect the `-8 -8 116 116` motion margins.
 
 ### Declarative primitives
 
@@ -147,8 +173,8 @@ Any primitive may also set:
 
 ### Optional per-body `gesture`
 
-To give a body a recognizable secondary action during the `active` rail state,
-add:
+To give a body a recognizable secondary action during the `active` state (in
+both the flat 36 px chat rail and animated shaded conversation headers), add:
 
 ```json
 "gesture": {
@@ -159,9 +185,11 @@ add:
 }
 ```
 
-- `part` **must** match a `part` or `mirror_part` that **survives flat 28 px
-  rail rendering** — it cannot be marked `hero_only: true`, marked
-  `detail: true`, or placed inside `hero_layers`.
+- `part` **must** match a `part` or `mirror_part` that **survives flat rail
+  rendering** — it cannot be marked `hero_only: true`, marked `detail: true`, or
+  placed solely inside `hero_layers`. (Additional `hero_only` or `hero_layers`
+  primitives may share the same `part` so shaded highlights move with the
+  accessory in animated conversation headers.)
 - `preset` must be one of the 20 renderer-owned presets listed in
   `references/manifest-schema.md`.
 - `origin` must be `"<x>px <y>px"` in viewBox coordinates (typically the pivot
@@ -186,10 +214,13 @@ add:
 
 ## Step 3 — Validate the Pack Locally
 
+The helper scripts live in `scripts/` beside this `SKILL.md` (run from the
+skill directory, or prefix `scripts/...` with the skill directory path).
+
 Run the zero-dependency validator script before previewing or sharing:
 
 ```bash
-node extra-skills/avatar-family/scripts/validate-pack.mjs <pack.json>
+node scripts/validate-pack.mjs <pack.json>
 ```
 
 Useful flags:
@@ -202,12 +233,13 @@ Fix every reported `path [code]: message` issue until the validator exits `0`.
 
 ---
 
-## Step 4 — Generate Visual Review Sheets
+## Step 4 — Generate & Publish Visual Review Sheets
 
-Generate a self-contained HTML inspection bundle:
+Generate a self-contained HTML inspection bundle using `scripts/render-preview.mjs`
+(beside this `SKILL.md`):
 
 ```bash
-node extra-skills/avatar-family/scripts/render-preview.mjs <pack.json> <out-dir>
+node scripts/render-preview.mjs <pack.json> <out-dir>
 ```
 
 This writes `<out-dir>/index.html` (zero external dependencies, zero `<script>`
@@ -219,13 +251,30 @@ tags, strictly escaped metadata) containing three review sheets:
 2. **Compact Collision Review (16 px & 28 px):** Full bodies × palettes matrix
    on light and dark surfaces. Scan rows and columns for look-alike pairs and
    refine silhouettes that collapse at 16 px.
-3. **Six-State Motion Preview (28 px):** Every body across `static`, `idle`,
-   `active`, `suspended`, `waiting`, and `error` with rail viewBox
-   (`-8 -8 116 116`) and per-body active gestures. Confirm gestures stay inside
-   avatar bounds and remain legible alongside the shared cadence and error badge.
+3. **Six-State Motion Preview (36 px Flat Rail & 56 px Shaded Conversation
+   Header):** Every body across `static`, `idle`, `active`, `suspended`,
+   `waiting`, and `error` with the padded motion viewBox (`-8 -8 116 116`) and
+   per-body active gestures. Confirm gestures stay inside avatar bounds, remain
+   legible alongside the shared cadence and error badge, and that `hero_layers`
+   / `hero_only` accents stay aligned with animated parts in shaded mode.
 
 Iterate on geometry, palettes, and gestures until all three sheets pass visual
-review, re-running `validate-pack.mjs` and `render-preview.mjs` after each edit.
+review, re-running `scripts/validate-pack.mjs` and `scripts/render-preview.mjs`
+after each edit.
+
+### Share the character sheet in the Scion web UI
+
+Publish `<out-dir>/index.html` (or the `<out-dir>` folder, which defaults to
+`index.html` as its entry file) as a Scion artifact so the user can inspect the
+interactive character sheet directly in the web UI:
+
+```bash
+scion artifact publish <out-dir>/index.html --title "<Display Name> Avatar Review"
+```
+
+Include the returned `scion://artifact/<uuid>` reference in your message so the
+user can review all finishes, compact sizes, and motion states before staging or
+installing the pack.
 
 ---
 

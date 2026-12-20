@@ -56,7 +56,7 @@ rejected.
 | `shell` | array | Yes | Non-empty array of primitive objects |
 | `back_accessories` | array | No | Array of primitive objects painted behind `shell` |
 | `front_accessories` | array | No | Array of primitive objects painted in front of `face`/eyes |
-| `hero_layers` | array | No | Array of primitive objects painted only in shaded hero/conversation mode |
+| `hero_layers` | array | No | Array of primitive objects painted only in shaded hero/conversation mode (conversation headers animate; tag primitives with a gesture `part` if they should move with an animated accessory) |
 | `gesture` | object | No | Optional active-state gesture binding (below) |
 
 Total primitives per body (counting every primitive across `shell`,
@@ -71,7 +71,11 @@ children) must not exceed **256**.
 | `width`, `height` | number | Yes | Finite numbers in `[1, 100]`; `x + width <= 100` and `y + height <= 100` |
 | `rx` | number | Yes | Finite number in `[0, 50]` |
 | `panel` | string | No | `"visor"` (default when omitted) or `"none"` (omits screen box) |
-| `pigment` | string | No | Allowed paint ref overriding eye/mouth color (useful with `panel: "none"`) |
+| `pigment` | string | No | Allowed paint ref overriding eye/mouth color (resolved as a flat paint token; useful with `panel: "none"`) |
+
+**Face & expression rendering notes:**
+- **Horizontal centering:** Eyes (`x = 50 ± face.width * 0.222`) and mouth (`x = 45..55`) are always centered on `x = 50` regardless of `face.x`. `face.x` only positions the visor rectangle when `panel: "visor"` (keep `face.x = 50 - face.width / 2` so the visor frames the eyes symmetrically). Vertical placement uses `face.y` and `face.height` (`ey = y + height * 0.45`, `mouthY = y + height * 0.73`).
+- **`expression: "lens"` pupil color:** The outer iris (`r = 6.7`, or `7.1` in `active`) uses `face.pigment` (or `palette.rim` when `pale: true`, else `palette.eyes`), while the **inner pupil (`r = 3.9`) is hardcoded to `palette.rim`** (with a `highlight` glint at non-compact sizes). With `panel: "none"`, setting `pigment: "rim"` produces a solid circle; use `"highlight"` or `"light"` (or `"eyes"`) for `pigment` instead.
 
 ## Primitive Object
 
@@ -115,19 +119,44 @@ Common optional fields on all primitives:
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `part` | string | Yes | Slug matching a `part` or `mirror_part` that survives flat 28 px rail rendering (not `hero_only`, not `detail`, not inside `hero_layers`) |
+| `part` | string | Yes | Slug matching a `part` or `mirror_part` that survives flat rail rendering (not solely `hero_only`, `detail`, or inside `hero_layers`; additional `hero_only`/`hero_layers` primitives may share the same `part` to move with it in animated shaded conversation headers) |
 | `preset` | string | Yes | One of the 20 allowlisted presets below |
 | `origin` | string | Yes | `"<x>px <y>px"` with `x, y ∈ [-100, 200]` |
 | `summary` | string | No | 0–512 Unicode characters, safe text |
 
 ### Allowlisted Gesture Presets
 
-- Top / vertical: `antenna-flex`, `cap-bob`, `feeler-wiggle`, `antenna-whip`,
-  `bell-swing`, `dish-ping`, `crest-pulse`, `handle-rock`, `beacon-glow`,
-  `brim-nod`, `rotor-spin`, `periscope-bob`
-- Side / paired (often on `mirror_part`): `ear-pop`, `fins-fan`,
-  `thruster-flare`, `ear-tilt`, `ear-perk`, `tail-flutter`, `boom-bounce`,
-  `claw-snip`
+All presets run only during `state: "active"` (in both flat 36 px rail and shaded conversation headers). For `mirror_part` gestures, the mirrored half runs inside `translate(100 0) scale(-1 1)`, so rotations and horizontal translations mirror symmetrically around `x = 50`.
+
+#### Top / vertical presets
+
+| Preset | Period | Motion (`0%/100%` ↔ `50%`) | `origin` expectation |
+|---|---|---|---|
+| `antenna-flex` | `0.5s` | Rotate `-8°` + `scaleY(0.94)` ↔ `+8°` + `scaleY(1.04)` | Base of stem where it joins the shell |
+| `cap-bob` | `0.5s` | Vertical bob `translateY(0)` ↔ `translateY(-2.4px)` | Translation only (`origin` has no effect) |
+| `feeler-wiggle` | `1s` | Symmetric rock `rotate(-7°)` ↔ `rotate(+7°)` | Base/root of the feeler |
+| `antenna-whip` | `1s` | Asymmetric whip `rotate(-9°)` ↔ `rotate(+7°)` | Base of the antenna |
+| `bell-swing` | `1s` | Wide pendulum `rotate(-10°)` ↔ `rotate(+10°)` | Top hinge or mount point |
+| `dish-ping` | `1s` | Dish tilt `rotate(-8°)` ↔ `rotate(+8°)` | Dish pivot joint |
+| `crest-pulse` | `0.5s` | Lift + scale `translateY(0) scale(1)` ↔ `translateY(-1.5px) scale(1.03)` | Crest center or base |
+| `handle-rock` | `1s` | Gentle rock `rotate(-5°)` ↔ `rotate(+5°)` | Handle center or mount baseline |
+| `beacon-glow` | `1s` | Scale + opacity pulse `scale(0.95) / 0.9` ↔ `scale(1.12) / 1.0` | Center of the beacon/lamp |
+| `brim-nod` | `0.5s` | Downward nod `translateY(0)` ↔ `translateY(+1.6px)` | Translation only (`origin` has no effect) |
+| `rotor-spin` | `1s` | Horizontal spin foreshortening `scaleX(1 → 0.18 → 1 → 0.24 → 0.94 → 1)` | Rotor shaft center (`x = 50` for centered blades) |
+| `periscope-bob` | `0.5s` | Vertical upward pop `translateY(0)` ↔ `translateY(-2.2px)` | Translation only (`origin` has no effect) |
+
+#### Side / paired presets (often used on `mirror_part`)
+
+| Preset | Period | Motion (`0%/100%` ↔ `50%`) | `origin` expectation |
+|---|---|---|---|
+| `ear-pop` | `0.5s` | Outward horizontal pop `translateX(0)` ↔ `translateX(-2px)` | Translation only (`origin` has no effect) |
+| `fins-fan` | `0.5s` | Outward fanning sweep `rotate(+4°)` ↔ `rotate(-9°)` | Inner hinge where fin meets the shell |
+| `thruster-flare` | `0.5s` | Angled flare tilt `rotate(+3°)` ↔ `rotate(-7°)` | Thruster mount point |
+| `ear-tilt` | `1s` | Symmetric rock `rotate(-6°)` ↔ `rotate(+6°)` | Ear base joint |
+| `ear-perk` | `0.5s` | Upward perk + tilt `translateY(0) rotate(0°)` ↔ `translateY(-1.8px) rotate(-4°)` | Ear root |
+| `tail-flutter` | `0.5s` | Brisk flutter sweep `rotate(+3°)` ↔ `rotate(-7°)` | Tail or appendage root |
+| `boom-bounce` | `0.5s` | One-sided bounce `rotate(0°)` ↔ `rotate(-6°)` | Arm or boom hinge |
+| `claw-snip` | `0.5s` | Brisk snapping rotation `rotate(+4°)` ↔ `rotate(-9°)` | Claw or pincer pivot |
 
 ## Hard Limits & Forbidden Tokens
 

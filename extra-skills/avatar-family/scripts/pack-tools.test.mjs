@@ -425,10 +425,15 @@ test('render-preview generates hero sheet, 16/28 px collision review, 6-state mo
     assert.match(html, /width="16" height="16"/);
     assert.match(html, /width="28" height="28"/);
 
-    // 3. Six-state motion preview with rail viewBox and per-body gestures.
-    assert.match(html, /data-section="motion" data-surface="light"/);
-    assert.match(html, /data-section="motion" data-surface="dark"/);
-    assert.match(html, /viewBox="-8 -8 116 116"/);
+    // 3. Six-state motion preview with padded motion viewBox (36 px flat rail + 56 px shaded conversation) and per-body gestures.
+    assert.match(html, /data-section="motion" data-surface="light" data-variant="flat" data-size="36"/);
+    assert.match(html, /data-section="motion" data-surface="dark" data-variant="flat" data-size="36"/);
+    assert.match(html, /data-section="motion" data-surface="light" data-variant="shaded" data-size="56"/);
+    assert.match(html, /data-section="motion" data-surface="dark" data-variant="shaded" data-size="56"/);
+    assert.match(html, /width="36" height="36" viewBox="-8 -8 116 116"/);
+    assert.match(html, /width="56" height="56" viewBox="-8 -8 116 116"/);
+    assert.match(html, /@keyframes avatar-shift \{ 0%, 100% \{ transform: translateX\(-8px\); \} 50% \{ transform: translateX\(8px\); \} \}/);
+    assert.match(html, /avatar-shift 2\.5s/);
     for (const st of RAIL_STATES) {
       assert.ok(html.includes(`data-state="${st}"`), `missing motion state ${st}`);
     }
