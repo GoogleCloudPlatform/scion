@@ -202,14 +202,16 @@ func TestWebhookIngress_SignatureAndHeaderRefusals(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, recMissing.Code)
 	want401Body := recMissing.Body.String()
 
-	// Malformed signature, stale (-301s), future (+301s), wrong secret -> identical 401 body.
+	// Malformed signature, stale (-360s), future (+360s), wrong secret -> identical 401 body.
+	// Use a 60s margin beyond ±300s so wall-clock advancement across whole-second boundaries
+	// between capturing now and ServeHTTP cannot bring the offset back into the replay window.
 	badSigCases := []struct {
 		name string
 		hdr  string
 	}{
 		{name: "malformed", hdr: "not-a-valid-sig"},
-		{name: "stale timestamp (-301s)", hdr: trigger.SignScionV1(ep.Secret, now.Unix()-301, "", "", "", payload)},
-		{name: "future timestamp (+301s)", hdr: trigger.SignScionV1(ep.Secret, now.Unix()+301, "", "", "", payload)},
+		{name: "stale timestamp (-360s)", hdr: trigger.SignScionV1(ep.Secret, now.Unix()-360, "", "", "", payload)},
+		{name: "future timestamp (+360s)", hdr: trigger.SignScionV1(ep.Secret, now.Unix()+360, "", "", "", payload)},
 		{name: "wrong secret", hdr: trigger.SignScionV1("wrong-secret", now.Unix(), "", "", "", payload)},
 		{
 			name: "base64-decoded bytes key instead of ASCII secret string (rev 8.15)",
