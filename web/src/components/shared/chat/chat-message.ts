@@ -4859,7 +4859,7 @@ export class ScionChatMessage extends LitElement {
                           class="avatar${this.senderDeleted ? ' deleted' : ''}"
                           name=${this.senderName || this.agentSlug || this.sender || ''}
                           color-seed=${this.senderId || ''}
-                          avatar-url=${this.senderAvatarUrl || ''}
+                          avatar-url=${this.senderDeleted ? '' : this.senderAvatarUrl || ''}
                           size="32"
                         ></scion-chat-avatar>`
                       : html`<div

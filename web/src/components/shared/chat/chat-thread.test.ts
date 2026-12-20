@@ -11127,4 +11127,46 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
       expect(bobMsg.senderAvatarUrl).toBe('https://cdn.example.com/bob.png');
     });
   });
+
+  it('does not match an email-less member when a message has an empty sender or senderId', async () => {
+    apiFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          items: [
+            {
+              id: 'm-empty-sender',
+              msg: 'Message with empty sender',
+              sender: '',
+              senderId: '',
+              type: 'instruction',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+    } as unknown as Response);
+
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.conversationKey = 'group:test-empty-sender';
+    el.currentUserId = 'u-viewer';
+    el.members = [
+      {
+        id: 'u-no-email',
+        name: 'No Email User',
+        email: '',
+        avatarUrl: 'https://cdn.example.com/no-email.png',
+        kind: 'user',
+      },
+    ];
+    document.body.appendChild(el);
+
+    type MsgEl = HTMLElement & { senderAvatarUrl: string };
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-message').length).toBe(1);
+    });
+
+    const msgEl = el.shadowRoot!.querySelector<MsgEl>('#msg-m-empty-sender')!;
+    expect(msgEl.senderAvatarUrl).toBe('');
+  });
 });

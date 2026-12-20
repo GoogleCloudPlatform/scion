@@ -3116,7 +3116,7 @@ describe('scion-chat-message human sender avatar (ptone/scion#12218)', () => {
     expect(chatAvatar.shadowRoot!.querySelector('.avatar')?.textContent?.trim()).toBe('AA');
   });
 
-  it('preserves deleted-sender styling on human sender avatars', async () => {
+  it('preserves deleted-sender styling and suppresses profile image on deleted human senders', async () => {
     const el = await mount('Past message');
     el.fromAgent = true;
     el.senderIsAgent = false;
@@ -3132,6 +3132,9 @@ describe('scion-chat-message human sender avatar (ptone/scion#12218)', () => {
     expect(chatAvatar).not.toBeNull();
     expect(chatAvatar!.classList.contains('deleted')).toBe(true);
     expect(el.shadowRoot!.querySelector('.sender-name')?.classList.contains('deleted')).toBe(true);
+    await chatAvatar!.updateComplete;
+    expect(chatAvatar!.shadowRoot!.querySelector('img')).toBeNull();
+    expect(chatAvatar!.shadowRoot!.querySelector('.avatar')?.textContent?.trim()).toBe('AA');
   });
 
   it('does not use scion-chat-avatar or senderAvatarUrl for agent senders', async () => {
