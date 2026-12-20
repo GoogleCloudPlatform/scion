@@ -814,4 +814,90 @@ describe('VoiceController', () => {
     controller.destroyForTests();
     resetVoiceEventsStateForTests();
   });
+
+  it('keeps acquiringMic locked for activation #2 when cancelled activation #1 getUserMedia resolves or rejects late', async () => {
+    // Case A: activation #1 resolves late while activation #2 is still acquiring
+    {
+      const { controller, audio } = createHarness();
+      const resolvers: Array<(s: MediaStream) => void> = [];
+      let acquireCount = 0;
+      audio.acquireImpl = () => {
+        acquireCount++;
+        return new Promise<MediaStream>((resolve) => {
+          resolvers.push(resolve);
+        });
+      };
+
+      const p1 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(1);
+
+      // Cancel #1 while getUserMedia is pending, then start #2
+      controller.endPushToTalk('cancel', 'discard');
+      const p2 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+
+      // Activation #1 settles late -> stale stream stopped, acquiringMic stays true for #2
+      const staleStream1 = new FakeMediaStream(1);
+      resolvers[0](staleStream1 as unknown as MediaStream);
+      await p1;
+      expect(staleStream1.tracks[0].stop).toHaveBeenCalledTimes(1);
+
+      // Activation #3 must be blocked because #2 is still acquiring
+      const p3 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+      await p3;
+
+      // Activation #2 resolves and completes cleanly
+      const activeStream2 = new FakeMediaStream(1);
+      resolvers[1](activeStream2 as unknown as MediaStream);
+      await p2;
+      expect(controller.getState().micState).toBe('sending');
+      expect(activeStream2.tracks[0].stop).not.toHaveBeenCalled();
+
+      controller.endPushToTalk('release', 'commit');
+      expect(activeStream2.tracks[0].stop).toHaveBeenCalledTimes(1);
+      controller.destroyForTests();
+    }
+
+    // Case B: activation #1 rejects late while activation #2 is still acquiring
+    {
+      const { controller, audio } = createHarness();
+      const settled: Array<{
+        resolve: (s: MediaStream) => void;
+        reject: (err: unknown) => void;
+      }> = [];
+      let acquireCount = 0;
+      audio.acquireImpl = () => {
+        acquireCount++;
+        return new Promise<MediaStream>((resolve, reject) => {
+          settled.push({ resolve, reject });
+        });
+      };
+
+      const p1 = controller.beginPushToTalk();
+      controller.endPushToTalk('cancel', 'discard');
+      const p2 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+
+      // Activation #1 rejects late -> must NOT clear acquiringMic held by #2
+      settled[0].reject(new VoiceAudioError('permission_denied', 'late denial'));
+      await p1;
+      expect(controller.getState().error).toBeNull();
+
+      // Activation #3 is still blocked while #2 is pending
+      const p3 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+      await p3;
+
+      // Activation #2 resolves cleanly
+      const activeStream2 = new FakeMediaStream(1);
+      settled[1].resolve(activeStream2 as unknown as MediaStream);
+      await p2;
+      expect(controller.getState().micState).toBe('sending');
+
+      controller.endPushToTalk('release', 'commit');
+      controller.destroyForTests();
+    }
+    resetVoiceEventsStateForTests();
+  });
 });

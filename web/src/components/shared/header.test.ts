@@ -2584,4 +2584,59 @@ describe('Voice Mode global toolbar mic control (VM-3A-toolbar)', () => {
     btn.click();
     expect(mock.toggleTalk).not.toHaveBeenCalled();
   });
+
+  it('prevents capture when hub.voice_mode is disabled or mode changes while loadVoiceController() is pending', async () => {
+    // 1. Disabling hub.voice_mode in-tab while dynamic import is in flight
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    setVoicePreferences({ mode: 'toggle_talk' });
+    const mock1 = installMockVoiceModule();
+    let resolveImport1!: (mod: VoiceControllerModule) => void;
+    const pending1 = loadVoiceController(
+      () =>
+        new Promise<VoiceControllerModule>((resolve) => {
+          resolveImport1 = resolve;
+        })
+    );
+
+    const el1 = await mountHeader({ currentPath: '/chat' });
+    const host1 = (await getVoiceHost(el1))!;
+    host1.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!.click();
+
+    // Disable hub.voice_mode before dynamic import settles
+    setServerFlags({ [VOICE_MODE_FLAG]: false });
+    await el1.updateComplete;
+    resolveImport1(mock1.mockMod);
+    await pending1;
+    await Promise.resolve();
+    expect(mock1.toggleTalk).not.toHaveBeenCalled();
+
+    // 2. Changing activation mode while dynamic import is in flight
+    el1.remove();
+    resetVoiceLoaderForTests();
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    setVoicePreferences({ mode: 'toggle_talk' });
+
+    const mock2 = installMockVoiceModule();
+    let resolveImport2!: (mod: VoiceControllerModule) => void;
+    const pending2 = loadVoiceController(
+      () =>
+        new Promise<VoiceControllerModule>((resolve) => {
+          resolveImport2 = resolve;
+        })
+    );
+
+    const el2 = await mountHeader({ currentPath: '/chat' });
+    const host2 = (await getVoiceHost(el2))!;
+    host2.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn')!.click();
+
+    // Switch mode before dynamic import settles
+    setVoicePreferences({ mode: 'push_to_talk' });
+    resolveImport2(mock2.mockMod);
+    await pending2;
+    await Promise.resolve();
+    expect(mock2.toggleTalk).not.toHaveBeenCalled();
+    expect(mock2.beginPushToTalk).not.toHaveBeenCalled();
+  });
 });

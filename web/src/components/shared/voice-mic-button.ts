@@ -46,6 +46,7 @@ import {
   loadVoiceController,
 } from '../../client/voice-controller-loader.js';
 import { isInHiddenSubtree } from '../../client/view-mode-shortcuts.js';
+import { voiceModeEnabled } from '../../utils/feature-flags.js';
 
 export type VoiceDotState = 'disconnected' | 'connected' | 'capturing';
 
@@ -250,8 +251,10 @@ export class ScionVoiceMicButton extends LitElement {
   }
 
   override disconnectedCallback(): void {
-    // Cancels any held PTT safely without sending; active toggle-talk survives
-    // shell swaps and phoneChrome handoffs in the VoiceController singleton.
+    // Always invalidate any in-flight lazy-load activation and cancel held PTT
+    // safely without sending; active toggle-talk survives shell swaps and
+    // phoneChrome handoffs in the VoiceController singleton.
+    this.activationSeq++;
     this.cancelHeldPushToTalk();
     window.removeEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
@@ -270,6 +273,10 @@ export class ScionVoiceMicButton extends LitElement {
   };
 
   private readonly handleVoiceConfigChanged = (): void => {
+    this.activationSeq++;
+    if (getEffectiveVoiceMode() !== 'push_to_talk') {
+      this.cancelHeldPushToTalk();
+    }
     this.requestUpdate();
   };
 
@@ -335,7 +342,7 @@ export class ScionVoiceMicButton extends LitElement {
 
     if (mode === 'push_to_talk') {
       e.preventDefault();
-      if (e.repeat || this.keyHeld) return;
+      if (e.repeat || this.keyHeld || this.pttHeld) return;
       this.keyHeld = true;
       this.startPushToTalk();
       return;
@@ -387,7 +394,15 @@ export class ScionVoiceMicButton extends LitElement {
       return;
     }
     void loadVoiceController().then((loaded) => {
-      if (seq !== this.activationSeq) return;
+      if (
+        seq !== this.activationSeq ||
+        !this.isConnected ||
+        !this.canInteract() ||
+        !voiceModeEnabled() ||
+        getEffectiveVoiceMode() !== 'toggle_talk'
+      ) {
+        return;
+      }
       void loaded.getVoiceController().toggleTalk();
     });
   };
@@ -408,7 +423,16 @@ export class ScionVoiceMicButton extends LitElement {
       return;
     }
     void loadVoiceController().then((loaded) => {
-      if (seq !== this.activationSeq || !this.pttHeld) return;
+      if (
+        seq !== this.activationSeq ||
+        !this.pttHeld ||
+        !this.isConnected ||
+        !this.canInteract() ||
+        !voiceModeEnabled() ||
+        getEffectiveVoiceMode() !== 'push_to_talk'
+      ) {
+        return;
+      }
       void loaded.getVoiceController().beginPushToTalk();
     });
   }

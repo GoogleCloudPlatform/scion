@@ -314,8 +314,8 @@ export class VoiceController {
     try {
       stream = await this.audioEngine.acquireMicrophone();
     } catch (err) {
-      this.acquiringMic = false;
       if (token !== this.captureToken) return;
+      this.acquiringMic = false;
       const audioErr =
         err instanceof VoiceAudioError
           ? err
@@ -331,13 +331,15 @@ export class VoiceController {
       return;
     }
 
-    this.acquiringMic = false;
-
-    // Guard against cancellation/release/blur while getUserMedia was pending.
+    // Guard against cancellation/release/blur while getUserMedia was pending
+    // BEFORE clearing acquiringMic, so a stale callback cannot clear the lock
+    // held by a newer activation's in-flight getUserMedia.
     if (token !== this.captureToken) {
       this.audioEngine.stopMediaStream(stream);
       return;
     }
+
+    this.acquiringMic = false;
 
     this.activeStream = stream;
     this.attachTrackEndedListeners(stream, token);
@@ -847,14 +849,15 @@ export class VoiceController {
     const enabled = (event as CustomEvent<VoiceExperimentChangedDetail>).detail?.enabled;
     if (enabled === false) {
       const hadLocal = this.localListening;
+      const hadPlayback = this.playbackActive;
       this.localListening = false;
       this.stopCapture('transport_lost', 'discard');
-      if (this.playbackActive) {
+      if (hadPlayback) {
         this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
         this.playbackActive = false;
       }
       this.wsClient.close('client_exit', 'experiment_disabled');
-      if (hadLocal) {
+      if (hadLocal || hadPlayback) {
         this.notify();
       }
     }
