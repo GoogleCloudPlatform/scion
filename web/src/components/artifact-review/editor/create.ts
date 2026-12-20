@@ -35,18 +35,17 @@ import {
   serializerCtx,
 } from '@milkdown/core';
 import {
-  blockContainerTypes,
   hardbreakFilterNodes,
   hardbreakFilterPlugin,
-  remarkAddOrderInListPlugin,
-  remarkHtmlTransformer,
-  remarkInlineLinkPlugin,
-  remarkLineBreak,
-  remarkMarker,
-  remarkPreserveEmptyLinePlugin,
+  remarkPlugins as commonmarkRemarkPlugins,
   schema as commonmarkSchema,
 } from '@milkdown/preset-commonmark';
-import { autoInsertSpanPlugin, remarkGFMPlugin, schema as gfmSchema } from '@milkdown/preset-gfm';
+import {
+  autoInsertSpanPlugin,
+  remarkGFMPlugin,
+  remarkPlugins as gfmRemarkPlugins,
+  schema as gfmSchema,
+} from '@milkdown/preset-gfm';
 import type { MilkdownPlugin } from '@milkdown/ctx';
 import { ParserState } from '@milkdown/transformer';
 import type { MarkdownNode } from '@milkdown/transformer';
@@ -129,10 +128,13 @@ export interface CoreOptions {
 
 /**
  * The parts of the commonmark and gfm presets the editor uses: their
- * schemas and the Markdown parser and serializer plugins, so every
- * Markdown syntax reads and writes as in the presets. Left out, so the
- * editor chunk does not carry them: the presets' commands, keymaps, input
- * and paste rules (suggest mode refuses formatting, list and table
+ * schemas and their remark plugins (the presets' public remarkPlugins
+ * lists: the Markdown parser and serializer plugins), so every Markdown
+ * syntax reads and writes as in the presets, and the three ProseMirror
+ * plugins that change no document (hard break filters and the Safari IME
+ * span). Left out, so the editor chunk does not carry them: the presets'
+ * commands, keymaps, input and paste rules (suggest mode refuses
+ * formatting, list and table
  * commands; the review keymap in controller.ts handles their shortcuts),
  * and the preset plugins that change the document on their own (a view
  * update or an appended transaction), which in a review would be an edit
@@ -145,18 +147,12 @@ export interface CoreOptions {
  */
 export const PRESET_PARTS: MilkdownPlugin[] = [
   commonmarkSchema,
+  commonmarkRemarkPlugins,
   hardbreakFilterNodes,
   hardbreakFilterPlugin,
-  blockContainerTypes,
-  remarkAddOrderInListPlugin,
-  remarkInlineLinkPlugin,
-  remarkLineBreak,
-  remarkHtmlTransformer,
-  remarkMarker,
-  remarkPreserveEmptyLinePlugin,
   gfmSchema,
+  gfmRemarkPlugins,
   autoInsertSpanPlugin,
-  remarkGFMPlugin,
 ].flat();
 
 export async function createCore(opts: CoreOptions): Promise<Core> {
