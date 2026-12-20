@@ -15,14 +15,14 @@
  */
 
 /**
- * Push-to-talk Voice Mode page (<scion-page-voice>).
+ * Voice Mode conversation page (<scion-page-voice>).
  *
  * View-only subscriber to the app-shell VoiceController singleton:
- * - Native <button> push-to-talk control with pointer-capture and focused
- *   Space/Enter hold semantics (never <sl-button>, per ARIA rules).
- * - Exact visible mic states: Mic off, On device, Sending.
- * - Immediately cancels active capture on disconnect/blur/pointer-loss while
- *   preserving pending reply cards and dispatch receipts in the singleton.
+ * - Displays live voice status, pending reply cards, dispatch receipts,
+ *   live captions, and errors.
+ * - Microphone activation and connection status live in the single global
+ *   toolbar control (<scion-header> / narrow phoneChrome); unmounting this
+ *   view does not cancel an active toggle-talk turn.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
@@ -49,6 +49,8 @@ export class ScionPageVoice extends LitElement {
   private voiceState: VoiceControllerState = {
     micState: 'mic_off',
     connectionState: 'disconnected',
+    localListening: false,
+    activeTrigger: null,
     sessionId: null,
     epoch: 0,
     playbackActive: false,
@@ -59,8 +61,6 @@ export class ScionPageVoice extends LitElement {
   };
 
   private unsubscribe: (() => void) | null = null;
-  private activePointerId: number | null = null;
-  private keyHeld = false;
 
   static override styles = css`
     :host {
@@ -89,7 +89,6 @@ export class ScionPageVoice extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 0.75rem;
-      margin-bottom: 1rem;
     }
 
     .status-pills {
@@ -127,36 +126,6 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text-muted);
     }
 
-    .controls-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.75rem;
-    }
-
-    .ptt-button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      min-width: 13rem;
-      padding: 0.875rem 1.5rem;
-      border-radius: var(--scion-radius-full);
-      border: 2px solid var(--scion-primary);
-      background: var(--scion-primary);
-      color: var(--scion-surface);
-      font-size: 1rem;
-      font-weight: 600;
-      cursor: pointer;
-      user-select: none;
-      touch-action: none;
-    }
-
-    .ptt-button[aria-pressed='true'] {
-      border-color: var(--scion-danger-500);
-      background: var(--scion-danger-600);
-    }
-
     .secondary-button {
       display: inline-flex;
       align-items: center;
@@ -169,11 +138,6 @@ export class ScionPageVoice extends LitElement {
       font-size: 0.875rem;
       font-weight: 500;
       cursor: pointer;
-    }
-
-    .mic-off-button {
-      border-color: var(--scion-danger-500);
-      color: var(--scion-danger-600);
     }
 
     .hint-text {
@@ -285,74 +249,10 @@ export class ScionPageVoice extends LitElement {
   }
 
   override disconnectedCallback(): void {
-    this.activePointerId = null;
-    this.keyHeld = false;
-    this.activeController().cancelActiveInput('focus_lost');
     this.unsubscribe?.();
     this.unsubscribe = null;
     super.disconnectedCallback();
   }
-
-  private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (!e.isPrimary || e.button !== 0) return;
-    const target = e.currentTarget as HTMLButtonElement | null;
-    this.activePointerId = e.pointerId;
-    try {
-      target?.setPointerCapture?.(e.pointerId);
-    } catch {
-      // Ignore synthetic events without an active pointer ID.
-    }
-    void this.activeController().beginPushToTalk();
-  };
-
-  private readonly handlePointerUp = (e: PointerEvent): void => {
-    if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
-    this.activePointerId = null;
-    this.activeController().endPushToTalk('release', 'commit');
-  };
-
-  private readonly handlePointerCancel = (): void => {
-    this.activePointerId = null;
-    this.activeController().endPushToTalk('cancel', 'discard');
-  };
-
-  private readonly handleLostPointerCapture = (): void => {
-    if (this.activePointerId === null && this.voiceState.micState === 'mic_off') return;
-    this.activePointerId = null;
-    this.activeController().endPushToTalk('focus_lost', 'discard');
-  };
-
-  private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      if (this.keyHeld || this.voiceState.micState !== 'mic_off') {
-        e.preventDefault();
-        this.keyHeld = false;
-        this.activeController().endPushToTalk('cancel', 'discard');
-      }
-      return;
-    }
-    if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault();
-      if (e.repeat || this.keyHeld) return;
-      this.keyHeld = true;
-      void this.activeController().beginPushToTalk();
-    }
-  };
-
-  private readonly handleKeyUp = (e: KeyboardEvent): void => {
-    if (e.key === ' ' || e.key === 'Enter') {
-      if (!this.keyHeld && this.voiceState.micState === 'mic_off') return;
-      e.preventDefault();
-      this.keyHeld = false;
-      this.activeController().endPushToTalk('release', 'commit');
-    }
-  };
-
-  private readonly handlePttBlur = (): void => {
-    this.activePointerId = null;
-    this.keyHeld = false;
-    this.activeController().endPushToTalk('focus_lost', 'discard');
-  };
 
   private renderConnectionLabel(): string {
     switch (this.voiceState.connectionState) {
@@ -432,74 +332,29 @@ export class ScionPageVoice extends LitElement {
   }
 
   override render(): TemplateResult {
-    const { micState, connectionState, playbackActive, error, replyCards, receipts, captions } =
+    const { micState, connectionState, localListening, error, replyCards, receipts, captions } =
       this.voiceState;
-    const isCapturing = micState !== 'mic_off';
-    const showMicOff = isCapturing || playbackActive;
+    const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel = VOICE_MIC_STATE_LABELS[micState];
 
     return html`
       <div class="voice-layout">
-        <section class="voice-card" aria-label="Voice push-to-talk controls">
+        <section class="voice-card" aria-label="Voice status">
           <div class="status-bar">
             <div class="status-pills">
               <span class="state-pill" data-state=${micState} role="status" aria-live="polite">
-                <sl-icon name=${isCapturing ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
+                <sl-icon name=${isMicActive ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
                 ${stateLabel}
               </span>
               <span class="conn-pill" data-connection=${connectionState}>
                 ${this.renderConnectionLabel()}
               </span>
             </div>
-            ${connectionState === 'disconnected'
-              ? html`
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click=${(): void => {
-                      void this.activeController().connect();
-                    }}
-                  >
-                    Reconnect
-                  </button>
-                `
-              : nothing}
-          </div>
-
-          <div class="controls-row">
-            <button
-              type="button"
-              class="ptt-button"
-              aria-pressed=${isCapturing ? 'true' : 'false'}
-              @pointerdown=${this.handlePointerDown}
-              @pointerup=${this.handlePointerUp}
-              @pointercancel=${this.handlePointerCancel}
-              @lostpointercapture=${this.handleLostPointerCapture}
-              @keydown=${this.handleKeyDown}
-              @keyup=${this.handleKeyUp}
-              @blur=${this.handlePttBlur}
-            >
-              <sl-icon name="mic" aria-hidden="true"></sl-icon>
-              <span>${isCapturing ? 'Release to send' : 'Hold to talk'}</span>
-            </button>
-
-            ${showMicOff
-              ? html`
-                  <button
-                    type="button"
-                    class="secondary-button mic-off-button"
-                    @click=${(): void => this.activeController().micOff()}
-                  >
-                    <sl-icon name="mic-mute" aria-hidden="true"></sl-icon>
-                    <span>Mic off</span>
-                  </button>
-                `
-              : nothing}
           </div>
 
           <p class="hint-text">
-            Hold the button or press and hold Space / Enter while focused. Releasing sends your
-            utterance; Escape, blur, or switching tabs cancels capture immediately.
+            Use the microphone button in the top toolbar to talk from any view. Voice connects
+            automatically when you activate the microphone.
           </p>
         </section>
 
@@ -507,19 +362,6 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span>${error.message}</span>
-                ${error.recoverable && connectionState === 'disconnected'
-                  ? html`
-                      <button
-                        type="button"
-                        class="secondary-button"
-                        @click=${(): void => {
-                          void this.activeController().connect();
-                        }}
-                      >
-                        Reconnect
-                      </button>
-                    `
-                  : nothing}
               </div>
             `
           : nothing}

@@ -33,7 +33,20 @@ import {
   teardownVoiceControllerIfLoaded,
   type VoiceControllerModule,
 } from './voice-controller-loader.js';
-import { requestVoiceMicOff } from './voice-events.js';
+import {
+  getEffectiveVoiceMode,
+  getVoicePreferences,
+  publishVoiceExperimentChanged,
+  requestVoiceMicOff,
+  resetVoiceEventsStateForTests,
+  setVoiceCapabilities,
+  setVoicePreferences,
+} from './voice-events.js';
+import {
+  VOICE_MODE_FLAG,
+  resetServerFlagStateForTests,
+  setServerFlags,
+} from '../utils/feature-flags.js';
 
 class FakeMediaStreamTrack {
   stopped = false;
@@ -551,5 +564,340 @@ describe('VoiceController', () => {
     stream.tracks[0].dispatchEnded();
     expect(controller.getState().micState).toBe('mic_off');
     expect(stream.tracks[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('buffers pre-connect PCM frames while WS connect is in flight and flushes them in order after input.start', async () => {
+    const audio = new FakeAudioEngine();
+    let socket!: MockSocket;
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          socket = new MockSocket();
+          // Deliberately delay handshake so we can emit PCM frames pre-connect
+          return socket as unknown as WebSocket;
+        },
+      },
+    });
+
+    const pttPromise = controller.beginPushToTalk();
+    await vi.waitFor(() => {
+      expect(controller.getState().micState).toBe('on_device');
+      expect(audio.emitPcm).not.toBeNull();
+    });
+
+    // Emit 2 audio frames while WS handshake is still pending
+    audio.emitPcm!(new Uint8Array([1, 2, 3, 4]));
+    audio.emitPcm!(new Uint8Array([5, 6, 7, 8]));
+    expect(socket.sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(0);
+
+    // Complete handshake -> input.start is sent, then both buffered frames flush in order
+    socket.completeHandshake(1, 'vs_buf_1');
+    await pttPromise;
+
+    expect(controller.getState().micState).toBe('sending');
+    const jsonMsgs = socket.sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect(jsonMsgs.some((m) => m.type === 'input.start' && m.trigger === 'ptt')).toBe(true);
+    const binFrames = socket.sent.filter((m): m is ArrayBuffer => m instanceof ArrayBuffer);
+    expect(binFrames).toHaveLength(2);
+
+    controller.endPushToTalk('release', 'commit');
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('discards pre-connect buffer on late connect after release, sends no input.start, and allows next activation', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+
+    const firstAttempt = controller.beginPushToTalk();
+    await vi.waitFor(() => {
+      expect(controller.getState().micState).toBe('on_device');
+      expect(audio.emitPcm).not.toBeNull();
+    });
+
+    audio.emitPcm!(new Uint8Array([9, 9, 9, 9]));
+
+    // User releases BEFORE WS handshake completes
+    controller.endPushToTalk('release', 'commit');
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+
+    // Late WS handshake resolves after release
+    sockets[0].completeHandshake(1, 'vs_late_1');
+    await firstAttempt;
+
+    expect(controller.getState().micState).toBe('mic_off');
+    const sentTypes = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => (JSON.parse(s) as { type: string }).type);
+    expect(sentTypes).not.toContain('input.start');
+    expect(sockets[0].sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(0);
+
+    // Next activation works cleanly
+    await controller.beginPushToTalk();
+    expect(controller.getState().micState).toBe('sending');
+    const sentAfterNext = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => (JSON.parse(s) as { type: string }).type);
+    expect(sentAfterNext).toContain('input.start');
+
+    controller.endPushToTalk('release', 'commit');
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('discards buffered frames on WS connection error without dispatching input.start', async () => {
+    const audio = new FakeAudioEngine();
+    let socket!: MockSocket;
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          socket = new MockSocket();
+          return socket as unknown as WebSocket;
+        },
+      },
+    });
+
+    const p = controller.beginPushToTalk();
+    await vi.waitFor(() => {
+      expect(controller.getState().micState).toBe('on_device');
+      expect(audio.emitPcm).not.toBeNull();
+    });
+    audio.emitPcm!(new Uint8Array([1, 1, 1, 1]));
+
+    socket.close(1006, '');
+    await p;
+
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().error?.kind).toBe('transport');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    expect(socket.sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(0);
+
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('supports toggle-talk with trigger=toggle, survives window blur, sends live pathname, and commits on second toggle', async () => {
+    setVoicePreferences({ mode: 'toggle_talk' });
+    const { controller, audio, sockets } = createHarness();
+
+    await controller.toggleTalk();
+    expect(controller.getState().micState).toBe('sending');
+    expect(controller.getState().activeTrigger).toBe('toggle');
+
+    const startMsg = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === 'input.start');
+    expect(startMsg?.trigger).toBe('toggle');
+
+    const activityMsg = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === 'activity.update');
+    expect(activityMsg?.active_view).toBe(window.location.pathname);
+
+    // Window blur must NOT cancel an active toggle-talk turn
+    window.dispatchEvent(new Event('blur'));
+    expect(controller.getState().micState).toBe('sending');
+
+    // Second toggle commits and releases the mic
+    await controller.toggleTalk();
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    const endMsg = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === 'input.end');
+    expect(endMsg?.disposition).toBe('commit');
+    expect(endMsg?.reason).toBe('stop');
+
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('stops capture & local listening without auto-restart on mode change, 4404 close, and runtime Hub disable', async () => {
+    resetServerFlagStateForTests();
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    setVoicePreferences({ mode: 'toggle_talk' });
+
+    const { controller, audio, sockets } = createHarness();
+    await controller.toggleTalk();
+    controller.setLocalListening(true);
+    expect(controller.getState().micState).toBe('sending');
+    expect(controller.getState().localListening).toBe(true);
+
+    // 1. Mode change stops capture & local listening, discards input, never auto-restarts
+    setVoicePreferences({ mode: 'push_to_talk' });
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().localListening).toBe(false);
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    expect(audio.streamsCreated).toHaveLength(1);
+
+    // 2. Runtime Hub disable via setServerFlags -> VOICE_EXPERIMENT_CHANGED_EVENT
+    await controller.beginPushToTalk();
+    controller.setLocalListening(true);
+    expect(controller.getState().micState).toBe('sending');
+
+    setServerFlags({ [VOICE_MODE_FLAG]: false });
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().localListening).toBe(false);
+    expect(controller.getState().connectionState).toBe('disconnected');
+    expect(audio.streamsCreated[1].tracks[0].stop).toHaveBeenCalledTimes(1);
+
+    // 3. Direct VOICE_EXPERIMENT_CHANGED_EVENT and 4404 WS close
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    await controller.beginPushToTalk();
+    sockets.at(-1)!.close(4404, 'experiment_disabled');
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().error?.recoverable).toBe(false);
+
+    publishVoiceExperimentChanged(false);
+    expect(controller.getState().micState).toBe('mic_off');
+
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+    resetServerFlagStateForTests();
+  });
+
+  it('returns null from getEffectiveVoiceMode for unavailable saved mode, blocks capture, and never opens mic when capability is restored', async () => {
+    resetVoiceEventsStateForTests();
+    // Absent preferences default to push_to_talk
+    expect(getEffectiveVoiceMode()).toBe('push_to_talk');
+
+    // Stored hotword mode when hotwordAvailable is false -> null, preserves saved choice & phrases
+    setVoicePreferences({ mode: 'hotword', hotwordPhrases: ['hey scion'] });
+    expect(getVoicePreferences().mode).toBe('hotword');
+    expect(getVoicePreferences().hotwordPhrases).toEqual(['hey scion']);
+    expect(getEffectiveVoiceMode()).toBeNull();
+
+    const { controller, audio } = createHarness();
+    await controller.beginPushToTalk();
+    await controller.toggleTalk();
+    expect(audio.streamsCreated).toHaveLength(0);
+    expect(controller.getState().micState).toBe('mic_off');
+
+    // Saved toggle_talk when toggleTalkAvailable is false -> null, blocks activation
+    setVoicePreferences({ mode: 'toggle_talk' });
+    setVoiceCapabilities({ toggleTalkAvailable: false });
+    expect(getEffectiveVoiceMode()).toBeNull();
+    await controller.toggleTalk();
+    expect(audio.streamsCreated).toHaveLength(0);
+
+    // Restoring capabilities updates availability without opening the mic
+    setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
+    expect(getEffectiveVoiceMode()).toBe('toggle_talk');
+    expect(audio.streamsCreated).toHaveLength(0);
+    expect(controller.getState().micState).toBe('mic_off');
+
+    setVoicePreferences({ mode: 'hotword' });
+    expect(getEffectiveVoiceMode()).toBe('hotword');
+    expect(audio.streamsCreated).toHaveLength(0);
+
+    controller.destroyForTests();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('keeps acquiringMic locked for activation #2 when cancelled activation #1 getUserMedia resolves or rejects late', async () => {
+    // Case A: activation #1 resolves late while activation #2 is still acquiring
+    {
+      const { controller, audio } = createHarness();
+      const resolvers: Array<(s: MediaStream) => void> = [];
+      let acquireCount = 0;
+      audio.acquireImpl = () => {
+        acquireCount++;
+        return new Promise<MediaStream>((resolve) => {
+          resolvers.push(resolve);
+        });
+      };
+
+      const p1 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(1);
+
+      // Cancel #1 while getUserMedia is pending, then start #2
+      controller.endPushToTalk('cancel', 'discard');
+      const p2 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+
+      // Activation #1 settles late -> stale stream stopped, acquiringMic stays true for #2
+      const staleStream1 = new FakeMediaStream(1);
+      resolvers[0](staleStream1 as unknown as MediaStream);
+      await p1;
+      expect(staleStream1.tracks[0].stop).toHaveBeenCalledTimes(1);
+
+      // Activation #3 must be blocked because #2 is still acquiring
+      const p3 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+      await p3;
+
+      // Activation #2 resolves and completes cleanly
+      const activeStream2 = new FakeMediaStream(1);
+      resolvers[1](activeStream2 as unknown as MediaStream);
+      await p2;
+      expect(controller.getState().micState).toBe('sending');
+      expect(activeStream2.tracks[0].stop).not.toHaveBeenCalled();
+
+      controller.endPushToTalk('release', 'commit');
+      expect(activeStream2.tracks[0].stop).toHaveBeenCalledTimes(1);
+      controller.destroyForTests();
+    }
+
+    // Case B: activation #1 rejects late while activation #2 is still acquiring
+    {
+      const { controller, audio } = createHarness();
+      const settled: Array<{
+        resolve: (s: MediaStream) => void;
+        reject: (err: unknown) => void;
+      }> = [];
+      let acquireCount = 0;
+      audio.acquireImpl = () => {
+        acquireCount++;
+        return new Promise<MediaStream>((resolve, reject) => {
+          settled.push({ resolve, reject });
+        });
+      };
+
+      const p1 = controller.beginPushToTalk();
+      controller.endPushToTalk('cancel', 'discard');
+      const p2 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+
+      // Activation #1 rejects late -> must NOT clear acquiringMic held by #2
+      settled[0].reject(new VoiceAudioError('permission_denied', 'late denial'));
+      await p1;
+      expect(controller.getState().error).toBeNull();
+
+      // Activation #3 is still blocked while #2 is pending
+      const p3 = controller.beginPushToTalk();
+      expect(acquireCount).toBe(2);
+      await p3;
+
+      // Activation #2 resolves cleanly
+      const activeStream2 = new FakeMediaStream(1);
+      settled[1].resolve(activeStream2 as unknown as MediaStream);
+      await p2;
+      expect(controller.getState().micState).toBe('sending');
+
+      controller.endPushToTalk('release', 'commit');
+      controller.destroyForTests();
+    }
+    resetVoiceEventsStateForTests();
   });
 });

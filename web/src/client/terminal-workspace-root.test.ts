@@ -45,6 +45,24 @@ import {
   TERMINALS_OPEN_ELSEWHERE_STATUS,
 } from './terminal-palette-open.js';
 import { requestUrl } from './__fixtures__/request-url.js';
+import {
+  VOICE_MODE_FLAG,
+  resetServerFlagStateForTests,
+  setServerFlags,
+} from '../utils/feature-flags.js';
+import {
+  publishVoiceChromeSnapshot,
+  resetVoiceEventsStateForTests,
+  setVoicePreferences,
+} from './voice-events.js';
+import {
+  loadVoiceController,
+  resetVoiceLoaderForTests,
+  type VoiceControllerModule,
+} from './voice-controller-loader.js';
+import '../components/shared/voice-mic-button.js';
+import type { ScionVoiceMicButton } from '../components/shared/voice-mic-button.js';
+import type { ScionHeader } from '../components/shared/header.js';
 
 // Mock terminal-pane custom element before importing workspace root
 vi.mock('@xterm/xterm', () => ({
@@ -583,6 +601,146 @@ describe('the phone drawer', () => {
     expect(esc.defaultPrevented).toBe(true);
     expect(placeMenu.hidden).toBe(true);
     expect(root.element.dataset.phoneDrawer).toBe('open');
+  });
+
+  it('hands off a single mutually exclusive voice mic control between phoneChrome and <scion-header> across drawer open/close, keyboard, resize, and cancels held PTT safely', async () => {
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    resetVoiceEventsStateForTests();
+    resetVoiceLoaderForTests();
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+
+    const beginPushToTalk = vi.fn(() => Promise.resolve());
+    const endPushToTalk = vi.fn();
+    const toggleTalk = vi.fn(() => Promise.resolve());
+    const mockMod = {
+      getVoiceController: () => ({
+        beginPushToTalk,
+        endPushToTalk,
+        toggleTalk,
+        cancelActiveInput: vi.fn(),
+        micOff: vi.fn(),
+      }),
+      teardownVoiceController: vi.fn(),
+    } as unknown as VoiceControllerModule;
+    await loadVoiceController(() => Promise.resolve(mockMod));
+
+    // Controllable narrow/wide media query mock so we can resize across the phone breakpoint
+    let narrow = true;
+    const listeners: Array<() => void> = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          get matches() {
+            return query.includes('max-width') ? narrow : false;
+          },
+          media: query,
+          addEventListener: (_e: string, cb: () => void) => listeners.push(cb),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList
+    );
+
+    try {
+      const pane = await mount();
+      const hdr = header() as ScionHeader;
+      await hdr.updateComplete;
+      await pane.updateComplete;
+
+      const headerMic = async () => {
+        await hdr.updateComplete;
+        const host = hdr.shadowRoot!.querySelector<ScionVoiceMicButton>('scion-voice-mic-button');
+        if (!host) return null;
+        await host.updateComplete;
+        return host.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn');
+      };
+      const paneMic = async () => {
+        await pane.updateComplete;
+        const host = pane.shadowRoot!.querySelector<ScionVoiceMicButton>('scion-voice-mic-button');
+        if (!host) return null;
+        await host.updateComplete;
+        return host.shadowRoot!.querySelector<HTMLButtonElement>('.voice-mic-btn');
+      };
+
+      // 1. Narrow viewport with pane open, drawer closed -> pane owns single mic control
+      expect(pane.voiceControlActive).toBe(true);
+      expect(hdr.suppressVoiceControl).toBe(true);
+      expect(await paneMic()).not.toBeNull();
+      expect(await headerMic()).toBeNull();
+
+      // 2. Typing in terminal helper textarea never triggers mic
+      const helper = document.createElement('textarea');
+      pane.shadowRoot!.append(helper);
+      helper.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      helper.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(beginPushToTalk).not.toHaveBeenCalled();
+      expect(toggleTalk).not.toHaveBeenCalled();
+      helper.remove();
+
+      // 3. Held PTT on phoneChrome cancels safely without sending when drawer opens (handoff)
+      (await paneMic())!.dispatchEvent(
+        new PointerEvent('pointerdown', { isPrimary: true, button: 0, pointerId: 1, bubbles: true })
+      );
+      expect(beginPushToTalk).toHaveBeenCalledTimes(1);
+
+      toggle(pane); // open drawer -> pane area becomes inert, hand off to header
+      await hdr.updateComplete;
+      await pane.updateComplete;
+      expect(endPushToTalk).toHaveBeenCalledWith('focus_lost', 'discard');
+      expect(pane.voiceControlActive).toBe(false);
+      expect(hdr.suppressVoiceControl).toBe(false);
+      expect(await paneMic()).toBeNull();
+      expect(await headerMic()).not.toBeNull();
+
+      // 4. Active toggle-talk stays visible & stoppable across drawer close, virtual keyboard, and resize across 768px
+      setVoicePreferences({ mode: 'toggle_talk' });
+      (await headerMic())!.click();
+      expect(toggleTalk).toHaveBeenCalledTimes(1);
+      publishVoiceChromeSnapshot({
+        micState: 'sending',
+        connectionState: 'connected',
+        localListening: false,
+        pendingReplyCount: 0,
+        playbackActive: false,
+        errorMessage: null,
+      });
+
+      // Close drawer -> hands back to pane phoneChrome; toggle-talk stays active & stoppable
+      toggle(pane);
+      await hdr.updateComplete;
+      await pane.updateComplete;
+      expect(await headerMic()).toBeNull();
+      const reopenedPaneMic = await paneMic();
+      expect(reopenedPaneMic).not.toBeNull();
+      expect(reopenedPaneMic!.getAttribute('aria-pressed')).toBe('true');
+
+      // Virtual keyboard open on phone keeps pane phoneChrome mic visible and operable
+      document.documentElement.dataset.keyboard = 'open';
+      expect(await paneMic()).not.toBeNull();
+      expect((await paneMic())!.getAttribute('aria-pressed')).toBe('true');
+      delete document.documentElement.dataset.keyboard;
+
+      // Resize across 768px to wide -> hands back to header; toggle-talk still active & stoppable
+      narrow = false;
+      for (const cb of listeners) cb();
+      (root as unknown as { refresh(): void }).refresh();
+      await flush();
+      await hdr.updateComplete;
+      await pane.updateComplete;
+      expect(await paneMic()).toBeNull();
+      const wideHeaderMic = await headerMic();
+      expect(wideHeaderMic).not.toBeNull();
+      expect(wideHeaderMic!.getAttribute('aria-pressed')).toBe('true');
+
+      // Stopping toggle-talk from the wide header works
+      wideHeaderMic!.click();
+      expect(toggleTalk).toHaveBeenCalledTimes(2);
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+      delete window.__SCION_FEATURES__;
+      resetVoiceEventsStateForTests();
+      resetVoiceLoaderForTests();
+      resetServerFlagStateForTests();
+    }
   });
 
   it('refresh() keeps an open place menu open on wide viewports', async () => {

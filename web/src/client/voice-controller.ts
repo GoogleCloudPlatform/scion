@@ -17,15 +17,22 @@
 /**
  * App-shell singleton Voice Mode capture controller.
  *
- * Survives <scion-app> <-> <scion-chat-shell> DOM teardown so pending reply
+ * Survives <scion-app> <-> <scion-chat-shell> <-> <scion-profile-shell> <->
+ * #terminal-workspace DOM teardown so active toggle-talk turns, pending reply
  * cards, dispatch receipts, captions, and active playback persist across views,
- * while immediately releasing all MediaStreamTracks on every stop/cancel/blur/
- * visibility/pointer-loss/disconnect trigger.
+ * while immediately releasing all MediaStreamTracks on every stop/cancel/
+ * mode-change/permission-loss/Hub-disable/account-teardown trigger.
  */
 
 import {
+  VOICE_CAPABILITIES_CHANGED_EVENT,
+  VOICE_EXPERIMENT_CHANGED_EVENT,
+  VOICE_PREFERENCES_CHANGED_EVENT,
   VOICE_REQUEST_MIC_OFF_EVENT,
+  getEffectiveVoiceMode,
   publishVoiceChromeSnapshot,
+  type VoiceConnectionState,
+  type VoiceExperimentChangedDetail,
   type VoiceMicState,
 } from './voice-events.js';
 import {
@@ -41,7 +48,6 @@ import {
 import {
   VoiceWSClient,
   type VoiceCloseInfo,
-  type VoiceConnectionState,
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
 import type {
@@ -49,6 +55,7 @@ import type {
   CaptionUpdateMessage,
   InputDisposition,
   InputEndReason,
+  InputTrigger,
   PlaybackCursor,
   PlaybackEndMessage,
   PlaybackStartMessage,
@@ -81,6 +88,8 @@ export interface VoiceCaptionEntry {
 export interface VoiceControllerState {
   readonly micState: VoiceMicState;
   readonly connectionState: VoiceConnectionState;
+  readonly localListening: boolean;
+  readonly activeTrigger: InputTrigger | null;
   readonly sessionId: string | null;
   readonly epoch: number;
   readonly playbackActive: boolean;
@@ -99,6 +108,8 @@ export interface VoiceControllerOptions {
 
 const MAX_CAPTIONS = 30;
 const MAX_RECEIPTS = 30;
+/** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
+const MAX_PRECONNECT_FRAMES = 250;
 
 export class VoiceController {
   private readonly audioEngine: VoiceAudioEngine;
@@ -107,6 +118,8 @@ export class VoiceController {
 
   private micState: VoiceMicState = 'mic_off';
   private connectionState: VoiceConnectionState = 'disconnected';
+  private localListening = false;
+  private activeTrigger: InputTrigger | null = null;
   private playbackActive = false;
   private error: VoiceErrorBanner | null = null;
 
@@ -121,6 +134,7 @@ export class VoiceController {
   private activeStream: MediaStream | null = null;
   private detachTrackEndedListeners: Array<() => void> = [];
   private activeCaptureSession: VoiceAudioCaptureSession | null = null;
+  private preConnectBuffer: Uint8Array[] = [];
   private activeUtteranceId: string | null = null;
   private activeInputStreamId = 0;
   private nextStreamId = 1;
@@ -174,6 +188,8 @@ export class VoiceController {
     return {
       micState: this.micState,
       connectionState: this.connectionState,
+      localListening: this.localListening,
+      activeTrigger: this.activeTrigger,
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
@@ -215,15 +231,82 @@ export class VoiceController {
    * or focused button Space/Enter). Transitions Mic off -> On device -> Sending.
    */
   async beginPushToTalk(): Promise<void> {
+    await this.beginCapture('ptt');
+  }
+
+  /** Ends an active push-to-talk hold with an explicit commit or discard disposition. */
+  endPushToTalk(reason: InputEndReason, disposition: InputDisposition): void {
+    this.stopCapture(reason, disposition);
+  }
+
+  /** Starts toggle-talk capture after explicit user activation. */
+  async beginToggleTalk(): Promise<void> {
+    await this.beginCapture('toggle');
+  }
+
+  /** Ends an active toggle-talk turn with an explicit commit or discard disposition. */
+  endToggleTalk(reason: InputEndReason = 'stop', disposition: InputDisposition = 'commit'): void {
+    this.stopCapture(reason, disposition);
+  }
+
+  /**
+   * Toggles voice capture on or off.
+   * - When idle, starts toggle-talk capture (auto-connecting with pre-connect audio buffer).
+   * - When active and sending a toggle turn, stops and commits.
+   * - When still connecting / acquiring mic, cancels and discards incomplete input.
+   */
+  async toggleTalk(): Promise<void> {
+    if (this.micState !== 'mic_off' || this.acquiringMic) {
+      if (this.activeTrigger === 'toggle' && this.inputStartSent) {
+        this.stopCapture('stop', 'commit');
+      } else {
+        this.stopCapture('cancel', 'discard');
+      }
+      return;
+    }
+    await this.beginToggleTalk();
+  }
+
+  /**
+   * Updates the local hotword listening flag (VM-3C seam).
+   * Never opens the microphone on its own.
+   */
+  setLocalListening(active: boolean): void {
+    if (this.localListening === active) return;
+    this.localListening = active;
+    this.notify();
+  }
+
+  /** Cancels any active capture (e.g. blur, visibility loss, Escape). */
+  cancelActiveInput(reason: InputEndReason = 'focus_lost'): void {
+    this.stopCapture(reason, 'discard');
+  }
+
+  /** Explicit Mic off action: stops capture & local listening while preserving pending replies/cards. */
+  micOff(): void {
+    const hadLocal = this.localListening;
+    this.localListening = false;
+    this.stopCapture('stop', 'discard');
+    if (this.playbackActive) {
+      this.interruptPlayback('mic_off');
+    } else if (hadLocal) {
+      this.notify();
+    }
+  }
+
+  private async beginCapture(trigger: InputTrigger): Promise<void> {
+    // Block activation when the saved mode is currently unavailable (e.g. hotword without detector).
+    if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
 
     const token = ++this.captureToken;
     this.error = null;
     this.acquiringMic = true;
+    this.activeTrigger = trigger;
 
-    // Barge-in: flush active playback immediately when the user presses PTT.
+    // Barge-in: flush active playback immediately on user activation.
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
-      this.interruptPlayback('user_ptt_barge_in');
+      this.interruptPlayback(trigger === 'toggle' ? 'user_toggle_barge_in' : 'user_ptt_barge_in');
     }
 
     // 1. Acquire microphone locally first -> On device (no outbound frames yet).
@@ -231,8 +314,8 @@ export class VoiceController {
     try {
       stream = await this.audioEngine.acquireMicrophone();
     } catch (err) {
-      this.acquiringMic = false;
       if (token !== this.captureToken) return;
+      this.acquiringMic = false;
       const audioErr =
         err instanceof VoiceAudioError
           ? err
@@ -242,78 +325,72 @@ export class VoiceController {
         message: audioErr.message,
         recoverable: true,
       };
+      this.activeTrigger = null;
       this.micState = 'mic_off';
       this.notify();
       return;
     }
 
-    this.acquiringMic = false;
-
-    // Guard against cancellation/release/blur while getUserMedia was pending.
+    // Guard against cancellation/release/blur while getUserMedia was pending
+    // BEFORE clearing acquiringMic, so a stale callback cannot clear the lock
+    // held by a newer activation's in-flight getUserMedia.
     if (token !== this.captureToken) {
       this.audioEngine.stopMediaStream(stream);
       return;
     }
+
+    this.acquiringMic = false;
 
     this.activeStream = stream;
     this.attachTrackEndedListeners(stream, token);
     this.micState = 'on_device';
     this.notify();
 
-    // 2. Ensure WebSocket session is connected and ready.
+    // 2. Start capture worklet (buffering into bounded local PCM ring buffer)
+    //    concurrently with wsClient.connect() so the start of speech is preserved
+    //    while connection setup is in flight.
+    const preConnectBuffer: Uint8Array[] = [];
+    this.preConnectBuffer = preConnectBuffer;
+
+    const connectPromise = this.wsClient.connect(this.buildPlaybackCursor());
+    // Prevent unhandled rejections if worklet fails or capture is cancelled before connect settles.
+    connectPromise.catch(() => {});
+
+    let captureSession: VoiceAudioCaptureSession;
     try {
-      await this.wsClient.connect(this.buildPlaybackCursor());
-    } catch (err) {
-      if (token !== this.captureToken) {
-        this.audioEngine.stopMediaStream(stream);
-        return;
-      }
-      this.stopCapture('transport_lost', 'discard');
-      if (!this.error) {
-        this.error = {
-          kind: 'transport',
-          message: err instanceof Error ? err.message : 'Voice connection unavailable.',
-          recoverable: true,
-        };
-        this.notify();
-      }
-      return;
-    }
-
-    if (token !== this.captureToken) {
-      this.audioEngine.stopMediaStream(stream);
-      return;
-    }
-
-    // 3. Start same-origin AudioWorklet capture and send input.start -> Sending.
-    const utteranceId = `utt_${Date.now().toString(36)}_${this.nextUtteranceCounter++}`;
-    const streamId = this.nextStreamId++;
-    this.activeUtteranceId = utteranceId;
-    this.activeInputStreamId = streamId;
-    this.inputSequence = 0;
-    this.inputStartSent = false;
-
-    try {
-      const captureSession = await this.audioEngine.startCaptureWorklet(
+      captureSession = await this.audioEngine.startCaptureWorklet(
         stream,
         this.wsClient.audioFormat,
         (pcm) => {
-          // Drop any frame if capture was cancelled or transport closed.
-          if (token !== this.captureToken || this.micState !== 'sending') return;
-          const sent = this.wsClient.sendInputFrame(streamId, this.inputSequence++, pcm, false);
-          if (!sent) {
-            this.stopCapture('transport_lost', 'discard');
+          if (token !== this.captureToken) return;
+          if (this.micState === 'sending' && this.inputStartSent) {
+            const sent = this.wsClient.sendInputFrame(
+              this.activeInputStreamId,
+              this.inputSequence++,
+              pcm,
+              false
+            );
+            if (!sent) {
+              this.stopCapture('transport_lost', 'discard');
+            }
+          } else if (this.micState === 'on_device') {
+            if (preConnectBuffer.length >= MAX_PRECONNECT_FRAMES) {
+              preConnectBuffer.shift();
+            }
+            preConnectBuffer.push(pcm.slice());
           }
         }
       );
 
       if (token !== this.captureToken) {
         captureSession.stop();
+        preConnectBuffer.length = 0;
         return;
       }
 
       this.activeCaptureSession = captureSession;
     } catch (err) {
+      preConnectBuffer.length = 0;
       if (token !== this.captureToken) {
         this.audioEngine.stopMediaStream(stream);
         return;
@@ -328,49 +405,81 @@ export class VoiceController {
       return;
     }
 
-    const started = this.wsClient.sendInputStart(utteranceId, streamId);
+    // 3. Await WebSocket session ready.
+    try {
+      await connectPromise;
+    } catch (err) {
+      preConnectBuffer.length = 0;
+      if (token !== this.captureToken) {
+        return;
+      }
+      this.stopCapture('transport_lost', 'discard');
+      if (!this.error) {
+        this.error = {
+          kind: 'transport',
+          message: err instanceof Error ? err.message : 'Voice connection unavailable.',
+          recoverable: true,
+        };
+        this.notify();
+      }
+      return;
+    }
+
+    // Guard against release/cancel while WS connect was in flight.
+    if (token !== this.captureToken) {
+      preConnectBuffer.length = 0;
+      return;
+    }
+
+    // 4. Send input.start with the active trigger, flush pre-connect buffer, and enter Sending.
+    const utteranceId = `utt_${Date.now().toString(36)}_${this.nextUtteranceCounter++}`;
+    const streamId = this.nextStreamId++;
+    this.activeUtteranceId = utteranceId;
+    this.activeInputStreamId = streamId;
+    this.inputSequence = 0;
+    this.inputStartSent = false;
+
+    const started = this.wsClient.sendInputStart(utteranceId, streamId, trigger);
     if (!started) {
+      preConnectBuffer.length = 0;
       this.stopCapture('transport_lost', 'discard');
       return;
     }
+
     this.inputStartSent = true;
     this.micState = 'sending';
-    this.wsClient.sendActivityUpdate('talking', 'sending', '/voice');
+
+    const buffered = preConnectBuffer.splice(0, preConnectBuffer.length);
+    for (const frame of buffered) {
+      if (token !== this.captureToken) return;
+      const sent = this.wsClient.sendInputFrame(streamId, this.inputSequence++, frame, false);
+      if (!sent) {
+        this.stopCapture('transport_lost', 'discard');
+        return;
+      }
+    }
+
+    this.wsClient.sendActivityUpdate('talking', 'sending', this.currentRoutePath());
     this.notify();
   }
 
-  /** Ends an active push-to-talk hold with an explicit commit or discard disposition. */
-  endPushToTalk(reason: InputEndReason, disposition: InputDisposition): void {
-    this.stopCapture(reason, disposition);
-  }
-
-  /** Cancels any active capture (e.g. view unmount, blur, visibility loss). */
-  cancelActiveInput(reason: InputEndReason = 'focus_lost'): void {
-    this.stopCapture(reason, 'discard');
-  }
-
-  /** Explicit Mic off action: stops capture immediately while preserving pending replies/cards. */
-  micOff(): void {
-    this.stopCapture('stop', 'discard');
-    if (this.playbackActive) {
-      this.interruptPlayback('mic_off');
-    }
-  }
-
   /**
-   * Single idempotent teardown path for all 12 stop/cancel/interrupt triggers.
-   * Synchronously transitions micState -> mic_off and releases all MediaStreamTracks.
+   * Single idempotent teardown path for all stop/cancel/interrupt triggers.
+   * Synchronously transitions micState -> mic_off, discards any pre-connect
+   * buffered audio, and releases all MediaStreamTracks.
    */
   stopCapture(reason: InputEndReason, disposition: InputDisposition): void {
     const hadActivity =
       this.micState !== 'mic_off' ||
+      this.acquiringMic ||
       this.activeCaptureSession !== null ||
       this.activeStream !== null;
 
-    // Advance token first so any in-flight getUserMedia/worklet promise discards its stream.
+    // Advance token first so any in-flight getUserMedia/worklet/connect promise discards its work.
     this.captureToken++;
     this.acquiringMic = false;
     this.clearTrackEndedListeners();
+    this.preConnectBuffer.length = 0;
 
     const captureSession = this.activeCaptureSession;
     const stream = this.activeStream;
@@ -384,6 +493,7 @@ export class VoiceController {
     this.activeInputStreamId = 0;
     this.inputSequence = 0;
     this.inputStartSent = false;
+    this.activeTrigger = null;
     this.micState = 'mic_off';
 
     // Immediately stop every MediaStreamTrack and disconnect worklet nodes.
@@ -397,7 +507,7 @@ export class VoiceController {
     if (inputStarted && utteranceId && streamId >= 1 && reason !== 'transport_lost') {
       const effectiveDisposition: InputDisposition = reason === 'cancel' ? 'discard' : disposition;
       this.wsClient.sendInputEnd(utteranceId, streamId, effectiveDisposition, reason);
-      this.wsClient.sendActivityUpdate('active', 'mic_off');
+      this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
     }
 
     if (hadActivity) {
@@ -432,6 +542,7 @@ export class VoiceController {
 
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
+    this.localListening = false;
     this.stopCapture('stop', 'discard');
     this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
     this.playbackActive = false;
@@ -462,6 +573,13 @@ export class VoiceController {
   destroyForTests(): void {
     this.teardown('account_teardown');
     this.detachGlobalListeners();
+  }
+
+  private currentRoutePath(): string {
+    if (typeof window !== 'undefined' && window.location?.pathname) {
+      return window.location.pathname;
+    }
+    return '/voice';
   }
 
   private interruptPlayback(reason: string): void {
@@ -626,8 +744,9 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
-    // Transport loss stops capture immediately, discards outbound audio,
-    // preserves pending replies/cards, and requires explicit reactivation.
+    // Transport loss stops capture & local listening immediately, discards
+    // outbound audio, preserves pending replies/cards, and never auto-restarts.
+    this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
     if (this.playbackActive) {
       this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
@@ -664,8 +783,11 @@ export class VoiceController {
     const snapshot = this.getState();
     publishVoiceChromeSnapshot({
       micState: snapshot.micState,
+      connectionState: snapshot.connectionState,
+      localListening: snapshot.localListening,
       pendingReplyCount: snapshot.replyCards.length,
       playbackActive: snapshot.playbackActive,
+      errorMessage: snapshot.error?.message ?? null,
     });
     for (const listener of this.listeners) {
       listener(snapshot);
@@ -673,14 +795,15 @@ export class VoiceController {
   }
 
   private readonly handleWindowBlur = (): void => {
-    if (this.micState !== 'mic_off') {
+    // Hold-to-talk cancels on blur; active toggle-talk survives focus changes.
+    if ((this.micState !== 'mic_off' || this.acquiringMic) && this.activeTrigger === 'ptt') {
       this.stopCapture('focus_lost', 'discard');
     }
   };
 
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      if (this.micState !== 'mic_off') {
+      if (this.micState !== 'mic_off' || this.acquiringMic) {
         this.stopCapture('focus_lost', 'discard');
       }
     }
@@ -691,8 +814,52 @@ export class VoiceController {
   };
 
   private readonly handleWindowKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.micState !== 'mic_off') {
+    if (e.key === 'Escape' && (this.micState !== 'mic_off' || this.acquiringMic)) {
       this.stopCapture('cancel', 'discard');
+    }
+  };
+
+  private readonly handlePreferencesChanged = (): void => {
+    // Switching activation mode stops active capture and local detection,
+    // discards unsent input, releases the device, and never auto-restarts.
+    const hadLocal = this.localListening;
+    this.localListening = false;
+    const wasActive = this.micState !== 'mic_off' || this.acquiringMic;
+    this.stopCapture('stop', 'discard');
+    if (hadLocal && !wasActive) {
+      this.notify();
+    }
+  };
+
+  private readonly handleCapabilitiesChanged = (): void => {
+    // If the saved mode became unavailable, stop capture & local detection.
+    // Restoring a capability must NEVER start capture or arm the microphone.
+    if (getEffectiveVoiceMode() === null) {
+      const hadLocal = this.localListening;
+      this.localListening = false;
+      const wasActive = this.micState !== 'mic_off' || this.acquiringMic;
+      this.stopCapture('stop', 'discard');
+      if (hadLocal && !wasActive) {
+        this.notify();
+      }
+    }
+  };
+
+  private readonly handleExperimentChanged = (event: Event): void => {
+    const enabled = (event as CustomEvent<VoiceExperimentChangedDetail>).detail?.enabled;
+    if (enabled === false) {
+      const hadLocal = this.localListening;
+      const hadPlayback = this.playbackActive;
+      this.localListening = false;
+      this.stopCapture('transport_lost', 'discard');
+      if (hadPlayback) {
+        this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
+        this.playbackActive = false;
+      }
+      this.wsClient.close('client_exit', 'experiment_disabled');
+      if (hadLocal || hadPlayback) {
+        this.notify();
+      }
     }
   };
 
@@ -708,6 +875,7 @@ export class VoiceController {
       if (typeof track.addEventListener !== 'function') continue;
       const onEnded = (): void => {
         if (token === this.captureToken && this.micState !== 'mic_off') {
+          this.localListening = false;
           this.cancelActiveInput('focus_lost');
         }
       };
@@ -731,6 +899,9 @@ export class VoiceController {
     window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('keydown', this.handleWindowKeyDown);
     window.addEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
+    window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
+    window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
+    window.addEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
@@ -742,6 +913,9 @@ export class VoiceController {
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleWindowKeyDown);
     window.removeEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
+    window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
+    window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
+    window.removeEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
