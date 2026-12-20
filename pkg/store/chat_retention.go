@@ -125,6 +125,19 @@ type ChatRetentionCounts struct {
 	// counts in neither.
 	AttachmentRows  int64 `json:"attachment_rows,omitempty"`
 	AttachmentBytes int64 `json:"attachment_bytes,omitempty"`
+	// Conversations counts drained soft-deleted conversations rows
+	// hard-deleted past the grace period.
+	Conversations int64 `json:"conversations,omitempty"`
+	// Participants counts conversation_participants rows hard-deleted with
+	// their drained soft-deleted conversation.
+	Participants int64 `json:"participants,omitempty"`
+	// Topics counts drained soft-deleted webchat_topic rows hard-deleted
+	// past the grace period.
+	Topics int64 `json:"topics,omitempty"`
+	// OrphanedDMsSoftDeleted counts inactive direct conversations whose
+	// agent participants were all purged and that the inactivity sweep
+	// soft-deleted.
+	OrphanedDMsSoftDeleted int64 `json:"orphaned_dms_soft_deleted,omitempty"`
 }
 
 // Add adds o to c.
@@ -144,6 +157,18 @@ func (c *ChatRetentionCounts) Add(o ChatRetentionCounts) {
 	c.UnlinkedAttachments += o.UnlinkedAttachments
 	c.AttachmentRows += o.AttachmentRows
 	c.AttachmentBytes += o.AttachmentBytes
+	c.Conversations += o.Conversations
+	c.Participants += o.Participants
+	c.Topics += o.Topics
+	c.OrphanedDMsSoftDeleted += o.OrphanedDMsSoftDeleted
+}
+
+// ChatRetentionConversationPurgeResult is the outcome of hard-deleting a
+// drained soft-deleted conversation or unlinked topic.
+type ChatRetentionConversationPurgeResult struct {
+	// ByProject holds the deleted conversation/participant/topic counts per
+	// project ID ("" when project_id is NULL).
+	ByProject map[string]ChatRetentionCounts
 }
 
 // ChatRetentionPurgeResult is the outcome of one purge transaction.
@@ -258,6 +283,28 @@ type ChatRetentionStore interface {
 	// order, skipping pending and deferred messages, for a walk that
 	// deletes nothing (the preview).
 	SelectChatRetentionConversationPage(ctx context.Context, conversationID string, after ChatRetentionPosition, limit int) ([]ChatRetentionCandidate, error)
+
+	// PurgeDeletedConversation hard-deletes a drained soft-deleted
+	// conversation (deleted_at < graceCutoff) along with its
+	// conversation_participants, thread_group_members, and any linked
+	// soft-deleted webchat_topic (deleted_at < graceCutoff) in one
+	// transaction. It is a no-op if any message (including pending or
+	// deferred) still references conversationID.
+	PurgeDeletedConversation(ctx context.Context, conversationID string, graceCutoff time.Time) (ChatRetentionConversationPurgeResult, error)
+
+	// PurgeDeletedTopic hard-deletes an unlinked (NULL or empty
+	// conversation_id) soft-deleted webchat_topic whose deleted_at is
+	// before graceCutoff.
+	PurgeDeletedTopic(ctx context.Context, topicID string, graceCutoff time.Time) (ChatRetentionConversationPurgeResult, error)
+
+	// SoftDeleteOrphanedAgentDMs soft-deletes up to limit live direct
+	// conversations (kind = 'direct', deleted_at IS NULL) whose
+	// last_activity_at is before inactivityCutoff, that have at least one
+	// participant, have only agent participants (principal_kind = 'agent'),
+	// and none of whose agent participants still exist in agents. It stamps
+	// deleted_at = deletedAt and returns per-project counts ("" when
+	// project_id is NULL).
+	SoftDeleteOrphanedAgentDMs(ctx context.Context, inactivityCutoff, deletedAt time.Time, limit int) (map[string]int64, error)
 
 	// ChatAttachmentLinked reports whether any message links attachment
 	// id.

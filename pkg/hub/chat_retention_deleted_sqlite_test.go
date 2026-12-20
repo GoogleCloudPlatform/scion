@@ -412,11 +412,152 @@ func TestChatRetention_DeleteTopicSweepSQLite(t *testing.T) {
 	assert.Equal(t, int64(1), res.Purged.DeletedConv, "messages must be counted once across conversation+topic passes")
 	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
 
-	// Neither row is left live without the other after the sweep.
-	after := hubReadIdentitySnapshot(t, f.db, "sqlite", topicID, convID)
-	assert.NotNil(t, after.topicDeletedAt, "webchat_topic stays soft-deleted")
-	assert.NotNil(t, after.convDeletedAt, "conversations stays soft-deleted")
+	// Both drained soft-deleted rows are hard-deleted together; keeper stays live.
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, topicID), "drained soft-deleted webchat_topic must be hard-deleted")
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, convID), "drained soft-deleted conversations row must be hard-deleted")
+	assert.Equal(t, int64(1), res.Purged.Conversations)
+	assert.Equal(t, int64(1), res.Purged.Topics)
 	keeperAfter := hubReadIdentitySnapshot(t, f.db, "sqlite", keeperID, keeperConvID)
 	assert.Nil(t, keeperAfter.topicDeletedAt, "keeper topic remains live")
 	assert.Nil(t, keeperAfter.convDeletedAt, "keeper conversation remains live")
+}
+
+// TestChatRetention_HardDeleteDrainedConversationsAndOrphanedDMsSQLite verifies
+// end-to-end through chatRetentionSweeper.RunTick on SQLite:
+//   - drained soft-deleted conversations + conversation_participants + webchat_topic
+//     are hard-deleted past grace (not before grace or while pending messages remain);
+//   - orphaned ephemeral agent DMs are soft-deleted after 30d inactivity and then
+//     drained and hard-deleted once past deleted_conversation_grace_days;
+//   - active agent DMs and live user conversations (including left_at IS NOT NULL
+//     participants relied on by EnsureParticipant) are preserved.
+func TestChatRetention_HardDeleteDrainedConversationsAndOrphanedDMsSQLite(t *testing.T) {
+	f := newChatRetentionHubFixture(t)
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+
+	// Seed a live agent so active agent DMs can be distinguished from purged ones.
+	liveAgent := &store.Agent{
+		ID: api.NewUUID(), Slug: "active-bot", Name: "Active Bot",
+		ProjectID: f.project.ID, Phase: "running",
+	}
+	require.NoError(t, f.s.CreateAgent(f.ctx, liveAgent))
+
+	addPart := func(convID, kind, pid string, leftAt *time.Time) {
+		t.Helper()
+		require.NoError(t, f.s.AddParticipant(f.ctx, &store.ConversationParticipant{
+			ID: api.NewUUID(), ConversationID: convID, PrincipalKind: kind, PrincipalID: pid, Role: "member",
+		}))
+		if leftAt != nil {
+			f.exec(`UPDATE conversation_participants SET left_at = ? WHERE conversation_id = ? AND principal_id = ?`,
+				leftAt.UTC(), convID, pid)
+		}
+	}
+
+	// 1. Soft-deleted conversation past grace, with messages + 2 participants (1 left) + soft-deleted topic.
+	drainedConv := f.deletedConversation(now.Add(-40 * day))
+	leftTime := now.Add(-45 * day)
+	addPart(drainedConv, "user", f.alice.ID, nil)
+	addPart(drainedConv, "user", "departed-user", &leftTime)
+	drainedTopic := f.rawTopic(drainedConv, now.Add(-40*day))
+	drainedMsg := f.message(chatRetentionSeed{created: now.Add(-time.Hour), channel: "web", conv: drainedConv})
+
+	// 2. Soft-deleted conversation past grace with a pending message -> NOT hard-deleted.
+	pendingConv := f.deletedConversation(now.Add(-40 * day))
+	addPart(pendingConv, "user", f.alice.ID, nil)
+	pendingMsg := f.message(chatRetentionSeed{created: now.Add(-time.Hour), channel: "web", conv: pendingConv, state: store.MessageDispatchPending})
+
+	// 3. Soft-deleted conversation within grace -> NOT hard-deleted.
+	graceConv := f.deletedConversation(now.Add(-10 * day))
+	addPart(graceConv, "user", f.alice.ID, nil)
+
+	// 4. Orphaned ephemeral agent DM (both agents purged, inactive 45d) with a message.
+	pid := f.project.ID
+	orphanAgentA, orphanAgentB := api.NewUUID(), api.NewUUID()
+	orphanKey, err := messages.DMConversationKey("agent", orphanAgentA, "agent", orphanAgentB)
+	require.NoError(t, err)
+	orphanDM := &store.Conversation{
+		ID: api.NewUUID(), ProjectID: &pid, Kind: "direct", Surface: "native", ExternalRef: orphanKey,
+		DriftState: "active", LastActivityAt: now.Add(-45 * day), CreatedAt: now.Add(-50 * day),
+	}
+	require.NoError(t, f.s.CreateConversation(f.ctx, orphanDM))
+	addPart(orphanDM.ID, "agent", orphanAgentA, nil)
+	addPart(orphanDM.ID, "agent", orphanAgentB, nil)
+	orphanMsg := f.message(chatRetentionSeed{created: now.Add(-45 * day), channel: "web", conv: orphanDM.ID})
+
+	// 5. Live agent DM (one agent still exists, inactive 45d) -> preserved.
+	otherPurged := api.NewUUID()
+	activeAgentKey, err := messages.DMConversationKey("agent", liveAgent.ID, "agent", otherPurged)
+	require.NoError(t, err)
+	activeAgentDM := &store.Conversation{
+		ID: api.NewUUID(), ProjectID: &pid, Kind: "direct", Surface: "native", ExternalRef: activeAgentKey,
+		DriftState: "active", LastActivityAt: now.Add(-45 * day), CreatedAt: now.Add(-50 * day),
+	}
+	require.NoError(t, f.s.CreateConversation(f.ctx, activeAgentDM))
+	addPart(activeAgentDM.ID, "agent", liveAgent.ID, nil)
+	addPart(activeAgentDM.ID, "agent", otherPurged, nil)
+
+	// 6. Live user-to-purged-agent DM with a left_at IS NOT NULL participant -> preserved.
+	userPeerAgent := api.NewUUID()
+	liveUserKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", userPeerAgent)
+	require.NoError(t, err)
+	liveUserDM := &store.Conversation{
+		ID: api.NewUUID(), ProjectID: &pid, Kind: "direct", Surface: "native", ExternalRef: liveUserKey,
+		DriftState: "active", LastActivityAt: now.Add(-60 * day), CreatedAt: now.Add(-65 * day),
+	}
+	require.NoError(t, f.s.CreateConversation(f.ctx, liveUserDM))
+	addPart(liveUserDM.ID, "user", f.alice.ID, &leftTime)
+	addPart(liveUserDM.ID, "agent", userPeerAgent, nil)
+
+	cfg := opsettings.DefaultChatRetentionConfig()
+	cfg.Enabled, cfg.PauseMS = true, 0
+
+	// Tick 1 at now:
+	// - drains & hard-deletes drainedConv (+ participants + drainedTopic);
+	// - preserves pendingConv and graceConv;
+	// - soft-deletes orphanDM (leaving activeAgentDM & liveUserDM live).
+	sw := newChatRetentionSweeper(f.crs)
+	sw.now = func() time.Time { return now }
+	res1, err := sw.RunTick(f.ctx, newChatRetentionPolicy(true, cfg, now))
+	require.NoError(t, err)
+	assert.True(t, res1.DeletedDone)
+	assert.False(t, f.exists(drainedMsg))
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, drainedConv))
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, drainedConv))
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM webchat_topic WHERE id = ?`, drainedTopic))
+	assert.Equal(t, int64(1), res1.Purged.Conversations)
+	assert.Equal(t, int64(2), res1.Purged.Participants)
+	assert.Equal(t, int64(1), res1.Purged.Topics)
+	assert.Equal(t, int64(1), res1.Purged.OrphanedDMsSoftDeleted)
+
+	// pendingConv & graceConv stay intact.
+	assert.True(t, f.exists(pendingMsg))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, pendingConv))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, pendingConv))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, graceConv))
+
+	// orphanDM is soft-deleted (still within grace, so row + message + participants survive until grace elapses).
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ? AND deleted_at IS NOT NULL`, orphanDM.ID))
+	assert.True(t, f.exists(orphanMsg))
+
+	// Tick 2 at now + 35 days (past 30d grace for both graceConv and orphanDM):
+	later := now.Add(35 * day)
+	sw.now = func() time.Time { return later }
+	res2, err := sw.RunTick(f.ctx, newChatRetentionPolicy(true, cfg, later))
+	require.NoError(t, err)
+	assert.True(t, res2.DeletedDone)
+	assert.False(t, f.exists(orphanMsg), "orphanDM message drained after grace")
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, orphanDM.ID), "orphanDM hard-deleted after grace")
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, orphanDM.ID), "orphanDM participants hard-deleted")
+	assert.Equal(t, 0, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ?`, graceConv), "graceConv hard-deleted after grace")
+	assert.Equal(t, int64(2), res2.Purged.Conversations)
+	assert.Equal(t, int64(3), res2.Purged.Participants)
+
+	// Active agent DM and live user DM (with left_at IS NOT NULL participant) remain untouched.
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ? AND deleted_at IS NULL`, activeAgentDM.ID))
+	assert.Equal(t, 2, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, activeAgentDM.ID))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversations WHERE id = ? AND deleted_at IS NULL`, liveUserDM.ID))
+	assert.Equal(t, 2, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`, liveUserDM.ID))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ? AND left_at IS NOT NULL`, liveUserDM.ID),
+		"left_at IS NOT NULL participant on live conversation must be preserved")
+	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
 }
