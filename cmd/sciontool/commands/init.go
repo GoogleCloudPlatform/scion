@@ -2770,7 +2770,7 @@ func finalStatusUpdate(outcome exitOutcome) hub.StatusUpdate {
 //
 //   - limitsExceeded                  → stopped + limits_exceeded (handled by caller)
 //   - clean exit (code 0, no error)   → stopped
-//   - requestedShutdown + code -1     → stopped (signal-killed by intentional SIGTERM)
+//   - requestedShutdown + signal code → stopped (intentional shutdown)
 //   - requestedShutdown + clean exit  → stopped, marked signaled
 //   - unexpected non-zero exit/error  → error (crash), restartable
 //
@@ -2803,9 +2803,9 @@ func classifyExit(supervisedCode int, supervisorErr error, harnessCode *int, lim
 		return exitOutcome{exitCode: handlers.ExitCodeLimitsExceeded, limitsExceeded: true}
 	}
 
-	// When init was told to shut down (SIGTERM/SIGINT), the child is killed by
-	// signal and Go reports exit code -1. This is expected, not a crash.
-	if requestedShutdown && finalCode == -1 {
+	// Go reports -1 for a signal-killed child; a shell wrapper can instead
+	// return 128 plus the signal number. Both are expected on shutdown.
+	if requestedShutdown && (finalCode == -1 || finalCode == 129 || finalCode == 130 || finalCode == 143) {
 		return exitOutcome{exitCode: 0, signaled: true}
 	}
 
