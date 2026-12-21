@@ -319,3 +319,47 @@ func TestEnvSecretsDirEnv_IsReserved(t *testing.T) {
 		t.Errorf("ReservedResolvedAuthEnvName(%q) = false, want true", EnvSecretsDirEnv)
 	}
 }
+
+func TestDiscardEnvSecrets_RemovesFileAndHandlesMissingAndSymlink(t *testing.T) {
+	// Empty dir and missing dir/file are clean no-ops.
+	if err := DiscardEnvSecrets(""); err != nil {
+		t.Errorf("DiscardEnvSecrets(\"\") = %v, want nil", err)
+	}
+	if err := DiscardEnvSecrets(filepath.Join(evalTempDir(t), "nonexistent")); err != nil {
+		t.Errorf("DiscardEnvSecrets(missing) = %v, want nil", err)
+	}
+
+	// Regular staged file is unlinked.
+	dir := evalTempDir(t)
+	if err := WriteEnvSecretsFile(dir, map[string]string{"API_KEY": "discard-me"}); err != nil {
+		t.Fatalf("WriteEnvSecretsFile: %v", err)
+	}
+	if err := DiscardEnvSecrets(dir); err != nil {
+		t.Fatalf("DiscardEnvSecrets: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, EnvSecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file still exists after DiscardEnvSecrets: err=%v", err)
+	}
+	// Second call when file is already absent is a no-op.
+	if err := DiscardEnvSecrets(dir); err != nil {
+		t.Errorf("second DiscardEnvSecrets = %v, want nil", err)
+	}
+
+	// Symlink named env-secrets.json is unlinked without touching its target.
+	victim := filepath.Join(evalTempDir(t), "victim.json")
+	if err := os.WriteFile(victim, []byte(`keep`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, EnvSecretsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardEnvSecrets(dir); err != nil {
+		t.Fatalf("DiscardEnvSecrets(symlink): %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, EnvSecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("symlink was not removed: err=%v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("symlink target was touched: %v", err)
+	}
+}

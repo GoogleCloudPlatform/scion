@@ -50,11 +50,36 @@ type Policy struct {
 	Withheld envpolicy.Set
 
 	// StagedGitToken holds a GITHUB_TOKEN supplied via out-of-band staged
-	// environment secrets (SCION_STAGED_ENV_DIR) when PID 1's own environment
-	// does not carry GITHUB_TOKEN. StartupChildEnv never exports it
-	// automatically; only authenticating git clone commands consume it
-	// explicitly so the token never enters PID 1's environment or hooks.
+	// environment secrets (SCION_STAGED_ENV_DIR). StartupChildEnv never exports
+	// it automatically; only authenticating git clone commands and GitHub App
+	// token initialization consume it explicitly via ResolveGitToken so the
+	// token never enters PID 1's environment or hooks.
 	StagedGitToken string
+
+	// StagedGitTokenSet reports whether GITHUB_TOKEN was present in the staged
+	// environment secrets map (even if its value is empty). When true,
+	// StagedGitToken takes precedence over os.Getenv("GITHUB_TOKEN"), including
+	// masking a lower-precedence ambient token to empty string when
+	// StagedGitToken == "".
+	StagedGitTokenSet bool
+}
+
+// ResolveGitToken resolves the effective GITHUB_TOKEN: when GITHUB_TOKEN was
+// staged out-of-band (StagedGitTokenSet is true, or StagedGitToken is
+// non-empty), that value wins over getenv("GITHUB_TOKEN"), including masking a
+// lower-precedence value to empty string when StagedGitTokenSet &&
+// StagedGitToken == "". Otherwise it falls back to getenv("GITHUB_TOKEN").
+func (p Policy) ResolveGitToken(getenv func(string) string) string {
+	if p.StagedGitTokenSet {
+		return p.StagedGitToken
+	}
+	if p.StagedGitToken != "" {
+		return p.StagedGitToken
+	}
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return getenv("GITHUB_TOKEN")
 }
 
 // Load reads and unsets the runtime-provided withheld-key marker from the

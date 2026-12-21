@@ -81,6 +81,11 @@ const (
 // pkg/store into sciontool.
 const metadataModeBlock = "block"
 
+// envGoogleApplicationCredentials is the standard Google SDK ADC file path
+// variable checked only when staged in a LoadConfigWithEnv overlay and
+// CloudProvider == "gcp" with no explicit telemetry credentials file.
+const envGoogleApplicationCredentials = "GOOGLE_APPLICATION_CREDENTIALS"
+
 // Default configuration values.
 const (
 	DefaultGRPCPort = 4317
@@ -194,7 +199,7 @@ func SetTelemetryTestSandboxed() func() {
 // to a real backend under a live agent identity. Local telemetry (receiver,
 // pipeline) remains available for tests that need it.
 func LoadConfig() *Config {
-	return LoadConfigFromLookup(os.LookupEnv)
+	return loadConfig(os.LookupEnv, nil)
 }
 
 // LoadConfigWithEnv loads telemetry configuration from overlay (for example,
@@ -203,7 +208,14 @@ func LoadConfig() *Config {
 // Keys present in overlay take precedence over lower-precedence entries in
 // os.Environ() (matching supervisor.ChildEnv and init firewall env lookup).
 func LoadConfigWithEnv(overlay map[string]string) *Config {
-	return LoadConfigFromLookup(envLookupWithOverlay(overlay))
+	var stagedLookup func(string) (string, bool)
+	if len(overlay) > 0 {
+		stagedLookup = func(key string) (string, bool) {
+			val, ok := overlay[key]
+			return val, ok
+		}
+	}
+	return loadConfig(envLookupWithOverlay(overlay), stagedLookup)
 }
 
 func envLookupWithOverlay(overlay map[string]string) func(string) (string, bool) {
@@ -221,6 +233,10 @@ func envLookupWithOverlay(overlay map[string]string) func(string) (string, bool)
 // LoadConfigFromLookup loads telemetry configuration using lookup to resolve
 // environment variable values. A nil lookup defaults to os.LookupEnv.
 func LoadConfigFromLookup(lookup func(string) (string, bool)) *Config {
+	return loadConfig(lookup, nil)
+}
+
+func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
@@ -289,6 +305,23 @@ func LoadConfigFromLookup(lookup func(string) (string, bool)) *Config {
 	// strong signal that GCP-native export should be used.
 	if cfg.CloudProvider == "" && cfg.GCPCredentialsFile != "" {
 		cfg.CloudProvider = "gcp"
+	}
+
+	// If GCP-native telemetry export is configured (CloudProvider == "gcp")
+	// and neither SCION_OTEL_GCP_CREDENTIALS nor the well-known telemetry key
+	// file was found, honor GOOGLE_APPLICATION_CREDENTIALS when staged in the
+	// env-secrets overlay. Before out-of-band env-secret staging, GCP SDK ADC
+	// read GOOGLE_APPLICATION_CREDENTIALS from PID 1's environment; setting
+	// GCPCredentialsFile here preserves that behavior (including under
+	// SCION_METADATA_MODE=block) without mutating os.Environ(), while staying
+	// scoped to CloudProvider == "gcp" so a workload's own staged credentials
+	// never auto-enable GCP telemetry or hijack generic OTLP export.
+	if cfg.CloudProvider == "gcp" && cfg.GCPCredentialsFile == "" && stagedLookup != nil {
+		if stagedADC, ok := stagedLookup(envGoogleApplicationCredentials); ok {
+			if trimmed := strings.TrimSpace(stagedADC); trimmed != "" {
+				cfg.GCPCredentialsFile = trimmed
+			}
+		}
 	}
 
 	// Auto-resolve project ID from GCP credentials file if not explicitly set
