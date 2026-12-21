@@ -380,7 +380,22 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	// wait when one is recorded (see restoreParentWait). A background
 	// sub-agent's SubagentStop can come after the parent's turn has ended,
 	// with no parent tool-end left to clear the wait.
-	if event.Name == hooks.EventSubagentEnd && isSubagentEvent(event) {
+	if isSubagentStop(event) {
+		return h.releaseNotificationWaitOwner(subagentID(event))
+	}
+
+	// An Antigravity sub-agent's session-start, model and tool events are
+	// activity inside the parent's turn, not the parent's own. They never
+	// overwrite the parent's activity, toolName or session attribution,
+	// sticky or not. A sub-agent's progress still answers its own open
+	// question, so session-start, tool-start and tool-end release its wait
+	// ownership (its ask_question tool-start is excluded: it takes the wait,
+	// below).
+	if isPassiveAntigravitySubagentEvent(event) {
+		switch event.Name {
+		case hooks.EventModelStart, hooks.EventModelEnd:
+			return nil
+		}
 		return h.releaseNotificationWaitOwner(subagentID(event))
 	}
 
@@ -1557,6 +1572,34 @@ func subagentID(event *hooks.Event) string {
 	default:
 		return ""
 	}
+}
+
+// isSubagentStop reports whether event ends a sub-agent: a SubagentStop
+// (codex, claude), or an Antigravity sub-agent's Stop, which agy emits in
+// place of a distinct sub-agent stop hook. Neither is the parent's turn end:
+// both only release the sub-agent's wait ownership.
+func isSubagentStop(event *hooks.Event) bool {
+	if !isSubagentEvent(event) {
+		return false
+	}
+	return event.Name == hooks.EventSubagentEnd ||
+		(event.Dialect == "antigravity" && event.Name == hooks.EventAgentEnd)
+}
+
+// isPassiveAntigravitySubagentEvent reports whether event is an Antigravity
+// sub-agent's session-start, model-start, model-end, tool-start (other than
+// a user-wait tool) or tool-end, none of which may change the parent's
+// status.
+func isPassiveAntigravitySubagentEvent(event *hooks.Event) bool {
+	if event.Dialect != "antigravity" || !isSubagentEvent(event) || isUserWaitTool(event) {
+		return false
+	}
+	switch event.Name {
+	case hooks.EventSessionStart, hooks.EventModelStart, hooks.EventModelEnd,
+		hooks.EventToolStart, hooks.EventToolEnd:
+		return true
+	}
+	return false
 }
 
 // isUserWaitTool reports whether a tool-start event is for a harness tool that

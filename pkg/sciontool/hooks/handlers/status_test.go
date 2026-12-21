@@ -1548,7 +1548,7 @@ func TestAntigravitySubagent_ErrorStopDoesNotSetHarnessFailure(t *testing.T) {
 		require.NoError(t, h.Handle(subErr))
 
 		info := readAgentInfoMap(t, statusPath)
-		assert.Equal(t, string(state.ActivityWorking), info["activity"])
+		assert.Equal(t, string(state.ActivityThinking), info["activity"], "active parent is not overwritten")
 		assert.Empty(t, detailMessage(info))
 	})
 
@@ -1736,6 +1736,78 @@ func TestTurnStartModelStart_DoesNotRegressOtherHarnesses(t *testing.T) {
 				assert.Empty(t, got, name)
 				assert.Equal(t, "blocked", info["activity"], name)
 			}
+		})
+	}
+}
+
+// An active (non-sticky) parent is untouched by every Antigravity sub-agent
+// hook, locally and on the Hub.
+func TestAntigravitySubagent_ActiveParentUnaffected(t *testing.T) {
+	for _, parent := range []string{"thinking", "executing"} {
+		for _, raw := range []string{"SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"} {
+			t.Run(parent+"/"+raw, func(t *testing.T) {
+				sh, hh, sent := claudeHubSetup(t)
+				require.NoError(t, sh.UpdateActivity(state.Activity(parent), "run_command"))
+				before := readAgentInfoMap(t, sh.StatusPath)
+				got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, raw, antigravitySubConvID, antigravityRootConvID, nil))
+				assert.Empty(t, got)
+				assert.Equal(t, parent, info["activity"])
+				assert.Equal(t, before["toolName"], info["toolName"])
+			})
+		}
+	}
+}
+
+func TestAntigravitySubagent_QuestionOwnershipAndRelease(t *testing.T) {
+	ask := func(t *testing.T, raw string, conv string) *hooks.Event {
+		return antigravityEvent(t, raw, conv, antigravityRootConvID, map[string]interface{}{
+			"toolCall": map[string]interface{}{"name": "ask_question", "args": map[string]interface{}{}},
+		})
+	}
+	for _, release := range []string{"PostToolUse", "Stop"} {
+		t.Run("release by "+release, func(t *testing.T) {
+			sh, hh, sent := claudeHubSetup(t)
+			require.NoError(t, sh.UpdateActivity(state.ActivityThinking, ""))
+			got, info := parentHeldStep(t, sh, hh, sent, ask(t, "PreToolUse", antigravitySubConvID))
+			assert.Equal(t, []string{"waiting_for_input"}, got)
+			assert.Equal(t, []string{antigravitySubConvID}, waitOwnersOf(info))
+
+			got, info = parentHeldStep(t, sh, hh, sent, antigravityEvent(t, release, antigravitySubConvID, antigravityRootConvID, nil))
+			assert.Equal(t, []string{"working"}, got)
+			assert.Equal(t, "working", info["activity"])
+		})
+	}
+	t.Run("sibling keeps the wait", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		other := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+		parentHeldStep(t, sh, hh, sent, ask(t, "PreToolUse", antigravitySubConvID))
+		parentHeldStep(t, sh, hh, sent, ask(t, "PreToolUse", other))
+		got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, nil))
+		assert.Empty(t, got)
+		assert.Equal(t, "waiting_for_input", info["activity"])
+		assert.Equal(t, []string{other}, waitOwnersOf(info))
+	})
+}
+
+// Claude and Codex sub-agent events keep their existing behavior.
+func TestSubagentIsolation_DoesNotRegressClaudeCodex(t *testing.T) {
+	for _, dialect := range []string{"claude", "codex"} {
+		t.Run(dialect+" SubagentStop releases only", func(t *testing.T) {
+			sh, hh, sent := claudeHubSetup(t)
+			require.NoError(t, sh.UpdateActivity(state.ActivityThinking, ""))
+			ev := &hooks.Event{Name: hooks.EventSubagentEnd, Dialect: dialect, Data: hooks.EventData{
+				SessionID: "p", Raw: map[string]interface{}{"agent_id": "child"},
+			}}
+			got, info := parentHeldStep(t, sh, hh, sent, ev)
+			assert.Empty(t, got)
+			assert.Equal(t, "thinking", info["activity"])
+		})
+		t.Run(dialect+" sub-agent AgentEnd is not an Antigravity stop", func(t *testing.T) {
+			ev := &hooks.Event{Name: hooks.EventAgentEnd, Dialect: dialect, Data: hooks.EventData{
+				SessionID: "p", Raw: map[string]interface{}{"agent_id": "child"},
+			}}
+			assert.False(t, isSubagentStop(ev))
+			assert.False(t, isPassiveAntigravitySubagentEvent(ev))
 		})
 	}
 }

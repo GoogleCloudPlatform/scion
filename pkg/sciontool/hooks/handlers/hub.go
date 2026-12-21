@@ -86,6 +86,31 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 	// only: outcome and elapsed_ms, never the request body.
 	callStart := time.Now()
 
+	// A sub-agent's stop and an Antigravity sub-agent's passive events never
+	// change the parent's status. The Hub reports working only when the
+	// StatusHandler, which ran first, released the last owner of a
+	// sub-agent-held wait.
+	if isSubagentStop(event) || isPassiveAntigravitySubagentEvent(event) {
+		switch event.Name {
+		case hooks.EventModelStart, hooks.EventModelEnd:
+			return nil
+		}
+		if !isLocalSubagentEndRelease() {
+			return nil
+		}
+		log.Debug("Hub: Reporting working (sub-agent wait released)")
+		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
+		err := h.client.UpdateStatus(ctx, hub.StatusUpdate{
+			Activity: state.ActivityWorking,
+			Status:   as.DisplayStatus(),
+			Message:  "Ready",
+		})
+		if err != nil {
+			slog.Error("hub status update failed", "event", event.Name, "elapsed_ms", time.Since(callStart).Milliseconds(), "error", err)
+		}
+		return nil
+	}
+
 	// A codex or claude sub-agent's new-work or tool-start event must not
 	// clear a status the parent agent holds. The StatusHandler runs first in
 	// the same hook process and keeps a held status locally; the Hub follows
