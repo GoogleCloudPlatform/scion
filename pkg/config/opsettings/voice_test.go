@@ -16,6 +16,7 @@ package opsettings
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +24,7 @@ func TestVoiceSettings_ValidateAndSchema(t *testing.T) {
 	valid := VoiceSettings{
 		Provider:            "gemini",
 		GeminiModel:         "gemini-2.5-flash-native-audio-preview-12-2025",
+		GeminiVoice:         "Aoede",
 		GeminiCredentialRef: "LEGACY_VOICE_KEY",
 		CredentialVersion:   3,
 	}
@@ -59,5 +61,133 @@ func TestVoiceSettings_ValidateAndSchema(t *testing.T) {
 	negDoc, _ := json.Marshal(neg)
 	if errs := Validate(VoiceSectionName, negDoc); len(errs) == 0 {
 		t.Fatal("schema Validate(negative credential_version) expected error, got none")
+	}
+}
+
+func TestIsValidVoiceID(t *testing.T) {
+	valid := []string{
+		"",
+		"Aoede",
+		"Puck",
+		"Kore",
+		"en-US_voice.01",
+		"A",
+		strings.Repeat("v", VoiceMaxVoiceIDLength),
+	}
+	for _, id := range valid {
+		if !IsValidVoiceID(id) {
+			t.Errorf("IsValidVoiceID(%q) = false, want true", id)
+		}
+	}
+
+	invalid := []string{
+		strings.Repeat("v", VoiceMaxVoiceIDLength+1),
+		"Aoede ",
+		" Aoede",
+		"Aoede Kore",
+		"Aoede\t",
+		"Aoede\n",
+		"Aoede\r\nX-Injected: 1",
+		"Aoede\x00",
+		"Aoede\x7f",
+		"voices/Aoede",
+		`voices\Aoede`,
+		"Aoede?key=secret",
+		"Aoede#frag",
+		"Aoede&foo=bar",
+		"<script>alert(1)</script>",
+		`Aoede"quoted"`,
+		"Aoede'single'",
+		"Aoede:v1",
+		"Äoede",
+	}
+	for _, id := range invalid {
+		if IsValidVoiceID(id) {
+			t.Errorf("IsValidVoiceID(%q) = true, want false", id)
+		}
+	}
+}
+
+func TestVoiceSettings_Validate_GeminiVoice(t *testing.T) {
+	got, err := VoiceSettings{
+		Provider:    "gemini",
+		GeminiModel: "gemini-4-live",
+		GeminiVoice: "  Aoede  ",
+	}.Validate()
+	if err != nil {
+		t.Fatalf("Validate() unexpected error: %v", err)
+	}
+	if got.GeminiVoice != "Aoede" {
+		t.Fatalf("GeminiVoice = %q, want %q", got.GeminiVoice, "Aoede")
+	}
+
+	// Empty / whitespace-only voice normalizes to unset "".
+	got, err = VoiceSettings{
+		Provider:    "gemini",
+		GeminiVoice: "   ",
+	}.Validate()
+	if err != nil {
+		t.Fatalf("Validate() whitespace-only voice unexpected error: %v", err)
+	}
+	if got.GeminiVoice != "" {
+		t.Fatalf("GeminiVoice = %q, want empty", got.GeminiVoice)
+	}
+
+	for _, bad := range []string{
+		"voices/Aoede",
+		"Aoede<script>",
+		"Aoede?key=abc",
+		"Aoede\r\n",
+		strings.Repeat("a", VoiceMaxVoiceIDLength+1),
+	} {
+		if _, err := (VoiceSettings{Provider: "gemini", GeminiVoice: bad}).Validate(); err == nil {
+			t.Errorf("Validate(GeminiVoice=%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestParseVoiceDoc_GeminiVoice(t *testing.T) {
+	// Legacy doc without gemini_voice deserializes cleanly to "".
+	got, err := ParseVoiceDoc(json.RawMessage(`{"provider":"gemini","gemini_model":"gemini-4-live"}`))
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc legacy doc error: %v", err)
+	}
+	if got.GeminiVoice != "" {
+		t.Fatalf("legacy doc GeminiVoice = %q, want empty", got.GeminiVoice)
+	}
+
+	// Doc with valid gemini_voice.
+	got, err = ParseVoiceDoc(json.RawMessage(`{"provider":"gemini","gemini_voice":"Puck"}`))
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc valid gemini_voice error: %v", err)
+	}
+	if got.GeminiVoice != "Puck" {
+		t.Fatalf("GeminiVoice = %q, want Puck", got.GeminiVoice)
+	}
+
+	// Doc with invalid gemini_voice fails closed.
+	if _, err := ParseVoiceDoc(json.RawMessage(`{"provider":"gemini","gemini_voice":"<bad>"}`)); err == nil {
+		t.Fatal("ParseVoiceDoc invalid gemini_voice = nil, want error")
+	}
+}
+
+func TestVoiceSchema_IncludesGeminiVoiceAndForbidsAdditionalProperties(t *testing.T) {
+	schema := voiceSchema()
+	if add, ok := schema["additionalProperties"].(bool); !ok || add {
+		t.Fatalf("additionalProperties = %v, want false", schema["additionalProperties"])
+	}
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("properties missing or wrong type: %T", schema["properties"])
+	}
+	gv, ok := props["gemini_voice"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("gemini_voice property missing from voiceSchema")
+	}
+	if gv["type"] != "string" {
+		t.Errorf("gemini_voice type = %v, want string", gv["type"])
+	}
+	if gv["maxLength"] != VoiceMaxVoiceIDLength {
+		t.Errorf("gemini_voice maxLength = %v, want %d", gv["maxLength"], VoiceMaxVoiceIDLength)
 	}
 }

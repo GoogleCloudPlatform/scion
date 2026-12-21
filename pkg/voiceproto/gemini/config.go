@@ -48,6 +48,9 @@ const (
 	// MaxModelLength caps configured Gemini Live model identifiers.
 	MaxModelLength = 128
 
+	// MaxVoiceNameLength caps Gemini prebuilt preset voice identifiers.
+	MaxVoiceNameLength = 64
+
 	// DefaultCredentialEnvVar is the server-side environment variable used by
 	// EnvCredentialLookup when no custom env var name is supplied.
 	DefaultCredentialEnvVar = "GEMINI_API_KEY"
@@ -160,6 +163,10 @@ type Config struct {
 	// Model is the Gemini Live model ID (defaults to DefaultModel).
 	Model string
 
+	// VoiceName is an optional Gemini prebuilt preset voice identifier
+	// (e.g. "Aoede"). Empty string selects the provider default voice.
+	VoiceName string
+
 	// ThinkingLevel sets optional built-in thinking depth (e.g. "MINIMAL", "LOW").
 	// Defaults to DefaultThinkingLevel.
 	ThinkingLevel string
@@ -255,6 +262,43 @@ func ValidateModel(model string) error {
 	return nil
 }
 
+// isValidVoiceID reports whether id is a non-empty bounded ASCII preset voice
+// identifier matching ^[A-Za-z0-9._-]{1,64}$.
+func isValidVoiceID(id string) bool {
+	if len(id) == 0 || len(id) > MaxVoiceNameLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// ValidateVoiceName checks that a non-empty Gemini preset voice identifier
+// matches ^[A-Za-z0-9._-]{1,64}$. An empty string is valid and selects the
+// provider default voice.
+func ValidateVoiceName(name string) error {
+	trimmed := strings.Trim(name, " ")
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > MaxVoiceNameLength {
+		return fmt.Errorf("%w: voice name length %d exceeds maximum %d", ErrInvalidConfig, len(trimmed), MaxVoiceNameLength)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return fmt.Errorf("%w: voice name contains invalid character %q", ErrInvalidConfig, c)
+	}
+	return nil
+}
+
 func hasCredentialQueryParam(q url.Values) bool {
 	for k := range q {
 		if strings.EqualFold(k, "key") || strings.EqualFold(k, "api_key") {
@@ -325,6 +369,10 @@ func (c Config) normalized() (Config, error) {
 	}
 	if out.Model == "" {
 		out.Model = DefaultModel
+	}
+	out.VoiceName = strings.Trim(out.VoiceName, " ")
+	if err := ValidateVoiceName(out.VoiceName); err != nil {
+		return Config{}, err
 	}
 	if strings.TrimSpace(out.ThinkingLevel) == "" {
 		out.ThinkingLevel = DefaultThinkingLevel

@@ -52,6 +52,46 @@ func TestValidateModel(t *testing.T) {
 	}
 }
 
+func TestValidateVoiceName(t *testing.T) {
+	valid := []string{
+		"",
+		"   ",
+		"Aoede",
+		"Puck",
+		"en-US_voice.01",
+		strings.Repeat("v", MaxVoiceNameLength),
+	}
+	for _, v := range valid {
+		if err := ValidateVoiceName(v); err != nil {
+			t.Errorf("ValidateVoiceName(%q) unexpected error: %v", v, err)
+		}
+	}
+
+	invalid := []string{
+		"voices/Aoede",
+		"Aoede?key=secret",
+		"Aoede\r\n",
+		"Aoede\x00",
+		"Aoede Kore",
+		"<script>",
+		"Aoede:v1",
+		strings.Repeat("v", MaxVoiceNameLength+1),
+	}
+	for _, v := range invalid {
+		if err := ValidateVoiceName(v); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("ValidateVoiceName(%q) = %v, want ErrInvalidConfig", v, err)
+		}
+	}
+
+	// Config.normalized() validates VoiceName and rejects invalid values.
+	if _, err := NewAdapter(Config{
+		VoiceName:        "voices/Aoede",
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("NewAdapter(invalid VoiceName) = %v, want ErrInvalidConfig", err)
+	}
+}
+
 func TestIsCanonicalEndpointURL(t *testing.T) {
 	if !IsCanonicalEndpointURL("") {
 		t.Fatal("empty URL should be canonical (uses DefaultEndpointURL)")
