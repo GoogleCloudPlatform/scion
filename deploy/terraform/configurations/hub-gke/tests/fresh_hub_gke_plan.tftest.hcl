@@ -250,10 +250,11 @@ run "fresh_gke_hub_plans_clean" {
       output.chart_values.serviceAccount.name == "scion-hub" &&
       output.chart_values.runtime.namespace == "tfha-gke-h3" &&
       output.chart_values.runtime.gke == false &&
+      contains(keys(output.chart_values.runtime), "gcpServiceAccount") &&
       output.hub_namespace == "tfha-gke-h3-system" &&
       output.chart_values.agents.imageRegistry == "us-central1-docker.pkg.dev/tfha-test-project/tfha-scion"
     )
-    error_message = "KSA, namespaces, runtime.gke and agent image registry are not as designed."
+    error_message = "KSA, namespaces, runtime.gke, runtime.gcpServiceAccount and agent image registry are not as designed."
   }
 
   # Workspace share: the hub mounts and advertises exactly the share
@@ -915,6 +916,7 @@ run "external_relay_ha_outputs_pass_through" {
       output.chart_values.database.relayRole == "tfha-gke-h3-relay@tfha-test-project.iam" &&
       output.relay_chart_values.database.auth == "iam" &&
       output.relay_chart_values.database.user == "tfha-gke-h3-relay@tfha-test-project.iam" &&
+      output.chart_values.runtime.gcpServiceAccount == "tfha-gke-h3-agent@tfha-test-project.iam.gserviceaccount.com" &&
       output.relay_chart_values.serviceAccount.gcpServiceAccount == "tfha-gke-h3-relay@tfha-test-project.iam.gserviceaccount.com" &&
       output.relay_chart_values.serviceAccount.name == "scion-relay"
     )

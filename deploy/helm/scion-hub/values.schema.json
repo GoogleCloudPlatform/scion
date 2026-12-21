@@ -580,6 +580,12 @@
           "maxLength": 253,
           "pattern": "^(|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$",
           "description": "StorageClass for Kubernetes ReadWriteMany shared-directory PVCs. Rendered as server.broker.instances[0].runtime_target.shared_dir_storage_class when non-empty. Must be empty or a valid lowercase RFC 1123 subdomain name. Refused alongside config.existingSecret."
+        },
+        "gcpServiceAccount": {
+          "type": "string",
+          "pattern": "^(|[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com)$",
+          "not": { "pattern": "^[0-9]+-compute@developer\\.gserviceaccount\\.com$|@appspot\\.gserviceaccount\\.com$|^service-[0-9]+@|@gcp-sa-" },
+          "description": "Optional user-managed Google Service Account email (<name>@<project_id>.iam.gserviceaccount.com) bound via Workload Identity to the default agent Kubernetes ServiceAccount. Rendered as server.broker.instances[0].runtime_target.gcp_service_account when non-empty. Refused when equal to serviceAccount.gcpServiceAccount or alongside config.existingSecret."
         }
       }
     },

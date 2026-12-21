@@ -149,8 +149,9 @@ locals {
       }
 
       runtime = {
-        namespace = var.runtime_namespace
-        gke       = var.agent_runtime_gke_mode
+        namespace         = var.runtime_namespace
+        gke               = var.agent_runtime_gke_mode
+        gcpServiceAccount = var.agent_sa_email
       }
 
       agents = {

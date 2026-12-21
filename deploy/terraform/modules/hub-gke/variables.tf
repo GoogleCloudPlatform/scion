@@ -279,6 +279,23 @@ variable "agent_runtime_gke_mode" {
   nullable    = false
 }
 
+variable "agent_sa_email" {
+  description = "Optional user-managed agent GSA email (hub-identity's agent_sa_email) bound via Workload Identity to the default agent KSA. Passed to the chart as runtime.gcpServiceAccount so the embedded flat Kubernetes broker registers its detected gcpHostServiceAccountEmail without manual PATCH."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition = (
+      var.agent_sa_email == "" || (
+        can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", var.agent_sa_email)) &&
+        !can(regex("^service-[0-9]+@|@gcp-sa-", var.agent_sa_email))
+      )
+    )
+    error_message = "agent_sa_email must be empty or a user-managed custom IAM service account (<name>@<project>.iam.gserviceaccount.com)."
+  }
+}
+
 variable "port" {
   description = "Hub container port (the chart's hub.webPort). The NEG Service exposes this port, so NEG endpoints are pod IP:port."
   type        = number

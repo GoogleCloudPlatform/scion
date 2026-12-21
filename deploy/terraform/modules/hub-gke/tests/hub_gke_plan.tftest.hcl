@@ -168,6 +168,11 @@ run "client_id_set_installs_the_hub" {
   }
 
   assert {
+    condition     = output.chart_values.runtime.gcpServiceAccount == ""
+    error_message = "agent_sa_email defaults to empty string, so chart_values.runtime.gcpServiceAccount must default to \"\"."
+  }
+
+  assert {
     condition = jsondecode(kubernetes_service_v1.neg.metadata[0].annotations["cloud.google.com/neg"]) == {
       exposed_ports = { "8080" = { name = "tfha-gke-h3-hub-neg" } }
       zones         = ["us-central1-a", "us-central1-b", "us-central1-c"]
@@ -485,6 +490,7 @@ run "chart_ci_fixture_matches_chart_values" {
     image_repository     = "us-central1-docker.pkg.dev/example-project/example-repo/scion-hub-gke"
     image_digest         = "sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
     hub_sa_email         = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    agent_sa_email       = "tfha-gke-h3-agent@example-project.iam.gserviceaccount.com"
     transport_sa_email   = "tfha-gke-h3-transport@example-project.iam.gserviceaccount.com"
     image_registry       = "us-central1-docker.pkg.dev/example-project/example-repo"
     sql_connection_name  = "example-project:us-central1:tfha-pg"
@@ -521,6 +527,7 @@ run "multi_replica_in_process_provisions_conduit_tls_only" {
     image_repository     = "us-central1-docker.pkg.dev/example-project/example-repo/scion-hub-gke"
     image_digest         = "sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
     hub_sa_email         = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    agent_sa_email       = "tfha-gke-h3-agent@example-project.iam.gserviceaccount.com"
     transport_sa_email   = "tfha-gke-h3-transport@example-project.iam.gserviceaccount.com"
     image_registry       = "us-central1-docker.pkg.dev/example-project/example-repo"
     sql_connection_name  = "example-project:us-central1:tfha-pg"
@@ -572,6 +579,7 @@ run "external_relay_ha_provisions_tls_peer_secret_and_relay_values" {
     image_repository     = "us-central1-docker.pkg.dev/example-project/example-repo/scion-hub-gke"
     image_digest         = "sha256:feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
     hub_sa_email         = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+    agent_sa_email       = "tfha-gke-h3-agent@example-project.iam.gserviceaccount.com"
     transport_sa_email   = "tfha-gke-h3-transport@example-project.iam.gserviceaccount.com"
     image_registry       = "us-central1-docker.pkg.dev/example-project/example-repo"
     sql_connection_name  = "example-project:us-central1:tfha-pg"

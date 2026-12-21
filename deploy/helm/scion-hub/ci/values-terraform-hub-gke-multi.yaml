@@ -54,6 +54,7 @@ rbac:
 runtime:
   namespace: tfha-gke-h3
   gke: false
+  gcpServiceAccount: tfha-gke-h3-agent@example-project.iam.gserviceaccount.com
 
 agents:
   imageRegistry: us-central1-docker.pkg.dev/example-project/example-repo

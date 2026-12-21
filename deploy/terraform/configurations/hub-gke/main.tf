@@ -305,6 +305,7 @@ module "hub_gke" {
   image_digest     = var.hub_image_digest
 
   hub_sa_email        = module.hub_identity.hub_sa_email
+  agent_sa_email      = module.hub_identity.agent_sa_email
   transport_sa_email  = module.hub_identity.transport_sa_email
   ksa_name            = local.hub_ksa.name
   iap_oauth_client_id = var.iap_oauth_client_id

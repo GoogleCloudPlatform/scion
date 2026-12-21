@@ -2587,6 +2587,7 @@ declare -A PROBE_MUTATION=(
   [relay.database.maxIdleConns]="${_RELAY_PROBE_PRE}|--set|relay.database.maxIdleConns=8"
   [relay.database.connMaxLifetime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxLifetime=15m"
   [relay.database.connMaxIdleTime]="${_RELAY_PROBE_PRE}|--set-string|relay.database.connMaxIdleTime=9m"
+  [runtime.gcpServiceAccount]='--set-string|runtime.gcpServiceAccount=probe-agent@probe-project.iam.gserviceaccount.com'
 )
 
 # For non-refused leaves whose PROBE_MUTATION preamble is not renderable on its

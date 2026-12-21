@@ -2672,6 +2672,15 @@ type V1RuntimeTargetConfig struct {
 	// never part of the runtime target descriptor, the persisted target
 	// identity or the presentation. Kubernetes only.
 	CreateServiceAccounts bool `json:"create_service_accounts,omitempty" yaml:"create_service_accounts,omitempty" koanf:"create_service_accounts"`
+	// GCPServiceAccount is the optional user-managed Google Service Account
+	// email (<name>@<project>.iam.gserviceaccount.com) bound via Workload
+	// Identity to this Kubernetes instance's default agent ServiceAccount
+	// (the identity agent pods assume in GCP identity passthrough mode).
+	// Default Compute Engine and App Engine service accounts and
+	// Google-managed service agents are refused. Local operator policy:
+	// never part of the runtime target descriptor, the persisted target
+	// identity or the presentation. Kubernetes only.
+	GCPServiceAccount string `json:"gcp_service_account,omitempty" yaml:"gcp_service_account,omitempty" koanf:"gcp_service_account"`
 	// SharedDirStorageClass and SharedDirSize are this Kubernetes
 	// instance's defaults for the ReadWriteMany PVCs backing project shared
 	// dirs: the flat counterparts of the runtime entry and profile settings

@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=544   # 543 (prior) + 1 (ptone/scion#12240: minimal kube-system ClusterRole rule when listAllNamespaces=false).
+EXPECTED_TOTAL=552   # 544 (prior) + 8 (runtime.gcpServiceAccount guards and render shape).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2699,6 +2699,38 @@ elif printf '%s\n' "$_sd_sc" | grep -A5 -E '^          runtime_target:$' | grep 
   echo "ok    runtime.sharedDirStorageClass renders server.broker.instances[0].runtime_target.shared_dir_storage_class and omits default_scratchpad: false"
 else
   echo "FAIL  runtime.sharedDirStorageClass did not render shared_dir_storage_class or still emitted default_scratchpad"
+  failed=$((failed + 1))
+fi
+
+echo "== runtime.gcpServiceAccount =="
+reject "runtime.gcpServiceAccount with config.existingSecret" "inline settings values (runtime.gcpServiceAccount)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= \
+  --set config.existingSecret=operator-owned --set-string runtime.gcpServiceAccount=tfha-gke-h3-agent@example-project.iam.gserviceaccount.com
+reject "runtime.gcpServiceAccount compute default, schema layer" "runtime.gcpServiceAccount" \
+  --set-string runtime.gcpServiceAccount=123456789012-compute@developer.gserviceaccount.com
+reject "runtime.gcpServiceAccount compute default, template layer" "project default service account" \
+  --skip-schema-validation --set-string runtime.gcpServiceAccount=123456789012-compute@developer.gserviceaccount.com
+reject "runtime.gcpServiceAccount appspot default, template layer" "project default service account" \
+  --skip-schema-validation --set-string runtime.gcpServiceAccount=example-project@appspot.gserviceaccount.com
+reject "runtime.gcpServiceAccount malformed, template layer" "user-managed custom IAM service account" \
+  --skip-schema-validation --set-string runtime.gcpServiceAccount=dev@example.com
+reject "runtime.gcpServiceAccount non-string, template layer" 'runtime.gcpServiceAccount is "123"; it must be a string' \
+  --skip-schema-validation --set runtime.gcpServiceAccount=123
+reject "runtime.gcpServiceAccount equal to Hub serviceAccount.gcpServiceAccount" "must not match serviceAccount.gcpServiceAccount" \
+  --set-string serviceAccount.gcpServiceAccount=tfha-gke-h3-hub@example-project.iam.gserviceaccount.com \
+  --set-string runtime.gcpServiceAccount=tfha-gke-h3-hub@example-project.iam.gserviceaccount.com
+
+executed=$((executed + 1))
+_rt_gsa="$(render --set-string serviceAccount.gcpServiceAccount=tfha-gke-h3-hub@example-project.iam.gserviceaccount.com \
+  --set-string runtime.gcpServiceAccount=tfha-gke-h3-agent@example-project.iam.gserviceaccount.com \
+  --show-only templates/secret-settings.yaml)"
+if ! printf '%s\n' "$_rt_gsa" | grep -qE '^kind: Secret$'; then
+  echo "FAIL  runtime.gcpServiceAccount shape: render produced no settings Secret"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_rt_gsa" | grep -A6 -E '^          runtime_target:$' | grep -qE '^            gcp_service_account: tfha-gke-h3-agent@example-project\.iam\.gserviceaccount\.com$'; then
+  echo "ok    runtime.gcpServiceAccount renders server.broker.instances[0].runtime_target.gcp_service_account"
+else
+  echo "FAIL  runtime.gcpServiceAccount did not render server.broker.instances[0].runtime_target.gcp_service_account"
   failed=$((failed + 1))
 fi
 
