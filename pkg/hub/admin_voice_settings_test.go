@@ -610,7 +610,7 @@ func TestAdminVoiceSettings_LiveReloadAndActiveSessionEviction(t *testing.T) {
 
 	// 1. PUT /api/v1/admin/voice immediately evicts active WS session, updates live provider config, and invokes config-changed hooks.
 	hookCalls := 0
-	registerVoiceConfigChangedHook(srv, func() { hookCalls++ })
+	RegisterVoiceConfigChangedHook(srv, func() { hookCalls++ })
 
 	conn1 := dialAndHello()
 	defer func() { _ = conn1.Close() }()

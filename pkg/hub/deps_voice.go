@@ -954,7 +954,10 @@ func (d voiceAdminDeps) ValidateWriteOriginAndContentType(r *http.Request) (int,
 	return checkAdminVoiceWriteOriginAndContentType(r)
 }
 
-func registerVoiceConfigChangedHook(s *Server, fn func()) {
+// RegisterVoiceConfigChangedHook registers a callback invoked whenever Hub
+// voice configuration or credentials change (locally or via OperationalSettings
+// propagation) or hub.voice_mode is disabled.
+func RegisterVoiceConfigChangedHook(s *Server, fn func()) {
 	if s == nil || fn == nil {
 		return
 	}
