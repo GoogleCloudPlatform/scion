@@ -95,6 +95,11 @@ func TestUnmarshalMessageValidationRejections(t *testing.T) {
 			raw:     `{"v":1,"type":"session.close","code":"normal"}{"extra":1}`,
 			wantErr: "after top-level value",
 		},
+		{
+			name:    "session_error_invalid_stage_rejected",
+			raw:     `{"v":1,"type":"session.error","epoch":1,"code":"provider_error","stage":"raw upstream error: sk-secret","message":"failed","recoverable":true}`,
+			wantErr: "invalid error stage",
+		},
 	}
 
 	for _, tc := range cases {

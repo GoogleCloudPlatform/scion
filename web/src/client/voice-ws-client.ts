@@ -49,6 +49,7 @@ import {
   type SessionCloseCode,
   type SessionErrorCode,
   type SessionReadyMessage,
+  type ToolResultMessage,
 } from './voice-protocol.js';
 import type { VoiceConnectionState, VoiceMicState } from './voice-events.js';
 
@@ -103,16 +104,66 @@ const PROVIDER_UNCONFIGURED_MESSAGE =
 const SESSION_NOT_FOUND_MESSAGE =
   'Your previous voice session expired. Use the toolbar microphone to start a new session.';
 
+export interface FormatSessionErrorOptions {
+  readonly preReady?: boolean;
+  readonly stage?: string | undefined;
+  readonly hasCommittedReceipt?: boolean;
+}
+
+/**
+ * Reports whether an authoritative committed (outcome === 'accepted' with a
+ * non-empty message_id) tool.result receipt exists for the given request_id.
+ */
+export function hasMatchingCommittedReceipt(
+  requestId: string | undefined,
+  receipts: readonly ToolResultMessage[] | undefined
+): boolean {
+  if (!requestId || !receipts || receipts.length === 0) {
+    return false;
+  }
+  return receipts.some(
+    (r) =>
+      r.request_id === requestId &&
+      r.outcome === 'accepted' &&
+      typeof r.message_id === 'string' &&
+      r.message_id.trim().length > 0
+  );
+}
+
+function formatPostReadyProviderErrorMessage(
+  stage: string | undefined,
+  hasCommittedReceipt: boolean
+): string {
+  switch (stage) {
+    case 'planning':
+      return "Couldn't process your voice request. Nothing was sent; please try again.";
+    case 'dispatch':
+      return "Couldn't confirm message delivery. Check the receipt panel before trying again.";
+    case 'receipt_response':
+      return hasCommittedReceipt
+        ? "Your message was already sent, but the voice confirmation couldn't be generated. Check the receipt panel for details."
+        : "Couldn't generate the voice confirmation. Check the receipt panel for the delivery outcome.";
+    case 'speech_synthesis':
+      return hasCommittedReceipt
+        ? 'Your message was already sent, but audio playback failed. Check the receipt panel for details.'
+        : 'Unable to play the voice response. Check the receipt or reply panel instead.';
+    case 'turn_busy':
+      return 'Another voice request is already in progress. Wait a moment and try again.';
+    default:
+      return 'Voice provider encountered an error. Please try again.';
+  }
+}
+
 /** Maps a protocol session.error code to a safe, concise user-facing message without exposing raw server details. */
 export function formatSessionErrorMessage(
   code: SessionErrorCode,
-  options: { readonly preReady?: boolean } = {}
+  options: FormatSessionErrorOptions = {}
 ): string {
   switch (code) {
     case 'provider_error':
       return options.preReady
         ? PROVIDER_UNCONFIGURED_MESSAGE
-        : 'Voice provider encountered an error. Please try again.';
+        : formatPostReadyProviderErrorMessage(options.stage, Boolean(options.hasCommittedReceipt));
     case 'session_not_found':
       return SESSION_NOT_FOUND_MESSAGE;
     case 'experiment_disabled':

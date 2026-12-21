@@ -1049,4 +1049,149 @@ describe('VoiceController', () => {
     controller.endPushToTalk('release', 'commit');
     resetVoiceEventsStateForTests();
   });
+
+  it('distinguishes post-ready planning vs post-acceptance speech failure and gates "already sent" strictly on matching committed receipts', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(controller);
+
+    const connectPromise = controller.connect();
+    sockets[0].completeHandshake(1, 'vs_stage_diag');
+    await connectPromise;
+
+    // 1. Planning failure: safe guidance, zero raw server text, NEVER says "already sent".
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'planning',
+        request_id: 'req-plan-fail',
+        message: 'raw gemini error: sk-secret-token transcript="deploy now"',
+        recoverable: true,
+      })
+    );
+    const planningError = controller.getState().error?.message ?? '';
+    expect(planningError).toContain("Couldn't process your voice request");
+    expect(planningError.toLowerCase()).not.toContain('already sent');
+    expect(planningError).not.toContain('sk-secret-token');
+    expect(planningError).not.toContain('deploy now');
+
+    // 2. Post-acceptance speech failure with matching committed receipt -> distinct guidance WITH "already sent".
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req-accepted-1',
+        outcome: 'accepted',
+        message_id: 'msg-committed-1',
+        recipient: 'build-agent',
+        project: 'alpha',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req-accepted-1',
+        message: 'raw tts error: sk-secret-token pcm=DEADBEEF',
+        recoverable: true,
+      })
+    );
+    const speechAcceptedError = controller.getState().error?.message ?? '';
+    expect(speechAcceptedError).not.toBe(planningError);
+    expect(speechAcceptedError.toLowerCase()).toContain('already sent');
+    expect(speechAcceptedError).not.toContain('sk-secret-token');
+    expect(speechAcceptedError).not.toContain('DEADBEEF');
+
+    // 3. Planning failure AFTER an earlier accepted turn must STILL never say "already sent".
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'planning',
+        request_id: 'req-accepted-1',
+        message: 'raw planning failure',
+        recoverable: true,
+      })
+    );
+    expect((controller.getState().error?.message ?? '').toLowerCase()).not.toContain(
+      'already sent'
+    );
+
+    // 4. Speech failure for non-committed outcomes (denied, ambiguous, unknown) must NEVER say "already sent".
+    for (const outcome of ['denied', 'ambiguous', 'unknown'] as const) {
+      const reqId = `req-${outcome}`;
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: reqId,
+          outcome,
+          ...(outcome === 'ambiguous'
+            ? {
+                candidates: [
+                  { agent_id: 'a', project: 'p1' },
+                  { agent_id: 'b', project: 'p2' },
+                ],
+              }
+            : {}),
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'provider_error',
+          stage: 'speech_synthesis',
+          request_id: reqId,
+          message: 'speech synthesis failed',
+          recoverable: true,
+        })
+      );
+      const errMsg = controller.getState().error?.message ?? '';
+      expect(errMsg.toLowerCase()).not.toContain('already sent');
+    }
+
+    // 5. Speech failure with unmatched request_id or omitted request_id must NEVER say "already sent".
+    for (const reqId of ['req-unmatched-turn', undefined]) {
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'provider_error',
+          stage: 'speech_synthesis',
+          ...(reqId ? { request_id: reqId } : {}),
+          message: 'speech synthesis failed',
+          recoverable: true,
+        })
+      );
+      expect((controller.getState().error?.message ?? '').toLowerCase()).not.toContain(
+        'already sent'
+      );
+    }
+
+    resetVoiceEventsStateForTests();
+  });
 });

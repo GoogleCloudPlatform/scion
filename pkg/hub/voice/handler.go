@@ -501,7 +501,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			case <-connCtx.Done():
 				return
 			case m := <-commitCh:
-				_ = rec.Session.HandleInputEnd(connCtx, m)
+				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
+					var stageErr *voiceproto.ProviderStageError
+					if errors.As(err, &stageErr) {
+						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr.Stage, stageErr.Err)
+					}
+				}
 				_ = flushOutbound(rec)
 			}
 		}
@@ -668,11 +673,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					case commitCh <- m:
 					default:
 						rec.Session.DiscardActiveInput()
+						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), voiceproto.ErrorStageTurnBusy, errTurnBusy)
 						_ = writeText(voiceproto.SessionErrorMessage{
 							V:           voiceproto.ProtocolVersion,
 							Type:        voiceproto.TypeSessionError,
 							Epoch:       rec.Session.Epoch(),
 							Code:        voiceproto.ErrCodeProviderError,
+							Stage:       voiceproto.ErrorStageTurnBusy,
 							Message:     "voice turn already in progress",
 							Recoverable: true,
 						})

@@ -364,6 +364,65 @@ const (
 	ErrCodeExperimentDisabled ErrorCode = "experiment_disabled"
 )
 
+// ErrorStage classifies the allowlisted processing stage where a post-ready
+// provider_error occurred. Values are strictly bounded to known stages so raw
+// provider text or payloads can never enter wire envelopes or Hub logs.
+type ErrorStage string
+
+const (
+	ErrorStagePlanning        ErrorStage = "planning"
+	ErrorStageDispatch        ErrorStage = "dispatch"
+	ErrorStageReceiptResponse ErrorStage = "receipt_response"
+	ErrorStageSpeechSynthesis ErrorStage = "speech_synthesis"
+	ErrorStageTurnBusy        ErrorStage = "turn_busy"
+)
+
+// Valid reports whether s is a recognized allowlisted ErrorStage.
+func (s ErrorStage) Valid() bool {
+	switch s {
+	case ErrorStagePlanning,
+		ErrorStageDispatch,
+		ErrorStageReceiptResponse,
+		ErrorStageSpeechSynthesis,
+		ErrorStageTurnBusy:
+		return true
+	default:
+		return false
+	}
+}
+
+// Sentinel errors for structured provider_error cause classification.
+var (
+	ErrProviderUnavailable     = errors.New("voice provider unavailable")
+	ErrInvalidProviderResponse = errors.New("invalid voice provider response")
+)
+
+// ProviderStageError wraps an underlying error with the allowlisted ErrorStage
+// where a post-ready provider_error occurred. Callers (such as Hub logging)
+// can extract Stage and inspect Unwrap() to classify a sanitized cause category
+// without logging raw provider error text.
+type ProviderStageError struct {
+	Stage ErrorStage
+	Err   error
+}
+
+func (e *ProviderStageError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err == nil {
+		return string(e.Stage)
+	}
+	return fmt.Sprintf("voice %s: %v", e.Stage, e.Err)
+}
+
+func (e *ProviderStageError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // Message is implemented by every v1 control envelope.
 type Message interface {
 	MessageType() MessageType
@@ -991,6 +1050,7 @@ type SessionErrorMessage struct {
 	Type        MessageType `json:"type"`
 	Epoch       uint64      `json:"epoch,omitempty"`
 	Code        ErrorCode   `json:"code"`
+	Stage       ErrorStage  `json:"stage,omitempty"`
 	Message     string      `json:"message"`
 	Recoverable bool        `json:"recoverable"`
 	RequestID   string      `json:"request_id,omitempty"`
@@ -1005,6 +1065,9 @@ func (m SessionErrorMessage) Validate() error {
 	}
 	if m.Code == "" {
 		return errors.New("code is required")
+	}
+	if m.Stage != "" && !m.Stage.Valid() {
+		return fmt.Errorf("invalid error stage %q", m.Stage)
 	}
 	if m.Message == "" {
 		return errors.New("message is required")

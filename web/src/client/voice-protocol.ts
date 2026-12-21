@@ -294,6 +294,13 @@ export type SessionErrorCode =
   | 'forbidden'
   | 'experiment_disabled';
 
+export type SessionErrorStage =
+  | 'planning'
+  | 'dispatch'
+  | 'receipt_response'
+  | 'speech_synthesis'
+  | 'turn_busy';
+
 export interface PlaybackCursor {
   playback_id?: string;
   generation?: number;
@@ -482,6 +489,7 @@ export interface SessionErrorMessage {
   type: 'session.error';
   epoch?: number;
   code: SessionErrorCode;
+  stage?: SessionErrorStage;
   message: string;
   recoverable: boolean;
   request_id?: string;
@@ -798,6 +806,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       const m = obj as unknown as SessionErrorMessage;
       if (typeof m.code !== 'string' || !m.code || typeof m.message !== 'string') {
         throw new Error('session.error missing required fields');
+      }
+      if (obj.stage !== undefined && typeof obj.stage !== 'string') {
+        throw new Error('session.error invalid stage');
       }
       return m;
     }
