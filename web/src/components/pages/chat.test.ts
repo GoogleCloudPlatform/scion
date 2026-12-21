@@ -339,13 +339,13 @@ afterEach(() => {
   // _dmDotsRefresh) cannot fire inside a later fake-timer test and inject
   // a spurious /api/v1/chat/dms fetch.
   for (const el of createdPages.splice(0)) {
-    el._railReload?.cancel();
-    el._dmDotsRefresh?.cancel();
-    el._railCatchUp?.cancel();
-    for (const refresh of el._canAttachRefresh?.values?.() ?? []) refresh.cancel();
-    el._canAttachRefresh?.clear?.();
-    for (const timer of el._typingTimers?.values?.() ?? []) clearTimeout(timer);
-    el._typingTimers?.clear?.();
+    el._railReload.cancel();
+    el._dmDotsRefresh.cancel();
+    el._railCatchUp.cancel();
+    for (const refresh of el._canAttachRefresh.values()) refresh.cancel();
+    el._canAttachRefresh.clear();
+    for (const timer of el._typingTimers.values()) clearTimeout(timer);
+    el._typingTimers.clear();
   }
   vi.useRealTimers();
   vi.restoreAllMocks();
