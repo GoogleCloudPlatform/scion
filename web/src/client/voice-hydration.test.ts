@@ -133,8 +133,7 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('hydrates silently: no mic, no WebSocket, no playback, no acks', async () => {
-    const f = stubFetch(async () =>
-      jsonResponse({ replies: [reply('m2', 'presented', '2026-01-02T00:00:00Z'), reply('m1')] })
+    const f = stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m2', 'presented', '2026-01-02T00:00:00Z'), reply('m1')] })
     );
     const { controller, acquire, wsFactory, audio } = harness();
     await controller.hydratePendingReplies();
@@ -163,7 +162,7 @@ describe('VoiceController pending-reply hydration', () => {
     stubFetch(() => {
       call++;
       if (call === 1) return d.promise;
-      if (call === 2) return Promise.resolve(jsonResponse({ error: 'x' }, 500));
+      if (call === 2) return Promise.resolve(jsonResponse({ error: 'x' }, 500)));
       return Promise.resolve(jsonResponse({ replies: [reply('m1')] }));
     });
     const { controller } = harness();
@@ -179,12 +178,10 @@ describe('VoiceController pending-reply hydration', () => {
 
     // A re-entry that fails keeps the already-loaded state; a first failure is an error.
     const { controller: c2 } = harness();
-    stubFetch(async () => {
-      throw new Error('network');
-    });
+    stubFetch(() => Promise.reject(new Error('network')));
     await c2.hydratePendingReplies();
     expect(c2.getState().hydration).toBe('error');
-    stubFetch(async () => jsonResponse({ replies: [reply('m1')] }));
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
     await c2.hydratePendingReplies();
     expect(c2.getState().hydration).toBe('ready');
     expect(c2.getState().replyCards).toHaveLength(1);
@@ -194,12 +191,12 @@ describe('VoiceController pending-reply hydration', () => {
 
   it('keeps interrupted replies across reload and omits completed ones', async () => {
     // Reload 1: Hub still lists the presented (interrupted) reply.
-    stubFetch(async () => jsonResponse({ replies: [reply('m1', 'presented')] }));
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1', 'presented')] })));
     const first = harness().controller;
     await first.hydratePendingReplies();
     expect(first.getState().replyCards[0].playback_state).toBe('interrupted');
     // Reload 2 (fresh controller): completed reply was acknowledged, so Hub omits it.
-    stubFetch(async () => jsonResponse({ replies: [] }));
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [] })));
     const second = harness().controller;
     await second.hydratePendingReplies();
     expect(second.getState().replyCards).toHaveLength(0);
@@ -207,7 +204,7 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('merges by messageId with WS cards without duplicates', async () => {
-    stubFetch(async () => jsonResponse({ replies: [reply('m1'), reply('m2')] }));
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1'), reply('m2')] })));
     const { controller, sockets } = harness();
     await controller.hydratePendingReplies();
     await controller.connect();
@@ -242,8 +239,8 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('ignores a stale response after a newer dismissal', async () => {
-    stubFetch(async () => jsonResponse({ replies: [reply('m1')] }));
-    const { controller, sockets } = harness();
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
+    const { controller } = harness();
     await controller.hydratePendingReplies();
     await controller.connect();
     const d = deferred<Response>();
@@ -257,7 +254,7 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('does not remove a card locally when Dismiss is not accepted while disconnected', async () => {
-    stubFetch(async () => jsonResponse({ replies: [reply('m1')] }));
+    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
     const { controller } = harness();
     await controller.hydratePendingReplies();
     controller.dismissCard('m1');
