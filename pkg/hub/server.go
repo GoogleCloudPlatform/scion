@@ -163,6 +163,9 @@ type ServerConfig struct {
 	// (when nil, resolved from operator environment variables; fails closed
 	// when unconfigured).
 	VoiceConfig *hubvoice.Config
+	// VoiceCatalog optionally overrides the Hub-wide preset VoiceCatalog
+	// (primarily for offline tests injecting a stub CatalogFetcher).
+	VoiceCatalog *hubvoice.VoiceCatalog
 	// ReadTimeout is the maximum duration for reading the entire request.
 	ReadTimeout time.Duration
 	// WriteTimeout is the maximum duration before timing out writes.
@@ -3627,6 +3630,8 @@ type Server struct {
 	// voiceOnce / voiceHandler serve the shared Voice Mode WebSocket endpoint (pkg/hub/voice).
 	voiceOnce               sync.Once
 	voiceHandler            *hubvoice.Handler
+	voiceCatalogOnce        sync.Once
+	voiceCatalog            *hubvoice.VoiceCatalog
 	voiceConfigChangedMu    sync.RWMutex
 	voiceConfigChangedHooks []func()
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
@@ -10089,15 +10094,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/jira/service-accounts/{id}", s.guarded("DELETE /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJiraServiceAccount)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts/{id}/verify", s.guarded("POST /api/v1/jira/service-accounts/{id}/verify", s.requireExperiment(experiments.JiraIntegration, s.handleVerifyJiraServiceAccount)))
 
-	// Voice Mode shared WebSocket endpoint (ptone/scion#12199).
-	// Gated behind hub.voice_mode; returns 404 before upgrade when disabled.
+	// Voice Mode shared WebSocket endpoint (ptone/scion#12199) and user preset voice catalog (ptone/scion#12373).
+	// Gated behind hub.voice_mode; returns 404 when disabled.
 	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
+	s.mux.HandleFunc("GET /api/v1/voice/voices", s.guarded("GET /api/v1/voice/voices", s.requireExperiment(experiments.VoiceMode, s.handleUserVoiceCatalog)))
 
-	// Voice Mode Hub-admin provider configuration (ptone/scion#12328).
+	// Voice Mode Hub-admin provider configuration (ptone/scion#12328) & preset voice catalog (ptone/scion#12373).
 	// Reads require hub.config.read; writes require hub.config.update + interactive session.
 	s.mux.HandleFunc("GET /api/v1/admin/voice", s.guarded("GET /api/v1/admin/voice", s.handleAdminVoice))
 	s.mux.HandleFunc("PUT /api/v1/admin/voice", s.guarded("PUT /api/v1/admin/voice", s.handleAdminVoice))
 	s.mux.HandleFunc("DELETE /api/v1/admin/voice", s.guarded("DELETE /api/v1/admin/voice", s.handleAdminVoice))
+	s.mux.HandleFunc("GET /api/v1/admin/voice/voices", s.guarded("GET /api/v1/admin/voice/voices", s.handleAdminVoiceCatalog))
+	s.mux.HandleFunc("POST /api/v1/admin/voice/voices/refresh", s.guarded("POST /api/v1/admin/voice/voices/refresh", s.handleAdminVoiceCatalogRefresh))
 
 	// SCIM 2.0 provisioning admin control plane (GoogleCloudPlatform/scion#6159).
 	// Gated behind hub.scim_provisioning; super-admin only (hub.scim.read / hub.scim.update).

@@ -833,3 +833,472 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 	assert.NotEmpty(t, validateImportedEnvVarKey("voice-provider-gemini-api-key"))
 	assert.Empty(t, validateImportedEnvVarKey("VOICE_GEMINI_API_KEY"))
 }
+
+type testHubVoiceFetcher struct {
+	voices []hubvoice.PresetVoice
+	err    error
+	calls  int
+}
+
+func (f *testHubVoiceFetcher) FetchVoices(_ context.Context, _ hubvoice.ProviderMode, _ string) ([]hubvoice.PresetVoice, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]hubvoice.PresetVoice, len(f.voices))
+	copy(out, f.voices)
+	return out, nil
+}
+
+func TestAdminVoiceCatalog_AuthorizationAndBehavior(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_ENDPOINT", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	fetcher := &testHubVoiceFetcher{
+		voices: []hubvoice.PresetVoice{
+			{ID: "Aoede", DisplayName: "Aoede", Description: "Breezy", Locale: "en-US", Gender: "FEMALE"},
+			{ID: "Puck", DisplayName: "Puck", Description: "Upbeat", Locale: "en-US", Gender: "MALE"},
+		},
+	}
+	cat := hubvoice.NewVoiceCatalog(hubvoice.VoiceCatalogConfig{
+		Fetchers: map[hubvoice.ProviderMode]hubvoice.CatalogFetcher{
+			hubvoice.ProviderModeGemini: fetcher,
+		},
+		Clock: func() time.Time { return now },
+	})
+
+	srv, s, admin, member := voiceAdminTestServer(t)
+	srv.config.VoiceCatalog = cat
+
+	// Configure a Hub-scoped secret and voice settings.
+	if srv.secretBackend != nil {
+		_, _, err := srv.secretBackend.Set(ctx, &secret.SetSecretInput{
+			Name:          "VOICE_CATALOG_KEY",
+			Value:         "test-gemini-key-for-catalog",
+			SecretType:    store.SecretTypeEnvironment,
+			Scope:         store.ScopeHub,
+			ScopeID:       srv.hubID,
+			InjectionMode: "as_needed",
+			CreatedBy:     admin.ID,
+			UpdatedBy:     admin.ID,
+		})
+		require.NoError(t, err)
+	} else {
+		require.NoError(t, s.CreateSecret(ctx, &store.Secret{
+			ID:             uuid.NewString(),
+			Key:            "VOICE_CATALOG_KEY",
+			EncryptedValue: "test-gemini-key-for-catalog",
+			SecretType:     store.SecretTypeEnvironment,
+			Scope:          store.ScopeHub,
+			ScopeID:        srv.hubID,
+		}))
+	}
+
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":              "gemini",
+		"gemini_model":          "gemini-4-live",
+		"gemini_voice":          "Aoede",
+		"gemini_credential_ref": "VOICE_CATALOG_KEY",
+		"expected_revision":     0,
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	const adminCatalogPath = "/api/v1/admin/voice/voices"
+	const adminRefreshPath = "/api/v1/admin/voice/voices/refresh"
+
+	// 1. Unauthenticated denied (401).
+	assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodGet, adminCatalogPath, nil).Code)
+	assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodPost, adminRefreshPath, nil).Code)
+
+	// 2. Non-admin member & project owner denied (403).
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "voice-cat-owner-proj",
+		Slug:    "voice-cat-owner-proj",
+		OwnerID: member.ID,
+	}))
+	assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, member, http.MethodGet, adminCatalogPath, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doRequestAsUser(t, srv, member, http.MethodPost, adminRefreshPath, nil).Code)
+
+	// 3. Scoped UAT denied on refresh (session only).
+	uatToken := mintHubConfigToken(t, srv, admin.ID, hubBoundary(), "hub_config:read", "hub_config:update")
+	assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, uatToken, http.MethodPost, adminRefreshPath, map[string]any{}).Code)
+
+	// 4. Test admin denied on refresh (403 test_admin_policy).
+	testAdminExp := time.Now().Add(time.Hour)
+	testAdminIssuer := admin.ID
+	testAdminIssuanceID := uuid.NewString()
+	testAdmin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "voice-cat-test-admin@" + store.TestSuperAdminEmailDomain,
+		DisplayName: "Test Super Admin",
+		Role:        store.TestAdminRole(store.UserKindTestSuperAdmin),
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestSuperAdmin,
+		ExpiresAt:   &testAdminExp,
+		IssuedBy:    &testAdminIssuer,
+		IssuanceID:  &testAdminIssuanceID,
+	}
+	saRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateTestAdminUser(ctx, testAdmin, saRD.ID)
+	require.NoError(t, err)
+	testAdminIdent := NewAuthenticatedUser(testAdmin.ID, testAdmin.Email, testAdmin.DisplayName, testAdmin.Role, string(ClientTypeWeb))
+	taReq := httptest.NewRequest(http.MethodPost, "http://hub.local"+adminRefreshPath, bytes.NewBufferString(`{}`))
+	taReq.Host = "hub.local"
+	taReq.Header.Set("Content-Type", "application/json")
+	taReq.Header.Set("Origin", "http://hub.local")
+	taReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	taCtx := contextWithIdentity(taReq.Context(), testAdminIdent)
+	taCtx = contextWithCredentialContext(taCtx, credentialContextForIdentity(testAdminIdent))
+	taRR := httptest.NewRecorder()
+	srv.mux.ServeHTTP(taRR, taReq.WithContext(taCtx))
+	assert.Equal(t, http.StatusForbidden, taRR.Code)
+
+	// 5. view_as_member clamps Hub admin and denies both GET and POST refresh.
+	vamIdent := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, string(ClientTypeWeb)).WithViewAsMember()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, adminCatalogPath},
+		{http.MethodPost, adminRefreshPath},
+	} {
+		vReq := httptest.NewRequest(tc.method, "http://hub.local"+tc.path, nil)
+		vReq.Host = "hub.local"
+		vReq.Header.Set("Origin", "http://hub.local")
+		vReq.Header.Set("Sec-Fetch-Site", "same-origin")
+		vCtx := contextWithIdentity(vReq.Context(), vamIdent)
+		vCtx = contextWithCredentialContext(vCtx, credentialContextForIdentity(vamIdent))
+		vCtx = contextWithViewAsMember(vCtx, admin.ID)
+		vRR := httptest.NewRecorder()
+		srv.mux.ServeHTTP(vRR, vReq.WithContext(vCtx))
+		assert.Equal(t, http.StatusForbidden, vRR.Code, "view_as_member %s %s must be 403", tc.method, tc.path)
+	}
+
+	// 6. Hub admin GET succeeds and populates cache.
+	rec := doRequestAsUser(t, srv, admin, http.MethodGet, adminCatalogPath+"?q=Aoede", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var adminResp hubvoice.AdminVoiceCatalogResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &adminResp))
+	assert.Equal(t, hubvoice.CatalogStatusReady, adminResp.Status)
+	assert.Equal(t, 2, adminResp.TotalCount)
+	assert.Len(t, adminResp.Voices, 1)
+	assert.Equal(t, "Aoede", adminResp.HubDefaultVoice)
+	assert.True(t, adminResp.HubVoiceCompatible)
+	assert.Equal(t, 1, fetcher.calls)
+
+	// 7. Cross-origin POST refresh is denied with 403 origin_forbidden.
+	adminIdent := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, string(ClientTypeWeb))
+	badOriginReq := httptest.NewRequest(http.MethodPost, "http://hub.local"+adminRefreshPath, nil)
+	badOriginReq.Host = "hub.local"
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	boCtx := contextWithIdentity(badOriginReq.Context(), adminIdent)
+	boCtx = contextWithCredentialContext(boCtx, credentialContextForIdentity(adminIdent))
+	boRR := httptest.NewRecorder()
+	srv.mux.ServeHTTP(boRR, badOriginReq.WithContext(boCtx))
+	assert.Equal(t, http.StatusForbidden, boRR.Code)
+
+	// 8. Same-origin POST refresh hits cooldown (429 + Retry-After) right after initial fetch.
+	doSameOriginRefresh := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://hub.local"+adminRefreshPath, bytes.NewBufferString(`{}`))
+		r.Host = "hub.local"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", "http://hub.local")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		rCtx := contextWithIdentity(r.Context(), adminIdent)
+		rCtx = contextWithCredentialContext(rCtx, credentialContextForIdentity(adminIdent))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, r.WithContext(rCtx))
+		return rr
+	}
+	coolRR := doSameOriginRefresh()
+	assert.Equal(t, http.StatusTooManyRequests, coolRR.Code, coolRR.Body.String())
+	assert.NotEmpty(t, coolRR.Header().Get("Retry-After"))
+
+	// 9. Advance past cooldown, simulate upstream outage -> 200 stale_cached with retained voices + durable audit.
+	now = now.Add(35 * time.Second)
+	fetcher.err = errors.New("upstream 503")
+	staleRR := doSameOriginRefresh()
+	require.Equal(t, http.StatusOK, staleRR.Code, staleRR.Body.String())
+	var staleResp hubvoice.AdminVoiceCatalogResponse
+	require.NoError(t, json.Unmarshal(staleRR.Body.Bytes(), &staleResp))
+	assert.Equal(t, hubvoice.CatalogStatusStaleCached, staleResp.Status)
+	assert.True(t, staleResp.Stale)
+	assert.Equal(t, hubvoice.CatalogErrProviderFetchFailed, staleResp.ErrorCode)
+	assert.Len(t, staleResp.Voices, 2)
+
+	audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: opsettings.VoiceSectionName, Limit: 50})
+	require.NoError(t, err)
+	var sawRefreshAudit bool
+	for _, a := range audits {
+		if a.MutationType == hubvoice.AdminVoiceCatalogRefreshAuditMutation {
+			sawRefreshAudit = true
+			break
+		}
+	}
+	assert.True(t, sawRefreshAudit, "expected durable audit record for catalog refresh")
+
+	// 10. Voice-only PUT does NOT invalidate catalog; model change DOES invalidate catalog.
+	assert.Equal(t, 1, cat.CacheLen())
+	putVoiceOnly := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"gemini_voice":      "Puck",
+		"expected_revision": 1,
+	})
+	require.Equal(t, http.StatusOK, putVoiceOnly.Code, putVoiceOnly.Body.String())
+	assert.Equal(t, 1, cat.CacheLen(), "voice-only PUT must not evict voice catalog")
+
+	putModelChange := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"gemini_model":      "gemini-5-live",
+		"expected_revision": 2,
+	})
+	require.Equal(t, http.StatusOK, putModelChange.Code, putModelChange.Body.String())
+	assert.Equal(t, 0, cat.CacheLen(), "model change PUT must invalidate voice catalog")
+
+	// 11. /api/v1/settings/public never exposes voice default or provider fields.
+	pubRec := doRequestNoAuth(t, srv, http.MethodGet, "/api/v1/settings/public", nil)
+	require.Equal(t, http.StatusOK, pubRec.Code)
+	assert.NotContains(t, pubRec.Body.String(), "gemini_voice")
+	assert.NotContains(t, pubRec.Body.String(), "VOICE_CATALOG_KEY")
+}
+
+func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_ENDPOINT", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "test-env-voice-key")
+
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	fetcher := &testHubVoiceFetcher{
+		voices: []hubvoice.PresetVoice{
+			{ID: "Aoede", DisplayName: "Aoede", Description: "Breezy"},
+			{ID: "Puck", DisplayName: "Puck", Description: "Upbeat"},
+		},
+	}
+	cat := hubvoice.NewVoiceCatalog(hubvoice.VoiceCatalogConfig{
+		Fetchers: map[hubvoice.ProviderMode]hubvoice.CatalogFetcher{
+			hubvoice.ProviderModeGemini: fetcher,
+		},
+		Clock: func() time.Time { return now },
+	})
+
+	srv, s, admin, member := voiceAdminTestServer(t)
+	srv.config.VoiceCatalog = cat
+
+	// Configure Hub provider + default voice.
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":          "gemini",
+		"gemini_model":      "gemini-4-live",
+		"gemini_voice":      "Aoede",
+		"expected_revision": 0,
+	})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	const userCatalogPath = "/api/v1/voice/voices"
+
+	// 1. hub.voice_mode off -> 404.
+	assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, srv, member, http.MethodGet, userCatalogPath, nil).Code)
+
+	// Enable hub.voice_mode.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	// 2. Unauthenticated -> 401.
+	assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodGet, userCatalogPath, nil).Code)
+
+	// 3. Scoped UAT -> 403.
+	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read")
+	assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, memberUAT, http.MethodGet, userCatalogPath, nil).Code)
+
+	// 4. Agent, Broker, Visitor, Federated -> 403.
+	nonHumanIdents := []Identity{
+		NewAgentIdentity("agent-1", "proj-1", "broker-1", []AgentTokenScope{ScopeAgentStatusUpdate}, ""),
+		NewBrokerIdentity("broker-1", "Broker 1"),
+		NewVisitorIdentity("visitor-1", "proj-1", "vis@example.com", "Visitor"),
+		NewFederatedIdentity("fed-1", "https://issuer.example", "sub-1", "fed@example.com", "Fed"),
+	}
+	for _, ident := range nonHumanIdents {
+		r := httptest.NewRequest(http.MethodGet, userCatalogPath, nil)
+		rCtx := contextWithIdentity(r.Context(), ident)
+		rCtx = contextWithCredentialContext(rCtx, credentialContextForIdentity(ident))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, r.WithContext(rCtx))
+		assert.Equal(t, http.StatusForbidden, rr.Code, "identity %T must be 403", ident)
+	}
+
+	// 5. Non-human test fixture user -> 403.
+	exp := time.Now().Add(time.Hour)
+	issuer := admin.ID
+	nonHuman := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "voice-user-cat-nh@" + store.TestFixtureEmailDomain,
+		DisplayName: "Non-Human",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestFixture,
+		ExpiresAt:   &exp,
+		IssuedBy:    &issuer,
+	}
+	require.NoError(t, s.CreateTestFixtureUser(ctx, nonHuman))
+	nhIdent := NewAuthenticatedUser(nonHuman.ID, nonHuman.Email, nonHuman.DisplayName, nonHuman.Role, string(ClientTypeWeb))
+	nhReq := httptest.NewRequest(http.MethodGet, userCatalogPath, nil)
+	nhCtx := contextWithIdentity(nhReq.Context(), nhIdent)
+	nhCtx = contextWithCredentialContext(nhCtx, credentialContextForIdentity(nhIdent))
+	nhRR := httptest.NewRecorder()
+	srv.mux.ServeHTTP(nhRR, nhReq.WithContext(nhCtx))
+	assert.Equal(t, http.StatusForbidden, nhRR.Code)
+
+	// 6. Unknown/override query param -> 400.
+	assert.Equal(t, http.StatusBadRequest, doRequestAsUser(t, srv, member, http.MethodGet, userCatalogPath+"?refresh=true", nil).Code)
+	assert.Equal(t, http.StatusBadRequest, doRequestAsUser(t, srv, member, http.MethodGet, userCatalogPath+"?url=https://evil.example", nil).Code)
+
+	// 7. Active human interactive session -> 200 sanitized response with Hub default fallback.
+	rec := doRequestAsUser(t, srv, member, http.MethodGet, userCatalogPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	for _, forbidden := range []string{
+		"gemini_credential_source",
+		"effective_gemini_credential_ref",
+		"effective_gemini_endpoint",
+		"provider_source",
+		"revision",
+		"missing_credentials",
+	} {
+		assert.NotContains(t, rec.Body.String(), forbidden)
+	}
+	var uresp hubvoice.UserVoiceCatalogResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &uresp))
+	assert.Equal(t, hubvoice.CatalogStatusReady, uresp.Status)
+	assert.Equal(t, "Aoede", uresp.EffectiveVoice)
+	assert.Equal(t, hubvoice.EffectiveVoiceSourceHub, uresp.EffectiveSource)
+	assert.Equal(t, hubvoice.UserVoiceAppliesAtNextSession, uresp.AppliesAt)
+
+	// 8. Save personal preset via PATCH /api/v1/users/{id} and confirm user precedence.
+	patchRec := doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Puck"}},
+	})
+	require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, userCatalogPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &uresp))
+	assert.Equal(t, "Puck", uresp.UserVoice)
+	assert.Equal(t, "Puck", uresp.EffectiveVoice)
+	assert.Equal(t, hubvoice.EffectiveVoiceSourceUser, uresp.EffectiveSource)
+
+	// 9. Multi-replica RefreshAndApply invalidates catalog on voice section change.
+	assert.Equal(t, 1, cat.CacheLen())
+	_, err := s.UpsertOperationalSetting(ctx, &store.OperationalSetting{
+		Section:   opsettings.VoiceSectionName,
+		Document:  []byte(`{"provider":"gemini","gemini_model":"gemini-5-live"}`),
+		UpdatedBy: "replica-2",
+		Source:    "managed",
+		Revision:  99,
+		UpdatedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	changed, err := srv.GetOperationalSettings().RefreshAndApply(ctx, srv)
+	require.NoError(t, err)
+	assert.Contains(t, changed, opsettings.VoiceSectionName)
+	assert.Equal(t, 0, cat.CacheLen(), "RefreshAndApply must invalidate voice catalog on voice section change")
+}
+
+func TestUpdateUser_Preferences_VoicePresets(t *testing.T) {
+	ctx := context.Background()
+	srv, s, admin, member := voiceAdminTestServer(t)
+
+	// 1. hub.voice_mode off -> 404 experiment_disabled.
+	rec := doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "experiment_disabled")
+
+	// Enable hub.voice_mode.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	// 2. Self-service PATCH succeeds and persists.
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err := s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	require.NotNil(t, u.Preferences)
+	assert.Equal(t, map[string]string{"gemini": "Aoede"}, u.Preferences.VoicePresets)
+
+	// 3. Per-provider merge preserves other existing keys in stored map; empty string deletes only "gemini".
+	u.Preferences.VoicePresets["other_legacy"] = "KeepMe"
+	require.NoError(t, s.UpdateUser(ctx, u))
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Puck"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Puck", u.Preferences.VoicePresets["gemini"])
+	assert.Equal(t, "KeepMe", u.Preferences.VoicePresets["other_legacy"])
+
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": ""}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	_, hasGemini := u.Preferences.VoicePresets["gemini"]
+	assert.False(t, hasGemini)
+	assert.Equal(t, "KeepMe", u.Preferences.VoicePresets["other_legacy"])
+
+	// 4. Top-level null clears entire voicePresets map.
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": nil},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Empty(t, u.Preferences.VoicePresets)
+
+	// 5. Rejects unknown provider, > 8 keys, and invalid voice IDs.
+	tooMany := map[string]any{}
+	for i := 0; i < store.VoiceMaxPresetProviders+1; i++ {
+		tooMany["p"+string(rune('a'+i))] = "Aoede"
+	}
+	for _, bad := range []any{
+		map[string]any{"openai": "Alloy"},
+		map[string]any{"gemini": "bad voice"},
+		map[string]any{"gemini": "bad\nvoice"},
+		map[string]any{"gemini": "<script>"},
+		map[string]any{"gemini": strings.Repeat("a", opsettings.VoiceMaxVoiceIDLength+1)},
+		tooMany,
+		"not-an-object",
+	} {
+		rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+			"preferences": map[string]any{"voicePresets": bad},
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "payload %#v should be 400", bad)
+	}
+
+	// 6. Cross-user PATCH forbidden even for Hub admin.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 7. Scoped UAT self-PATCH forbidden.
+	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read")
+	rec = doRequestWithToken(t, srv, memberUAT, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 8. Suspended user cannot PATCH voicePresets.
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	u.Status = store.UserStatusSuspended
+	require.NoError(t, s.UpdateUser(ctx, u))
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}

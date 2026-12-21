@@ -448,6 +448,66 @@ func TestAdminSettingsHandler_WriteOnlyLifecycleAndAtomicity(t *testing.T) {
 	}
 }
 
+func TestAdminSettingsHandler_VoiceOnlyChangeSkipsEviction(t *testing.T) {
+	deps := &fakeAdminDeps{
+		stored: opsettings.VoiceSettings{
+			Provider:            "gemini",
+			GeminiModel:         "gemini-4-live",
+			GeminiCredentialRef: "VOICE_KEY",
+		},
+		rev:    3,
+		hasOps: true,
+		hasRef: true,
+	}
+	h := NewAdminSettingsHandler(deps)
+
+	// Voice-only change writes audit and updates response without firing OnConfigChanged.
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_voice":"Aoede","expected_revision":3}`))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("voice-only PUT status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	var resp AdminVoiceResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.GeminiVoice != "Aoede" || resp.EffectiveGeminiVoice != "Aoede" || resp.GeminiVoiceSource != "database" {
+		t.Fatalf("unexpected voice response fields: %+v", resp)
+	}
+	if len(deps.auditCalls) != 1 {
+		t.Fatalf("expected 1 audit call, got %d", len(deps.auditCalls))
+	}
+	if !strings.Contains(VoiceSettingsAuditSummary(deps.auditCalls[0].after), `gemini_voice="Aoede"`) {
+		t.Fatalf("audit summary missing gemini_voice: %s", VoiceSettingsAuditSummary(deps.auditCalls[0].after))
+	}
+	if deps.configChanged != 0 {
+		t.Fatalf("voice-only change must NOT trigger OnConfigChanged, got %d", deps.configChanged)
+	}
+
+	// Clearing gemini_voice with null also skips eviction.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_voice":null,"expected_revision":4}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("clear gemini_voice status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if deps.stored.GeminiVoice != "" || deps.configChanged != 0 {
+		t.Fatalf("expected cleared voice without eviction, stored=%+v configChanged=%d", deps.stored, deps.configChanged)
+	}
+
+	// Changing model triggers OnConfigChanged.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_model":"gemini-5-live","expected_revision":5}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("model PUT status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if deps.configChanged != 1 {
+		t.Fatalf("model change must trigger OnConfigChanged once, got %d", deps.configChanged)
+	}
+}
+
 func TestSessionRegistry_CloseAndEvictAll(t *testing.T) {
 	reg := NewSessionRegistry(DefaultConfig())
 	h1 := newConnHandle()

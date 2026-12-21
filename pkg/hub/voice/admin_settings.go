@@ -94,6 +94,8 @@ type EffectiveVoiceSnapshot struct {
 	ProviderSource           string // "database" | "environment" | "default"
 	EffectiveGeminiModel     string
 	GeminiModelSource        string // "database" | "environment" | "default"
+	EffectiveGeminiVoice     string
+	GeminiVoiceSource        string // "database" | "default"
 	EffectiveGeminiEndpoint  string
 	GeminiEndpointSource     string // "environment" | "default"
 	EffectiveCredentialRef   string
@@ -167,6 +169,15 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.GeminiModelSource = "default"
 	}
 
+	// Default preset voice precedence: database -> provider default ("").
+	if stored.GeminiVoice != "" {
+		snap.EffectiveGeminiVoice = stored.GeminiVoice
+		snap.GeminiVoiceSource = "database"
+	} else {
+		snap.EffectiveGeminiVoice = ""
+		snap.GeminiVoiceSource = "default"
+	}
+
 	// Endpoint precedence: deploy-time operator env -> canonical default.
 	// Custom endpoint URLs are never API-writable.
 	if envEndpoint != "" {
@@ -224,6 +235,9 @@ type AdminVoiceResponse struct {
 	EffectiveGeminiModel       string   `json:"effective_gemini_model"`
 	GeminiModelSource          string   `json:"gemini_model_source"`
 	DefaultGeminiModel         string   `json:"default_gemini_model"`
+	GeminiVoice                string   `json:"gemini_voice"`
+	EffectiveGeminiVoice       string   `json:"effective_gemini_voice"`
+	GeminiVoiceSource          string   `json:"gemini_voice_source"`
 	EffectiveGeminiEndpoint    string   `json:"effective_gemini_endpoint"`
 	GeminiEndpointSource       string   `json:"gemini_endpoint_source"`
 	DefaultGeminiEndpoint      string   `json:"default_gemini_endpoint"`
@@ -246,6 +260,7 @@ type AdminVoiceResponse struct {
 type AdminVoicePutRequest struct {
 	Provider            *string `json:"provider,omitempty"`
 	GeminiModel         *string `json:"gemini_model,omitempty"`
+	GeminiVoice         *string `json:"gemini_voice,omitempty"`
 	GeminiAPIKey        *string `json:"gemini_api_key,omitempty"`
 	ClearGeminiAPIKey   bool    `json:"clear_gemini_api_key,omitempty"`
 	ConfirmSecretChange bool    `json:"confirm_secret_change,omitempty"`
@@ -261,9 +276,10 @@ type AdminVoiceDeleteRequest struct {
 // durable mutation audit records (never secret values, prefixes, suffixes, or hashes).
 func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) string {
 	return fmt.Sprintf(
-		"provider=%q,gemini_model=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,credential_version=%d",
+		"provider=%q,gemini_model=%q,gemini_voice=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,credential_version=%d",
 		snap.Stored.Provider,
 		snap.Stored.GeminiModel,
+		snap.Stored.GeminiVoice,
 		action,
 		snap.CredentialStatus,
 		snap.GeminiCredentialSource,
@@ -307,6 +323,9 @@ func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsetti
 		EffectiveGeminiModel:       snap.EffectiveGeminiModel,
 		GeminiModelSource:          snap.GeminiModelSource,
 		DefaultGeminiModel:         gemini.DefaultModel,
+		GeminiVoice:                stored.GeminiVoice,
+		EffectiveGeminiVoice:       snap.EffectiveGeminiVoice,
+		GeminiVoiceSource:          snap.GeminiVoiceSource,
 		EffectiveGeminiEndpoint:    snap.EffectiveGeminiEndpoint,
 		GeminiEndpointSource:       snap.GeminiEndpointSource,
 		DefaultGeminiEndpoint:      gemini.DefaultEndpointURL,
@@ -390,6 +409,11 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		next.GeminiModel = *body.GeminiModel
 	} else if _, ok := presence["gemini_model"]; ok {
 		next.GeminiModel = ""
+	}
+	if body.GeminiVoice != nil {
+		next.GeminiVoice = *body.GeminiVoice
+	} else if _, ok := presence["gemini_voice"]; ok {
+		next.GeminiVoice = ""
 	}
 
 	validated, err := next.Validate()
@@ -502,8 +526,17 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 4. Live eviction and cache invalidation.
-	h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
-		"voice session closed because hub voice configuration changed")
+	// Changing provider, model, or credentials evicts active sessions and
+	// invalidates the voice catalog immediately. A voice-only change takes
+	// effect at the next voice session without disrupting active turns.
+	egressOrCredentialChanged := validated.Provider != cur.Provider ||
+		validated.GeminiModel != cur.GeminiModel ||
+		validated.GeminiCredentialRef != cur.GeminiCredentialRef ||
+		secretAction != "none"
+	if egressOrCredentialChanged {
+		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
+			"voice session closed because hub voice configuration changed")
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

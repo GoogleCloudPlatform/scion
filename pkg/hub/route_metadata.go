@@ -583,11 +583,15 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "agent.read", Resource: "agent", Action: "read",
 	},
 	// -------------------------------------------------------------------------
-	// Voice Mode WebSocket endpoint (ptone/scion#12199)
+	// Voice Mode WebSocket & user preset voice catalog (ptone/scion#12199, #12373)
 	// Human interactive session only; gated by hub.voice_mode.
 	// -------------------------------------------------------------------------
 	"/api/v1/voice/ws": {
 		Pattern: "/api/v1/voice/ws", RouteID: "voice.ws",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/voice/voices": {
+		Pattern: "GET /api/v1/voice/voices", RouteID: "voice.voices.list",
 		Classification: RouteAuthenticated,
 	},
 
@@ -1208,6 +1212,17 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 	"DELETE /api/v1/admin/voice": {
 		Pattern: "DELETE /api/v1/admin/voice", RouteID: "admin.voice.reset",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCredentialManagement,
+	},
+	"GET /api/v1/admin/voice/voices": {
+		Pattern: "GET /api/v1/admin/voice/voices", RouteID: "admin.voice.voices.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+	},
+	"POST /api/v1/admin/voice/voices/refresh": {
+		Pattern: "POST /api/v1/admin/voice/voices/refresh", RouteID: "admin.voice.voices.refresh",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonCredentialManagement,
