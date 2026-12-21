@@ -1114,10 +1114,10 @@ func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
 
 	// 4. Agent, Broker, Visitor, Federated -> 403.
 	nonHumanIdents := []Identity{
-		NewAgentIdentity("agent-1", "proj-1", "broker-1", []AgentTokenScope{ScopeAgentStatusUpdate}, ""),
-		NewBrokerIdentity("broker-1", "Broker 1"),
-		NewVisitorIdentity("visitor-1", "proj-1", "vis@example.com", "Visitor"),
-		NewFederatedIdentity("fed-1", "https://issuer.example", "sub-1", "fed@example.com", "Fed"),
+		NewFederatedAgentIdentity("https://issuer.example", "agent-1", "proj-1", "agent-1", "", nil),
+		NewBrokerIdentity("broker-1"),
+		NewVisitorIdentity("visitor-1", "https://issuer.example", "sub-vis", "vis@example.com", "Visitor"),
+		NewFederatedUserIdentity("https://issuer.example", "sub-1", "fed@example.com", "Fed", store.UserRoleMember, nil),
 	}
 	for _, ident := range nonHumanIdents {
 		r := httptest.NewRequest(http.MethodGet, userCatalogPath, nil)
@@ -1187,21 +1187,16 @@ func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
 	assert.Equal(t, "Puck", uresp.EffectiveVoice)
 	assert.Equal(t, hubvoice.EffectiveVoiceSourceUser, uresp.EffectiveSource)
 
-	// 9. Multi-replica RefreshAndApply invalidates catalog on voice section change.
+	// 9. Multi-replica refreshAndApply invalidates catalog on voice section change.
 	assert.Equal(t, 1, cat.CacheLen())
-	_, err := s.UpsertOperationalSetting(ctx, &store.OperationalSetting{
-		Section:   opsettings.VoiceSectionName,
-		Document:  []byte(`{"provider":"gemini","gemini_model":"gemini-5-live"}`),
-		UpdatedBy: "replica-2",
-		Source:    "managed",
-		Revision:  99,
-		UpdatedAt: time.Now().UTC(),
-	})
+	_, err := s.UpsertHubSetting(ctx, opsettings.VoiceSectionName,
+		json.RawMessage(`{"provider":"gemini","gemini_model":"gemini-5-live"}`),
+		"replica-2", 1, "managed")
 	require.NoError(t, err)
-	changed, err := srv.GetOperationalSettings().RefreshAndApply(ctx, srv)
+	changed, err := srv.GetOperationalSettings().refreshAndApply(ctx, srv)
 	require.NoError(t, err)
 	assert.Contains(t, changed, opsettings.VoiceSectionName)
-	assert.Equal(t, 0, cat.CacheLen(), "RefreshAndApply must invalidate voice catalog on voice section change")
+	assert.Equal(t, 0, cat.CacheLen(), "refreshAndApply must invalidate voice catalog on voice section change")
 }
 
 func TestUpdateUser_Preferences_VoicePresets(t *testing.T) {
