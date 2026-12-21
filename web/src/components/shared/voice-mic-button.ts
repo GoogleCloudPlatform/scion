@@ -67,6 +67,8 @@ export interface VoiceToolbarPresentation {
   readonly meterText: string;
 }
 
+const definitive = (status: string): boolean => status === 'muted' || status === 'ended';
+
 /**
  * Computes the single toolbar microphone button's icon, status dot, and
  * accessible text equivalents for state and action (D-12).
@@ -135,7 +137,7 @@ export function getVoiceToolbarPresentation(
     unavailable,
     capturing,
     meterLevel: meter ? meter.level : null,
-    meterStatus: meter ? meter.status : null,
+    meterStatus: meter && !(meter.warmingUp && !definitive(meter.status)) ? meter.status : null,
     meterText,
   };
 }
@@ -158,6 +160,7 @@ export class ScionVoiceMicButton extends LitElement {
 
   static override styles = css`
     :host {
+      position: relative;
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
@@ -225,13 +228,6 @@ export class ScionVoiceMicButton extends LitElement {
       transition:
         y 0.06s ease-out,
         height 0.06s ease-out;
-    }
-
-    .voice-mic-btn[data-input-status='exact_zero'],
-    .voice-mic-btn[data-input-status='no_frames'],
-    .voice-mic-btn[data-input-status='muted'],
-    .voice-mic-btn[data-input-status='ended'] {
-      border-style: dashed;
     }
 
     .voice-meter-status {

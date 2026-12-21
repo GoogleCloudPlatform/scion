@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   INPUT_EXACT_ZERO_SUSTAIN_MS,
+  INPUT_FRAME_STALE_MS,
   INPUT_QUIET_PEAK,
   INPUT_WARMUP_MS,
   VOICE_INPUT_STATUS_LABELS,
@@ -52,7 +53,7 @@ describe('VoiceInputMeter status', () => {
   it('reports no_frames, but only warns after warm-up', () => {
     const { meter, advance } = harness();
     advance(INPUT_WARMUP_MS - 1);
-    expect(meter.diagnostics()).toMatchObject({ status: 'no_frames', warmingUp: true });
+    expect(meter.diagnostics()).toMatchObject({ status: 'warming', warmingUp: true });
     advance(1);
     expect(meter.diagnostics()).toMatchObject({ status: 'no_frames', warmingUp: false });
   });
@@ -130,6 +131,47 @@ describe('VoiceInputMeter status', () => {
     meter.stop();
     meter.start({ label: 'Second' });
     expect(meter.diagnostics()).toMatchObject({ frames: 0, deviceLabel: 'Second', bucket: 0 });
+  });
+});
+
+describe('stalled frames and zeros before the sustain period', () => {
+  it('reports no_frames, not exact_zero, when frames stop mid-capture', () => {
+    const { meter, run, advance } = harness();
+    run(INPUT_WARMUP_MS + 200, 9000);
+    expect(meter.diagnostics()?.status).toBe('active');
+    advance(INPUT_FRAME_STALE_MS + INPUT_EXACT_ZERO_SUSTAIN_MS + 2000);
+    const d = meter.diagnostics()!;
+    expect(d.status).toBe('no_frames');
+    expect(d.convertedExactZero).toBe(false);
+  });
+
+  it('reports no_frames when frames stop after exact zeros too', () => {
+    const { meter, run, advance } = harness();
+    run(INPUT_WARMUP_MS + 700, 0);
+    expect(meter.diagnostics()?.status).toBe('exact_zero');
+    advance(INPUT_FRAME_STALE_MS);
+    expect(meter.diagnostics()).toMatchObject({ status: 'no_frames', convertedExactZero: false });
+  });
+
+  it('never labels zero frames quiet, including during warm-up', () => {
+    const { meter, run } = harness();
+    run(200, 0);
+    const d = meter.diagnostics()!;
+    expect(d.status).toBe('warming');
+    expect(d.status).not.toBe('quiet');
+    expect(d.convertedExactZero).toBe(true);
+  });
+
+  it('shows real signal immediately even during warm-up', () => {
+    const { meter, run } = harness();
+    run(100, 9000);
+    expect(meter.diagnostics()).toMatchObject({ status: 'active', warmingUp: true });
+  });
+
+  it('announces nothing for warming or warm-up no_frames', async () => {
+    const { inputStatusText } = await import('./voice-input-meter.js');
+    expect(inputStatusText({ status: 'warming', warmingUp: false })).toBe('');
+    expect(inputStatusText({ status: 'no_frames', warmingUp: true })).toBe('');
   });
 });
 

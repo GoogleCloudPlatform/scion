@@ -152,4 +152,22 @@ describe('toolbar mic glyph as input meter', () => {
     expect(btn(el).hasAttribute('data-input-status')).toBe(false);
     expect(el.shadowRoot!.querySelector('[data-voice-meter-status]')!.textContent?.trim()).toBe('');
   });
+
+  it('shows no warning styling or outline change during warm-up, and never dashes the outline', async () => {
+    const el = await mount();
+    publishVoiceChromeSnapshot(
+      snap({ inputMeter: meter({ status: 'no_frames', level: 0, warmingUp: true }) })
+    );
+    await el.updateComplete;
+    expect(btn(el).hasAttribute('data-input-status')).toBe(false);
+    publishVoiceChromeSnapshot(snap({ inputMeter: meter({ status: 'muted', warmingUp: true }) }));
+    await el.updateComplete;
+    expect(btn(el).getAttribute('data-input-status')).toBe('muted');
+    const css = (
+      customElements.get('scion-voice-mic-button') as unknown as {
+        styles: { cssText: string };
+      }
+    ).styles.cssText;
+    expect(css).not.toContain('dashed');
+  });
 });

@@ -23,7 +23,14 @@
  * delays or alters sending. Readouts carry numbers and enums only (no audio).
  */
 
-export type VoiceInputStatus = 'no_frames' | 'muted' | 'ended' | 'exact_zero' | 'quiet' | 'active';
+export type VoiceInputStatus =
+  | 'warming'
+  | 'no_frames'
+  | 'muted'
+  | 'ended'
+  | 'exact_zero'
+  | 'quiet'
+  | 'active';
 
 /** Minimal MediaStreamTrack surface the meter observes. */
 export interface VoiceMeterTrack {
@@ -41,6 +48,8 @@ export const INPUT_STATUS_WINDOW_MS = 1500;
 /** Window used for the visible level bucket. */
 export const INPUT_LEVEL_WINDOW_MS = 200;
 /** Converted peaks below this fraction of full scale (about -34 dBFS) are `quiet`. */
+/** No converted frame for this long (after warm-up) means frames stopped arriving. */
+export const INPUT_FRAME_STALE_MS = 500;
 export const INPUT_QUIET_PEAK = 0.02;
 /** Upper bound (exclusive) for each level bucket 1..3; bucket 4 is anything louder. */
 const BUCKET_LIMITS = [INPUT_QUIET_PEAK, 0.1, 0.4] as const;
@@ -128,6 +137,7 @@ export class VoiceInputMeter {
   private samples: Sample[] = [];
   /** Start of the current run of exact-zero converted frames (or capture start). */
   private zeroSince = 0;
+  private lastFrameAt = 0;
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
@@ -139,6 +149,7 @@ export class VoiceInputMeter {
     this.track = track;
     this.startedAt = this.now();
     this.zeroSince = this.startedAt;
+    this.lastFrameAt = 0;
     this.frames = 0;
     this.samples = [];
     this.running = true;
@@ -150,6 +161,7 @@ export class VoiceInputMeter {
     const t = this.now();
     const converted = pcm16Peak(pcm);
     this.frames++;
+    this.lastFrameAt = t;
     if (converted > 0) this.zeroSince = t;
     else if (this.frames === 1) this.zeroSince = this.startedAt;
     this.samples.push({
@@ -182,7 +194,8 @@ export class VoiceInputMeter {
     const label = (this.track?.label ?? '').trim();
     const recentPeak = maxOf(levelSamples.map((s) => s.converted));
     const bucket = levelBucket(recentPeak);
-    const convertedExactZero = this.frames > 0 && convertedPeak === 0;
+    const fresh = this.frames > 0 && t - this.lastFrameAt < INPUT_FRAME_STALE_MS;
+    const convertedExactZero = fresh && convertedPeak === 0;
 
     return {
       status: this.classify(t, trackMuted, trackEnded, convertedPeak),
@@ -221,11 +234,13 @@ export class VoiceInputMeter {
   ): VoiceInputStatus {
     if (ended) return 'ended';
     if (muted) return 'muted';
-    const warmedUp = t - this.startedAt >= INPUT_WARMUP_MS;
-    if (this.frames === 0) return 'no_frames';
-    if (convertedPeak > 0) return convertedPeak < INPUT_QUIET_PEAK ? 'quiet' : 'active';
-    if (warmedUp && t - this.zeroSince >= INPUT_EXACT_ZERO_SUSTAIN_MS) return 'exact_zero';
-    return 'quiet';
+    const fresh = this.frames > 0 && t - this.lastFrameAt < INPUT_FRAME_STALE_MS;
+    if (fresh && convertedPeak > 0) return convertedPeak < INPUT_QUIET_PEAK ? 'quiet' : 'active';
+    if (t - this.startedAt < INPUT_WARMUP_MS) return 'warming';
+    // Frames stopped (or never started): not a zero signal, so never exact_zero.
+    if (!fresh) return 'no_frames';
+    // Zero-only window after warm-up; zeros are never labelled quiet.
+    return t - this.zeroSince >= INPUT_EXACT_ZERO_SUSTAIN_MS ? 'exact_zero' : 'warming';
   }
 
   private prune(t: number): void {
@@ -244,6 +259,7 @@ function maxOf(values: number[]): number {
 
 /** Visible, accessible status text. Low level is never called "silent". */
 export const VOICE_INPUT_STATUS_LABELS: Record<VoiceInputStatus, string> = {
+  warming: 'Starting microphone',
   no_frames: 'No audio reaching capture',
   muted: 'Microphone muted',
   ended: 'Microphone disconnected',
@@ -259,6 +275,6 @@ export const VOICE_INPUT_STATUS_LABELS: Record<VoiceInputStatus, string> = {
  */
 export function inputStatusText(view: { status: VoiceInputStatus; warmingUp: boolean }): string {
   const definitive = view.status === 'muted' || view.status === 'ended';
-  if (view.warmingUp && !definitive) return '';
+  if (view.status === 'warming' || (view.warmingUp && !definitive)) return '';
   return VOICE_INPUT_STATUS_LABELS[view.status];
 }
