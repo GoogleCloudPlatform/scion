@@ -76,7 +76,7 @@ import type { MessageMode } from '../../shared/types.js';
 import './quick-message-dialog.js';
 import './avatars/agent-avatar.js';
 import { resolveAgentAvatarState, resolveRenderableAvatar } from './avatars/resolve.js';
-import { agentBadges } from './agent-badges.js';
+import { agentType } from './agent-badges.js';
 import {
   agentHarnessBadgeEnabled,
   agentModelBadgeEnabled,
@@ -626,22 +626,6 @@ export class ScionAgentTreeView extends LitElement {
       text-overflow: ellipsis;
     }
 
-    /*
-     * Agent badges: the vendor mark and size chip sit before the name on the
-     * name line. Because the mode icon lives on the top row with the avatar,
-     * the name row uses the full card width.
-     */
-    .node .name-row {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .node .name-row .name {
-      min-width: 0;
-    }
-
     .node:hover .name {
       text-decoration: underline;
     }
@@ -683,6 +667,7 @@ export class ScionAgentTreeView extends LitElement {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      max-width: 100%;
       flex-shrink: 0;
     }
 
@@ -1696,11 +1681,7 @@ export class ScionAgentTreeView extends LitElement {
           <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
             <sl-icon name=${modeDisplay.icon}></sl-icon>
           </span>
-          ${badgesOn
-            ? html`<span class="name-row"
-                >${agentBadges(agent)}<span class="name">${agent.name}</span></span
-              >`
-            : html`<span class="name">${agent.name}</span>`}
+          <span class="name">${agent.name}</span>
           <span class="badges">
             ${agentStatusBadge(agent, { status, size: 'small' })}
             <scion-deletion-badge
@@ -1709,7 +1690,11 @@ export class ScionAgentTreeView extends LitElement {
               compact
             ></scion-deletion-badge>
           </span>
-          ${agent.template ? html`<span class="meta">${agent.template}</span>` : nothing}
+          ${badgesOn
+            ? html`<span class="meta">${agentType(agent)}</span>`
+            : agent.template
+              ? html`<span class="meta">${agent.template}</span>`
+              : nothing}
         </a>
         ${agent.messageMode === 'none'
           ? nothing

@@ -1046,8 +1046,9 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// Record the model size alias before it is resolved below. Every
 	// precedence layer (request > project > template > hub) has already
 	// written AppliedConfig.Model by now, so this is the alias of whichever
-	// layer supplied the model. An explicit model ID or no model records
-	// no size.
+	// layer supplied the model. An explicit model ID records no size; when
+	// no layer set a model, the harness config's default model alias (if
+	// any) is recorded in the else-if branch below.
 	if size := config.ModelSizeAlias(agent.AppliedConfig.Model); size != "" {
 		agent.AppliedConfig.ModelSize = size
 	}
@@ -1057,8 +1058,9 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 	// name, and record any alias-declared thinking level on
 	// AppliedConfig.ModelThinkingLevel for P2 precedence at dispatch.
 	// When no rung set a model (decision D2), check the harness config's
-	// default `model:` alias for its thinking level while leaving
-	// AppliedConfig.Model empty so the broker resolves the model as today.
+	// default `model:` alias for its model size and thinking level while
+	// leaving AppliedConfig.Model empty so the broker resolves the model as
+	// today.
 	if agent.AppliedConfig.Model != "" {
 		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, agent.AppliedConfig.Model)
 		agent.AppliedConfig.ModelThinkingLevel = resolved.ThinkingLevel
@@ -1069,6 +1071,7 @@ func (s *Server) resolveDerivedConfig(ctx context.Context, agent *store.Agent, p
 			}
 		}
 	} else if defaultModel := s.defaultHarnessModelForAgent(ctx, agent, resolvedHC); config.ModelSizeAlias(defaultModel) != "" {
+		agent.AppliedConfig.ModelSize = config.ModelSizeAlias(defaultModel)
 		resolved := s.resolveModelAliasWithLevelForAgent(ctx, agent, defaultModel)
 		agent.AppliedConfig.ModelThinkingLevel = resolved.ThinkingLevel
 	} else {

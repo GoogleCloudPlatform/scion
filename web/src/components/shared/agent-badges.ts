@@ -61,6 +61,10 @@ export class ScionAgentBadges extends LitElement {
       vertical-align: middle;
     }
 
+    :host([hidden]) {
+      display: none;
+    }
+
     .badges {
       display: inline-flex;
       align-items: center;
@@ -153,8 +157,168 @@ export function agentBadges(agent: Agent): TemplateResult {
   ></scion-agent-badges>`;
 }
 
+/**
+ * Composite agent Type display (ptone/scion#12433): renders
+ * `[harness badge] [template name] [model size badge]`, honoring the
+ * independent Hub Appearance `agent_harness_badge` and `agent_model_badge`
+ * settings. When `fallback-icon` is set and the harness badge is off, keeps
+ * the `code-square` template icon (used on card and detail views).
+ */
+@customElement('scion-agent-type')
+export class ScionAgentType extends LitElement {
+  /** The hub's `harnessVendor`; empty for a custom or unresolved harness. */
+  @property()
+  vendor = '';
+
+  /** The hub's `modelSize` alias; empty when the agent has none. */
+  @property()
+  size = '';
+
+  /** The harness name, when the row carries it. */
+  @property()
+  harness = '';
+
+  /** The agent's template name. */
+  @property()
+  template = '';
+
+  /** Whether to show the `code-square` icon when the harness badge is off. */
+  @property({ type: Boolean, attribute: 'fallback-icon' })
+  fallbackIcon = false;
+
+  static override styles = css`
+    :host {
+      display: inline-flex;
+      align-items: center;
+      min-width: 0;
+      max-width: 100%;
+      vertical-align: middle;
+    }
+
+    :host([hidden]) {
+      display: none;
+    }
+
+    .agent-type {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      max-width: 100%;
+      line-height: 1.25;
+    }
+
+    /* 16 CSS px; the image is 32x32 or 64x64 for HiDPI screens. */
+    .mark {
+      display: block;
+      width: 16px;
+      height: 16px;
+      object-fit: contain;
+      flex: none;
+    }
+
+    sl-icon {
+      font-size: 0.875rem;
+      opacity: 0.7;
+      flex: none;
+    }
+
+    .template {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .size {
+      box-sizing: border-box;
+      display: inline-flex;
+      align-items: center;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--sl-color-neutral-300, #d4d4d8);
+      background: var(--sl-color-neutral-100, #f4f4f5);
+      color: var(--sl-color-neutral-700, #3f3f46);
+      font-size: 10px;
+      font-weight: 600;
+      font-family: var(--sl-font-sans, sans-serif);
+      line-height: 1;
+      flex: none;
+    }
+  `;
+
+  private readonly onBrandingUpdated = (): void => {
+    this.requestUpdate();
+  };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(BRANDING_UPDATED_EVENT, this.onBrandingUpdated);
+    }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this.onBrandingUpdated);
+    }
+  }
+
+  override render(): TemplateResult | typeof nothing {
+    const showHarness = agentHarnessBadgeEnabled();
+    const showModel = agentModelBadgeEnabled();
+    const customIconUrl = showHarness ? getCustomHarnessIconUrl(this.harness) : undefined;
+    const view = agentBadgeView(this.vendor, this.size, this.harness, customIconUrl, {
+      showHarness,
+      showModel,
+    });
+    const hasLeading = showHarness || this.fallbackIcon;
+    const hasTemplate = Boolean(this.template);
+    const hasSize = Boolean(view.size);
+    if (!hasLeading && !hasTemplate && !hasSize) return nothing;
+    return html`<span class="agent-type"
+      >${showHarness
+        ? html`<img
+            class="mark"
+            src=${view.mark.src}
+            width="16"
+            height="16"
+            referrerpolicy="no-referrer"
+            alt=${view.mark.label}
+            title=${view.harnessTitle}
+          />`
+        : this.fallbackIcon
+          ? html`<sl-icon name="code-square" aria-hidden="true"></sl-icon>`
+          : nothing}${hasTemplate
+        ? html`<span class="template">${this.template}</span>`
+        : nothing}${view.size
+        ? html`<span class="size" title=${view.modelTitle ?? ''}>${view.size.chip}</span>`
+        : nothing}</span
+    >`;
+  }
+}
+
+/**
+ * The composite Type element for `agent`. Hosts call this only while at least
+ * one of the Appearance `agent_harness_badge` / `agent_model_badge` settings
+ * is on (read once per host render), so views with both badges off create no
+ * extra elements.
+ */
+export function agentType(agent: Agent, options?: { fallbackIcon?: boolean }): TemplateResult {
+  return html`<scion-agent-type
+    vendor=${agent.harnessVendor ?? ''}
+    size=${agent.modelSize ?? ''}
+    harness=${agentHarnessName(agent) ?? ''}
+    template=${agent.template ?? ''}
+    ?fallback-icon=${options?.fallbackIcon ?? false}
+  ></scion-agent-type>`;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     'scion-agent-badges': ScionAgentBadges;
+    'scion-agent-type': ScionAgentType;
   }
 }

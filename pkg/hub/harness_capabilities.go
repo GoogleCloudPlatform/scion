@@ -255,13 +255,28 @@ func agentNamesHarness(agent *store.Agent) bool {
 	return agent.AppliedConfig.InlineConfig != nil && strings.TrimSpace(agent.AppliedConfig.InlineConfig.HarnessConfig) != ""
 }
 
-// agentModelSize returns the model size alias recorded on the agent at
-// create (AppliedConfig.ModelSize), or "".
-func agentModelSize(agent *store.Agent) string {
-	if agent == nil || agent.AppliedConfig == nil {
+// effectiveAgentModelSize returns the model size alias for agent: the value
+// stamped on AppliedConfig.ModelSize, or — when neither ModelSize nor an
+// explicit AppliedConfig.Model was recorded and resolvedHarness is known —
+// the size alias of that harness's built-in default model (e.g. "auto"). An
+// agent with an explicit concrete model ID (AppliedConfig.Model != "" and
+// ModelSize == "") returns "".
+func effectiveAgentModelSize(agent *store.Agent, resolvedHarness string) string {
+	if agent == nil {
 		return ""
 	}
-	return agent.AppliedConfig.ModelSize
+	if agent.AppliedConfig != nil {
+		if agent.AppliedConfig.ModelSize != "" {
+			return agent.AppliedConfig.ModelSize
+		}
+		if agent.AppliedConfig.Model != "" {
+			return ""
+		}
+	}
+	if resolvedHarness == "" {
+		return ""
+	}
+	return config.ModelSizeAlias(harness.DefaultModel(resolvedHarness))
 }
 
 func agentBadgeHarness(agent *store.Agent, resolved string) string {
@@ -289,9 +304,10 @@ func (s *Server) setAgentListBadges(ctx context.Context, agents []AgentWithCapab
 			memo = newHarnessTypeMemo()
 		}
 		resolved := s.effectiveAgentHarnessTypeMemo(ctx, a, memo)
-		agents[i].Harness = agentBadgeHarness(a, resolved)
+		badgeHarness := agentBadgeHarness(a, resolved)
+		agents[i].Harness = badgeHarness
 		agents[i].HarnessVendor = harness.Vendor(resolved)
-		agents[i].ModelSize = agentModelSize(a)
+		agents[i].ModelSize = effectiveAgentModelSize(a, badgeHarness)
 	}
 	return memo
 }

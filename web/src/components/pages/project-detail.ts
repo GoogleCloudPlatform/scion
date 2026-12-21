@@ -221,7 +221,7 @@ import {
   type ProjectAgentColumnId,
 } from '../../shared/agent-columns.js';
 import { renderColumnPicker } from '../shared/column-picker.js';
-import { agentBadges } from '../shared/agent-badges.js';
+import { agentType } from '../shared/agent-badges.js';
 import '../shared/avatars/agent-avatar.js';
 import { resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 import '../shared/measurement-status-badge.js';
@@ -5153,7 +5153,7 @@ export class ScionPageProjectDetail extends LitElement {
           </th>
         `;
       case 'template':
-        return html`<th class="hide-mobile">Template</th>`;
+        return html`<th class="hide-mobile">Type</th>`;
       case 'broker':
         return html`<th class="hide-mobile">Broker</th>`;
       case 'status':
@@ -5288,17 +5288,15 @@ export class ScionPageProjectDetail extends LitElement {
                   phase-seed=${agent.id}
                 ></scion-agent-avatar>`
               : nothing}
-            ${badgesOn
-              ? agentBadges(agent)
-              : resolvedAvatar
-                ? nothing
-                : html`<sl-icon name="cpu"></sl-icon>`}
+            ${resolvedAvatar ? nothing : html`<sl-icon name="cpu"></sl-icon>`}
             <a href="/agents/${agent.id}">${agent.name}</a>
           </span>
           ${visibleColumns.has('status') ? nothing : this.renderDeletionBanner(agent, true)}
         </td>
         ${visibleColumns.has('template')
-          ? html`<td class="hide-mobile" data-label="Template">${agent.template}</td>`
+          ? html`<td class="hide-mobile" data-label="Type">
+              ${badgesOn ? agentType(agent) : agent.template}
+            </td>`
           : nothing}
         ${visibleColumns.has('broker')
           ? html`
@@ -5389,11 +5387,7 @@ export class ScionPageProjectDetail extends LitElement {
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`
                 : nothing}
-              ${badgesOn
-                ? agentBadges(agent)
-                : resolvedAvatar
-                  ? nothing
-                  : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar ? nothing : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
                 ${agent.name}
               </a>
@@ -5409,7 +5403,11 @@ export class ScionPageProjectDetail extends LitElement {
         </div>
 
         <div class="agent-meta">
-          <div><sl-icon name="code-square"></sl-icon> ${agent.template}</div>
+          <div>
+            ${badgesOn
+              ? agentType(agent, { fallbackIcon: true })
+              : html`<sl-icon name="code-square"></sl-icon> ${agent.template}`}
+          </div>
           ${agent.runtimeBrokerId
             ? html`<div>
                 <a href="/brokers/${agent.runtimeBrokerId}" class="broker-link">

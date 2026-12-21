@@ -15,11 +15,11 @@
  */
 
 /**
- * Agent badges on the graph node (ptone/scion#5503, ptone/scion#12252): with
- * the Appearance `agent_harness_badge` / `agent_model_badge` settings on, each
- * node's name line starts with
- * `scion-agent-badges` built from the agent's harnessVendor and modelSize;
- * with it off the node markup is unchanged (a bare name, no badges element).
+ * Composite agent Type on the graph node (ptone/scion#12433): with the
+ * Appearance `agent_harness_badge` / `agent_model_badge` settings on, each
+ * node keeps its bare `.name` and renders `scion-agent-type` inside `.meta`
+ * at the bottom of the card; with both settings off `.meta` renders plain
+ * template text with no `scion-agent-type` element.
  */
 
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
@@ -79,35 +79,36 @@ describe('scion-agent-tree-view agent badges', () => {
     applyBranding(null);
   });
 
-  it('puts the badges before the name on each node when on', async () => {
+  it('renders composite Type in .meta and keeps .name bare when on', async () => {
     setBadges('on');
     const el = await mount([
       agent('a1', { harnessVendor: 'anthropic', modelSize: 'medium' }),
-      agent('a2', { harnessVendor: 'copilot' }),
+      agent('a2', { harnessVendor: 'copilot', modelSize: 'auto' }),
     ]);
 
-    const row = node(el, 'a1').querySelector('.name-row');
-    expect(row).not.toBeNull();
-    const badges = row!.firstElementChild as HTMLElement;
-    expect(badges.tagName.toLowerCase()).toBe('scion-agent-badges');
-    expect(badges.getAttribute('vendor')).toBe('anthropic');
-    expect(badges.getAttribute('size')).toBe('medium');
-    expect(row!.querySelector('.name')?.textContent).toBe('a1');
+    const n1 = node(el, 'a1');
+    expect(n1.querySelector('.name-row')).toBeNull();
+    expect(n1.querySelector(':scope > .name')?.textContent).toBe('a1');
+    const typeEl = n1.querySelector('.meta scion-agent-type') as HTMLElement | null;
+    expect(typeEl).not.toBeNull();
+    expect(typeEl!.getAttribute('vendor')).toBe('anthropic');
+    expect(typeEl!.getAttribute('size')).toBe('medium');
+    expect(typeEl!.getAttribute('template')).toBe('t');
 
-    const other = node(el, 'a2').querySelector('scion-agent-badges');
+    const other = node(el, 'a2').querySelector('.meta scion-agent-type');
     expect(other?.getAttribute('vendor')).toBe('copilot');
-    expect(other?.getAttribute('size')).toBe('');
+    expect(other?.getAttribute('size')).toBe('auto');
   });
 
   it('updates a node in place when a live update changes its fields', async () => {
     setBadges('on');
     const el = await mount([agent('a1', { harnessVendor: 'google', modelSize: 'large' })]);
-    const before = node(el, 'a1').querySelector('scion-agent-badges');
+    const before = node(el, 'a1').querySelector('.meta scion-agent-type');
 
     el.agents = [agent('a1', { harnessVendor: 'google', modelSize: '' })];
     await el.updateComplete;
 
-    const after = node(el, 'a1').querySelector('scion-agent-badges');
+    const after = node(el, 'a1').querySelector('.meta scion-agent-type');
     expect(after).toBe(before);
     expect(after?.getAttribute('size')).toBe('');
   });
@@ -117,27 +118,30 @@ describe('scion-agent-tree-view agent badges', () => {
     const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
     const n = node(el, 'a1');
+    expect(n.querySelector('scion-agent-type')).toBeNull();
     expect(n.querySelector('scion-agent-badges')).toBeNull();
     expect(n.querySelector('.name-row')).toBeNull();
     expect(n.querySelector(':scope > .name')?.textContent).toBe('a1');
+    expect(n.querySelector('.meta')?.textContent).toBe('t');
   });
 
   it('honors harness-only and model-only toggles independently on graph nodes', async () => {
     setBadges('on', 'off');
     const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'medium' })]);
 
-    const badges = node(el, 'a1').querySelector('scion-agent-badges') as
+    const typeEl = node(el, 'a1').querySelector('.meta scion-agent-type') as
       | (HTMLElement & { updateComplete: Promise<unknown> })
       | null;
-    expect(badges).not.toBeNull();
-    await badges!.updateComplete;
-    expect(badges!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
-    expect(badges!.shadowRoot?.querySelector('.size')).toBeNull();
+    expect(typeEl).not.toBeNull();
+    await typeEl!.updateComplete;
+    expect(typeEl!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+    expect(typeEl!.shadowRoot?.querySelector('.size')).toBeNull();
 
     setBadges('off', 'on');
     await el.updateComplete;
-    await badges!.updateComplete;
-    expect(badges!.shadowRoot?.querySelector('img.mark')).toBeNull();
-    expect(badges!.shadowRoot?.querySelector('.size')?.textContent).toBe('M');
+    await typeEl!.updateComplete;
+    expect(typeEl!.shadowRoot?.querySelector('img.mark')).toBeNull();
+    expect(typeEl!.shadowRoot?.querySelector('sl-icon[name="code-square"]')).toBeNull();
+    expect(typeEl!.shadowRoot?.querySelector('.size')?.textContent).toBe('M');
   });
 });

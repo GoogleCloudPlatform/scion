@@ -363,7 +363,7 @@ type AgentCreatedEvent struct {
 // omitted, so merged values from a list fetch are kept).
 func agentEventBadges(agent *store.Agent) (harnessName, vendor, size string) {
 	h := storedAgentHarness(agent)
-	return h, harness.Vendor(h), agentModelSize(agent)
+	return h, harness.Vendor(h), effectiveAgentModelSize(agent, h)
 }
 
 // AgentDeletedEvent is published when an agent is deleted.

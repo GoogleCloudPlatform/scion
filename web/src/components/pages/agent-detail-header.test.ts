@@ -24,6 +24,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { render, type TemplateResult } from 'lit';
 
 import type { Agent } from '../../shared/types.js';
+import { applyBranding } from '../../client/branding.js';
 import { PROVISIONED_ONLY_LABEL } from '../../shared/agent-state-display.js';
 import type { ScionPageAgentDetail } from './agent-detail.js';
 
@@ -463,5 +464,89 @@ describe('agent detail header labels', () => {
       expect(av.state).toBe(c.expected);
       expect(av.animated).toBe(false);
     }
+  });
+
+  describe('header metadata composite Type (ptone/scion#12433)', () => {
+    afterEach(() => {
+      applyBranding(null);
+      document.body.querySelectorAll('div[data-detail-host]').forEach((n) => n.remove());
+    });
+
+    function setHeaderBadges(harness: 'on' | 'off', model: 'on' | 'off'): void {
+      applyBranding({
+        name: 'Scion',
+        shortName: 'Scion',
+        attribution: 'shown',
+        themeColor: '#1e293b',
+        agentHarnessBadge: harness,
+        agentModelBadge: model,
+      });
+    }
+
+    it('renders plain template with code-square icon when both toggles are off', () => {
+      setHeaderBadges('off', 'off');
+      const host = renderHeaderHost(
+        makeAgent({ template: 'developer', harnessVendor: 'anthropic', modelSize: 'large' })
+      );
+      const badge = host.querySelector('.template-badge');
+      expect(badge).not.toBeNull();
+      expect(badge!.querySelector('scion-agent-type')).toBeNull();
+      expect(badge!.querySelector('sl-icon[name="code-square"]')).not.toBeNull();
+      expect(badge!.textContent?.trim()).toBe('developer');
+    });
+
+    it('renders composite Type in .template-badge across toggle states and omits chip when modelSize is empty', async () => {
+      const mountHeader = async (agent: Agent): Promise<HTMLElement> => {
+        const host = renderHeaderHost(agent);
+        host.dataset.detailHost = '';
+        document.body.appendChild(host);
+        const typeEl = host.querySelector('.template-badge scion-agent-type') as
+          | (HTMLElement & { updateComplete: Promise<unknown> })
+          | null;
+        expect(typeEl).not.toBeNull();
+        await typeEl!.updateComplete;
+        return typeEl!;
+      };
+
+      // Both on
+      setHeaderBadges('on', 'on');
+      let typeEl = await mountHeader(
+        makeAgent({
+          template: 'developer',
+          harnessVendor: 'anthropic',
+          modelSize: 'auto',
+          appliedConfig: { harness: 'claude' } as Agent['appliedConfig'],
+        })
+      );
+      expect(typeEl.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('sl-icon[name="code-square"]')).toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('.template')?.textContent).toBe('developer');
+      expect(typeEl.shadowRoot?.querySelector('.size')?.textContent).toBe('Auto');
+
+      // Model only: keeps code-square fallback icon
+      setHeaderBadges('off', 'on');
+      typeEl = await mountHeader(
+        makeAgent({ template: 'developer', harnessVendor: 'anthropic', modelSize: 'large' })
+      );
+      expect(typeEl.shadowRoot?.querySelector('img.mark')).toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('sl-icon[name="code-square"]')).not.toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
+
+      // Harness only: omits chip
+      setHeaderBadges('on', 'off');
+      typeEl = await mountHeader(
+        makeAgent({ template: 'developer', harnessVendor: 'anthropic', modelSize: 'large' })
+      );
+      expect(typeEl.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('.size')).toBeNull();
+
+      // Explicit concrete model (modelSize empty): omits chip even when both on
+      setHeaderBadges('on', 'on');
+      typeEl = await mountHeader(
+        makeAgent({ template: 'developer', harnessVendor: 'anthropic', modelSize: '' })
+      );
+      expect(typeEl.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl.shadowRoot?.querySelector('.size')).toBeNull();
+    });
   });
 });

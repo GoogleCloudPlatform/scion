@@ -35,7 +35,8 @@ var badgeEventCases = []struct {
 	harness, vendor, size string
 }{
 	{"stamped", &store.AgentAppliedConfig{Harness: "claude", ModelSize: "large"}, "claude", "anthropic", "large"},
-	{"inline harness, canonicalized", &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "gemini"}}, "gemini-cli", "google", ""},
+	{"inline harness, canonicalized default size", &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "gemini"}}, "gemini-cli", "google", "auto"},
+	{"explicit concrete model omits size", &store.AgentAppliedConfig{Harness: "claude", Model: "claude-opus-4-8"}, "claude", "anthropic", ""},
 	{"multi-vendor", &store.AgentAppliedConfig{Harness: "hermes", ModelSize: "small"}, "hermes", "hermes", "small"},
 	{"custom harness", &store.AgentAppliedConfig{Harness: "my-harness", ModelSize: "medium"}, "my-harness", "", "medium"},
 	// No store access in events: a reference-only harness gets no harness or vendor.
@@ -133,6 +134,7 @@ func TestAgentBadges_ListBadgesNeedNoStoreForRecordHarness(t *testing.T) {
 		{Agent: store.Agent{ID: "a", AppliedConfig: &store.AgentAppliedConfig{Harness: "codex", ModelSize: "extra-large"}}},
 		{Agent: store.Agent{ID: "b", AppliedConfig: &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "grok-build"}}}},
 		{Agent: store.Agent{ID: "c", AppliedConfig: &store.AgentAppliedConfig{Harness: "muse-code", ModelSize: "s"}}},
+		{Agent: store.Agent{ID: "d", AppliedConfig: &store.AgentAppliedConfig{Harness: "grok-build", Model: "grok-4"}}},
 	}
 	srv.setAgentListBadges(context.Background(), agents)
 	assert.Equal(t, "codex", agents[0].Harness)
@@ -140,10 +142,13 @@ func TestAgentBadges_ListBadgesNeedNoStoreForRecordHarness(t *testing.T) {
 	assert.Equal(t, "extra-large", agents[0].ModelSize)
 	assert.Equal(t, "grok-build", agents[1].Harness)
 	assert.Equal(t, "xai", agents[1].HarnessVendor)
-	assert.Empty(t, agents[1].ModelSize)
+	assert.Equal(t, "auto", agents[1].ModelSize, "built-in harness default model alias is used when no explicit model was set")
 	assert.Equal(t, "muse-code", agents[2].Harness)
 	assert.Equal(t, "meta", agents[2].HarnessVendor)
 	assert.Equal(t, "s", agents[2].ModelSize, "the stored size is copied as is")
+	assert.Equal(t, "grok-build", agents[3].Harness)
+	assert.Equal(t, "xai", agents[3].HarnessVendor)
+	assert.Empty(t, agents[3].ModelSize, "explicit concrete model ID omits modelSize")
 
 	// The compact item copies all three badge fields from the full item.
 	c := toCompact(agents[0])

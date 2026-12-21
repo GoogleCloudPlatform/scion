@@ -5709,13 +5709,14 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 	canViewClusterIdentity := agent.EffectiveConfig != nil &&
 		agent.EffectiveConfig.KubernetesIdentity != nil &&
 		s.callerCanViewAgentClusterIdentity(ctx, identity, agent)
+	badgeHarness := agentBadgeHarness(agent, resolvedHarness)
 	resp := AgentWithCapabilities{
 		Agent:               *agent,
 		ResolvedHarness:     resolvedHarness,
 		HarnessCapabilities: &harnessCaps,
-		Harness:             agentBadgeHarness(agent, resolvedHarness),
+		Harness:             badgeHarness,
 		HarnessVendor:       harness.Vendor(resolvedHarness),
-		ModelSize:           agentModelSize(agent),
+		ModelSize:           effectiveAgentModelSize(agent, badgeHarness),
 		EffectiveConfig:     agentEffectiveConfigView(agent, canViewClusterIdentity),
 		CloudLogging:        s.logQueryService != nil,
 		SSHHostKey:          s.agentSSHHostKey(agent),

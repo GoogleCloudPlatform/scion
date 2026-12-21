@@ -15,13 +15,12 @@
  */
 
 /**
- * Agent badges on the /agents page (ptone/scion#5503, ptone/scion#12252):
- * the grid card and the table row show `scion-agent-badges` in place of the
- * cpu icon while the Appearance `agent_harness_badge` / `agent_model_badge`
- * settings are on, built from the
- * list row's harnessVendor and modelSize, and an agent that arrives by SSE
- * gets its badges from the event with no request. With the setting off
- * nothing changes. Exercises the real `stateManager`; only `fetch`,
+ * Composite agent Type on the /agents page (ptone/scion#12433):
+ * the grid card (.agent-meta) and the table row (Type column) show
+ * `scion-agent-type` while the Appearance `agent_harness_badge` /
+ * `agent_model_badge` settings are on, leaving the Name cell / card heading
+ * with the avatar or cpu icon. With both settings off no `scion-agent-type`
+ * element is created. Exercises the real `stateManager`; only `fetch`,
  * `localStorage` and `EventSource` are faked.
  */
 
@@ -126,21 +125,28 @@ async function mount(initial: Agent[]): Promise<TestEl> {
   return el;
 }
 
-/** The badges element in the card (grid) or row (list) of the agent named `name`. */
-function badgesFor(el: TestEl, name: string): HTMLElement | null {
+/** The composite Type element in the card (.agent-meta) or row (Type td) of the agent named `name`. */
+function typeFor(el: TestEl, name: string): HTMLElement | null {
   const root = el.shadowRoot!;
   const link = Array.from(root.querySelectorAll<HTMLAnchorElement>('a')).find(
     (a) => a.getAttribute('href') === `/agents/${name}`
   );
-  const container = link?.closest('h3, .name-cell');
-  return (container?.querySelector('scion-agent-badges') as HTMLElement | null) ?? null;
+  const rowOrCard = link?.closest('.agent-card, tr');
+  const slot = rowOrCard?.matches('tr')
+    ? rowOrCard.querySelector('td[data-label="Type"]')
+    : rowOrCard?.querySelector('.agent-meta');
+  return (slot?.querySelector('scion-agent-type') as HTMLElement | null) ?? null;
 }
 
-function cpuIconFor(el: TestEl, name: string): Element | null {
+function nameContainerFor(el: TestEl, name: string): Element | null {
   const link = Array.from(el.shadowRoot!.querySelectorAll('a')).find(
     (a) => a.getAttribute('href') === `/agents/${name}`
   );
-  return link?.closest('h3, .name-cell')?.querySelector('sl-icon[name="cpu"]') ?? null;
+  return link?.closest('h3, .name-cell') ?? null;
+}
+
+function cpuIconFor(el: TestEl, name: string): Element | null {
+  return nameContainerFor(el, name)?.querySelector('sl-icon[name="cpu"]') ?? null;
 }
 
 describe('scion-page-agents agent badges', () => {
@@ -161,25 +167,32 @@ describe('scion-page-agents agent badges', () => {
   });
 
   for (const view of ['grid', 'list'] as const) {
-    it(`${view}: shows the badges from the row's fields in place of the cpu icon when on`, async () => {
+    it(`${view}: shows composite Type in ${view === 'grid' ? '.agent-meta' : 'Type column'} and keeps Name free of badges`, async () => {
       setBadges('on');
       localStorage.setItem('scion-view-agents', view);
       const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
-      const badges = badgesFor(el, 'a1');
-      expect(badges).not.toBeNull();
-      expect(badges?.getAttribute('vendor')).toBe('anthropic');
-      expect(badges?.getAttribute('size')).toBe('large');
-      expect(cpuIconFor(el, 'a1')).toBeNull();
-      await (badges as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-      expect(badges?.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
+      const typeEl = typeFor(el, 'a1');
+      expect(typeEl).not.toBeNull();
+      expect(typeEl?.getAttribute('vendor')).toBe('anthropic');
+      expect(typeEl?.getAttribute('size')).toBe('large');
+      expect(typeEl?.getAttribute('template')).toBe('t');
+      expect(
+        nameContainerFor(el, 'a1')?.querySelector('scion-agent-badges, scion-agent-type')
+      ).toBeNull();
+      expect(cpuIconFor(el, 'a1')).not.toBeNull();
+      await (typeEl as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      expect(typeEl?.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl?.shadowRoot?.querySelector('.template')?.textContent).toBe('t');
+      expect(typeEl?.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
     });
 
-    it(`${view}: keeps the cpu icon and creates no badges when off`, async () => {
+    it(`${view}: creates no scion-agent-type elements when both toggles are off`, async () => {
       setBadges('off');
       localStorage.setItem('scion-view-agents', view);
       const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
+      expect(el.shadowRoot!.querySelector('scion-agent-type')).toBeNull();
       expect(el.shadowRoot!.querySelector('scion-agent-badges')).toBeNull();
       expect(cpuIconFor(el, 'a1')).not.toBeNull();
     });
@@ -189,17 +202,22 @@ describe('scion-page-agents agent badges', () => {
       localStorage.setItem('scion-view-agents', view);
       const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
 
-      const badges = badgesFor(el, 'a1');
-      expect(badges).not.toBeNull();
-      await (badges as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-      expect(badges?.shadowRoot?.querySelector('img.mark')).not.toBeNull();
-      expect(badges?.shadowRoot?.querySelector('.size')).toBeNull();
+      const typeEl = typeFor(el, 'a1');
+      expect(typeEl).not.toBeNull();
+      await (typeEl as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      expect(typeEl?.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl?.shadowRoot?.querySelector('.size')).toBeNull();
 
       setBadges('off', 'on');
       await el.updateComplete;
-      await (badges as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-      expect(badges?.shadowRoot?.querySelector('img.mark')).toBeNull();
-      expect(badges?.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
+      await (typeEl as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      expect(typeEl?.shadowRoot?.querySelector('img.mark')).toBeNull();
+      expect(typeEl?.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
+      if (view === 'grid') {
+        expect(typeEl?.shadowRoot?.querySelector('sl-icon[name="code-square"]')).not.toBeNull();
+      } else {
+        expect(typeEl?.shadowRoot?.querySelector('sl-icon[name="code-square"]')).toBeNull();
+      }
     });
   }
 
@@ -278,18 +296,18 @@ describe('scion-page-agents agent badges', () => {
     await flush();
     await el.updateComplete;
 
-    let badges = badgesFor(el, 'a4');
-    expect(badges?.getAttribute('vendor')).toBe('google');
-    expect(badges?.getAttribute('size')).toBe('small');
+    let typeEl = typeFor(el, 'a4');
+    expect(typeEl?.getAttribute('vendor')).toBe('google');
+    expect(typeEl?.getAttribute('size')).toBe('small');
 
     // The hub sends modelSize '' on a status event to clear it.
     handleUpdate('agent.a4.status', { agentId: 'a4', phase: 'stopped', modelSize: '' });
     await flush();
     await el.updateComplete;
 
-    badges = badgesFor(el, 'a4');
-    expect(badges?.getAttribute('vendor')).toBe('google');
-    expect(badges?.getAttribute('size')).toBe('');
+    typeEl = typeFor(el, 'a4');
+    expect(typeEl?.getAttribute('vendor')).toBe('google');
+    expect(typeEl?.getAttribute('size')).toBe('');
     // The created event's hydration read is the only other request: the
     // badges themselves fetch nothing.
     expect(requests.filter((u) => !u.startsWith('/api/v1/agents/a4')).length).toBe(1);

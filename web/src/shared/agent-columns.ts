@@ -54,7 +54,7 @@ export type AgentColumnDef = ColumnDef<AgentColumnId>;
 export const AGENT_COLUMNS: readonly AgentColumnDef[] = [
   { id: 'name', label: 'Name', pinned: true, defaultVisible: true },
   { id: 'project', label: 'Project', defaultVisible: true },
-  { id: 'template', label: 'Template', hideMobile: true, defaultVisible: true },
+  { id: 'template', label: 'Type', hideMobile: true, defaultVisible: true },
   { id: 'status', label: 'Status', defaultVisible: true },
   { id: 'traits', label: 'Traits', hideMobile: true, defaultVisible: true },
   { id: 'updated', label: 'Updated', hideMobile: true, defaultVisible: true },
@@ -81,7 +81,7 @@ export type ProjectAgentColumnDef = ColumnDef<ProjectAgentColumnId>;
 
 export const PROJECT_AGENT_COLUMNS: readonly ProjectAgentColumnDef[] = [
   { id: 'name', label: 'Name', pinned: true, defaultVisible: true },
-  { id: 'template', label: 'Template', hideMobile: true, defaultVisible: true },
+  { id: 'template', label: 'Type', hideMobile: true, defaultVisible: true },
   { id: 'broker', label: 'Broker', hideMobile: true, defaultVisible: false },
   { id: 'status', label: 'Status', defaultVisible: true },
   { id: 'updated', label: 'Updated', hideMobile: true, defaultVisible: true },

@@ -57,8 +57,8 @@ export interface VendorMark {
   /** URL of the mark image (a Vite-emitted, content-hashed asset). */
   src: string;
   /**
-   * True for a multi-vendor harness (the vendor is the harness itself): no
-   * size chip is shown.
+   * True for a multi-vendor harness (the vendor is the harness itself; the
+   * tooltip omits a redundant parenthesized vendor name).
    */
   multiVendor?: boolean;
 }
@@ -96,7 +96,11 @@ export interface AgentBadgeView {
   mark: VendorMark;
   /** The size chip, or null when there is none to show. */
   size: { chip: string; label: string } | null;
-  /** The tooltip and accessible label. */
+  /** Tooltip text for the harness mark alone. */
+  harnessTitle: string;
+  /** Tooltip text for the model size chip alone, or null when no chip is shown. */
+  modelTitle: string | null;
+  /** Combined tooltip and accessible label. */
   title: string;
 }
 
@@ -120,8 +124,9 @@ export interface AgentBadgeOptions {
 
 /**
  * What the badges show: the custom harness icon (when configured) or vendor
- * mark, and a size chip only for a known size on a harness that is not
- * multi-vendor. Lookup order: custom icon -> vendor mark -> unknown.
+ * mark, and a size chip for any known model size alias (including multi-vendor
+ * harnesses when modelSize is present). Lookup order: custom icon -> vendor
+ * mark -> unknown.
  */
 export function agentBadgeView(
   vendor: string | undefined,
@@ -142,20 +147,20 @@ export function agentBadgeView(
         ...(baseVendor.multiVendor ? { multiVendor: true } : {}),
       }
     : baseVendor;
-  const chip =
-    showModel && !mark.multiVendor && size ? (MODEL_SIZE_CHIPS[size.toLowerCase()] ?? null) : null;
-  const harnessText = harness
+  const chip = showModel && size ? (MODEL_SIZE_CHIPS[size.toLowerCase()] ?? null) : null;
+  const harnessTitle = harness
     ? `Harness: ${harnessDisplayName(harness)}${baseVendor === UNKNOWN_VENDOR_MARK || baseVendor.multiVendor ? '' : ` (${baseVendor.label})`}`
     : baseVendor === UNKNOWN_VENDOR_MARK
       ? 'Harness: unknown'
       : baseVendor.multiVendor
         ? `Harness: ${baseVendor.label}`
         : `Harness vendor: ${baseVendor.label}`;
+  const modelTitle = chip ? `Configured model size: ${chip.label}` : null;
   const titleParts: string[] = [];
-  if (showHarness) titleParts.push(harnessText);
-  if (chip) titleParts.push(`Configured model size: ${chip.label}`);
+  if (showHarness) titleParts.push(harnessTitle);
+  if (modelTitle) titleParts.push(modelTitle);
   const title = titleParts.join('\n');
-  return { mark, size: chip, title };
+  return { mark, size: chip, harnessTitle, modelTitle, title };
 }
 
 /** The harness name a row carries, if any. */

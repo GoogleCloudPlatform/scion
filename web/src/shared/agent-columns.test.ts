@@ -50,6 +50,8 @@ describe('agent-columns persistence and helpers', () => {
     expect(visible.has('traits')).toBe(true);
     expect(visible.has('task')).toBe(false);
     expect(isDefaultVisibleAgentColumns(visible)).toBe(true);
+    expect(AGENT_COLUMNS.find((c) => c.id === 'template')?.label).toBe('Type');
+    expect(PROJECT_AGENT_COLUMNS.find((c) => c.id === 'template')?.label).toBe('Type');
   });
 
   it('marks name and actions as pinned and excludes them from toggleable columns', () => {
