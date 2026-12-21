@@ -50,6 +50,65 @@ export interface UserPreferences {
    * User's bounded hotword phrase array (preserved across mode changes).
    */
   voiceHotwordPhrases?: string[] | undefined;
+  /**
+   * User's preferred preset voice per voice provider (e.g. `{ gemini: 'Aoede' }`).
+   * Absent key or empty string means "Use Hub default" (ptone/scion#12373).
+   */
+  voicePresets?: Record<string, string> | undefined;
+}
+
+/**
+ * Provider-agnostic normalized preset voice option returned by Hub voice
+ * catalog endpoints (ptone/scion#12373).
+ */
+export interface PresetVoice {
+  id: string;
+  display_name: string;
+  description?: string | undefined;
+  locale?: string | undefined;
+  gender?: string | undefined;
+}
+
+export type AdminVoiceCatalogStatus =
+  | 'ready'
+  | 'stale_cached'
+  | 'missing_credentials'
+  | 'provider_unconfigured'
+  | 'fetch_failed';
+
+export interface AdminVoiceCatalogResponse {
+  provider: string;
+  model: string;
+  status: AdminVoiceCatalogStatus;
+  stale: boolean;
+  error_code: string;
+  error_message: string;
+  fetched_at?: string | undefined;
+  voices: PresetVoice[];
+  total_count: number;
+  hub_default_voice: string;
+  hub_voice_compatible: boolean;
+}
+
+export type UserVoiceCatalogStatus = 'ready' | 'stale_cached' | 'unavailable';
+
+export type EffectiveVoiceSource = 'user' | 'hub' | 'provider_default';
+
+export interface UserVoiceCatalogResponse {
+  provider: string;
+  model: string;
+  status: UserVoiceCatalogStatus;
+  stale: boolean;
+  voices: PresetVoice[];
+  total_count: number;
+  hub_default_voice: string;
+  user_voice: string;
+  effective_voice: string;
+  effective_source: EffectiveVoiceSource;
+  user_voice_compatible: boolean;
+  hub_voice_compatible: boolean;
+  unavailable_reason: string;
+  applies_at: string;
 }
 
 /**

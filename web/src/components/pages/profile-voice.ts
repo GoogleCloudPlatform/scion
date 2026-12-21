@@ -36,7 +36,12 @@ import {
   type VoiceCapabilitiesState,
 } from '../../client/voice-events.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, voiceModeEnabled } from '../../utils/feature-flags.js';
-import type { UserPreferences } from '../../shared/types.js';
+import type {
+  EffectiveVoiceSource,
+  PresetVoice,
+  UserPreferences,
+  UserVoiceCatalogResponse,
+} from '../../shared/types.js';
 
 const VOICE_MAX_HOTWORD_PHRASES = 16;
 const VOICE_MAX_HOTWORD_PHRASE_LENGTH = 64;
@@ -44,6 +49,28 @@ const VOICE_MAX_HOTWORD_PHRASE_LENGTH = 64;
 interface AuthMePayload {
   id?: string;
   preferences?: UserPreferences;
+}
+
+function formatVoiceOptionLabel(voice: PresetVoice): string {
+  let label = voice.display_name || voice.id;
+  if (voice.description) {
+    label += ` — ${voice.description}`;
+  }
+  if (voice.locale) {
+    label += ` (${voice.locale})`;
+  }
+  return label;
+}
+
+function formatEffectiveSourceLabel(source: string): string {
+  switch (source) {
+    case 'user':
+      return 'Personal override';
+    case 'hub':
+      return 'Hub default';
+    default:
+      return 'Provider default';
+  }
 }
 
 function hasControlChars(value: string): boolean {
@@ -73,12 +100,30 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private capabilities: VoiceCapabilitiesState = getVoiceCapabilities();
   @state() private hubVoiceEnabled = voiceModeEnabled();
 
+  // Preset voice state (from /api/v1/voice/voices when hub.voice_mode is enabled)
+  @state() private activeProvider = '';
+  @state() private savedVoicePresets: Record<string, string> = {};
+  @state() private selectedVoice = '';
+  @state() private voiceCatalog: UserVoiceCatalogResponse | null = null;
+  @state() private catalogLoading = false;
+  @state() private catalogError: string | null = null;
+  @state() private voiceSearchQuery = '';
+
   private readonly onCapabilitiesChanged = (): void => {
     this.capabilities = getVoiceCapabilities();
   };
 
   private readonly onFeatureFlagsChanged = (): void => {
-    this.hubVoiceEnabled = voiceModeEnabled();
+    const nextEnabled = voiceModeEnabled();
+    const wasEnabled = this.hubVoiceEnabled;
+    this.hubVoiceEnabled = nextEnabled;
+    if (nextEnabled && !wasEnabled) {
+      void this.loadVoiceCatalog();
+    } else if (!nextEnabled && wasEnabled) {
+      this.voiceCatalog = null;
+      this.catalogError = null;
+      this.voiceSearchQuery = '';
+    }
   };
 
   static override styles = css`
@@ -213,6 +258,42 @@ export class ScionPageProfileVoice extends LitElement {
       color: var(--scion-text-muted);
       padding: 2rem 0;
     }
+
+    .effective-voice-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.625rem 0.875rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.875rem;
+      color: var(--scion-text);
+      margin-bottom: 1rem;
+    }
+
+    .voice-picker-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .voice-note {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin: 0.75rem 0 0 0;
+    }
+
+    .catalog-loading {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--scion-text-muted);
+      padding: 0.5rem 0;
+    }
   `;
 
   override connectedCallback(): void {
@@ -232,7 +313,10 @@ export class ScionPageProfileVoice extends LitElement {
     this.loading = true;
     this.loadError = null;
     try {
-      const res = await apiFetch('/auth/me');
+      const mePromise = apiFetch('/auth/me');
+      const catalogPromise = this.hubVoiceEnabled ? this.fetchVoiceCatalog() : Promise.resolve();
+      const [res] = await Promise.all([mePromise, catalogPromise]);
+
       if (!res.ok) {
         this.loadError = await extractApiError(res, 'Failed to load profile voice preferences.');
         return;
@@ -243,11 +327,121 @@ export class ScionPageProfileVoice extends LitElement {
       const current = getVoicePreferences();
       this.mode = current.mode;
       this.hotwordPhrases = [...current.hotwordPhrases];
+      this.savedVoicePresets = { ...(data.preferences?.voicePresets ?? {}) };
+      if (!this.voiceCatalog && this.activeProvider) {
+        this.selectedVoice = this.savedVoicePresets[this.activeProvider] ?? '';
+      }
     } catch (err) {
       this.loadError = err instanceof Error ? err.message : 'Failed to load profile preferences.';
     } finally {
       this.loading = false;
     }
+  }
+
+  private async fetchVoiceCatalog(): Promise<void> {
+    this.catalogLoading = true;
+    this.catalogError = null;
+    try {
+      const res = await apiFetch('/api/v1/voice/voices');
+      if (!res.ok) {
+        this.catalogError = await extractApiError(
+          res,
+          'Preset voice options are currently unavailable.'
+        );
+        return;
+      }
+      const data = (await res.json()) as UserVoiceCatalogResponse;
+      this.voiceCatalog = data;
+      this.activeProvider = data.provider ?? '';
+      this.selectedVoice =
+        data.user_voice ??
+        (this.activeProvider ? (this.savedVoicePresets[this.activeProvider] ?? '') : '');
+    } catch (err) {
+      this.catalogError =
+        err instanceof Error ? err.message : 'Preset voice options are currently unavailable.';
+    } finally {
+      this.catalogLoading = false;
+    }
+  }
+
+  private async loadVoiceCatalog(): Promise<void> {
+    if (!this.hubVoiceEnabled) return;
+    await this.fetchVoiceCatalog();
+  }
+
+  private handleVoiceSearchInput(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    this.voiceSearchQuery = target?.value ?? '';
+  }
+
+  private handleVoiceSearchClear(): void {
+    this.voiceSearchQuery = '';
+  }
+
+  private handleSelectedVoiceChange(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    this.selectedVoice = target?.value ?? '';
+    this.saveSuccess = false;
+    this.saveError = null;
+  }
+
+  private getFilteredVoices(): PresetVoice[] {
+    const voices = this.voiceCatalog?.voices ?? [];
+    const q = this.voiceSearchQuery.trim().toLowerCase();
+    if (!q) return voices;
+    return voices.filter((v) => {
+      const haystack = [v.display_name, v.id, v.description, v.locale, v.gender]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  private updateLocalCatalogAfterSave(): void {
+    if (!this.voiceCatalog || !this.activeProvider) return;
+    const cat = this.voiceCatalog;
+    const voices = cat.voices ?? [];
+    const catalogKnown = cat.status === 'ready' || cat.status === 'stale_cached';
+    const userVoice = this.selectedVoice;
+    const hubVoice = cat.hub_default_voice ?? '';
+
+    const userInCatalog = voices.some((v) => v.id === userVoice);
+    const hubInCatalog = voices.some((v) => v.id === hubVoice);
+
+    let effectiveVoice = '';
+    let effectiveSource: EffectiveVoiceSource = 'provider_default';
+    let userVoiceCompatible = true;
+
+    if (!catalogKnown) {
+      if (userVoice) {
+        effectiveVoice = userVoice;
+        effectiveSource = 'user';
+      } else if (hubVoice) {
+        effectiveVoice = hubVoice;
+        effectiveSource = 'hub';
+      }
+    } else {
+      const userOK = Boolean(userVoice) && userInCatalog;
+      const hubOK = Boolean(hubVoice) && hubInCatalog;
+      userVoiceCompatible = !userVoice || userOK;
+      if (userOK) {
+        effectiveVoice = userVoice;
+        effectiveSource = 'user';
+      } else if (hubOK) {
+        effectiveVoice = hubVoice;
+        effectiveSource = 'hub';
+      }
+    }
+
+    this.voiceCatalog = {
+      ...cat,
+      user_voice: userVoice,
+      effective_voice: effectiveVoice,
+      effective_source: effectiveSource,
+      user_voice_compatible: userVoiceCompatible,
+      unavailable_reason: userVoiceCompatible ? '' : cat.unavailable_reason,
+    };
   }
 
   private handleModeChange(e: Event): void {
@@ -314,14 +508,20 @@ export class ScionPageProfileVoice extends LitElement {
     this.saveError = null;
     this.saveSuccess = false;
     try {
+      const preferencesPayload: Record<string, unknown> = {
+        voiceMode: this.mode,
+        voiceHotwordPhrases: this.hotwordPhrases,
+      };
+      if (this.hubVoiceEnabled && this.activeProvider) {
+        preferencesPayload.voicePresets = {
+          [this.activeProvider]: this.selectedVoice,
+        };
+      }
       const res = await apiFetch(`/api/v1/users/${encodeURIComponent(this.userId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          preferences: {
-            voiceMode: this.mode,
-            voiceHotwordPhrases: this.hotwordPhrases,
-          },
+          preferences: preferencesPayload,
         }),
       });
       if (!res.ok) {
@@ -332,6 +532,19 @@ export class ScionPageProfileVoice extends LitElement {
         mode: this.mode,
         hotwordPhrases: this.hotwordPhrases,
       });
+      if (this.hubVoiceEnabled && this.activeProvider) {
+        if (this.selectedVoice) {
+          this.savedVoicePresets = {
+            ...this.savedVoicePresets,
+            [this.activeProvider]: this.selectedVoice,
+          };
+        } else {
+          const nextPresets = { ...this.savedVoicePresets };
+          delete nextPresets[this.activeProvider];
+          this.savedVoicePresets = nextPresets;
+        }
+        this.updateLocalCatalogAfterSave();
+      }
       this.saveSuccess = true;
     } catch (err) {
       this.saveError = err instanceof Error ? err.message : 'Failed to save voice preferences.';
@@ -486,6 +699,8 @@ export class ScionPageProfileVoice extends LitElement {
         </p>
       </div>
 
+      ${this.renderPresetVoiceSection()}
+
       <div class="actions">
         <sl-button
           variant="primary"
@@ -495,6 +710,130 @@ export class ScionPageProfileVoice extends LitElement {
         >
           Save preferences
         </sl-button>
+      </div>
+    `;
+  }
+
+  private renderPresetVoiceSection() {
+    if (!this.hubVoiceEnabled) {
+      return html`
+        <div class="section-card" data-section="preset-voice">
+          <h2>Preset Voice</h2>
+          <p class="section-desc">
+            Preset voice selection is available when Hub Voice Mode is enabled. Any saved voice
+            selections remain preserved.
+          </p>
+        </div>
+      `;
+    }
+
+    const catalog = this.voiceCatalog;
+    const allVoices = catalog?.voices ?? [];
+    const filteredVoices = this.getFilteredVoices();
+    const effectiveVoiceId = catalog?.effective_voice ?? '';
+    const effectiveMatch = allVoices.find((v) => v.id === effectiveVoiceId);
+    const effectiveVoiceName = effectiveVoiceId
+      ? effectiveMatch?.display_name || effectiveVoiceId
+      : 'Provider default';
+    const effectiveSourceLabel = formatEffectiveSourceLabel(
+      catalog?.effective_source ?? 'provider_default'
+    );
+    const fallbackLabel =
+      catalog?.effective_source === 'hub' && catalog.hub_default_voice
+        ? `Hub default (${catalog.hub_default_voice})`
+        : 'Provider default';
+    const isIncompatible = Boolean(catalog?.user_voice) && catalog?.user_voice_compatible === false;
+    const isUnavailableCatalog = catalog?.status === 'unavailable' || Boolean(this.catalogError);
+    const isStaleCatalog = catalog?.status === 'stale_cached' || Boolean(catalog?.stale);
+    const hasUnavailableSelection =
+      Boolean(this.selectedVoice) && !allVoices.some((v) => v.id === this.selectedVoice);
+
+    return html`
+      <div class="section-card" data-section="preset-voice">
+        <h2>Preset Voice</h2>
+        <p class="section-desc">
+          Optionally choose a personal preset voice for Voice Mode replies, or use the Hub default.
+        </p>
+
+        ${this.catalogLoading && !catalog
+          ? html`
+              <div class="catalog-loading">
+                <sl-spinner></sl-spinner>
+                <span>Loading preset voices...</span>
+              </div>
+            `
+          : html`
+              ${catalog
+                ? html`
+                    <div class="effective-voice-summary">
+                      <span>
+                        Effective voice:
+                        <strong>${effectiveVoiceName}</strong>
+                        (${effectiveSourceLabel})
+                      </span>
+                    </div>
+                  `
+                : nothing}
+              ${isIncompatible
+                ? html`
+                    <sl-alert variant="warning" open>
+                      ${catalog?.unavailable_reason ||
+                      `Your saved voice (${catalog?.user_voice}) is unavailable for the active provider or model. Your saved choice is preserved until it becomes available again or you change it; currently using ${fallbackLabel}.`}
+                    </sl-alert>
+                  `
+                : nothing}
+              ${isUnavailableCatalog
+                ? html`
+                    <sl-alert variant="neutral" open>
+                      Preset voice options are currently unavailable. You can keep "Use Hub default"
+                      or try again later.
+                    </sl-alert>
+                  `
+                : isStaleCatalog
+                  ? html`
+                      <sl-alert variant="neutral" open>
+                        Showing cached preset voices while voice discovery is temporarily
+                        unavailable.
+                      </sl-alert>
+                    `
+                  : nothing}
+
+              <div class="voice-picker-controls">
+                <sl-input
+                  label="Filter voices"
+                  placeholder="Search preset voices..."
+                  clearable
+                  .value=${this.voiceSearchQuery}
+                  @sl-input=${this.handleVoiceSearchInput}
+                  @sl-clear=${this.handleVoiceSearchClear}
+                ></sl-input>
+
+                <sl-select
+                  label="Preferred preset voice"
+                  .value=${this.selectedVoice}
+                  @sl-change=${this.handleSelectedVoiceChange}
+                >
+                  <sl-option value="">Use Hub default</sl-option>
+                  ${filteredVoices.map(
+                    (voice) => html`
+                      <sl-option value=${voice.id}>${formatVoiceOptionLabel(voice)}</sl-option>
+                    `
+                  )}
+                  ${hasUnavailableSelection
+                    ? html`
+                        <sl-option value=${this.selectedVoice}>
+                          ${this.selectedVoice} (unavailable)
+                        </sl-option>
+                      `
+                    : nothing}
+                </sl-select>
+              </div>
+
+              <p class="voice-note">
+                Voice changes apply at your next voice session for both immediate and delayed
+                replies.
+              </p>
+            `}
       </div>
     `;
   }

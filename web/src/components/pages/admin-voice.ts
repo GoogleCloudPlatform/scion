@@ -28,8 +28,20 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
+import type { AdminVoiceCatalogResponse, PresetVoice } from '../../shared/types.js';
 import { setServerFlags, VOICE_MODE_FLAG } from '../../utils/feature-flags.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
+
+function formatVoiceOptionLabel(voice: PresetVoice): string {
+  let label = voice.display_name || voice.id;
+  if (voice.description) {
+    label += ` — ${voice.description}`;
+  }
+  if (voice.locale) {
+    label += ` (${voice.locale})`;
+  }
+  return label;
+}
 
 interface ExperimentEntry {
   name: string;
@@ -52,6 +64,9 @@ interface AdminVoicePayload {
   effective_gemini_model: string;
   gemini_model_source: string;
   default_gemini_model: string;
+  gemini_voice: string;
+  effective_gemini_voice: string;
+  gemini_voice_source: string;
   effective_gemini_endpoint: string;
   gemini_endpoint_source: string;
   default_gemini_endpoint: string;
@@ -89,6 +104,7 @@ export class ScionPageAdminVoice extends LitElement {
   @state() private voiceConfig: AdminVoicePayload | null = null;
   @state() private provider = '';
   @state() private geminiModel = '';
+  @state() private geminiVoice = '';
   @state() private geminiApiKey = '';
   @state() private configSaving = false;
   @state() private configError: string | null = null;
@@ -102,6 +118,14 @@ export class ScionPageAdminVoice extends LitElement {
 
   // Transient in-memory holder only while replace confirmation dialog is open.
   private pendingReplaceKey = '';
+
+  // Preset voice catalog state (from /api/v1/admin/voice/voices)
+  @state() private voiceCatalog: AdminVoiceCatalogResponse | null = null;
+  @state() private catalogLoading = false;
+  @state() private catalogRefreshing = false;
+  @state() private catalogError: string | null = null;
+  @state() private catalogRateLimited = false;
+  @state() private voiceSearchQuery = '';
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
@@ -255,6 +279,60 @@ export class ScionPageAdminVoice extends LitElement {
       color: var(--scion-text-muted);
       padding: 2rem 0;
     }
+
+    .preset-voice-subsection {
+      margin-top: 1.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--scion-border);
+    }
+
+    .subsection-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .subsection-header h3 {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      margin: 0;
+    }
+
+    .voice-picker-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+      margin-top: 0.75rem;
+    }
+
+    .catalog-loading {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--scion-text-muted);
+      padding: 0.5rem 0;
+    }
+
+    .voice-state-note {
+      padding: 0.75rem 1rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.875rem;
+      color: var(--scion-text-muted);
+      margin: 0.75rem 0;
+    }
+
+    .voice-notice {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin: 0.75rem 0 0 0;
+    }
   `;
 
   override connectedCallback(): void {
@@ -289,6 +367,7 @@ export class ScionPageAdminVoice extends LitElement {
       }
       const voiceData = (await voiceRes.json()) as AdminVoicePayload;
       this.applyVoicePayload(voiceData);
+      this.syncCatalogForConfig(voiceData);
 
       if (expRes.ok) {
         const expData = (await expRes.json()) as AdminExperimentsPayload;
@@ -309,8 +388,122 @@ export class ScionPageAdminVoice extends LitElement {
     this.voiceConfig = data;
     this.provider = data.provider ?? '';
     this.geminiModel = data.gemini_model ?? '';
+    this.geminiVoice = data.gemini_voice ?? '';
     this.geminiApiKey = '';
     this.pendingReplaceKey = '';
+  }
+
+  private shouldLoadVoiceCatalog(cfg: AdminVoicePayload): boolean {
+    return (
+      cfg.effective_provider === 'gemini' &&
+      cfg.credential_configured &&
+      cfg.gemini_credential_source !== 'unconfigured'
+    );
+  }
+
+  private syncCatalogForConfig(cfg: AdminVoicePayload): void {
+    if (this.shouldLoadVoiceCatalog(cfg)) {
+      void this.loadVoiceCatalog();
+    } else {
+      this.voiceCatalog = null;
+      this.catalogError = null;
+      this.catalogRateLimited = false;
+      this.voiceSearchQuery = '';
+    }
+  }
+
+  private async loadVoiceCatalog(): Promise<void> {
+    this.catalogLoading = true;
+    this.catalogError = null;
+    this.catalogRateLimited = false;
+    try {
+      const res = await apiFetch('/api/v1/admin/voice/voices');
+      if (res.status === 429) {
+        this.catalogRateLimited = true;
+        this.catalogError = await extractApiError(
+          res,
+          'Voice list requests are temporarily rate limited. Please try again shortly.'
+        );
+        return;
+      }
+      if (!res.ok) {
+        this.catalogError = await extractApiError(
+          res,
+          'Unable to load preset voices from provider.'
+        );
+        return;
+      }
+      this.voiceCatalog = (await res.json()) as AdminVoiceCatalogResponse;
+    } catch (err) {
+      this.catalogError =
+        err instanceof Error ? err.message : 'Unable to load preset voices from provider.';
+    } finally {
+      this.catalogLoading = false;
+    }
+  }
+
+  private async handleRefreshCatalog(): Promise<void> {
+    if (this.catalogRefreshing || this.catalogLoading) return;
+    this.catalogRefreshing = true;
+    this.catalogError = null;
+    this.catalogRateLimited = false;
+    try {
+      const res = await apiFetch('/api/v1/admin/voice/voices/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (res.status === 429) {
+        this.catalogRateLimited = true;
+        this.catalogError = await extractApiError(
+          res,
+          'Voice list refresh is temporarily rate limited. Please try again shortly.'
+        );
+        return;
+      }
+      if (!res.ok) {
+        this.catalogError = await extractApiError(
+          res,
+          'Unable to refresh preset voices from provider.'
+        );
+        return;
+      }
+      this.voiceCatalog = (await res.json()) as AdminVoiceCatalogResponse;
+    } catch (err) {
+      this.catalogError =
+        err instanceof Error ? err.message : 'Unable to refresh preset voices from provider.';
+    } finally {
+      this.catalogRefreshing = false;
+    }
+  }
+
+  private handleVoiceSearchInput(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    this.voiceSearchQuery = target?.value ?? '';
+  }
+
+  private handleVoiceSearchClear(): void {
+    this.voiceSearchQuery = '';
+  }
+
+  private handleGeminiVoiceChange(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    this.geminiVoice = target?.value ?? '';
+    this.configError = null;
+    this.configSuccess = null;
+  }
+
+  private getFilteredVoices(): PresetVoice[] {
+    const voices = this.voiceCatalog?.voices ?? [];
+    const q = this.voiceSearchQuery.trim().toLowerCase();
+    if (!q) return voices;
+    return voices.filter((v) => {
+      const haystack = [v.display_name, v.id, v.description, v.locale, v.gender]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
   }
 
   private applyExperimentsPayload(data: AdminExperimentsPayload): void {
@@ -470,6 +663,7 @@ export class ScionPageAdminVoice extends LitElement {
         body: JSON.stringify({
           provider: this.provider,
           gemini_model: this.geminiModel.trim(),
+          gemini_voice: this.geminiVoice.trim(),
           expected_revision: this.voiceConfig.revision,
           ...extra,
         }),
@@ -483,6 +677,7 @@ export class ScionPageAdminVoice extends LitElement {
       }
       const data = (await res.json()) as AdminVoicePayload;
       this.applyVoicePayload(data);
+      this.syncCatalogForConfig(data);
       this.configSuccess = successMsg;
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to save Hub Voice settings.';
@@ -517,6 +712,7 @@ export class ScionPageAdminVoice extends LitElement {
       }
       const data = (await res.json()) as AdminVoicePayload;
       this.applyVoicePayload(data);
+      this.syncCatalogForConfig(data);
       this.configSuccess = 'Hub Voice provider settings reset to defaults.';
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to reset Hub Voice settings.';
@@ -736,6 +932,7 @@ export class ScionPageAdminVoice extends LitElement {
                   : nothing}
               </div>
 
+              ${this.renderDefaultPresetVoiceSubsection(cfg)}
               ${cfg.startup_only_notes?.length
                 ? html`
                     <ul class="notes-list">
@@ -882,6 +1079,135 @@ export class ScionPageAdminVoice extends LitElement {
             </sl-dialog>
           `
         : nothing}
+    `;
+  }
+
+  private renderDefaultPresetVoiceSubsection(cfg: AdminVoicePayload) {
+    const canLoadCatalog = this.shouldLoadVoiceCatalog(cfg);
+    const catalog = this.voiceCatalog;
+    const isMissingCredentials =
+      !cfg.credential_configured ||
+      cfg.gemini_credential_source === 'unconfigured' ||
+      catalog?.status === 'missing_credentials';
+    const allVoices = catalog?.voices ?? [];
+    const filteredVoices = this.getFilteredVoices();
+    const hasUnavailableSelection =
+      Boolean(this.geminiVoice) && !allVoices.some((v) => v.id === this.geminiVoice);
+    const catalogKnown = catalog?.status === 'ready' || catalog?.status === 'stale_cached';
+
+    return html`
+      <div class="preset-voice-subsection" data-section="default-preset-voice">
+        <div class="subsection-header">
+          <h3>Default Preset Voice</h3>
+          ${canLoadCatalog
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="default"
+                  ?loading=${this.catalogRefreshing}
+                  ?disabled=${this.catalogRefreshing || this.catalogLoading}
+                  @click=${this.handleRefreshCatalog}
+                >
+                  <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                  Refresh voices
+                </sl-button>
+              `
+            : nothing}
+        </div>
+
+        <div class="effective-meta">
+          <span>
+            Effective:
+            <strong>${cfg.effective_gemini_voice || 'Provider default'}</strong>
+          </span>
+          <sl-badge variant="neutral">source: ${cfg.gemini_voice_source || 'default'}</sl-badge>
+        </div>
+
+        ${isMissingCredentials
+          ? html`
+              <div class="voice-state-note">
+                Missing API key — configure a provider key above to load preset voices.
+              </div>
+            `
+          : !canLoadCatalog
+            ? html`
+                <div class="voice-state-note">
+                  Select Gemini Live as the Voice provider above to load preset voices.
+                </div>
+              `
+            : html`
+                ${this.catalogLoading && !catalog
+                  ? html`
+                      <div class="catalog-loading">
+                        <sl-spinner></sl-spinner>
+                        <span>Loading preset voices...</span>
+                      </div>
+                    `
+                  : nothing}
+                ${this.catalogRateLimited && this.catalogError
+                  ? html`<sl-alert variant="warning" open>${this.catalogError}</sl-alert>`
+                  : this.catalogError
+                    ? html`<sl-alert variant="danger" open>${this.catalogError}</sl-alert>`
+                    : nothing}
+                ${catalog?.status === 'stale_cached'
+                  ? html`
+                      <sl-alert variant="warning" open>
+                        Provider voice refresh failed; showing cached preset voices.
+                        ${catalog.error_message ? ` ${catalog.error_message}` : ''}
+                      </sl-alert>
+                    `
+                  : catalog?.status === 'fetch_failed'
+                    ? html`
+                        <sl-alert variant="danger" open>
+                          ${catalog.error_message ||
+                          'Unable to load preset voices from the provider.'}
+                        </sl-alert>
+                      `
+                    : nothing}
+                ${catalogKnown && cfg.effective_gemini_voice && !catalog.hub_voice_compatible
+                  ? html`
+                      <sl-alert variant="warning" open>
+                        The saved Hub default voice (${cfg.effective_gemini_voice}) is not
+                        compatible with the active provider/model. Sessions will fall back to
+                        Provider default until updated.
+                      </sl-alert>
+                    `
+                  : nothing}
+
+                <div class="voice-picker-controls">
+                  <sl-input
+                    label="Filter voices"
+                    placeholder="Search preset voices..."
+                    clearable
+                    .value=${this.voiceSearchQuery}
+                    @sl-input=${this.handleVoiceSearchInput}
+                    @sl-clear=${this.handleVoiceSearchClear}
+                  ></sl-input>
+
+                  <sl-select
+                    label="Hub default voice"
+                    .value=${this.geminiVoice}
+                    @sl-change=${this.handleGeminiVoiceChange}
+                  >
+                    <sl-option value="">Provider default</sl-option>
+                    ${filteredVoices.map(
+                      (voice) => html`
+                        <sl-option value=${voice.id}>${formatVoiceOptionLabel(voice)}</sl-option>
+                      `
+                    )}
+                    ${hasUnavailableSelection
+                      ? html`
+                          <sl-option value=${this.geminiVoice}>
+                            ${this.geminiVoice} (unavailable)
+                          </sl-option>
+                        `
+                      : nothing}
+                  </sl-select>
+                </div>
+              `}
+
+        <p class="voice-notice">Hub default voice changes apply at the next voice session.</p>
+      </div>
     `;
   }
 }
