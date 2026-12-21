@@ -185,6 +185,12 @@ func (h *CatalogHandler) HandleAdminRefresh(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	mediaType, _, ctErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if ctErr != nil || mediaType != "application/json" {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "invalid_request", "Content-Type must be application/json")
+		return
+	}
+
 	rawBody, err := readBoundedBody(r, maxCatalogRefreshBodyBytes)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
@@ -192,11 +198,6 @@ func (h *CatalogHandler) HandleAdminRefresh(w http.ResponseWriter, r *http.Reque
 	}
 	var body adminVoiceCatalogRefreshRequest
 	if len(bytes.TrimSpace(rawBody)) > 0 {
-		mediaType, _, ctErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if ctErr != nil || mediaType != "application/json" {
-			writeJSONError(w, http.StatusUnsupportedMediaType, "invalid_request", "Content-Type must be application/json")
-			return
-		}
 		dec := json.NewDecoder(bytes.NewReader(rawBody))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&body); err != nil {

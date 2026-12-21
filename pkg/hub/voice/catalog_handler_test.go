@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -235,6 +236,34 @@ func TestCatalogHandler_AdminRefreshGuardsCooldownAndStaleFallback(t *testing.T)
 		t.Fatalf("wrong content-type status = %d, want 415", rec.Code)
 	}
 
+	// Missing or non-JSON Content-Type on empty/whitespace body -> 415 without calling upstream or audit.
+	for _, tc := range []struct {
+		name        string
+		body        string
+		contentType string
+	}{
+		{name: "empty_missing_ct", body: "", contentType: ""},
+		{name: "empty_text_plain", body: "", contentType: "text/plain"},
+		{name: "whitespace_missing_ct", body: "   \n\t ", contentType: ""},
+	} {
+		var bodyReader io.Reader
+		if tc.body != "" {
+			bodyReader = strings.NewReader(tc.body)
+		}
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/voice/voices/refresh", bodyReader)
+		if tc.contentType != "" {
+			req.Header.Set("Content-Type", tc.contentType)
+		}
+		rec = httptest.NewRecorder()
+		h.HandleAdminRefresh(rec, req)
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s: status = %d, want 415: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if fetcher.calls != 0 || deps.auditCalls != 0 {
+			t.Fatalf("%s: rejected request must not call audit (%d) or fetcher (%d)", tc.name, deps.auditCalls, fetcher.calls)
+		}
+	}
+
 	// Unknown JSON field -> 400.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/voice/voices/refresh", bytes.NewBufferString(`{"url":"https://evil"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -256,6 +285,7 @@ func TestCatalogHandler_AdminRefreshGuardsCooldownAndStaleFallback(t *testing.T)
 	// Fail-closed audit -> 500 without calling upstream.
 	deps.auditErr = errors.New("audit down")
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/voice/voices/refresh", nil)
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.HandleAdminRefresh(rec, req)
 	if rec.Code != http.StatusInternalServerError || fetcher.calls != 0 {
@@ -274,6 +304,7 @@ func TestCatalogHandler_AdminRefreshGuardsCooldownAndStaleFallback(t *testing.T)
 
 	// Immediate second refresh hits 30s cooldown -> 429 with Retry-After.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/voice/voices/refresh", nil)
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	rec = httptest.NewRecorder()
 	h.HandleAdminRefresh(rec, req)
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
@@ -284,6 +315,7 @@ func TestCatalogHandler_AdminRefreshGuardsCooldownAndStaleFallback(t *testing.T)
 	now = now.Add(35 * time.Second)
 	fetcher.err = errors.New("upstream 503")
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/voice/voices/refresh", nil)
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.HandleAdminRefresh(rec, req)
 	if rec.Code != http.StatusOK {
