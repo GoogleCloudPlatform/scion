@@ -82,6 +82,7 @@ export class ScionPageVoice extends LitElement {
   };
 
   private unsubscribe: (() => void) | null = null;
+  private statsFn: (() => { midSpeechUnderruns: number }) | null = null;
 
   static override styles = css`
     :host {
@@ -361,13 +362,16 @@ export class ScionPageVoice extends LitElement {
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
-    window.__scionVoiceStats = () => ({ midSpeechUnderruns: ctrl.midSpeechUnderrunCount });
+    this.statsFn = () => ({ midSpeechUnderruns: ctrl.midSpeechUnderrunCount });
+    window.__scionVoiceStats = this.statsFn;
   }
 
   override disconnectedCallback(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    delete window.__scionVoiceStats;
+    // A newer page may already have replaced the hook; only remove our own.
+    if (window.__scionVoiceStats === this.statsFn) delete window.__scionVoiceStats;
+    this.statsFn = null;
     super.disconnectedCallback();
   }
 

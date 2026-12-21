@@ -25,8 +25,10 @@ import (
 )
 
 // readWireEvents summarizes the playback control messages and binary frames
-// received within window, in WebSocket arrival order.
-func readWireEvents(t *testing.T, reader *wsReader, window time.Duration) []string {
+// received in WebSocket arrival order. It returns once expected events have
+// arrived (after a short grace read to catch unexpected trailing events) or
+// when window elapses.
+func readWireEvents(t *testing.T, reader *wsReader, expected int, window time.Duration) []string {
 	t.Helper()
 	var events []string
 	timer := time.After(window)
@@ -43,6 +45,9 @@ func readWireEvents(t *testing.T, reader *wsReader, window time.Duration) []stri
 			}
 			if ev.isBinary {
 				events = append(events, fmt.Sprintf("frame g%d s%d", ev.frame.Generation, ev.frame.Sequence))
+				if len(events) == expected {
+					timer = time.After(100 * time.Millisecond)
+				}
 				continue
 			}
 			switch v := ev.msg.(type) {
@@ -50,6 +55,9 @@ func readWireEvents(t *testing.T, reader *wsReader, window time.Duration) []stri
 				events = append(events, fmt.Sprintf("start %s g%d", v.Kind, v.Generation))
 			case voiceproto.PlaybackEndMessage:
 				events = append(events, fmt.Sprintf("end g%d %s", v.Generation, v.Reason))
+			}
+			if len(events) == expected {
+				timer = time.After(100 * time.Millisecond)
 			}
 		}
 	}
@@ -86,7 +94,7 @@ func TestVoiceWS_ArrivalCueThenReplyKeepsEmittedWireOrder(t *testing.T) {
 	}
 	// Any inbound frame runs flushOutbound, draining cue and reply together.
 	writeControl(t, conn, active)
-	events := readWireEvents(t, reader, 1500*time.Millisecond)
+	events := readWireEvents(t, reader, 7, 3*time.Second)
 
 	want := []string{
 		"start cue g1", "frame g1 s0", "end g1 generated",

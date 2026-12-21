@@ -431,9 +431,10 @@ func (s *Session) DrainOutboundOrdered() []OutboundItem {
 	mi, fi := 0, 0
 	for _, isFrame := range s.outboundOrder {
 		if isFrame {
-			f := s.outboundFrames[fi]
+			// The backing array is handed to the caller below (the session slices
+			// are reset to nil), so the item may point into it without aliasing.
+			items = append(items, OutboundItem{Frame: &s.outboundFrames[fi]})
 			fi++
-			items = append(items, OutboundItem{Frame: &f})
 		} else {
 			items = append(items, OutboundItem{Message: s.outboundMessages[mi]})
 			mi++

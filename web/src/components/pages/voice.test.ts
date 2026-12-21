@@ -279,6 +279,23 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats).toBeUndefined();
   });
 
+  it('keeps the stats hook of a newer page when an older page disconnects late', async () => {
+    const { el: older, controller } = await mountPage();
+    const newer = document.createElement('scion-page-voice') as ScionPageVoice;
+    newer.controller = controller;
+    document.body.appendChild(newer);
+    mounted.push(newer);
+    await newer.updateComplete;
+    const hook = window.__scionVoiceStats;
+    expect(hook).toBeDefined();
+
+    older.remove();
+    expect(window.__scionVoiceStats).toBe(hook);
+
+    newer.remove();
+    expect(window.__scionVoiceStats).toBeUndefined();
+  });
+
   it('unmounting <scion-page-voice> preserves active toggle-talk capture and pending reply cards', async () => {
     setVoicePreferences({ mode: 'toggle_talk' });
     const { el, controller, audio, sockets } = await mountPage();
