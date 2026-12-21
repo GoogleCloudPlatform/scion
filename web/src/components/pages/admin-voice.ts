@@ -21,14 +21,15 @@
  *  1. Hub Voice Mode experiment (`hub.voice_mode`) via `/api/v1/admin/experiments`
  *     (the same single Hub gate shown in Operations Settings -> Experiments).
  *  2. Hub Voice provider configuration via `/api/v1/admin/voice` (closed
- *     provider allowlist, canonical Gemini defaults, server-side Hub-scoped
- *     credential reference name only — zero raw secret values).
+ *     provider allowlist, canonical Gemini defaults, and write-only management
+ *     of the fixed system-owned Hub provider API key).
  */
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { setServerFlags, VOICE_MODE_FLAG } from '../../utils/feature-flags.js';
+import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 interface ExperimentEntry {
   name: string;
@@ -55,10 +56,13 @@ interface AdminVoicePayload {
   gemini_endpoint_source: string;
   default_gemini_endpoint: string;
   custom_endpoint_operator_only: boolean;
+  credential_status: string;
+  credential_configured: boolean;
+  system_secret_configured: boolean;
+  gemini_credential_source: string;
   gemini_credential_ref: string;
   effective_gemini_credential_ref: string;
-  gemini_credential_source: string;
-  credential_configured: boolean;
+  credential_config_revision?: string;
   experiment_enabled: boolean;
   revision: number;
   restart_required: boolean;
@@ -67,6 +71,8 @@ interface AdminVoicePayload {
 
 @customElement('scion-page-admin-voice')
 export class ScionPageAdminVoice extends LitElement {
+  readonly _dialogKeyboard = new DialogKeyboardController(this);
+
   @state() private loading = true;
   @state() private loadError: string | null = null;
   @state() private forbidden = false;
@@ -83,12 +89,23 @@ export class ScionPageAdminVoice extends LitElement {
   @state() private voiceConfig: AdminVoicePayload | null = null;
   @state() private provider = '';
   @state() private geminiModel = '';
-  @state() private geminiCredentialRef = '';
+  @state() private geminiApiKey = '';
   @state() private configSaving = false;
   @state() private configError: string | null = null;
   @state() private configSuccess: string | null = null;
+  @state() private conflictNotice = false;
+
+  // Confirmation dialogs
+  @state() private confirmReplaceOpen = false;
+  @state() private confirmClearOpen = false;
+  @state() private confirmResetOpen = false;
+
+  // Transient in-memory holder only while replace confirmation dialog is open.
+  private pendingReplaceKey = '';
 
   static override styles = css`
+    ${keyboardSafeDialogStyles}
+
     :host {
       display: block;
     }
@@ -163,6 +180,14 @@ export class ScionPageAdminVoice extends LitElement {
       margin-bottom: 1.25rem;
     }
 
+    .credential-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.5rem;
+    }
+
     .effective-meta {
       display: flex;
       flex-wrap: wrap;
@@ -171,6 +196,13 @@ export class ScionPageAdminVoice extends LitElement {
       margin-top: 0.375rem;
       font-size: 0.8125rem;
       color: var(--scion-text-muted);
+    }
+
+    .legacy-note {
+      margin-top: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      line-height: 1.45;
     }
 
     .readonly-box {
@@ -208,6 +240,10 @@ export class ScionPageAdminVoice extends LitElement {
       margin-top: 1.25rem;
     }
 
+    .conflict-actions {
+      margin-top: 0.5rem;
+    }
+
     sl-alert {
       margin-bottom: 1rem;
     }
@@ -226,10 +262,17 @@ export class ScionPageAdminVoice extends LitElement {
     void this.loadAll();
   }
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.geminiApiKey = '';
+    this.pendingReplaceKey = '';
+  }
+
   private async loadAll(): Promise<void> {
     this.loading = true;
     this.loadError = null;
     this.forbidden = false;
+    this.conflictNotice = false;
     try {
       const [voiceRes, expRes] = await Promise.all([
         apiFetch('/api/v1/admin/voice'),
@@ -266,7 +309,8 @@ export class ScionPageAdminVoice extends LitElement {
     this.voiceConfig = data;
     this.provider = data.provider ?? '';
     this.geminiModel = data.gemini_model ?? '';
-    this.geminiCredentialRef = data.gemini_credential_ref ?? '';
+    this.geminiApiKey = '';
+    this.pendingReplaceKey = '';
   }
 
   private applyExperimentsPayload(data: AdminExperimentsPayload): void {
@@ -342,18 +386,83 @@ export class ScionPageAdminVoice extends LitElement {
     this.configSuccess = null;
   }
 
-  private handleCredentialRefInput(e: Event): void {
+  private handleApiKeyInput(e: Event): void {
     const target = e.target as { value?: string } | null;
-    this.geminiCredentialRef = target?.value ?? '';
+    this.geminiApiKey = target?.value ?? '';
     this.configError = null;
     this.configSuccess = null;
   }
 
-  private async handleSaveConfig(): Promise<void> {
+  private clearApiKeyInput(): void {
+    this.geminiApiKey = '';
+    const input = this.shadowRoot?.querySelector('[data-voice-api-key-input]') as {
+      value?: string;
+    } | null;
+    if (input) {
+      input.value = '';
+    }
+  }
+
+  private handleSaveClick(): void {
+    if (!this.voiceConfig || this.configSaving) return;
+    const submittedKey = this.geminiApiKey.trim();
+    // Clear the input buffer and DOM control immediately on submission so the secret never lingers.
+    this.clearApiKeyInput();
+
+    if (submittedKey !== '' && this.voiceConfig.system_secret_configured) {
+      this.pendingReplaceKey = submittedKey;
+      this.confirmReplaceOpen = true;
+      return;
+    }
+
+    const extra: Record<string, unknown> = {};
+    if (submittedKey !== '') {
+      extra.gemini_api_key = submittedKey;
+    }
+    void this.submitConfigPut(
+      extra,
+      submittedKey !== ''
+        ? 'Hub Voice provider settings and API key saved and applied live.'
+        : 'Hub Voice provider settings saved and applied live.'
+    );
+  }
+
+  private handleConfirmReplace(): void {
+    const key = this.pendingReplaceKey;
+    this.pendingReplaceKey = '';
+    this.confirmReplaceOpen = false;
+    if (!key) return;
+    void this.submitConfigPut(
+      {
+        gemini_api_key: key,
+        confirm_secret_change: true,
+      },
+      'Hub Voice provider API key replaced and applied live. Active voice sessions have been closed.'
+    );
+  }
+
+  private handleCancelReplace(): void {
+    this.pendingReplaceKey = '';
+    this.confirmReplaceOpen = false;
+  }
+
+  private handleConfirmClear(): void {
+    this.confirmClearOpen = false;
+    void this.submitConfigPut(
+      {
+        clear_gemini_api_key: true,
+        confirm_secret_change: true,
+      },
+      'Hub Voice system API key cleared. Active voice sessions have been closed.'
+    );
+  }
+
+  private async submitConfigPut(extra: Record<string, unknown>, successMsg: string): Promise<void> {
     if (!this.voiceConfig || this.configSaving) return;
     this.configSaving = true;
     this.configError = null;
     this.configSuccess = null;
+    this.conflictNotice = false;
     try {
       const res = await apiFetch('/api/v1/admin/voice', {
         method: 'PUT',
@@ -361,29 +470,36 @@ export class ScionPageAdminVoice extends LitElement {
         body: JSON.stringify({
           provider: this.provider,
           gemini_model: this.geminiModel.trim(),
-          gemini_credential_ref: this.geminiCredentialRef.trim(),
           expected_revision: this.voiceConfig.revision,
+          ...extra,
         }),
       });
       if (!res.ok) {
+        if (res.status === 409) {
+          this.conflictNotice = true;
+        }
         this.configError = await extractApiError(res, 'Failed to save Hub Voice settings.');
         return;
       }
       const data = (await res.json()) as AdminVoicePayload;
       this.applyVoicePayload(data);
-      this.configSuccess = 'Hub Voice provider settings saved and applied live.';
+      this.configSuccess = successMsg;
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to save Hub Voice settings.';
     } finally {
+      this.clearApiKeyInput();
+      this.pendingReplaceKey = '';
       this.configSaving = false;
     }
   }
 
-  private async handleResetConfig(): Promise<void> {
+  private async handleConfirmReset(): Promise<void> {
+    this.confirmResetOpen = false;
     if (!this.voiceConfig || this.configSaving) return;
     this.configSaving = true;
     this.configError = null;
     this.configSuccess = null;
+    this.conflictNotice = false;
     try {
       const res = await apiFetch('/api/v1/admin/voice', {
         method: 'DELETE',
@@ -393,6 +509,9 @@ export class ScionPageAdminVoice extends LitElement {
         }),
       });
       if (!res.ok) {
+        if (res.status === 409) {
+          this.conflictNotice = true;
+        }
         this.configError = await extractApiError(res, 'Failed to reset Hub Voice settings.');
         return;
       }
@@ -402,7 +521,22 @@ export class ScionPageAdminVoice extends LitElement {
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to reset Hub Voice settings.';
     } finally {
+      this.clearApiKeyInput();
+      this.pendingReplaceKey = '';
       this.configSaving = false;
+    }
+  }
+
+  private formatCredentialSource(cfg: AdminVoicePayload): string {
+    switch (cfg.gemini_credential_source) {
+      case 'system_secret':
+        return 'Source: Hub system secret';
+      case 'hub_secret':
+        return `Source: Legacy Hub secret (${cfg.effective_gemini_credential_ref})`;
+      case 'environment':
+        return 'Source: Deployment environment (GEMINI_API_KEY)';
+      default:
+        return 'Source: None';
     }
   }
 
@@ -425,13 +559,17 @@ export class ScionPageAdminVoice extends LitElement {
     }
 
     const cfg = this.voiceConfig;
+    const isConfigured = cfg
+      ? cfg.credential_status === 'configured' || cfg.credential_configured
+      : false;
 
     return html`
       <div class="page-header">
         <h1>Voice</h1>
         <p>
-          Enable Voice Mode for this Hub and configure the server-side voice provider. Raw API keys
-          are never stored here or returned to clients.
+          Enable Voice Mode for this Hub and configure the server-side voice provider. Provider API
+          keys are stored write-only in Hub internal secret storage and are never returned to
+          clients.
         </p>
       </div>
 
@@ -487,7 +625,25 @@ export class ScionPageAdminVoice extends LitElement {
               </p>
 
               ${this.configError
-                ? html`<sl-alert variant="danger" open>${this.configError}</sl-alert>`
+                ? html`
+                    <sl-alert variant="danger" open>
+                      ${this.configError}
+                      ${this.conflictNotice
+                        ? html`
+                            <div class="conflict-actions">
+                              <sl-button
+                                size="small"
+                                variant="default"
+                                data-action="reload-voice-settings"
+                                @click=${() => void this.loadAll()}
+                              >
+                                Reload settings
+                              </sl-button>
+                            </div>
+                          `
+                        : nothing}
+                    </sl-alert>
+                  `
                 : nothing}
               ${this.configSuccess
                 ? html`<sl-alert variant="success" open>${this.configSuccess}</sl-alert>`
@@ -537,25 +693,47 @@ export class ScionPageAdminVoice extends LitElement {
               </div>
 
               <div class="field-group">
-                <sl-input
-                  label="Hub credential reference"
-                  placeholder="e.g. VOICE_GEMINI_API_KEY"
-                  help-text="Server-side Hub-scoped secret reference name only. Never enter a raw API key."
-                  .value=${this.geminiCredentialRef}
-                  @sl-input=${this.handleCredentialRefInput}
-                ></sl-input>
-                <div class="effective-meta">
-                  <span>
-                    Effective ref:
-                    <strong>${cfg.effective_gemini_credential_ref || 'none'}</strong>
-                  </span>
-                  <sl-badge variant="neutral">source: ${cfg.gemini_credential_source}</sl-badge>
-                  <sl-badge variant=${cfg.credential_configured ? 'success' : 'warning'}>
-                    ${cfg.credential_configured
-                      ? 'Credential resolved'
-                      : 'Credential not configured'}
+                <div class="credential-header">
+                  <sl-badge
+                    data-credential-status-badge
+                    variant=${isConfigured ? 'success' : 'warning'}
+                  >
+                    ${isConfigured ? 'Configured' : 'Missing'}
+                  </sl-badge>
+                  <sl-badge data-credential-source-badge variant="neutral">
+                    ${this.formatCredentialSource(cfg)}
                   </sl-badge>
                 </div>
+
+                <sl-input
+                  data-voice-api-key-input
+                  label="Gemini API key"
+                  type="password"
+                  password-toggle
+                  autocomplete="new-password"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  spellcheck="false"
+                  placeholder=${cfg.system_secret_configured
+                    ? '(configured — leave blank to keep current key)'
+                    : 'Enter Gemini API key'}
+                  help-text=${cfg.system_secret_configured
+                    ? 'Write-only. Leave blank to keep the existing system-managed API key, or enter a new key to replace it.'
+                    : 'Write-only. Stored exclusively in Hub internal secret storage and never displayed again.'}
+                  .value=${this.geminiApiKey}
+                  @sl-input=${this.handleApiKeyInput}
+                ></sl-input>
+
+                ${cfg.gemini_credential_source === 'hub_secret'
+                  ? html`
+                      <p class="legacy-note">
+                        Currently using legacy Hub secret
+                        <code>${cfg.effective_gemini_credential_ref}</code>. Saving an API key here
+                        switches to the dedicated system-managed secret without modifying or
+                        deleting the legacy shared secret.
+                      </p>
+                    `
+                  : nothing}
               </div>
 
               ${cfg.startup_only_notes?.length
@@ -569,21 +747,139 @@ export class ScionPageAdminVoice extends LitElement {
               <div class="actions">
                 <sl-button
                   variant="primary"
+                  data-action="save-voice-config"
                   ?loading=${this.configSaving}
                   ?disabled=${this.configSaving}
-                  @click=${this.handleSaveConfig}
+                  @click=${this.handleSaveClick}
                 >
                   Save provider settings
                 </sl-button>
+                ${cfg.system_secret_configured
+                  ? html`
+                      <sl-button
+                        variant="danger"
+                        outline
+                        data-action="clear-voice-api-key"
+                        ?disabled=${this.configSaving}
+                        @click=${() => {
+                          this.confirmClearOpen = true;
+                        }}
+                      >
+                        Clear API key
+                      </sl-button>
+                    `
+                  : nothing}
                 <sl-button
                   variant="default"
+                  data-action="reset-voice-config"
                   ?disabled=${this.configSaving}
-                  @click=${this.handleResetConfig}
+                  @click=${() => {
+                    this.confirmResetOpen = true;
+                  }}
                 >
                   Reset to defaults
                 </sl-button>
               </div>
             </div>
+
+            <sl-dialog
+              data-confirm-replace-dialog
+              label="Replace Gemini API key?"
+              ?open=${this.confirmReplaceOpen}
+              @sl-after-hide=${(e: Event) => {
+                if (e.target !== e.currentTarget) return;
+                this.handleCancelReplace();
+              }}
+            >
+              <p>
+                Replacing the stored Gemini API key will immediately close any active Voice Mode
+                sessions and apply the new key to subsequent sessions.
+              </p>
+              <sl-button
+                slot="footer"
+                variant="default"
+                data-action="cancel-replace-key"
+                @click=${this.handleCancelReplace}
+              >
+                Cancel
+              </sl-button>
+              <sl-button
+                slot="footer"
+                variant="primary"
+                data-action="confirm-replace-key"
+                @click=${this.handleConfirmReplace}
+              >
+                Replace API key
+              </sl-button>
+            </sl-dialog>
+
+            <sl-dialog
+              data-confirm-clear-dialog
+              label="Clear Gemini API key?"
+              ?open=${this.confirmClearOpen}
+              @sl-after-hide=${(e: Event) => {
+                if (e.target !== e.currentTarget) return;
+                this.confirmClearOpen = false;
+              }}
+            >
+              <p>
+                Clearing the system-managed Gemini API key will immediately close any active Voice
+                Mode sessions. New sessions will fall back to any legacy reference or deployment
+                environment key, or fail closed if none is configured.
+              </p>
+              <sl-button
+                slot="footer"
+                variant="default"
+                data-action="cancel-clear-key"
+                @click=${() => {
+                  this.confirmClearOpen = false;
+                }}
+              >
+                Cancel
+              </sl-button>
+              <sl-button
+                slot="footer"
+                variant="danger"
+                data-action="confirm-clear-key"
+                @click=${this.handleConfirmClear}
+              >
+                Clear API key
+              </sl-button>
+            </sl-dialog>
+
+            <sl-dialog
+              data-confirm-reset-dialog
+              label="Reset provider settings to defaults?"
+              ?open=${this.confirmResetOpen}
+              @sl-after-hide=${(e: Event) => {
+                if (e.target !== e.currentTarget) return;
+                this.confirmResetOpen = false;
+              }}
+            >
+              <p>
+                This resets the Hub Voice provider and model settings to defaults and closes active
+                voice sessions. Any stored system-managed Gemini API key remains intact (use
+                <strong>Clear API key</strong> to revoke it).
+              </p>
+              <sl-button
+                slot="footer"
+                variant="default"
+                data-action="cancel-reset-config"
+                @click=${() => {
+                  this.confirmResetOpen = false;
+                }}
+              >
+                Cancel
+              </sl-button>
+              <sl-button
+                slot="footer"
+                variant="primary"
+                data-action="confirm-reset-config"
+                @click=${() => void this.handleConfirmReset()}
+              >
+                Reset settings
+              </sl-button>
+            </sl-dialog>
           `
         : nothing}
     `;
