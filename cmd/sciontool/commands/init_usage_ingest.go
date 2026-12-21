@@ -123,13 +123,11 @@ func probeUsageOnce(ctx context.Context, newClient func() *hub.Client) (cfg *tel
 // probeAndConfigureUsageIngest probes GET /api/v1/agents/{id}/usage/capabilities
 // at sciontool init with bounded retry and exponential backoff on transient
 // errors (e.g. 503 while Hub restarts). When the Hub reports
-// usage_ingest_enabled=true, it wires the Hub usage sink onto pipeline
-// (enabling the analytics outbox even without a GCP exporter) and sets
-// SCION_USAGE_HUB_INGEST=1 so hook subprocesses also record to the outbox.
-// When the init probe ends negative (404, disabled, or transient retries
-// exhausted), it leaves legacy behavior unchanged, sets
-// SCION_USAGE_HUB_INGEST=0, and registers a periodic re-probe on pipeline so
-// the Hub sink activates automatically if capabilities turn positive later.
+// usage_ingest_enabled=true, it wires the Hub usage sink onto pipeline and
+// sets SCION_USAGE_HUB_INGEST=1 so hook subprocesses also record to the Hub
+// outbox. When the init probe ends negative (404, disabled, or transient
+// retries exhausted), it leaves usage analytics disabled and sets
+// SCION_USAGE_HUB_INGEST=0.
 func probeAndConfigureUsageIngest(ctx context.Context, pipeline *telemetry.Pipeline, newClient func() *hub.Client) bool {
 	if pipeline == nil || newClient == nil {
 		_ = os.Setenv(telemetry.EnvUsageHubIngest, "0")
@@ -170,15 +168,10 @@ func probeAndConfigureUsageIngest(ctx context.Context, pipeline *telemetry.Pipel
 		}
 	}
 
-	// Probe ended negative: keep legacy behavior and register periodic re-probe
-	// for dual-run mode (when a GCP exporter is active). Hub-only mode does not
-	// late-activate after a negative init probe so the Hub reads unmeasured
-	// rather than receiving empty heartbeats for unwired producers.
+	// Probe ended negative: leave usage analytics disabled (no late activation
+	// after a negative init probe, so the Hub reads unmeasured rather than
+	// receiving empty heartbeats for unwired producers).
 	_ = os.Setenv(telemetry.EnvUsageHubIngest, "0")
-	pipeline.SetHubUsageProbe(func(pctx context.Context) (*telemetry.HubUsageSinkConfig, error) {
-		cfg, _, err := probeUsageOnce(pctx, newClient)
-		return cfg, err
-	})
 	return false
 }
 

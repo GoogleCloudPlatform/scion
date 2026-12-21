@@ -599,10 +599,9 @@ func hookHomeDir() string {
 
 // hookUsageAnalytics returns the hook-path agent.usage producer, or nil when
 // analytics is disabled: hook usage not selected (SCION_USAGE_SOURCE is not
-// "hooks") or neither GCP exporter nor Hub usage ingest is active. It does no
-// I/O until the first usage event is recorded, at which point it writes to
-// every active sink's outbox (GCP and/or Hub, discovering Hub activation from
-// disk).
+// "hooks" or "sqlite_native") or Hub usage ingest is not active. It does no
+// I/O until the first usage event is recorded, at which point it writes to the
+// Hub outbox while it is marked active on disk.
 func hookUsageAnalytics(cfg *telemetry.Config) *telemetry.UsageAnalytics {
 	src := os.Getenv("SCION_USAGE_SOURCE")
 	if (src != telemetrycontract.UsageSourceHooks && src != telemetrycontract.UsageSourceSQLiteNative) || !telemetry.AnalyticsEnabledForHooks(cfg) {
@@ -611,6 +610,5 @@ func hookUsageAnalytics(cfg *telemetry.Config) *telemetry.UsageAnalytics {
 	// Opened lazily: only a model-end event pays for the open and flock.
 	// The directory is under the agent home (the hook runs as the agent user,
 	// HOME=<agent home>), the same home init resolves for the pipeline.
-	gcpEnabled := cfg != nil && cfg.IsCloudConfigured() && cfg.IsGCP()
-	return telemetry.NewLazyHookUsageAnalyticsForSource(hookHomeDir(), gcpEnabled, nil, src)
+	return telemetry.NewLazyHookUsageAnalyticsForSource(hookHomeDir(), nil, src)
 }

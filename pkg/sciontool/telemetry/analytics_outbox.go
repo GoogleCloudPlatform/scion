@@ -89,38 +89,23 @@ const (
 // removed at finalize (a commit never takes this long).
 const analyticsTmpSweepAge = time.Hour
 
-// AnalyticsOutboxDirName is the GCP analytics outbox directory under the agent
-// home's .scion directory.
-const AnalyticsOutboxDirName = "analytics-outbox"
-
-// HubAnalyticsOutboxDirName is the sibling outbox directory under the agent
-// home's .scion directory used by the Scion Hub usage ingest sink. Keeping a
-// separate WAL directory per sink isolates caps, cursors, dead-letter files,
-// and health counters during dual-run.
+// HubAnalyticsOutboxDirName is the outbox directory under the agent home's
+// .scion directory used by the Scion Hub usage ingest sink.
 const HubAnalyticsOutboxDirName = "analytics-outbox-hub"
 
 // hubOutboxActiveMarker is a small marker file inside the Hub outbox directory
 // written while the Hub usage sink is active and removed on 404 revocation or
 // when a run starts with a negative capability probe. Short-lived hook
-// subprocesses stat this marker to discover whether to tee events to the Hub
+// subprocesses stat this marker to discover whether to write events to the Hub
 // outbox without relying on a frozen process environment.
 const hubOutboxActiveMarker = "active"
 
-// AnalyticsOutboxDirFor returns the GCP outbox directory for the AGENT home
-// (<home>/.scion/analytics-outbox), or "" if home is empty. Both producers
-// must pass the agent home: sciontool init (which runs as root with
-// HOME=/root) passes its resolved agent home, and hook processes (which run
-// as the agent user) pass $HOME -- the same pair that already locates
-// agent-info.json.
-func AnalyticsOutboxDirFor(home string) string {
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".scion", AnalyticsOutboxDirName)
-}
-
 // HubAnalyticsOutboxDirFor returns the Hub usage outbox directory for the
 // AGENT home (<home>/.scion/analytics-outbox-hub), or "" if home is empty.
+// Both producers must pass the agent home: sciontool init (which runs as root
+// with HOME=/root) passes its resolved agent home, and hook processes (which
+// run as the agent user) pass $HOME -- the same pair that already locates
+// agent-info.json.
 func HubAnalyticsOutboxDirFor(home string) string {
 	if home == "" {
 		return ""

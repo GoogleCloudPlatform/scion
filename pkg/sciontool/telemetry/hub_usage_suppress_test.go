@@ -16,7 +16,6 @@ package telemetry
 
 import (
 	"context"
-	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -572,8 +571,8 @@ func TestPipeline_SuppressRevalidatedPerResponse(t *testing.T) {
 	}
 }
 
-func TestPipeline_SuppressClearedOnRevocationAndSetOnLateActivation(t *testing.T) {
-	// 1. Revocation (O4): onHubRevoked flips suppression from true -> false.
+func TestPipeline_SuppressClearedOnRevocation(t *testing.T) {
+	// Revocation (O4): onHubRevoked flips suppression from true -> false.
 	t.Run("revocation clears suppression", func(t *testing.T) {
 		var revoke atomic.Bool
 		p := NewWithConfig(&Config{Enabled: true, CloudEnabled: false, GRPCPort: 0, HTTPPort: 0})
@@ -613,226 +612,92 @@ func TestPipeline_SuppressClearedOnRevocationAndSetOnLateActivation(t *testing.T
 		defer cancel()
 		_ = p.Stop(stopCtx)
 	})
-
-	// 2. Late activation (O4): probe callback returning SuppressDirectOTel=true flips false -> true.
-	t.Run("late activation sets suppression", func(t *testing.T) {
-		p := NewWithConfig(&Config{Enabled: true, CloudEnabled: false, GRPCPort: 0, HTTPPort: 0})
-		hubDir := HubAnalyticsOutboxDirFor(t.TempDir())
-		hubOutbox, err := OpenAnalyticsOutbox(hubDir)
-		if err != nil {
-			t.Fatalf("OpenAnalyticsOutbox: %v", err)
-		}
-		if p.SuppressDirectOTel() {
-			t.Fatal("expected SuppressDirectOTel=false initially")
-		}
-		p.analytics.onSuppressChanged = p.setSuppressDirectOTel
-		p.analytics.isSuppressed = p.SuppressDirectOTel
-
-		drainer := NewAnalyticsDrainer(hubOutbox, func(context.Context, []byte) error { return nil }, func(context.Context) (string, error) { return "hub-1", nil })
-		drainer.hubOutboxDir = hubDir
-		drainer.SetHubProbe(
-			func(context.Context) (*HubUsageSinkConfig, error) {
-				return &HubUsageSinkConfig{
-					Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-						return &telemetrycontract.UsageIngestResponse{SuppressDirectOTel: true}, nil
-					},
-					RunID:              "run-late",
-					HubID:              "hub-1",
-					SuppressDirectOTel: true,
-				}, nil
-			},
-			time.Millisecond,
-			nil,
-			nil,
-			func(cfg HubUsageSinkConfig, ho *AnalyticsOutbox, sink *HubUsageSink) {
-				applySuppress := func(v bool) {
-					ho.setHubSuppress(v)
-					p.setSuppressDirectOTel(v)
-				}
-				sink.cfg.OnSuppressChanged = applySuppress
-				applySuppress(cfg.SuppressDirectOTel)
-			},
-		)
-		drainer.RunOnce(context.Background())
-		if !p.SuppressDirectOTel() {
-			t.Fatal("expected SuppressDirectOTel=true after late probe activation")
-		}
-		if !isHubOutboxSuppressDir(hubDir) {
-			t.Fatal("expected suppress.hub marker on disk after late probe activation")
-		}
-	})
-
-	// 3. Revocation on the late-activation (GCP-default) path (mutant s6b):
-	// exercises analyticsState.startDrainer's default branch end-to-end.
-	t.Run("late activation followed by revocation clears suppression", func(t *testing.T) {
-		addr, backend := startCaptureOTLPBackend(t)
-		p := NewWithConfig(&Config{
-			Enabled:      true,
-			CloudEnabled: true,
-			Endpoint:     addr,
-			Protocol:     "grpc",
-			Insecure:     true,
-			GRPCPort:     0,
-			HTTPPort:     0,
-		})
-		home := t.TempDir()
-		p.SetAnalyticsOutbox(home, -1, -1)
-		p.SetHubIDResolver(func(context.Context) (string, error) { return "hub-late-rev", nil })
-		p.SetHubUsageProbeInterval(time.Millisecond)
-		var revoke atomic.Bool
-		p.SetHubUsageProbe(func(context.Context) (*HubUsageSinkConfig, error) {
-			return &HubUsageSinkConfig{
-				Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-					if revoke.Load() {
-						return nil, ErrUsageIngestRevoked
-					}
-					return &telemetrycontract.UsageIngestResponse{SuppressDirectOTel: true}, nil
-				},
-				RunID:              "run-late-rev",
-				HubID:              "hub-late-rev",
-				SuppressDirectOTel: true,
-				DrainInterval:      time.Hour,
-				HeartbeatInterval:  time.Millisecond,
-			}, nil
-		})
-
-		ctx := context.Background()
-		if err := p.Start(ctx); err != nil {
-			t.Fatalf("Pipeline.Start: %v", err)
-		}
-		// Start analyticsState in the default (GCP-only + hubProbe) branch directly
-		// with a non-nil *GCPExporter stub so startDrainer takes default:.
-		p.analytics.startDrainer(ctx, &GCPExporter{})
-		// Wait for the background drainer loop's initial probe to activate the Hub
-		// sink and set suppress=true (never call RunOnce concurrently with Start).
-		deadline := time.Now().Add(2 * time.Second)
-		for !p.SuppressDirectOTel() && time.Now().Before(deadline) {
-			time.Sleep(2 * time.Millisecond)
-		}
-		if !p.SuppressDirectOTel() {
-			t.Fatal("expected SuppressDirectOTel=true after late activation")
-		}
-		// Stop the drainer goroutine, then run one deterministic RunOnce with 404
-		// revocation enabled -> exercises the late-activation branch's wired
-		// onHubRevoked callback end-to-end without concurrent RunOnce races.
-		p.analytics.drainer.Stop(ctx)
-		revoke.Store(true)
-		time.Sleep(2 * time.Millisecond)
-		p.analytics.drainer.RunOnce(ctx)
-		if p.SuppressDirectOTel() {
-			t.Fatal("expected SuppressDirectOTel=false after revocation on late-activation path")
-		}
-		// Canonical counters must now pass through handleMetrics and export directly.
-		if err := p.handleMetrics(ctx, testMixedMetricsBatch()); err != nil {
-			t.Fatalf("handleMetrics after late-activation revocation: %v", err)
-		}
-		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		_ = p.Stop(stopCtx)
-
-		backend.mu.Lock()
-		defer backend.mu.Unlock()
-		names := exportedMetricNames(backend.metrics)
-		if names[telemetrycontract.MetricAPICalls] == 0 || names[telemetrycontract.MetricUsageTokens] == 0 {
-			t.Fatalf("expected canonical counters exported after late-activation revocation, got %v", names)
-		}
-	})
 }
 
 func TestHookPath_DirectOTelSuppressedFromMarker(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		gcpEnabled bool
-	}{
-		{name: "gcp_enabled_tee", gcpEnabled: true},
-		{name: "hub_only", gcpEnabled: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("SCION_AGENT_ID", "agent-hook-1")
-			t.Setenv("SCION_PROJECT_ID", "proj-hook-1")
-			t.Setenv("SCION_RUN_ID", "run-hook-1")
-			t.Setenv("SCION_HARNESS", "claude")
+	t.Setenv("SCION_AGENT_ID", "agent-hook-1")
+	t.Setenv("SCION_PROJECT_ID", "proj-hook-1")
+	t.Setenv("SCION_RUN_ID", "run-hook-1")
+	t.Setenv("SCION_HARNESS", "claude")
 
-			home := t.TempDir()
-			hubOutbox, err := OpenAnalyticsOutbox(HubAnalyticsOutboxDirFor(home))
-			if err != nil {
-				t.Fatalf("OpenAnalyticsOutbox(hub): %v", err)
+	home := t.TempDir()
+	hubOutbox, err := OpenAnalyticsOutbox(HubAnalyticsOutboxDirFor(home))
+	if err != nil {
+		t.Fatalf("OpenAnalyticsOutbox(hub): %v", err)
+	}
+	var reqs []telemetrycontract.UsageIngestRequest
+	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
+		RunID: "run-hook-1",
+		HubID: "hub-hook-1",
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			reqs = append(reqs, req)
+			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
+		},
+	})
+	d := NewHubAnalyticsDrainer(hubOutbox, sink, func(context.Context) (string, error) { return "hub-hook-1", nil })
+	hubOutbox.setHubSuppress(true)
+
+	inTok := int64(100)
+	outTok := int64(25)
+	now := time.Now().UTC()
+	makeHookObs := func(id string) UsageObservation {
+		return UsageObservation{
+			SourceKind:      "claude.api_request",
+			Identity:        telemetrycontract.SourceIdentityComposite,
+			SourceEventID:   id,
+			SourceTime:      now,
+			EventTime:       now,
+			Model:           "claude-sonnet-4-6",
+			Status:          telemetrycontract.StatusSuccess,
+			Calls:           1,
+			Input:           &inTok,
+			Output:          &outTok,
+			InputDerivation: telemetrycontract.InputDerivationReported,
+			TokenStatus:     telemetrycontract.TokenStatusReported,
+			MalformedFields: []string{},
+		}
+	}
+
+	// 1. With suppress.hub marker present, hook subprocess stamps direct_otel_suppressed=true.
+	hookSuppressed := NewLazyHookUsageAnalytics(home, nil)
+	if out, err := hookSuppressed.Record(makeHookObs("hook-ev-suppressed")); err != nil || out != AppendWritten {
+		t.Fatalf("hookSuppressed.Record = (%v, %v), want (AppendWritten, nil)", out, err)
+	}
+
+	// 2. Remove suppress.hub marker; next hook subprocess stamps false/absent.
+	hubOutbox.setHubSuppress(false)
+	hookUnsuppressed := NewLazyHookUsageAnalytics(home, nil)
+	if out, err := hookUnsuppressed.Record(makeHookObs("hook-ev-unsuppressed")); err != nil || out != AppendWritten {
+		t.Fatalf("hookUnsuppressed.Record = (%v, %v), want (AppendWritten, nil)", out, err)
+	}
+
+	// Drain hubOutbox via HubUsageSink + drainer and verify per-event stamps
+	// and per-group request flags.
+	d.RunOnce(context.Background())
+
+	var seenSuppressed, seenUnsuppressed bool
+	for _, req := range reqs {
+		for _, ev := range req.Events {
+			suppressed := ev.DirectOTelSuppressed != nil && *ev.DirectOTelSuppressed
+			if req.DirectOTelSuppressed != suppressed {
+				t.Fatalf("event %s: req.DirectOTelSuppressed=%v != event stamp=%v", ev.EventID, req.DirectOTelSuppressed, suppressed)
 			}
-			var reqs []telemetrycontract.UsageIngestRequest
-			sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
-				RunID: "run-hook-1",
-				HubID: "hub-hook-1",
-				Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-					reqs = append(reqs, req)
-					return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
-				},
-			})
-			d := NewDualAnalyticsDrainer(nil, nil, sink, func(context.Context) (string, error) { return "hub-hook-1", nil })
-			hubOutbox.setHubSuppress(true)
-
-			inTok := int64(100)
-			outTok := int64(25)
-			now := time.Now().UTC()
-			makeHookObs := func(id string) UsageObservation {
-				return UsageObservation{
-					SourceKind:      "claude.api_request",
-					Identity:        telemetrycontract.SourceIdentityComposite,
-					SourceEventID:   id,
-					SourceTime:      now,
-					EventTime:       now,
-					Model:           "claude-sonnet-4-6",
-					Status:          telemetrycontract.StatusSuccess,
-					Calls:           1,
-					Input:           &inTok,
-					Output:          &outTok,
-					InputDerivation: telemetrycontract.InputDerivationReported,
-					TokenStatus:     telemetrycontract.TokenStatusReported,
-					MalformedFields: []string{},
+			switch ev.SourceEventID {
+			case "hook-ev-suppressed":
+				if !suppressed {
+					t.Fatalf("hook-ev-suppressed: expected direct_otel_suppressed=true, got %v", ev.DirectOTelSuppressed)
 				}
-			}
-
-			// 1. With suppress.hub marker present, hook subprocess stamps direct_otel_suppressed=true.
-			hookSuppressed := NewLazyHookUsageAnalytics(home, tc.gcpEnabled, nil)
-			if out, err := hookSuppressed.Record(makeHookObs("hook-ev-suppressed")); err != nil || out != AppendWritten {
-				t.Fatalf("hookSuppressed.Record = (%v, %v), want (AppendWritten, nil)", out, err)
-			}
-
-			// 2. Remove suppress.hub marker; next hook subprocess stamps false/absent.
-			hubOutbox.setHubSuppress(false)
-			hookUnsuppressed := NewLazyHookUsageAnalytics(home, tc.gcpEnabled, nil)
-			if out, err := hookUnsuppressed.Record(makeHookObs("hook-ev-unsuppressed")); err != nil || out != AppendWritten {
-				t.Fatalf("hookUnsuppressed.Record = (%v, %v), want (AppendWritten, nil)", out, err)
-			}
-
-			// Drain hubOutbox via HubUsageSink + drainer and verify per-event stamps
-			// and per-group request flags.
-			d.RunOnce(context.Background())
-
-			var seenSuppressed, seenUnsuppressed bool
-			for _, req := range reqs {
-				for _, ev := range req.Events {
-					suppressed := ev.DirectOTelSuppressed != nil && *ev.DirectOTelSuppressed
-					if req.DirectOTelSuppressed != suppressed {
-						t.Fatalf("event %s: req.DirectOTelSuppressed=%v != event stamp=%v", ev.EventID, req.DirectOTelSuppressed, suppressed)
-					}
-					switch ev.SourceEventID {
-					case "hook-ev-suppressed":
-						if !suppressed {
-							t.Fatalf("hook-ev-suppressed: expected direct_otel_suppressed=true, got %v", ev.DirectOTelSuppressed)
-						}
-						seenSuppressed = true
-					case "hook-ev-unsuppressed":
-						if suppressed {
-							t.Fatalf("hook-ev-unsuppressed: expected direct_otel_suppressed absent/false, got true")
-						}
-						seenUnsuppressed = true
-					}
+				seenSuppressed = true
+			case "hook-ev-unsuppressed":
+				if suppressed {
+					t.Fatalf("hook-ev-unsuppressed: expected direct_otel_suppressed absent/false, got true")
 				}
+				seenUnsuppressed = true
 			}
-			if !seenSuppressed || !seenUnsuppressed {
-				t.Fatalf("did not observe both hook events in drained batches (seenSuppressed=%v, seenUnsuppressed=%v, reqs=%d)", seenSuppressed, seenUnsuppressed, len(reqs))
-			}
-		})
+		}
+	}
+	if !seenSuppressed || !seenUnsuppressed {
+		t.Fatalf("did not observe both hook events in drained batches (seenSuppressed=%v, seenUnsuppressed=%v, reqs=%d)", seenSuppressed, seenUnsuppressed, len(reqs))
 	}
 }
 
@@ -958,75 +823,5 @@ func TestPipeline_NativeMeteringOnlyCombinedWithSuppressDirectOTel(t *testing.T)
 				}
 			}
 		})
-	}
-}
-
-// TestPipeline_LateActivationInitialSuppressWithoutHeartbeatEcho verifies that
-// analyticsState.startDrainer's late-activation callback applies
-// cfg.SuppressDirectOTel immediately upon probe activation without relying on a
-// subsequent heartbeat response echoing SuppressDirectOTel=true. If the initial
-// applySuppress(cfg.SuppressDirectOTel) call in analytics_drainer.go is removed,
-// this test fails because the first heartbeat returns a transient error and
-// never invokes OnSuppressChanged.
-func TestPipeline_LateActivationInitialSuppressWithoutHeartbeatEcho(t *testing.T) {
-	p := NewWithConfig(&Config{
-		Enabled:      true,
-		CloudEnabled: false,
-		GRPCPort:     0,
-		HTTPPort:     0,
-	})
-	home := t.TempDir()
-	p.SetAnalyticsOutbox(home, -1, -1)
-	p.SetHubIDResolver(func(context.Context) (string, error) { return "hub-late-init", nil })
-	p.SetHubUsageProbeInterval(time.Millisecond)
-
-	var postCalls atomic.Int32
-	p.SetHubUsageProbe(func(context.Context) (*HubUsageSinkConfig, error) {
-		return &HubUsageSinkConfig{
-			Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-				postCalls.Add(1)
-				// Transient error: SendHeartbeat must NOT invoke OnSuppressChanged,
-				// so only the initial applySuppress(cfg.SuppressDirectOTel) in
-				// onHubActivated can flip suppression to true.
-				return nil, errors.New("transient 503 during initial heartbeat")
-			},
-			RunID:              "run-late-init",
-			HubID:              "hub-late-init",
-			SuppressDirectOTel: true,
-			DrainInterval:      time.Hour,
-			HeartbeatInterval:  time.Millisecond,
-		}, nil
-	})
-
-	ctx := context.Background()
-	if err := p.Start(ctx); err != nil {
-		t.Fatalf("Pipeline.Start: %v", err)
-	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		_ = p.Stop(stopCtx)
-	}()
-
-	if p.SuppressDirectOTel() {
-		t.Fatal("expected SuppressDirectOTel=false before late activation")
-	}
-
-	// Start analyticsState in the default (GCP-only + hubProbe) branch directly
-	// with a non-nil *GCPExporter stub so startDrainer takes default:.
-	p.analytics.startDrainer(ctx, &GCPExporter{})
-
-	deadline := time.Now().Add(2 * time.Second)
-	for postCalls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if postCalls.Load() == 0 {
-		t.Fatal("expected late-activated Hub sink to attempt initial heartbeat")
-	}
-	if !p.SuppressDirectOTel() {
-		t.Fatal("expected SuppressDirectOTel=true from initial late-activation apply even when first heartbeat failed")
-	}
-	if !isHubOutboxSuppressDir(HubAnalyticsOutboxDirFor(home)) {
-		t.Fatal("expected suppress.hub marker on disk from initial late-activation apply")
 	}
 }

@@ -184,7 +184,7 @@ func TestGuardT4CrossHubCopyRefusesAndHolds(t *testing.T) {
 	epochBefore := ledger(t, cp).Epoch
 
 	c := &capture{}
-	d := NewAnalyticsDrainer(cp, c.send, trustedHub("hub-B"))
+	d := newTestAnalyticsDrainer(cp, c.send, trustedHub("hub-B"))
 	runConfirmed(d)
 	if got := d.VerifiedHubID(); got != "hub-B" {
 		t.Errorf("VerifiedHubID after confirmed relocation = %q, want hub-B", got)
@@ -251,7 +251,7 @@ func TestGuardT6T7ProvisionalUntilVerified(t *testing.T) {
 				t.Fatal("staged line must be provisional (no hub_id)")
 			}
 			c := &capture{}
-			d := NewAnalyticsDrainer(o, c.send, trustedHub(tc.resolved))
+			d := newTestAnalyticsDrainer(o, c.send, trustedHub(tc.resolved))
 			d.RunOnce(context.Background())
 			if tc.wantSent {
 				if len(c.lines) != 1 || decodeUsage(t, c.lines[0]).HubID != "hub-A" || decodeUsage(t, c.lines[0]).EventID != ev.EventID {
@@ -293,12 +293,19 @@ func TestGuardT8UnverifiedHoldsButFinalLinesDrain(t *testing.T) {
 			mustAppend(t, o, draftFor("a", "rid1:held", outboxTestTS), AppendWritten)
 			resolveErr := errors.New("hub unreachable")
 			c := &capture{}
-			d := NewAnalyticsDrainer(o, c.send, tc.resolve(&resolveErr))
+			d := newTestAnalyticsDrainer(o, c.send, tc.resolve(&resolveErr))
 			clock := time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)
 			d.now = func() time.Time { return clock }
 			d.RunOnce(context.Background())
-			if len(c.lines) != 1 || len(stagingLines(t, o)) != 1 {
-				t.Fatalf("sent %d (want the 1 final line), staged %d (want 1 held)", len(c.lines), len(stagingLines(t, o)))
+			wantSent := 1
+			if tc.name == "failing resolver" {
+				// With a resolver configured, the Hub drainer waits until the
+				// current Hub is verified before draining ready lines so
+				// pre-move events are never sent to an unverified Hub.
+				wantSent = 0
+			}
+			if len(c.lines) != wantSent || len(stagingLines(t, o)) != 1 {
+				t.Fatalf("sent %d (want %d), staged %d (want 1 held)", len(c.lines), wantSent, len(stagingLines(t, o)))
 			}
 			if d.ObservedHubID() != "" || d.VerifiedHubID() != "" {
 				t.Error("nothing may be published before a successful resolution")
@@ -325,7 +332,7 @@ func TestGuardT9TwoDrainersAndConcurrentAppends(t *testing.T) {
 	o.lockWait = contentionLockWait // about contention, not lock timeouts
 	_, _ = o.PinHubID("hub-A")
 	ca, cb := &capture{}, &capture{}
-	dA := NewAnalyticsDrainer(o, ca.send, trustedHub("hub-A"))
+	dA := newTestAnalyticsDrainer(o, ca.send, trustedHub("hub-A"))
 	dA.RunOnce(context.Background())
 	if dA.VerifiedHubID() != "hub-A" {
 		t.Fatal("drainer A must verify hub-A")
@@ -351,7 +358,7 @@ func TestGuardT9TwoDrainersAndConcurrentAppends(t *testing.T) {
 	}
 	hB := reopen(t, o)
 	hB.lockWait = contentionLockWait
-	dB := NewAnalyticsDrainer(hB, cb.send, trustedHub("hub-B"))
+	dB := newTestAnalyticsDrainer(hB, cb.send, trustedHub("hub-B"))
 	runConfirmed(dB)
 	wg.Wait()
 	close(outcomes)
@@ -453,7 +460,7 @@ func TestGuardT10LegacyStampedLine(t *testing.T) {
 		if relocated {
 			hub = "hub-B"
 		}
-		runConfirmed(NewAnalyticsDrainer(o, c.send, trustedHub(hub)))
+		runConfirmed(newTestAnalyticsDrainer(o, c.send, trustedHub(hub)))
 		if relocated {
 			l := ledger(t, o)
 			if len(c.lines) != 0 || l.RelocatedUndelivered != 1 || l.PinnedHubID != "hub-B" {
@@ -476,7 +483,7 @@ func TestGuardNoPinCopyIsUnknownProvenance(t *testing.T) {
 	mustAppend(t, o, draftFor("a", "rid1:nopin", outboxTestTS), AppendWritten)
 	cp := copyOutbox(t, o)
 	c := &capture{}
-	NewAnalyticsDrainer(cp, c.send, trustedHub("hub-B")).RunOnce(context.Background())
+	newTestAnalyticsDrainer(cp, c.send, trustedHub("hub-B")).RunOnce(context.Background())
 	if len(c.lines) != 1 || decodeUsage(t, c.lines[0]).HubID != "hub-B" {
 		t.Fatalf("documented outcome: finalized under the first verified hub; got %q", c.lines)
 	}
@@ -509,7 +516,7 @@ func TestGuardRelinkToAnotherHubAsNewAgent(t *testing.T) {
 
 	// Process 1 after re-link: hub B, new agent ID.
 	cB := &capture{}
-	dB := NewAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
+	dB := newTestAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
 	runConfirmed(dB)
 	l := ledger(t, o)
 	if l.PinnedHubID != "hub-B" || l.Epoch == epochA || l.LastSeq != 0 || l.RelocatedUndelivered == 0 {
@@ -526,7 +533,7 @@ func TestGuardRelinkToAnotherHubAsNewAgent(t *testing.T) {
 	// Relink back to hub-A: parked events from hub-A are delivered once.
 	rA := reopen(t, o)
 	cA := &capture{}
-	dA := NewAnalyticsDrainer(rA, cA.send, trustedHub("hub-A"))
+	dA := newTestAnalyticsDrainer(rA, cA.send, trustedHub("hub-A"))
 	runConfirmed(dA)
 	if len(cA.lines) == 0 {
 		t.Fatalf("relink to hub-A must deliver parked hub-A events")
@@ -560,7 +567,7 @@ func TestGuardSameHubProjectRelinkContinuity(t *testing.T) {
 	mustAppend(t, o, over, AppendOverflow)
 	o.maxPending = analyticsOutboxMaxPending
 	c := &capture{}
-	NewAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
+	newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
 	if len(c.lines) != 1 {
 		t.Fatalf("before the move: sent %d", len(c.lines))
 	}
@@ -591,7 +598,7 @@ func TestGuardSameHubProjectRelinkContinuity(t *testing.T) {
 		t.Errorf("seq must continue in the same epoch: %s/%d", ev.ProducerEpoch, ev.ProducerSeq)
 	}
 	c2 := &capture{}
-	d := NewAnalyticsDrainer(m, c2.send, trustedHub("hub-A"))
+	d := newTestAnalyticsDrainer(m, c2.send, trustedHub("hub-A"))
 	d.RunOnce(context.Background())
 	if d.VerifiedHubID() != "hub-A" || len(c2.lines) != 1 {
 		t.Fatalf("same hub must verify and finalize: verified %q, sent %d", d.VerifiedHubID(), len(c2.lines))
@@ -675,7 +682,7 @@ func TestGuardRelocationDebounce(t *testing.T) {
 			}
 			mustAppend(t, o, draftFor("a", "rid1:staged", outboxTestTS), AppendWritten)
 			c := &capture{}
-			d := NewAnalyticsDrainer(o, c.send, scriptedHub(tc.ids...))
+			d := newTestAnalyticsDrainer(o, c.send, scriptedHub(tc.ids...))
 			start := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 			for _, off := range tc.steps {
 				clock := start.Add(off)
@@ -690,7 +697,10 @@ func TestGuardRelocationDebounce(t *testing.T) {
 			if tc.wantVerified == "" && d.ObservedHubID() != "" {
 				t.Errorf("unconfirmed: ObservedHubID = %q, want empty", d.ObservedHubID())
 			}
-			wantSent := 1
+			// Hub drainer holds pre-move ready lines until the current Hub is
+			// verified (and parks them on confirmed relocation to a new Hub)
+			// so hub-A events are never sent to hub-B or hub-C.
+			wantSent := 0
 			if tc.wantVerified == "hub-A" {
 				wantSent = 2
 			}
@@ -724,7 +734,7 @@ func TestGuardPublicationOrder(t *testing.T) {
 	t.Run("equal hub", func(t *testing.T) {
 		o := testOutbox(t)
 		_, _ = o.PinHubID("hub-A")
-		d := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-A"))
+		d := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-A"))
 		got, stop := watch(o, &d, 1) // the first acquisition is PinHubID's
 		d.RunOnce(context.Background())
 		stop()
@@ -739,7 +749,7 @@ func TestGuardPublicationOrder(t *testing.T) {
 	t.Run("confirmed mismatch", func(t *testing.T) {
 		o := testOutbox(t)
 		_, _ = o.PinHubID("hub-A")
-		d := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
+		d := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
 		clock := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 		d.now = func() time.Time { return clock }
 		d.RunOnce(context.Background()) // candidate
@@ -829,7 +839,7 @@ func TestGuardCandidateDoesNotSurviveExit(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
 	mustAppend(t, o, draftFor("a", "rid1:staged", outboxTestTS), AppendWritten)
-	d1 := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
+	d1 := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
 	clock := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 	d1.now = func() time.Time { return clock }
 	d1.RunOnce(context.Background()) // candidate only; then the process exits
@@ -843,7 +853,7 @@ func TestGuardCandidateDoesNotSurviveExit(t *testing.T) {
 	}
 	// The next process: a read past the old candidate's window is a new
 	// first sighting, not a confirmation.
-	d2 := NewAnalyticsDrainer(r, (&capture{}).send, trustedHub("hub-B"))
+	d2 := newTestAnalyticsDrainer(r, (&capture{}).send, trustedHub("hub-B"))
 	later := clock.Add(analyticsRelocationConfirm)
 	d2.now = func() time.Time { return later }
 	d2.RunOnce(context.Background())
@@ -860,7 +870,7 @@ func TestGuardCandidateDoesNotSurviveExit(t *testing.T) {
 func TestGuardInnerTooEarlyGuard(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
-	d := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
+	d := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
 	clock := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 	d.now = func() time.Time { return clock }
 	d.RunOnce(context.Background()) // candidate
@@ -880,7 +890,7 @@ func TestGuardInnerTooEarlyGuard(t *testing.T) {
 func TestGuardInMemoryMismatchCountsConfirmedOnly(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub-A")
-	d := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
+	d := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-B"))
 	clock := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 	d.now = func() time.Time { return clock }
 	d.RunOnce(context.Background())
@@ -905,7 +915,7 @@ func TestGuardCommitLinkFallback(t *testing.T) {
 	_, _ = o.PinHubID("hub-A")
 	mustAppend(t, o, draftFor("a", "rid1:x", outboxTestTS), AppendWritten)
 	c := &capture{}
-	NewAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
+	newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
 	if len(c.lines) != 1 || o.MemoryStats().CommitLinkFallbacks != 1 {
 		t.Fatalf("fallback: sent %d, fallbacks %d", len(c.lines), o.MemoryStats().CommitLinkFallbacks)
 	}
@@ -920,7 +930,7 @@ func TestGuardCommitLinkFallback(t *testing.T) {
 	_, _ = o2.PinHubID("hub-A")
 	mustAppend(t, o2, draftFor("a", "rid1:y", outboxTestTS), AppendWritten)
 	c2 := &capture{fail: errors.New("send down")} // keep ready files on disk for the check
-	d2 := NewAnalyticsDrainer(o2, c2.send, trustedHub("hub-A"))
+	d2 := newTestAnalyticsDrainer(o2, c2.send, trustedHub("hub-A"))
 	d2.RunOnce(context.Background())
 	if o2.MemoryStats().FinalizeFailures != 1 || o2.MemoryStats().CommitLinkFallbacks != 0 {
 		t.Errorf("refused fallback: failures %d, fallbacks %d", o2.MemoryStats().FinalizeFailures, o2.MemoryStats().CommitLinkFallbacks)
@@ -951,7 +961,7 @@ func TestGuardCommitFallbackOnlyForUnsupportedLinks(t *testing.T) {
 			_, _ = o.PinHubID("hub-A")
 			mustAppend(t, o, draftFor("a", "rid1:x", outboxTestTS), AppendWritten)
 			c := &capture{}
-			NewAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
+			newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
 			s := o.MemoryStats()
 			if tc.wantFallback {
 				if len(c.lines) != 1 || s.CommitLinkFallbacks != 1 || s.FinalizeFailures != 0 {
@@ -977,7 +987,7 @@ func TestGuardFailedFallbackRenameNotCounted(t *testing.T) {
 	_, _ = o.PinHubID("hub-A")
 	mustAppend(t, o, draftFor("a", "rid1:x", outboxTestTS), AppendWritten)
 	c := &capture{}
-	NewAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
+	newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A")).RunOnce(context.Background())
 	if s := o.MemoryStats(); s.CommitLinkFallbacks != 0 || s.FinalizeFailures != 1 || len(c.lines) != 0 {
 		t.Errorf("fallbacks %d, failures %d, sent %d; want 0, 1, 0", s.CommitLinkFallbacks, s.FinalizeFailures, len(c.lines))
 	}
@@ -993,7 +1003,7 @@ func TestGuardFinalizeFailureWarnRateLimit(t *testing.T) {
 	o.link = func(string, string) error { return &os.LinkError{Op: "link", Err: syscall.EIO} }
 	_, _ = o.PinHubID("hub-A")
 	mustAppend(t, o, draftFor("a", "rid1:x", outboxTestTS), AppendWritten)
-	d := NewAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-A"))
+	d := newTestAnalyticsDrainer(o, (&capture{}).send, trustedHub("hub-A"))
 	t0 := time.Date(2026, 10, 22, 1, 0, 0, 0, time.UTC)
 	for i, step := range []struct {
 		at       time.Duration

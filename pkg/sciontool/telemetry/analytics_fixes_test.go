@@ -15,10 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/logging"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // C1: the real layout. sciontool init runs the pipeline as root with
@@ -51,17 +48,20 @@ func TestAnalyticsRootInitAndAgentHookShareOutbox(t *testing.T) {
 	}
 	defer func() { outboxGeteuid, outboxChown = prevEuid, prevChown }()
 
-	var entries []logging.Entry
+	var events []telemetrycontract.UsageEvent
 	p := &Pipeline{}
 	p.SetAnalyticsOutbox(agentHome, 1000, 1001)
+	p.SetHubUsageSink(HubUsageSinkConfig{
+		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, req.Events...)
+			return &telemetrycontract.UsageIngestResponse{}, nil
+		},
+	})
 	p.analytics.resolver = func(context.Context) (string, error) { return "hub-1", nil }
-	p.analytics.start(context.Background(), &GCPExporter{analyticsSink: func(_ context.Context, e logging.Entry) error {
-		mu.Lock()
-		defer mu.Unlock()
-		entries = append(entries, e)
-		return nil
-	}})
-	wantDir := filepath.Join(agentHome, ".scion", AnalyticsOutboxDirName)
+	p.analytics.start(context.Background())
+	wantDir := filepath.Join(agentHome, ".scion", HubAnalyticsOutboxDirName)
 	if got := p.AnalyticsOutboxDir(); got != wantDir {
 		t.Fatalf("pipeline outbox = %q, want %q (agent home, not root's HOME)", got, wantDir)
 	}
@@ -77,7 +77,7 @@ func TestAnalyticsRootInitAndAgentHookShareOutbox(t *testing.T) {
 	// Hook producer (agent side): resolves from its own HOME = agent home.
 	t.Setenv("HOME", agentHome)
 	hookHome, _ := os.UserHomeDir()
-	hookSide := NewLazyUsageAnalytics(AnalyticsOutboxDirFor(hookHome), nil, telemetrycontract.UsageSourceHooks)
+	hookSide := NewLazyUsageAnalytics(HubAnalyticsOutboxDirFor(hookHome), nil, telemetrycontract.UsageSourceHooks)
 	if _, err := hookSide.Record(UsageObservation{SourceKind: "hook.antigravity.model_end", Status: "success", Calls: 1,
 		Identity: telemetrycontract.SourceIdentityComposite, SourceEventID: CompositeSourceEventID("x"), TokenStatus: "not_reported"}); err != nil {
 		t.Fatal(err)
@@ -89,10 +89,10 @@ func TestAnalyticsRootInitAndAgentHookShareOutbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	p.analytics.stop(ctx)
-	if len(entries) != 2 {
-		t.Fatalf("delivered %d events, want 2 (native + hook)", len(entries))
+	if len(events) != 2 {
+		t.Fatalf("delivered %d events, want 2 (native + hook)", len(events))
 	}
-	for _, name := range []string{AnalyticsOutboxDirName, "index", "lock", "epoch", "staging.jsonl", "seq", "hub_id"} {
+	for _, name := range []string{HubAnalyticsOutboxDirName, "index", "lock", "epoch", "staging.jsonl", "seq", "hub_id"} {
 		if got, ok := chowned[name]; !ok || got != (OutboxOwner{1000, 1001}) {
 			t.Errorf("%s not chowned to the agent user (got %v, %v)", name, got, ok)
 		}
@@ -152,27 +152,6 @@ func TestOutboxPinHubIDValidates(t *testing.T) {
 	}
 }
 
-func TestSendAnalyticsClassifiesPermanentErrors(t *testing.T) {
-	line := []byte(`{"event_ts":"2026-10-22T00:00:00Z"}`)
-	for name, tc := range map[string]struct {
-		sinkErr   error
-		line      []byte
-		permanent bool
-	}{
-		"invalid argument": {status.Error(codes.InvalidArgument, "too large"), line, true},
-		"unavailable":      {status.Error(codes.Unavailable, "down"), line, false},
-		"permission":       {status.Error(codes.PermissionDenied, "no"), line, false},
-		"unparsable line":  {nil, []byte("not json"), true},
-		"bad event_ts":     {nil, []byte(`{"event_ts":"x"}`), true},
-	} {
-		g := &GCPExporter{analyticsSink: func(_ context.Context, _ logging.Entry) error { return tc.sinkErr }}
-		err := g.SendAnalytics(context.Background(), tc.line)
-		if IsPermanentSendError(err) != tc.permanent {
-			t.Errorf("%s: err %v permanent=%v, want %v", name, err, IsPermanentSendError(err), tc.permanent)
-		}
-	}
-}
-
 // R2: the final drain gets at most half of the remaining stop budget, so
 // the exporter shutdown that follows keeps its share even when the sink
 // hangs — including when the background drain loop already has a send in
@@ -197,7 +176,7 @@ func TestAnalyticsStopLeavesBudgetForExporter(t *testing.T) {
 			outboxDir := filepath.Join(t.TempDir(), "ob")
 			if inflight {
 				// Stage an event before starting the drainer so its initial
-				// background pass enters SendAnalytics immediately.
+				// background pass enters Post immediately.
 				o, err := OpenAnalyticsOutbox(outboxDir)
 				if err != nil {
 					t.Fatal(err)
@@ -208,25 +187,31 @@ func TestAnalyticsStopLeavesBudgetForExporter(t *testing.T) {
 			}
 
 			a := analyticsState{
-				outboxDir: outboxDir,
-				resolver:  func(context.Context) (string, error) { return "hub", nil },
+				hubOutboxDir: outboxDir,
+				resolver:     func(context.Context) (string, error) { return "hub", nil },
+				hubSinkCfg: &HubUsageSinkConfig{
+					Post: func(ctx context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+						if len(req.Events) > 0 {
+							calls.Add(1)
+							enteredOnce.Do(func() { close(entered) })
+						}
+						select {
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						case <-unblock:
+							return nil, context.Canceled
+						}
+					},
+					HeartbeatInterval: 24 * time.Hour,
+				},
 			}
-			a.start(context.Background(), &GCPExporter{analyticsSink: func(ctx context.Context, _ logging.Entry) error {
-				calls.Add(1)
-				enteredOnce.Do(func() { close(entered) })
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-unblock:
-					return context.Canceled
-				}
-			}})
+			a.start(context.Background())
 
 			if inflight {
 				select {
 				case <-entered:
 				case <-time.After(5 * time.Second):
-					t.Fatal("background drainer did not enter SendAnalytics")
+					t.Fatal("background drainer did not enter Hub Post")
 				}
 			} else {
 				d := bareUsageDeriver(claudeUsageRule{})
@@ -271,7 +256,7 @@ func TestAnalyticsStopLeavesBudgetForExporter(t *testing.T) {
 				wantMinCalls = 2 // canceled background send + bounded final drain attempt
 			}
 			if got := calls.Load(); got < wantMinCalls {
-				t.Errorf("SendAnalytics calls = %d, want at least %d", got, wantMinCalls)
+				t.Errorf("Hub Post calls = %d, want at least %d", got, wantMinCalls)
 			}
 			if a.native.Outbox().Stats().PendingBytes == 0 {
 				t.Error("undelivered event must remain pending in the outbox")
@@ -313,7 +298,7 @@ func TestOutboxAppendFailuresLeaveEvidence(t *testing.T) {
 // R4: a lazy producer does no I/O until the first Record.
 func TestLazyUsageAnalyticsOpensOnFirstRecord(t *testing.T) {
 	setAnalyticsEnv(t, "opencode")
-	dir := filepath.Join(t.TempDir(), "home", ".scion", AnalyticsOutboxDirName)
+	dir := filepath.Join(t.TempDir(), "home", ".scion", HubAnalyticsOutboxDirName)
 	a := NewLazyUsageAnalytics(dir, nil, telemetrycontract.UsageSourceHooks)
 	opened := 0
 	inner := a.open

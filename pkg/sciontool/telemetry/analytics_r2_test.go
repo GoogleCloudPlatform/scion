@@ -509,7 +509,7 @@ func TestOutboxFinalizeDeadLettersInvalidLines(t *testing.T) {
 func TestAnalyticsDrainerResolveBackoff(t *testing.T) {
 	o := testOutbox(t)
 	calls := 0
-	d := NewAnalyticsDrainer(o, (&capture{}).send, func(context.Context) (string, error) { calls++; return "", errors.New("no hub_id") })
+	d := newTestAnalyticsDrainer(o, (&capture{}).send, func(context.Context) (string, error) { calls++; return "", errors.New("no hub_id") })
 	clock := time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)
 	d.now = func() time.Time { return clock }
 	for i := 0; i < 5; i++ {
@@ -639,8 +639,15 @@ func TestAnalyticsStartFailureKeepsEvidence(t *testing.T) {
 	setAnalyticsEnv(t, "claude")
 	blocker := filepath.Join(t.TempDir(), "file")
 	_ = os.WriteFile(blocker, nil, 0o600)
-	a := analyticsState{outboxDir: filepath.Join(blocker, "home", ".scion", AnalyticsOutboxDirName)}
-	a.start(context.Background(), &GCPExporter{})
+	a := analyticsState{
+		hubOutboxDir: filepath.Join(blocker, "home", ".scion", HubAnalyticsOutboxDirName),
+		hubSinkCfg: &HubUsageSinkConfig{
+			Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+				return &telemetrycontract.UsageIngestResponse{}, nil
+			},
+		},
+	}
+	a.start(context.Background())
 	if a.disabledReason != "outbox_unavailable" || a.native == nil || a.drainer != nil {
 		t.Fatalf("state = %+v", a)
 	}
@@ -650,8 +657,8 @@ func TestAnalyticsStartFailureKeepsEvidence(t *testing.T) {
 	if a.native.Invalid() != 1 || d.Diagnostics().Derived != 1 {
 		t.Errorf("invalid = %d derived = %d; the counters keep working and the loss is counted", a.native.Invalid(), d.Diagnostics().Derived)
 	}
-	if got := (&Pipeline{analytics: a}).AnalyticsOutboxDir(); got != a.outboxDir {
-		t.Errorf("AnalyticsOutboxDir in the failed state = %q, want %q (and no panic)", got, a.outboxDir)
+	if got := (&Pipeline{analytics: a}).AnalyticsOutboxDir(); got != a.hubOutboxDir {
+		t.Errorf("AnalyticsOutboxDir in the failed state = %q, want %q (and no panic)", got, a.hubOutboxDir)
 	}
 }
 
@@ -706,7 +713,7 @@ func TestOutboxLockTimeoutDeliveredBranchReleases(t *testing.T) {
 func failedStartState(t *testing.T) (analyticsState, string, func() map[string]OutboxOwner) {
 	t.Helper()
 	setAnalyticsEnv(t, "claude")
-	dir := filepath.Join(t.TempDir(), "home", ".scion", AnalyticsOutboxDirName)
+	dir := filepath.Join(t.TempDir(), "home", ".scion", HubAnalyticsOutboxDirName)
 	if err := os.MkdirAll(filepath.Join(dir, "intent"), 0o700); err != nil { // pre-existing, unreadable intent
 		t.Fatal(err)
 	}
@@ -726,8 +733,16 @@ func failedStartState(t *testing.T) (analyticsState, string, func() map[string]O
 		return nil
 	}
 	t.Cleanup(func() { outboxGeteuid, outboxChown = prevEuid, prevChown })
-	a := analyticsState{outboxDir: dir, owner: &OutboxOwner{UID: 1000, GID: 1001}}
-	a.start(context.Background(), &GCPExporter{})
+	a := analyticsState{
+		hubOutboxDir: dir,
+		owner:        &OutboxOwner{UID: 1000, GID: 1001},
+		hubSinkCfg: &HubUsageSinkConfig{
+			Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+				return &telemetrycontract.UsageIngestResponse{}, nil
+			},
+		},
+	}
+	a.start(context.Background())
 	if a.disabledReason != "outbox_unavailable" || a.drainer != nil {
 		t.Fatalf("premise: start must fail with the directory present: %+v", a)
 	}
@@ -915,7 +930,7 @@ func TestOutboxStaleCursorAfterQuarantineLosesNothing(t *testing.T) {
 // Pre-review B2: a failed chown never leaves a root-owned file behind; the
 // next attempt re-creates and re-chowns it.
 func TestOutboxChownFailureIsRetried(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "home", ".scion", AnalyticsOutboxDirName)
+	dir := filepath.Join(t.TempDir(), "home", ".scion", HubAnalyticsOutboxDirName)
 	failures := map[string]int{}
 	owned := map[string]bool{}
 	prevEuid, prevChown := outboxGeteuid, outboxChown
@@ -1000,7 +1015,7 @@ func TestFailedPipelineStartNoSpuriousGapAndLazyDirNoOpen(t *testing.T) {
 		t.Error("a failed pipeline start must not write a seq gap")
 	}
 
-	lazyDir := filepath.Join(t.TempDir(), "home", ".scion", AnalyticsOutboxDirName)
+	lazyDir := filepath.Join(t.TempDir(), "home", ".scion", HubAnalyticsOutboxDirName)
 	lazy := NewLazyUsageAnalytics(lazyDir, nil, telemetrycontract.UsageSourceHooks)
 	if got := lazy.Dir(); got != lazyDir {
 		t.Errorf("Dir = %q, want %q", got, lazyDir)

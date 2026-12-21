@@ -34,7 +34,7 @@ import (
 func newOutboxFixtureHome(t *testing.T) (*AnalyticsOutbox, string) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
-	dir := AnalyticsOutboxDirFor(home)
+	dir := HubAnalyticsOutboxDirFor(home)
 	o, err := OpenAnalyticsOutbox(dir)
 	if err != nil {
 		t.Fatalf("OpenAnalyticsOutbox: %v", err)

@@ -119,10 +119,9 @@ type Pipeline struct {
 	usageDeriver       atomic.Pointer[UsageDeriver]
 	agyTailer          atomic.Pointer[AntigravitySQLiteTailer]
 	agyDetectVersion   func(context.Context) (string, error) // optional override for tests; nil uses detectAgyVersionManaged
-	agyActiveAtStop    atomic.Bool                           // preserved across Pipeline.Stop so emitFinalHealth still reports sqlite_native enabled
 	driftLatched       atomic.Bool                           // preserved across Pipeline.Stop after agyTailer is swapped nil
-	analytics          analyticsState                        // agent.usage outbox + drainer (analytics_drainer.go)
-	health             healthEmitter                         // telemetry.health events (health.go)
+	analytics          analyticsState                        // agent.usage Hub outbox + drainer (analytics_drainer.go)
+	health             healthState                           // settled usage-source metadata + local diagnostics (health.go)
 	sessionUsageSink   atomic.Pointer[SessionUsageSink]
 	// suppressDirectOTel is true when the Hub usage sink is active and the Hub
 	// advertised suppress_direct_otel=true (Tokenomics P2.2 D3). When true,
@@ -594,17 +593,12 @@ func (p *Pipeline) Start(ctx context.Context) error {
 		}
 	}
 
-	// Start analytics outbox/drainer whenever either the Hub usage sink or a
-	// GCP exporter is active.
-	var gcpExporter *GCPExporter
-	if p.exporter != nil {
-		gcpExporter = p.exporter.gcpExporter
-	}
+	// Start analytics outbox/drainer when the Hub usage sink is active.
 	p.analytics.supportedSignals = p.supportedUsageSignals
 	p.analytics.onSuppressChanged = p.setSuppressDirectOTel
 	p.analytics.isSuppressed = p.SuppressDirectOTel
 	p.analytics.schemaDrift = p.schemaDriftDetected
-	p.analytics.start(ctx, gcpExporter)
+	p.analytics.start(ctx)
 
 	// Start asynchronous span and log export workers before opening intake so
 	// loopback callers (including short-lived hook commands bounded by
@@ -662,7 +656,6 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	}
 
 	p.cloudInitDegraded = cloudInitDegraded
-	p.agyActiveAtStop.Store(false)
 	p.driftLatched.Store(false)
 	p.running = true
 	if os.Getenv("SCION_HARNESS") == "antigravity" && os.Getenv("SCION_USAGE_SOURCE") == telemetrycontract.UsageSourceSQLiteNative {
@@ -676,8 +669,8 @@ func (p *Pipeline) Start(ctx context.Context) error {
 		p.deliveryState.Store("running")
 	}
 	p.startDiagnosticSnapshots(ctx)
-	p.startHealth(ctx, gcpExporter, p.analytics.handles())
-	// After startHealth, so the first snapshot shows this run's analytics.
+	p.initDiagnostics(p.analytics.handles())
+	// After initDiagnostics, so the first snapshot shows this run's analytics.
 	p.logDeliverySnapshot(true)
 
 	// Start metric flush goroutine for batching exports to Cloud Monitoring.
@@ -706,13 +699,12 @@ func (p *Pipeline) Start(ctx context.Context) error {
 // DB rows flushed as the harness exited reach the SessionUsageSink before the
 // init shutdown backstop reports the open session. Safe to call when p is nil
 // or no SQLite tailer is active; idempotent with Pipeline.Stop (which swaps
-// agyTailer to nil and preserves agyActiveAtStop / driftLatched).
+// agyTailer to nil and preserves driftLatched).
 func (p *Pipeline) FlushSQLiteUsage(ctx context.Context) {
 	if p == nil {
 		return
 	}
 	if tailer := p.agyTailer.Swap(nil); tailer != nil {
-		p.agyActiveAtStop.Store(true)
 		pollCtx, cancel := context.WithTimeout(ctx, usageDeriverFlushTimeout)
 		defer cancel()
 		if err := tailer.Stop(pollCtx); err != nil && !errors.Is(err, context.Canceled) {
@@ -747,23 +739,19 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 	// final increment entirely. This also runs ahead of every early-return
 	// branch further down in Stop, so a slow or incomplete pipeline shutdown
 	// never skips it.
-	// Stop periodic health snapshots first, so none observes the deriver
-	// between its release and captureFinalUsage below.
-	p.stopHealthLoop()
 	if deriver := p.usageDeriver.Swap(nil); deriver != nil {
 		deriverCtx, cancel := context.WithTimeout(ctx, usageDeriverFlushTimeout)
 		if err := deriver.Shutdown(deriverCtx); err != nil {
 			log.Error("Usage deriver shutdown error: %v", err)
 		}
 		cancel()
-		p.captureFinalUsage(deriver)
 	}
 	// Shut the Antigravity SQLite tailer down before intake/receiver close so
 	// its final PollOnce appends any last DB rows to the still-open analytics
 	// outbox AND flushes any buffered scion.usage.tokens increments over
 	// loopback into the still-open receiver before flushMetricsOnStop runs.
-	// Capture active status and drift latch before clearing agyTailer so the
-	// final health event and heartbeat remain accurate.
+	// Capture the drift latch before clearing agyTailer so the final
+	// meter_health heartbeat remains accurate.
 	p.FlushSQLiteUsage(ctx)
 
 	var errs []error
@@ -861,7 +849,6 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 	if residualPending != 0 || residualDirty != 0 || p.metricPendingEntries+p.metricDirtyEntries != 0 {
 		forcedRecords := p.metricPendingRecords + p.metricDirtyRecords
 		p.metricDiagnostics.terminal(forcedRecords, terminalCanceled, 0)
-		p.recordFinalResidual(forcedRecords)
 		log.Error("Telemetry metric shutdown residual: %d pending streams, %d newer dirty streams, %d terminal unconfirmed admitted points", residualPending, residualDirty, forcedRecords)
 		errs = append(errs, fmt.Errorf("metric shutdown residual: pending=%d dirty=%d", residualPending, residualDirty))
 	}
@@ -878,15 +865,11 @@ func (p *Pipeline) Stop(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("telemetry delivery unconfirmed for %d admitted records", unconfirmed))
 	}
 
-	// Final bounded analytics drain while the exporter is still open.
+	// Final bounded analytics drain to the Hub (and terminal meter_health heartbeat).
 	p.analytics.stop(ctx)
-	// Final health snapshot: after the final metric flush and analytics
-	// drain (it reports their outcome), before the exporter closes. A stop
-	// that already has errors is reported as degraded (set again below).
 	if len(errs) > 0 || !asyncComplete {
 		p.deliveryState.Store("degraded")
 	}
-	p.emitFinalHealth(ctx)
 
 	if !asyncComplete {
 		// A worker is still inside an export call that ignores cancellation
