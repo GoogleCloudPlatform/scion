@@ -25,6 +25,8 @@ import type { VoiceMicState } from './voice-events.js';
 
 export const VOICE_PROTOCOL_VERSION = 1;
 export const VOICE_WS_SUBPROTOCOL = 'scion.voice.v1';
+export const VOICE_WS_FEED_SUBPROTOCOL = 'scion.voice.v1.feed';
+export const VOICE_WS_SUBPROTOCOLS = [VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL] as const;
 
 export const BINARY_FRAME_HEADER_SIZE = 36;
 export const MAX_AUDIO_FRAME_PAYLOAD_BYTES = 64 * 1024;
@@ -436,6 +438,7 @@ export interface ReplyCardMessage {
   type: 'reply.card';
   epoch: number;
   message_id: string;
+  reply_to_message_id?: string;
   sender: string;
   project: string;
   summary: string;
@@ -443,6 +446,34 @@ export interface ReplyCardMessage {
   arrival_seq: number;
   playback_state: CardPlaybackState;
   has_remainder?: boolean;
+}
+
+/** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
+export interface PendingReplyParentView {
+  messageId: string;
+  dispatchedAt: string;
+  recipientSlug: string;
+  projectId?: string;
+  projectSlug?: string;
+  accepted: boolean;
+}
+
+/** One element of GET /api/v1/delegate/replies (pkg/hub/delegate PendingReplyView). */
+export interface PendingReplyView {
+  id?: string;
+  delegateId?: string;
+  conversationId?: string;
+  messageId: string;
+  senderAgentId?: string;
+  senderAgentSlug?: string;
+  projectId?: string;
+  projectSlug?: string;
+  body?: string;
+  state?: 'pending' | 'presented';
+  createdAt?: string;
+  presentedAt?: string;
+  replyToMessageId?: string;
+  parent?: PendingReplyParentView;
 }
 
 export interface PlaybackStartMessage {
@@ -482,6 +513,8 @@ export interface CaptionUpdateMessage {
   interrupted?: boolean;
   playback_id?: string;
   generation?: number;
+  request_id?: string;
+  utterance_id?: string;
 }
 
 export interface SessionErrorMessage {
@@ -761,6 +794,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       ) {
         throw new Error('reply.card missing required fields');
       }
+      if (obj.reply_to_message_id !== undefined && typeof obj.reply_to_message_id !== 'string') {
+        throw new Error('reply.card invalid reply_to_message_id');
+      }
       return m;
     }
     case 'playback.start': {
@@ -799,6 +835,12 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
         typeof m.text !== 'string'
       ) {
         throw new Error('caption.update missing required fields');
+      }
+      if (obj.request_id !== undefined && typeof obj.request_id !== 'string') {
+        throw new Error('caption.update invalid request_id');
+      }
+      if (obj.utterance_id !== undefined && typeof obj.utterance_id !== 'string') {
+        throw new Error('caption.update invalid utterance_id');
       }
       return m;
     }

@@ -93472,6 +93472,7 @@ type MessageMutation struct {
 	scheduled_event_id      *string
 	trigger_fire_id         *string
 	delegate_request_key    *string
+	reply_to_message_id     *uuid.UUID
 	created                 *time.Time
 	clearedFields           map[string]struct{}
 	done                    bool
@@ -95274,6 +95275,55 @@ func (m *MessageMutation) ResetDelegateRequestKey() {
 	delete(m.clearedFields, message.FieldDelegateRequestKey)
 }
 
+// SetReplyToMessageID sets the "reply_to_message_id" field.
+func (m *MessageMutation) SetReplyToMessageID(u uuid.UUID) {
+	m.reply_to_message_id = &u
+}
+
+// ReplyToMessageID returns the value of the "reply_to_message_id" field in the mutation.
+func (m *MessageMutation) ReplyToMessageID() (r uuid.UUID, exists bool) {
+	v := m.reply_to_message_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReplyToMessageID returns the old "reply_to_message_id" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldReplyToMessageID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReplyToMessageID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReplyToMessageID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReplyToMessageID: %w", err)
+	}
+	return oldValue.ReplyToMessageID, nil
+}
+
+// ClearReplyToMessageID clears the value of the "reply_to_message_id" field.
+func (m *MessageMutation) ClearReplyToMessageID() {
+	m.reply_to_message_id = nil
+	m.clearedFields[message.FieldReplyToMessageID] = struct{}{}
+}
+
+// ReplyToMessageIDCleared returns if the "reply_to_message_id" field was cleared in this mutation.
+func (m *MessageMutation) ReplyToMessageIDCleared() bool {
+	_, ok := m.clearedFields[message.FieldReplyToMessageID]
+	return ok
+}
+
+// ResetReplyToMessageID resets all changes to the "reply_to_message_id" field.
+func (m *MessageMutation) ResetReplyToMessageID() {
+	m.reply_to_message_id = nil
+	delete(m.clearedFields, message.FieldReplyToMessageID)
+}
+
 // SetCreated sets the "created" field.
 func (m *MessageMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -95344,7 +95394,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 38)
+	fields := make([]string, 0, 39)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -95456,6 +95506,9 @@ func (m *MessageMutation) Fields() []string {
 	if m.delegate_request_key != nil {
 		fields = append(fields, message.FieldDelegateRequestKey)
 	}
+	if m.reply_to_message_id != nil {
+		fields = append(fields, message.FieldReplyToMessageID)
+	}
 	if m.created != nil {
 		fields = append(fields, message.FieldCreated)
 	}
@@ -95541,6 +95594,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.TriggerFireID()
 	case message.FieldDelegateRequestKey:
 		return m.DelegateRequestKey()
+	case message.FieldReplyToMessageID:
+		return m.ReplyToMessageID()
 	case message.FieldCreated:
 		return m.Created()
 	}
@@ -95626,6 +95681,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldTriggerFireID(ctx)
 	case message.FieldDelegateRequestKey:
 		return m.OldDelegateRequestKey(ctx)
+	case message.FieldReplyToMessageID:
+		return m.OldReplyToMessageID(ctx)
 	case message.FieldCreated:
 		return m.OldCreated(ctx)
 	}
@@ -95896,6 +95953,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDelegateRequestKey(v)
 		return nil
+	case message.FieldReplyToMessageID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReplyToMessageID(v)
+		return nil
 	case message.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -96026,6 +96090,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldDelegateRequestKey) {
 		fields = append(fields, message.FieldDelegateRequestKey)
 	}
+	if m.FieldCleared(message.FieldReplyToMessageID) {
+		fields = append(fields, message.FieldReplyToMessageID)
+	}
 	return fields
 }
 
@@ -96117,6 +96184,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldDelegateRequestKey:
 		m.ClearDelegateRequestKey()
+		return nil
+	case message.FieldReplyToMessageID:
+		m.ClearReplyToMessageID()
 		return nil
 	}
 	return fmt.Errorf("unknown Message nullable field %s", name)
@@ -96236,6 +96306,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldDelegateRequestKey:
 		m.ResetDelegateRequestKey()
+		return nil
+	case message.FieldReplyToMessageID:
+		m.ResetReplyToMessageID()
 		return nil
 	case message.FieldCreated:
 		m.ResetCreated()

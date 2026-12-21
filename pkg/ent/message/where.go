@@ -240,6 +240,11 @@ func DelegateRequestKey(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldDelegateRequestKey, v))
 }
 
+// ReplyToMessageID applies equality check predicate on the "reply_to_message_id" field. It's identical to ReplyToMessageIDEQ.
+func ReplyToMessageID(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldReplyToMessageID, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldCreated, v))
@@ -2358,6 +2363,56 @@ func DelegateRequestKeyEqualFold(v string) predicate.Message {
 // DelegateRequestKeyContainsFold applies the ContainsFold predicate on the "delegate_request_key" field.
 func DelegateRequestKeyContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldDelegateRequestKey, v))
+}
+
+// ReplyToMessageIDEQ applies the EQ predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDNEQ applies the NEQ predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDNEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDIn applies the In predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldReplyToMessageID, vs...))
+}
+
+// ReplyToMessageIDNotIn applies the NotIn predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDNotIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldReplyToMessageID, vs...))
+}
+
+// ReplyToMessageIDGT applies the GT predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDGT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDGTE applies the GTE predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDGTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDLT applies the LT predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDLT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDLTE applies the LTE predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDLTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldReplyToMessageID, v))
+}
+
+// ReplyToMessageIDIsNil applies the IsNil predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldReplyToMessageID))
+}
+
+// ReplyToMessageIDNotNil applies the NotNil predicate on the "reply_to_message_id" field.
+func ReplyToMessageIDNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldReplyToMessageID))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

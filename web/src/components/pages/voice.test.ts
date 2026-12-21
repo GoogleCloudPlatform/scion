@@ -323,8 +323,8 @@ describe('<scion-page-voice>', () => {
     const { el, controller, sockets } = await mountPage();
     await controller.connect();
 
-    const repliesHeading = el.shadowRoot!.querySelector('section[aria-label="Replies"] h2');
-    expect(repliesHeading?.textContent?.trim()).toBe('Replies');
+    const feedHeading = el.shadowRoot!.querySelector('section[aria-label="Interaction feed"] h2');
+    expect(feedHeading?.textContent).toContain('Interaction Feed');
 
     sockets[0].receive(
       JSON.stringify({
@@ -425,5 +425,110 @@ describe('<scion-page-voice>', () => {
           m.type === 'card.action' && m.action === 'dismissed' && m.message_id === 'msg_ui_play'
       )
     ).toBe(true);
+  });
+
+  it('renders unified interaction feed with correlated groups, standalone turns/replies, scoped warnings, and clean Chat -> Voice return', async () => {
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+
+    // 1. Accepted dispatch with a scoped receipt speech warning.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_ui_1',
+        utterance_id: 'utt_ui_1',
+        outcome: 'accepted',
+        message_id: 'dispatch_ui_1',
+        recipient: 'builder',
+        project: 'alpha',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req_ui_1',
+        message: 'tts failed',
+        recoverable: true,
+      })
+    );
+    // 2. Standalone clarification turn (no dispatch receipt).
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_ui_clarify',
+        seq: 1,
+        text: 'Could you clarify which agent?',
+        final: true,
+        utterance_id: 'utt_ui_clarify',
+      })
+    );
+    // 3. Unattributed standalone reply.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'reply_ui_standalone',
+        sender: 'builder',
+        project: 'alpha',
+        summary: 'Standalone message',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.error-banner')).toBeNull();
+    expect(root.querySelector('[data-receipt-warning="req_ui_1"]')).not.toBeNull();
+    expect(root.querySelector('[data-feed-item="standalone-turn"]')).not.toBeNull();
+    expect(
+      root.querySelector('[data-reply-card="reply_ui_standalone"][data-standalone-reply]')
+    ).not.toBeNull();
+
+    // Simulate navigating away to Chat (unmount <scion-page-voice>).
+    el.remove();
+
+    // Delayed correlated reply arrives while viewing Chat and plays to Completed.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'reply_ui_done',
+        reply_to_message_id: 'dispatch_ui_1',
+        sender: 'builder',
+        project: 'alpha',
+        summary: 'Build green.',
+        arrival_seq: 2,
+        playback_state: 'completed',
+      })
+    );
+
+    // Return to /voice (remount <scion-page-voice> against the same singleton controller).
+    const el2 = document.createElement('scion-page-voice') as ScionPageVoice;
+    el2.controller = controller;
+    document.body.appendChild(el2);
+    mounted.push(el2);
+    await el2.updateComplete;
+
+    const root2 = el2.shadowRoot!;
+    // No stale global error banner; reply shows Completed inside its dispatch group.
+    expect(root2.querySelector('.error-banner')).toBeNull();
+    const dispatchEl = root2.querySelector('[data-dispatch-message-id="dispatch_ui_1"]')!;
+    expect(dispatchEl).not.toBeNull();
+    const completedCard = dispatchEl.querySelector('[data-reply-card="reply_ui_done"]')!;
+    expect(completedCard).not.toBeNull();
+    expect(completedCard.getAttribute('data-playback-state')).toBe('completed');
+    expect(completedCard.textContent).toContain('Completed');
   });
 });

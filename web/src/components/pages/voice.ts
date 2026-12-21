@@ -18,8 +18,9 @@
  * Voice Mode conversation page (<scion-page-voice>).
  *
  * View-only subscriber to the app-shell VoiceController singleton:
- * - Displays live voice status, pending reply cards, dispatch receipts,
- *   live captions, and errors.
+ * - Displays live voice status, page-wide transport/session errors, and a
+ *   single unified interaction feed combining dispatch receipts, live
+ *   captions, correlated reply groups, and standalone turns/replies.
  * - Microphone activation and connection status live in the single global
  *   toolbar control (<scion-header> / narrow phoneChrome); unmounting this
  *   view does not cancel an active toggle-talk turn.
@@ -31,10 +32,17 @@ import type { PageData } from '../../shared/types.js';
 import { VOICE_MIC_STATE_LABELS } from '../../client/voice-events.js';
 import {
   getVoiceController,
+  type VoiceCaptionEntry,
   type VoiceController,
   type VoiceControllerState,
+  type VoiceDispatchGroupItem,
+  type VoiceFeedItem,
+  type VoiceFeedReplyEntry,
+  type VoiceStandaloneReplyItem,
+  type VoiceStandaloneTurnItem,
 } from '../../client/voice-controller.js';
-import type { ReplyCardMessage, ToolResultMessage } from '../../client/voice-protocol.js';
+import type { ReplyCardMessage } from '../../client/voice-protocol.js';
+import { formatInstant } from '../../utils/time.js';
 
 @customElement('scion-page-voice')
 export class ScionPageVoice extends LitElement {
@@ -59,6 +67,9 @@ export class ScionPageVoice extends LitElement {
     hydration: 'idle',
     receipts: [],
     captions: [],
+    receiptWarnings: {},
+    playbackMessageIds: {},
+    feedItems: [],
   };
 
   private unsubscribe: (() => void) | null = null;
@@ -179,26 +190,30 @@ export class ScionPageVoice extends LitElement {
       margin-left: 0.375rem;
     }
 
-    .two-col {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 1.25rem;
-    }
-
-    .item-list {
+    .feed-list {
       display: flex;
       flex-direction: column;
-      gap: 0.625rem;
+      gap: 0.875rem;
       list-style: none;
       margin: 0;
       padding: 0;
     }
 
-    .list-item {
-      padding: 0.75rem;
+    .feed-group,
+    .feed-standalone {
+      padding: 0.875rem;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .dispatch-header {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
     }
 
     .item-meta {
@@ -209,7 +224,42 @@ export class ScionPageVoice extends LitElement {
       gap: 0.5rem;
       font-size: 0.75rem;
       color: var(--scion-text-muted);
-      margin-bottom: 0.25rem;
+    }
+
+    .meta-left {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .outcome-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+
+    .outcome-badge[data-outcome='accepted'] {
+      border-color: var(--scion-success-500);
+    }
+
+    .outcome-badge[data-outcome='ambiguous'] {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .outcome-badge[data-outcome='denied'],
+    .outcome-badge[data-outcome='unknown'] {
+      border-color: var(--scion-danger-500);
+      color: var(--scion-danger-600);
     }
 
     .item-body {
@@ -218,12 +268,57 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text);
     }
 
+    .scoped-warning {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-warning-500);
+      background: var(--scion-surface);
+      color: var(--scion-warning-600);
+      font-size: 0.8125rem;
+    }
+
+    .caption-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .caption-item {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border-left: 2px solid var(--scion-border);
+      background: var(--scion-surface);
+    }
+
+    .reply-sublist {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      list-style: none;
+      margin: 0;
+      padding: 0 0 0 0.875rem;
+      border-left: 2px solid var(--scion-border);
+    }
+
+    .reply-card {
+      padding: 0.75rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+    }
+
     .card-actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 0.5rem;
-      margin-top: 0.5rem;
+      margin-top: 0.25rem;
     }
 
     .card-link {
@@ -272,27 +367,6 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderReceipt(r: ToolResultMessage): TemplateResult {
-    return html`
-      <li class="list-item" data-receipt-outcome=${r.outcome}>
-        <div class="item-meta">
-          <strong>${r.outcome.toUpperCase()}</strong>
-          ${r.project ? html`<span>${r.project}</span>` : nothing}
-        </div>
-        <p class="item-body">
-          ${r.outcome === 'accepted'
-            ? html`Delivered to <strong>${r.recipient}</strong> (${r.message_id})`
-            : r.outcome === 'ambiguous'
-              ? html`Multiple candidates:
-                ${(r.candidates ?? [])
-                  .map((c) => c.display_name || `${c.agent_id} (${c.project})`)
-                  .join(', ')}`
-              : r.reason || `Dispatch ${r.outcome}`}
-        </p>
-      </li>
-    `;
-  }
-
   private isSafeInAppLink(link: string | undefined): link is string {
     if (!link || !link.startsWith('/') || link.startsWith('//') || link.startsWith('/\\')) {
       return false;
@@ -315,7 +389,7 @@ export class ScionPageVoice extends LitElement {
       case 'interrupted':
         return 'Interrupted';
       case 'completed':
-        return 'Played';
+        return 'Completed';
       case 'speech_failed':
         return 'Audio unavailable';
       case 'pending':
@@ -325,21 +399,52 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderReplyCard(card: ReplyCardMessage): TemplateResult {
+  private renderCaptionItem(c: VoiceCaptionEntry): TemplateResult {
+    return html`
+      <li class="caption-item" data-caption-span=${c.spanId}>
+        <div class="item-meta">
+          <strong>${c.speaker === 'user' ? 'You' : 'Assistant'}</strong>
+          <span>${c.interrupted ? 'Interrupted' : c.final ? 'Final' : 'Live'}</span>
+        </div>
+        <p class="item-body">${c.text}</p>
+      </li>
+    `;
+  }
+
+  private renderReplyCardBody(entry: VoiceFeedReplyEntry, standalone: boolean): TemplateResult {
+    const { card, captions } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
     const statusLabel = this.renderCardStatusLabel(card, isConnected);
     return html`
-      <li
-        class="list-item"
+      <div
+        class="reply-card"
         data-reply-card=${card.message_id}
         data-playback-state=${card.playback_state}
+        ?data-standalone-reply=${standalone}
       >
         <div class="item-meta">
-          <strong>${card.sender}</strong>
-          <span>${card.project} · ${statusLabel}</span>
+          <span class="meta-left">
+            <strong>${card.sender}</strong>
+            ${standalone ? html`<span>· Standalone reply</span>` : nothing}
+          </span>
+          <span>${card.project ? `${card.project} · ` : ''}${statusLabel}</span>
         </div>
         <p class="item-body">${card.summary}</p>
+        ${card.playback_state === 'speech_failed'
+          ? html`
+              <div class="scoped-warning" role="status" data-reply-speech-failed=${card.message_id}>
+                Unable to play audio for this reply. Text summary is preserved above.
+              </div>
+            `
+          : nothing}
+        ${captions.length > 0
+          ? html`
+              <ul class="caption-list" aria-label="Reply captions">
+                ${captions.map((c) => this.renderCaptionItem(c))}
+              </ul>
+            `
+          : nothing}
         <div class="card-actions">
           <button
             type="button"
@@ -359,16 +464,115 @@ export class ScionPageVoice extends LitElement {
           </button>
           ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
         </div>
+      </div>
+    `;
+  }
+
+  private renderDispatchGroup(item: VoiceDispatchGroupItem): TemplateResult {
+    const timeLabel = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
+    return html`
+      <li
+        class="feed-group"
+        data-feed-item="dispatch"
+        data-dispatch-id=${item.id}
+        data-dispatch-message-id=${item.messageId ?? ''}
+        data-receipt-outcome=${item.outcome}
+      >
+        <div class="dispatch-header">
+          <div class="item-meta">
+            <span class="meta-left">
+              <span class="outcome-badge" data-outcome=${item.outcome}>
+                ${item.outcome.toUpperCase()}
+              </span>
+              ${item.recipient ? html`<strong>${item.recipient}</strong>` : nothing}
+              ${item.project ? html`<span>${item.project}</span>` : nothing}
+            </span>
+            ${timeLabel ? html`<span>${timeLabel}</span>` : nothing}
+          </div>
+          <p class="item-body">
+            ${item.outcome === 'accepted'
+              ? html`Delivered to <strong>${item.recipient ?? 'agent'}</strong>${item.messageId
+                    ? html` (${item.messageId})`
+                    : nothing}`
+              : item.outcome === 'ambiguous'
+                ? html`Multiple candidates:
+                  ${(item.candidates ?? [])
+                    .map((c) => c.display_name || `${c.agent_id} (${c.project})`)
+                    .join(', ')}`
+                : item.reason || `Dispatch ${item.outcome}`}
+          </p>
+        </div>
+
+        ${item.warning
+          ? html`
+              <div
+                class="scoped-warning"
+                role="status"
+                data-receipt-warning=${item.warning.requestId}
+              >
+                ${item.warning.message}
+              </div>
+            `
+          : nothing}
+        ${item.captions.length > 0
+          ? html`
+              <ul class="caption-list" aria-label="Receipt captions">
+                ${item.captions.map((c) => this.renderCaptionItem(c))}
+              </ul>
+            `
+          : nothing}
+        ${item.replies.length > 0
+          ? html`
+              <ul class="reply-sublist" aria-label="Correlated replies">
+                ${item.replies.map(
+                  (entry) => html`<li>${this.renderReplyCardBody(entry, false)}</li>`
+                )}
+              </ul>
+            `
+          : nothing}
       </li>
     `;
   }
 
-  private renderPendingReplies(replyCards: readonly ReplyCardMessage[]): TemplateResult {
-    const { hydration, connectionState } = this.voiceState;
-    if (replyCards.length === 0) {
+  private renderStandaloneReply(item: VoiceStandaloneReplyItem): TemplateResult {
+    return html`
+      <li class="feed-standalone" data-feed-item="standalone-reply">
+        ${this.renderReplyCardBody(item.reply, true)}
+      </li>
+    `;
+  }
+
+  private renderStandaloneTurn(item: VoiceStandaloneTurnItem): TemplateResult {
+    return html`
+      <li
+        class="feed-standalone"
+        data-feed-item="standalone-turn"
+        data-utterance-id=${item.utteranceId ?? ''}
+      >
+        <ul class="caption-list" aria-label="Turn captions">
+          ${item.captions.map((c) => this.renderCaptionItem(c))}
+        </ul>
+      </li>
+    `;
+  }
+
+  private renderFeedItem(item: VoiceFeedItem): TemplateResult {
+    switch (item.kind) {
+      case 'dispatch':
+        return this.renderDispatchGroup(item);
+      case 'standalone_reply':
+        return this.renderStandaloneReply(item);
+      case 'standalone_turn':
+        return this.renderStandaloneTurn(item);
+    }
+  }
+
+  private renderUnifiedFeed(): TemplateResult {
+    const { hydration, connectionState, feedItems, replyCards } = this.voiceState;
+    if (feedItems.length === 0) {
       if (hydration === 'loading') {
         return html`<p class="empty-note" data-pending-state="loading" role="status">
-          Loading replies…
+          Loading interaction feed…
         </p>`;
       }
       if (hydration === 'error') {
@@ -383,21 +587,23 @@ export class ScionPageVoice extends LitElement {
           </button>
         </p>`;
       }
-      return html`<p class="empty-note" data-pending-state="empty">No agent replies.</p>`;
+      return html`<p class="empty-note" data-pending-state="empty">No voice interactions yet.</p>`;
     }
-    return html`${connectionState !== 'connected'
+
+    return html`
+      ${replyCards.length > 0 && connectionState !== 'connected'
         ? html`<p class="hint-text" data-pending-hint="offline">
             Activate the microphone to connect before selecting or dismissing replies.
           </p>`
         : nothing}
-      <ul class="item-list">
-        ${replyCards.map((c) => this.renderReplyCard(c))}
-      </ul>`;
+      <ul class="feed-list" data-voice-feed>
+        ${feedItems.map((item) => this.renderFeedItem(item))}
+      </ul>
+    `;
   }
 
   override render(): TemplateResult {
-    const { micState, connectionState, localListening, error, replyCards, receipts, captions } =
-      this.voiceState;
+    const { micState, connectionState, localListening, error } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel = VOICE_MIC_STATE_LABELS[micState];
 
@@ -430,46 +636,13 @@ export class ScionPageVoice extends LitElement {
             `
           : nothing}
 
-        <section class="voice-card" aria-label="Replies">
-          <h2 class="section-heading">Replies</h2>
-          ${this.renderPendingReplies(replyCards)}
+        <section class="voice-card" aria-label="Interaction feed">
+          <h2 class="section-heading">
+            Interaction Feed
+            <span class="section-note">Dispatches, live captions, and correlated replies</span>
+          </h2>
+          ${this.renderUnifiedFeed()}
         </section>
-
-        <div class="two-col">
-          <section class="voice-card" aria-label="Dispatch receipts">
-            <h2 class="section-heading">
-              Dispatch Receipts
-              <span class="section-note">Authoritative Hub outcomes</span>
-            </h2>
-            ${receipts.length === 0
-              ? html`<p class="empty-note">No dispatch receipts yet.</p>`
-              : html`<ul class="item-list">
-                  ${receipts.map((r) => this.renderReceipt(r))}
-                </ul>`}
-          </section>
-
-          <section class="voice-card" aria-label="Live captions">
-            <h2 class="section-heading">
-              Live Captions
-              <span class="section-note">Informational only — not delivery proof</span>
-            </h2>
-            ${captions.length === 0
-              ? html`<p class="empty-note">No captions yet.</p>`
-              : html`<ul class="item-list">
-                  ${captions.map(
-                    (c) => html`
-                      <li class="list-item" data-caption-span=${c.spanId}>
-                        <div class="item-meta">
-                          <strong>${c.speaker === 'user' ? 'You' : 'Assistant'}</strong>
-                          <span>${c.final ? 'Final' : 'Live'}</span>
-                        </div>
-                        <p class="item-body">${c.text}</p>
-                      </li>
-                    `
-                  )}
-                </ul>`}
-          </section>
-        </div>
       </div>
     `;
   }

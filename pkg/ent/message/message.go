@@ -88,6 +88,8 @@ const (
 	FieldTriggerFireID = "trigger_fire_id"
 	// FieldDelegateRequestKey holds the string denoting the delegate_request_key field in the database.
 	FieldDelegateRequestKey = "delegate_request_key"
+	// FieldReplyToMessageID holds the string denoting the reply_to_message_id field in the database.
+	FieldReplyToMessageID = "reply_to_message_id"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// Table holds the table name of the message in the database.
@@ -134,6 +136,7 @@ var Columns = []string{
 	FieldScheduledEventID,
 	FieldTriggerFireID,
 	FieldDelegateRequestKey,
+	FieldReplyToMessageID,
 	FieldCreated,
 }
 
@@ -381,6 +384,11 @@ func ByTriggerFireID(opts ...sql.OrderTermOption) OrderOption {
 // ByDelegateRequestKey orders the results by the delegate_request_key field.
 func ByDelegateRequestKey(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDelegateRequestKey, opts...).ToFunc()
+}
+
+// ByReplyToMessageID orders the results by the reply_to_message_id field.
+func ByReplyToMessageID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldReplyToMessageID, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

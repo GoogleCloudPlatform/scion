@@ -49,6 +49,11 @@ var (
 	ErrRequestConflict = errors.New("delegate request_id reused with conflicting target or body")
 	// ErrInvalidSendInput indicates a malformed send request.
 	ErrInvalidSendInput = errors.New("invalid delegate send input")
+	// ErrInvalidReplyParent indicates a malformed reply_to_message_id value.
+	ErrInvalidReplyParent = errors.New("invalid reply_to_message_id")
+	// ErrReplyParentForbidden indicates a reply_to_message_id failed
+	// authorization, conversation, direction, owner, or project validation.
+	ErrReplyParentForbidden = errors.New("reply_to_message_id not authorized for this reply")
 	// ErrAuthorizedAgentScanTruncated indicates the hub-wide agent scan
 	// exceeded the bounded row limit before exhausting all pages, so target
 	// resolution cannot guarantee uniqueness and must fail closed.
@@ -281,6 +286,12 @@ func (h *Handlers) SendMessage(ctx context.Context, in SendInput) (*SendResult, 
 		Type:           messages.TypeInstruction,
 		Metadata:       cleanMeta,
 	}
+	structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
+		MessageID:  storeMsg.ID,
+		ConvResult: conv,
+		Msg:        structuredMsg,
+		CreatedAt:  storeMsg.CreatedAt,
+	})
 	res := &SendResult{
 		MessageID:      storeMsg.ID,
 		ConversationID: conv.ConversationID,

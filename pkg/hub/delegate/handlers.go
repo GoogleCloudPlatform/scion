@@ -56,20 +56,36 @@ type SendMessageResponse struct {
 	Status         string `json:"status"`
 }
 
+// PendingReplyParentView carries minimal authorized parent dispatch metadata
+// joined from existing messages records for GET /api/v1/delegate/replies
+// (ptone/scion#12406). Omitted whenever the reply has no parent link or the
+// parent is missing, unaccepted, or unauthorized.
+type PendingReplyParentView struct {
+	MessageID     string    `json:"messageId"`
+	DispatchedAt  time.Time `json:"dispatchedAt"`
+	RecipientSlug string    `json:"recipientSlug"`
+	ProjectID     string    `json:"projectId,omitempty"`
+	ProjectSlug   string    `json:"projectSlug,omitempty"`
+	Accepted      bool      `json:"accepted"`
+}
+
 // PendingReplyView is one authorized pending reply returned by
 // GET /api/v1/delegate/replies.
 type PendingReplyView struct {
-	ID              string     `json:"id"`
-	DelegateID      string     `json:"delegateId"`
-	ConversationID  string     `json:"conversationId"`
-	MessageID       string     `json:"messageId"`
-	SenderAgentID   string     `json:"senderAgentId"`
-	SenderAgentSlug string     `json:"senderAgentSlug"`
-	ProjectID       string     `json:"projectId,omitempty"`
-	Body            string     `json:"body"`
-	State           string     `json:"state"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
+	ID               string                  `json:"id"`
+	DelegateID       string                  `json:"delegateId"`
+	ConversationID   string                  `json:"conversationId"`
+	MessageID        string                  `json:"messageId"`
+	SenderAgentID    string                  `json:"senderAgentId"`
+	SenderAgentSlug  string                  `json:"senderAgentSlug"`
+	ProjectID        string                  `json:"projectId,omitempty"`
+	ProjectSlug      string                  `json:"projectSlug,omitempty"`
+	Body             string                  `json:"body"`
+	State            string                  `json:"state"`
+	CreatedAt        time.Time               `json:"createdAt"`
+	PresentedAt      *time.Time              `json:"presentedAt,omitempty"`
+	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
+	Parent           *PendingReplyParentView `json:"parent,omitempty"`
 }
 
 // ListRepliesResponse is returned by GET /api/v1/delegate/replies.
@@ -308,6 +324,22 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	projSlugCache := make(map[string]string)
+	lookupProjectSlug := func(projectID string) string {
+		if projectID == "" {
+			return ""
+		}
+		if slug, cached := projSlugCache[projectID]; cached {
+			return slug
+		}
+		slug := ""
+		if p, pErr := st.GetProject(ctx, projectID); pErr == nil && p != nil {
+			slug = p.Slug
+		}
+		projSlugCache[projectID] = slug
+		return slug
+	}
+
 	views := make([]PendingReplyView, 0, len(pending))
 	for _, rep := range pending {
 		// Defensive ownership check: never expose another user's reply.
@@ -328,19 +360,30 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 		if msgErr != nil || msg == nil {
 			continue
 		}
-		views = append(views, PendingReplyView{
+		projectID := rep.ProjectID
+		if projectID == "" {
+			projectID = senderAgent.ProjectID
+		}
+		projectSlug := lookupProjectSlug(projectID)
+		view := PendingReplyView{
 			ID:              rep.ID,
 			DelegateID:      rep.DelegateID,
 			ConversationID:  rep.ConversationID,
 			MessageID:       rep.MessageID,
 			SenderAgentID:   rep.SenderAgentID,
 			SenderAgentSlug: rep.SenderAgentSlug,
-			ProjectID:       rep.ProjectID,
+			ProjectID:       projectID,
+			ProjectSlug:     projectSlug,
 			Body:            msg.Msg,
 			State:           rep.State,
 			CreatedAt:       rep.CreatedAt,
 			PresentedAt:     rep.PresentedAt,
-		})
+		}
+		if parentView, ok := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); ok {
+			view.ReplyToMessageID = parentView.MessageID
+			view.Parent = parentView
+		}
+		views = append(views, view)
 	}
 
 	writeJSON(w, http.StatusOK, ListRepliesResponse{
@@ -475,4 +518,128 @@ func (h *Handlers) CheckOwnerStandingForAgent(ctx context.Context, ownerUserID s
 		return nil, false, reason
 	}
 	return owner, true, ""
+}
+
+// ValidateReplyParent enforces fail-closed authorization for an explicit
+// reply_to_message_id supplied by an agent replying to a personal delegate DM
+// (ptone/scion#12406). It validates:
+//   - UUID format (ErrInvalidReplyParent),
+//   - live owner standing & project access for replyingAgent,
+//   - parent message exists in Hub storage,
+//   - same DM conversation,
+//   - outbound direction from this delegate to this replying agent,
+//   - matching project, and
+//   - parent dispatch was not failed/no_recipient.
+func (h *Handlers) ValidateReplyParent(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	conversationID string,
+	replyingAgent *store.Agent,
+	replyToMessageID string,
+) error {
+	replyToMessageID = strings.TrimSpace(replyToMessageID)
+	if replyToMessageID == "" {
+		return nil
+	}
+	if _, err := uuid.Parse(replyToMessageID); err != nil {
+		return ErrInvalidReplyParent
+	}
+	if del == nil || replyingAgent == nil || conversationID == "" {
+		return ErrReplyParentForbidden
+	}
+	if _, ok, _ := h.CheckOwnerStandingForAgent(ctx, del.OwnerUserID, replyingAgent); !ok {
+		return ErrReplyParentForbidden
+	}
+	st := h.deps.Store()
+	if st == nil {
+		return ErrReplyParentForbidden
+	}
+	parentMsg, err := st.GetMessage(ctx, replyToMessageID)
+	if err != nil || parentMsg == nil {
+		return ErrReplyParentForbidden
+	}
+	if parentMsg.ConversationID == "" || parentMsg.ConversationID != conversationID {
+		return ErrReplyParentForbidden
+	}
+	if parentMsg.SenderID != del.ID || parentMsg.Sender != PrincipalKind+":"+del.ID {
+		return ErrReplyParentForbidden
+	}
+	if parentMsg.RecipientID != replyingAgent.ID {
+		return ErrReplyParentForbidden
+	}
+	if parentMsg.ProjectID != replyingAgent.ProjectID {
+		return ErrReplyParentForbidden
+	}
+	if parentMsg.DispatchState == store.MessageDispatchFailed || parentMsg.DispatchState == store.MessageDispatchNoRecipient {
+		return ErrReplyParentForbidden
+	}
+	return nil
+}
+
+// ResolveAuthorizedParent joins minimal authorized parent dispatch metadata for
+// a pending reply from existing messages records only. Returns (nil, false)
+// whenever the reply has no parent link or the parent is missing, unaccepted,
+// or fails ownership/conversation/direction/project checks so revoked or
+// unverified content is never exposed.
+func (h *Handlers) ResolveAuthorizedParent(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	senderAgent *store.Agent,
+	rep store.DelegatePendingReply,
+	replyMsg *store.Message,
+	lookupProjectSlug func(projectID string) string,
+) (*PendingReplyParentView, bool) {
+	if del == nil || senderAgent == nil || replyMsg == nil || replyMsg.ReplyToMessageID == "" {
+		return nil, false
+	}
+	if rep.OwnerUserID != del.OwnerUserID || rep.DelegateID != del.ID {
+		return nil, false
+	}
+	st := h.deps.Store()
+	if st == nil {
+		return nil, false
+	}
+	parentMsg, err := st.GetMessage(ctx, replyMsg.ReplyToMessageID)
+	if err != nil || parentMsg == nil {
+		return nil, false
+	}
+	if parentMsg.ConversationID == "" || parentMsg.ConversationID != rep.ConversationID {
+		return nil, false
+	}
+	if parentMsg.SenderID != del.ID || parentMsg.Sender != PrincipalKind+":"+del.ID {
+		return nil, false
+	}
+	if parentMsg.RecipientID != senderAgent.ID {
+		return nil, false
+	}
+	if parentMsg.ProjectID != senderAgent.ProjectID {
+		return nil, false
+	}
+	if statusFromDispatchState(parentMsg.DispatchState) != "sent" {
+		return nil, false
+	}
+	dispatchedAt := parentMsg.CreatedAt.UTC()
+	if parentMsg.DispatchedAt != nil && !parentMsg.DispatchedAt.IsZero() {
+		dispatchedAt = parentMsg.DispatchedAt.UTC()
+	}
+	recipientSlug := senderAgent.Slug
+	if recipientSlug == "" {
+		recipientSlug = rep.SenderAgentSlug
+	}
+	projectSlug := ""
+	if lookupProjectSlug != nil {
+		projectSlug = lookupProjectSlug(parentMsg.ProjectID)
+	} else if parentMsg.ProjectID != "" {
+		if p, pErr := st.GetProject(ctx, parentMsg.ProjectID); pErr == nil && p != nil {
+			projectSlug = p.Slug
+		}
+	}
+	return &PendingReplyParentView{
+		MessageID:     parentMsg.ID,
+		DispatchedAt:  dispatchedAt,
+		RecipientSlug: recipientSlug,
+		ProjectID:     parentMsg.ProjectID,
+		ProjectSlug:   projectSlug,
+		Accepted:      true,
+	}, true
 }

@@ -669,3 +669,156 @@ func TestDelegate_ExplicitRecipientGuardsSessionOnlyDispatchAndLifecycle(t *test
 	require.NoError(t, err)
 	assert.Empty(t, remCharlie, "user deletion must purge pending delegate replies")
 }
+
+func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
+	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	spy := &spyDelegateDispatcher{}
+	srv.dispatcher = spy
+
+	ctx := context.Background()
+	alice := &store.User{ID: uuid.NewString(), Email: "corr-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
+	bob := &store.User{ID: uuid.NewString(), Email: "corr-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
+	require.NoError(t, s.CreateUser(ctx, alice))
+	require.NoError(t, s.CreateUser(ctx, bob))
+	bindPricingTestSystemRole(t, s, alice.ID, store.SystemRoleHubMember)
+	bindPricingTestSystemRole(t, s, bob.ID, store.SystemRoleHubMember)
+
+	projA := &store.Project{ID: uuid.NewString(), Name: "Alpha", Slug: "alpha-corr"}
+	projB := &store.Project{ID: uuid.NewString(), Name: "Beta", Slug: "beta-corr"}
+	require.NoError(t, s.CreateProject(ctx, projA))
+	require.NoError(t, s.CreateProject(ctx, projB))
+	aliceBinding := bindProjectRoleForDelegateTest(t, s, alice.ID, projA.ID, store.ProjectRoleMember)
+	bindProjectRoleForDelegateTest(t, s, bob.ID, projB.ID, store.ProjectRoleMember)
+
+	agentA := &store.Agent{ID: uuid.NewString(), Slug: "builder-a", Name: "Builder A", ProjectID: projA.ID, OwnerID: alice.ID, MessageMode: store.MessageModeProject}
+	agentB := &store.Agent{ID: uuid.NewString(), Slug: "builder-b", Name: "Builder B", ProjectID: projB.ID, OwnerID: bob.ID, MessageMode: store.MessageModeProject}
+	require.NoError(t, s.CreateAgent(ctx, agentA))
+	require.NoError(t, s.CreateAgent(ctx, agentB))
+
+	// Alice dispatches two messages to agentA; Bob dispatches one to agentB.
+	send1Rec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", alice, map[string]any{
+		"agentId":   agentA.ID,
+		"message":   "first request",
+		"requestId": "req-corr-1",
+	})
+	require.Equal(t, http.StatusOK, send1Rec.Code, send1Rec.Body.String())
+	var send1 hubdelegate.SendMessageResponse
+	require.NoError(t, json.Unmarshal(send1Rec.Body.Bytes(), &send1))
+
+	// Delivered outbound envelope includes both parent message ID and conversation.id.
+	require.NotNil(t, spy.last())
+	assert.Contains(t, spy.last().DeliveryText, send1.MessageID)
+	assert.Contains(t, spy.last().DeliveryText, send1.ConversationID)
+
+	send2Rec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", alice, map[string]any{
+		"agentId":   agentA.ID,
+		"message":   "second request",
+		"requestId": "req-corr-2",
+	})
+	require.Equal(t, http.StatusOK, send2Rec.Code, send2Rec.Body.String())
+	var send2 hubdelegate.SendMessageResponse
+	require.NoError(t, json.Unmarshal(send2Rec.Body.Bytes(), &send2))
+
+	sendBobRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/messages", bob, map[string]any{
+		"agentId":   agentB.ID,
+		"message":   "bob request",
+		"requestId": "req-corr-bob",
+	})
+	require.Equal(t, http.StatusOK, sendBobRec.Code, sendBobRec.Body.String())
+	var sendBob hubdelegate.SendMessageResponse
+	require.NoError(t, json.Unmarshal(sendBobRec.Body.Bytes(), &sendBob))
+
+	agentATok, err := srv.GenerateAgentToken(agentA.ID, projA.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	// 1. Reversed reply with explicit valid reply_to_message_id (replying to send2 first).
+	rep2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref":    "conv:" + send1.ConversationID,
+		"reply_to_message_id": send2.MessageID,
+		"msg":                 "answer to second",
+	})
+	require.Equal(t, http.StatusOK, rep2Rec.Code, rep2Rec.Body.String())
+	var rep2Resp struct {
+		MessageID string `json:"message_id"`
+	}
+	require.NoError(t, json.Unmarshal(rep2Rec.Body.Bytes(), &rep2Resp))
+
+	// 2. Old CLI compat: reply WITHOUT reply_to_message_id accepted and stored with NULL parent.
+	repStandaloneRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref": "conv:" + send1.ConversationID,
+		"msg":              "old cli standalone reply",
+	})
+	require.Equal(t, http.StatusOK, repStandaloneRec.Code, repStandaloneRec.Body.String())
+	var repStandaloneResp struct {
+		MessageID string `json:"message_id"`
+	}
+	require.NoError(t, json.Unmarshal(repStandaloneRec.Body.Bytes(), &repStandaloneResp))
+
+	// 3. Invalid explicit reply_to_message_id rejections:
+	//    a) Malformed UUID -> 400
+	badUUIDRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref":    "conv:" + send1.ConversationID,
+		"reply_to_message_id": "not-a-uuid",
+		"msg":                 "bad uuid",
+	})
+	assert.Equal(t, http.StatusBadRequest, badUUIDRec.Code)
+
+	//    b) Wrong direction (replying to agentA's own inbound reply) -> 403
+	wrongDirRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref":    "conv:" + send1.ConversationID,
+		"reply_to_message_id": rep2Resp.MessageID,
+		"msg":                 "reply to self",
+	})
+	assert.Equal(t, http.StatusForbidden, wrongDirRec.Code)
+
+	//    c) Cross-owner / cross-conversation / wrong agent (Bob's dispatch to agentB) -> 403
+	crossOwnerRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref":    "conv:" + send1.ConversationID,
+		"reply_to_message_id": sendBob.MessageID,
+		"msg":                 "cross owner parent",
+	})
+	assert.Equal(t, http.StatusForbidden, crossOwnerRec.Code)
+
+	//    d) Non-existent parent UUID -> 403
+	missingParentRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
+		"conversation_ref":    "conv:" + send1.ConversationID,
+		"reply_to_message_id": uuid.NewString(),
+		"msg":                 "missing parent",
+	})
+	assert.Equal(t, http.StatusForbidden, missingParentRec.Code)
+
+	// 4. GET /api/v1/delegate/replies returns parent metadata for correlated reply
+	//    and omits it for standalone reply.
+	listRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	var listResp hubdelegate.ListRepliesResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Replies, 2)
+
+	byID := make(map[string]hubdelegate.PendingReplyView, 2)
+	for _, r := range listResp.Replies {
+		byID[r.MessageID] = r
+	}
+	corrView := byID[rep2Resp.MessageID]
+	assert.Equal(t, send2.MessageID, corrView.ReplyToMessageID)
+	assert.Equal(t, projA.Slug, corrView.ProjectSlug)
+	require.NotNil(t, corrView.Parent)
+	assert.Equal(t, send2.MessageID, corrView.Parent.MessageID)
+	assert.Equal(t, agentA.Slug, corrView.Parent.RecipientSlug)
+	assert.Equal(t, projA.Slug, corrView.Parent.ProjectSlug)
+	assert.True(t, corrView.Parent.Accepted)
+
+	standaloneView := byID[repStandaloneResp.MessageID]
+	assert.Empty(t, standaloneView.ReplyToMessageID)
+	assert.Nil(t, standaloneView.Parent)
+
+	// 5. Revoked project access never exposes replies or parent metadata on GET /api/v1/delegate/replies.
+	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBinding))
+	revokedListRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil)
+	require.Equal(t, http.StatusOK, revokedListRec.Code)
+	var revokedResp hubdelegate.ListRepliesResponse
+	require.NoError(t, json.Unmarshal(revokedListRec.Body.Bytes(), &revokedResp))
+	assert.Empty(t, revokedResp.Replies)
+}

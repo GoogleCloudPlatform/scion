@@ -95,6 +95,13 @@ type OutboundMessageRequest struct {
 	// messaging.Resolve, then routes through the existing DEF-138 path.
 	ConversationRef string `json:"conversation_ref,omitempty"`
 
+	// ReplyToMessageID is an optional explicit parent message ID (UUID) that
+	// this outbound message replies to (e.g. an accepted outbound personal
+	// delegate DM message ID; ptone/scion#12406). Validated fail-closed
+	// against the authenticated replying agent, delegate owner, conversation,
+	// direction, and project access. When omitted, stored as NULL.
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
+
 	// Wake requests that a suspended target agent be resumed before
 	// message delivery (#1691). Only meaningful for agent-to-agent DMs;
 	// ignored for user and group recipients (zero resumes invoked).
@@ -1345,6 +1352,43 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	replyToMessageID := strings.TrimSpace(req.ReplyToMessageID)
+	if replyToMessageID != "" {
+		if result.DeliveryPath == deliveryDelegateDirect {
+			del, delErr := s.store.GetPersonalDelegate(ctx, result.DelegateID)
+			if delErr != nil {
+				writeError(w, http.StatusForbidden, ErrCodeForbidden,
+					"reply_to_message_id is not authorized for this reply", nil)
+				return
+			}
+			if valErr := s.delegateArea().ValidateReplyParent(ctx, del, result.ConversationID, agent, replyToMessageID); valErr != nil {
+				if errors.Is(valErr, hubdelegate.ErrInvalidReplyParent) {
+					ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+					return
+				}
+				writeError(w, http.StatusForbidden, ErrCodeForbidden,
+					"reply_to_message_id is not authorized for this reply", nil)
+				return
+			}
+		} else {
+			if _, parseErr := uuid.Parse(replyToMessageID); parseErr != nil {
+				ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+				return
+			}
+			if result.ConversationID == "" {
+				writeError(w, http.StatusForbidden, ErrCodeForbidden,
+					"reply_to_message_id requires a resolved conversation", nil)
+				return
+			}
+			parentMsg, parentErr := s.store.GetMessage(ctx, replyToMessageID)
+			if parentErr != nil || parentMsg == nil || parentMsg.ConversationID == "" || parentMsg.ConversationID != result.ConversationID {
+				writeError(w, http.StatusForbidden, ErrCodeForbidden,
+					"reply_to_message_id is not authorized for this conversation", nil)
+				return
+			}
+		}
+	}
+
 	// ── Agent DM path: delegate to shared operation (#1688) ─────────────
 	// When routing identified an agent-to-agent DM, or the conversation's DM
 	// key names two agents and the recipientID matches, delegate to the
@@ -1590,21 +1634,22 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// Ent defaults dispatch_state to "pending" if left unset (nc-promote-busy).
 	// A no-op on the deliveryUserBroker path, which persists its own row.
 	storeMsg := &store.Message{
-		ID:             outboundMessageID,
-		ProjectID:      agent.ProjectID,
-		Sender:         "agent:" + agent.Slug,
-		SenderID:       agent.ID,
-		Recipient:      result.Recipient,
-		RecipientID:    result.RecipientID,
-		Msg:            req.Msg,
-		Type:           req.Type,
-		Urgent:         req.Urgent,
-		AgentID:        agent.ID,
-		Channel:        result.Channel,
-		ConversationID: result.ConversationID,
-		GroupID:        result.GroupID,
-		DispatchState:  store.MessageDispatchDispatched,
-		CreatedAt:      time.Now(),
+		ID:               outboundMessageID,
+		ProjectID:        agent.ProjectID,
+		Sender:           "agent:" + agent.Slug,
+		SenderID:         agent.ID,
+		Recipient:        result.Recipient,
+		RecipientID:      result.RecipientID,
+		Msg:              req.Msg,
+		Type:             req.Type,
+		Urgent:           req.Urgent,
+		AgentID:          agent.ID,
+		Channel:          result.Channel,
+		ConversationID:   result.ConversationID,
+		GroupID:          result.GroupID,
+		DispatchState:    store.MessageDispatchDispatched,
+		ReplyToMessageID: replyToMessageID,
+		CreatedAt:        time.Now(),
 	}
 
 	// ptone/scion#2100: stamp Version and the row's CreatedAt (RFC3339 UTC)

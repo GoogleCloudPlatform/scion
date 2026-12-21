@@ -1267,15 +1267,16 @@ func (s *agentService) SendKeys(ctx context.Context, agentID string, keys string
 // from an agent. The recipient may be a human user or another agent; the hub
 // determines the delivery path from the addressing fields.
 type OutboundMessageRequest struct {
-	Recipient       string            `json:"recipient,omitempty"`
-	RecipientID     string            `json:"recipient_id,omitempty"`
-	Msg             string            `json:"msg"`
-	Type            string            `json:"type,omitempty"`
-	Urgent          bool              `json:"urgent,omitempty"`
-	Attachments     []string          `json:"attachments,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
-	ConversationID  string            `json:"conversation_id,omitempty"`
-	ConversationRef string            `json:"conversation_ref,omitempty"`
+	Recipient        string            `json:"recipient,omitempty"`
+	RecipientID      string            `json:"recipient_id,omitempty"`
+	Msg              string            `json:"msg"`
+	Type             string            `json:"type,omitempty"`
+	Urgent           bool              `json:"urgent,omitempty"`
+	Attachments      []string          `json:"attachments,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	ConversationID   string            `json:"conversation_id,omitempty"`
+	ConversationRef  string            `json:"conversation_ref,omitempty"`
+	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
 	// Wake requests that a suspended target agent be resumed before
 	// delivering the message. Ignored for non-agent recipients.
 	Wake bool `json:"wake,omitempty"`

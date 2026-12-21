@@ -17,6 +17,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   FrameKind,
+  VOICE_WS_FEED_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
   defaultAudioFormat,
   encodeAudioFrame,
@@ -40,6 +41,7 @@ class FakeWebSocket {
 
   readonly url: string;
   readonly protocols: string[];
+  protocol = '';
   binaryType: BinaryType = 'blob';
   readyState = FakeWebSocket.CONNECTING;
   sent: Array<string | ArrayBuffer> = [];
@@ -90,7 +92,7 @@ describe('VoiceWSClient', () => {
     expect(parsed.search).toBe('');
   });
 
-  it('completes session.hello -> session.ready handshake with scion.voice.v1 subprotocol', async () => {
+  it('completes session.hello -> session.ready handshake negotiating scion.voice.v1.feed with scion.voice.v1 fallback', async () => {
     let createdSocket: FakeWebSocket | null = null;
     const client = new VoiceWSClient(
       {},
@@ -98,6 +100,7 @@ describe('VoiceWSClient', () => {
         url: 'wss://hub.example.com/api/v1/voice/ws',
         wsFactory: (url, protocols) => {
           createdSocket = new FakeWebSocket(url, protocols);
+          createdSocket.protocol = VOICE_WS_FEED_SUBPROTOCOL;
           return createdSocket as unknown as WebSocket;
         },
       }
@@ -105,10 +108,11 @@ describe('VoiceWSClient', () => {
 
     const connectPromise = client.connect();
     expect(createdSocket).not.toBeNull();
-    expect(createdSocket!.protocols).toEqual([VOICE_WS_SUBPROTOCOL]);
+    expect(createdSocket!.protocols).toEqual([VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL]);
     expect(createdSocket!.binaryType).toBe('arraybuffer');
 
     createdSocket!.triggerOpen();
+    expect(client.subprotocol).toBe(VOICE_WS_FEED_SUBPROTOCOL);
     expect(createdSocket!.sent).toHaveLength(1);
     const hello = JSON.parse(createdSocket!.sent[0] as string) as Record<string, unknown>;
     expect(hello.type).toBe('session.hello');
@@ -132,6 +136,45 @@ describe('VoiceWSClient', () => {
     const ready = await connectPromise;
     expect(ready.session_id).toBe('vs_123');
     expect(client.currentEpoch).toBe(4);
+    expect(client.connectionState).toBe('connected');
+  });
+
+  it('falls back cleanly to scion.voice.v1 when an older Hub selects the v1 subprotocol', async () => {
+    let createdSocket: FakeWebSocket | null = null;
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'wss://old-hub.example.com/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          createdSocket = new FakeWebSocket(url, protocols);
+          // Simulate older Hub selecting scion.voice.v1
+          createdSocket.protocol = VOICE_WS_SUBPROTOCOL;
+          return createdSocket as unknown as WebSocket;
+        },
+      }
+    );
+
+    const connectPromise = client.connect();
+    expect(createdSocket!.protocols).toEqual([VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL]);
+    createdSocket!.triggerOpen();
+    expect(client.subprotocol).toBe(VOICE_WS_SUBPROTOCOL);
+
+    createdSocket!.triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_old_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+
+    const ready = await connectPromise;
+    expect(ready.session_id).toBe('vs_old_1');
     expect(client.connectionState).toBe('connected');
   });
 

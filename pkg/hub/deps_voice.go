@@ -465,15 +465,20 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 	if senderLabel == "" {
 		senderLabel = senderAgent.Slug
 	}
+	var replyToMessageID string
+	if parentView, parentOK := d.s.delegateArea().ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, nil); parentOK && parentView != nil {
+		replyToMessageID = parentView.MessageID
+	}
 	return &hubvoice.ResolvedReply{
 		ReplyID:       rep.ID,
 		DelegateID:    rep.DelegateID,
 		SenderAgentID: rep.SenderAgentID,
 		Incoming: voiceproto.IncomingReply{
-			MessageID: rep.MessageID,
-			Sender:    senderLabel,
-			Project:   projectLabel,
-			Summary:   msg.Msg,
+			MessageID:        rep.MessageID,
+			ReplyToMessageID: replyToMessageID,
+			Sender:           senderLabel,
+			Project:          projectLabel,
+			Summary:          msg.Msg,
 		},
 	}, true
 }

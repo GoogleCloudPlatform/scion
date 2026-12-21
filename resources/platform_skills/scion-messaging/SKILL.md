@@ -26,6 +26,11 @@ the sender by email. This applies to both direct and group conversations, includ
 the first message. Addressing the sender instead sends a DM message and leaves
 the original conversation unanswered.
 
+When replying to a personal-delegate DM (an incoming message from `delegate:<id>`
+or carrying `metadata.sender_kind: "live_agent"`), reply to `conv:<conversation.id>`
+and pass `--reply-to <id>` with the incoming message's `id` so Voice Mode can
+correlate your reply to the specific dispatch.
+
 For a new user-facing message about an existing issue or workstream, use its
 conversation when one exists. Leads give their teams that conversation ID in their
 briefs: a group conversation of the project, not the lead's own direct conversation
