@@ -268,6 +268,32 @@ describe('VoiceController', () => {
       expect(message).not.toMatch(/discarded|already sent|confirm delivery/);
     });
 
+    it('does not report accepted when the newest turn was denied and an older turn is accepted later', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].receive(toolResult(utteranceOf(sockets[0], 1), 'req_2', 'denied'));
+      sockets[0].receive(toolResult(utteranceOf(sockets[0], 0), 'req_1'));
+      sockets[0].drop(1006, 'network_drop');
+      const message = controller.getState().error?.message ?? '';
+      expect(message).not.toContain('already sent');
+      expect(message).not.toContain('confirm delivery');
+    });
+
+    it('clears uncertain and accepted turn state on account teardown', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      controller.teardown('account_teardown');
+      await controller.beginPushToTalk();
+      sockets[sockets.length - 1].drop(1006, 'network_drop');
+      const message = controller.getState().error?.message ?? '';
+      expect(message).not.toContain('confirm delivery');
+      expect(message).toContain('was discarded');
+    });
+
     it('does not let a prior accepted turn mask a newer uncertain turn', async () => {
       const { controller, sockets } = createHarness();
       await controller.beginPushToTalk();
