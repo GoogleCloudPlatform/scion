@@ -83,6 +83,7 @@ func resetTriggerPresetFlags(t *testing.T) {
 	origByAnswer := triggerPresetApplyByAnswer
 	origDryRun := triggerPresetApplyDryRun
 	origStrict := triggerPresetApplyStrict
+	origEnableChatSource := triggerPresetApplyEnableChatSource
 	t.Cleanup(func() {
 		outputFormat = origFormat
 		outputJSONFlag = origJSON
@@ -106,6 +107,7 @@ func resetTriggerPresetFlags(t *testing.T) {
 		triggerPresetApplyByAnswer = origByAnswer
 		triggerPresetApplyDryRun = origDryRun
 		triggerPresetApplyStrict = origStrict
+		triggerPresetApplyEnableChatSource = origEnableChatSource
 	})
 	outputFormat = ""
 	outputJSONFlag = false
@@ -129,6 +131,7 @@ func resetTriggerPresetFlags(t *testing.T) {
 	triggerPresetApplyByAnswer = nil
 	triggerPresetApplyDryRun = false
 	triggerPresetApplyStrict = false
+	triggerPresetApplyEnableChatSource = false
 }
 
 func TestTriggerPresetCLI_ListShowAndSanitization(t *testing.T) {
@@ -1164,5 +1167,435 @@ func TestTriggerPresetCLI_AutoReactDerivesByAnswerFromSuggestedAction(t *testing
 				assert.False(t, createCalled)
 			})
 		}
+	})
+}
+
+func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
+	chatSchemas := make([]hubclient.TriggerPreset, 0, len(chat.Presets()))
+	for _, p := range chat.Presets() {
+		fields := make([]hubclient.TriggerPresetField, len(p.Fields))
+		for i, f := range p.Fields {
+			fields[i] = hubclient.TriggerPresetField{
+				Name:     f.Name,
+				Type:     f.Type,
+				Enum:     f.Enum,
+				Default:  f.Default,
+				Required: f.Required,
+				Help:     f.Help,
+			}
+		}
+		chatSchemas = append(chatSchemas, hubclient.TriggerPreset{
+			ID:          p.ID,
+			Source:      p.Source,
+			Version:     p.Version,
+			Title:       p.Title,
+			Description: p.Description,
+			Fields:      fields,
+			ActionKinds: p.ActionKinds,
+		})
+	}
+
+	kindCases := []struct {
+		name        string
+		fields      []string
+		wantPutBody map[string]any
+		wantResp    hubclient.ChatTriggerSources
+		wantWarning string
+		wantNoWarn  string
+		wantHint    bool
+	}{
+		{
+			name:        "group",
+			fields:      []string{"instance=fast-s1", "conversation_kind=group"},
+			wantPutBody: map[string]any{"group": true},
+			wantResp:    hubclient.ChatTriggerSources{Group: true, Direct: false, DirectActive: false},
+			wantWarning: chatEnableGroupWarning,
+			wantNoWarn:  chatEnableDirectWarning,
+			wantHint:    false,
+		},
+		{
+			name:        "direct",
+			fields:      []string{"instance=fast-s1", "conversation_kind=direct"},
+			wantPutBody: map[string]any{"direct": true},
+			wantResp:    hubclient.ChatTriggerSources{Group: false, Direct: true, DirectActive: true},
+			wantWarning: chatEnableDirectWarning,
+			wantNoWarn:  chatEnableGroupWarning,
+			wantHint:    false,
+		},
+		{
+			name:        "any",
+			fields:      []string{"instance=fast-s1", "conversation_kind=any"},
+			wantPutBody: map[string]any{"group": true},
+			wantResp:    hubclient.ChatTriggerSources{Group: true, Direct: false, DirectActive: false},
+			wantWarning: chatEnableGroupWarning,
+			wantNoWarn:  chatEnableDirectWarning,
+			wantHint:    true,
+		},
+		{
+			name:        "omitted",
+			fields:      []string{"instance=fast-s1"},
+			wantPutBody: map[string]any{"group": true},
+			wantResp:    hubclient.ChatTriggerSources{Group: true, Direct: false, DirectActive: false},
+			wantWarning: chatEnableGroupWarning,
+			wantNoWarn:  chatEnableDirectWarning,
+			wantHint:    true,
+		},
+	}
+
+	for _, tc := range kindCases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			t.Setenv("SCION_CLI_MODE", "human")
+
+			var callOrder []string
+			var gotPutBody map[string]any
+
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					callOrder = append(callOrder, "GET /trigger-presets")
+					_ = json.NewEncoder(w).Encode(chatSchemas)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					callOrder = append(callOrder, "POST /trigger-presets/compile")
+					var req hubclient.CompileTriggerPresetRequest
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+						Preset: req.Preset,
+						Fields: req.Fields,
+					})
+					require.NoError(t, err)
+					_ = json.NewEncoder(w).Encode(compiled)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+					callOrder = append(callOrder, "POST /triggers")
+					var createReq hubclient.CreateTriggerRequest
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&createReq))
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+						ID:     "tr-chat-1",
+						Name:   createReq.Name,
+						Source: createReq.Source,
+						Match:  *createReq.Match,
+						Action: createReq.Action,
+						Status: "active",
+					})
+				case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+					callOrder = append(callOrder, "PUT /trigger-sources/chat")
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&gotPutBody))
+					_ = json.NewEncoder(w).Encode(tc.wantResp)
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "auto-react-" + tc.name
+			triggerPresetApplyFields = tc.fields
+			triggerPresetApplyEnableChatSource = true
+
+			stdout := captureStdout(t, func() {
+				require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+			})
+
+			assert.Equal(t, []string{
+				"GET /trigger-presets",
+				"POST /trigger-presets/compile",
+				"POST /triggers",
+				"PUT /trigger-sources/chat",
+			}, callOrder, "trigger create must happen before PutChatSources")
+			assert.Equal(t, tc.wantPutBody, gotPutBody)
+			assert.Contains(t, stdout, tc.wantWarning)
+			assert.NotContains(t, stdout, tc.wantNoWarn)
+			if tc.wantHint {
+				assert.Contains(t, stdout, "scion trigger chat enable --direct")
+				assert.Contains(t, stdout, "hub.chat_triggers_direct")
+			} else {
+				assert.NotContains(t, stdout, "scion trigger chat enable --direct")
+			}
+		})
+	}
+
+	t.Run("put_failure_after_create_reports_trigger_created_and_manual_enable", func(t *testing.T) {
+		failCases := []struct {
+			name        string
+			convKind    string
+			statusCode  int
+			serverMsg   string
+			wantCmdHint string
+		}{
+			{
+				name:        "group_forbidden",
+				convKind:    "group",
+				statusCode:  http.StatusForbidden,
+				serverMsg:   "missing permission trigger.chat_manage",
+				wantCmdHint: "scion trigger chat enable --group",
+			},
+			{
+				name:        "direct_experiment_off_400_verbatim",
+				convKind:    "direct",
+				statusCode:  http.StatusBadRequest,
+				serverMsg:   "Direct chat triggers require the hub.chat_triggers_direct experiment to be enabled",
+				wantCmdHint: "scion trigger chat enable --direct",
+			},
+		}
+
+		for _, tc := range failCases {
+			t.Run(tc.name, func(t *testing.T) {
+				resetTriggerPresetFlags(t)
+				t.Setenv("SCION_CLI_MODE", "human")
+
+				var callOrder []string
+				withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+						_ = json.NewEncoder(w).Encode(chatSchemas)
+					case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+						var req hubclient.CompileTriggerPresetRequest
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+						compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+							Preset: req.Preset,
+							Fields: req.Fields,
+						})
+						require.NoError(t, err)
+						_ = json.NewEncoder(w).Encode(compiled)
+					case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+						callOrder = append(callOrder, "POST /triggers")
+						var createReq hubclient.CreateTriggerRequest
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&createReq))
+						w.WriteHeader(http.StatusCreated)
+						_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+							ID:     "tr-created-99",
+							Name:   createReq.Name,
+							Source: createReq.Source,
+							Match:  *createReq.Match,
+							Action: createReq.Action,
+							Status: "active",
+						})
+					case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+						callOrder = append(callOrder, "PUT /trigger-sources/chat")
+						w.WriteHeader(tc.statusCode)
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"error": map[string]any{
+								"code":    "validation_error",
+								"message": tc.serverMsg,
+							},
+						})
+					default:
+						http.NotFound(w, r)
+					}
+				}, hubsync.CredentialKindOAuth)
+
+				triggerPresetApplyName = "auto-react-fail"
+				triggerPresetApplyFields = []string{"instance=fast-s1", "conversation_kind=" + tc.convKind}
+				triggerPresetApplyEnableChatSource = true
+
+				err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+				require.Error(t, err)
+				assert.Equal(t, []string{"POST /triggers", "PUT /trigger-sources/chat"}, callOrder)
+				assert.Contains(t, err.Error(), "was created")
+				assert.Contains(t, err.Error(), "tr-created-99")
+				assert.Contains(t, err.Error(), "was not enabled")
+				assert.Contains(t, err.Error(), tc.serverMsg)
+				assert.Contains(t, err.Error(), tc.wantCmdHint)
+			})
+		}
+	})
+
+	t.Run("agent_mode_refused_before_any_network_call", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "agent")
+
+		var requests int
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			http.Error(w, "unexpected network call", http.StatusInternalServerError)
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "agent-attempt"
+		triggerPresetApplyFields = []string{"instance=fast-s1"}
+		triggerPresetApplyEnableChatSource = true
+
+		err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+		require.Error(t, err)
+		assert.Equal(t, 0, requests, "agent-mode refusal must occur before any network call")
+		assert.Contains(t, err.Error(), "agent mode")
+		assert.Contains(t, err.Error(), "scion trigger chat enable")
+	})
+
+	t.Run("non_chat_preset_refused_before_any_network_call", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+
+		var requests int
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			http.Error(w, "unexpected network call", http.StatusInternalServerError)
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "gh-cmd"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "Handle command"
+		triggerPresetApplyFields = []string{"command=review"}
+		triggerPresetApplyEnableChatSource = true
+
+		err := runTriggerPresetApply(triggerPresetApplyCmd, []string{"github.command"})
+		require.Error(t, err)
+		assert.Equal(t, 0, requests, "non-chat preset refusal must occur before any network call")
+		assert.Contains(t, err.Error(), "only valid for chat presets")
+	})
+
+	t.Run("default_off_never_calls_put_chat_sources", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+
+		var putCount int
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode(chatSchemas)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				var req hubclient.CompileTriggerPresetRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+					Preset: req.Preset,
+					Fields: req.Fields,
+				})
+				require.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(compiled)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+				var createReq hubclient.CreateTriggerRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&createReq))
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:     "tr-default-off",
+					Name:   createReq.Name,
+					Source: createReq.Source,
+					Match:  *createReq.Match,
+					Action: createReq.Action,
+					Status: "active",
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+				putCount++
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "auto-react-default-off"
+		triggerPresetApplyFields = []string{"instance=fast-s1", "conversation_kind=group"}
+		// triggerPresetApplyEnableChatSource omitted (default false)
+
+		stdout := captureStdout(t, func() {
+			require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+		})
+		assert.Equal(t, 0, putCount, "PutChatSources must never be called when --enable-chat-source is omitted")
+		assert.NotContains(t, stdout, chatEnableGroupWarning)
+	})
+
+	t.Run("auto_react_ergonomic_instance_discovery_hints_and_experiment_names", func(t *testing.T) {
+		t.Run("compile_missing_instance_includes_discovery_hint", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			t.Setenv("SCION_CLI_MODE", "human")
+
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					_ = json.NewEncoder(w).Encode(chatSchemas)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "validation_error",
+							"message": "preset field validation failed",
+							"details": map[string]any{
+								"fields": []map[string]any{
+									{"field": "instance", "code": "binding_required", "message": "instance or pool is required"},
+								},
+							},
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "missing-inst"
+			err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "scion system-one instances")
+			assert.Contains(t, err.Error(), "scion admin system-one instance list")
+		})
+
+		t.Run("create_unknown_instance_includes_discovery_hint", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			t.Setenv("SCION_CLI_MODE", "human")
+
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					_ = json.NewEncoder(w).Encode(chatSchemas)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					var req hubclient.CompileTriggerPresetRequest
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+						Preset: req.Preset,
+						Fields: req.Fields,
+					})
+					require.NoError(t, err)
+					_ = json.NewEncoder(w).Encode(compiled)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "invalid_rule",
+							"message": "unknown System One instance \"nope\"",
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "unknown-inst"
+			triggerPresetApplyFields = []string{"instance=nope"}
+			err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "scion system-one instances")
+			assert.Contains(t, err.Error(), "scion admin system-one instance list")
+		})
+
+		t.Run("experiment_off_surfaces_exact_experiment_name", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			t.Setenv("SCION_CLI_MODE", "human")
+
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					_ = json.NewEncoder(w).Encode(chatSchemas)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "experiment_disabled",
+							"message": "chat triggers require hub.chat_triggers",
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "exp-off"
+			triggerPresetApplyFields = []string{"instance=fast-s1"}
+			err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "hub.chat_triggers")
+			assert.NotContains(t, err.Error(), "scion system-one instances")
+		})
 	})
 }
