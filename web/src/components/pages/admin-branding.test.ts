@@ -55,7 +55,8 @@ const BRANDING_SCHEMA = {
         'server.hub.branding.font_sans',
         'server.hub.branding.agent_avatars',
         'server.hub.branding.agent_avatar_motion',
-        'server.hub.branding.agent_badges',
+        'server.hub.branding.agent_harness_badge',
+        'server.hub.branding.agent_model_badge',
         'server.hub.branding.accent_color',
         'server.hub.branding.logo.light',
         'server.hub.branding.logo.dark',
@@ -1158,15 +1159,19 @@ describe('scion-page-admin-branding', () => {
     );
   });
 
-  it('toggles and saves agent_badges on the Appearance page', async () => {
+  it('toggles and saves agent_harness_badge and agent_model_badge independently on the Appearance page', async () => {
     const handler = createHandler();
     element = await mountPage(handler);
 
-    const group = query<HTMLInputElement>(element, '[data-field="agent_badges"]');
-    expect(group?.value).toBe('off');
+    const harnessGroup = query<HTMLInputElement>(element, '[data-field="agent_harness_badge"]');
+    const modelGroup = query<HTMLInputElement>(element, '[data-field="agent_model_badge"]');
+    expect(harnessGroup?.value).toBe('off');
+    expect(modelGroup?.value).toBe('off');
 
-    group!.value = 'on';
-    group!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    harnessGroup!.value = 'on';
+    harnessGroup!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    modelGroup!.value = 'on';
+    modelGroup!.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
     await element.updateComplete;
 
     expect(query(element, '[data-save-btn]')?.hasAttribute('disabled')).toBe(false);
@@ -1180,7 +1185,8 @@ describe('scion-page-admin-branding', () => {
       server: {
         hub: {
           branding: {
-            agent_badges: 'on',
+            agent_harness_badge: 'on',
+            agent_model_badge: 'on',
           },
         },
       },

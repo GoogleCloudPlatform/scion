@@ -15,10 +15,11 @@
  */
 
 /**
- * Agent badges (ptone/scion#5503, ptone/scion#12252): a harness vendor mark
- * plus a model size chip, shown in the upper-left of an agent card, table row
- * or graph node when the Hub Appearance `agent_badges` setting is on. It
- * renders nothing while the setting is off.
+ * Agent badges (ptone/scion#5503, ptone/scion#12252, ptone/scion#12434): a
+ * harness vendor mark and/or a model size chip, shown in the upper-left of an
+ * agent card, table row or graph node when the Hub Appearance
+ * `agent_harness_badge` and/or `agent_model_badge` settings are on. It renders
+ * nothing while both settings are off.
  *
  * Kept cheap for long lists: no fetches (it reads only fields already on the
  * list row), no sl-tooltip (a native title carries the tooltip), one
@@ -33,7 +34,8 @@ import { customElement, property } from 'lit/decorators.js';
 import type { Agent } from '../../shared/types.js';
 import { agentBadgeView, agentHarnessName } from '../../shared/agent-badges.js';
 import {
-  agentBadgesEnabled,
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
   BRANDING_UPDATED_EVENT,
   getCustomHarnessIconUrl,
 } from '../../client/branding.js';
@@ -110,29 +112,38 @@ export class ScionAgentBadges extends LitElement {
   }
 
   override render(): TemplateResult | typeof nothing {
-    if (!agentBadgesEnabled()) return nothing;
-    const customIconUrl = getCustomHarnessIconUrl(this.harness);
-    const view = agentBadgeView(this.vendor, this.size, this.harness, customIconUrl);
+    const showHarness = agentHarnessBadgeEnabled();
+    const showModel = agentModelBadgeEnabled();
+    if (!showHarness && !showModel) return nothing;
+    const customIconUrl = showHarness ? getCustomHarnessIconUrl(this.harness) : undefined;
+    const view = agentBadgeView(this.vendor, this.size, this.harness, customIconUrl, {
+      showHarness,
+      showModel,
+    });
+    if (!showHarness && !view.size) return nothing;
     const { mark } = view;
     // role="img" with the full label: assistive tech reads it once and treats
     // the children (the mark's alt text, the chip text) as presentational.
-    return html`<span class="badges" role="img" aria-label=${view.title} title=${view.title}>
-      <img
-        class="mark"
-        src=${mark.src}
-        width="16"
-        height="16"
-        referrerpolicy="no-referrer"
-        alt=${mark.label}
-      />${view.size ? html`<span class="size">${view.size.chip}</span>` : nothing}
-    </span>`;
+    return html`<span class="badges" role="img" aria-label=${view.title} title=${view.title}
+      >${showHarness
+        ? html`<img
+            class="mark"
+            src=${mark.src}
+            width="16"
+            height="16"
+            referrerpolicy="no-referrer"
+            alt=${mark.label}
+          />`
+        : nothing}${view.size ? html`<span class="size">${view.size.chip}</span>` : nothing}</span
+    >`;
   }
 }
 
 /**
- * The badges for `agent`. Hosts call this only while the Appearance
- * `agent_badges` setting is on (read once per host render), so a list with
- * badges off creates no badge elements at all.
+ * The badges for `agent`. Hosts call this only while at least one of the
+ * Appearance `agent_harness_badge` / `agent_model_badge` settings is on (read
+ * once per host render), so a list with both badges off creates no badge
+ * elements at all.
  */
 export function agentBadges(agent: Agent): TemplateResult {
   return html`<scion-agent-badges

@@ -3588,19 +3588,21 @@ export class ScionPageAdminBranding extends LitElement {
 
           <div class="form-field">
             <div class="field-label-row">
-              <span class="field-label-text">Agent Badges</span>
-              ${this.renderPerKeyReset('Agent Badges', this.draft.agent_badges !== 'off', () =>
-                this.updateField('agent_badges', 'off')
+              <span class="field-label-text">Harness Badge</span>
+              ${this.renderPerKeyReset(
+                'Harness Badge',
+                this.draft.agent_harness_badge !== 'off',
+                () => this.updateField('agent_harness_badge', 'off')
               )}
             </div>
             <sl-radio-group
               class="sr-control-label"
-              label="Agent Badges"
-              data-field="agent_badges"
-              .value=${this.draft.agent_badges}
+              label="Harness Badge"
+              data-field="agent_harness_badge"
+              .value=${this.draft.agent_harness_badge}
               @sl-change=${(e: Event) =>
                 this.updateField(
-                  'agent_badges',
+                  'agent_harness_badge',
                   (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
                 )}
             >
@@ -3612,10 +3614,44 @@ export class ScionPageAdminBranding extends LitElement {
               </sl-radio-button>
             </sl-radio-group>
             <span class="hint">
-              Show a harness vendor mark and configured model size (S, M, L, XL) on agent cards,
-              table rows, and graph nodes.
+              Show a harness vendor mark on agent cards, table rows, and graph nodes.
             </span>
-            ${renderFieldErrorMessages(this.fieldErrors('agent_badges'), 'agent_badges')}
+            ${renderFieldErrorMessages(
+              this.fieldErrors('agent_harness_badge'),
+              'agent_harness_badge'
+            )}
+          </div>
+
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Model Badge</span>
+              ${this.renderPerKeyReset('Model Badge', this.draft.agent_model_badge !== 'off', () =>
+                this.updateField('agent_model_badge', 'off')
+              )}
+            </div>
+            <sl-radio-group
+              class="sr-control-label"
+              label="Model Badge"
+              data-field="agent_model_badge"
+              .value=${this.draft.agent_model_badge}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'agent_model_badge',
+                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
+                )}
+            >
+              <sl-radio-button value="off" ?disabled=${!this.canEdit || this.saving}>
+                Off
+              </sl-radio-button>
+              <sl-radio-button value="on" ?disabled=${!this.canEdit || this.saving}>
+                On
+              </sl-radio-button>
+            </sl-radio-group>
+            <span class="hint">
+              Show the configured model size (S, M, L, XL) on agent cards, table rows, and graph
+              nodes.
+            </span>
+            ${renderFieldErrorMessages(this.fieldErrors('agent_model_badge'), 'agent_model_badge')}
           </div>
         </div>
 

@@ -77,7 +77,11 @@ import './quick-message-dialog.js';
 import './avatars/agent-avatar.js';
 import { resolveAgentAvatarState, resolveRenderableAvatar } from './avatars/resolve.js';
 import { agentBadges } from './agent-badges.js';
-import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
+import {
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
+  BRANDING_UPDATED_EVENT,
+} from '../../client/branding.js';
 import { terminalHref } from '../../client/open-terminal.js';
 import {
   READINESS_MARKS,
@@ -1317,8 +1321,8 @@ export class ScionAgentTreeView extends LitElement {
 
   override render() {
     const agents = this.agents;
-    // Read once per render, not per node (ptone/scion#5503, #12252).
-    const badgesOn = agentBadgesEnabled();
+    // Read once per render, not per node (ptone/scion#5503, #12252, #12434).
+    const badgesOn = agentHarnessBadgeEnabled() || agentModelBadgeEnabled();
     if (agents.length === 0) {
       // An empty graph is ready once its empty state is on screen.
       if (readinessMarkPending(READINESS_MARKS.graph)) {

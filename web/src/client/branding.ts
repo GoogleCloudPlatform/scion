@@ -144,9 +144,14 @@ export function getNotificationIconUrl(): string {
   return currentBranding?.notificationIconUrl || DEFAULT_NOTIFICATION_ICON;
 }
 
-/** Reports whether Hub-wide agent badges are turned on in Appearance settings. */
-export function agentBadgesEnabled(): boolean {
-  return currentBranding?.agentBadges === 'on';
+/** Reports whether Hub-wide agent harness badges are turned on in Appearance settings. */
+export function agentHarnessBadgeEnabled(): boolean {
+  return currentBranding?.agentHarnessBadge === 'on';
+}
+
+/** Reports whether Hub-wide agent model badges are turned on in Appearance settings. */
+export function agentModelBadgeEnabled(): boolean {
+  return currentBranding?.agentModelBadge === 'on';
 }
 
 /**

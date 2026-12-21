@@ -20,13 +20,14 @@ import { agentBadges, type ScionAgentBadges } from './agent-badges.js';
 import { applyBranding } from '../../client/branding.js';
 import type { Agent } from '../../shared/types.js';
 
-function setBadges(mode: 'on' | 'off'): void {
+function setBadges(harness: 'on' | 'off', model: 'on' | 'off' = harness): void {
   applyBranding({
     name: 'Scion',
     shortName: 'Scion',
     attribution: 'shown',
     themeColor: '#1e293b',
-    agentBadges: mode,
+    agentHarnessBadge: harness,
+    agentModelBadge: model,
   });
 }
 
@@ -69,17 +70,44 @@ describe('scion-agent-badges', () => {
     expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
   });
 
-  it('reacts live when branding toggles agentBadges on and off', async () => {
+  it('reacts live across all 4 combinations of harness and model badge toggles', async () => {
     const el = await mount({ vendor: 'anthropic', size: 'large' });
     expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
 
-    setBadges('on');
+    // Harness on, model off
+    setBadges('on', 'off');
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('.badges')).not.toBeNull();
+    expect(markFile(el)).toBe('anthropic');
+    expect(chip(el)).toBeNull();
+    expect(label(el)).toBe('Harness vendor: Anthropic');
 
-    setBadges('off');
+    // Harness off, model on
+    setBadges('off', 'on');
+    await el.updateComplete;
+    expect(mark(el)).toBeNull();
+    expect(chip(el)?.textContent).toBe('L');
+    expect(label(el)).toBe('Configured model size: Large');
+
+    // Both on
+    setBadges('on', 'on');
+    await el.updateComplete;
+    expect(markFile(el)).toBe('anthropic');
+    expect(chip(el)?.textContent).toBe('L');
+    expect(label(el)).toBe('Harness vendor: Anthropic\nConfigured model size: Large');
+
+    // Both off
+    setBadges('off', 'off');
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('.badges')).toBeNull();
+  });
+
+  it('renders nothing when only model badge is on and the agent has no model size chip', async () => {
+    setBadges('off', 'on');
+    const noSize = await mount({ vendor: 'anthropic', size: '' });
+    expect(noSize.shadowRoot!.querySelector('.badges')).toBeNull();
+
+    const multiVendor = await mount({ vendor: 'opencode', size: 'large' });
+    expect(multiVendor.shadowRoot!.querySelector('.badges')).toBeNull();
   });
 
   describe('setting on', () => {
@@ -178,7 +206,8 @@ describe('scion-agent-badges', () => {
         shortName: 'Scion',
         attribution: 'shown',
         themeColor: '#1e293b',
-        agentBadges: 'on',
+        agentHarnessBadge: 'on',
+        agentModelBadge: 'on',
         harnessIcons: {
           'my-harness': '/brand/harness/my-harness?v=abcd1234',
         },

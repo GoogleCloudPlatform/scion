@@ -54,7 +54,8 @@ Monospace typography (`--scion-font-mono`, JetBrains Mono) is intentionally unaf
 | :--- | :--- | :--- | :--- |
 | `agent_avatars` | string | `"off"` | `"off"`, `"pocket-bots"`, `"mix"`, or a valid installed avatar pack slug (`[a-z0-9][a-z0-9-]{0,63}`). Off by default. When enabled, each agent keeps a stable avatar shown across agent detail, chat, list, and redesigned graph views, and users can pick an avatar when creating or editing an agent. |
 | `agent_avatar_motion` | enum | `"enabled"` | `"enabled"` or `"disabled"`. Controls optional avatar motion/animation when agent avatars are enabled. |
-| `agent_badges` | enum | `"off"` | `"off"` or `"on"`. Displays a harness vendor mark and configured model-size chip (**S**, **M**, **L**, **XL**) on agent cards, rows, and graph cards. |
+| `agent_harness_badge` | enum | `"off"` | `"off"` or `"on"`. Displays a harness vendor mark on agent cards, rows, and graph cards. |
+| `agent_model_badge` | enum | `"off"` | `"off"` or `"on"`. Displays a configured model-size chip (**S**, **M**, **L**, **XL**) on agent cards, rows, and graph cards. |
 
 **User avatars:** User avatar URLs supplied by OAuth or identity providers are sanitized to trimmed `https://` URLs (non-HTTPS or invalid values are cleared) and served live across user profiles and chat views.
 

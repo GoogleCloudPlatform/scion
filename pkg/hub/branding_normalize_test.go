@@ -411,8 +411,8 @@ func TestBrandingHarnessIcons_NormalizeSavePreserveAndPublicOmission(t *testing.
 		// Seed an existing WebP custom harness icon directly in opsettings.
 		seedDoc, err := json.Marshal(&opsettings.BrandingSettings{
 			BrandingConfig: config.BrandingConfig{
-				AgentBadges:  config.AgentBadgesOn,
-				HarnessIcons: map[string]string{"claude": webpURI},
+				AgentHarnessBadge: config.AgentBadgesOn,
+				HarnessIcons:      map[string]string{"claude": webpURI},
 			},
 		})
 		require.NoError(t, err)

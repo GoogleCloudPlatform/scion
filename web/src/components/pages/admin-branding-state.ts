@@ -361,7 +361,8 @@ export interface RawBrandingConfig {
   font_sans?: string;
   agent_avatars?: string;
   agent_avatar_motion?: string;
-  agent_badges?: string;
+  agent_harness_badge?: string;
+  agent_model_badge?: string;
   accent_color?: string;
   palette_mode?: string;
   logo?: {
@@ -401,7 +402,8 @@ export interface BrandingFormState {
   font_sans: string;
   agent_avatars: BrandAgentAvatars;
   agent_avatar_motion: BrandAgentAvatarMotion;
-  agent_badges: BrandAgentBadges;
+  agent_harness_badge: BrandAgentBadges;
+  agent_model_badge: BrandAgentBadges;
   accent_color: string;
   palette_mode: BrandPaletteMode;
   logo: Record<LogoSlotKey, string>;
@@ -570,7 +572,8 @@ export function defaultBrandingFormState(): BrandingFormState {
     font_sans: 'default',
     agent_avatars: 'off',
     agent_avatar_motion: 'enabled',
-    agent_badges: 'off',
+    agent_harness_badge: 'off',
+    agent_model_badge: 'off',
     accent_color: '',
     palette_mode: '',
     logo: {
@@ -621,7 +624,8 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
       ? (raw.agent_avatars as BrandAgentAvatars)
       : 'off',
     agent_avatar_motion: raw.agent_avatar_motion === 'disabled' ? 'disabled' : 'enabled',
-    agent_badges: raw.agent_badges === 'on' ? 'on' : 'off',
+    agent_harness_badge: raw.agent_harness_badge === 'on' ? 'on' : 'off',
+    agent_model_badge: raw.agent_model_badge === 'on' ? 'on' : 'off',
     accent_color: raw.accent_color ?? '',
     palette_mode:
       raw.palette_mode === 'derived' || raw.palette_mode === 'accent_only' ? raw.palette_mode : '',
@@ -675,7 +679,8 @@ export function hasAnyConfiguredBranding(state: BrandingFormState, hasPalette: b
     (state.font_sans !== '' && state.font_sans !== 'default') ||
     state.agent_avatars !== 'off' ||
     state.agent_avatar_motion !== 'enabled' ||
-    state.agent_badges !== 'off' ||
+    state.agent_harness_badge !== 'off' ||
+    state.agent_model_badge !== 'off' ||
     state.accent_color !== '' ||
     state.palette_mode !== '' ||
     Object.values(state.logo).some((v) => v !== '') ||
@@ -767,8 +772,15 @@ export function buildBrandingDiff(
       draft.agent_avatar_motion === 'enabled' ? '' : draft.agent_avatar_motion;
   }
 
-  if (!isLocked('agent_badges') && draft.agent_badges !== baseline.agent_badges) {
-    diff.agent_badges = draft.agent_badges === 'off' ? '' : draft.agent_badges;
+  if (
+    !isLocked('agent_harness_badge') &&
+    draft.agent_harness_badge !== baseline.agent_harness_badge
+  ) {
+    diff.agent_harness_badge = draft.agent_harness_badge === 'off' ? '' : draft.agent_harness_badge;
+  }
+
+  if (!isLocked('agent_model_badge') && draft.agent_model_badge !== baseline.agent_model_badge) {
+    diff.agent_model_badge = draft.agent_model_badge === 'off' ? '' : draft.agent_model_badge;
   }
 
   const logoDiff: Record<string, string> = {};
@@ -897,7 +909,8 @@ export function buildFileModeResetPayload(
     'font_sans',
     'agent_avatars',
     'agent_avatar_motion',
-    'agent_badges',
+    'agent_harness_badge',
+    'agent_model_badge',
     'accent_color',
     'palette_mode',
   ] as const) {

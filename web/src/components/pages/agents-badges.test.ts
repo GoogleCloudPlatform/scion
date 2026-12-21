@@ -17,7 +17,8 @@
 /**
  * Agent badges on the /agents page (ptone/scion#5503, ptone/scion#12252):
  * the grid card and the table row show `scion-agent-badges` in place of the
- * cpu icon while the Appearance `agent_badges` setting is on, built from the
+ * cpu icon while the Appearance `agent_harness_badge` / `agent_model_badge`
+ * settings are on, built from the
  * list row's harnessVendor and modelSize, and an agent that arrives by SSE
  * gets its badges from the event with no request. With the setting off
  * nothing changes. Exercises the real `stateManager`; only `fetch`,
@@ -35,13 +36,14 @@ import type { Agent } from '../../shared/types.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import { resetServerFlagStateForTests } from '../../utils/feature-flags.js';
 
-function setBadges(mode: 'on' | 'off'): void {
+function setBadges(harness: 'on' | 'off', model: 'on' | 'off' = harness): void {
   applyBranding({
     name: 'Scion',
     shortName: 'Scion',
     attribution: 'shown',
     themeColor: '#1e293b',
-    agentBadges: mode,
+    agentHarnessBadge: harness,
+    agentModelBadge: model,
   });
 }
 
@@ -180,6 +182,24 @@ describe('scion-page-agents agent badges', () => {
 
       expect(el.shadowRoot!.querySelector('scion-agent-badges')).toBeNull();
       expect(cpuIconFor(el, 'a1')).not.toBeNull();
+    });
+
+    it(`${view}: honors harness-only and model-only toggles independently`, async () => {
+      setBadges('on', 'off');
+      localStorage.setItem('scion-view-agents', view);
+      const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'large' })]);
+
+      const badges = badgesFor(el, 'a1');
+      expect(badges).not.toBeNull();
+      await (badges as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      expect(badges?.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(badges?.shadowRoot?.querySelector('.size')).toBeNull();
+
+      setBadges('off', 'on');
+      await el.updateComplete;
+      await (badges as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      expect(badges?.shadowRoot?.querySelector('img.mark')).toBeNull();
+      expect(badges?.shadowRoot?.querySelector('.size')?.textContent).toBe('L');
     });
   }
 

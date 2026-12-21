@@ -68,7 +68,8 @@ describe('admin-branding-state', () => {
         font_sans: 'default',
         agent_avatars: 'off',
         agent_avatar_motion: 'enabled',
-        agent_badges: 'off',
+        agent_harness_badge: 'off',
+        agent_model_badge: 'off',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -184,7 +185,8 @@ describe('admin-branding-state', () => {
         font_sans: 'default',
         agent_avatars: 'off',
         agent_avatar_motion: 'enabled',
-        agent_badges: 'off',
+        agent_harness_badge: 'off',
+        agent_model_badge: 'off',
         accent_color: '',
         palette_mode: '',
         logo: { light: '', dark: '' },
@@ -593,33 +595,50 @@ describe('admin-branding-state', () => {
       expect(resetLocked.agent_avatar_motion).toBe('');
     });
 
-    it('defaults, diffs, and resets agent_badges independently', () => {
+    it('defaults, diffs, and resets agent_harness_badge and agent_model_badge independently', () => {
       const def = defaultBrandingFormState();
-      expect(def.agent_badges).toBe('off');
+      expect(def.agent_harness_badge).toBe('off');
+      expect(def.agent_model_badge).toBe('off');
       expect(hasAnyConfiguredBranding(def, false)).toBe(false);
 
-      const loaded = brandingFromConfig({ agent_badges: 'on' });
-      expect(loaded.agent_badges).toBe('on');
-      expect(hasAnyConfiguredBranding(loaded, false)).toBe(true);
+      const loadedHarness = brandingFromConfig({ agent_harness_badge: 'on' });
+      expect(loadedHarness.agent_harness_badge).toBe('on');
+      expect(loadedHarness.agent_model_badge).toBe('off');
+      expect(hasAnyConfiguredBranding(loadedHarness, false)).toBe(true);
 
-      const badgesOn = { ...def, agent_badges: 'on' as const };
-      expect(buildBrandingDiff(badgesOn, def, new Set())).toEqual({
-        agent_badges: 'on',
+      const loadedModel = brandingFromConfig({ agent_model_badge: 'on' });
+      expect(loadedModel.agent_harness_badge).toBe('off');
+      expect(loadedModel.agent_model_badge).toBe('on');
+      expect(hasAnyConfiguredBranding(loadedModel, false)).toBe(true);
+
+      const harnessOn = { ...def, agent_harness_badge: 'on' as const };
+      expect(buildBrandingDiff(harnessOn, def, new Set())).toEqual({
+        agent_harness_badge: 'on',
+      });
+
+      const modelOn = { ...def, agent_model_badge: 'on' as const };
+      expect(buildBrandingDiff(modelOn, def, new Set())).toEqual({
+        agent_model_badge: 'on',
       });
 
       // Resetting back to default emits '' to clear stored override.
-      expect(buildBrandingDiff(def, loaded, new Set())).toEqual({
-        agent_badges: '',
+      expect(buildBrandingDiff(def, loadedHarness, new Set())).toEqual({
+        agent_harness_badge: '',
+      });
+      expect(buildBrandingDiff(def, loadedModel, new Set())).toEqual({
+        agent_model_badge: '',
       });
 
       const resetAll = buildFileModeResetPayload(new Set(), false);
-      expect(resetAll.agent_badges).toBe('');
+      expect(resetAll.agent_harness_badge).toBe('');
+      expect(resetAll.agent_model_badge).toBe('');
 
       const resetLocked = buildFileModeResetPayload(
-        new Set(['server.hub.branding.agent_badges']),
+        new Set(['server.hub.branding.agent_harness_badge']),
         false
       );
-      expect('agent_badges' in resetLocked).toBe(false);
+      expect('agent_harness_badge' in resetLocked).toBe(false);
+      expect(resetLocked.agent_model_badge).toBe('');
     });
 
     it('loads, diffs, deletes, resets, and accounts for harness_icons in totalDataUriBytes', () => {
