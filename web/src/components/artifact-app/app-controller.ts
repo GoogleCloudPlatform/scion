@@ -106,9 +106,8 @@ function clearAutoConfirmStorageForVersion(
   const prefix = `${AUTO_CONFIRM_KEY_V1_PREFIX}${viewerId}:${artifactId}:${seq}:`;
   try {
     const storage = window.sessionStorage;
-    for (let i = storage.length - 1; i >= 0; i--) {
-      const k = storage.key(i);
-      if (k !== null && k.startsWith(prefix)) {
+    for (const k of Object.keys(storage)) {
+      if (k.startsWith(prefix)) {
         storage.removeItem(k);
       }
     }
@@ -304,6 +303,7 @@ export class ArtifactAppController {
       }
       this.autoConfirm = true;
       this.autoConfirmPausedReason = '';
+      this.autoConfirmTimestamps = [];
       writeAutoConfirmStorage(this.currentAutoConfirmKey(), true);
     } else {
       this.disableAutoConfirm(true, '');

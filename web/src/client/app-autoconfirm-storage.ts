@@ -32,9 +32,8 @@ export const AUTO_CONFIRM_STORAGE_PREFIX = 'scion:app:autoconfirm:';
 export function clearAllAutoConfirmStorage(): void {
   try {
     const s = window.sessionStorage;
-    for (let i = s.length - 1; i >= 0; i--) {
-      const k = s.key(i);
-      if (k && k.startsWith(AUTO_CONFIRM_STORAGE_PREFIX)) {
+    for (const k of Object.keys(s)) {
+      if (k.startsWith(AUTO_CONFIRM_STORAGE_PREFIX)) {
         s.removeItem(k);
       }
     }

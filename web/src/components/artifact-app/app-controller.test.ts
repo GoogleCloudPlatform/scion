@@ -975,6 +975,16 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:sha256-v1-digest')
     ).toBeNull();
 
+    // Explicitly re-enabling auto-confirm resets the burst window so the next request succeeds
+    h.ctrl.cancelPendingProposal('user_declined');
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(h.getSnap().autoConfirmPausedReason).toBe('');
+    h.propose('burst-after-reenable');
+    await flush();
+    expect(getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT + 1);
+    expect(h.getSnap().autoConfirm).toBe(true);
+
     h.ctrl.destroy();
   });
 
