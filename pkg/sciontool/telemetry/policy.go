@@ -26,6 +26,13 @@ const policyAdmissionReason = "telemetry rejected by receiver admission policy"
 
 var safeSignalName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:/-]{0,127}$`)
 
+// maxSpanNameBytes caps span names; safeSpanName is applied only to span.Name.
+const maxSpanNameBytes = 128
+
+// safeSpanName allows OTel GenAI span names such as "invoke_agent antigravity":
+// tokens joined by single literal ASCII spaces, never leading or trailing.
+var safeSpanName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:/-]*(?: [A-Za-z0-9_.:/-]+)*$`)
+
 var nativeEventNameAliases = map[string]string{
 	"codex.user_prompt":      "agent.user.prompt",
 	"codex.tool_result":      "agent.tool.result",

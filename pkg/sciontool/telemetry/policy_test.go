@@ -487,7 +487,7 @@ func TestReceiverPolicy_RejectsWholeRequestAcrossTransportsAndSignals(t *testing
 		}},
 	}
 	traceRequest := &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{
-		{Name: "safe.span"}, {Name: "unsafe span"},
+		{Name: "safe.span"}, {Name: "unsafe\nspan"},
 	}}}}}}
 	if response, err := (&traceServiceServer{handler: p.handleSpans}).Export(context.Background(), traceRequest); response != nil || status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("trace RPC response=%#v err=%v", response, err)
@@ -701,5 +701,42 @@ func TestReceiverSystemInstructionsCannotReachEgress(t *testing.T) {
 				assertRedacted(t, span.Attributes, alias)
 			}
 		})
+	}
+}
+
+func TestValidateSpanName(t *testing.T) {
+	valid := []string{"invoke_agent antigravity", "chat gemini-4-neon", "execute_tool run_command", "safe.span", "a", "a 1", strings.Repeat("a", 128)}
+	for _, name := range valid {
+		if err := validateSpanName(name); err != nil {
+			t.Errorf("validateSpanName(%q) = %v, want nil", name, err)
+		}
+	}
+	invalid := map[string]string{
+		"empty": "", "leading space": " chat", "trailing space": "chat ", "consecutive spaces": "chat  model",
+		"tab": "chat\tmodel", "lf": "chat\nmodel", "cr": "chat\rmodel", "trailing lf": "chat\n", "esc": "chat\x1b[31m",
+		"nul": "chat\x00", "nbsp": "chat\u00a0model", "unicode space": "chat\u2003model", "html": "chat <model>",
+		"quote": "chat \"model\"", "digit start": "1chat", "space only": " ", "129 bytes": strings.Repeat("a", 129),
+		"129 bytes with space": "a " + strings.Repeat("b", 127),
+	}
+	for label, name := range invalid {
+		if err := validateSpanName(name); err == nil {
+			t.Errorf("%s: validateSpanName(%q) = nil, want error", label, name)
+		}
+	}
+}
+
+func TestSignalNamesStillRejectSpaces(t *testing.T) {
+	for _, name := range []string{"chat model", "invoke_agent antigravity"} {
+		if err := validateName(name); err == nil {
+			t.Errorf("validateName(%q) = nil, want error", name)
+		}
+	}
+	spans := []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{Name: "chat model"}}}}}}
+	if err := validateSpans(spans); err != nil {
+		t.Fatalf("spaced span name rejected: %v", err)
+	}
+	spans[0].ScopeSpans[0].Spans[0].Events = []*tracepb.Span_Event{{Name: "unsafe event"}}
+	if err := validateSpans(spans); err == nil {
+		t.Fatal("spaced span event name admitted")
 	}
 }
