@@ -1295,6 +1295,7 @@ func (s *ProjectStore) populateProjectComputed(ctx context.Context, p *store.Pro
 
 	autoQuery := s.client.RuntimeBroker.Query().Where(
 		runtimebroker.AutoProvide(true),
+		runtimeBrokerNotFlat(),
 		runtimebroker.StatusEQ(store.BrokerStatusOnline),
 	)
 	if len(contribBrokerIDs) > 0 {
@@ -2075,15 +2076,21 @@ func (s *ProjectStore) ListRuntimeBrokers(ctx context.Context, filter store.Runt
 		if err != nil {
 			return nil, err
 		}
-		// A broker provides for a project if it is an explicit contributor OR it
-		// is configured to auto-provide for all projects.
+		// A broker provides for a project if it is an explicit contributor OR
+		// it is a legacy (non-flat) broker configured to auto-provide for all
+		// projects. Flat brokers are never auto-linked and appear for a project
+		// only when an explicit provider row exists.
+		autoProvideLegacy := runtimebroker.And(
+			runtimebroker.AutoProvide(true),
+			runtimeBrokerNotFlat(),
+		)
 		if len(brokerIDs) > 0 {
 			query.Where(runtimebroker.Or(
 				runtimebroker.IDIn(brokerIDs...),
-				runtimebroker.AutoProvide(true),
+				autoProvideLegacy,
 			))
 		} else {
-			query.Where(runtimebroker.AutoProvide(true))
+			query.Where(autoProvideLegacy)
 		}
 	}
 	if filter.Name != "" {
@@ -2151,6 +2158,15 @@ func (s *ProjectStore) ListRuntimeBrokers(ctx context.Context, filter store.Runt
 // the given cursor, mirroring projectBeforeCursor/templateBeforeCursor.
 func runtimeBrokerBeforeCursor(cursorCreated time.Time, cursorID uuid.UUID) predicate.RuntimeBroker {
 	return keysetBeforeCursor(runtimebroker.FieldCreated, runtimebroker.FieldID, cursorCreated, cursorID)
+}
+
+// runtimeBrokerNotFlat matches legacy (non-flat) Runtime Broker rows that have
+// no runtime target ID stored.
+func runtimeBrokerNotFlat() predicate.RuntimeBroker {
+	return runtimebroker.Or(
+		runtimebroker.RuntimeTargetIDIsNil(),
+		runtimebroker.RuntimeTargetIDEQ(""),
+	)
 }
 
 // FindEmbeddedBroker returns the single embedded broker if exactly one exists,
