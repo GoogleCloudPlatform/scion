@@ -90,7 +90,7 @@ import '../shared/deletion-banner.js';
 import { runAgentDelete, lifecycleActionErrorMessage } from '../../client/agent-delete.js';
 import type { AgentDeleteRequest } from '../../client/agent-delete.js';
 import '../shared/message-mode-badge.js';
-import { agentBadges } from '../shared/agent-badges.js';
+import { agentType } from '../shared/agent-badges.js';
 import {
   agentHarnessBadgeEnabled,
   agentModelBadgeEnabled,
@@ -2190,11 +2190,7 @@ export class ScionPageAgents extends LitElement {
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`
                 : nothing}
-              ${badgesOn
-                ? agentBadges(agent)
-                : resolvedAvatar
-                  ? nothing
-                  : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar ? nothing : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
                 ${agent.name}
               </a>
@@ -2232,7 +2228,11 @@ export class ScionPageAgents extends LitElement {
                 >
               </div>`
             : ''}
-          <div><sl-icon name="code-square"></sl-icon> ${agent.template}</div>
+          <div>
+            ${badgesOn
+              ? agentType(agent, { fallbackIcon: true })
+              : html`<sl-icon name="code-square"></sl-icon> ${agent.template}`}
+          </div>
           ${agent.runtimeBrokerId
             ? html`<div>
                 <a href="/brokers/${agent.runtimeBrokerId}" class="broker-link">
@@ -2313,7 +2313,7 @@ export class ScionPageAgents extends LitElement {
       case 'project':
         return html`<th>Project</th>`;
       case 'template':
-        return html`<th class="hide-mobile">Template</th>`;
+        return html`<th class="hide-mobile">Type</th>`;
       case 'status':
         return html`
           <th
@@ -2449,11 +2449,7 @@ export class ScionPageAgents extends LitElement {
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`
                 : nothing}
-              ${badgesOn
-                ? agentBadges(agent)
-                : resolvedAvatar
-                  ? nothing
-                  : html`<sl-icon name="cpu"></sl-icon>`}
+              ${resolvedAvatar ? nothing : html`<sl-icon name="cpu"></sl-icon>`}
               <a href="/agents/${agent.id}">${agent.name}</a>
             </span>
             ${statusVisible ? nothing : this.renderDeletionBanner(agent, true)}
@@ -2471,7 +2467,9 @@ export class ScionPageAgents extends LitElement {
           </td>
         `;
       case 'template':
-        return html`<td class="hide-mobile" data-label="Template">${agent.template}</td>`;
+        return html`<td class="hide-mobile" data-label="Type">
+          ${badgesOn ? agentType(agent) : agent.template}
+        </td>`;
       case 'status':
         return html`
           <td>

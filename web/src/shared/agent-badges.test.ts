@@ -72,10 +72,16 @@ describe('agent badge view', () => {
     });
   });
 
-  it('drops the size for a multi-vendor harness', () => {
+  it('shows the size chip for a multi-vendor harness when modelSize is present', () => {
     const view = agentBadgeView('hermes', 'large', 'hermes');
-    expect(view.size).toBeNull();
-    expect(view.title).toBe('Harness: Hermes');
+    expect(view.size).toEqual({ chip: 'L', label: 'Large' });
+    expect(view.harnessTitle).toBe('Harness: Hermes');
+    expect(view.modelTitle).toBe('Configured model size: Large');
+    expect(view.title).toBe('Harness: Hermes\nConfigured model size: Large');
+
+    const autoView = agentBadgeView('opencode', 'auto', 'opencode');
+    expect(autoView.size).toEqual({ chip: 'Auto', label: 'Auto' });
+    expect(autoView.title).toBe('Harness: OpenCode\nConfigured model size: Auto');
   });
 
   it('prefers custom /brand/harness/{name} icon over vendor mark and unknown, rejecting unsafe URLs', () => {
@@ -103,10 +109,10 @@ describe('agent badge view', () => {
     expect(customHarness.size).toEqual({ chip: 'M', label: 'Medium' });
     expect(customHarness.title).toBe('Harness: my-harness\nConfigured model size: Medium');
 
-    // 3. Multi-vendor harness with custom icon still hides the size chip.
+    // 3. Multi-vendor harness with custom icon also keeps the size chip when present.
     const multiCustom = agentBadgeView('opencode', 'large', 'opencode', '/brand/harness/opencode');
     expect(multiCustom.mark.src).toBe('/brand/harness/opencode');
-    expect(multiCustom.size).toBeNull();
+    expect(multiCustom.size).toEqual({ chip: 'L', label: 'Large' });
 
     // 4. Non-/brand/harness/ URLs are rejected and fall back to vendor mark / unknown.
     for (const badUrl of [

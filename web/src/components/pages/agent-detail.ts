@@ -124,6 +124,12 @@ import type { AgentsChangedDetail } from '../../client/state.js';
 import { AgentSeedEpoch } from '../../client/agent-seed-epoch.js';
 import '../shared/status-badge.js';
 import '../shared/detail-header.js';
+import { agentType } from '../shared/agent-badges.js';
+import {
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
+  BRANDING_UPDATED_EVENT,
+} from '../../client/branding.js';
 import { DeletionLeaseController } from '../shared/deletion-badge.js';
 import '../shared/authority-badge.js';
 import '../shared/deletion-banner.js';
@@ -1277,6 +1283,7 @@ export class ScionPageAgentDetail extends LitElement {
     stateManager.addEventListener('agents-resync', this.boundOnAgentsResync);
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.addEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     }
 
     this.stopRelativeTimeTick = visibleInterval(() => this.requestUpdate(), 15000);
@@ -1292,6 +1299,7 @@ export class ScionPageAgentDetail extends LitElement {
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this.boundOnFeatureFlagsChanged);
     }
     this.stopRelativeTimeTick?.();
     this.stopRelativeTimeTick = null;
@@ -2863,8 +2871,9 @@ export class ScionPageAgentDetail extends LitElement {
           ${!isShell || agent.template
             ? html`
                 <span class="template-badge">
-                  <sl-icon name="code-square"></sl-icon>
-                  ${agent.template}
+                  ${agentHarnessBadgeEnabled() || agentModelBadgeEnabled()
+                    ? agentType(agent, { fallbackIcon: true })
+                    : html`<sl-icon name="code-square"></sl-icon> ${agent.template}`}
                 </span>
               `
             : nothing}

@@ -142,6 +142,18 @@ async function createComponent(): Promise<HTMLElement> {
   return el;
 }
 
+/** The composite Type element in the card (.agent-meta) or row (Type td) of the agent for `id`. */
+function typeFor(el: HTMLElement, id: string): HTMLElement | null {
+  const link = Array.from(el.shadowRoot!.querySelectorAll('a')).find(
+    (a) => a.getAttribute('href') === `/agents/${id}`
+  );
+  const rowOrCard = link?.closest('.agent-card, tr');
+  const slot = rowOrCard?.matches('tr')
+    ? rowOrCard.querySelector('td[data-label="Type"]')
+    : rowOrCard?.querySelector('.agent-meta');
+  return (slot?.querySelector('scion-agent-type') as HTMLElement | null) ?? null;
+}
+
 /** The container (card heading or name cell) of the agent link for `id`. */
 function containerFor(el: HTMLElement, id: string): Element | null {
   const link = Array.from(el.shadowRoot!.querySelectorAll('a')).find(
@@ -178,27 +190,32 @@ describe('scion-page-project-detail agent badges', () => {
   });
 
   for (const view of ['grid', 'list'] as const) {
-    it(`${view}: shows the badges in place of the cpu icon when on`, async () => {
+    it(`${view}: shows composite Type in ${view === 'grid' ? '.agent-meta' : 'Type column'} and keeps Name free of badges`, async () => {
       setBadges('on');
       localStorage.setItem('scion-view-project-agents', view);
       element = await createComponent();
 
       const container = containerFor(element, 'a1');
       expect(container).not.toBeNull();
-      const badges = container!.querySelector('scion-agent-badges');
-      expect(badges?.getAttribute('vendor')).toBe('anthropic');
-      expect(badges?.getAttribute('size')).toBe('small');
-      expect(badges?.getAttribute('harness')).toBe('claude');
-      expect(container!.querySelector('sl-icon[name="cpu"]')).toBeNull();
+      expect(container!.querySelector('scion-agent-badges, scion-agent-type')).toBeNull();
+      expect(container!.querySelector('sl-icon[name="cpu"]')).not.toBeNull();
+
+      const typeEl = typeFor(element, 'a1');
+      expect(typeEl).not.toBeNull();
+      expect(typeEl?.getAttribute('vendor')).toBe('anthropic');
+      expect(typeEl?.getAttribute('size')).toBe('small');
+      expect(typeEl?.getAttribute('harness')).toBe('claude');
+      expect(typeEl?.getAttribute('template')).toBe('t');
     });
 
-    it(`${view}: keeps the cpu icon and creates no badges when off`, async () => {
+    it(`${view}: keeps the cpu icon and creates no composite Type element when off`, async () => {
       setBadges('off');
       localStorage.setItem('scion-view-project-agents', view);
       element = await createComponent();
 
       const container = containerFor(element, 'a1');
       expect(container).not.toBeNull();
+      expect(element.shadowRoot!.querySelector('scion-agent-type')).toBeNull();
       expect(element.shadowRoot!.querySelector('scion-agent-badges')).toBeNull();
       expect(container!.querySelector('sl-icon[name="cpu"]')).not.toBeNull();
     });
@@ -208,20 +225,24 @@ describe('scion-page-project-detail agent badges', () => {
       localStorage.setItem('scion-view-project-agents', view);
       element = await createComponent();
 
-      const container = containerFor(element, 'a1');
-      const badges = container!.querySelector('scion-agent-badges') as
+      const typeEl = typeFor(element, 'a1') as
         | (HTMLElement & { updateComplete: Promise<unknown> })
         | null;
-      expect(badges).not.toBeNull();
-      await badges!.updateComplete;
-      expect(badges!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
-      expect(badges!.shadowRoot?.querySelector('.size')).toBeNull();
+      expect(typeEl).not.toBeNull();
+      await typeEl!.updateComplete;
+      expect(typeEl!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(typeEl!.shadowRoot?.querySelector('.size')).toBeNull();
 
       setBadges('off', 'on');
       await (element as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-      await badges!.updateComplete;
-      expect(badges!.shadowRoot?.querySelector('img.mark')).toBeNull();
-      expect(badges!.shadowRoot?.querySelector('.size')?.textContent).toBe('S');
+      await typeEl!.updateComplete;
+      expect(typeEl!.shadowRoot?.querySelector('img.mark')).toBeNull();
+      expect(typeEl!.shadowRoot?.querySelector('.size')?.textContent).toBe('S');
+      if (view === 'grid') {
+        expect(typeEl!.shadowRoot?.querySelector('sl-icon[name="code-square"]')).not.toBeNull();
+      } else {
+        expect(typeEl!.shadowRoot?.querySelector('sl-icon[name="code-square"]')).toBeNull();
+      }
     });
   }
 

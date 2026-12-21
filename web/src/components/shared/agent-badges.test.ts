@@ -16,7 +16,12 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import { render } from 'lit';
-import { agentBadges, type ScionAgentBadges } from './agent-badges.js';
+import {
+  agentBadges,
+  agentType,
+  type ScionAgentBadges,
+  type ScionAgentType,
+} from './agent-badges.js';
 import { applyBranding } from '../../client/branding.js';
 import type { Agent } from '../../shared/types.js';
 
@@ -54,6 +59,7 @@ const label = (el: HTMLElement): string =>
 describe('scion-agent-badges', () => {
   afterEach(() => {
     document.body.querySelectorAll('scion-agent-badges').forEach((n) => n.remove());
+    document.body.querySelectorAll('scion-agent-type').forEach((n) => n.remove());
     document.body.querySelectorAll('div[data-host]').forEach((n) => n.remove());
     applyBranding(null);
   });
@@ -107,7 +113,7 @@ describe('scion-agent-badges', () => {
     expect(noSize.shadowRoot!.querySelector('.badges')).toBeNull();
 
     const multiVendor = await mount({ vendor: 'opencode', size: 'large' });
-    expect(multiVendor.shadowRoot!.querySelector('.badges')).toBeNull();
+    expect(chip(multiVendor)?.textContent).toBe('L');
   });
 
   describe('setting on', () => {
@@ -140,13 +146,13 @@ describe('scion-agent-badges', () => {
       expect(label(el)).toBe('Harness vendor: OpenAI');
     });
 
-    it('shows only the harness mark for a multi-vendor harness, even with a size', async () => {
+    it('shows both the harness mark and size chip for a multi-vendor harness when size is present', async () => {
       on();
       const el = await mount({ vendor: 'opencode', size: 'large' });
       expect(markFile(el)).toBe('opencode');
       expect(mark(el)?.getAttribute('alt')).toBe('OpenCode');
-      expect(chip(el)).toBeNull();
-      expect(label(el)).toBe('Harness: OpenCode');
+      expect(chip(el)?.textContent).toBe('L');
+      expect(label(el)).toBe('Harness: OpenCode\nConfigured model size: Large');
     });
 
     it('shows the neutral unknown mark, named by the raw vendor, for a vendor the map lacks', async () => {
@@ -231,5 +237,131 @@ describe('scion-agent-badges', () => {
       expect(el.shadowRoot!.querySelector('svg')).toBeNull();
       expect(chip(el)?.textContent).toBe('S');
     });
+  });
+});
+
+async function mountType(
+  props: Partial<Pick<ScionAgentType, 'vendor' | 'size' | 'harness' | 'template' | 'fallbackIcon'>>
+): Promise<ScionAgentType> {
+  const el = document.createElement('scion-agent-type');
+  Object.assign(el, props);
+  document.body.appendChild(el);
+  await el.updateComplete;
+  return el;
+}
+
+describe('scion-agent-type', () => {
+  afterEach(() => {
+    document.body.querySelectorAll('scion-agent-type').forEach((n) => n.remove());
+    document.body.querySelectorAll('div[data-host]').forEach((n) => n.remove());
+    applyBranding(null);
+  });
+
+  it('renders [harness] [template] [model] across all 4 toggle states without stray gaps', async () => {
+    const el = await mountType({
+      vendor: 'anthropic',
+      size: 'auto',
+      harness: 'claude',
+      template: 'developer',
+    });
+
+    // Both off: plain template, no mark, no chip, no fallback icon
+    expect(mark(el)).toBeNull();
+    expect(el.shadowRoot!.querySelector('sl-icon')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('developer');
+    expect(chip(el)).toBeNull();
+
+    // Both on: mark + template + chip
+    setBadges('on', 'on');
+    await el.updateComplete;
+    expect(markFile(el)).toBe('anthropic');
+    expect(mark(el)?.getAttribute('title')).toBe('Harness: Claude (Anthropic)');
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('developer');
+    expect(chip(el)?.textContent).toBe('Auto');
+    expect(chip(el)?.getAttribute('title')).toBe('Configured model size: Auto');
+
+    // Harness only: mark + template, no chip element
+    setBadges('on', 'off');
+    await el.updateComplete;
+    expect(markFile(el)).toBe('anthropic');
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('developer');
+    expect(chip(el)).toBeNull();
+
+    // Model only: template + chip, no mark element
+    setBadges('off', 'on');
+    await el.updateComplete;
+    expect(mark(el)).toBeNull();
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('developer');
+    expect(chip(el)?.textContent).toBe('Auto');
+  });
+
+  it('shows code-square fallback icon when fallbackIcon is true and harness badge is off', async () => {
+    setBadges('off', 'on');
+    const el = await mountType({
+      vendor: 'google',
+      size: 'large',
+      harness: 'gemini-cli',
+      template: 'reviewer',
+      fallbackIcon: true,
+    });
+    expect(mark(el)).toBeNull();
+    expect(el.shadowRoot!.querySelector('sl-icon[name="code-square"]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('reviewer');
+    expect(chip(el)?.textContent).toBe('L');
+
+    // Turning harness badge on replaces the fallback icon with the harness mark
+    setBadges('on', 'on');
+    await el.updateComplete;
+    expect(markFile(el)).toBe('google');
+    expect(el.shadowRoot!.querySelector('sl-icon[name="code-square"]')).toBeNull();
+  });
+
+  it('omits the size chip when modelSize is empty (explicit concrete model ID)', async () => {
+    setBadges('on', 'on');
+    const el = await mountType({
+      vendor: 'anthropic',
+      size: '',
+      harness: 'claude',
+      template: 'developer',
+    });
+    expect(markFile(el)).toBe('anthropic');
+    expect(el.shadowRoot!.querySelector('.template')?.textContent).toBe('developer');
+    expect(chip(el)).toBeNull();
+  });
+
+  it('shows size chip for multi-vendor harnesses when modelSize is present', async () => {
+    setBadges('on', 'on');
+    const el = await mountType({
+      vendor: 'copilot',
+      size: 'auto',
+      harness: 'copilot',
+      template: 'default',
+    });
+    expect(markFile(el)).toBe('copilot');
+    expect(chip(el)?.textContent).toBe('Auto');
+  });
+
+  it('agentType() binds agent fields and fallbackIcon option', async () => {
+    setBadges('on', 'on');
+    const host = document.createElement('div');
+    host.dataset.host = '';
+    document.body.appendChild(host);
+    const row = {
+      id: 'a1',
+      template: 'backend',
+      harnessVendor: 'openai',
+      modelSize: 'medium',
+      appliedConfig: { harness: 'codex' },
+    } as unknown as Agent;
+    render(agentType(row, { fallbackIcon: true }), host);
+    const el = host.querySelector('scion-agent-type')!;
+    await el.updateComplete;
+    expect(el.vendor).toBe('openai');
+    expect(el.size).toBe('medium');
+    expect(el.harness).toBe('codex');
+    expect(el.template).toBe('backend');
+    expect(el.fallbackIcon).toBe(true);
+    expect(markFile(el)).toBe('openai');
+    expect(chip(el)?.textContent).toBe('M');
   });
 });

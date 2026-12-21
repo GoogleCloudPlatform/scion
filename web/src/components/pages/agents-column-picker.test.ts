@@ -140,7 +140,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     expect(headerLabels(el)).toEqual([
       'Name',
       'Project',
-      'Template',
+      'Type',
       'Status',
       'Traits',
       'Updated',
@@ -203,7 +203,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     expect(headerLabels(el)).toEqual([
       'Name',
       'Project',
-      'Template',
+      'Type',
       'Status',
       'Traits',
       'Updated',
@@ -247,7 +247,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     expect(headerLabels(el)).toEqual([
       'Name',
       'Project',
-      'Template',
+      'Type',
       'Status',
       'Traits',
       'Updated',
@@ -263,7 +263,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     );
     const el = await mountAgentsPage();
 
-    expect(headerLabels(el)).toEqual(['Name', 'Project', 'Template', 'Status', 'Task', 'Actions']);
+    expect(headerLabels(el)).toEqual(['Name', 'Project', 'Type', 'Status', 'Task', 'Actions']);
     expect(el.shadowRoot!.querySelector('[data-testid="traits-col-header"]')).toBeNull();
     expect(el.shadowRoot!.querySelector('[data-testid="traits-cell"]')).toBeNull();
   });

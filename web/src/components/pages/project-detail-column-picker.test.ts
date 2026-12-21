@@ -162,7 +162,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     const trigger = el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent?.trim()).toBe('Columns');
-    expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
+    expect(headerLabels(el)).toEqual(['Name', 'Type', 'Status', 'Updated', 'Actions']);
     expect(el.shadowRoot!.querySelectorAll('.agent-table-container table tbody tr td').length).toBe(
       5
     );
@@ -204,7 +204,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
 
     expect(headerLabels(el)).toEqual([
       'Name',
-      'Template',
+      'Type',
       'Broker',
       'Status',
       'Updated',
@@ -264,7 +264,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
       })
     );
     await el.updateComplete;
-    expect(headerLabels(el)).toEqual(['Name', 'Template', 'Status', 'Updated', 'Actions']);
+    expect(headerLabels(el)).toEqual(['Name', 'Type', 'Status', 'Updated', 'Actions']);
     expect(localStorage.getItem(PROJECT_AGENT_COLUMNS_STORAGE_KEY)).toBeNull();
   });
 

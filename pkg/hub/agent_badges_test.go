@@ -62,7 +62,9 @@ func TestAgentBadges_ModelSizeCapturedBeforeAliasResolution(t *testing.T) {
 }
 
 // TestAgentBadges_NoSizeForExplicitIDOrNoModel pins that an explicit model
-// ID, or no model at all, records no size.
+// ID records no size, while no explicit model on a built-in harness stamps
+// the harness's default model alias ("auto") and an unresolved harness
+// records no size.
 func TestAgentBadges_NoSizeForExplicitIDOrNoModel(t *testing.T) {
 	f := newTiersFixture(t, tiersCapable)
 	agent := f.newAgent(t, t.Context(), "size-explicit", &api.ScionConfig{Harness: "claude", Model: "claude-opus-4-8"})
@@ -70,7 +72,7 @@ func TestAgentBadges_NoSizeForExplicitIDOrNoModel(t *testing.T) {
 	assert.Equal(t, "claude-opus-4-8", agent.AppliedConfig.Model)
 
 	agent = f.newAgent(t, t.Context(), "size-none", &api.ScionConfig{Harness: "claude"})
-	assert.Empty(t, agent.AppliedConfig.ModelSize)
+	assert.Equal(t, "auto", agent.AppliedConfig.ModelSize)
 	assert.Empty(t, agent.AppliedConfig.Model)
 
 	agent = f.newAgent(t, t.Context(), "size-nil-config", nil)
@@ -94,7 +96,7 @@ func TestAgentBadges_ModelSizeFollowsModelPrecedence(t *testing.T) {
 		{name: "project ID beats template alias", project: "claude-opus-4-8", snapshot: "large", want: ""},
 		{name: "template ID beats hub alias", snapshot: "claude-opus-4-8", hub: "large", want: ""},
 		{name: "project alias beats template ID", project: "small", snapshot: "claude-opus-4-8", want: "small"},
-		{name: "no layer sets a model", want: ""},
+		{name: "no layer sets a model", want: "auto"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,13 +206,14 @@ func newBadgeFixture(t *testing.T) *badgeFixture {
 	}
 	add("badge-stamped", &store.AgentAppliedConfig{Harness: "codex", ModelSize: "medium"}, harness.VendorOpenAI, "medium")
 	add("badge-inline", &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "opencode"}, ModelSize: "extra-large"}, "opencode", "extra-large")
+	add("badge-explicit-model", &store.AgentAppliedConfig{Harness: "claude", Model: "claude-opus-4-8"}, harness.VendorAnthropic, "")
 	add("badge-custom", &store.AgentAppliedConfig{Harness: "my-harness"}, "", "")
 	add("badge-none", &store.AgentAppliedConfig{}, "", "")
 	for _, id := range []string{"badge-legacy-1", "badge-legacy-2", "badge-legacy-3", "badge-legacy-4"} {
-		add(id, &store.AgentAppliedConfig{HarnessConfig: "team-default"}, harness.VendorGoogle, "")
+		add(id, &store.AgentAppliedConfig{HarnessConfig: "team-default"}, harness.VendorGoogle, "auto")
 	}
 	for _, id := range []string{"badge-other-legacy-1", "badge-other-legacy-2"} {
-		addIn(other, id, &store.AgentAppliedConfig{HarnessConfig: "team-default"}, harness.VendorGoogle, "")
+		addIn(other, id, &store.AgentAppliedConfig{HarnessConfig: "team-default"}, harness.VendorGoogle, "auto")
 	}
 
 	f.counter = counter
@@ -326,7 +329,7 @@ func TestAgentBadges_AgentJWTListCarriesBadges(t *testing.T) {
 		want [2]string
 	}{
 		"badge-jwt-stamped": {&store.AgentAppliedConfig{Harness: "claude", ModelSize: "large"}, [2]string{harness.VendorAnthropic, "large"}},
-		"badge-jwt-legacy":  {&store.AgentAppliedConfig{HarnessConfig: "team-default"}, [2]string{harness.VendorGoogle, ""}},
+		"badge-jwt-legacy":  {&store.AgentAppliedConfig{HarnessConfig: "team-default"}, [2]string{harness.VendorGoogle, "auto"}},
 	} {
 		a := &store.Agent{
 			ID: tid(slug), Slug: slug, Name: slug, ProjectID: f.project.ID,
