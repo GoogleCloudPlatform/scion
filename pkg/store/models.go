@@ -2076,6 +2076,10 @@ type HarnessConfig struct {
 	ManagedBy string `json:"managedBy,omitempty"` // "app" when owned by a bound Scion Application; "" otherwise
 	AppSlug   string `json:"appSlug,omitempty"`   // Original app slug when renamed at install
 
+	// Package-supplied badge logo (global scope only, derived on commit).
+	BadgeLogoPath    string `json:"badgeLogoPath,omitempty"`
+	BadgeLogoDataURI string `json:"-"`
+
 	// Timestamps
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`

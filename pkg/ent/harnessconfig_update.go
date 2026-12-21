@@ -492,6 +492,46 @@ func (_u *HarnessConfigUpdate) ClearAppSlug() *HarnessConfigUpdate {
 	return _u
 }
 
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (_u *HarnessConfigUpdate) SetBadgeLogoPath(v string) *HarnessConfigUpdate {
+	_u.mutation.SetBadgeLogoPath(v)
+	return _u
+}
+
+// SetNillableBadgeLogoPath sets the "badge_logo_path" field if the given value is not nil.
+func (_u *HarnessConfigUpdate) SetNillableBadgeLogoPath(v *string) *HarnessConfigUpdate {
+	if v != nil {
+		_u.SetBadgeLogoPath(*v)
+	}
+	return _u
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (_u *HarnessConfigUpdate) ClearBadgeLogoPath() *HarnessConfigUpdate {
+	_u.mutation.ClearBadgeLogoPath()
+	return _u
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (_u *HarnessConfigUpdate) SetBadgeLogoDataURI(v string) *HarnessConfigUpdate {
+	_u.mutation.SetBadgeLogoDataURI(v)
+	return _u
+}
+
+// SetNillableBadgeLogoDataURI sets the "badge_logo_data_uri" field if the given value is not nil.
+func (_u *HarnessConfigUpdate) SetNillableBadgeLogoDataURI(v *string) *HarnessConfigUpdate {
+	if v != nil {
+		_u.SetBadgeLogoDataURI(*v)
+	}
+	return _u
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (_u *HarnessConfigUpdate) ClearBadgeLogoDataURI() *HarnessConfigUpdate {
+	_u.mutation.ClearBadgeLogoDataURI()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *HarnessConfigUpdate) SetUpdated(v time.Time) *HarnessConfigUpdate {
 	_u.mutation.SetUpdated(v)
@@ -712,6 +752,18 @@ func (_u *HarnessConfigUpdate) sqlSave(ctx context.Context) (_node int, err erro
 	}
 	if _u.mutation.AppSlugCleared() {
 		_spec.ClearField(harnessconfig.FieldAppSlug, field.TypeString)
+	}
+	if value, ok := _u.mutation.BadgeLogoPath(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoPath, field.TypeString, value)
+	}
+	if _u.mutation.BadgeLogoPathCleared() {
+		_spec.ClearField(harnessconfig.FieldBadgeLogoPath, field.TypeString)
+	}
+	if value, ok := _u.mutation.BadgeLogoDataURI(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoDataURI, field.TypeString, value)
+	}
+	if _u.mutation.BadgeLogoDataURICleared() {
+		_spec.ClearField(harnessconfig.FieldBadgeLogoDataURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(harnessconfig.FieldUpdated, field.TypeTime, value)
@@ -1200,6 +1252,46 @@ func (_u *HarnessConfigUpdateOne) ClearAppSlug() *HarnessConfigUpdateOne {
 	return _u
 }
 
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (_u *HarnessConfigUpdateOne) SetBadgeLogoPath(v string) *HarnessConfigUpdateOne {
+	_u.mutation.SetBadgeLogoPath(v)
+	return _u
+}
+
+// SetNillableBadgeLogoPath sets the "badge_logo_path" field if the given value is not nil.
+func (_u *HarnessConfigUpdateOne) SetNillableBadgeLogoPath(v *string) *HarnessConfigUpdateOne {
+	if v != nil {
+		_u.SetBadgeLogoPath(*v)
+	}
+	return _u
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (_u *HarnessConfigUpdateOne) ClearBadgeLogoPath() *HarnessConfigUpdateOne {
+	_u.mutation.ClearBadgeLogoPath()
+	return _u
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (_u *HarnessConfigUpdateOne) SetBadgeLogoDataURI(v string) *HarnessConfigUpdateOne {
+	_u.mutation.SetBadgeLogoDataURI(v)
+	return _u
+}
+
+// SetNillableBadgeLogoDataURI sets the "badge_logo_data_uri" field if the given value is not nil.
+func (_u *HarnessConfigUpdateOne) SetNillableBadgeLogoDataURI(v *string) *HarnessConfigUpdateOne {
+	if v != nil {
+		_u.SetBadgeLogoDataURI(*v)
+	}
+	return _u
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (_u *HarnessConfigUpdateOne) ClearBadgeLogoDataURI() *HarnessConfigUpdateOne {
+	_u.mutation.ClearBadgeLogoDataURI()
+	return _u
+}
+
 // SetUpdated sets the "updated" field.
 func (_u *HarnessConfigUpdateOne) SetUpdated(v time.Time) *HarnessConfigUpdateOne {
 	_u.mutation.SetUpdated(v)
@@ -1450,6 +1542,18 @@ func (_u *HarnessConfigUpdateOne) sqlSave(ctx context.Context) (_node *HarnessCo
 	}
 	if _u.mutation.AppSlugCleared() {
 		_spec.ClearField(harnessconfig.FieldAppSlug, field.TypeString)
+	}
+	if value, ok := _u.mutation.BadgeLogoPath(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoPath, field.TypeString, value)
+	}
+	if _u.mutation.BadgeLogoPathCleared() {
+		_spec.ClearField(harnessconfig.FieldBadgeLogoPath, field.TypeString)
+	}
+	if value, ok := _u.mutation.BadgeLogoDataURI(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoDataURI, field.TypeString, value)
+	}
+	if _u.mutation.BadgeLogoDataURICleared() {
+		_spec.ClearField(harnessconfig.FieldBadgeLogoDataURI, field.TypeString)
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(harnessconfig.FieldUpdated, field.TypeTime, value)

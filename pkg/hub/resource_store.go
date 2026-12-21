@@ -955,6 +955,20 @@ type harnessConfigPersistence struct {
 	// config.yaml before collection (the import's directory scan). CheckDir
 	// then requires the collected config.yaml to carry the same name.
 	nameFromConfig bool
+	// logoBudget, when set, bounds cumulative logo normalisation work across
+	// a single bulk bootstrap or remote import request.
+	logoBudget *importLogoBudget
+}
+
+// newHarnessConfigStoreWithBudget returns a ResourceStore for harness configs
+// that shares budget across all configs in one bulk import/bootstrap request.
+func newHarnessConfigStoreWithBudget(s *Server, harness string, budget *importLogoBudget) *ResourceStore {
+	return &ResourceStore{
+		srv:             s,
+		pers:            &harnessConfigPersistence{s: s, harness: harness, logoBudget: budget},
+		hubID:           s.HubID(),
+		excludePatterns: config.HarnessConfigTransientPatterns,
+	}
 }
 
 func (p *harnessConfigPersistence) Kind() storage.ResourceKind {
@@ -1036,6 +1050,7 @@ func (p *harnessConfigPersistence) Update(ctx context.Context, rec *ResourceReco
 		written:         p.written,
 		sourceCommit:    rec.SourceCommit,
 		setSourceCommit: true,
+		logoBudget:      p.logoBudget,
 	}
 
 	work := *hc
@@ -1085,6 +1100,7 @@ func (p *harnessConfigPersistence) OnHashMatch(ctx context.Context, rec *Resourc
 		collected:       cd,
 		sourceCommit:    rec.SourceCommit,
 		setSourceCommit: true,
+		logoBudget:      p.logoBudget,
 	}
 	work := *hc
 	err := p.s.commitHarnessConfigFiles(ctx, &work, work.Files, opts)

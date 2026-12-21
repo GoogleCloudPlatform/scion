@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -184,6 +185,137 @@ func (s *Server) ResolvedBranding() *config.ResolvedBranding {
 	return config.DefaultResolvedBranding()
 }
 
+// packageHarnessIconDefault holds a validated package-supplied default badge
+// logo derived from an active global harness_configs row.
+type packageHarnessIconDefault struct {
+	DataURI    string
+	ServingURL string
+	ConfigID   string
+	ConfigName string
+	ConfigSlug string
+	LogoPath   string
+}
+
+const packageHarnessIconRefreshInterval = 30 * time.Second
+
+// isBuiltinHarnessKey reports whether key is a built-in harness identifier
+// whose hub-wide badge cannot be hijacked by a non-canonical global config
+// variant (slug != key).
+func isBuiltinHarnessKey(key string) bool {
+	return harness.Vendor(key) != "" || key == "generic" || key == "shell"
+}
+
+// packageHarnessIconURIMapLocked builds the key -> data URI map from
+// s.packageHarnessIcons. Callers hold s.mu.
+func packageHarnessIconURIMapLocked(s *Server) map[string]string {
+	if len(s.packageHarnessIcons) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(s.packageHarnessIcons))
+	for k, v := range s.packageHarnessIcons {
+		out[k] = v.DataURI
+	}
+	return out
+}
+
+// refreshPackageHarnessIcons reloads active global harness configs from the
+// store, computes the deterministic package-supplied badge defaults, and
+// re-resolves s.resolvedBranding if anything changed.
+func refreshPackageHarnessIcons(s *Server, ctx context.Context) {
+	if s == nil || s.store == nil {
+		return
+	}
+	res, err := s.store.ListHarnessConfigs(ctx, store.HarnessConfigFilter{
+		Scope:  store.HarnessConfigScopeGlobal,
+		Status: store.HarnessConfigStatusActive,
+	}, store.ListOptions{Limit: 1000})
+	if err != nil {
+		logging.Subsystem("hub.settings").Warn("failed to refresh package harness badge defaults", "error", err)
+		return
+	}
+
+	byKey := make(map[string][]store.HarnessConfig)
+	for _, hc := range res.Items {
+		if hc.BadgeLogoDataURI == "" {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(hc.Harness))
+		if !config.IsValidBrandHarnessKey(key) {
+			continue
+		}
+		if isBuiltinHarnessKey(key) && hc.Slug != key {
+			continue
+		}
+		byKey[key] = append(byKey[key], hc)
+	}
+
+	next := make(map[string]packageHarnessIconDefault, len(byKey))
+	for key, candidates := range byKey {
+		sort.Slice(candidates, func(i, j int) bool {
+			iCanon := candidates[i].Slug == key
+			jCanon := candidates[j].Slug == key
+			if iCanon != jCanon {
+				return iCanon
+			}
+			if candidates[i].Slug != candidates[j].Slug {
+				return candidates[i].Slug < candidates[j].Slug
+			}
+			return candidates[i].ID < candidates[j].ID
+		})
+		if len(candidates) > 1 {
+			slugs := make([]string, len(candidates))
+			ids := make([]string, len(candidates))
+			for i, c := range candidates {
+				slugs[i] = c.Slug
+				ids[i] = c.ID
+			}
+			logging.Subsystem("hub.settings").Warn("multiple global harness configs supply a badge logo for the same harness key; selecting deterministic winner",
+				"harness_key", key, "winner_slug", candidates[0].Slug, "winner_id", candidates[0].ID,
+				"colliding_slugs", slugs, "colliding_ids", ids)
+		}
+		winner := candidates[0]
+		u, _, _, _, infoErr := config.BrandHarnessDataURIInfo(winner.BadgeLogoDataURI, key)
+		if infoErr != nil {
+			logging.Subsystem("hub.settings").Warn("skipping invalid stored package harness badge default",
+				"harness_key", key, "config_id", winner.ID, "error", infoErr)
+			continue
+		}
+		next[key] = packageHarnessIconDefault{
+			DataURI:    winner.BadgeLogoDataURI,
+			ServingURL: u,
+			ConfigID:   winner.ID,
+			ConfigName: winner.Name,
+			ConfigSlug: winner.Slug,
+			LogoPath:   winner.BadgeLogoPath,
+		}
+	}
+	if len(next) == 0 {
+		next = nil
+	}
+
+	s.mu.Lock()
+	if !reflect.DeepEqual(s.packageHarnessIcons, next) {
+		s.packageHarnessIcons = next
+		s.applyBrandingLocked(s.config.Branding)
+	}
+	s.mu.Unlock()
+}
+
+// runPackageHarnessIconRefreshLoop periodically refreshes package-supplied
+// global harness badge defaults so multi-replica hubs stay consistent.
+func runPackageHarnessIconRefreshLoop(s *Server, ctx context.Context) {
+	ticker := time.NewTicker(packageHarnessIconRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refreshPackageHarnessIcons(s, ctx)
+		}
+	}
+}
+
 // applyBrandingLocked resolves next and updates s.config.Branding and
 // s.resolvedBranding, returning true when the effective branding config
 // changed. Malformed configs log a warning and fall back to stock Scion
@@ -192,7 +324,7 @@ func (s *Server) applyBrandingLocked(next *config.BrandingConfig) bool {
 	cloned := next.Clone()
 	changed := !reflect.DeepEqual(s.config.Branding, cloned)
 	s.config.Branding = cloned
-	resolved, errs := config.ResolveBranding(cloned)
+	resolved, errs := config.ResolveBrandingWithDefaults(cloned, packageHarnessIconURIMapLocked(s))
 	if len(errs) > 0 {
 		logging.Subsystem("hub.settings").Warn("invalid server.hub.branding configuration; falling back to default Scion branding",
 			"errors", errs)

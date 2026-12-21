@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -628,7 +629,7 @@ func (r *ResolvedBranding) buildPublicBranding(includeHarnessIcons bool) *Public
 // ValidateBranding validates cfg against all text, asset URI, SVG safety, byte
 // budget, hex syntax, and WCAG 2.1 AA contrast rules.
 func ValidateBranding(cfg *BrandingConfig) []ValidationError {
-	_, errs := resolveBrandingInternal(cfg)
+	_, errs := resolveBrandingInternal(cfg, nil)
 	return errs
 }
 
@@ -636,7 +637,23 @@ func ValidateBranding(cfg *BrandingConfig) []ValidationError {
 // cfg is invalid (e.g. hand-edited YAML or corrupted DB row), it returns
 // DefaultResolvedBranding() with Malformed=true alongside the validation errors.
 func ResolveBranding(cfg *BrandingConfig) (*ResolvedBranding, []ValidationError) {
-	resolved, errs := resolveBrandingInternal(cfg)
+	return ResolveBrandingWithDefaults(cfg, nil)
+}
+
+// ResolveBrandingWithDefaults resolves cfg into an immutable ResolvedBranding
+// snapshot and merges package-supplied global harness badge defaults
+// (packageHarnessIcons, keyed by harness identifier -> normalised data: URI)
+// underneath any explicit admin overrides in cfg.HarnessIcons.
+//
+// Precedence and budget rules:
+//  1. Explicit admin overrides in cfg.HarnessIcons are resolved first and
+//     always win; they are never displaced by package defaults.
+//  2. Package defaults are merged in sorted key order, skipping keys already
+//     present in cfg.HarnessIcons, skipping invalid entries with a warning (a
+//     corrupt package row never breaks admin branding resolution), and
+//     stopping when MaxBrandHarnessIcons or MaxBrandTotalBytes is reached.
+func ResolveBrandingWithDefaults(cfg *BrandingConfig, packageHarnessIcons map[string]string) (*ResolvedBranding, []ValidationError) {
+	resolved, errs := resolveBrandingInternal(cfg, packageHarnessIcons)
 	if len(errs) > 0 {
 		fallback := DefaultResolvedBranding()
 		fallback.Malformed = true
@@ -645,9 +662,12 @@ func ResolveBranding(cfg *BrandingConfig) (*ResolvedBranding, []ValidationError)
 	return resolved, nil
 }
 
-func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []ValidationError) {
-	if cfg == nil || cfg.IsZero() {
+func resolveBrandingInternal(cfg *BrandingConfig, packageHarnessIcons map[string]string) (*ResolvedBranding, []ValidationError) {
+	if (cfg == nil || cfg.IsZero()) && len(packageHarnessIcons) == 0 {
 		return DefaultResolvedBranding(), nil
+	}
+	if cfg == nil {
+		cfg = &BrandingConfig{}
 	}
 
 	var errs []ValidationError
@@ -917,6 +937,54 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		}
 	}
 
+	// 2c. Merge global package-supplied harness badge defaults underneath
+	// explicit admin overrides, respecting MaxBrandHarnessIcons and
+	// MaxBrandTotalBytes. Invalid package rows warn and are skipped so they
+	// never break admin branding resolution.
+	if len(packageHarnessIcons) > 0 && len(errs) == 0 {
+		pkgKeys := make([]string, 0, len(packageHarnessIcons))
+		for k := range packageHarnessIcons {
+			pkgKeys = append(pkgKeys, k)
+		}
+		sort.Strings(pkgKeys)
+		for _, k := range pkgKeys {
+			if _, overridden := harnessIcons[k]; overridden {
+				continue
+			}
+			if !IsValidBrandHarnessKey(k) {
+				slog.Warn("branding: skipping package harness badge default with invalid key", "key", k)
+				continue
+			}
+			raw := packageHarnessIcons[k]
+			if len(raw) < 5 || !strings.EqualFold(raw[:5], "data:") || hasControlOrSpace(raw) {
+				slog.Warn("branding: skipping package harness badge default with invalid data URI", "key", k)
+				continue
+			}
+			u, _, asset, err := parseBrandHarnessDataURI(raw, k)
+			if err != nil {
+				slog.Warn("branding: skipping invalid package harness badge default", "key", k, "error", err)
+				continue
+			}
+			if len(harnessIcons) >= MaxBrandHarnessIcons {
+				slog.Warn("branding: package harness badge defaults hit max icon count; skipping remaining defaults",
+					"key", k, "max_icons", MaxBrandHarnessIcons)
+				break
+			}
+			if totalAssetBytes+len(asset.Data) > MaxBrandTotalBytes {
+				slog.Warn("branding: package harness badge default exceeds total branding byte budget; skipping",
+					"key", k, "asset_bytes", len(asset.Data), "used_bytes", totalAssetBytes, "max_bytes", MaxBrandTotalBytes)
+				continue
+			}
+			if harnessIcons == nil {
+				harnessIcons = make(map[string]string)
+				harnessAssets = make(map[string]ResolvedBrandAsset)
+			}
+			totalAssetBytes += len(asset.Data)
+			harnessIcons[k] = u
+			harnessAssets[k] = *asset
+		}
+	}
+
 	// 3. Palette & WCAG 2.1 AA contrast validation
 	scales, light, dark, hasCustomPalette, paletteErrs := resolveAndValidatePalette(cfg)
 	errs = append(errs, paletteErrs...)
@@ -1178,6 +1246,23 @@ func parseBrandHarnessDataURI(raw, harnessKey string) (resolvedURL, mediaType st
 	parsed.Slot = harnessKey
 	parsed.URL = u
 	return u, mt, parsed, nil
+}
+
+// BrandHarnessDataURIInfo validates a base64 data: URI for a custom harness
+// badge icon and returns its serving URL, media type, decoded byte length, and
+// 8-char SHA-256 tag.
+func BrandHarnessDataURIInfo(raw, harnessKey string) (resolvedURL, mediaType string, decodedBytes int, sha8 string, err error) {
+	if !IsValidBrandHarnessKey(harnessKey) {
+		return "", "", 0, "", fmt.Errorf("invalid harness icon key %q", harnessKey)
+	}
+	if len(raw) < 5 || !strings.EqualFold(raw[:5], "data:") || hasControlOrSpace(raw) {
+		return "", "", 0, "", errors.New("custom harness icon must be a base64 data:image URI without whitespace or control characters")
+	}
+	u, mt, asset, err := parseBrandHarnessDataURI(raw, harnessKey)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return u, mt, len(asset.Data), asset.SHA8, nil
 }
 
 func parseBrandDataURI(raw, slot string, pngOnly bool) (resolvedURL, mediaType string, asset *ResolvedBrandAsset, err error) {

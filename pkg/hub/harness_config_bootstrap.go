@@ -73,6 +73,7 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 	}
 
 	imported, updated := 0, 0
+	logoBudget := newImportLogoBudget()
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -110,7 +111,7 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 					"config", name)
 				continue
 			}
-			importedHash, err := s.bootstrapSingleHarnessConfig(ctx, name, dirPath, hcDir, store.HarnessConfigScopeGlobal, "")
+			_, importedHash, err := newHarnessConfigStoreWithBudget(s, hcDir.Config.Harness, logoBudget).Bootstrap(ctx, name, dirPath, store.HarnessConfigScopeGlobal, "", "", false)
 			if err != nil {
 				s.resourceLog.Warn("harness config bootstrap: failed to import config, skipping",
 					"config", name, "error", err)
@@ -128,7 +129,7 @@ func (s *Server) BootstrapHarnessConfigsFromDir(ctx context.Context, harnessConf
 				ledger.Mark(kind, slug)
 			}
 			oldHash := existing.ContentHash
-			changed, newHash, err := s.syncExistingHarnessConfig(ctx, existing, dirPath, hcDir, false)
+			changed, newHash, err := newHarnessConfigStoreWithBudget(s, hcDir.Config.Harness, logoBudget).Bootstrap(ctx, existing.Name, dirPath, existing.Scope, existing.ScopeID, "", false)
 			if err != nil {
 				s.resourceLog.Warn("harness config bootstrap: failed to sync config, skipping",
 					"config", name, "error", err)

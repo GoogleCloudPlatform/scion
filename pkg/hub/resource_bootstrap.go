@@ -201,6 +201,7 @@ func (s *Server) ArchiveObsoleteBundledHarnessConfigs(ctx context.Context) error
 
 	if archived > 0 {
 		s.resourceLog.Info("archived obsolete bundled harness-configs", "count", archived)
+		refreshPackageHarnessIcons(s, ctx)
 	}
 	return nil
 }

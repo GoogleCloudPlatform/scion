@@ -856,12 +856,18 @@ func (s *Server) cleanupUnselectedHarnessConfigs(ctx context.Context, selected [
 			slog.Warn("cleanupUnselectedHarnessConfigs: failed to list configs", "error", err)
 			return
 		}
+		deletedAny := false
 		for _, hc := range configs.Items {
 			if !selectedSet[hc.Name] {
 				if err := s.store.DeleteHarnessConfig(ctx, hc.ID); err != nil {
 					slog.Warn("cleanupUnselectedHarnessConfigs: failed to delete config", "name", hc.Name, "id", hc.ID, "error", err)
+				} else {
+					deletedAny = true
 				}
 			}
+		}
+		if deletedAny {
+			refreshPackageHarnessIcons(s, ctx)
 		}
 	}
 }

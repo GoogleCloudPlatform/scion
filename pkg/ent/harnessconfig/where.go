@@ -170,6 +170,16 @@ func AppSlug(v string) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldEQ(FieldAppSlug, v))
 }
 
+// BadgeLogoPath applies equality check predicate on the "badge_logo_path" field. It's identical to BadgeLogoPathEQ.
+func BadgeLogoPath(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoDataURI applies equality check predicate on the "badge_logo_data_uri" field. It's identical to BadgeLogoDataURIEQ.
+func BadgeLogoDataURI(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldBadgeLogoDataURI, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldEQ(FieldCreated, v))
@@ -1878,6 +1888,156 @@ func AppSlugEqualFold(v string) predicate.HarnessConfig {
 // AppSlugContainsFold applies the ContainsFold predicate on the "app_slug" field.
 func AppSlugContainsFold(v string) predicate.HarnessConfig {
 	return predicate.HarnessConfig(sql.FieldContainsFold(FieldAppSlug, v))
+}
+
+// BadgeLogoPathEQ applies the EQ predicate on the "badge_logo_path" field.
+func BadgeLogoPathEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathNEQ applies the NEQ predicate on the "badge_logo_path" field.
+func BadgeLogoPathNEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNEQ(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathIn applies the In predicate on the "badge_logo_path" field.
+func BadgeLogoPathIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIn(FieldBadgeLogoPath, vs...))
+}
+
+// BadgeLogoPathNotIn applies the NotIn predicate on the "badge_logo_path" field.
+func BadgeLogoPathNotIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotIn(FieldBadgeLogoPath, vs...))
+}
+
+// BadgeLogoPathGT applies the GT predicate on the "badge_logo_path" field.
+func BadgeLogoPathGT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGT(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathGTE applies the GTE predicate on the "badge_logo_path" field.
+func BadgeLogoPathGTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGTE(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathLT applies the LT predicate on the "badge_logo_path" field.
+func BadgeLogoPathLT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLT(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathLTE applies the LTE predicate on the "badge_logo_path" field.
+func BadgeLogoPathLTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLTE(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathContains applies the Contains predicate on the "badge_logo_path" field.
+func BadgeLogoPathContains(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContains(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathHasPrefix applies the HasPrefix predicate on the "badge_logo_path" field.
+func BadgeLogoPathHasPrefix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasPrefix(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathHasSuffix applies the HasSuffix predicate on the "badge_logo_path" field.
+func BadgeLogoPathHasSuffix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasSuffix(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathIsNil applies the IsNil predicate on the "badge_logo_path" field.
+func BadgeLogoPathIsNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIsNull(FieldBadgeLogoPath))
+}
+
+// BadgeLogoPathNotNil applies the NotNil predicate on the "badge_logo_path" field.
+func BadgeLogoPathNotNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotNull(FieldBadgeLogoPath))
+}
+
+// BadgeLogoPathEqualFold applies the EqualFold predicate on the "badge_logo_path" field.
+func BadgeLogoPathEqualFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEqualFold(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoPathContainsFold applies the ContainsFold predicate on the "badge_logo_path" field.
+func BadgeLogoPathContainsFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContainsFold(FieldBadgeLogoPath, v))
+}
+
+// BadgeLogoDataURIEQ applies the EQ predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEQ(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURINEQ applies the NEQ predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURINEQ(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNEQ(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIIn applies the In predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIn(FieldBadgeLogoDataURI, vs...))
+}
+
+// BadgeLogoDataURINotIn applies the NotIn predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURINotIn(vs ...string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotIn(FieldBadgeLogoDataURI, vs...))
+}
+
+// BadgeLogoDataURIGT applies the GT predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIGT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGT(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIGTE applies the GTE predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIGTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldGTE(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURILT applies the LT predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURILT(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLT(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURILTE applies the LTE predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURILTE(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldLTE(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIContains applies the Contains predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIContains(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContains(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIHasPrefix applies the HasPrefix predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIHasPrefix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasPrefix(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIHasSuffix applies the HasSuffix predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIHasSuffix(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldHasSuffix(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIIsNil applies the IsNil predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIIsNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldIsNull(FieldBadgeLogoDataURI))
+}
+
+// BadgeLogoDataURINotNil applies the NotNil predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURINotNil() predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldNotNull(FieldBadgeLogoDataURI))
+}
+
+// BadgeLogoDataURIEqualFold applies the EqualFold predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIEqualFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldEqualFold(FieldBadgeLogoDataURI, v))
+}
+
+// BadgeLogoDataURIContainsFold applies the ContainsFold predicate on the "badge_logo_data_uri" field.
+func BadgeLogoDataURIContainsFold(v string) predicate.HarnessConfig {
+	return predicate.HarnessConfig(sql.FieldContainsFold(FieldBadgeLogoDataURI, v))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

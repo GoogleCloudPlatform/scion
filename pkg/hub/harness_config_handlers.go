@@ -997,6 +997,9 @@ func (s *Server) deleteHarnessConfig(w http.ResponseWriter, r *http.Request, exi
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if existing.Scope == store.HarnessConfigScopeGlobal {
+		refreshPackageHarnessIcons(s, ctx)
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }

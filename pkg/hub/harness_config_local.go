@@ -58,6 +58,75 @@ func (e *notRegularLocalFile) Is(target error) bool {
 // collection that is larger than maxHarnessConfigFileSize.
 var errLocalHarnessConfigTooLarge = fmt.Errorf("larger than the %d-byte harness-config file limit", maxHarnessConfigFileSize)
 
+// errLocalHarnessConfigLogoTooLarge reports a harness-config logo file larger
+// than config.MaxBrandRawUploadBytes.
+var errLocalHarnessConfigLogoTooLarge = fmt.Errorf("larger than the %d-byte badge logo raw upload limit", config.MaxBrandRawUploadBytes)
+
+// readLocalHarnessConfigRootLogo reads a validated package-relative logo file
+// through root using transfer.OpenRegularFile and a bounded io.LimitReader.
+func readLocalHarnessConfigRootLogo(root *os.Root, canonicalPath string) ([]byte, error) {
+	f, _, err := transfer.OpenRegularFile(root, canonicalPath)
+	if errors.Is(err, transfer.ErrNotRegularFile) {
+		return nil, &notRegularLocalFile{name: canonicalPath}
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, config.MaxBrandRawUploadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > config.MaxBrandRawUploadBytes {
+		return nil, fmt.Errorf("%s: %w", canonicalPath, errLocalHarnessConfigLogoTooLarge)
+	}
+	return data, nil
+}
+
+// validateLocalHarnessConfigRootLogo validates any explicit config.yaml logo:
+// path or conventional root logo.* entry inside root, rejecting remote URLs,
+// path traversal, symlinks, non-regular files, and missing explicit targets.
+func validateLocalHarnessConfigRootLogo(root *os.Root, entry config.HarnessConfigEntry) error {
+	if entry.Logo != "" {
+		canonicalPath, _, err := config.ValidateHarnessConfigLogoPath(entry.Logo)
+		if err != nil {
+			return &harnessConfigLogoError{msg: err.Error()}
+		}
+		f, _, err := transfer.OpenRegularFile(root, canonicalPath)
+		if errors.Is(err, transfer.ErrNotRegularFile) {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q must be a regular file, not a symlink or special file", canonicalPath)}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q declared in config.yaml does not exist in package", canonicalPath)}
+		}
+		if err != nil {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q cannot be opened: %v", canonicalPath, err)}
+		}
+		_ = f.Close()
+		return nil
+	}
+
+	for _, name := range config.ConventionalHarnessConfigLogoPaths {
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q cannot be inspected: %v", name, err)}
+		}
+		if !info.Mode().IsRegular() {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q must be a regular file, not a symlink or special file", name)}
+		}
+		f, _, openErr := transfer.OpenRegularFile(root, name)
+		if openErr != nil {
+			return &harnessConfigLogoError{msg: fmt.Sprintf("harness-config logo %q must be a regular file: %v", name, openErr)}
+		}
+		_ = f.Close()
+		return nil
+	}
+	return nil
+}
+
 // readLocalHarnessConfigRootFile reads the top-level file name through root
 // with transfer.OpenRegularFile: Lstat, a non-blocking open (a FIFO swapped
 // in after the Lstat does not block), then fstat and SameFile on the opened
@@ -110,7 +179,14 @@ func loadLocalHarnessConfigDir(dir string) (*config.HarnessConfigDir, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	return config.LoadHarnessConfigFromFiles(filepath.Base(absPath), absPath, func(name string) ([]byte, error) {
+	hcDir, err := config.LoadHarnessConfigFromFiles(filepath.Base(absPath), absPath, func(name string) ([]byte, error) {
 		return readLocalHarnessConfigRootFile(root, name)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := validateLocalHarnessConfigRootLogo(root, hcDir.Config); err != nil {
+		return nil, err
+	}
+	return hcDir, nil
 }

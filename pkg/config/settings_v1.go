@@ -4026,6 +4026,7 @@ type V1RuntimeDefaultsConfig struct {
 type HarnessConfigEntry struct {
 	Name             string               `json:"name,omitempty" yaml:"name,omitempty" koanf:"name"`
 	Harness          string               `json:"harness" yaml:"harness" koanf:"harness"`
+	Logo             string               `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
 	Image            string               `json:"image,omitempty" yaml:"image,omitempty" koanf:"image"`
 	ImagePullPolicy  string               `json:"image_pull_policy,omitempty" yaml:"image_pull_policy,omitempty" koanf:"image_pull_policy"`
 	User             string               `json:"user,omitempty" yaml:"user,omitempty" koanf:"user"`
