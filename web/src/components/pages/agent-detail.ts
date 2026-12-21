@@ -192,6 +192,7 @@ import {
   getAgentPageCurrentAgent,
   setAgentPageCurrentAgent,
 } from '../../client/terminal-workspace-events.js';
+import { seedProjectNavContext, setActiveNavProject } from '../../client/project-nav-context.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
@@ -1294,6 +1295,9 @@ export class ScionPageAgentDetail extends LitElement {
     if (this.agentId && getAgentPageCurrentAgent()?.agentId === this.agentId) {
       setAgentPageCurrentAgent(null);
     }
+    if (this.agentNavPath) {
+      setActiveNavProject(this.agentNavPath, null);
+    }
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('projects-updated', this.boundOnProjectsUpdated);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
@@ -1430,6 +1434,10 @@ export class ScionPageAgentDetail extends LitElement {
     return null;
   }
 
+  private get agentNavPath(): string {
+    return this.agentId ? `/agents/${this.agentId}` : '';
+  }
+
   private get redirectTarget(): string {
     return this.projectNamed ? `/projects/${encodeURIComponent(this.projectNamed.id)}` : '/agents';
   }
@@ -1518,6 +1526,7 @@ export class ScionPageAgentDetail extends LitElement {
     if (sameObject) return;
     this.mergedProjectSource = updatedProject;
     this.project = { ...this.project, ...updatedProject };
+    seedProjectNavContext(this.project);
   }
 
   override willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -1728,9 +1737,14 @@ export class ScionPageAgentDetail extends LitElement {
       });
       if (this.project) {
         stateManager.seedProjects([this.project]);
+        seedProjectNavContext(this.project);
         dispatchPageTitle(this, this.agent.name, this.project.name || this.agent.projectId);
       } else {
         dispatchPageTitle(this, this.agent.name, 'Agents');
+      }
+      if (this.isConnected && this.agentId === agentId && this.agentNavPath) {
+        const navProjectId = this.project?.id || this.agent.projectId || null;
+        setActiveNavProject(this.agentNavPath, navProjectId);
       }
     } catch (err) {
       console.error('Failed to load agent:', err);

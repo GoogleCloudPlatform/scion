@@ -36,7 +36,9 @@ import {
 import {
   ensureProjectNavContext,
   ensureProjectNavDecisionsCount,
+  getActiveNavProject,
   getProjectNavContext,
+  normalizeNavPathname,
   PROJECT_NAV_CONTEXT_EVENT,
   subscribeProjectNavDecisions,
   type ProjectNavContext,
@@ -89,6 +91,8 @@ interface NavItem {
   badge?: () => string | null;
   /** True when active matching should require an exact pathname match. */
   exact?: boolean;
+  /** True when the item is active regardless of URL path (e.g. contextual project route). */
+  active?: boolean;
 }
 
 interface NavSection {
@@ -287,11 +291,15 @@ export class ScionNav extends LitElement {
   /** Unsubscribe handle for SSE decision count updates on the active project. */
   private unsubscribeProjectDecisions: (() => void) | null = null;
 
+  private get activeProjectId(): string | null {
+    return projectIdFromNavPath(this.currentPath) ?? getActiveNavProject(this.currentPath);
+  }
+
   private readonly onFeatureFlagsChanged = (): void => {
     if (isInboxDashboardEnabled()) {
       ensureInboxSummaryStarted(this.user?.id || undefined);
     }
-    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    const activeProjectId = this.activeProjectId;
     if (activeProjectId && decisionsEnabled()) {
       void ensureProjectNavDecisionsCount(activeProjectId, true);
     }
@@ -305,20 +313,36 @@ export class ScionNav extends LitElement {
   private readonly onProjectGitHubVisibility = (e: Event): void => {
     const detail = (e as CustomEvent<ProjectGitHubVisibilityDetail>).detail;
     if (!detail) return;
-    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    const activeProjectId = this.activeProjectId;
     if (activeProjectId && detail.projectId === activeProjectId) {
       this.githubNavProjectId = detail.visible ? activeProjectId : null;
     }
   };
 
   private readonly onProjectNavContextChanged = (e: Event): void => {
-    const detail = (e as CustomEvent<ProjectNavContext>).detail;
-    if (!detail) return;
-    const activeProjectId = projectIdFromNavPath(this.currentPath);
-    if (activeProjectId && detail.projectId === activeProjectId) {
-      this.projectNavContext = detail;
+    const detail = (e as CustomEvent<ProjectNavContext | null>).detail;
+    const activeProjectId = this.activeProjectId;
+    if (detail) {
+      if (activeProjectId && detail.projectId === activeProjectId) {
+        this.projectNavContext = detail;
+      }
+      return;
     }
+    this.syncActiveProjectPreview(activeProjectId);
+    this.syncProjectNavContext();
+    void this.checkProjectGitHubNav();
+    this.requestUpdate();
   };
+
+  private syncActiveProjectPreview(projectId: string | null): void {
+    if (projectId !== this.githubCheckProjectId) {
+      this.githubNavProjectId =
+        projectId && getProjectGitHubVisibility(projectId) ? projectId : null;
+    }
+    if (projectId !== this.projectNavCheckId) {
+      this.projectNavContext = projectId ? (getProjectNavContext(projectId) ?? null) : null;
+    }
+  }
 
   @state() private totals = stateManager.dashboardCounts;
   private readonly refreshTotals = (): void => {
@@ -364,14 +388,7 @@ export class ScionNav extends LitElement {
 
   override willUpdate(changedProperties: Map<PropertyKey, unknown>): void {
     if (changedProperties.has('currentPath')) {
-      const projectId = projectIdFromNavPath(this.currentPath);
-      if (projectId !== this.githubCheckProjectId) {
-        this.githubNavProjectId =
-          projectId && getProjectGitHubVisibility(projectId) ? projectId : null;
-      }
-      if (projectId !== this.projectNavCheckId) {
-        this.projectNavContext = projectId ? (getProjectNavContext(projectId) ?? null) : null;
-      }
+      this.syncActiveProjectPreview(this.activeProjectId);
     }
   }
 
@@ -389,7 +406,7 @@ export class ScionNav extends LitElement {
   }
 
   private syncProjectNavContext(): void {
-    const projectId = projectIdFromNavPath(this.currentPath);
+    const projectId = this.activeProjectId;
     if (projectId && decisionsEnabled()) {
       void ensureProjectNavDecisionsCount(projectId, true);
     }
@@ -413,7 +430,7 @@ export class ScionNav extends LitElement {
     // fetching `GET /api/v1/projects/:id` and calls `seedProjectNavContext()`
     // on load. Only fetch metadata directly from nav on sub-routes
     // (`/projects/:id/*`) so project detail makes zero duplicate requests.
-    const pathname = this.currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    const pathname = normalizeNavPathname(this.currentPath);
     if (!/^\/projects\/[^/]+$/.test(pathname)) {
       void ensureProjectNavContext(projectId).then((ctx) => {
         if (this.projectNavCheckId === projectId) {
@@ -424,7 +441,7 @@ export class ScionNav extends LitElement {
   }
 
   private async checkProjectGitHubNav(): Promise<void> {
-    const projectId = projectIdFromNavPath(this.currentPath);
+    const projectId = this.activeProjectId;
     if (projectId === this.githubCheckProjectId) return;
     this.githubCheckProjectId = projectId;
     if (!projectId) return;
@@ -440,7 +457,7 @@ export class ScionNav extends LitElement {
     // pages (detail, settings) resolve visibility when the project has a git
     // remote and broadcast via PROJECT_GITHUB_VISIBILITY_EVENT so hub-managed
     // projects without a remote (and non-admin members) make zero extra requests.
-    const pathname = this.currentPath.split(/[?#]/, 1)[0];
+    const pathname = normalizeNavPathname(this.currentPath);
     if (!pathname.match(/^\/projects\/[^/]+\/(?:github|integrations(?:\/.*)?)$/)) {
       return;
     }
@@ -885,7 +902,13 @@ export class ScionNav extends LitElement {
     const waitingCount = this.projectNavContext?.waitingOnYouDecisionsCount ?? 0;
 
     const projectItems: NavItem[] = [
-      { path: base, label: 'Overview', icon: 'grid', exact: true },
+      {
+        path: base,
+        label: 'Overview',
+        icon: 'grid',
+        exact: true,
+        active: !projectIdFromNavPath(this.currentPath),
+      },
       {
         path: `${base}/decisions`,
         label: 'Decisions',
@@ -971,7 +994,7 @@ export class ScionNav extends LitElement {
   }
 
   override render() {
-    const activeProjectId = projectIdFromNavPath(this.currentPath);
+    const activeProjectId = this.activeProjectId;
     const overviewSection = NAV_SECTIONS[0];
     const managementSection = NAV_SECTIONS[1];
 
@@ -1071,7 +1094,8 @@ export class ScionNav extends LitElement {
    * Check if a nav item is currently active
    */
   private isActive(item: NavItem): boolean {
-    const pathname = this.currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, '') || '/';
+    if (item.active) return true;
+    const pathname = normalizeNavPathname(this.currentPath);
     const target = item.path.replace(/\/+$/, '') || '/';
     if (item.exact || target === '/') {
       return pathname === target;
