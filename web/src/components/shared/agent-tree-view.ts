@@ -545,17 +545,20 @@ export class ScionAgentTreeView extends LitElement {
       box-sizing: border-box;
       width: 224px;
       height: 112px;
-      padding: 32px 10px 12px 10px;
+      padding: 10px;
       border: 1px solid var(--sl-color-neutral-300);
       border-left-width: 4px;
       border-radius: var(--sl-border-radius-medium, 6px);
       background: var(--sl-color-neutral-0);
       text-decoration: none;
       color: inherit;
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-start;
-      gap: 4px;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto auto;
+      align-content: start;
+      align-items: center;
+      column-gap: 6px;
+      row-gap: 6px;
       transition:
         opacity 0.2s ease,
         box-shadow 0.15s ease,
@@ -603,27 +606,33 @@ export class ScionAgentTreeView extends LitElement {
     }
 
     .node .node-avatar {
-      position: absolute;
-      top: 8px;
-      left: 10px;
+      grid-row: 1;
+      grid-column: 1;
     }
 
     .node .mode-icon {
-      position: absolute;
-      top: 8px;
-      right: 10px;
+      grid-row: 1;
+      grid-column: 3;
+      justify-self: end;
       display: inline-flex;
       align-items: center;
       font-size: 0.875rem;
     }
 
     .node .name {
+      grid-row: 1;
+      grid-column: 1 / 3;
+      min-width: 0;
       font-weight: 600;
       font-size: 0.9rem;
       line-height: 1.25;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .node:has(> .node-avatar) .name {
+      grid-column: 2;
     }
 
     .node:hover .name {
@@ -648,6 +657,8 @@ export class ScionAgentTreeView extends LitElement {
     /* Status badge plus the compact deletion badge (graph shows the
        deletion state, never lifecycle actions). */
     .node .badges {
+      grid-row: 2;
+      grid-column: 1 / -1;
       display: flex;
       align-items: center;
       gap: 4px;
@@ -661,6 +672,8 @@ export class ScionAgentTreeView extends LitElement {
     }
 
     .node .meta {
+      grid-row: 3;
+      grid-column: 1 / -1;
       font-size: 0.72rem;
       line-height: 1.25;
       color: var(--sl-color-neutral-600);
@@ -784,12 +797,16 @@ export class ScionAgentTreeView extends LitElement {
      */
     .node.user {
       position: absolute;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: stretch;
+      gap: 4px;
       border-style: dashed;
       border-left-style: solid;
       border-left-color: var(--sl-color-neutral-400);
       background: var(--sl-color-neutral-50);
       cursor: default;
-      justify-content: center;
     }
 
     .node.user .name {
@@ -1671,17 +1688,17 @@ export class ScionAgentTreeView extends LitElement {
                   finish=${resolvedAvatar.finish}
                   .manifest=${resolvedAvatar.manifest ?? null}
                   placement="graph"
-                  size="20"
+                  size="32"
                   state=${resolveAgentAvatarState(agent)}
                   .animated=${false}
                   phase-seed=${agent.id}
                 ></scion-agent-avatar>`
               : nothing;
           })()}
+          <span class="name">${agent.name}</span>
           <span class="mode-icon" style="color: var(--sl-color-${modeDisplay.color}-600);">
             <sl-icon name=${modeDisplay.icon}></sl-icon>
           </span>
-          <span class="name">${agent.name}</span>
           <span class="badges">
             ${agentStatusBadge(agent, { status, size: 'small' })}
             <scion-deletion-badge

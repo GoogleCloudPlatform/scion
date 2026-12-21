@@ -332,13 +332,15 @@ describe('scion-page-agents agent badges', () => {
         (a) => a.getAttribute('href') === `/agents/${id}`
       );
       return link?.closest('.agent-card, tr')?.querySelector('scion-agent-avatar') as
-        | (HTMLElement & { state: string; animated: boolean })
+        | (HTMLElement & { state: string; animated: boolean; size: number; placement: string })
         | null;
     };
 
-    // Grid / card view
+    // Grid / card view (32px avatars)
     expect(avatarFor('a-wait')?.state).toBe('waiting');
     expect(avatarFor('a-wait')?.animated).toBe(false);
+    expect(avatarFor('a-wait')?.size).toBe(32);
+    expect(avatarFor('a-wait')?.placement).toBe('list');
     expect(avatarFor('a-susp')?.state).toBe('suspended');
     expect(avatarFor('a-susp')?.animated).toBe(false);
     expect(avatarFor('a-act')?.state).toBe('active');
@@ -346,13 +348,22 @@ describe('scion-page-agents agent badges', () => {
     expect(avatarFor('a-err')?.state).toBe('error');
     expect(avatarFor('a-err')?.animated).toBe(false);
 
-    // Table / list view
+    // Table / compact list view (default compact=true -> 24px avatars)
     (el as unknown as { viewMode: string }).viewMode = 'list';
     await el.updateComplete;
     expect(avatarFor('a-wait')?.state).toBe('waiting');
     expect(avatarFor('a-wait')?.animated).toBe(false);
+    expect(avatarFor('a-wait')?.size).toBe(24);
+    expect(avatarFor('a-wait')?.placement).toBe('list');
     expect(avatarFor('a-susp')?.state).toBe('suspended');
     expect(avatarFor('a-act')?.state).toBe('active');
     expect(avatarFor('a-err')?.state).toBe('error');
+
+    // Table / regular list view (compact=false -> 32px avatars)
+    (el as unknown as { controls: { compact: boolean } }).controls.compact = false;
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(avatarFor('a-wait')?.size).toBe(32);
+    expect(avatarFor('a-wait')?.placement).toBe('list');
   });
 });

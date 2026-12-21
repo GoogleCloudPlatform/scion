@@ -288,4 +288,39 @@ describe('scion-page-project-detail agent badges', () => {
       /\.agent-actions\s*\{[^}]*margin-top:\s*auto;[^}]*border-top:\s*1px solid/s
     );
   });
+
+  it('sizes avatars at 32px in grid and regular list and 24px in compact list', async () => {
+    localStorage.setItem('scion-view-project-agents', 'grid');
+    element = await createComponent();
+
+    const withAvatar = agent('a-av', {
+      harnessVendor: 'anthropic',
+      modelSize: 'small',
+      avatar: { family: 'pocket-bots', version: '1', body: 'pip', palette: 'jade' },
+    });
+    (element as unknown as { agents: Agent[] }).agents = [withAvatar];
+    await (element as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    const getAvatar = () =>
+      element.shadowRoot!.querySelector<HTMLElement & { size: number; placement: string }>(
+        'scion-agent-avatar'
+      );
+
+    // Card view: 32px
+    expect(getAvatar()?.size).toBe(32);
+    expect(getAvatar()?.placement).toBe('list');
+
+    // Compact list view (default compact=true -> 24px)
+    (element as unknown as { viewMode: string }).viewMode = 'list';
+    await (element as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(getAvatar()?.size).toBe(24);
+    expect(getAvatar()?.placement).toBe('list');
+
+    // Regular list view (compact=false -> 32px)
+    (element as unknown as { controls: { compact: boolean } }).controls.compact = false;
+    (element as unknown as { requestUpdate: () => void }).requestUpdate();
+    await (element as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(getAvatar()?.size).toBe(32);
+    expect(getAvatar()?.placement).toBe('list');
+  });
 });

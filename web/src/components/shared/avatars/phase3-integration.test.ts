@@ -202,7 +202,7 @@ describe('Phase 3: chat message static portrait', () => {
 });
 
 describe('Phase 3: graph card 224x112 rework & status pill truncation', () => {
-  it('syncs lineage dimensions to 224x112 and renders top-left 20px static avatar with mode icon on top row', async () => {
+  it('syncs lineage dimensions to 224x112 and renders inline 32px static avatar with slug and mode icon on first row', async () => {
     expect(NODE_W).toBe(224);
     expect(NODE_H).toBe(112);
 
@@ -229,10 +229,17 @@ describe('Phase 3: graph card 224x112 rework & status pill truncation', () => {
     const av = node.querySelector<ScionAgentAvatar>('scion-agent-avatar.node-avatar')!;
     expect(av).not.toBeNull();
     expect(av.placement).toBe('graph');
-    expect(av.size).toBe(20);
+    expect(av.size).toBe(32);
     expect(av.state).toBe('suspended');
     expect(av.animated).toBe(false);
-    expect(node.querySelector('.mode-icon')).not.toBeNull();
+    const nameEl = node.querySelector(':scope > .name')!;
+    const modeIconEl = node.querySelector(':scope > .mode-icon')!;
+    expect(nameEl).not.toBeNull();
+    expect(modeIconEl).not.toBeNull();
+    expect(av.compareDocumentPosition(nameEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      nameEl.compareDocumentPosition(modeIconEl) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
 
     // Live state pose updates with animated=false across waiting, active, error, and idle
     tree.agents = [{ ...agent, phase: 'running', activity: 'waiting_for_input' }];
