@@ -195,7 +195,11 @@ import {
   usageLedgerEnabled,
   workspaceMigrationEnabled,
 } from '../../utils/feature-flags.js';
-import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
+import {
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
+  BRANDING_UPDATED_EVENT,
+} from '../../client/branding.js';
 import '../shared/project-import-checklist-banner.js';
 import {
   BUDGET_UNIT_USD_MICROS,
@@ -5048,8 +5052,8 @@ export class ScionPageProjectDetail extends LitElement {
    * the wrong order meanwhile.
    */
   private renderAgentRows(): TemplateResult | typeof nothing {
-    // Read once per list render, not per row (ptone/scion#5503, #12252).
-    const badgesOn = agentBadgesEnabled();
+    // Read once per list render, not per row (ptone/scion#5503, #12252, #12434).
+    const badgesOn = agentHarnessBadgeEnabled() || agentModelBadgeEnabled();
     const win = this.agentWindow;
     if (win.state === 'paged' && !win.isSortedEligible()) {
       return this.agentsLoading
@@ -5174,8 +5178,8 @@ export class ScionPageProjectDetail extends LitElement {
   /** The list view: the window's page `items` and the pager, in every state. */
   private renderAgentWindowList() {
     const items = this.agentWindow.items;
-    // Read once per list render, not per row (ptone/scion#5503, #12252).
-    const badgesOn = agentBadgesEnabled();
+    // Read once per list render, not per row (ptone/scion#5503, #12252, #12434).
+    const badgesOn = agentHarnessBadgeEnabled() || agentModelBadgeEnabled();
     const visibleColumns = this.visibleColumns;
     const activeColumns = PROJECT_AGENT_COLUMNS.filter((col) => visibleColumns.has(col.id));
     return html`

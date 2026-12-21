@@ -16,7 +16,8 @@
 
 /**
  * Agent badges on the graph node (ptone/scion#5503, ptone/scion#12252): with
- * the Appearance `agent_badges` setting on, each node's name line starts with
+ * the Appearance `agent_harness_badge` / `agent_model_badge` settings on, each
+ * node's name line starts with
  * `scion-agent-badges` built from the agent's harnessVendor and modelSize;
  * with it off the node markup is unchanged (a bare name, no badges element).
  */
@@ -27,13 +28,14 @@ import type { ScionAgentTreeView } from './agent-tree-view.js';
 import { applyBranding } from '../../client/branding.js';
 import type { Agent } from '../../shared/types.js';
 
-function setBadges(mode: 'on' | 'off'): void {
+function setBadges(harness: 'on' | 'off', model: 'on' | 'off' = harness): void {
   applyBranding({
     name: 'Scion',
     shortName: 'Scion',
     attribution: 'shown',
     themeColor: '#1e293b',
-    agentBadges: mode,
+    agentHarnessBadge: harness,
+    agentModelBadge: model,
   });
 }
 
@@ -118,5 +120,24 @@ describe('scion-agent-tree-view agent badges', () => {
     expect(n.querySelector('scion-agent-badges')).toBeNull();
     expect(n.querySelector('.name-row')).toBeNull();
     expect(n.querySelector(':scope > .name')?.textContent).toBe('a1');
+  });
+
+  it('honors harness-only and model-only toggles independently on graph nodes', async () => {
+    setBadges('on', 'off');
+    const el = await mount([agent('a1', { harnessVendor: 'anthropic', modelSize: 'medium' })]);
+
+    const badges = node(el, 'a1').querySelector('scion-agent-badges') as
+      | (HTMLElement & { updateComplete: Promise<unknown> })
+      | null;
+    expect(badges).not.toBeNull();
+    await badges!.updateComplete;
+    expect(badges!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+    expect(badges!.shadowRoot?.querySelector('.size')).toBeNull();
+
+    setBadges('off', 'on');
+    await el.updateComplete;
+    await badges!.updateComplete;
+    expect(badges!.shadowRoot?.querySelector('img.mark')).toBeNull();
+    expect(badges!.shadowRoot?.querySelector('.size')?.textContent).toBe('M');
   });
 });

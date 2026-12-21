@@ -1886,13 +1886,19 @@ func TestBrandingAgentAvatars_DefaultsValidationAndPublic(t *testing.T) {
 }
 
 func TestBrandingAgentBadges_DefaultsValidationAndPublic(t *testing.T) {
-	// 1. Default stock branding has agent badges off and is not customized.
+	// 1. Default stock branding has both agent badge toggles off and is not customized.
 	def := DefaultResolvedBranding()
-	if def.AgentBadges != AgentBadgesOff {
-		t.Errorf("default AgentBadges = %q, want %q", def.AgentBadges, AgentBadgesOff)
+	if def.AgentHarnessBadge != AgentBadgesOff {
+		t.Errorf("default AgentHarnessBadge = %q, want %q", def.AgentHarnessBadge, AgentBadgesOff)
 	}
-	if def.AgentBadgesEnabled() {
-		t.Error("default AgentBadgesEnabled() = true, want false")
+	if def.AgentModelBadge != AgentBadgesOff {
+		t.Errorf("default AgentModelBadge = %q, want %q", def.AgentModelBadge, AgentBadgesOff)
+	}
+	if def.AgentHarnessBadgeEnabled() {
+		t.Error("default AgentHarnessBadgeEnabled() = true, want false")
+	}
+	if def.AgentModelBadgeEnabled() {
+		t.Error("default AgentModelBadgeEnabled() = true, want false")
 	}
 	if def.IsCustomized() {
 		t.Error("default branding must not be customized")
@@ -1901,40 +1907,80 @@ func TestBrandingAgentBadges_DefaultsValidationAndPublic(t *testing.T) {
 		t.Errorf("default Public() = %+v, want nil", pub)
 	}
 
-	// 2. Explicit "off" resolves cleanly and is not customized.
-	off, errs := ResolveBranding(&BrandingConfig{AgentBadges: AgentBadgesOff})
+	// 2. Explicit "off" for both resolves cleanly and is not customized.
+	off, errs := ResolveBranding(&BrandingConfig{
+		AgentHarnessBadge: AgentBadgesOff,
+		AgentModelBadge:   AgentBadgesOff,
+	})
 	if len(errs) != 0 {
-		t.Fatalf("ResolveBranding(off) errors: %v", errs)
+		t.Fatalf("ResolveBranding(off/off) errors: %v", errs)
 	}
-	if off.AgentBadgesEnabled() {
-		t.Error("expected AgentBadgesEnabled() false when off")
+	if off.AgentHarnessBadgeEnabled() || off.AgentModelBadgeEnabled() {
+		t.Error("expected both badge helpers false when off/off")
 	}
 	if off.IsCustomized() {
-		t.Error("explicit off must not be customized")
+		t.Error("explicit off/off must not be customized")
 	}
 	if pub := off.Public(); pub != nil {
-		t.Errorf("explicit off Public() = %+v, want nil", pub)
+		t.Errorf("explicit off/off Public() = %+v, want nil", pub)
 	}
 
-	// 3. Turning agent badges on customizes PublicBranding.
-	on, errs := ResolveBranding(&BrandingConfig{AgentBadges: AgentBadgesOn})
+	// 3. Harness badge on, model badge off.
+	harnessOnly, errs := ResolveBranding(&BrandingConfig{AgentHarnessBadge: AgentBadgesOn})
 	if len(errs) != 0 {
-		t.Fatalf("ResolveBranding(on) errors: %v", errs)
+		t.Fatalf("ResolveBranding(on/off) errors: %v", errs)
 	}
-	if !on.AgentBadgesEnabled() {
-		t.Error("expected AgentBadgesEnabled() true when on")
+	if !harnessOnly.AgentHarnessBadgeEnabled() || harnessOnly.AgentModelBadgeEnabled() {
+		t.Errorf("expected harness=true model=false, got harness=%v model=%v",
+			harnessOnly.AgentHarnessBadgeEnabled(), harnessOnly.AgentModelBadgeEnabled())
 	}
-	if !on.IsCustomized() {
-		t.Error("expected IsCustomized() true when agent_badges is on")
+	if !harnessOnly.IsCustomized() {
+		t.Error("expected IsCustomized() true when agent_harness_badge is on")
 	}
-	pub := on.Public()
-	if pub == nil || pub.AgentBadges != AgentBadgesOn {
-		t.Fatalf("unexpected PublicBranding for agent_badges=on: %+v", pub)
+	if pub := harnessOnly.Public(); pub == nil || pub.AgentHarnessBadge != AgentBadgesOn || pub.AgentModelBadge != "" {
+		t.Fatalf("unexpected PublicBranding for harness=on/model=off: %+v", pub)
 	}
 
-	// 4. Invalid values fail closed with malformed fallback.
-	if fallback, errs := ResolveBranding(&BrandingConfig{AgentBadges: "always"}); len(errs) == 0 || !fallback.Malformed {
-		t.Errorf("expected malformed fallback for invalid agent_badges, got errs=%v malformed=%v", errs, fallback.Malformed)
+	// 4. Harness badge off, model badge on.
+	modelOnly, errs := ResolveBranding(&BrandingConfig{AgentModelBadge: AgentBadgesOn})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(off/on) errors: %v", errs)
+	}
+	if modelOnly.AgentHarnessBadgeEnabled() || !modelOnly.AgentModelBadgeEnabled() {
+		t.Errorf("expected harness=false model=true, got harness=%v model=%v",
+			modelOnly.AgentHarnessBadgeEnabled(), modelOnly.AgentModelBadgeEnabled())
+	}
+	if !modelOnly.IsCustomized() {
+		t.Error("expected IsCustomized() true when agent_model_badge is on")
+	}
+	if pub := modelOnly.Public(); pub == nil || pub.AgentHarnessBadge != "" || pub.AgentModelBadge != AgentBadgesOn {
+		t.Fatalf("unexpected PublicBranding for harness=off/model=on: %+v", pub)
+	}
+
+	// 5. Both on.
+	bothOn, errs := ResolveBranding(&BrandingConfig{
+		AgentHarnessBadge: AgentBadgesOn,
+		AgentModelBadge:   AgentBadgesOn,
+	})
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding(on/on) errors: %v", errs)
+	}
+	if !bothOn.AgentHarnessBadgeEnabled() || !bothOn.AgentModelBadgeEnabled() {
+		t.Error("expected both badge helpers true when on/on")
+	}
+	if !bothOn.IsCustomized() {
+		t.Error("expected IsCustomized() true when both badges are on")
+	}
+	if pub := bothOn.Public(); pub == nil || pub.AgentHarnessBadge != AgentBadgesOn || pub.AgentModelBadge != AgentBadgesOn {
+		t.Fatalf("unexpected PublicBranding for on/on: %+v", pub)
+	}
+
+	// 6. Invalid values fail closed with malformed fallback.
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentHarnessBadge: "always"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for invalid agent_harness_badge, got errs=%v malformed=%v", errs, fallback.Malformed)
+	}
+	if fallback, errs := ResolveBranding(&BrandingConfig{AgentModelBadge: "always"}); len(errs) == 0 || !fallback.Malformed {
+		t.Errorf("expected malformed fallback for invalid agent_model_badge, got errs=%v malformed=%v", errs, fallback.Malformed)
 	}
 }
 
@@ -2022,14 +2068,14 @@ func TestResolveBranding_HarnessIcons(t *testing.T) {
 		}
 
 		// Even when other public fields are customized, Public() still omits HarnessIcons.
-		cfg.AgentBadges = AgentBadgesOn
+		cfg.AgentHarnessBadge = AgentBadgesOn
 		resolved2, errs := ResolveBranding(cfg)
 		if len(errs) != 0 {
 			t.Fatalf("ResolveBranding errors: %v", errs)
 		}
 		pub2 := resolved2.Public()
-		if pub2 == nil || pub2.AgentBadges != AgentBadgesOn {
-			t.Fatalf("expected Public() with agentBadges=on, got %+v", pub2)
+		if pub2 == nil || pub2.AgentHarnessBadge != AgentBadgesOn {
+			t.Fatalf("expected Public() with agentHarnessBadge=on, got %+v", pub2)
 		}
 		if len(pub2.HarnessIcons) != 0 {
 			t.Errorf("expected Public() to omit HarnessIcons, got %+v", pub2.HarnessIcons)

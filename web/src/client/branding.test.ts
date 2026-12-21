@@ -17,7 +17,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PublicBranding } from '../shared/types.js';
 import {
-  agentBadgesEnabled,
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
   applyBranding,
   BRANDING_STYLE_ID,
   BRANDING_UPDATED_EVENT,
@@ -381,27 +382,54 @@ describe('branding state & runtime DOM sync', () => {
     expect(getBranding()?.paletteMode).toBe('derived');
   });
 
-  it('reports agentBadgesEnabled() from PublicBranding.agentBadges (default off)', () => {
+  it('reports agentHarnessBadgeEnabled() and agentModelBadgeEnabled() independently (default off)', () => {
     applyBranding(null);
-    expect(agentBadgesEnabled()).toBe(false);
+    expect(agentHarnessBadgeEnabled()).toBe(false);
+    expect(agentModelBadgeEnabled()).toBe(false);
 
     applyBranding({
       name: 'Scion',
       shortName: 'Scion',
       attribution: 'shown',
       themeColor: '#1e293b',
-      agentBadges: 'off',
+      agentHarnessBadge: 'off',
+      agentModelBadge: 'off',
     });
-    expect(agentBadgesEnabled()).toBe(false);
+    expect(agentHarnessBadgeEnabled()).toBe(false);
+    expect(agentModelBadgeEnabled()).toBe(false);
 
     applyBranding({
       name: 'Scion',
       shortName: 'Scion',
       attribution: 'shown',
       themeColor: '#1e293b',
-      agentBadges: 'on',
+      agentHarnessBadge: 'on',
+      agentModelBadge: 'off',
     });
-    expect(agentBadgesEnabled()).toBe(true);
+    expect(agentHarnessBadgeEnabled()).toBe(true);
+    expect(agentModelBadgeEnabled()).toBe(false);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      agentHarnessBadge: 'off',
+      agentModelBadge: 'on',
+    });
+    expect(agentHarnessBadgeEnabled()).toBe(false);
+    expect(agentModelBadgeEnabled()).toBe(true);
+
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      agentHarnessBadge: 'on',
+      agentModelBadge: 'on',
+    });
+    expect(agentHarnessBadgeEnabled()).toBe(true);
+    expect(agentModelBadgeEnabled()).toBe(true);
   });
 
   it('stores validated custom harness icon URLs and preserves them across pre-auth public settings refreshes', () => {
@@ -410,7 +438,7 @@ describe('branding state & runtime DOM sync', () => {
       shortName: 'Scion',
       attribution: 'shown',
       themeColor: '#1e293b',
-      agentBadges: 'on',
+      agentHarnessBadge: 'on',
       harnessIcons: {
         claude: '/brand/harness/claude?v=12345678',
         '../bad': '/brand/harness/bad',
@@ -433,7 +461,7 @@ describe('branding state & runtime DOM sync', () => {
         shortName: 'Scion',
         attribution: 'shown',
         themeColor: '#1e293b',
-        agentBadges: 'on',
+        agentHarnessBadge: 'on',
       },
       { preserveHarnessIcons: true }
     );

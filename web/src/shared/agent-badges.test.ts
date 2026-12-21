@@ -120,4 +120,27 @@ describe('agent badge view', () => {
       expect(fallback.mark.src).toBe(VENDOR_MARKS.anthropic.src);
     }
   });
+
+  it('honors showHarness and showModel options independently in chip and title', () => {
+    const harnessOnly = agentBadgeView('anthropic', 'large', 'claude', undefined, {
+      showHarness: true,
+      showModel: false,
+    });
+    expect(harnessOnly.size).toBeNull();
+    expect(harnessOnly.title).toBe('Harness: Claude (Anthropic)');
+
+    const modelOnly = agentBadgeView('anthropic', 'large', 'claude', undefined, {
+      showHarness: false,
+      showModel: true,
+    });
+    expect(modelOnly.size).toEqual({ chip: 'L', label: 'Large' });
+    expect(modelOnly.title).toBe('Configured model size: Large');
+
+    const neither = agentBadgeView('anthropic', 'large', 'claude', undefined, {
+      showHarness: false,
+      showModel: false,
+    });
+    expect(neither.size).toBeNull();
+    expect(neither.title).toBe('');
+  });
 });

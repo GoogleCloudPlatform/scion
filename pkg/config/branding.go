@@ -74,8 +74,9 @@ const (
 	AgentAvatarMotionDisabled = "disabled"
 
 	// AgentBadgesOff and AgentBadgesOn are the valid string enum values for
-	// BrandingConfig.AgentBadges. An empty value ("") defaults to
-	// AgentBadgesOff on existing Hubs. No boolean is used.
+	// BrandingConfig.AgentHarnessBadge and BrandingConfig.AgentModelBadge. An
+	// empty value ("") defaults to AgentBadgesOff on existing Hubs. No boolean
+	// is used.
 	AgentBadgesOff = "off"
 	AgentBadgesOn  = "on"
 
@@ -336,7 +337,8 @@ type BrandingConfig struct {
 	FontSans          string                 `json:"font_sans,omitempty" yaml:"font_sans,omitempty" koanf:"font_sans"`
 	AgentAvatars      string                 `json:"agent_avatars,omitempty" yaml:"agent_avatars,omitempty" koanf:"agent_avatars"`
 	AgentAvatarMotion string                 `json:"agent_avatar_motion,omitempty" yaml:"agent_avatar_motion,omitempty" koanf:"agent_avatar_motion"`
-	AgentBadges       string                 `json:"agent_badges,omitempty" yaml:"agent_badges,omitempty" koanf:"agent_badges"`
+	AgentHarnessBadge string                 `json:"agent_harness_badge,omitempty" yaml:"agent_harness_badge,omitempty" koanf:"agent_harness_badge"`
+	AgentModelBadge   string                 `json:"agent_model_badge,omitempty" yaml:"agent_model_badge,omitempty" koanf:"agent_model_badge"`
 	Logo              *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
 	Icons             *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
 	HarnessIcons      map[string]string      `json:"harness_icons,omitempty" yaml:"harness_icons,omitempty" koanf:"harness_icons"`
@@ -355,7 +357,8 @@ func (c BrandingConfig) IsZero() bool {
 		c.FontSans == "" &&
 		c.AgentAvatars == "" &&
 		c.AgentAvatarMotion == "" &&
-		c.AgentBadges == "" &&
+		c.AgentHarnessBadge == "" &&
+		c.AgentModelBadge == "" &&
 		c.Logo.IsZero() &&
 		c.Icons.IsZero() &&
 		len(c.HarnessIcons) == 0 &&
@@ -385,7 +388,8 @@ func (c *BrandingConfig) Clone() *BrandingConfig {
 		FontSans:          c.FontSans,
 		AgentAvatars:      c.AgentAvatars,
 		AgentAvatarMotion: c.AgentAvatarMotion,
-		AgentBadges:       c.AgentBadges,
+		AgentHarnessBadge: c.AgentHarnessBadge,
+		AgentModelBadge:   c.AgentModelBadge,
 		Logo:              c.Logo.Clone(),
 		Icons:             c.Icons.Clone(),
 		HarnessIcons:      harnessIcons,
@@ -427,7 +431,8 @@ type PublicBranding struct {
 	FontSans            string                   `json:"fontSans,omitempty"`
 	AgentAvatars        string                   `json:"agentAvatars,omitempty"`
 	AgentAvatarMotion   string                   `json:"agentAvatarMotion,omitempty"`
-	AgentBadges         string                   `json:"agentBadges,omitempty"`
+	AgentHarnessBadge   string                   `json:"agentHarnessBadge,omitempty"`
+	AgentModelBadge     string                   `json:"agentModelBadge,omitempty"`
 	LogoLight           string                   `json:"logoLight,omitempty"`
 	LogoDark            string                   `json:"logoDark,omitempty"`
 	FaviconURL          string                   `json:"faviconUrl,omitempty"`
@@ -454,7 +459,8 @@ type ResolvedBranding struct {
 	FontSansStylesheetURL string
 	AgentAvatars          string
 	AgentAvatarMotion     string
-	AgentBadges           string
+	AgentHarnessBadge     string
+	AgentModelBadge       string
 	LogoLight             string
 	LogoDark              string
 	FaviconURL            string
@@ -490,7 +496,8 @@ func DefaultResolvedBranding() *ResolvedBranding {
 		FontSansStylesheetURL: DefaultBrandFontSansURL,
 		AgentAvatars:          AgentAvatarsOff,
 		AgentAvatarMotion:     AgentAvatarMotionEnabled,
-		AgentBadges:           AgentBadgesOff,
+		AgentHarnessBadge:     AgentBadgesOff,
+		AgentModelBadge:       AgentBadgesOff,
 		ThemeColor:            DefaultBrandThemeColor,
 		Light:                 DefaultLightSemanticMode(),
 		Dark:                  DefaultDarkSemanticMode(),
@@ -515,9 +522,14 @@ func (r *ResolvedBranding) AgentAvatarMotionEnabled() bool {
 	return r.AgentAvatarsEnabled() && r.AgentAvatarMotion != AgentAvatarMotionDisabled
 }
 
-// AgentBadgesEnabled reports whether Hub-wide agent badges are turned on.
-func (r *ResolvedBranding) AgentBadgesEnabled() bool {
-	return r != nil && r.AgentBadges == AgentBadgesOn
+// AgentHarnessBadgeEnabled reports whether Hub-wide agent harness badges are turned on.
+func (r *ResolvedBranding) AgentHarnessBadgeEnabled() bool {
+	return r != nil && r.AgentHarnessBadge == AgentBadgesOn
+}
+
+// AgentModelBadgeEnabled reports whether Hub-wide agent model badges are turned on.
+func (r *ResolvedBranding) AgentModelBadgeEnabled() bool {
+	return r != nil && r.AgentModelBadge == AgentBadgesOn
 }
 
 // hasPublicCustomization reports whether any pre-auth public branding field
@@ -532,7 +544,8 @@ func (r *ResolvedBranding) hasPublicCustomization() bool {
 		r.Attribution != AttributionShown ||
 		(r.AgentAvatars != "" && r.AgentAvatars != AgentAvatarsOff) ||
 		(r.AgentAvatarMotion != "" && r.AgentAvatarMotion != AgentAvatarMotionEnabled) ||
-		(r.AgentBadges != "" && r.AgentBadges != AgentBadgesOff) ||
+		(r.AgentHarnessBadge != "" && r.AgentHarnessBadge != AgentBadgesOff) ||
+		(r.AgentModelBadge != "" && r.AgentModelBadge != AgentBadgesOff) ||
 		r.LogoLight != "" ||
 		r.LogoDark != "" ||
 		r.FaviconURL != "" ||
@@ -598,8 +611,11 @@ func (r *ResolvedBranding) buildPublicBranding(includeHarnessIcons bool) *Public
 	if r.AgentAvatarMotion != "" && (r.AgentAvatarMotion != AgentAvatarMotionEnabled || out.AgentAvatars != "") {
 		out.AgentAvatarMotion = r.AgentAvatarMotion
 	}
-	if r.AgentBadges != "" && r.AgentBadges != AgentBadgesOff {
-		out.AgentBadges = r.AgentBadges
+	if r.AgentHarnessBadge != "" && r.AgentHarnessBadge != AgentBadgesOff {
+		out.AgentHarnessBadge = r.AgentHarnessBadge
+	}
+	if r.AgentModelBadge != "" && r.AgentModelBadge != AgentBadgesOff {
+		out.AgentModelBadge = r.AgentModelBadge
 	}
 	if includeHarnessIcons && len(r.HarnessIcons) > 0 {
 		out.HarnessIcons = make(map[string]string, len(r.HarnessIcons))
@@ -796,14 +812,27 @@ func resolveBrandingInternal(cfg *BrandingConfig, packageHarnessIcons map[string
 		}
 	}
 
-	agentBadges := AgentBadgesOff
-	if cfg.AgentBadges != "" {
-		switch cfg.AgentBadges {
+	agentHarnessBadge := AgentBadgesOff
+	if cfg.AgentHarnessBadge != "" {
+		switch cfg.AgentHarnessBadge {
 		case AgentBadgesOff, AgentBadgesOn:
-			agentBadges = cfg.AgentBadges
+			agentHarnessBadge = cfg.AgentHarnessBadge
 		default:
 			errs = append(errs, ValidationError{
-				Path:    BrandingSectionKey + ".agent_badges",
+				Path:    BrandingSectionKey + ".agent_harness_badge",
+				Message: fmt.Sprintf("must be %q or %q", AgentBadgesOff, AgentBadgesOn),
+			})
+		}
+	}
+
+	agentModelBadge := AgentBadgesOff
+	if cfg.AgentModelBadge != "" {
+		switch cfg.AgentModelBadge {
+		case AgentBadgesOff, AgentBadgesOn:
+			agentModelBadge = cfg.AgentModelBadge
+		default:
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".agent_model_badge",
 				Message: fmt.Sprintf("must be %q or %q", AgentBadgesOff, AgentBadgesOn),
 			})
 		}
@@ -1020,7 +1049,8 @@ func resolveBrandingInternal(cfg *BrandingConfig, packageHarnessIcons map[string
 		FontSansStylesheetURL: fontSansURL,
 		AgentAvatars:          agentAvatars,
 		AgentAvatarMotion:     agentAvatarMotion,
-		AgentBadges:           agentBadges,
+		AgentHarnessBadge:     agentHarnessBadge,
+		AgentModelBadge:       agentModelBadge,
 		LogoLight:             logoLight,
 		LogoDark:              logoDark,
 		FaviconURL:            faviconURL,

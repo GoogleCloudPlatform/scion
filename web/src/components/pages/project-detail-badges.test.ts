@@ -17,7 +17,8 @@
 /**
  * Agent badges on the project page (ptone/scion#5503, ptone/scion#12252):
  * the agent card and table row show `scion-agent-badges` in place of the
- * cpu icon while the Appearance `agent_badges` setting is on, and nothing
+ * cpu icon while the Appearance `agent_harness_badge` / `agent_model_badge`
+ * settings are on, and nothing
  * changes while it is off.
  */
 
@@ -26,13 +27,14 @@ import type { Agent, PageData } from '../../shared/types.js';
 import { applyBranding } from '../../client/branding.js';
 import { resetHubProjectCapabilitiesCache } from '../../client/hub-capabilities.js';
 
-function setBadges(mode: 'on' | 'off'): void {
+function setBadges(harness: 'on' | 'off', model: 'on' | 'off' = harness): void {
   applyBranding({
     name: 'Scion',
     shortName: 'Scion',
     attribution: 'shown',
     themeColor: '#1e293b',
-    agentBadges: mode,
+    agentHarnessBadge: harness,
+    agentModelBadge: model,
   });
 }
 
@@ -199,6 +201,27 @@ describe('scion-page-project-detail agent badges', () => {
       expect(container).not.toBeNull();
       expect(element.shadowRoot!.querySelector('scion-agent-badges')).toBeNull();
       expect(container!.querySelector('sl-icon[name="cpu"]')).not.toBeNull();
+    });
+
+    it(`${view}: honors harness-only and model-only toggles independently`, async () => {
+      setBadges('on', 'off');
+      localStorage.setItem('scion-view-project-agents', view);
+      element = await createComponent();
+
+      const container = containerFor(element, 'a1');
+      const badges = container!.querySelector('scion-agent-badges') as
+        | (HTMLElement & { updateComplete: Promise<unknown> })
+        | null;
+      expect(badges).not.toBeNull();
+      await badges!.updateComplete;
+      expect(badges!.shadowRoot?.querySelector('img.mark')).not.toBeNull();
+      expect(badges!.shadowRoot?.querySelector('.size')).toBeNull();
+
+      setBadges('off', 'on');
+      await (element as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      await badges!.updateComplete;
+      expect(badges!.shadowRoot?.querySelector('img.mark')).toBeNull();
+      expect(badges!.shadowRoot?.querySelector('.size')?.textContent).toBe('S');
     });
   }
 

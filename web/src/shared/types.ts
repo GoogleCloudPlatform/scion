@@ -289,7 +289,8 @@ export interface PublicBranding {
   fontSans?: string;
   agentAvatars?: AgentAvatarSelection;
   agentAvatarMotion?: AgentAvatarMotion;
-  agentBadges?: 'off' | 'on';
+  agentHarnessBadge?: 'off' | 'on';
+  agentModelBadge?: 'off' | 'on';
   logoLight?: string;
   logoDark?: string;
   faviconUrl?: string;

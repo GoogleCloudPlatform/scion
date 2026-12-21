@@ -111,6 +111,13 @@ export function vendorMark(vendor: string | undefined): VendorMark {
 export const SAFE_HARNESS_ICON_URL_RE =
   /^\/brand\/harness\/[a-z0-9][a-z0-9_-]{0,63}(\?v=[a-zA-Z0-9_-]+)?$/;
 
+export interface AgentBadgeOptions {
+  /** Whether to include the harness vendor mark (default true). */
+  showHarness?: boolean;
+  /** Whether to include the model size chip (default true). */
+  showModel?: boolean;
+}
+
 /**
  * What the badges show: the custom harness icon (when configured) or vendor
  * mark, and a size chip only for a known size on a harness that is not
@@ -120,8 +127,11 @@ export function agentBadgeView(
   vendor: string | undefined,
   size: string | undefined,
   harness?: string,
-  customIconUrl?: string
+  customIconUrl?: string,
+  options?: AgentBadgeOptions
 ): AgentBadgeView {
+  const showHarness = options?.showHarness ?? true;
+  const showModel = options?.showModel ?? true;
   const baseVendor = vendorMark(vendor);
   const validCustomUrl =
     customIconUrl && SAFE_HARNESS_ICON_URL_RE.test(customIconUrl) ? customIconUrl : undefined;
@@ -132,7 +142,8 @@ export function agentBadgeView(
         ...(baseVendor.multiVendor ? { multiVendor: true } : {}),
       }
     : baseVendor;
-  const chip = !mark.multiVendor && size ? (MODEL_SIZE_CHIPS[size.toLowerCase()] ?? null) : null;
+  const chip =
+    showModel && !mark.multiVendor && size ? (MODEL_SIZE_CHIPS[size.toLowerCase()] ?? null) : null;
   const harnessText = harness
     ? `Harness: ${harnessDisplayName(harness)}${baseVendor === UNKNOWN_VENDOR_MARK || baseVendor.multiVendor ? '' : ` (${baseVendor.label})`}`
     : baseVendor === UNKNOWN_VENDOR_MARK
@@ -140,7 +151,10 @@ export function agentBadgeView(
       : baseVendor.multiVendor
         ? `Harness: ${baseVendor.label}`
         : `Harness vendor: ${baseVendor.label}`;
-  const title = chip ? `${harnessText}\nConfigured model size: ${chip.label}` : harnessText;
+  const titleParts: string[] = [];
+  if (showHarness) titleParts.push(harnessText);
+  if (chip) titleParts.push(`Configured model size: ${chip.label}`);
+  const title = titleParts.join('\n');
   return { mark, size: chip, title };
 }
 

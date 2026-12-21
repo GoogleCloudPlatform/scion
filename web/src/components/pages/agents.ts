@@ -91,7 +91,11 @@ import { runAgentDelete, lifecycleActionErrorMessage } from '../../client/agent-
 import type { AgentDeleteRequest } from '../../client/agent-delete.js';
 import '../shared/message-mode-badge.js';
 import { agentBadges } from '../shared/agent-badges.js';
-import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
+import {
+  agentHarnessBadgeEnabled,
+  agentModelBadgeEnabled,
+  BRANDING_UPDATED_EVENT,
+} from '../../client/branding.js';
 import '../shared/avatars/agent-avatar.js';
 import { resolveAgentAvatarState, resolveRenderableAvatar } from '../shared/avatars/resolve.js';
 import { FEATURE_FLAGS_CHANGED_EVENT, neverSuspendEnabled } from '../../utils/feature-flags.js';
@@ -2109,8 +2113,8 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderGrid(items: Agent[]): TemplateResult {
-    // Read once per list render, not per row (ptone/scion#5503, #12252).
-    const badgesOn = agentBadgesEnabled();
+    // Read once per list render, not per row (ptone/scion#5503, #12252, #12434).
+    const badgesOn = agentHarnessBadgeEnabled() || agentModelBadgeEnabled();
     return html`
       <div class="resource-grid">
         ${repeat(
@@ -2264,8 +2268,8 @@ export class ScionPageAgents extends LitElement {
   }
 
   private renderTable(items: Agent[]): TemplateResult {
-    // Read once per list render, not per row (ptone/scion#5503, #12252).
-    const badgesOn = agentBadgesEnabled();
+    // Read once per list render, not per row (ptone/scion#5503, #12252, #12434).
+    const badgesOn = agentHarnessBadgeEnabled() || agentModelBadgeEnabled();
     const neverSuspendOn = neverSuspendEnabled();
     const activeColumns = AGENT_COLUMNS.filter((col) => this.visibleColumns.has(col.id));
     return html`

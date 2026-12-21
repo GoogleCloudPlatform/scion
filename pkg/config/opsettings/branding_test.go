@@ -224,3 +224,33 @@ func TestBrandingKoanfPaths_Exhaustive(t *testing.T) {
 		t.Errorf("BrandingKoanfPaths has paths absent from config.BrandingConfig: %v", extra)
 	}
 }
+
+func TestBrandingSection_LegacyAgentBadgesRowIgnoredOnLoad(t *testing.T) {
+	// A legacy hub_settings row containing the retired agent_badges key must
+	// load into koanf and decode into config.BrandingConfig without error.
+	legacyDoc := json.RawMessage(`{"name":"Acme","agent_badges":"on"}`)
+	merged, err := LoadSectionsIntoKoanf(map[string]json.RawMessage{
+		BrandingSectionName: legacyDoc,
+	})
+	if err != nil {
+		t.Fatalf("LoadSectionsIntoKoanf with legacy agent_badges key: %v", err)
+	}
+	var cfg config.BrandingConfig
+	if err := merged.Unmarshal(config.BrandingSectionKey, &cfg); err != nil {
+		t.Fatalf("koanf Unmarshal with legacy agent_badges key: %v", err)
+	}
+	if cfg.Name != "Acme" {
+		t.Errorf("cfg.Name = %q, want Acme", cfg.Name)
+	}
+	if cfg.AgentHarnessBadge != "" || cfg.AgentModelBadge != "" {
+		t.Errorf("expected empty new badge fields, got harness=%q model=%q",
+			cfg.AgentHarnessBadge, cfg.AgentModelBadge)
+	}
+	resolved, errs := config.ResolveBranding(&cfg)
+	if len(errs) != 0 {
+		t.Fatalf("ResolveBranding errors: %v", errs)
+	}
+	if resolved.AgentHarnessBadgeEnabled() || resolved.AgentModelBadgeEnabled() {
+		t.Error("expected both badge toggles off after loading legacy agent_badges row")
+	}
+}
