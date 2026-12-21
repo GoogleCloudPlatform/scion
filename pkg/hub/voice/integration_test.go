@@ -662,6 +662,10 @@ func readUntilGeneratedPlaybackEnd(t *testing.T, conn *websocket.Conn, timeout t
 		if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pe.Reason == voiceproto.PlaybackEndGenerated {
 			generatedEnd = pe
 			gotEnd = true
+			// Frames are written in emitted order, so they precede their end.
+			if binFrames >= 2 {
+				return generatedEnd, msgs, binFrames
+			}
 		}
 	}
 }
@@ -917,9 +921,6 @@ func TestIntegration_DelayedReplyReturnPathFencePresenceRevocationAndIsolation(t
 		require.NoError(t, rErr)
 		if mt == websocket.BinaryMessage {
 			binFrames++
-			if pbStart.PlaybackID != "" && pbEnd.PlaybackID == pbStart.PlaybackID && binFrames >= 2 {
-				break
-			}
 			continue
 		}
 		m, uErr := voiceproto.UnmarshalMessage(data)
@@ -932,10 +933,14 @@ func TestIntegration_DelayedReplyReturnPathFencePresenceRevocationAndIsolation(t
 		}
 		if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pbStart.PlaybackID != "" && pe.PlaybackID == pbStart.PlaybackID {
 			pbEnd = pe
+			// Frames are written in emitted order, before their end.
+			break
 		}
 	}
 	assert.Equal(t, voiceproto.PlaybackEndGenerated, pbEnd.Reason)
 	assert.Greater(t, binFrames, 0)
+	// The playing-state card update follows the playback end on the wire.
+	_, _, _ = readUntilMessage[voiceproto.ReplyCardMessage](t, connAlice, 2*time.Second)
 	require.True(t, sawCard, "expected reply.card for delayed reply")
 	require.NotEmpty(t, pbStart.PlaybackID)
 

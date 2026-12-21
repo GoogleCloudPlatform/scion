@@ -125,6 +125,8 @@ export interface VoiceControllerState {
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
   readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
   readonly feedItems: readonly VoiceFeedItem[];
+  /** Integer count of mid-speech playback underruns (no audio or content). */
+  readonly midSpeechUnderruns: number;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -218,6 +220,10 @@ export class VoiceController {
 
   private globalListenersAttached = false;
   private midSpeechUnderruns = 0;
+  // Generation of a cue whose playback.end(generated) arrived and whose queued audio
+  // must keep draining if the next reply's playback.start follows immediately.
+  private cueDrainGeneration = 0;
+  private activePlaybackKind: string | null = null;
 
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
@@ -289,6 +295,7 @@ export class VoiceController {
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
+      midSpeechUnderruns: this.midSpeechUnderruns,
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -1081,8 +1088,17 @@ export class VoiceController {
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
     if (msg.generation < this.activePlaybackGeneration) return;
     if (msg.generation > this.activePlaybackGeneration) {
-      this.audioEngine.flushPlayback(msg.generation);
+      // A cue that ended normally keeps its queued audio: only superseded or
+      // cancelled playback needs the generation flush (frames of the cue's older
+      // generation still render; the new generation is above the worklet floor).
+      const cueStillDraining =
+        this.cueDrainGeneration !== 0 && this.cueDrainGeneration === this.activePlaybackGeneration;
+      if (!cueStillDraining) {
+        this.audioEngine.flushPlayback(msg.generation);
+      }
     }
+    this.cueDrainGeneration = 0;
+    this.activePlaybackKind = msg.kind;
     if (
       msg.kind !== 'receipt' &&
       msg.kind !== 'clarification' &&
@@ -1136,6 +1152,8 @@ export class VoiceController {
     if (msg.generation < this.activePlaybackGeneration) return;
     this.playbackEndReceived = true;
     this.playbackLastSentSeq = msg.last_sent_seq;
+    this.cueDrainGeneration =
+      msg.reason === 'generated' && this.activePlaybackKind === 'cue' ? msg.generation : 0;
 
     if (msg.reason !== 'generated') {
       this.audioEngine.flushPlayback(msg.generation + 1);
@@ -1180,6 +1198,7 @@ export class VoiceController {
     if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
     if (this.playbackEndReceived && this.committedSeq >= this.playbackLastSentSeq) return;
     this.midSpeechUnderruns++;
+    this.notify();
   }
 
   private completePlayback(playbackId: string, generation: number, seq: number): void {
@@ -1196,6 +1215,8 @@ export class VoiceController {
   }
 
   private resetPlaybackTracking(): void {
+    this.cueDrainGeneration = 0;
+    this.activePlaybackKind = null;
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
     this.lastAckedSeq = -1;

@@ -329,8 +329,20 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	flushOutbound := func(rec *SessionRecord) error {
 		flushMu.Lock()
 		defer flushMu.Unlock()
-		msgs, frames := rec.Session.DrainOutbound()
-		for _, m := range msgs {
+		// Write in emitted order so a cue's binary frames are never reordered
+		// past a following playback.start. Frames are still dropped while the
+		// user is speaking (barge-in).
+		for _, it := range rec.Session.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				if rec.Session.HasActiveInput() {
+					continue
+				}
+				if err := writeBinary(*it.Frame); err != nil {
+					return err
+				}
+				continue
+			}
+			m := it.Message
 			if err := writeText(m); err != nil {
 				return err
 			}
@@ -341,14 +353,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if replyID, _, has := rec.ReplyMeta(card.MessageID); has && replyID != "" {
 					_ = h.deps.AckPendingReply(connCtx, snap, replyID, "presented", "card_written")
 				}
-			}
-		}
-		if rec.Session.HasActiveInput() {
-			return nil
-		}
-		for _, f := range frames {
-			if err := writeBinary(f); err != nil {
-				return err
 			}
 		}
 		return nil
@@ -803,19 +807,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				if err := rec.Session.HandleCardAction(connCtx, m); err != nil {
 					flushMu.Lock()
-					msgs, frames := rec.Session.DrainOutbound()
 					hasErr := false
-					for _, om := range msgs {
-						if om.MessageType() == voiceproto.TypeSessionError {
-							hasErr = true
+					for _, it := range rec.Session.DrainOutboundOrdered() {
+						var werr error
+						if it.Frame != nil {
+							werr = writeBinary(*it.Frame)
+						} else {
+							if it.Message.MessageType() == voiceproto.TypeSessionError {
+								hasErr = true
+							}
+							werr = writeText(it.Message)
 						}
-						if werr := writeText(om); werr != nil {
-							flushMu.Unlock()
-							return
-						}
-					}
-					for _, of := range frames {
-						if werr := writeBinary(of); werr != nil {
+						if werr != nil {
 							flushMu.Unlock()
 							return
 						}

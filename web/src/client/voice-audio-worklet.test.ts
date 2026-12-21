@@ -106,3 +106,37 @@ describe('scion-voice-playback underrun signal', () => {
     expect(underruns(p)[0]).toEqual({ type: 'underrun', generation: 1 });
   });
 });
+
+describe('scion-voice-playback cue then reply rendering', () => {
+  const renderedKeys = (p: PlaybackProcessor) =>
+    p.port.posted.filter((m) => m.type === 'rendered').map((m) => `${m.generation}:${m.seq}`);
+
+  it('renders a queued cue, then the next generation, when no flush intervenes', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 1, 0); // cue frame, not yet consumed
+    sendFrame(p, 2, 0); // reply generation arrives right behind it
+    sendFrame(p, 2, 1);
+    render(p, 40);
+    expect(renderedKeys(p)).toEqual(['1:0', '2:0', '2:1']);
+  });
+
+  it('a generation flush before the cue is consumed clips it (why the controller skips it)', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 1, 0);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    sendFrame(p, 2, 0);
+    render(p, 40);
+    expect(renderedKeys(p)).toEqual(['2:0']);
+  });
+
+  it('an interruption flush still silences queued audio immediately', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 2, 0);
+    sendFrame(p, 2, 1);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 3 } } as MessageEvent);
+    const out = new Float32Array(QUANTUM);
+    p.process([], [[out]]);
+    expect(out.every((v) => v === 0)).toBe(true);
+    expect(renderedKeys(p)).toEqual([]);
+  });
+});

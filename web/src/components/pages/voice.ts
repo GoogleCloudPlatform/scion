@@ -44,6 +44,13 @@ import {
 import type { ReplyCardMessage } from '../../client/voice-protocol.js';
 import { formatInstant } from '../../utils/time.js';
 
+declare global {
+  interface Window {
+    /** Content-free voice diagnostics readback (integer counters only). */
+    __scionVoiceStats?: () => { midSpeechUnderruns: number };
+  }
+}
+
 @customElement('scion-page-voice')
 export class ScionPageVoice extends LitElement {
   @property({ type: Object })
@@ -71,9 +78,11 @@ export class ScionPageVoice extends LitElement {
     receiptWarnings: {},
     playbackMessageIds: {},
     feedItems: [],
+    midSpeechUnderruns: 0,
   };
 
   private unsubscribe: (() => void) | null = null;
+  private statsFn: (() => { midSpeechUnderruns: number }) | null = null;
 
   static override styles = css`
     :host {
@@ -352,11 +361,17 @@ export class ScionPageVoice extends LitElement {
     });
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
+    // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
+    this.statsFn = () => ({ midSpeechUnderruns: ctrl.midSpeechUnderrunCount });
+    window.__scionVoiceStats = this.statsFn;
   }
 
   override disconnectedCallback(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    // A newer page may already have replaced the hook; only remove our own.
+    if (window.__scionVoiceStats === this.statsFn) delete window.__scionVoiceStats;
+    this.statsFn = null;
     super.disconnectedCallback();
   }
 
@@ -626,7 +641,7 @@ export class ScionPageVoice extends LitElement {
     const stateLabel = VOICE_MIC_STATE_LABELS[micState];
 
     return html`
-      <div class="voice-layout">
+      <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
           <div class="status-bar">
             <div class="status-pills">
