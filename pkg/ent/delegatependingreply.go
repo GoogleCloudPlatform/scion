@@ -34,6 +34,8 @@ type DelegatePendingReply struct {
 	ProjectID *uuid.UUID `json:"project_id,omitempty"`
 	// State holds the value of the "state" field.
 	State delegatependingreply.State `json:"state,omitempty"`
+	// AckReason holds the value of the "ack_reason" field.
+	AckReason *string `json:"ack_reason,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// PresentedAt holds the value of the "presented_at" field.
@@ -50,7 +52,7 @@ func (*DelegatePendingReply) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case delegatependingreply.FieldProjectID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case delegatependingreply.FieldSenderAgentSlug, delegatependingreply.FieldState:
+		case delegatependingreply.FieldSenderAgentSlug, delegatependingreply.FieldState, delegatependingreply.FieldAckReason:
 			values[i] = new(sql.NullString)
 		case delegatependingreply.FieldCreatedAt, delegatependingreply.FieldPresentedAt, delegatependingreply.FieldAcknowledgedAt:
 			values[i] = new(sql.NullTime)
@@ -125,6 +127,13 @@ func (_m *DelegatePendingReply) assignValues(columns []string, values []any) err
 				return fmt.Errorf("unexpected type %T for field state", values[i])
 			} else if value.Valid {
 				_m.State = delegatependingreply.State(value.String)
+			}
+		case delegatependingreply.FieldAckReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field ack_reason", values[i])
+			} else if value.Valid {
+				_m.AckReason = new(string)
+				*_m.AckReason = value.String
 			}
 		case delegatependingreply.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -207,6 +216,11 @@ func (_m *DelegatePendingReply) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("state=")
 	builder.WriteString(fmt.Sprintf("%v", _m.State))
+	builder.WriteString(", ")
+	if v := _m.AckReason; v != nil {
+		builder.WriteString("ack_reason=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

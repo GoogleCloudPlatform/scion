@@ -31,6 +31,8 @@ const (
 	FieldProjectID = "project_id"
 	// FieldState holds the string denoting the state field in the database.
 	FieldState = "state"
+	// FieldAckReason holds the string denoting the ack_reason field in the database.
+	FieldAckReason = "ack_reason"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldPresentedAt holds the string denoting the presented_at field in the database.
@@ -52,6 +54,7 @@ var Columns = []string{
 	FieldSenderAgentSlug,
 	FieldProjectID,
 	FieldState,
+	FieldAckReason,
 	FieldCreatedAt,
 	FieldPresentedAt,
 	FieldAcknowledgedAt,
@@ -150,6 +153,11 @@ func ByProjectID(opts ...sql.OrderTermOption) OrderOption {
 // ByState orders the results by the state field.
 func ByState(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldState, opts...).ToFunc()
+}
+
+// ByAckReason orders the results by the ack_reason field.
+func ByAckReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAckReason, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

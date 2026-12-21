@@ -19,7 +19,7 @@ func (r *ReadOnlyStore) AbortRunningMaintenanceOps(_ context.Context, _ string, 
 	return store.MaintenanceAbortResult{}, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) AckDelegateReply(_ context.Context, _ string, _ time.Time) error {
+func (r *ReadOnlyStore) AckDelegateReply(_ context.Context, _ string, _ time.Time, _ string) error {
 	return ErrReadOnly
 }
 
@@ -3614,6 +3614,13 @@ func (r *ReadOnlyStore) ListDecisionFacets(p0 context.Context, p1 []string, p2 [
 		return nil, nil, nil, ErrReadOnly
 	}
 	return r.inner.ListDecisionFacets(p0, p1, p2)
+}
+
+func (r *ReadOnlyStore) ListDelegateCompletedReplies(p0 context.Context, p1 string, p2 time.Time, p3 int) ([]store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListDelegateCompletedReplies(p0, p1, p2, p3)
 }
 
 func (r *ReadOnlyStore) ListDelegatePendingReplies(p0 context.Context, p1 string, p2 int) ([]store.DelegatePendingReply, error) {

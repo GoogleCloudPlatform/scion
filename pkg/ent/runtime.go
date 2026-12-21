@@ -1879,7 +1879,7 @@ func init() {
 	// delegatependingreply.DefaultSenderAgentSlug holds the default value on creation for the sender_agent_slug field.
 	delegatependingreply.DefaultSenderAgentSlug = delegatependingreplyDescSenderAgentSlug.Default.(string)
 	// delegatependingreplyDescCreatedAt is the schema descriptor for created_at field.
-	delegatependingreplyDescCreatedAt := delegatependingreplyFields[9].Descriptor()
+	delegatependingreplyDescCreatedAt := delegatependingreplyFields[10].Descriptor()
 	// delegatependingreply.DefaultCreatedAt holds the default value on creation for the created_at field.
 	delegatependingreply.DefaultCreatedAt = delegatependingreplyDescCreatedAt.Default.(func() time.Time)
 	// delegatependingreplyDescID is the schema descriptor for id field.

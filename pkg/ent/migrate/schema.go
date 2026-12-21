@@ -1895,6 +1895,7 @@ var (
 		{Name: "sender_agent_slug", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
 		{Name: "state", Type: field.TypeEnum, Enums: []string{"pending", "presented", "acknowledged", "revoked"}, Default: "pending"},
+		{Name: "ack_reason", Type: field.TypeString, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "presented_at", Type: field.TypeTime, Nullable: true},
 		{Name: "acknowledged_at", Type: field.TypeTime, Nullable: true},
@@ -1908,7 +1909,7 @@ var (
 			{
 				Name:    "delegatependingreply_delegate_id_state_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[8], DelegatePendingRepliesColumns[9]},
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[8], DelegatePendingRepliesColumns[10]},
 			},
 			{
 				Name:    "delegatependingreply_owner_user_id_state",

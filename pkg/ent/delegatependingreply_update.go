@@ -83,6 +83,26 @@ func (_u *DelegatePendingReplyUpdate) SetNillableState(v *delegatependingreply.S
 	return _u
 }
 
+// SetAckReason sets the "ack_reason" field.
+func (_u *DelegatePendingReplyUpdate) SetAckReason(v string) *DelegatePendingReplyUpdate {
+	_u.mutation.SetAckReason(v)
+	return _u
+}
+
+// SetNillableAckReason sets the "ack_reason" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableAckReason(v *string) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetAckReason(*v)
+	}
+	return _u
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (_u *DelegatePendingReplyUpdate) ClearAckReason() *DelegatePendingReplyUpdate {
+	_u.mutation.ClearAckReason()
+	return _u
+}
+
 // SetPresentedAt sets the "presented_at" field.
 func (_u *DelegatePendingReplyUpdate) SetPresentedAt(v time.Time) *DelegatePendingReplyUpdate {
 	_u.mutation.SetPresentedAt(v)
@@ -192,6 +212,12 @@ func (_u *DelegatePendingReplyUpdate) sqlSave(ctx context.Context) (_node int, e
 	if value, ok := _u.mutation.State(); ok {
 		_spec.SetField(delegatependingreply.FieldState, field.TypeEnum, value)
 	}
+	if value, ok := _u.mutation.AckReason(); ok {
+		_spec.SetField(delegatependingreply.FieldAckReason, field.TypeString, value)
+	}
+	if _u.mutation.AckReasonCleared() {
+		_spec.ClearField(delegatependingreply.FieldAckReason, field.TypeString)
+	}
 	if value, ok := _u.mutation.PresentedAt(); ok {
 		_spec.SetField(delegatependingreply.FieldPresentedAt, field.TypeTime, value)
 	}
@@ -275,6 +301,26 @@ func (_u *DelegatePendingReplyUpdateOne) SetNillableState(v *delegatependingrepl
 	if v != nil {
 		_u.SetState(*v)
 	}
+	return _u
+}
+
+// SetAckReason sets the "ack_reason" field.
+func (_u *DelegatePendingReplyUpdateOne) SetAckReason(v string) *DelegatePendingReplyUpdateOne {
+	_u.mutation.SetAckReason(v)
+	return _u
+}
+
+// SetNillableAckReason sets the "ack_reason" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableAckReason(v *string) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetAckReason(*v)
+	}
+	return _u
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (_u *DelegatePendingReplyUpdateOne) ClearAckReason() *DelegatePendingReplyUpdateOne {
+	_u.mutation.ClearAckReason()
 	return _u
 }
 
@@ -416,6 +462,12 @@ func (_u *DelegatePendingReplyUpdateOne) sqlSave(ctx context.Context) (_node *De
 	}
 	if value, ok := _u.mutation.State(); ok {
 		_spec.SetField(delegatependingreply.FieldState, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.AckReason(); ok {
+		_spec.SetField(delegatependingreply.FieldAckReason, field.TypeString, value)
+	}
+	if _u.mutation.AckReasonCleared() {
+		_spec.ClearField(delegatependingreply.FieldAckReason, field.TypeString)
 	}
 	if value, ok := _u.mutation.PresentedAt(); ok {
 		_spec.SetField(delegatependingreply.FieldPresentedAt, field.TypeTime, value)

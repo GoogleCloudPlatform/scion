@@ -6555,6 +6555,9 @@ const (
 	DelegateReplyStateAcknowledged = "acknowledged"
 	DelegateReplyStateRevoked      = "revoked"
 
+	DelegateReplyAckReasonCompleted = "completed"
+	DelegateReplyAckReasonDismissed = "dismissed"
+
 	// DefaultMaxDelegatePendingReplies bounds containerless pending reply
 	// queue depth per owner/delegate so a runaway agent cannot exhaust Hub
 	// storage or session buffers.
@@ -6594,6 +6597,7 @@ type DelegatePendingReply struct {
 	SenderAgentSlug string     `json:"senderAgentSlug"`
 	ProjectID       string     `json:"projectId,omitempty"`
 	State           string     `json:"state"`
+	AckReason       string     `json:"ackReason,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
 	AcknowledgedAt  *time.Time `json:"acknowledgedAt,omitempty"`
@@ -6628,6 +6632,12 @@ type PersonalDelegateStore interface {
 	// defaults to DefaultMaxDelegatePendingReplies).
 	ListDelegatePendingReplies(ctx context.Context, delegateID string, limit int) ([]DelegatePendingReply, error)
 
+	// ListDelegateCompletedReplies returns settled replies for delegateID with
+	// state == "acknowledged" and explicit ack_reason == "completed" created at
+	// or after since, ordered newest first (created_at DESC, id DESC), capped
+	// by limit.
+	ListDelegateCompletedReplies(ctx context.Context, delegateID string, since time.Time, limit int) ([]DelegatePendingReply, error)
+
 	// GetDelegatePendingReply returns a single delegate reply by ID, or
 	// ErrNotFound if absent.
 	GetDelegatePendingReply(ctx context.Context, replyID string) (*DelegatePendingReply, error)
@@ -6638,9 +6648,11 @@ type PersonalDelegateStore interface {
 	MarkDelegateReplyPresented(ctx context.Context, replyID string, at time.Time) error
 
 	// AckDelegateReply transitions a pending or presented reply to acknowledged
-	// and records acknowledged_at. Idempotent if already acknowledged; returns
-	// ErrNotFound if absent or revoked.
-	AckDelegateReply(ctx context.Context, replyID string, at time.Time) error
+	// and records acknowledged_at and optional ack_reason ("completed" or
+	// "dismissed"). Dismissal always wins even when the reply was already
+	// acknowledged as completed; completed never overwrites dismissed; revoked
+	// rows are never overwritten and return ErrNotFound.
+	AckDelegateReply(ctx context.Context, replyID string, at time.Time, reason string) error
 
 	// PurgeDelegateRepliesByOwner deletes all pending/presented replies owned
 	// by ownerUserID (used on user suspension and deletion) and returns the

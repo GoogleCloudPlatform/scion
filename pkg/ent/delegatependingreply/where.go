@@ -90,6 +90,11 @@ func ProjectID(v uuid.UUID) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldProjectID, v))
 }
 
+// AckReason applies equality check predicate on the "ack_reason" field. It's identical to AckReasonEQ.
+func AckReason(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldAckReason, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldCreatedAt, v))
@@ -448,6 +453,81 @@ func StateIn(vs ...State) predicate.DelegatePendingReply {
 // StateNotIn applies the NotIn predicate on the "state" field.
 func StateNotIn(vs ...State) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldState, vs...))
+}
+
+// AckReasonEQ applies the EQ predicate on the "ack_reason" field.
+func AckReasonEQ(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldAckReason, v))
+}
+
+// AckReasonNEQ applies the NEQ predicate on the "ack_reason" field.
+func AckReasonNEQ(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldAckReason, v))
+}
+
+// AckReasonIn applies the In predicate on the "ack_reason" field.
+func AckReasonIn(vs ...string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldAckReason, vs...))
+}
+
+// AckReasonNotIn applies the NotIn predicate on the "ack_reason" field.
+func AckReasonNotIn(vs ...string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldAckReason, vs...))
+}
+
+// AckReasonGT applies the GT predicate on the "ack_reason" field.
+func AckReasonGT(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldAckReason, v))
+}
+
+// AckReasonGTE applies the GTE predicate on the "ack_reason" field.
+func AckReasonGTE(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldAckReason, v))
+}
+
+// AckReasonLT applies the LT predicate on the "ack_reason" field.
+func AckReasonLT(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldAckReason, v))
+}
+
+// AckReasonLTE applies the LTE predicate on the "ack_reason" field.
+func AckReasonLTE(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldAckReason, v))
+}
+
+// AckReasonContains applies the Contains predicate on the "ack_reason" field.
+func AckReasonContains(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldContains(FieldAckReason, v))
+}
+
+// AckReasonHasPrefix applies the HasPrefix predicate on the "ack_reason" field.
+func AckReasonHasPrefix(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldHasPrefix(FieldAckReason, v))
+}
+
+// AckReasonHasSuffix applies the HasSuffix predicate on the "ack_reason" field.
+func AckReasonHasSuffix(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldHasSuffix(FieldAckReason, v))
+}
+
+// AckReasonIsNil applies the IsNil predicate on the "ack_reason" field.
+func AckReasonIsNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIsNull(FieldAckReason))
+}
+
+// AckReasonNotNil applies the NotNil predicate on the "ack_reason" field.
+func AckReasonNotNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldAckReason))
+}
+
+// AckReasonEqualFold applies the EqualFold predicate on the "ack_reason" field.
+func AckReasonEqualFold(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEqualFold(FieldAckReason, v))
+}
+
+// AckReasonContainsFold applies the ContainsFold predicate on the "ack_reason" field.
+func AckReasonContainsFold(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldContainsFold(FieldAckReason, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
