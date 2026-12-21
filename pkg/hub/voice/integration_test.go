@@ -553,7 +553,7 @@ func (d *integratedHubDeps) CheckReplyAccess(_ context.Context, snap AuthSnapsho
 	}
 	return d.isAllowed(snap.UserID, senderAgentID)
 }
-func (d *integratedHubDeps) AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, _ string) error {
+func (d *integratedHubDeps) AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error {
 	rep, err := d.st.GetDelegatePendingReply(ctx, replyID)
 	if err != nil || rep == nil || rep.OwnerUserID != snap.UserID {
 		return nil
@@ -563,7 +563,11 @@ func (d *integratedHubDeps) AckPendingReply(ctx context.Context, snap AuthSnapsh
 		return d.st.MarkDelegateReplyPresented(ctx, rep.ID, now)
 	}
 	if action == store.DelegateReplyStateAcknowledged {
-		return d.st.AckDelegateReply(ctx, rep.ID, now)
+		reason := ""
+		if detail == store.DelegateReplyAckReasonCompleted || detail == store.DelegateReplyAckReasonDismissed {
+			reason = detail
+		}
+		return d.st.AckDelegateReply(ctx, rep.ID, now, reason)
 	}
 	return nil
 }

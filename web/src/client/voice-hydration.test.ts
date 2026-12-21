@@ -363,4 +363,156 @@ describe('VoiceController pending-reply hydration', () => {
     expect(ids[3]).toBe('live1');
     expect(ids.indexOf('m1')).toBeLessThan(ids.indexOf('m2'));
   });
+
+  it('hydrates history silently, excludes completed history from pendingReplyCount, and suppresses WS card actions', async () => {
+    const chromeEvents: number[] = [];
+    const onChrome = (e: Event) => {
+      chromeEvents.push((e as CustomEvent<{ pendingReplyCount: number }>).detail.pendingReplyCount);
+    };
+    window.addEventListener('scion:voice-chrome-state', onChrome);
+
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({
+          dispatches: [
+            {
+              messageId: 'disp-1',
+              dispatchedAt: '2026-06-01T10:00:00Z',
+              recipientSlug: 'builder',
+              projectSlug: 'scion',
+              accepted: true,
+            },
+          ],
+          completedReplies: [
+            {
+              id: 'r-comp',
+              messageId: 'msg-comp',
+              senderAgentSlug: 'builder',
+              projectSlug: 'scion',
+              body: 'Done.',
+              state: 'acknowledged',
+              ackReason: 'completed',
+              createdAt: '2026-06-01T10:01:00Z',
+              replyToMessageId: 'disp-1',
+              parent: {
+                messageId: 'disp-1',
+                dispatchedAt: '2026-06-01T10:00:00Z',
+                recipientSlug: 'builder',
+                projectSlug: 'scion',
+                accepted: true,
+              },
+            },
+          ],
+        })
+      )
+    );
+
+    const { controller, acquire, audio, sockets } = harness();
+    await controller.hydrateInteractionHistory();
+    window.removeEventListener('scion:voice-chrome-state', onChrome);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(audio.enqueuePlaybackFrame).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(0);
+    expect(controller.getState().historyHydration).toBe('ready');
+    expect(controller.getState().feedItems).toHaveLength(1);
+    // Completed history never increments pendingReplyCount.
+    expect(chromeEvents.every((n) => n === 0)).toBe(true);
+
+    // Connecting WS and calling markCardDisplayed/selectCard/dismissCard on history is a no-op.
+    await controller.connect();
+    controller.markCardDisplayed('msg-comp');
+    controller.selectCard('msg-comp');
+    controller.dismissCard('msg-comp');
+    const cardActions = sockets[0].sent
+      .map((s) => JSON.parse(s) as { type: string })
+      .filter((m) => m.type === 'card.action');
+    expect(cardActions).toHaveLength(0);
+    // Card remains intact and completed.
+    expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
+  });
+
+  it('deduplicates on WS resume without regressing completed or dismissed state', async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({
+          dispatches: [],
+          completedReplies: [
+            {
+              id: 'r-comp',
+              messageId: 'msg-comp',
+              senderAgentSlug: 'builder',
+              body: 'Already played.',
+              state: 'acknowledged',
+              ackReason: 'completed',
+              createdAt: '2026-06-01T10:01:00Z',
+            },
+          ],
+        })
+      )
+    );
+    const { controller, sockets } = harness();
+    await controller.hydrateInteractionHistory();
+    await controller.connect();
+
+    // Stale WS reply.card trying to regress completed -> pending is ignored.
+    sockets[0].receive(card('msg-comp', { playback_state: 'pending', arrival_seq: 1 }));
+    expect(controller.getState().replyCards).toHaveLength(1);
+    expect(controller.getState().replyCards[0].playback_state).toBe('completed');
+
+    // Live card dismissed -> subsequent WS reply.card never resurrects it.
+    sockets[0].receive(card('msg-live', { playback_state: 'pending', arrival_seq: 2 }));
+    controller.dismissCard('msg-live');
+    expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
+    sockets[0].receive(card('msg-live', { playback_state: 'pending', arrival_seq: 3 }));
+    expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
+  });
+
+  it('ignores stale history responses after account teardown and experiment disable', async () => {
+    const d1 = deferred<Response>();
+    stubFetch(() => d1.promise);
+
+    const { controller } = harness();
+    const p1 = controller.hydrateInteractionHistory();
+    controller.teardown('account_teardown');
+    d1.resolve(
+      jsonResponse({
+        dispatches: [
+          {
+            messageId: 'stale-disp',
+            dispatchedAt: '2026-06-01T10:00:00Z',
+            recipientSlug: 'builder',
+            accepted: true,
+          },
+        ],
+        completedReplies: [],
+      })
+    );
+    await p1;
+    expect(controller.getState().feedItems).toHaveLength(0);
+    expect(controller.getState().historyHydration).toBe('idle');
+
+    // Experiment disabled mid-flight also discards stale response.
+    const d2 = deferred<Response>();
+    stubFetch(() => d2.promise);
+    const p2 = controller.hydrateInteractionHistory();
+    publishVoiceExperimentChanged(false);
+    d2.resolve(
+      jsonResponse({
+        dispatches: [
+          {
+            messageId: 'stale-disp-2',
+            dispatchedAt: '2026-06-01T10:00:00Z',
+            recipientSlug: 'builder',
+            accepted: true,
+          },
+        ],
+        completedReplies: [],
+      })
+    );
+    await p2;
+    expect(controller.getState().feedItems).toHaveLength(0);
+    expect(controller.getState().historyHydration).toBe('idle');
+  });
 });

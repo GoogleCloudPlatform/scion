@@ -96,6 +96,20 @@ func (_c *DelegatePendingReplyCreate) SetNillableState(v *delegatependingreply.S
 	return _c
 }
 
+// SetAckReason sets the "ack_reason" field.
+func (_c *DelegatePendingReplyCreate) SetAckReason(v string) *DelegatePendingReplyCreate {
+	_c.mutation.SetAckReason(v)
+	return _c
+}
+
+// SetNillableAckReason sets the "ack_reason" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableAckReason(v *string) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetAckReason(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *DelegatePendingReplyCreate) SetCreatedAt(v time.Time) *DelegatePendingReplyCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -301,6 +315,10 @@ func (_c *DelegatePendingReplyCreate) createSpec() (*DelegatePendingReply, *sqlg
 		_spec.SetField(delegatependingreply.FieldState, field.TypeEnum, value)
 		_node.State = value
 	}
+	if value, ok := _c.mutation.AckReason(); ok {
+		_spec.SetField(delegatependingreply.FieldAckReason, field.TypeString, value)
+		_node.AckReason = &value
+	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(delegatependingreply.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
@@ -410,6 +428,24 @@ func (u *DelegatePendingReplyUpsert) SetState(v delegatependingreply.State) *Del
 // UpdateState sets the "state" field to the value that was provided on create.
 func (u *DelegatePendingReplyUpsert) UpdateState() *DelegatePendingReplyUpsert {
 	u.SetExcluded(delegatependingreply.FieldState)
+	return u
+}
+
+// SetAckReason sets the "ack_reason" field.
+func (u *DelegatePendingReplyUpsert) SetAckReason(v string) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldAckReason, v)
+	return u
+}
+
+// UpdateAckReason sets the "ack_reason" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateAckReason() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldAckReason)
+	return u
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (u *DelegatePendingReplyUpsert) ClearAckReason() *DelegatePendingReplyUpsert {
+	u.SetNull(delegatependingreply.FieldAckReason)
 	return u
 }
 
@@ -568,6 +604,27 @@ func (u *DelegatePendingReplyUpsertOne) SetState(v delegatependingreply.State) *
 func (u *DelegatePendingReplyUpsertOne) UpdateState() *DelegatePendingReplyUpsertOne {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.UpdateState()
+	})
+}
+
+// SetAckReason sets the "ack_reason" field.
+func (u *DelegatePendingReplyUpsertOne) SetAckReason(v string) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetAckReason(v)
+	})
+}
+
+// UpdateAckReason sets the "ack_reason" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateAckReason() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateAckReason()
+	})
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (u *DelegatePendingReplyUpsertOne) ClearAckReason() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearAckReason()
 	})
 }
 
@@ -899,6 +956,27 @@ func (u *DelegatePendingReplyUpsertBulk) SetState(v delegatependingreply.State) 
 func (u *DelegatePendingReplyUpsertBulk) UpdateState() *DelegatePendingReplyUpsertBulk {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.UpdateState()
+	})
+}
+
+// SetAckReason sets the "ack_reason" field.
+func (u *DelegatePendingReplyUpsertBulk) SetAckReason(v string) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetAckReason(v)
+	})
+}
+
+// UpdateAckReason sets the "ack_reason" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateAckReason() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateAckReason()
+	})
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (u *DelegatePendingReplyUpsertBulk) ClearAckReason() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearAckReason()
 	})
 }
 

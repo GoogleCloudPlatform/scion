@@ -82,6 +82,8 @@ export interface VoiceFeedReplyEntry {
   readonly card: ReplyCardMessage;
   readonly createdAt?: string;
   readonly captions: readonly VoiceCaptionEntry[];
+  /** True when restored as read-only completed history from GET /api/v1/delegate/interactions. */
+  readonly historyOnly?: boolean;
 }
 
 export interface VoiceDispatchGroupItem {
@@ -129,7 +131,9 @@ export type VoiceFeedItem =
 export interface VoiceFeedInput {
   readonly receipts: readonly VoiceReceiptRecord[];
   readonly hydratedParents: Readonly<Record<string, PendingReplyParentView>>;
+  readonly hydratedDispatches?: readonly PendingReplyParentView[];
   readonly replyCards: readonly ReplyCardMessage[];
+  readonly historyReplyIds?: ReadonlySet<string>;
   readonly replyMeta: Readonly<Record<string, VoiceReplyMeta>>;
   readonly captions: readonly VoiceCaptionEntry[];
   readonly captionMeta: Readonly<Record<string, VoiceCaptionMeta>>;
@@ -176,7 +180,9 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
   const {
     receipts,
     hydratedParents,
+    hydratedDispatches,
     replyCards,
+    historyReplyIds,
     replyMeta,
     captions,
     captionMeta,
@@ -275,16 +281,43 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     }
   }
 
+  // 3.5. Add standalone accepted hydrated dispatches (read-only history) when not
+  // already represented by a live receipt with the same messageId.
+  let hydratedParentSeq = -1;
+  if (hydratedDispatches && hydratedDispatches.length > 0) {
+    for (const parent of hydratedDispatches) {
+      if (!parent || parent.accepted !== true || !parent.messageId) continue;
+      if (acceptedGroupByMsgId.has(parent.messageId)) continue;
+      const projectDisplay = parent.projectSlug || parent.projectId || undefined;
+      const group: MutableDispatchGroup = {
+        id: `parent:${parent.messageId}`,
+        source: 'hydrated',
+        outcome: 'accepted',
+        messageId: parent.messageId,
+        recipient: parent.recipientSlug,
+        ...(projectDisplay ? { project: projectDisplay } : {}),
+        ...(parent.dispatchedAt ? { dispatchedAt: parent.dispatchedAt } : {}),
+        captions: [],
+        replies: [],
+        sortTimestampMs: parseIsoMs(parent.dispatchedAt),
+        sortOrderSeq: hydratedParentSeq--,
+      };
+      dispatchGroups.push(group);
+      acceptedGroupByMsgId.set(parent.messageId, group);
+    }
+  }
+
   // 4. Attach replies strictly by reply_to_message_id === dispatch.messageId (or verified hydrated parent).
   const standaloneReplies: VoiceStandaloneReplyItem[] = [];
-  let hydratedParentSeq = -1;
 
   for (const card of replyCards) {
     const meta = replyMeta[card.message_id];
+    const isHistoryOnly = Boolean(historyReplyIds?.has(card.message_id));
     const replyEntry: VoiceFeedReplyEntry = {
       card,
       ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
       captions: replyCaptionsByMsgId.get(card.message_id) ?? [],
+      ...(isHistoryOnly ? { historyOnly: true } : {}),
     };
 
     const parentId = card.reply_to_message_id?.trim() || '';

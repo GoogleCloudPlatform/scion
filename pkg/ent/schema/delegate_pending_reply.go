@@ -59,6 +59,9 @@ func (DelegatePendingReply) Fields() []ent.Field {
 		field.Enum("state").
 			Values("pending", "presented", "acknowledged", "revoked").
 			Default("pending"),
+		field.String("ack_reason").
+			Optional().
+			Nillable(),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable(),

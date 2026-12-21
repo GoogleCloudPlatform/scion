@@ -1008,4 +1008,29 @@ var messagingOperations = []OperationSpec{
 		}},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
+	{
+		ID:          "delegate.interactions.list",
+		Domain:      "delegate",
+		Description: "List bounded 7-day read-only reload history (accepted dispatches without outbound body and explicitly completed replies) for the caller's personal delegate, rechecking live owner standing and target access per item (behind hub.voice_mode)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/delegate/interactions", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "self-principal",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestDelegate_EndToEndAndSecurityInvariants"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "The path names no user; each returned dispatch and completed reply is live-rechecked against AuthorizeUserToAgent for its target/replying agent",
+			Scope:  "caller's bounded delegate interaction history",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
 }

@@ -65,6 +65,7 @@ export class ScionPageVoice extends LitElement {
     error: null,
     replyCards: [],
     hydration: 'idle',
+    historyHydration: 'idle',
     receipts: [],
     captions: [],
     receiptWarnings: {},
@@ -344,10 +345,13 @@ export class ScionPageVoice extends LitElement {
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
       for (const card of next.replyCards) {
-        ctrl.markCardDisplayed(card.message_id);
+        if (card.playback_state !== 'completed') {
+          ctrl.markCardDisplayed(card.message_id);
+        }
       }
     });
     void ctrl.hydratePendingReplies();
+    void ctrl.hydrateInteractionHistory();
   }
 
   override disconnectedCallback(): void {
@@ -412,16 +416,18 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderReplyCardBody(entry: VoiceFeedReplyEntry, standalone: boolean): TemplateResult {
-    const { card, captions } = entry;
+    const { card, captions, historyOnly } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
     const statusLabel = this.renderCardStatusLabel(card, isConnected);
+    const showLiveActions = !historyOnly;
     return html`
       <div
         class="reply-card"
         data-reply-card=${card.message_id}
         data-playback-state=${card.playback_state}
         ?data-standalone-reply=${standalone}
+        ?data-history-readonly=${Boolean(historyOnly)}
       >
         <div class="item-meta">
           <span class="meta-left">
@@ -445,25 +451,33 @@ export class ScionPageVoice extends LitElement {
               </ul>
             `
           : nothing}
-        <div class="card-actions">
-          <button
-            type="button"
-            class="secondary-button"
-            ?disabled=${!isConnected}
-            @click=${(): void => this.activeController().selectCard(card.message_id)}
-          >
-            Play
-          </button>
-          <button
-            type="button"
-            class="secondary-button"
-            ?disabled=${!isConnected}
-            @click=${(): void => this.activeController().dismissCard(card.message_id)}
-          >
-            Dismiss
-          </button>
-          ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
-        </div>
+        ${showLiveActions || safeLink
+          ? html`
+              <div class="card-actions">
+                ${showLiveActions
+                  ? html`
+                      <button
+                        type="button"
+                        class="secondary-button"
+                        ?disabled=${!isConnected}
+                        @click=${(): void => this.activeController().selectCard(card.message_id)}
+                      >
+                        Play
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary-button"
+                        ?disabled=${!isConnected}
+                        @click=${(): void => this.activeController().dismissCard(card.message_id)}
+                      >
+                        Dismiss
+                      </button>
+                    `
+                  : nothing}
+                ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
+              </div>
+            `
+          : nothing}
       </div>
     `;
   }
@@ -491,9 +505,7 @@ export class ScionPageVoice extends LitElement {
           </div>
           <p class="item-body">
             ${item.outcome === 'accepted'
-              ? html`Delivered to <strong>${item.recipient ?? 'agent'}</strong>${item.messageId
-                    ? html` (${item.messageId})`
-                    : nothing}`
+              ? html`Sent to <strong>${item.recipient ?? 'agent'}</strong>`
               : item.outcome === 'ambiguous'
                 ? html`Multiple candidates:
                   ${(item.candidates ?? [])
@@ -568,9 +580,9 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderUnifiedFeed(): TemplateResult {
-    const { hydration, connectionState, feedItems, replyCards } = this.voiceState;
+    const { hydration, historyHydration, connectionState, feedItems, replyCards } = this.voiceState;
     if (feedItems.length === 0) {
-      if (hydration === 'loading') {
+      if (hydration === 'loading' || historyHydration === 'loading') {
         return html`<p class="empty-note" data-pending-state="loading" role="status">
           Loading interaction feed…
         </p>`;
@@ -581,7 +593,11 @@ export class ScionPageVoice extends LitElement {
           <button
             type="button"
             class="secondary-button"
-            @click=${(): void => void this.activeController().hydratePendingReplies()}
+            @click=${(): void => {
+              const ctrl = this.activeController();
+              void ctrl.hydratePendingReplies();
+              void ctrl.hydrateInteractionHistory();
+            }}
           >
             Retry
           </button>
@@ -590,8 +606,10 @@ export class ScionPageVoice extends LitElement {
       return html`<p class="empty-note" data-pending-state="empty">No voice interactions yet.</p>`;
     }
 
+    const hasActionableReplies = replyCards.some((c) => c.playback_state !== 'completed');
+
     return html`
-      ${replyCards.length > 0 && connectionState !== 'connected'
+      ${hasActionableReplies && connectionState !== 'connected'
         ? html`<p class="hint-text" data-pending-hint="offline">
             Activate the microphone to connect before selecting or dismissing replies.
           </p>`

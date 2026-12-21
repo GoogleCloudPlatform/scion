@@ -73,6 +73,9 @@ func entDelegateReplyToStore(e *ent.DelegatePendingReply) store.DelegatePendingR
 		PresentedAt:     e.PresentedAt,
 		AcknowledgedAt:  e.AcknowledgedAt,
 	}
+	if e.AckReason != nil {
+		out.AckReason = *e.AckReason
+	}
 	if e.ProjectID != nil {
 		out.ProjectID = e.ProjectID.String()
 	}
@@ -381,6 +384,40 @@ func (s *PersonalDelegateStore) ListDelegatePendingReplies(ctx context.Context, 
 	return out, nil
 }
 
+// ListDelegateCompletedReplies returns settled replies for delegateID with
+// state == "acknowledged" and explicit ack_reason == "completed" created at or
+// after since, ordered newest first (created_at DESC, id DESC).
+func (s *PersonalDelegateStore) ListDelegateCompletedReplies(ctx context.Context, delegateID string, since time.Time, limit int) ([]store.DelegatePendingReply, error) {
+	delegateUID, err := parseUUID(delegateID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	q := s.client.DelegatePendingReply.Query().
+		Where(
+			delegatependingreply.DelegateIDEQ(delegateUID),
+			delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
+			delegatependingreply.AckReasonEQ(store.DelegateReplyAckReasonCompleted),
+		)
+	if !since.IsZero() {
+		q = q.Where(delegatependingreply.CreatedAtGTE(since.UTC().Truncate(time.Microsecond)))
+	}
+	entities, err := q.
+		Order(ent.Desc(delegatependingreply.FieldCreatedAt), ent.Desc(delegatependingreply.FieldID)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.DelegatePendingReply, 0, len(entities))
+	for _, e := range entities {
+		out = append(out, entDelegateReplyToStore(e))
+	}
+	return out, nil
+}
+
 // GetDelegatePendingReply returns a single delegate reply by ID, or
 // store.ErrNotFound if absent.
 func (s *PersonalDelegateStore) GetDelegatePendingReply(ctx context.Context, replyID string) (*store.DelegatePendingReply, error) {
@@ -423,12 +460,93 @@ func (s *PersonalDelegateStore) MarkDelegateReplyPresented(ctx context.Context, 
 	return mapError(err)
 }
 
-// AckDelegateReply transitions a pending or presented reply to acknowledged.
-func (s *PersonalDelegateStore) AckDelegateReply(ctx context.Context, replyID string, at time.Time) error {
+// AckDelegateReply transitions a pending or presented reply to acknowledged
+// with an optional ack_reason ("completed" or "dismissed").
+// Dismissal always wins even when the reply was already acknowledged as
+// completed; completed never overwrites dismissed; revoked rows are never
+// overwritten and return store.ErrNotFound.
+func (s *PersonalDelegateStore) AckDelegateReply(ctx context.Context, replyID string, at time.Time, reason string) error {
 	uid, err := parseUUID(replyID)
 	if err != nil {
 		return err
 	}
+	if reason != "" && reason != store.DelegateReplyAckReasonCompleted && reason != store.DelegateReplyAckReasonDismissed {
+		return fmt.Errorf("invalid ack reason %q: %w", reason, store.ErrInvalidInput)
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+
+	// Conditional updates avoid TOCTOU races between concurrent completed and
+	// dismissed acks and guarantee revoked rows are never modified.
+	updNoPresented := s.client.DelegatePendingReply.Update().
+		Where(
+			delegatependingreply.IDEQ(uid),
+			delegatependingreply.StateIn(
+				delegatependingreply.StatePending,
+				delegatependingreply.StatePresented,
+			),
+			delegatependingreply.PresentedAtIsNil(),
+		).
+		SetState(delegatependingreply.StateAcknowledged).
+		SetPresentedAt(at).
+		SetAcknowledgedAt(at)
+	if reason != "" {
+		updNoPresented.SetAckReason(reason)
+	}
+	n, err := updNoPresented.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n > 0 {
+		return nil
+	}
+
+	updWithPresented := s.client.DelegatePendingReply.Update().
+		Where(
+			delegatependingreply.IDEQ(uid),
+			delegatependingreply.StateIn(
+				delegatependingreply.StatePending,
+				delegatependingreply.StatePresented,
+			),
+		).
+		SetState(delegatependingreply.StateAcknowledged).
+		SetAcknowledgedAt(at)
+	if reason != "" {
+		updWithPresented.SetAckReason(reason)
+	}
+	n, err = updWithPresented.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if n > 0 {
+		return nil
+	}
+
+	// Row is not pending/presented. For dismissal, transition an already-
+	// acknowledged row (whether completed, legacy null, or already dismissed)
+	// to ack_reason = "dismissed" without ever touching revoked rows.
+	if reason == store.DelegateReplyAckReasonDismissed {
+		n, err = s.client.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDEQ(uid),
+				delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
+			).
+			SetAckReason(store.DelegateReplyAckReasonDismissed).
+			Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if n > 0 {
+			return nil
+		}
+		return store.ErrNotFound
+	}
+
+	// For completed or unspecified acks on an already-settled row: idempotent
+	// no-op when already acknowledged (never overwriting "dismissed"), and
+	// ErrNotFound when absent or revoked.
 	e, err := s.client.DelegatePendingReply.Get(ctx, uid)
 	if err != nil {
 		return mapError(err)
@@ -436,21 +554,7 @@ func (s *PersonalDelegateStore) AckDelegateReply(ctx context.Context, replyID st
 	if e.State == delegatependingreply.StateAcknowledged {
 		return nil
 	}
-	if e.State == delegatependingreply.StateRevoked {
-		return store.ErrNotFound
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	at = at.UTC().Truncate(time.Microsecond)
-	upd := s.client.DelegatePendingReply.UpdateOneID(uid).
-		SetState(delegatependingreply.StateAcknowledged).
-		SetAcknowledgedAt(at)
-	if e.PresentedAt == nil {
-		upd.SetPresentedAt(at)
-	}
-	_, err = upd.Save(ctx)
-	return mapError(err)
+	return store.ErrNotFound
 }
 
 // PurgeDelegateRepliesByOwner deletes all replies owned by ownerUserID.

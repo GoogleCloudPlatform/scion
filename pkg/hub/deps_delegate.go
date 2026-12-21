@@ -163,6 +163,10 @@ func (s *Server) handleDelegateReplies(w http.ResponseWriter, r *http.Request) {
 	s.delegateArea().HandleListReplies(w, r)
 }
 
+func (s *Server) handleDelegateInteractions(w http.ResponseWriter, r *http.Request) {
+	s.delegateArea().HandleListInteractions(w, r)
+}
+
 func (s *Server) handleDelegateReplySubroute(w http.ResponseWriter, r *http.Request) {
 	s.delegateArea().HandleReplySubroute(w, r)
 }

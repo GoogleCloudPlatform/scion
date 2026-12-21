@@ -19,6 +19,7 @@ package entadapter
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,8 +129,8 @@ func TestPersonalDelegateStore_LifecycleAndBoundedQueue(t *testing.T) {
 	// Present + Ack frees capacity for r3.
 	require.NoError(t, s.MarkDelegateReplyPresented(ctx, r1.ID, t0.Add(3*time.Second)))
 	require.NoError(t, s.MarkDelegateReplyPresented(ctx, r1.ID, t0.Add(4*time.Second))) // idempotent
-	require.NoError(t, s.AckDelegateReply(ctx, r1.ID, t0.Add(5*time.Second)))
-	require.NoError(t, s.AckDelegateReply(ctx, r1.ID, t0.Add(6*time.Second))) // idempotent
+	require.NoError(t, s.AckDelegateReply(ctx, r1.ID, t0.Add(5*time.Second), store.DelegateReplyAckReasonCompleted))
+	require.NoError(t, s.AckDelegateReply(ctx, r1.ID, t0.Add(6*time.Second), store.DelegateReplyAckReasonCompleted)) // idempotent
 
 	require.NoError(t, s.EnqueueDelegateReply(ctx, r3, 2))
 	list, err = s.ListDelegatePendingReplies(ctx, delA1.ID, 10)
@@ -287,7 +288,7 @@ func TestPersonalDelegateStore_TTLExpiryAndRetentionSweep(t *testing.T) {
 		CreatedAt:       now.Add(-store.DefaultDelegateSettledReplyRetention - 24*time.Hour),
 	}
 	require.NoError(t, s.EnqueueDelegateReply(ctx, oldAck, 10))
-	require.NoError(t, s.AckDelegateReply(ctx, oldAck.ID, now.Add(-store.DefaultDelegateSettledReplyRetention)))
+	require.NoError(t, s.AckDelegateReply(ctx, oldAck.ID, now.Add(-store.DefaultDelegateSettledReplyRetention), store.DelegateReplyAckReasonCompleted))
 
 	// Sweep prunes the old acknowledged row while retaining the fresh pending row.
 	_, pruned, err := s.SweepDelegateReplies(ctx, del.ID, now, store.DefaultDelegatePendingReplyTTL, store.DefaultDelegateSettledReplyRetention)
@@ -300,4 +301,140 @@ func TestPersonalDelegateStore_TTLExpiryAndRetentionSweep(t *testing.T) {
 	gotFresh, err := s.GetDelegatePendingReply(ctx, fresh.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.DelegateReplyStatePending, gotFresh.State)
+}
+
+func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+
+	ownerID := uuid.NewString()
+	del, err := s.GetOrCreatePersonalDelegate(ctx, ownerID)
+	require.NoError(t, err)
+
+	convID := uuid.NewString()
+	agentID := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+
+	enqueue := func(id string, createdAt time.Time) *store.DelegatePendingReply {
+		r := &store.DelegatePendingReply{
+			ID:              id,
+			DelegateID:      del.ID,
+			OwnerUserID:     ownerID,
+			ConversationID:  convID,
+			MessageID:       uuid.NewString(),
+			SenderAgentID:   agentID,
+			SenderAgentSlug: "agent-a",
+			CreatedAt:       createdAt,
+		}
+		require.NoError(t, s.EnqueueDelegateReply(ctx, r, 100))
+		return r
+	}
+
+	// 1. completed -> dismissed: dismissal wins even AFTER completion.
+	rCompThenDismiss := enqueue(uuid.NewString(), base.Add(-10*time.Minute))
+	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-9*time.Minute), store.DelegateReplyAckReasonCompleted))
+	got, err := s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
+	assert.Equal(t, store.DelegateReplyAckReasonCompleted, got.AckReason)
+
+	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-8*time.Minute), store.DelegateReplyAckReasonDismissed))
+	got, err = s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
+	assert.Equal(t, store.DelegateReplyAckReasonDismissed, got.AckReason)
+
+	// Duplicate dismissal is idempotent.
+	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-7*time.Minute), store.DelegateReplyAckReasonDismissed))
+	got, err = s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckReasonDismissed, got.AckReason)
+
+	// 2. dismissed -> completed: completed NEVER overwrites dismissed.
+	rDismissThenComp := enqueue(uuid.NewString(), base.Add(-9*time.Minute))
+	require.NoError(t, s.AckDelegateReply(ctx, rDismissThenComp.ID, base.Add(-8*time.Minute), store.DelegateReplyAckReasonDismissed))
+	require.NoError(t, s.AckDelegateReply(ctx, rDismissThenComp.ID, base.Add(-7*time.Minute), store.DelegateReplyAckReasonCompleted))
+	got, err = s.GetDelegatePendingReply(ctx, rDismissThenComp.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
+	assert.Equal(t, store.DelegateReplyAckReasonDismissed, got.AckReason)
+
+	// 3. Legacy/unspecified ack (null ack_reason) is hidden from completed list,
+	// and can still be superseded by explicit dismissal.
+	rLegacyNull := enqueue(uuid.NewString(), base.Add(-8*time.Minute))
+	require.NoError(t, s.AckDelegateReply(ctx, rLegacyNull.ID, base.Add(-7*time.Minute), ""))
+	got, err = s.GetDelegatePendingReply(ctx, rLegacyNull.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
+	assert.Equal(t, "", got.AckReason)
+
+	// 4. Revoked row is NEVER overwritten by completed or dismissed.
+	rRevoked := enqueue(uuid.NewString(), base.Add(-store.DefaultDelegatePendingReplyTTL-time.Hour))
+	_, _, err = s.SweepDelegateReplies(ctx, del.ID, base, store.DefaultDelegatePendingReplyTTL, store.DefaultDelegateSettledReplyRetention)
+	require.NoError(t, err)
+	err = s.AckDelegateReply(ctx, rRevoked.ID, base, store.DelegateReplyAckReasonCompleted)
+	assert.True(t, errors.Is(err, store.ErrNotFound))
+	err = s.AckDelegateReply(ctx, rRevoked.ID, base, store.DelegateReplyAckReasonDismissed)
+	assert.True(t, errors.Is(err, store.ErrNotFound))
+	got, err = s.GetDelegatePendingReply(ctx, rRevoked.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStateRevoked, got.State)
+	assert.Equal(t, "", got.AckReason)
+
+	// Invalid reason rejected.
+	err = s.AckDelegateReply(ctx, rLegacyNull.ID, base, "bogus")
+	assert.True(t, errors.Is(err, store.ErrInvalidInput))
+
+	// 5. Concurrent race between completed and dismissed: dismissal always wins.
+	for i := 0; i < 8; i++ {
+		rRace := enqueue(uuid.NewString(), base.Add(-time.Duration(20+i)*time.Second))
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = s.AckDelegateReply(ctx, rRace.ID, base, store.DelegateReplyAckReasonCompleted)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = s.AckDelegateReply(ctx, rRace.ID, base, store.DelegateReplyAckReasonDismissed)
+		}()
+		wg.Wait()
+		gotRace, gErr := s.GetDelegatePendingReply(ctx, rRace.ID)
+		require.NoError(t, gErr)
+		assert.Equal(t, store.DelegateReplyStateAcknowledged, gotRace.State)
+		assert.Equal(t, store.DelegateReplyAckReasonDismissed, gotRace.AckReason, "dismissed must win concurrent race iteration %d", i)
+	}
+
+	// 6. ListDelegateCompletedReplies: explicit completed only, newest first with stable ID tie-break, respects since & limit.
+	sameTS := base.Add(-2 * time.Minute)
+	lowID := "00000000-0000-4000-8000-000000000001"
+	highID := "00000000-0000-4000-8000-000000000002"
+	rLow := enqueue(lowID, sameTS)
+	rHigh := enqueue(highID, sameTS)
+	rNewest := enqueue(uuid.NewString(), base.Add(-1*time.Minute))
+	rStillPending := enqueue(uuid.NewString(), base)
+	// Enqueue and ack the >7d old row last so a subsequent enqueue's TTL sweep
+	// does not expire it while still pending.
+	rOldOutsideWindow := enqueue(uuid.NewString(), base.Add(-8*24*time.Hour))
+
+	require.NoError(t, s.AckDelegateReply(ctx, rLow.ID, base, store.DelegateReplyAckReasonCompleted))
+	require.NoError(t, s.AckDelegateReply(ctx, rHigh.ID, base, store.DelegateReplyAckReasonCompleted))
+	require.NoError(t, s.AckDelegateReply(ctx, rNewest.ID, base, store.DelegateReplyAckReasonCompleted))
+	require.NoError(t, s.AckDelegateReply(ctx, rOldOutsideWindow.ID, base, store.DelegateReplyAckReasonCompleted))
+	_ = rStillPending
+
+	completed, err := s.ListDelegateCompletedReplies(ctx, del.ID, base.Add(-7*24*time.Hour), 30)
+	require.NoError(t, err)
+	require.Len(t, completed, 3, "only explicit completed replies within 7d window must be returned")
+	assert.Equal(t, rNewest.ID, completed[0].ID)
+	assert.Equal(t, rHigh.ID, completed[1].ID, "equal created_at must tie-break by ID DESC")
+	assert.Equal(t, rLow.ID, completed[2].ID)
+
+	// Limit respected.
+	capped, err := s.ListDelegateCompletedReplies(ctx, del.ID, base.Add(-7*24*time.Hour), 2)
+	require.NoError(t, err)
+	require.Len(t, capped, 2)
+	assert.Equal(t, rNewest.ID, capped[0].ID)
+	assert.Equal(t, rHigh.ID, capped[1].ID)
 }

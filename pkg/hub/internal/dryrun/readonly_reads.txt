@@ -309,6 +309,7 @@ ListDecisionAnswers
 ListDecisionAnswersForProjects
 ListDecisionAnswersPerProject
 ListDecisionFacets
+ListDelegateCompletedReplies
 ListDelegatePendingReplies
 ListDelegationAdoptions
 ListDelegationDescendants

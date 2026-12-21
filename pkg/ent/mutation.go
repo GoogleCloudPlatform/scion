@@ -55545,6 +55545,7 @@ type DelegatePendingReplyMutation struct {
 	sender_agent_slug *string
 	project_id        *uuid.UUID
 	state             *delegatependingreply.State
+	ack_reason        *string
 	created_at        *time.Time
 	presented_at      *time.Time
 	acknowledged_at   *time.Time
@@ -55972,6 +55973,55 @@ func (m *DelegatePendingReplyMutation) ResetState() {
 	m.state = nil
 }
 
+// SetAckReason sets the "ack_reason" field.
+func (m *DelegatePendingReplyMutation) SetAckReason(s string) {
+	m.ack_reason = &s
+}
+
+// AckReason returns the value of the "ack_reason" field in the mutation.
+func (m *DelegatePendingReplyMutation) AckReason() (r string, exists bool) {
+	v := m.ack_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAckReason returns the old "ack_reason" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldAckReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAckReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAckReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAckReason: %w", err)
+	}
+	return oldValue.AckReason, nil
+}
+
+// ClearAckReason clears the value of the "ack_reason" field.
+func (m *DelegatePendingReplyMutation) ClearAckReason() {
+	m.ack_reason = nil
+	m.clearedFields[delegatependingreply.FieldAckReason] = struct{}{}
+}
+
+// AckReasonCleared returns if the "ack_reason" field was cleared in this mutation.
+func (m *DelegatePendingReplyMutation) AckReasonCleared() bool {
+	_, ok := m.clearedFields[delegatependingreply.FieldAckReason]
+	return ok
+}
+
+// ResetAckReason resets all changes to the "ack_reason" field.
+func (m *DelegatePendingReplyMutation) ResetAckReason() {
+	m.ack_reason = nil
+	delete(m.clearedFields, delegatependingreply.FieldAckReason)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *DelegatePendingReplyMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -56140,7 +56190,7 @@ func (m *DelegatePendingReplyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DelegatePendingReplyMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.delegate_id != nil {
 		fields = append(fields, delegatependingreply.FieldDelegateID)
 	}
@@ -56164,6 +56214,9 @@ func (m *DelegatePendingReplyMutation) Fields() []string {
 	}
 	if m.state != nil {
 		fields = append(fields, delegatependingreply.FieldState)
+	}
+	if m.ack_reason != nil {
+		fields = append(fields, delegatependingreply.FieldAckReason)
 	}
 	if m.created_at != nil {
 		fields = append(fields, delegatependingreply.FieldCreatedAt)
@@ -56198,6 +56251,8 @@ func (m *DelegatePendingReplyMutation) Field(name string) (ent.Value, bool) {
 		return m.ProjectID()
 	case delegatependingreply.FieldState:
 		return m.State()
+	case delegatependingreply.FieldAckReason:
+		return m.AckReason()
 	case delegatependingreply.FieldCreatedAt:
 		return m.CreatedAt()
 	case delegatependingreply.FieldPresentedAt:
@@ -56229,6 +56284,8 @@ func (m *DelegatePendingReplyMutation) OldField(ctx context.Context, name string
 		return m.OldProjectID(ctx)
 	case delegatependingreply.FieldState:
 		return m.OldState(ctx)
+	case delegatependingreply.FieldAckReason:
+		return m.OldAckReason(ctx)
 	case delegatependingreply.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case delegatependingreply.FieldPresentedAt:
@@ -56300,6 +56357,13 @@ func (m *DelegatePendingReplyMutation) SetField(name string, value ent.Value) er
 		}
 		m.SetState(v)
 		return nil
+	case delegatependingreply.FieldAckReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAckReason(v)
+		return nil
 	case delegatependingreply.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -56357,6 +56421,9 @@ func (m *DelegatePendingReplyMutation) ClearedFields() []string {
 	if m.FieldCleared(delegatependingreply.FieldProjectID) {
 		fields = append(fields, delegatependingreply.FieldProjectID)
 	}
+	if m.FieldCleared(delegatependingreply.FieldAckReason) {
+		fields = append(fields, delegatependingreply.FieldAckReason)
+	}
 	if m.FieldCleared(delegatependingreply.FieldPresentedAt) {
 		fields = append(fields, delegatependingreply.FieldPresentedAt)
 	}
@@ -56382,6 +56449,9 @@ func (m *DelegatePendingReplyMutation) ClearField(name string) error {
 		return nil
 	case delegatependingreply.FieldProjectID:
 		m.ClearProjectID()
+		return nil
+	case delegatependingreply.FieldAckReason:
+		m.ClearAckReason()
 		return nil
 	case delegatependingreply.FieldPresentedAt:
 		m.ClearPresentedAt()
@@ -56420,6 +56490,9 @@ func (m *DelegatePendingReplyMutation) ResetField(name string) error {
 		return nil
 	case delegatependingreply.FieldState:
 		m.ResetState()
+		return nil
+	case delegatependingreply.FieldAckReason:
+		m.ResetAckReason()
 		return nil
 	case delegatependingreply.FieldCreatedAt:
 		m.ResetCreatedAt()

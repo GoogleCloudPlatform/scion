@@ -563,7 +563,11 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 		return d.s.store.MarkDelegateReplyPresented(ctx, rep.ID, now)
 	}
 	if action == store.DelegateReplyStateAcknowledged {
-		if err := d.s.store.AckDelegateReply(ctx, rep.ID, now); err != nil {
+		reason := ""
+		if detail == store.DelegateReplyAckReasonCompleted || detail == store.DelegateReplyAckReasonDismissed {
+			reason = detail
+		}
+		if err := d.s.store.AckDelegateReply(ctx, rep.ID, now, reason); err != nil {
 			return err
 		}
 		delegateDeps(d).RecordAudit(ctx, snap.UserID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
