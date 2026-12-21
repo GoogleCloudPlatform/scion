@@ -822,7 +822,7 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 	assert.Equal(t, realKey, resolved)
 
 	// 5. Project transfer env/secret key validator rejects voice.provider.* and sanitized form.
-	assert.NotEmpty(t, validatePlannedEnvVarKey(voiceGeminiAPIKeySecret))
-	assert.NotEmpty(t, validatePlannedEnvVarKey("voice-provider-gemini-api-key"))
-	assert.Empty(t, validatePlannedEnvVarKey("VOICE_GEMINI_API_KEY"))
+	assert.NotEmpty(t, validateImportedEnvVarKey(voiceGeminiAPIKeySecret))
+	assert.NotEmpty(t, validateImportedEnvVarKey("voice-provider-gemini-api-key"))
+	assert.Empty(t, validateImportedEnvVarKey("VOICE_GEMINI_API_KEY"))
 }
