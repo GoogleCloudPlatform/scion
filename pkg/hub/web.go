@@ -70,9 +70,10 @@ type HealthProvider func(ctx context.Context) interface{}
 
 // WebHealthInfo holds the web server's own health information.
 type WebHealthInfo struct {
-	Status         string `json:"status"`
-	AssetsDir      string `json:"assetsDir"`
-	AssetsEmbedded bool   `json:"assetsEmbedded"`
+	Status          string `json:"status"`
+	AssetsDir       string `json:"assetsDir"`
+	AssetsEmbedded  bool   `json:"assetsEmbedded"`
+	WebAssetsCommit string `json:"webAssetsCommit,omitempty"`
 }
 
 // CompositeHealthResponse is the top-level health response returned by the
@@ -1754,9 +1755,10 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	webHealth := &WebHealthInfo{
-		Status:         "ok",
-		AssetsDir:      ws.config.AssetsDir,
-		AssetsEmbedded: web.AssetsEmbedded,
+		Status:          "ok",
+		AssetsDir:       ws.config.AssetsDir,
+		AssetsEmbedded:  web.AssetsEmbedded,
+		WebAssetsCommit: readWebAssetsCommit(ws.assets),
 	}
 
 	resp := CompositeHealthResponse{
@@ -1809,6 +1811,24 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// webBuildCommitPath is the build commit stamp written into web/dist/client
+// by web/scripts/stamp-build-commit.mjs during `npm run build`.
+const webBuildCommitPath = ".build-commit"
+
+// readWebAssetsCommit returns the trimmed commit stamp from an embedded web
+// asset filesystem, or "" when no assets are embedded or the stamp is absent
+// or blank.
+func readWebAssetsCommit(fsys fs.FS) string {
+	if fsys == nil {
+		return ""
+	}
+	raw, err := fs.ReadFile(fsys, webBuildCommitPath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // staticHandler returns an http.Handler that serves static assets.

@@ -28,6 +28,7 @@ all: web build
 ## build: Compile the scion binary into ./build/
 build:
 	@echo "Building $(BINARY)..."
+	@./hack/check-web-assets-commit.sh
 	@mkdir -p $(BUILD_DIR)
 	@go build -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY) $(MAIN_PKG)
 	@echo "Binary: $(BUILD_DIR)/$(BINARY)"

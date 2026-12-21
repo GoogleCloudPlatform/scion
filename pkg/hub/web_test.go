@@ -1141,6 +1141,81 @@ func TestWebHealthz_DegradedBroker(t *testing.T) {
 	assert.Equal(t, "degraded", result["status"])
 }
 
+func TestWebHealthz_WebAssetsCommit(t *testing.T) {
+	t.Run("reports trimmed commit from embedded stamp", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.assets = fstest.MapFS{
+			".build-commit": &fstest.MapFile{Data: []byte("0123456789abcdef0123456789abcdef01234567-dirty\n")},
+		}
+
+		req := httptest.NewRequest("GET", "/healthz", nil)
+		rec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var result map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		webObj, ok := result["web"].(map[string]interface{})
+		require.True(t, ok)
+		assert.Equal(t, "0123456789abcdef0123456789abcdef01234567-dirty", webObj["webAssetsCommit"])
+	})
+
+	t.Run("omits webAssetsCommit when no assets are embedded", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.assets = nil
+		ws.assetsDisk = ""
+
+		req := httptest.NewRequest("GET", "/healthz", nil)
+		rec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var result map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		webObj, ok := result["web"].(map[string]interface{})
+		require.True(t, ok)
+		_, present := webObj["webAssetsCommit"]
+		assert.False(t, present, "webAssetsCommit should be omitted when no assets are embedded")
+	})
+
+	t.Run("omits webAssetsCommit when stamp file is absent or blank", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			fsys fstest.MapFS
+		}{
+			{
+				name: "missing",
+				fsys: fstest.MapFS{
+					"assets/main.js": &fstest.MapFile{Data: []byte("// bundle\n")},
+				},
+			},
+			{
+				name: "blank",
+				fsys: fstest.MapFS{
+					".build-commit": &fstest.MapFile{Data: []byte("   \n")},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ws := newTestWebServer(t, WebServerConfig{})
+				ws.assets = tc.fsys
+
+				req := httptest.NewRequest("GET", "/healthz", nil)
+				rec := httptest.NewRecorder()
+				ws.Handler().ServeHTTP(rec, req)
+				require.Equal(t, http.StatusOK, rec.Code)
+
+				var result map[string]interface{}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+				webObj, ok := result["web"].(map[string]interface{})
+				require.True(t, ok)
+				_, present := webObj["webAssetsCommit"]
+				assert.False(t, present, "webAssetsCommit should be omitted when stamp is %s", tc.name)
+			})
+		}
+	})
+}
+
 func TestIsHashedAsset(t *testing.T) {
 	tests := []struct {
 		path   string
