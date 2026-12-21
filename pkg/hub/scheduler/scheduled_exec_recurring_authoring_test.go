@@ -82,11 +82,10 @@ func TestScheduledExecRecurringAuthoring_PayloadBoundsAndBodyLimit(t *testing.T)
 		"timeout -1":         mk(func(m map[string]any) { m["timeoutSeconds"] = -1 }),
 		"empty command":      mk(func(m map[string]any) { m["command"] = []string{} }),
 		"empty argv0":        mk(func(m map[string]any) { m["command"] = []string{""} }),
-		"wake in payload":    {"name": "w1", "cronExpr": "0 * * * *", "eventType": "exec", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"wake":true}`},
 		"unknown field":      {"name": "u1", "cronExpr": "0 * * * *", "eventType": "exec", "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"],"cwd":"/"}`},
 		"payload and fields": {"name": "pf", "cronExpr": "0 * * * *", "eventType": "exec", "agentId": f.sibling.ID, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
+		"payload and wake":   {"name": "pw", "cronExpr": "0 * * * *", "eventType": "exec", "wake": true, "payload": `{"agentId":"` + f.sibling.ID + `","command":["true"]}`},
 		"message field":      mk(func(m map[string]any) { m["message"] = "hi" }),
-		"wake field":         mk(func(m map[string]any) { m["wake"] = true }),
 		"template field":     mk(func(m map[string]any) { m["template"] = "x" }),
 		"no target":          {"name": "nt", "cronExpr": "0 * * * *", "eventType": "exec", "command": []string{"true"}},
 		"exec on message":    {"name": "em", "cronExpr": "0 * * * *", "eventType": "message", "agentName": f.sibling.Slug, "message": "hi", "command": []string{"true"}},
@@ -164,4 +163,53 @@ func TestScheduledExecRecurringAuthoring_PayloadBoundsAndBodyLimit(t *testing.T)
 		map[string]any{"name": strings.Repeat("n", firepayload.ScheduleRequestBodyLimit+1)})
 	assert.GreaterOrEqual(t, rec.Code, 400)
 	assert.Less(t, rec.Code, 500)
+
+	// Partial PATCH: wake=true toggles wake while preserving command, and wake=false toggles it back.
+	rec = doSchedulerRequest(t, fClean.deps, fClean.svc, cleanOwner, http.MethodPatch, cleanPath+"/"+scID,
+		map[string]any{"wake": true})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	sc, err = fClean.store.GetSchedule(context.Background(), scID)
+	require.NoError(t, err)
+	p, err = firepayload.DecodeScheduledExecPayload(sc.Payload)
+	require.NoError(t, err)
+	assert.True(t, p.Wake)
+	assert.Equal(t, []string{"echo", "v2"}, p.Command)
+
+	rec = doSchedulerRequest(t, fClean.deps, fClean.svc, cleanOwner, http.MethodPatch, cleanPath+"/"+scID,
+		map[string]any{"wake": false})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	sc, err = fClean.store.GetSchedule(context.Background(), scID)
+	require.NoError(t, err)
+	p, err = firepayload.DecodeScheduledExecPayload(sc.Payload)
+	require.NoError(t, err)
+	assert.False(t, p.Wake)
+	assert.Equal(t, []string{"echo", "v2"}, p.Command)
+
+	// Create recurring exec with wake=true convenience field.
+	wakeBody := execRecurringCreateBody("exec-wake-ok", fClean.sibling.ID, "true")
+	wakeBody["wake"] = true
+	rec = doSchedulerRequest(t, fClean.deps, fClean.svc, cleanOwner, http.MethodPost, cleanPath, wakeBody)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var wakeCreated map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &wakeCreated))
+	wakeID, _ := wakeCreated["id"].(string)
+	require.NotEmpty(t, wakeID)
+	scWake, err := fClean.store.GetSchedule(context.Background(), wakeID)
+	require.NoError(t, err)
+	pWake, err := firepayload.DecodeScheduledExecPayload(scWake.Payload)
+	require.NoError(t, err)
+	assert.True(t, pWake.Wake)
+
+	// PATCH wake on a non-exec (message) schedule is rejected with 400.
+	rec = doSchedulerRequest(t, fClean.deps, fClean.svc, cleanOwner, http.MethodPost, cleanPath, map[string]any{
+		"name": "msg-sched", "cronExpr": "0 * * * *", "eventType": "message",
+		"agentName": fClean.sibling.Slug, "message": "hello",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var msgCreated map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &msgCreated))
+	msgID, _ := msgCreated["id"].(string)
+	rec = doSchedulerRequest(t, fClean.deps, fClean.svc, cleanOwner, http.MethodPatch, cleanPath+"/"+msgID,
+		map[string]any{"wake": true})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }

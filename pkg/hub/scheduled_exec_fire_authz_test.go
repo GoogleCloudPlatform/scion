@@ -363,7 +363,6 @@ func TestScheduledExecFire_Preflight(t *testing.T) {
 			`{"agentId":"` + f.target.ID + `","command":[]}`,
 			`{"agentId":"` + f.target.ID + `","command":["a\u0000b"]}`,
 			`{"agentId":"` + f.target.ID + `","command":["true"],"timeoutSeconds":3601}`,
-			`{"agentId":"` + f.target.ID + `","command":["true"],"wake":true}`,
 			`{"agentId":"` + f.target.ID + `","command":["true"],"extra":1}`,
 			`{"command":["true"]}`,
 			`not json`,

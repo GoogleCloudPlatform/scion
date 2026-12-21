@@ -97,6 +97,69 @@ func TestScheduledExecRun_CreateGetRoundTrip(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
+func TestScheduledExecRun_CreateTransitionsFiringAndWaitingToFired(t *testing.T) {
+	s := newTestScheduleStore(t)
+	ctx := context.Background()
+	projID := uuid.NewString()
+
+	t.Run("firing transitions atomically to fired", func(t *testing.T) {
+		evt := newExecEvent(t, s, projID, store.ScheduledEventFiring, time.Now().UTC().Add(-10*time.Second))
+		run := newExecRun(evt)
+		require.NoError(t, s.CreateScheduledExecRun(ctx, run))
+
+		gotEvt, err := s.GetScheduledEvent(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScheduledEventFired, gotEvt.Status)
+		require.NotNil(t, gotEvt.FiredAt)
+
+		gotRun, err := s.GetScheduledExecRun(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScheduledExecOutcomeStarting, gotRun.Outcome)
+	})
+
+	t.Run("waiting transitions atomically to fired and clears retry fields", func(t *testing.T) {
+		evt := newExecEvent(t, s, projID, store.ScheduledEventFiring, time.Now().UTC().Add(-time.Minute))
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		deferred, err := s.DeferFiringScheduledEvent(
+			ctx,
+			evt.ID,
+			now.Add(30*time.Second),
+			now.Add(30*time.Minute),
+			store.ScheduledEventFailureReasonBrokerCapacity,
+			"broker-1",
+			"broker at capacity",
+		)
+		require.NoError(t, err)
+		require.True(t, deferred)
+
+		run := newExecRun(evt)
+		require.NoError(t, s.CreateScheduledExecRun(ctx, run))
+
+		gotEvt, err := s.GetScheduledEvent(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScheduledEventFired, gotEvt.Status)
+		assert.Nil(t, gotEvt.NextRetryAt)
+		assert.Nil(t, gotEvt.RetryDeadlineAt)
+		assert.Empty(t, gotEvt.FailureReason)
+		assert.Empty(t, gotEvt.WaitingBrokerID)
+		assert.Empty(t, gotEvt.Error)
+
+		gotRun, err := s.GetScheduledExecRun(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScheduledExecOutcomeStarting, gotRun.Outcome)
+	})
+
+	t.Run("closed terminal event is rejected", func(t *testing.T) {
+		for _, st := range []string{store.ScheduledEventFailed, store.ScheduledEventSkipped, store.ScheduledEventCancelled} {
+			evt := newExecEvent(t, s, projID, st, time.Now().UTC())
+			err := s.CreateScheduledExecRun(ctx, newExecRun(evt))
+			assert.ErrorIs(t, err, store.ErrScheduledExecEventClosed, "status=%s", st)
+			_, gerr := s.GetScheduledExecRun(ctx, evt.ID)
+			assert.ErrorIs(t, gerr, store.ErrNotFound)
+		}
+	})
+}
+
 func TestScheduledExecRun_MarkRunningOnlyFromStarting(t *testing.T) {
 	s := newTestScheduleStore(t)
 	ctx := context.Background()
@@ -1099,11 +1162,12 @@ func TestCheckedExecQuota_CrossEventAndScheduleLastSlotAndSelfUpdate(t *testing.
 	}
 }
 
-// TestCreateScheduledExecRun_RequiresClaimedEventStatus (ptone/scion#8210):
-// CreateScheduledExecRun inserts a run only while the parent event is claimed
-// (fired or expired), refusing pending, firing, skipped, failed, and cancelled
-// events for both one-shot and recurring runs while preserving ErrAlreadyExists
-// when a run for that event already exists.
+// TestCreateScheduledExecRun_RequiresClaimedEventStatus (ptone/scion#8210,
+// ptone/scion#7887): CreateScheduledExecRun inserts a run only while the
+// parent event is claimed or provisionally active for wake (fired, expired,
+// firing, or waiting), refusing pending, skipped, failed, and cancelled events
+// for both one-shot and recurring runs while preserving ErrAlreadyExists when
+// a run for that event already exists.
 func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 	s := newTestScheduleStore(t)
 	ctx := context.Background()
@@ -1111,7 +1175,12 @@ func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	sc := newTestExecSchedule(t, s, project, "status-guard", store.ScheduleStatusActive)
 
-	for _, status := range []string{store.ScheduledEventFired, store.ScheduledEventExpired} {
+	for _, status := range []string{
+		store.ScheduledEventFired,
+		store.ScheduledEventExpired,
+		store.ScheduledEventFiring,
+		store.ScheduledEventWaiting,
+	} {
 		evt := newExecEvent(t, s, project, status, now)
 		require.NoError(t, s.CreateScheduledExecRun(ctx, newExecRun(evt)), "status %s must admit", status)
 		_, err := s.FinishScheduledExecRun(ctx, store.ScheduledExecRunFinish{
@@ -1125,7 +1194,6 @@ func TestCreateScheduledExecRun_RequiresClaimedEventStatus(t *testing.T) {
 
 	for _, status := range []string{
 		store.ScheduledEventPending,
-		store.ScheduledEventFiring,
 		store.ScheduledEventSkipped,
 		store.ScheduledEventFailed,
 		store.ScheduledEventCancelled,

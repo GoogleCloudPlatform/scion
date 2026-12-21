@@ -59,6 +59,9 @@ const (
 	execReasonSubjectBusy              = firepayload.ExecReasonSubjectBusy
 	execReasonTargetNotRunning         = firepayload.ExecReasonTargetNotRunning
 	execReasonUnavailable              = firepayload.ExecReasonUnavailable
+	execReasonWakeFailed               = firepayload.ExecReasonWakeFailed
+	execReasonWakeStopped              = firepayload.ExecReasonWakeStopped
+	execReasonWakeTimeout              = firepayload.ExecReasonWakeTimeout
 	scheduleRequestBodyLimit           = firepayload.ScheduleRequestBodyLimit
 	scheduledEventTypeExec             = firepayload.ScheduledEventTypeExec
 	scheduledExecMaxWindow             = firepayload.ScheduledExecMaxWindow
@@ -102,6 +105,10 @@ func redactExecPayload(p0 string) string {
 
 func scheduledExecArgv0(p0 []string) string {
 	return firepayload.ScheduledExecArgv0(p0)
+}
+
+func scheduledExecPayloadWakes(p0 string) bool {
+	return firepayload.ScheduledExecPayloadWakes(p0)
 }
 
 func scheduledExecShellForm(p0 []string) bool {

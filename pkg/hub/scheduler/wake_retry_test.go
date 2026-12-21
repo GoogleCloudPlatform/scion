@@ -873,3 +873,99 @@ func TestWakeRetry_ManualRunNowOnDeletedScheduleStillCancels(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.ScheduledEventCancelled, got.Status)
 }
+
+func TestWakeRetryManager_DetachedExecCompletion(t *testing.T) {
+	ctx := context.Background()
+	f := newWakeRetryFixture(t)
+	projectID := uuid.NewString()
+
+	t.Run("detached fired invokes AfterRecord without failing on already-fired event", func(t *testing.T) {
+		evt := f.createFiringEvent(t, projectID, "")
+		evt.EventType = "exec"
+
+		afterCalled := false
+		mgr := NewWakeRetryManager(WakeRetryConfig{
+			Store:      f.cs,
+			Queue:      f.queue,
+			QueueStore: f.cs,
+			Now:        f.clock,
+			ExecuteRetry: func(execCtx context.Context, retryEvt store.ScheduledEvent, _ *store.Schedule, exec principal.ExecutorContext) hubfire.FireOutcome {
+				assert.Equal(t, ExecutorKindSchedulerRetry, exec.Kind)
+				// Simulate CreateScheduledExecRun atomically transitioning waiting -> fired.
+				run := &store.ScheduledExecRun{
+					EventID:                 retryEvt.ID,
+					ProjectID:               retryEvt.ProjectID,
+					TargetAgentID:           uuid.NewString(),
+					InitiatorPrincipalKind:  "user",
+					InitiatorPrincipalID:    "user-1",
+					InitiatorCredentialKind: "session",
+					AuthorizationRevision:   1,
+					ExecutorKind:            exec.Kind,
+					ExecutorID:              exec.ID,
+					CommandSHA256:           "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+					Argc:                    1,
+					TimeoutSeconds:          60,
+					StartedAt:               f.clock(),
+					NotAfter:                f.clock().Add(time.Minute),
+					LeaseUntil:              f.clock().Add(3 * time.Minute),
+					Runtime:                 "docker",
+					LaunchID:                "launch-post-wake",
+				}
+				require.NoError(t, f.cs.CreateScheduledExecRun(execCtx, run))
+				return hubfire.FireOutcome{
+					Status:      hubfire.FireStatusFired,
+					Detached:    true,
+					AfterRecord: func(context.Context) { afterCalled = true },
+				}
+			},
+		})
+		drainer, err := mgr.NewDrainer()
+		require.NoError(t, err)
+
+		deferred, err := mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+		require.NoError(t, err)
+		require.True(t, deferred)
+
+		f.advance(30 * time.Second)
+		res, err := drainer.DrainOnce(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Done)
+		assert.True(t, afterCalled, "AfterRecord must be invoked for detached exec admission")
+
+		got, err := f.cs.GetScheduledEvent(ctx, evt.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.ScheduledEventFired, got.Status)
+		assert.Nil(t, got.NextRetryAt)
+		assert.Empty(t, got.WaitingBrokerID)
+	})
+
+	t.Run("detached skipped and failed return Done without overwriting event", func(t *testing.T) {
+		for _, status := range []hubfire.FireStatus{hubfire.FireStatusSkipped, hubfire.FireStatusFailed} {
+			evt := f.createFiringEvent(t, projectID, "")
+			mgr := NewWakeRetryManager(WakeRetryConfig{
+				Store:      f.cs,
+				Queue:      f.queue,
+				QueueStore: f.cs,
+				Now:        f.clock,
+				ExecuteRetry: func(_ context.Context, _ store.ScheduledEvent, _ *store.Schedule, _ principal.ExecutorContext) hubfire.FireOutcome {
+					return hubfire.FireOutcome{
+						Status:   status,
+						Error:    "already recorded",
+						Detached: true,
+					}
+				},
+			})
+			drainer, err := mgr.NewDrainer()
+			require.NoError(t, err)
+
+			deferred, err := mgr.DeferEvent(ctx, evt, &hubfire.WakeDeferral{RuntimeBrokerID: "broker-1", Error: "full"})
+			require.NoError(t, err)
+			require.True(t, deferred)
+
+			f.advance(30 * time.Second)
+			res, err := drainer.DrainOnce(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 1, res.Done)
+		}
+	})
+}

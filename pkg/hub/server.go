@@ -8327,16 +8327,23 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 
 	detachedFire := s.scheduleFireDetaches(sched, evt)
 	execFire := sched.EventType == scheduledEventTypeExec
+	execWakes := execFire && scheduledExecPayloadWakes(evt.Payload)
 	if detachedFire && execFire {
 		// For recurring exec (ptone/scion#7884), FireAt is the missed due time
-		// so runs >10m late skip with "missed window", and Status is "fired" so
-		// loadPersistedTimers never replays it while FinishScheduledExecRun,
-		// CompleteUnadmittedExecEvent and recoverUnadmittedExecEvents own its
-		// outcome lifecycle.
+		// so runs >10m late skip with "missed window". Non-waking exec fires
+		// start in status "fired" (owned by FinishScheduledExecRun,
+		// CompleteUnadmittedExecEvent, and recoverUnadmittedExecEvents), while
+		// waking exec fires (ptone/scion#7887) stay in provisional status
+		// "firing" until CreateScheduledExecRun atomically transitions them to
+		// "fired" (so a 90s wake is never prematurely failed by the 100s
+		// scheduledExecAdmitWindow and capacity deferral/shutdown recovery
+		// share the firing lifecycle).
 		if sched.NextRunAt != nil && !sched.NextRunAt.IsZero() {
 			evt.FireAt = *sched.NextRunAt
 		}
-		evt.Status = store.ScheduledEventFired
+		if !execWakes {
+			evt.Status = store.ScheduledEventFired
+		}
 		execFiredAt := time.Now().UTC()
 		evt.FiredAt = &execFiredAt
 	}
@@ -8372,7 +8379,7 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 	// recorded without touching next_run_at. Once the hub is shutting down
 	// it is not started and is recorded as failed.
 	if detachedFire {
-		run := &detachedFireRun{eventID: evt.ID, scheduleID: sched.ID, ranAt: now, isExec: execFire}
+		run := &detachedFireRun{eventID: evt.ID, scheduleID: sched.ID, ranAt: now, isExec: execFire, isExecFiring: execWakes}
 		s.runningDetachedFires.add(run)
 		if s.scheduledDetachedFires.goTracked(func(trackCtx context.Context) {
 			defer s.runningDetachedFires.remove(run)
@@ -8387,12 +8394,15 @@ func (s *Server) executeSchedule(ctx context.Context, sched store.Schedule, now 
 		s.runningDetachedFires.remove(run)
 		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancelRecord()
-		if execFire {
+		if execFire && !execWakes {
 			log.Warn("schedule-evaluator: " + execReasonShuttingDown)
 			_, _ = s.store.CompleteUnadmittedExecEvent(recordCtx, evt.ID, store.ScheduledEventFailed, execReasonShuttingDown, sched.ID, now)
 			return
 		}
 		msg := errScheduledWakeShuttingDown.Error()
+		if execWakes {
+			msg = execReasonShuttingDown
+		}
 		log.Warn("schedule-evaluator: " + msg)
 		_, _ = s.store.CompleteFiringScheduledEvent(recordCtx, evt.ID, store.ScheduledEventFailed, time.Now(), msg, sched.ID, now)
 		return
@@ -8563,7 +8573,7 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 	run.tryRecord(func() {
 		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), scheduledEventRecordTimeout)
 		defer cancelRecord()
-		if run.isExec {
+		if run.isExec && !run.isExecFiring {
 			_, _ = s.store.CompleteUnadmittedExecEvent(recordCtx, evt.ID, status, errMsg, sched.ID, now)
 			return
 		}

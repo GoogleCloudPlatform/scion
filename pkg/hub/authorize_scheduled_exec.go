@@ -142,6 +142,22 @@ func (s *Server) authorizeScheduledExecAuthoringOpts(
 		return nil, false
 	}
 
+	if p.Wake {
+		if denial := s.authorizeAgentTargetAction(ctx, identity, target, ActionLifecycle); denial != nil {
+			if denial.Status() == http.StatusUnauthorized {
+				Unauthorized(w)
+				return nil, false
+			}
+			if !s.scheduledTargetReadable(ctx, identity, target) {
+				logAuthzDenial(r, identity, agentResource(target), ActionLifecycle, "exec schedule wake authoring: "+denial.Reason())
+				NotFound(w, "Agent")
+				return nil, false
+			}
+			writeAgentTargetDenial(w, r, identity, target, ActionLifecycle, denial)
+			return nil, false
+		}
+	}
+
 	if isManagedAgentRuntime(target.Runtime) {
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeUnsupportedCapability,
 			"exec schedules are not supported on managed runtimes", nil)

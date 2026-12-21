@@ -1047,7 +1047,11 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 		var aborted bool
 		run, aborted = scope.state()
 		if errMsg != "" && aborted {
-			errMsg = errScheduledWakeShutdown.Error()
+			if evt.EventType == scheduledEventTypeExec {
+				errMsg = execReasonShuttingDown
+			} else {
+				errMsg = errScheduledWakeShutdown.Error()
+			}
 		}
 	}
 
@@ -1067,7 +1071,13 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 	// (ptone/scion#7734). When tracked via detachedFireRun, share its single-claim
 	// coordination with recordAbandonedDetachedFires so teardown and fireEvent
 	// never double-write or overwrite each other (ptone/scion#7791 b2).
-	if s.store == nil || recorded {
+	if recorded {
+		if run != nil {
+			run.tryRecord(func() {})
+		}
+		return
+	}
+	if s.store == nil {
 		return
 	}
 	persist := func() {

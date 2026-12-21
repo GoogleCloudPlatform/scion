@@ -92,7 +92,8 @@ type ScheduledExecPayload struct {
 	// CaptureOutput opts into bounded output capture: "", "none" (stored as
 	// absent), "json", or "tail".
 	CaptureOutput string `json:"captureOutput,omitempty"`
-	// Wake is reserved for waking suspended targets (F1); it must be false.
+	// Wake resumes a suspended target (or awaits a starting target) before
+	// running the command (ptone/scion#7887).
 	Wake bool `json:"wake,omitempty"`
 	// ContextAttributes is the per-rule allow-list of event attribute keys
 	// copied into SCION_TRIGGER_CONTEXT for trigger-routed exec runs (P8).
@@ -165,9 +166,6 @@ func (p *ScheduledExecPayload) Validate() error {
 	case agentcontrol.ExecCaptureJSON, agentcontrol.ExecCaptureTail:
 	default:
 		return &ScheduledExecPayloadError{field: "captureOutput"}
-	}
-	if p.Wake {
-		return &ScheduledExecPayloadError{field: "wake"}
 	}
 	if len(p.ContextAttributes) > 0 {
 		normalized, err := normalizeExecContextAttributes(p.ContextAttributes)
@@ -354,6 +352,21 @@ func ScheduledExecShellForm(argv []string) bool {
 	return len(argv) >= 2 && scheduledExecShells[path.Base(argv[0])] && argv[1] == "-c"
 }
 
+// ScheduledExecPayloadWakes reports whether a stored exec payload requests a
+// wake. A payload that does not decode does not.
+func ScheduledExecPayloadWakes(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	var p struct {
+		Wake bool `json:"wake"`
+	}
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return false
+	}
+	return p.Wake
+}
+
 // Generic outcome texts an exec event records (ScheduledEvent.Error), which
 // every project schedule reader sees. They never carry argv, output or a
 // detailed refusal reason; the audit log and slog carry the reason.
@@ -380,6 +393,9 @@ const (
 	ExecReasonContextInvalid           = "trigger context invalid"
 	ExecReasonContextUnsupported       = "sciontool lacks exec_context.v1"
 	ExecReasonMissingDeliveryID        = "webhook delivery missing delivery id"
+	ExecReasonWakeFailed               = "failed to wake target agent"
+	ExecReasonWakeTimeout              = "target agent did not become ready in time"
+	ExecReasonWakeStopped              = "target agent stopped before exec"
 )
 
 // ExecReasonExitStatus is the text of a non-zero exit (D6).

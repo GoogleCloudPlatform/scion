@@ -701,8 +701,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// transport resolver.
 		"ruleProposalsConfig doc",
 		// The conduit router (router.Resolve: whether the execution container
-		// session advertises exec routes and features), not a user or transport resolver.
-		"waitForConduitExecReady rtr",
+		// or target agent session advertises exec routes and features), not a
+		// user or transport resolver.
+		"waitForConduitExecReadyWith rtr",
 	}, tiPairs(census, "Resolve"), "every Resolve call (the GoogleIdentityResolver ones: Exchange, authenticateExternalBearer)")
 	assert.Equal(t, []string{
 		"Exchange s.validator",

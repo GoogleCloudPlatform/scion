@@ -466,10 +466,11 @@ func detachKeepFireAbort(ctx context.Context) (context.Context, context.CancelFu
 // tryRecord), or by the hub's shutdown for a fire still running when the
 // shutdown stops waiting (recordAbandonedDetachedFires via recordOrWait).
 type detachedFireRun struct {
-	eventID    string
-	scheduleID string
-	ranAt      time.Time
-	isExec     bool
+	eventID      string
+	scheduleID   string
+	ranAt        time.Time
+	isExec       bool
+	isExecFiring bool
 
 	mu      sync.Mutex
 	claimed bool
@@ -653,7 +654,7 @@ func (s *Server) recordAbandonedDetachedFires(ctx context.Context) {
 			continue
 		}
 		if !r.recordOrWait(recordCtx, func() {
-			if r.isExec {
+			if r.isExec && !r.isExecFiring {
 				if _, err := s.store.CompleteUnadmittedExecEvent(
 					recordCtx, r.eventID, store.ScheduledEventFailed, execReasonShuttingDown, r.scheduleID, r.ranAt,
 				); err != nil {
@@ -663,6 +664,9 @@ func (s *Server) recordAbandonedDetachedFires(ctx context.Context) {
 				return
 			}
 			msg := errScheduledWakeShutdown.Error()
+			if r.isExecFiring {
+				msg = execReasonShuttingDown
+			}
 			if _, err := s.store.CompleteFiringScheduledEvent(
 				recordCtx, r.eventID, store.ScheduledEventFailed, time.Now(), msg, r.scheduleID, r.ranAt,
 			); err != nil {

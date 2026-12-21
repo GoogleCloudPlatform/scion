@@ -84,7 +84,7 @@ func TestSchedule_CreateWithWakeFlag(t *testing.T) {
 		Name: "wake-dispatch", CronExpr: "*/5 * * * *", EventType: "dispatch_agent", AgentName: "new-agent", Wake: true,
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "wake applies to message events only")
+	assert.Contains(t, rec.Body.String(), "wake applies to message and exec events only")
 }
 
 func TestSchedule_CreateDispatchAgentRequiresAgentCreateScope(t *testing.T) {
