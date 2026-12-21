@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -186,15 +187,21 @@ func TestNewAnalyticsHubIDResolver_DrainerUsesAgentEndpointForPinAndMismatch(t *
 	outbox, err := telemetry.OpenAnalyticsOutbox(filepath.Join(t.TempDir(), "analytics"))
 	require.NoError(t, err)
 
+	noopSink := telemetry.NewHubUsageSink(outbox, telemetry.HubUsageSinkConfig{
+		Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{}, nil
+		},
+	})
+
 	// First process pins hub-a from GET /api/v1/agent/hub.
-	drainerA := telemetry.NewAnalyticsDrainer(outbox, func(context.Context, []byte) error { return nil }, resolve)
+	drainerA := telemetry.NewHubAnalyticsDrainer(outbox, noopSink, resolve)
 	drainerA.RunOnce(context.Background())
 	assert.Equal(t, "hub-a", outbox.PinnedHubID())
 	assert.Equal(t, "hub-a", drainerA.VerifiedHubID())
 
 	// Second process points at hub-b: drainer refuses to verify against hub-a pin.
 	currentHub.Store("hub-b")
-	drainerB := telemetry.NewAnalyticsDrainer(outbox, func(context.Context, []byte) error { return nil }, resolve)
+	drainerB := telemetry.NewHubAnalyticsDrainer(outbox, noopSink, resolve)
 	drainerB.RunOnce(context.Background())
 	assert.Equal(t, "hub-a", outbox.PinnedHubID())
 	assert.Empty(t, drainerB.VerifiedHubID(), "mismatching hub_id from agent endpoint must not authorize finalize")

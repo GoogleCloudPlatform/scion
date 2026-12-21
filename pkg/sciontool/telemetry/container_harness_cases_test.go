@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"go.opentelemetry.io/otel/attribute"
@@ -265,83 +264,5 @@ func TestContainerHarnessCasesResourceLabels(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// healthUsageFor builds the telemetry.health event a pipeline reports for
-// SCION_HARNESS=harness and SCION_USAGE_SOURCE=source, with the usage
-// source settled from the environment and, when the harness has native
-// rules and the source is native, a deriver with those rules active (as
-// Start installs one).
-func healthUsageFor(t *testing.T, harness, source string) *telemetrycontract.HealthEvent {
-	t.Helper()
-	t.Setenv("SCION_HARNESS", harness)
-	t.Setenv("SCION_USAGE_SOURCE", source)
-	t.Setenv("SCION_AGENT_ID", "agent-1")
-	t.Setenv("SCION_PROJECT_ID", "proj-1")
-	p := NewWithConfig(&Config{Enabled: true})
-	p.health.now, p.health.runID = time.Now, "run"
-	if rules := rulesForHarness(harness); source == UsageSourceNative && len(rules) > 0 {
-		p.usageDeriver.Store(bareUsageDeriver(rules...))
-	}
-	p.SettleUsageSource(nil, "")
-	ev, err := buildHealthEvent(p.healthSnapshotInputs(telemetrycontract.HealthTriggerPeriodic))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ev
-}
-
-// TestContainerHarnessCasesHealthUsageCollection: the telemetry.health
-// event reads SCION_HARNESS for its harness field and for whether a native
-// usage rule exists. For each case of the shared table, the value Start now
-// emits (and the stale value) is reported as the harness ("unknown" when
-// empty), and with the native source the usage-collection state follows
-// the usage outcome: enabled (source native) when the harness has rules,
-// disabled with reason no_harness_rule when it has none, as for "generic".
-func TestContainerHarnessCasesHealthUsageCollection(t *testing.T) {
-	for _, c := range loadContainerHarnessCases(t) {
-		t.Run(c.Name, func(t *testing.T) {
-			for _, side := range []struct {
-				label, harness, usage string
-			}{
-				{"emitted", c.ContainerHarness, c.WantUsage},
-				{"stale", c.StaleHarness, c.StaleUsage},
-			} {
-				t.Run(side.label, func(t *testing.T) {
-					ev := healthUsageFor(t, side.harness, UsageSourceNative)
-					wantHarness := side.harness
-					if wantHarness == "" {
-						wantHarness = "unknown"
-					}
-					if ev.Harness != wantHarness {
-						t.Fatalf("health harness = %q, want %q", ev.Harness, wantHarness)
-					}
-					wantState, wantReason := telemetrycontract.UsageCollectionEnabled, ""
-					if side.usage == usageUnknown {
-						wantState, wantReason = telemetrycontract.UsageCollectionDisabled, telemetrycontract.UsageDisabledNoHarnessRule
-					}
-					if ev.UsageCollection != wantState || ev.UsageDisabledReason != wantReason || ev.UsageSource != telemetrycontract.UsageSourceNative {
-						t.Fatalf("SCION_HARNESS=%q: usage collection %q reason %q source %q, want %q %q %q",
-							side.harness, ev.UsageCollection, ev.UsageDisabledReason, ev.UsageSource,
-							wantState, wantReason, telemetrycontract.UsageSourceNative)
-					}
-				})
-			}
-		})
-	}
-}
-
-// TestHealthUsageCollectionGenericHooks: with the hooks source, a
-// Generic-launched agent reports usage collection enabled from hooks under
-// harness "generic", with no static capability row (capability status
-// unknown).
-func TestHealthUsageCollectionGenericHooks(t *testing.T) {
-	ev := healthUsageFor(t, "generic", telemetrycontract.UsageSourceHooks)
-	if ev.Harness != "generic" || ev.UsageCollection != telemetrycontract.UsageCollectionEnabled ||
-		ev.UsageSource != telemetrycontract.UsageSourceHooks || ev.UsageDisabledReason != "" ||
-		ev.UsageCapabilityStatus != telemetrycontract.UsageCapabilityStatusUnknown {
-		t.Fatalf("health = harness %q collection %q source %q reason %q capability status %q",
-			ev.Harness, ev.UsageCollection, ev.UsageSource, ev.UsageDisabledReason, ev.UsageCapabilityStatus)
 	}
 }

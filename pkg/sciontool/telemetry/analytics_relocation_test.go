@@ -144,13 +144,13 @@ func TestRelocationRelinkSameHubUnchanged(t *testing.T) {
 	epochBefore := ledger(t, o).Epoch
 
 	c := &capture{}
-	d := NewAnalyticsDrainer(o, c.send, trustedHub("hub-A"))
+	d := newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A"))
 	d.RunOnce(context.Background())
 
 	r := reopen(t, o)
 	ev2 := mustAppend(t, r, draftFor("agent-A", "rid1:e2", outboxTestTS.Add(time.Second)), AppendWritten)
 	c2 := &capture{}
-	d2 := NewAnalyticsDrainer(r, c2.send, trustedHub("hub-A"))
+	d2 := newTestAnalyticsDrainer(r, c2.send, trustedHub("hub-A"))
 	d2.RunOnce(context.Background())
 
 	l := ledger(t, r)
@@ -291,7 +291,7 @@ func TestRelocationCrashSafetyMidPark(t *testing.T) {
 
 			// Relink back to hub-A and verify both events deliver exactly once.
 			c := &capture{}
-			dA := NewAnalyticsDrainer(recovered, c.send, trustedHub("hub-A"))
+			dA := newTestAnalyticsDrainer(recovered, c.send, trustedHub("hub-A"))
 			runConfirmed(dA)
 			dA.RunOnce(context.Background())
 
@@ -384,7 +384,7 @@ func TestRelocationParkedDrainPreservesQuarantine(t *testing.T) {
 	// Relink to hub-A and drain both parked units.
 	r := reopen(t, o)
 	c := &capture{}
-	dA := NewAnalyticsDrainer(r, c.send, trustedHub("hub-A"))
+	dA := newTestAnalyticsDrainer(r, c.send, trustedHub("hub-A"))
 	runConfirmed(dA)
 
 	if len(c.lines) != 2 {
@@ -425,159 +425,6 @@ func TestRelocationParkedDrainPreservesQuarantine(t *testing.T) {
 	}
 }
 
-// TestRelocationDualRunHubOutboxRequiresConfirm verifies O1: when the primary
-// (GCP) outbox pins immediately (e.g. fresh primary outbox) while the secondary
-// Hub outbox is pinned to a different hub, the Hub outbox is NOT relocated on
-// the first reading; it waits for the same 5-minute confirmation window.
-func TestRelocationDualRunHubOutboxRequiresConfirm(t *testing.T) {
-	gcpOutbox := testOutbox(t) // unpinned fresh primary
-	hubOutbox := testOutbox(t)
-	if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
-		t.Fatal(err)
-	}
-	ev := draftFor("agent-A", "rid1:dual-a", outboxTestTS)
-	ev.RunID = "run-A"
-	mustAppend(t, hubOutbox, ev, AppendWritten)
-	if _, err := hubOutbox.finalize(context.Background(), "hub-A"); err != nil {
-		t.Fatal(err)
-	}
-
-	var hubSent []telemetrycontract.UsageEvent
-	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
-		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-			hubSent = append(hubSent, req.Events...)
-			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
-		},
-		RunID: "run-B",
-	})
-	d := NewDualAnalyticsDrainer(gcpOutbox, (&capture{}).send, sink, trustedHub("hub-B"))
-	clock := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
-	d.now = func() time.Time { return clock }
-
-	// First tick: primary pins to hub-B, but hubOutbox stays pinned to hub-A
-	// and sends nothing to hub-B while awaiting 5-minute confirmation.
-	d.RunOnce(context.Background())
-	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-A" || l.RelocatedUndelivered != 0 {
-		t.Fatalf("hubOutbox relocated too early: %+v", l)
-	}
-	if len(hubSent) != 0 {
-		t.Fatalf("hubOutbox drained %d events before confirmation", len(hubSent))
-	}
-
-	// After 5-minute confirmation, hubOutbox parks hub-A's event and re-pins to hub-B.
-	clock = clock.Add(analyticsRelocationConfirm)
-	d.RunOnce(context.Background())
-	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
-		t.Fatalf("hubOutbox after 5m confirm = %+v, want pin=hub-B undelivered=1 hubs=1", l)
-	}
-	if len(hubSent) != 0 {
-		t.Fatalf("hub-A event must never reach hub-B: got %d", len(hubSent))
-	}
-}
-
-// TestRelocationDualRunSecondaryReResolveBackoff pins the exponential backoff
-// (1s .. 5m) and recovery reset when the secondary Hub outbox's confirmation
-// re-resolve fails in dual-run mode.
-func TestRelocationDualRunSecondaryReResolveBackoff(t *testing.T) {
-	gcpOutbox := testOutbox(t) // unpinned fresh primary
-	hubOutbox := testOutbox(t)
-	if _, err := hubOutbox.PinHubID("hub-A"); err != nil {
-		t.Fatal(err)
-	}
-	ev := draftFor("agent-A", "rid1:dual-backoff", outboxTestTS)
-	ev.RunID = "run-A"
-	mustAppend(t, hubOutbox, ev, AppendWritten)
-	if _, err := hubOutbox.finalize(context.Background(), "hub-A"); err != nil {
-		t.Fatal(err)
-	}
-
-	var resolveCalls int
-	var resolveErr error
-	resolveHub := "hub-B"
-	resolve := func(context.Context) (string, error) {
-		resolveCalls++
-		if resolveErr != nil {
-			return "", resolveErr
-		}
-		return resolveHub, nil
-	}
-
-	sink := NewHubUsageSink(hubOutbox, HubUsageSinkConfig{
-		Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-			return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events)}, nil
-		},
-		RunID: "run-B",
-	})
-	d := NewDualAnalyticsDrainer(gcpOutbox, (&capture{}).send, sink, resolve)
-	clock := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
-	d.now = func() time.Time { return clock }
-
-	// Tick 1: primary pins to hub-B; secondary enters 5-minute confirmation.
-	d.RunOnce(context.Background())
-	if resolveCalls != 1 {
-		t.Fatalf("initial resolveCalls = %d, want 1", resolveCalls)
-	}
-	if d.hubPinConfirmed {
-		t.Fatal("hubPinConfirmed should be false while awaiting 5-minute confirmation")
-	}
-
-	// Advance past 5-minute confirmation window and inject resolve failures.
-	// Expected backoff sequence: 1s, 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s (capped), 300s.
-	clock = clock.Add(analyticsRelocationConfirm)
-	resolveErr = errors.New("transient healthz timeout")
-
-	wantBackoffs := []time.Duration{
-		1 * time.Second,
-		2 * time.Second,
-		4 * time.Second,
-		8 * time.Second,
-		16 * time.Second,
-		32 * time.Second,
-		64 * time.Second,
-		128 * time.Second,
-		256 * time.Second,
-		5 * time.Minute, // capped at analyticsBackoffMax
-		5 * time.Minute, // remains capped on subsequent failures
-	}
-	for i, wantBackoff := range wantBackoffs {
-		before := resolveCalls
-		d.RunOnce(context.Background())
-		if resolveCalls != before+1 {
-			t.Fatalf("failure %d: resolveCalls = %d, want %d", i+1, resolveCalls, before+1)
-		}
-		if d.hubResolveBackoff != wantBackoff {
-			t.Fatalf("failure %d: hubResolveBackoff = %v, want %v", i+1, d.hubResolveBackoff, wantBackoff)
-		}
-
-		// Calling RunOnce 1ms before backoff elapses must NOT invoke resolve.
-		clock = clock.Add(wantBackoff - time.Millisecond)
-		d.RunOnce(context.Background())
-		if resolveCalls != before+1 {
-			t.Fatalf("failure %d (before backoff %v elapsed): resolveCalls = %d, want %d", i+1, wantBackoff, resolveCalls, before+1)
-		}
-
-		// Advance the final 1ms so the next iteration is due.
-		clock = clock.Add(time.Millisecond)
-	}
-
-	// Clear the error: the next due tick succeeds, resets backoff, and relocates hubOutbox.
-	resolveErr = nil
-	before := resolveCalls
-	d.RunOnce(context.Background())
-	if resolveCalls != before+1 {
-		t.Fatalf("recovery: resolveCalls = %d, want %d", resolveCalls, before+1)
-	}
-	if d.hubResolveBackoff != 0 {
-		t.Fatalf("recovery: hubResolveBackoff = %v, want 0", d.hubResolveBackoff)
-	}
-	if !d.hubPinConfirmed {
-		t.Fatal("recovery: hubPinConfirmed = false, want true")
-	}
-	if l := ledger(t, hubOutbox); l.PinnedHubID != "hub-B" || l.RelocatedUndelivered != 1 || l.RelocatedHubCount != 1 {
-		t.Fatalf("hubOutbox after recovery = %+v, want pin=hub-B undelivered=1 hubs=1", l)
-	}
-}
-
 // TestRelocationParkedErrorDoesNotBlockActiveDrain verifies O2: a local error
 // confined to a parked directory does not prevent the active outbox from
 // draining new-period usage events.
@@ -604,7 +451,7 @@ func TestRelocationParkedErrorDoesNotBlockActiveDrain(t *testing.T) {
 	activeEv := mustAppend(t, o, draftFor("a", "rid1:active-new", outboxTestTS.Add(time.Second)), AppendWritten)
 
 	c := &capture{}
-	d := NewAnalyticsDrainer(o, c.send, trustedHub("hub-A"))
+	d := newTestAnalyticsDrainer(o, c.send, trustedHub("hub-A"))
 	d.RunOnce(context.Background())
 
 	if len(c.lines) != 1 || decodeUsage(t, c.lines[0]).EventID != activeEv.EventID {
@@ -1084,13 +931,13 @@ func TestRelocationPartialRenameFailureDoesNotLoseParkedEvents(t *testing.T) {
 	}
 
 	cB := &capture{}
-	dB := NewAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
+	dB := newTestAnalyticsDrainer(o, cB.send, trustedHub("hub-B"))
 	clock := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
 	dB.now = func() time.Time { return clock }
 
 	// Tick 1: unconfirmed candidate (skip Drain check; focus on the confirmed tick).
 	// Set retryAfter in the future only during tick 1 so ready-1 & ready-2 stay pending until confirmation.
-	dB.retryAfter = clock.Add(analyticsRelocationConfirm)
+	dB.hubRetryAfter = clock.Add(analyticsRelocationConfirm)
 	dB.RunOnce(context.Background())
 
 	// Tick 2 (confirmed): relocateToHub fails mid-park after moving ready-1.jsonl.
@@ -1122,7 +969,7 @@ func TestRelocationPartialRenameFailureDoesNotLoseParkedEvents(t *testing.T) {
 
 	// Relink back to hub-A: BOTH events from ready-1 and ready-2 must deliver!
 	cA := &capture{}
-	dA := NewAnalyticsDrainer(reopen(t, o), cA.send, trustedHub("hub-A"))
+	dA := newTestAnalyticsDrainer(reopen(t, o), cA.send, trustedHub("hub-A"))
 	runConfirmed(dA)
 	if len(cA.lines) != 2 {
 		t.Fatalf("delivered %d lines on relink, want 2 (no parked event lost)", len(cA.lines))

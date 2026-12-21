@@ -1337,8 +1337,8 @@ func RunInit(args []string, opts InitRunOptions) int {
 		reportInitFailure(agentHome, overlayErr)
 		return 1
 	}
-	// Report the settled usage-source decision for the telemetry.health
-	// event (WP3); only SCION_USAGE_SOURCE is read from the overlay.
+	// Report the settled usage-source decision for Hub meter_health
+	// supported_signals; only SCION_USAGE_SOURCE is read from the overlay.
 	telemetryPipeline.SettleUsageSource(harnessEnvOverlay, nativeTelemetryPolicy)
 
 	// Configure git credentials for shared-workspace projects (git-workspace hybrid).

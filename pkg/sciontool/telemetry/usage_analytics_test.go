@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/logging"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -563,15 +562,20 @@ func TestUsageAnalyticsDisabledWritesNothing(t *testing.T) {
 	}
 
 	var a analyticsState
-	a.outboxDir = filepath.Join(t.TempDir(), "never")
-	a.start(context.Background(), nil)
-	if a.disabledReason != AnalyticsDisabledNoGCPExporter || a.native != nil {
+	a.hubOutboxDir = filepath.Join(t.TempDir(), "never")
+	a.start(context.Background())
+	if a.disabledReason != AnalyticsDisabledNoHubSink || a.native != nil {
 		t.Errorf("state = %+v", a)
 	}
-	if _, err := os.Stat(a.outboxDir); !os.IsNotExist(err) {
-		t.Error("outbox must not be created without a GCP exporter")
+	if _, err := os.Stat(a.hubOutboxDir); !os.IsNotExist(err) {
+		t.Error("outbox must not be created without a Hub usage sink")
 	}
-	for _, cfg := range []*Config{nil, {Enabled: true}, {Enabled: true, CloudEnabled: true, CloudProvider: "otlp", Endpoint: "x"}} {
+	for _, cfg := range []*Config{
+		nil,
+		{Enabled: true},
+		{Enabled: true, CloudEnabled: true, CloudProvider: "otlp", Endpoint: "x"},
+		{Enabled: true, CloudEnabled: true, CloudProvider: "gcp", ProjectID: "p"},
+	} {
 		if AnalyticsEnabledForHooks(cfg) {
 			t.Errorf("AnalyticsEnabledForHooks(%+v) = true", cfg)
 		}
@@ -622,17 +626,22 @@ func TestHealthzHubIDResolver(t *testing.T) {
 }
 
 // End to end through the pipeline's analytics wiring: native increment ->
-// outbox -> drainer (hub ID pinned from the resolver) -> the dedicated
-// scion-analytics entry as structured JSON with event_ts as timestamp.
+// Hub outbox -> drainer (hub ID pinned from the resolver) -> Hub usage ingest.
 func TestAnalyticsStateEndToEnd(t *testing.T) {
 	setAnalyticsEnv(t, "claude")
-	var entries []logging.Entry
-	gcp := &GCPExporter{analyticsSink: func(_ context.Context, e logging.Entry) error { entries = append(entries, e); return nil }}
+	var gotEvents []telemetrycontract.UsageEvent
 	a := analyticsState{
-		outboxDir: filepath.Join(t.TempDir(), "ob"),
-		resolver:  func(context.Context) (string, error) { return "hub-xyz", nil },
+		hubOutboxDir: filepath.Join(t.TempDir(), "ob"),
+		resolver:     func(context.Context) (string, error) { return "hub-xyz", nil },
+		hubSinkCfg: &HubUsageSinkConfig{
+			Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+				gotEvents = append(gotEvents, req.Events...)
+				return &telemetrycontract.UsageIngestResponse{}, nil
+			},
+			HeartbeatInterval: 24 * time.Hour,
+		},
 	}
-	a.start(context.Background(), gcp)
+	a.start(context.Background())
 	if a.native == nil || a.disabledReason != "" {
 		t.Fatalf("analytics not enabled: %+v", a)
 	}
@@ -643,25 +652,15 @@ func TestAnalyticsStateEndToEnd(t *testing.T) {
 	defer cancel()
 	a.stop(stopCtx)
 
-	if len(entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(entries))
+	if len(gotEvents) != 1 {
+		t.Fatalf("events = %d, want 1", len(gotEvents))
 	}
-	raw, ok := entries[0].Payload.(json.RawMessage)
-	if !ok {
-		t.Fatalf("payload type %T, want json.RawMessage (structured jsonPayload)", entries[0].Payload)
-	}
-	var ev telemetrycontract.UsageEvent
-	if err := telemetrycontract.Unmarshal(raw, &ev); err != nil {
-		t.Fatal(err)
-	}
+	ev := gotEvents[0]
 	if ev.HubID != "hub-xyz" || ev.SchemaVersion != 1 || ev.EventType != "agent.usage" {
 		t.Errorf("event = %+v", ev.Envelope)
 	}
-	if !entries[0].Timestamp.Equal(time.Unix(0, 1_761_091_200_000_000_000)) || entries[0].Severity != logging.Info {
-		t.Errorf("entry timestamp %v severity %v", entries[0].Timestamp, entries[0].Severity)
-	}
-	if telemetrycontract.AnalyticsLogID != "scion-analytics" {
-		t.Error("log ID drifted from the frozen name")
+	if ts, err := telemetrycontract.ParseTS(ev.EventTS); err != nil || !ts.Equal(time.Unix(0, 1_761_091_200_000_000_000)) {
+		t.Errorf("event_ts = %q (%v)", ev.EventTS, err)
 	}
 }
 
@@ -746,7 +745,7 @@ func TestUsageAnalytics_DisabledAndInactiveNeverReturnAppendWritten(t *testing.T
 
 	t.Run("hub_only_inactive", func(t *testing.T) {
 		home := t.TempDir()
-		a := NewLazyHookUsageAnalyticsForSource(home, false, nil, telemetrycontract.UsageSourceSQLiteNative)
+		a := NewLazyHookUsageAnalyticsForSource(home, nil, telemetrycontract.UsageSourceSQLiteNative)
 		if out, err := a.Record(obs); err != nil || out != AppendDisabled {
 			t.Fatalf("hubOnly inactive Record() = (%v, %v), want (AppendDisabled, nil)", out, err)
 		}

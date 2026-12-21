@@ -13,6 +13,32 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
+// newTestAnalyticsDrainer builds a Hub AnalyticsDrainer backed by a single-line
+// AnalyticsSendFunc so core drainer, pinning, backoff, and relocation tests
+// exercise NewHubAnalyticsDrainer without duplicating HubUsageSink boilerplate.
+func newTestAnalyticsDrainer(o *AnalyticsOutbox, send AnalyticsSendFunc, resolve HubIDResolver) *AnalyticsDrainer {
+	sink := NewHubUsageSink(o, HubUsageSinkConfig{
+		Post: func(context.Context, telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
+			return &telemetrycontract.UsageIngestResponse{}, nil
+		},
+		HeartbeatInterval: 24 * time.Hour,
+	})
+	batchSend := func(ctx context.Context, lines [][]byte) (BatchSendOutcome, error) {
+		var rejected []int
+		for i, line := range lines {
+			if err := send(ctx, line); err != nil {
+				if IsPermanentSendError(err) {
+					rejected = append(rejected, i)
+					continue
+				}
+				return BatchSendOutcome{}, err
+			}
+		}
+		return BatchSendOutcome{RejectedIndices: rejected}, nil
+	}
+	return newHubAnalyticsDrainerWithSend(o, sink, batchSend, resolve)
+}
+
 // Events are held (never sent without hub_id) until the hub ID resolves;
 // send failures back off 1s, 2s, ... capped at 5 min; success resets.
 func TestAnalyticsDrainerHoldsUntilHubAndBacksOff(t *testing.T) {
@@ -20,7 +46,7 @@ func TestAnalyticsDrainerHoldsUntilHubAndBacksOff(t *testing.T) {
 	mustAppend(t, o, draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:a", 1), AppendWritten)
 	resolveErr := errors.New("hub unreachable")
 	c := &capture{}
-	d := NewAnalyticsDrainer(o, c.send, func(context.Context) (string, error) {
+	d := newTestAnalyticsDrainer(o, c.send, func(context.Context) (string, error) {
 		if resolveErr != nil {
 			return "", resolveErr
 		}
@@ -75,7 +101,7 @@ func TestAnalyticsDrainerStopFinalAttempt(t *testing.T) {
 	o := testOutbox(t)
 	_, _ = o.PinHubID("hub")
 	c := &capture{fail: errors.New("down")}
-	d := NewAnalyticsDrainer(o, c.send, trustedHub("hub"))
+	d := newTestAnalyticsDrainer(o, c.send, trustedHub("hub"))
 	d.interval = time.Hour
 	d.Start(context.Background())
 	mustAppend(t, o, draftUsage(telemetrycontract.SourceIdentityComposite, "cmp1:a", 1), AppendWritten)

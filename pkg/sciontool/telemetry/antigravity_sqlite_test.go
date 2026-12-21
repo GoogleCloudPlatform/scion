@@ -1062,88 +1062,61 @@ func TestPipeline_O3_DriftLatchPreservedAfterTailerCleared(t *testing.T) {
 	}
 }
 
-func TestAntigravitySQLiteTailer_Rev2_DualSinkHubAndGCPFailureReplay(t *testing.T) {
-	cases := []struct {
-		name    string
-		failHub bool
-	}{
-		{name: "hub_fails_then_recovers", failHub: true},
-		{name: "gcp_fails_then_recovers", failHub: false},
+func TestAntigravitySQLiteTailer_Rev2_HubOutboxFailureReplay(t *testing.T) {
+	setTestAgyEnv(t)
+	home := t.TempDir()
+	seedEmptyAgyState(t, home)
+	dbPath := filepath.Join(AgyConversationsDir(home), "conv-hub-fail.db")
+	db := createTestAgyDB(t, dbPath)
+	defer func() { _ = db.Close() }()
+
+	gen0 := encodeTestGenMeta(1466, "gemini-4-neon", 1795709000, testAgyUsage{
+		modelID: 1466, input: 600, output: 140, id11: "hub-call-1",
+	})
+	if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?)`, gen0, len(gen0)); err != nil {
+		t.Fatalf("insert gen0: %v", err)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			setTestAgyEnv(t)
-			home := t.TempDir()
-			seedEmptyAgyState(t, home)
-			dbPath := filepath.Join(AgyConversationsDir(home), "conv-dual.db")
-			db := createTestAgyDB(t, dbPath)
-			defer func() { _ = db.Close() }()
+	hubOutbox, err := OpenAnalyticsOutbox(HubAnalyticsOutboxDirFor(home))
+	if err != nil {
+		t.Fatalf("open hub outbox: %v", err)
+	}
 
-			gen0 := encodeTestGenMeta(1466, "gemini-4-neon", 1795709000, testAgyUsage{
-				modelID: 1466, input: 600, output: 140, id11: "dual-call-1",
-			})
-			if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?)`, gen0, len(gen0)); err != nil {
-				t.Fatalf("insert gen0: %v", err)
-			}
+	var sessionInput int64
+	tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
+		AgentHome:         home,
+		DisableWakeSocket: true,
+		Analytics:         NewUsageAnalytics(hubOutbox, telemetrycontract.UsageSourceSQLiteNative),
+		DetectVersion:     func(context.Context) (string, error) { return "1.5.18", nil },
+		SessionUsage: func(u SessionUsage) {
+			sessionInput += u.TokensInput
+		},
+	})
 
-			gcpOutbox, err := OpenAnalyticsOutbox(AnalyticsOutboxDirFor(home))
-			if err != nil {
-				t.Fatalf("open gcp outbox: %v", err)
-			}
-			hubOutbox, err := OpenAnalyticsOutbox(HubAnalyticsOutboxDirFor(home))
-			if err != nil {
-				t.Fatalf("open hub outbox: %v", err)
-			}
-			dual := NewDualUsageAnalytics(gcpOutbox, hubOutbox, telemetrycontract.UsageSourceSQLiteNative)
+	// Inject failure on Hub outbox during poll 1.
+	hubOutbox.crashAt = "intent"
+	if err := tailer.PollOnce(context.Background()); err == nil {
+		t.Fatal("expected PollOnce to return error when Hub outbox fails")
+	}
+	if sessionInput != 0 {
+		t.Fatalf("session input = %d after failed poll, want 0", sessionInput)
+	}
 
-			var sessionInput int64
-			tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
-				AgentHome:         home,
-				DisableWakeSocket: true,
-				Analytics:         dual,
-				DetectVersion:     func(context.Context) (string, error) { return "1.5.18", nil },
-				SessionUsage: func(u SessionUsage) {
-					sessionInput += u.TokensInput
-				},
-			})
+	// Clear fault and retry: appends once, cursor commits, and session usage adds once.
+	hubOutbox.crashAt = ""
+	if err := tailer.PollOnce(context.Background()); err != nil {
+		t.Fatalf("retry PollOnce: %v", err)
+	}
 
-			// Inject failure on one sink during poll 1.
-			if tc.failHub {
-				hubOutbox.crashAt = "intent"
-			} else {
-				gcpOutbox.crashAt = "intent"
-			}
-			if err := tailer.PollOnce(context.Background()); err == nil {
-				t.Fatal("expected PollOnce to return error when one dual sink fails")
-			}
-			if sessionInput != 0 {
-				t.Fatalf("session input = %d after failed poll, want 0", sessionInput)
-			}
-
-			// Clear fault and retry: surviving sink deduplicates as AppendCertainDuplicate,
-			// failed sink appends once, cursor commits, and session usage adds once.
-			hubOutbox.crashAt = ""
-			gcpOutbox.crashAt = ""
-			if err := tailer.PollOnce(context.Background()); err != nil {
-				t.Fatalf("retry PollOnce: %v", err)
-			}
-
-			gcpEvents := drainOutboxEvents(t, gcpOutbox)
-			hubEvents := drainOutboxEvents(t, hubOutbox)
-			if len(gcpEvents) != 1 || len(hubEvents) != 1 {
-				t.Fatalf("got gcp=%d hub=%d events, want 1 and 1", len(gcpEvents), len(hubEvents))
-			}
-			if gcpEvents[0].SourceEventID != hubEvents[0].SourceEventID {
-				t.Fatalf("source_event_id mismatch: gcp=%q hub=%q", gcpEvents[0].SourceEventID, hubEvents[0].SourceEventID)
-			}
-			if hubEvents[0].Input == nil || *hubEvents[0].Input != 600 || hubEvents[0].Output == nil || *hubEvents[0].Output != 140 {
-				t.Fatalf("hub tokens = (%v, %v), want (600, 140)", hubEvents[0].Input, hubEvents[0].Output)
-			}
-			if sessionInput != 600 {
-				t.Fatalf("session input = %d, want 600 (counted exactly once)", sessionInput)
-			}
-		})
+	hubEvents := drainOutboxEvents(t, hubOutbox)
+	if len(hubEvents) != 1 {
+		t.Fatalf("got hub=%d events, want 1", len(hubEvents))
+	}
+	if hubEvents[0].Input == nil || *hubEvents[0].Input != 600 || hubEvents[0].Output == nil || *hubEvents[0].Output != 140 {
+		t.Fatalf("hub tokens = (%v, %v), want (600, 140)", hubEvents[0].Input, hubEvents[0].Output)
+	}
+	if sessionInput != 600 {
+		t.Fatalf("session input = %d, want 600 (counted exactly once)", sessionInput)
 	}
 }
 
@@ -1561,53 +1534,20 @@ func TestPipeline_Rev4_FinalHealthReportsSQLiteNativeEnabledAndPreservesDrift(t 
 				tailer.driftLatched.Store(true)
 			}
 
-			// Capture the final telemetry.health event produced during Stop.
-			var mu sync.Mutex
-			var finalEv *telemetrycontract.HealthEvent
-			p.health.mu.Lock()
-			p.health.enabled = true
-			p.health.now = time.Now
-			p.health.runID = "run-final-health"
-			p.health.hubID = func(context.Context) string { return "hub-test" }
-			p.health.send = func(_ context.Context, line []byte) error {
-				var ev telemetrycontract.HealthEvent
-				if err := json.Unmarshal(line, &ev); err != nil {
-					return err
-				}
-				if ev.Trigger == telemetrycontract.HealthTriggerFinal {
-					mu.Lock()
-					evCopy := ev
-					finalEv = &evCopy
-					mu.Unlock()
-				}
-				return nil
-			}
-			p.health.mu.Unlock()
-
 			if err := p.Stop(ctx); err != nil {
 				t.Fatalf("Pipeline.Stop: %v", err)
 			}
 
-			mu.Lock()
-			ev := finalEv
-			mu.Unlock()
-			if ev == nil {
-				t.Fatal("expected final telemetry.health event on Pipeline.Stop")
-			}
-			if ev.UsageCollection != telemetrycontract.UsageCollectionEnabled {
-				t.Fatalf("final health UsageCollection = %q (reason=%q), want %q", ev.UsageCollection, ev.UsageDisabledReason, telemetrycontract.UsageCollectionEnabled)
-			}
-			if ev.UsageSource != telemetrycontract.UsageSourceSQLiteNative {
-				t.Fatalf("final health UsageSource = %q, want %q", ev.UsageSource, telemetrycontract.UsageSourceSQLiteNative)
-			}
-			if ev.UsageDisabledReason != "" {
-				t.Fatalf("final health UsageDisabledReason = %q, want empty", ev.UsageDisabledReason)
-			}
-			if len(ev.UsageCapabilities) == 0 {
-				t.Fatal("final health UsageCapabilities is empty, want sqlite_native capabilities")
-			}
 			if got := p.schemaDriftDetected(); got != tc.drift {
 				t.Fatalf("schemaDriftDetected() after Stop = %v, want %v", got, tc.drift)
+			}
+			sigs := p.supportedUsageSignals()
+			if tc.drift {
+				if len(sigs) != 1 || sigs[0] != "calls" {
+					t.Fatalf("supportedUsageSignals() after drift Stop = %v, want [calls]", sigs)
+				}
+			} else if len(sigs) == 0 {
+				t.Fatal("supportedUsageSignals() after Stop is empty, want sqlite_native capabilities")
 			}
 		})
 	}
@@ -1943,129 +1883,6 @@ func TestPipeline_AgySQLiteTailer_SuppressDirectOTel(t *testing.T) {
 		}
 	})
 
-	// (c) GCP-only before late SetHubProbe activation: row 1 exports directly to
-	// OTLP; after late Hub activation with suppress_direct_otel=true, row 2 is
-	// stamped suppressed for Hub and NOT exported directly.
-	t.Run("gcp_only_then_late_activation_with_suppression", func(t *testing.T) {
-		t.Cleanup(SetTelemetryTestSandboxed())
-		setTestAgyEnv(t)
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("SCION_USAGE_SOURCE", "")
-		_ = os.Unsetenv("SCION_USAGE_SOURCE")
-
-		addr, backend := startCaptureOTLPBackend(t)
-		var mu sync.Mutex
-		var gotReqs []telemetrycontract.UsageIngestRequest
-		var probeReady atomic.Bool
-		p := NewWithConfig(&Config{
-			Enabled:      true,
-			CloudEnabled: true,
-			Endpoint:     addr,
-			Protocol:     "grpc",
-			Insecure:     true,
-		})
-		p.SetAnalyticsOutbox(home, -1, -1)
-		p.SetHubIDResolver(func(context.Context) (string, error) { return "hub-late", nil })
-		p.SetHubUsageProbeInterval(5 * time.Millisecond)
-		p.SetHubUsageProbe(func(context.Context) (*HubUsageSinkConfig, error) {
-			if !probeReady.Load() {
-				return nil, errors.New("hub not ready yet")
-			}
-			return &HubUsageSinkConfig{
-				Post: func(_ context.Context, req telemetrycontract.UsageIngestRequest) (*telemetrycontract.UsageIngestResponse, error) {
-					mu.Lock()
-					gotReqs = append(gotReqs, req)
-					mu.Unlock()
-					return &telemetrycontract.UsageIngestResponse{Accepted: len(req.Events), SuppressDirectOTel: true}, nil
-				},
-				RunID:              "run-agy-late",
-				HubID:              "hub-late",
-				SuppressDirectOTel: true,
-				DrainInterval:      20 * time.Millisecond,
-			}, nil
-		})
-
-		ctx := context.Background()
-		if err := p.Start(ctx); err != nil {
-			t.Fatalf("Pipeline.Start: %v", err)
-		}
-		// Enter GCP-only + hubProbe branch directly with a non-nil *GCPExporter stub.
-		p.analytics.startDrainer(ctx, &GCPExporter{})
-		if outcome, err := p.ActivateUsageSource(ctx, telemetrycontract.UsageSourceSQLiteNative); err != nil || outcome != UsageActivated {
-			t.Fatalf("ActivateUsageSource = (%q, %v), want (%q, nil)", outcome, err, UsageActivated)
-		}
-		tailer := p.agyTailer.Load()
-		tailer.mu.Lock()
-		tailer.cfg.DetectVersion = func(context.Context) (string, error) { return "1.5.18", nil }
-		tailer.mu.Unlock()
-
-		db := createTestAgyDB(t, filepath.Join(AgyConversationsDir(home), "conv-late.db"))
-		defer func() { _ = db.Close() }()
-
-		// Row 1 while GCP-only (suppression off): must reach direct OTLP backend.
-		gen0 := encodeTestGenMeta(1466, "gemini-4-neon", 1795730200, testAgyUsage{
-			modelID: 1466, input: 300, output: 60, id11: "late-call-1",
-		})
-		if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?)`, gen0, len(gen0)); err != nil {
-			t.Fatalf("insert gen0: %v", err)
-		}
-		if err := tailer.PollOnce(ctx); err != nil {
-			t.Fatalf("PollOnce row 1: %v", err)
-		}
-		p.flushMetricsOnStop(ctx)
-		tokensBefore, _ := collectExportedAgyTokens(backend)
-		if tokensBefore[telemetrycontract.TokenTypeInput] != 300 || tokensBefore[telemetrycontract.TokenTypeOutput] != 60 {
-			t.Fatalf("before late activation exported tokens = %v, want input=300 output=60", tokensBefore)
-		}
-
-		// Enable late Hub activation with suppression=true and drive one
-		// deterministic drainer cycle (drainer's default ticker is 5s).
-		p.analytics.drainer.Stop(ctx)
-		probeReady.Store(true)
-		time.Sleep(10 * time.Millisecond)
-		p.analytics.drainer.RunOnce(ctx)
-		if !p.SuppressDirectOTel() {
-			t.Fatal("expected SuppressDirectOTel=true after late Hub activation")
-		}
-		// Restart drainer so row 2 drains cleanly on Pipeline.Stop.
-		p.analytics.drainer.Start(ctx)
-
-		// Row 2 while suppressed: must reach Hub stamped suppressed and NOT be exported directly.
-		gen1 := encodeTestGenMeta(1466, "gemini-4-neon", 1795730205, testAgyUsage{
-			modelID: 1466, input: 700, output: 140, id11: "late-call-2",
-		})
-		if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (1, ?, ?)`, gen1, len(gen1)); err != nil {
-			t.Fatalf("insert gen1: %v", err)
-		}
-		if err := tailer.PollOnce(ctx); err != nil {
-			t.Fatalf("PollOnce row 2: %v", err)
-		}
-		if err := p.Stop(ctx); err != nil {
-			t.Fatalf("Pipeline.Stop: %v", err)
-		}
-
-		mu.Lock()
-		reqs := append([]telemetrycontract.UsageIngestRequest(nil), gotReqs...)
-		mu.Unlock()
-		var gotRow2Suppressed bool
-		for _, r := range reqs {
-			for _, ev := range r.Events {
-				if ev.UsageSource == telemetrycontract.UsageSourceSQLiteNative && ev.Input != nil && *ev.Input == 700 &&
-					ev.DirectOTelSuppressed != nil && *ev.DirectOTelSuppressed && r.DirectOTelSuppressed {
-					gotRow2Suppressed = true
-				}
-			}
-		}
-		if !gotRow2Suppressed {
-			t.Fatalf("expected Hub to receive row 2 (in=700) stamped suppressed, got %+v", reqs)
-		}
-		tokensAfter, _ := collectExportedAgyTokens(backend)
-		if tokensAfter[telemetrycontract.TokenTypeInput] != 300 || tokensAfter[telemetrycontract.TokenTypeOutput] != 60 {
-			t.Fatalf("after late suppression exported tokens = %v, want unchanged input=300 output=60", tokensAfter)
-		}
-	})
-
 	// (d) Suppression revoked mid-run: row 1 is suppressed, Hub revokes (404),
 	// then row 2 is exported directly to OTLP.
 	t.Run("suppression_revoked_mid_run_then_direct_export", func(t *testing.T) {
@@ -2107,11 +1924,7 @@ func TestPipeline_AgySQLiteTailer_SuppressDirectOTel(t *testing.T) {
 		if !p.SuppressDirectOTel() {
 			t.Fatal("expected SuppressDirectOTel=true initially")
 		}
-		// Switch analytics drainer to eager dual-sink with GCP stub so revocation
-		// keeps GCP analytics active while clearing Hub outbox and suppression.
-		p.analytics.drainer.Stop(ctx)
-		p.analytics.drainer = nil
-		p.analytics.startDrainer(ctx, &GCPExporter{})
+		// Pause background drainer so we control the exact revocation tick.
 		p.analytics.drainer.Stop(ctx)
 
 		if outcome, err := p.ActivateUsageSource(ctx, telemetrycontract.UsageSourceSQLiteNative); err != nil || outcome != UsageActivated {
@@ -2505,68 +2318,6 @@ func TestAntigravitySQLiteTailer_RevocationCursorCommit(t *testing.T) {
 	})
 
 	// Dual-run (GCP + Hub) revocation clears Hub outbox while GCP outbox remains
-	// active: PollOnce must continue appending to GCP outbox and advancing cursors.
-	t.Run("dual_run_gcp_hub_revocation_continues_advancing", func(t *testing.T) {
-		t.Cleanup(SetTelemetryTestSandboxed())
-		setTestAgyEnv(t)
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("SCION_USAGE_SOURCE", "")
-		_ = os.Unsetenv("SCION_USAGE_SOURCE")
-
-		gcpOutbox, err := OpenAnalyticsOutbox(filepath.Join(t.TempDir(), "gcp-ob"))
-		if err != nil {
-			t.Fatalf("OpenAnalyticsOutbox gcp: %v", err)
-		}
-		hubOutbox, err := OpenAnalyticsOutbox(filepath.Join(t.TempDir(), "hub-ob"))
-		if err != nil {
-			t.Fatalf("OpenAnalyticsOutbox hub: %v", err)
-		}
-		dual := NewDualUsageAnalytics(gcpOutbox, hubOutbox, telemetrycontract.UsageSourceSQLiteNative)
-
-		tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
-			AgentHome:         home,
-			DisableWakeSocket: true,
-			Analytics:         dual,
-			DetectVersion:     func(context.Context) (string, error) { return "1.5.18", nil },
-		})
-
-		ctx := context.Background()
-		if err := tailer.Start(ctx); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		defer func() { _ = tailer.Stop(ctx) }()
-
-		db := createTestAgyDB(t, filepath.Join(AgyConversationsDir(home), "conv-dual-rev.db"))
-		defer func() { _ = db.Close() }()
-
-		// Simulate dual-run Hub 404 revocation: clears Hub outbox, keeps GCP outbox.
-		dual.clearHubOutbox()
-
-		gen0 := encodeTestGenMeta(1466, "gemini-4-neon", 1795730700, testAgyUsage{
-			modelID: 1466, input: 300, output: 60, id11: "dual-rev-1",
-		})
-		if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?)`, gen0, len(gen0)); err != nil {
-			t.Fatalf("insert gen0: %v", err)
-		}
-		if err := tailer.PollOnce(ctx); err != nil {
-			t.Fatalf("PollOnce: %v", err)
-		}
-
-		tailer.mu.Lock()
-		cur := tailer.state.Files["conv-dual-rev.db"].Cursor.Clone()
-		tailer.mu.Unlock()
-		if cur.GenMetadataRowID == nil {
-			t.Fatalf("expected cursor to advance in dual-run after Hub clear, got %+v", cur)
-		}
-		if gcpEvs := stagedEvents(t, gcpOutbox); len(gcpEvs) != 1 || gcpEvs[0].Input == nil || *gcpEvs[0].Input != 300 {
-			t.Fatalf("gcp outbox events = %+v, want 1 event (input=300)", gcpEvs)
-		}
-		if hubEvs := stagedEvents(t, hubOutbox); len(hubEvs) != 0 {
-			t.Fatalf("hub outbox events = %d, want 0 after clearHubOutbox", len(hubEvs))
-		}
-	})
-
 	// When RecordUnique returns AppendDisabled mid-poll (e.g. inactive Hub-only
 	// producer or concurrent detach) with no active OTel exporter, cursors and
 	// session usage must not be committed.
@@ -2576,9 +2327,9 @@ func TestAntigravitySQLiteTailer_RevocationCursorCommit(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 
-		// Inactive hubOnly producer: IsDisabled() is false, but RecordUnique
+		// Inactive lazy Hub producer: IsDisabled() is false, but RecordUnique
 		// returns (AppendDisabled, nil) inside the record loop.
-		inactive := NewLazyHookUsageAnalyticsForSource(home, false, nil, telemetrycontract.UsageSourceSQLiteNative)
+		inactive := NewLazyHookUsageAnalyticsForSource(home, nil, telemetrycontract.UsageSourceSQLiteNative)
 		var sessionCalls int
 		tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
 			AgentHome:         home,
@@ -3251,17 +3002,16 @@ func TestAntigravitySQLiteTailer_PartialAppendFailureDisabledAdvanceNoDoubleCoun
 	}
 	hubOutbox.maxPending = 128
 
-	// Start as Hub-only with no active outbox yet (record 0 returns AppendDisabled
-	// while direct OTel export is active), then attach the overflowing Hub outbox
-	// before record 1 so the poll fails mid-file.
-	analytics := NewUsageAnalytics(hubOutbox, telemetrycontract.UsageSourceSQLiteNative)
-	analytics.outbox = nil
-	analytics.hubOnly = true
-	analytics.hubOutbox = nil
+	// Start with Hub outbox inactive on disk (record 0 returns AppendDisabled
+	// while direct OTel export is active), then mark it active and attach the
+	// overflowing Hub outbox before record 1 so the poll fails mid-file.
+	hubOutbox.clearHubActive()
+	analytics := NewLazyHookUsageAnalyticsForSource(home, nil, telemetrycontract.UsageSourceSQLiteNative)
 	callNum := 0
 	analytics.setRunAndActivity("run-agy-test", func(time.Time) {
 		callNum++
 		if callNum == 2 {
+			hubOutbox.markHubActive()
 			analytics.metaMu.Lock()
 			analytics.hubOutbox = hubOutbox
 			analytics.metaMu.Unlock()
@@ -3383,12 +3133,8 @@ func TestPipelineFlushSQLiteUsage_BeforeStopIsIdempotent(t *testing.T) {
 		t.Fatalf("insert gen_metadata: %v", err)
 	}
 
-	// Flush ahead of Stop: must deliver tokens to SessionUsageSink and record
-	// agyActiveAtStop for final health snapshots.
+	// Flush ahead of Stop: must deliver tokens to SessionUsageSink.
 	p.FlushSQLiteUsage(ctx)
-	if !p.agyActiveAtStop.Load() {
-		t.Fatal("expected agyActiveAtStop == true after FlushSQLiteUsage")
-	}
 
 	mu.Lock()
 	afterFlush := append([]SessionUsage(nil), got...)

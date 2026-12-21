@@ -56,7 +56,7 @@ func TestAntigravityLiveTrack1_OnePostInvocationPlusOneGenMetadata(t *testing.T)
 	// 1. Fire one Antigravity PostInvocation (model-end) through TelemetryHandler.
 	handler := NewTelemetryHandler(nil, nil, nil)
 	handler.Analytics = telemetry.NewLazyHookUsageAnalyticsForSource(
-		home, false, nil, telemetrycontract.UsageSourceSQLiteNative,
+		home, nil, telemetrycontract.UsageSourceSQLiteNative,
 	)
 	postInvEvent := &hooks.Event{
 		Name:    hooks.EventModelEnd,

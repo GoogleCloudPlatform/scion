@@ -15,60 +15,65 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 )
 
-// The hook producer resolves the outbox from the agent home (its HOME), the
-// same directory init passes to the pipeline (telemetry.AnalyticsOutboxDirFor
+// The hook producer resolves the Hub outbox from the agent home (its HOME),
+// the same directory init passes to the pipeline (telemetry.HubAnalyticsOutboxDirFor
 // of the resolved agent home), and does no I/O until a usage event is
-// recorded (WP2 r1 C1, R4).
+// recorded.
 func TestHookUsageAnalyticsLazyAgentHomeOutbox(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SCION_USAGE_SOURCE", "hooks")
-	cfg := &telemetry.Config{Enabled: true, CloudEnabled: true, CloudProvider: "gcp", ProjectID: "p"}
+	t.Setenv(telemetry.EnvUsageHubIngest, "1")
+	cfg := &telemetry.Config{Enabled: true, CloudEnabled: false}
 	if !telemetry.AnalyticsEnabledForHooks(cfg) {
-		t.Fatal("fixture config must enable hook analytics")
+		t.Fatal("fixture config must enable hook analytics when SCION_USAGE_HUB_INGEST=1")
 	}
 	a := hookUsageAnalytics(cfg)
 	if a == nil {
-		t.Fatal("hook analytics disabled for a GCP config with SCION_USAGE_SOURCE=hooks")
+		t.Fatal("hook analytics disabled when SCION_USAGE_HUB_INGEST=1 with SCION_USAGE_SOURCE=hooks")
 	}
-	dir := telemetry.AnalyticsOutboxDirFor(home)
+	dir := telemetry.HubAnalyticsOutboxDirFor(home)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("hookUsageAnalytics must not touch the outbox before a usage event")
 	}
-	if got := a.Outbox().Dir(); got != filepath.Join(home, ".scion", telemetry.AnalyticsOutboxDirName) || got != dir {
+	if a.Outbox() != nil {
+		t.Error("hook Outbox() should be nil when Hub outbox is not marked active on disk")
+	}
+
+	// Mark Hub outbox active on disk (as sciontool init does): Outbox() now opens it.
+	if _, err := telemetry.OpenAnalyticsOutbox(dir); err != nil {
+		t.Fatalf("OpenAnalyticsOutbox: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "active"), []byte("1\n"), 0o600); err != nil {
+		t.Fatalf("write active marker: %v", err)
+	}
+	if got := a.Outbox().Dir(); got != filepath.Join(home, ".scion", telemetry.HubAnalyticsOutboxDirName) || got != dir {
 		t.Errorf("hook outbox = %q, want the agent home's %q", got, dir)
 	}
 
 	t.Setenv("SCION_USAGE_SOURCE", "native")
 	if hookUsageAnalytics(cfg) != nil {
-		t.Error("hook analytics must be off unless SCION_USAGE_SOURCE=hooks")
+		t.Error("hook analytics must be off unless SCION_USAGE_SOURCE=hooks or sqlite_native")
 	}
 }
 
-func TestHookUsageAnalytics_HubOnlyAndDualRunDiscovery(t *testing.T) {
+func TestHookUsageAnalytics_DisabledWithoutHubIngest(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SCION_USAGE_SOURCE", "hooks")
-	t.Setenv(telemetry.EnvUsageHubIngest, "1")
+	t.Setenv(telemetry.EnvUsageHubIngest, "0")
 
-	// Hub-only config (no GCP exporter): does no I/O at construction and never
-	// creates the GCP outbox directory.
-	hubOnlyCfg := &telemetry.Config{Enabled: true, CloudEnabled: false}
-	if !telemetry.AnalyticsEnabledForHooks(hubOnlyCfg) {
-		t.Fatal("AnalyticsEnabledForHooks = false in Hub-only mode, want true")
+	// Even when GCP cloud export is configured, container-direct Cloud Logging
+	// usage export is retired so hook analytics is disabled without Hub ingest.
+	gcpCfg := &telemetry.Config{Enabled: true, CloudEnabled: true, CloudProvider: "gcp", ProjectID: "p"}
+	if telemetry.AnalyticsEnabledForHooks(gcpCfg) {
+		t.Fatal("AnalyticsEnabledForHooks = true without SCION_USAGE_HUB_INGEST=1, want false")
 	}
-	a := hookUsageAnalytics(hubOnlyCfg)
-	if a == nil {
-		t.Fatal("hookUsageAnalytics returned nil in Hub-only mode")
-	}
-	if _, err := os.Stat(telemetry.AnalyticsOutboxDirFor(home)); !os.IsNotExist(err) {
-		t.Error("hookUsageAnalytics must not create GCP outbox dir in Hub-only mode")
+	if a := hookUsageAnalytics(gcpCfg); a != nil {
+		t.Error("hookUsageAnalytics returned non-nil without Hub usage ingest")
 	}
 	if _, err := os.Stat(telemetry.HubAnalyticsOutboxDirFor(home)); !os.IsNotExist(err) {
-		t.Error("hookUsageAnalytics must not touch Hub outbox before a usage event")
-	}
-	if a.Outbox() != nil {
-		t.Error("Hub-only hook Outbox() should be nil when Hub outbox is not marked active on disk")
+		t.Error("hookUsageAnalytics must not create Hub outbox when disabled")
 	}
 }
 
@@ -128,12 +133,13 @@ func TestHookUsageAnalytics_UsageSourcesTable(t *testing.T) {
 		cfg        *telemetry.Config
 		wantNonNil bool
 	}{
-		{name: "hooks_gcp", source: "hooks", cfg: gcpCfg, wantNonNil: true},
-		{name: "sqlite_native_gcp", source: "sqlite_native", cfg: gcpCfg, wantNonNil: true},
-		{name: "sqlite_native_hub_only", source: "sqlite_native", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: true},
-		{name: "native_rejected", source: "native", cfg: gcpCfg, wantNonNil: false},
-		{name: "empty_rejected", source: "", cfg: gcpCfg, wantNonNil: false},
-		{name: "unknown_rejected", source: "other", cfg: gcpCfg, wantNonNil: false},
+		{name: "hooks_hub_ingest", source: "hooks", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: true},
+		{name: "hooks_gcp_without_hub_ingest", source: "hooks", cfg: gcpCfg, wantNonNil: false},
+		{name: "sqlite_native_hub_ingest", source: "sqlite_native", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: true},
+		{name: "sqlite_native_gcp_without_hub_ingest", source: "sqlite_native", cfg: gcpCfg, wantNonNil: false},
+		{name: "native_rejected", source: "native", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: false},
+		{name: "empty_rejected", source: "", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: false},
+		{name: "unknown_rejected", source: "other", hubIngest: "1", cfg: hubOnlyCfg, wantNonNil: false},
 	}
 
 	for _, tc := range cases {
@@ -148,9 +154,6 @@ func TestHookUsageAnalytics_UsageSourcesTable(t *testing.T) {
 				t.Fatalf("hookUsageAnalytics(source=%q) = %v, wantNonNil=%v", tc.source, got, tc.wantNonNil)
 			}
 			// Must remain lazy and never create outbox dirs before an event is recorded.
-			if _, err := os.Stat(telemetry.AnalyticsOutboxDirFor(home)); !os.IsNotExist(err) {
-				t.Error("hookUsageAnalytics must not create GCP outbox dir eagerly")
-			}
 			if _, err := os.Stat(telemetry.HubAnalyticsOutboxDirFor(home)); !os.IsNotExist(err) {
 				t.Error("hookUsageAnalytics must not create Hub outbox dir eagerly")
 			}

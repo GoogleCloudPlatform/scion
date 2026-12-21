@@ -87,6 +87,7 @@ const (
 
 	AnalyticsDisabledOutboxUnavailable = "outbox_unavailable"
 	AnalyticsDisabledNoGCPExporter     = "no_gcp_exporter"
+	AnalyticsDisabledNoHubSink         = "no_hub_sink"
 )
 
 // Hub analytics sink states (HealthHubAnalytics.State).
@@ -509,7 +510,7 @@ func (e *HealthEvent) Validate() error {
 		}
 	case AnalyticsStateDisabled:
 		switch e.AnalyticsDisabledReason {
-		case AnalyticsDisabledOutboxUnavailable, AnalyticsDisabledNoGCPExporter:
+		case AnalyticsDisabledOutboxUnavailable, AnalyticsDisabledNoGCPExporter, AnalyticsDisabledNoHubSink:
 		default:
 			errs = append(errs, fmt.Errorf("analytics_disabled_reason %q is not known", e.AnalyticsDisabledReason))
 		}

@@ -94,8 +94,8 @@ func TestProbeAndConfigureUsageIngest_Negative(t *testing.T) {
 				t.Error("AnalyticsEnabledForHooks = true on negative probe without GCP exporter, want false")
 			}
 
-			// Without GCP exporter and negative probe, pipeline keeps old behavior:
-			// analytics disabled with AnalyticsDisabledNoGCPExporter, outbox not created.
+			// On negative probe, analytics is disabled with AnalyticsDisabledNoHubSink,
+			// and the Hub outbox is not created.
 			if err := p.Start(context.Background()); err != nil {
 				t.Fatalf("Pipeline.Start: %v", err)
 			}
@@ -104,11 +104,8 @@ func TestProbeAndConfigureUsageIngest_Negative(t *testing.T) {
 				defer cancel()
 				_ = p.Stop(stopCtx)
 			}()
-			if _, ok, reason := p.AnalyticsDiagnostics(); ok || reason != telemetry.AnalyticsDisabledNoGCPExporter {
-				t.Errorf("AnalyticsDiagnostics() = ok:%v reason:%q, want ok:false reason:%q", ok, reason, telemetry.AnalyticsDisabledNoGCPExporter)
-			}
-			if _, err := os.Stat(telemetry.AnalyticsOutboxDirFor(agentHome)); !os.IsNotExist(err) {
-				t.Error("GCP outbox directory should not be created when probe is negative and no GCP exporter is configured")
+			if _, ok, reason := p.AnalyticsDiagnostics(); ok || reason != telemetry.AnalyticsDisabledNoHubSink {
+				t.Errorf("AnalyticsDiagnostics() = ok:%v reason:%q, want ok:false reason:%q", ok, reason, telemetry.AnalyticsDisabledNoHubSink)
 			}
 			if _, err := os.Stat(telemetry.HubAnalyticsOutboxDirFor(agentHome)); !os.IsNotExist(err) {
 				t.Error("Hub outbox directory should not be created when probe is negative")
@@ -329,7 +326,6 @@ func TestProbeAndConfigureUsageIngest_Transient503Then200(t *testing.T) {
 		agentHome := t.TempDir()
 		p := telemetry.NewWithConfig(&telemetry.Config{Enabled: true, CloudEnabled: false, GRPCPort: 0, HTTPPort: 0})
 		p.SetAnalyticsOutbox(agentHome, 0, 0)
-		p.SetHubUsageProbeInterval(15 * time.Millisecond)
 		newClient := func() *hub.Client { return hub.NewClientWithConfig(srv.URL, "tok-1", "agent-1") }
 
 		if ok := probeAndConfigureUsageIngest(context.Background(), p, newClient); ok {
@@ -339,7 +335,7 @@ func TestProbeAndConfigureUsageIngest_Transient503Then200(t *testing.T) {
 			t.Fatalf("Pipeline.Start: %v", err)
 		}
 
-		// Wait past several probe intervals to confirm Hub-only does NOT late-activate.
+		// Wait briefly to confirm no background re-probe occurs after init retries.
 		time.Sleep(60 * time.Millisecond)
 
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -348,17 +344,14 @@ func TestProbeAndConfigureUsageIngest_Transient503Then200(t *testing.T) {
 			t.Fatalf("Pipeline.Stop: %v", err)
 		}
 
-		if _, ok, reason := p.AnalyticsDiagnostics(); ok || reason != telemetry.AnalyticsDisabledNoGCPExporter {
-			t.Errorf("AnalyticsDiagnostics() = ok:%v reason:%q, want ok:false reason:%q", ok, reason, telemetry.AnalyticsDisabledNoGCPExporter)
+		if _, ok, reason := p.AnalyticsDiagnostics(); ok || reason != telemetry.AnalyticsDisabledNoHubSink {
+			t.Errorf("AnalyticsDiagnostics() = ok:%v reason:%q, want ok:false reason:%q", ok, reason, telemetry.AnalyticsDisabledNoHubSink)
 		}
 		if got := os.Getenv(telemetry.EnvUsageHubIngest); got != "0" {
 			t.Errorf("%s = %q, want \"0\"", telemetry.EnvUsageHubIngest, got)
 		}
-		if _, err := os.Stat(telemetry.AnalyticsOutboxDirFor(agentHome)); !os.IsNotExist(err) {
-			t.Error("GCP outbox directory should not be created in Hub-only mode when init probe failed")
-		}
 		if _, err := os.Stat(telemetry.HubAnalyticsOutboxDirFor(agentHome)); !os.IsNotExist(err) {
-			t.Error("Hub outbox directory should not be created in Hub-only mode when init probe failed")
+			t.Error("Hub outbox directory should not be created when init probe failed")
 		}
 		mu.Lock()
 		gotProbes, gotIngests := probeCalls, ingestCalls
