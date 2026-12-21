@@ -147,7 +147,9 @@ func (a *Adapter) Close() error {
 // No-tool DirectReply gating: when the turn completes without a tool call,
 // genuine clarification questions (IsAllowedDirectClarification) are preserved
 // unmuted immediately. All other no-tool routing or action-claiming speech and
-// captions are suppressed when there is no Hub receipt.
+// captions are suppressed when there is no Hub receipt; returning an empty
+// ProviderPlan lets Session emit a safe, visible no-dispatch outcome without
+// exposing suppressed provider content or retrying the turn.
 func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
 	hasAudio := len(req.AudioPCM16) > 0
 	hasTranscript := strings.TrimSpace(req.Transcript) != ""
@@ -279,6 +281,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 					a.stateMu.Unlock()
 				}
 				audioBuf.Reset()
+				transcriptParts = nil
 				return voiceproto.ProviderPlan{}, nil
 			}
 

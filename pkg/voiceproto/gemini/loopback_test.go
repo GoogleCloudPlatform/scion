@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1352,9 +1353,11 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			var providerTurns atomic.Int32
 			pcm := makeDeterministicPCM(0xD1EC0001, format, 2)
 			ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
 				if _, ok := raw["clientContent"]; ok {
+					providerTurns.Add(1)
 					_ = conn.WriteJSON(audioChunkMsg(pcm, tc.spoken, true))
 				}
 			})
@@ -1378,26 +1381,166 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			if err := runCommittedTurnErr(t, sess, epoch, "utt_dr", "req_dr", "Ask build-red for status", 1); err != nil {
 				t.Fatalf("runCommittedTurnErr: %v", err)
 			}
+			if got := providerTurns.Load(); got != 1 {
+				t.Fatalf("provider turns = %d, want 1 (zero auto-retry)", got)
+			}
 			if len(disp.SentDMs()) != 0 {
 				t.Fatalf("no-tool turn must send 0 DMs")
 			}
 
-			var sawCaption bool
+			var sawSuppressedCaption bool
+			var captions []voiceproto.CaptionUpdateMessage
 			for _, m := range sess.OutboundMessages() {
-				if capMsg, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(capMsg.Text, tc.spoken) {
-					sawCaption = true
+				switch m := m.(type) {
+				case voiceproto.ToolResultMessage:
+					t.Fatalf("no-tool turn must not emit tool.result receipt: %+v", m)
+				case voiceproto.SessionErrorMessage:
+					t.Fatalf("no-tool turn must not emit session.error: %+v", m)
+				case voiceproto.CaptionUpdateMessage:
+					captions = append(captions, m)
+					if strings.Contains(m.Text, tc.spoken) {
+						sawSuppressedCaption = true
+					}
 				}
 			}
 			hasAudio := len(sess.OutboundFrames()) > 0
 
-			if tc.wantAllowed && (!sawCaption || !hasAudio) {
-				t.Fatalf("expected allowed clarification to emit caption (%v) and audio (%v)", sawCaption, hasAudio)
+			if tc.wantAllowed && (!sawSuppressedCaption || !hasAudio) {
+				t.Fatalf("expected allowed clarification to emit caption (%v) and audio (%v)", sawSuppressedCaption, hasAudio)
 			}
-			if !tc.wantAllowed && (sawCaption || hasAudio) {
-				t.Fatalf("unsupported no-tool output leaked to client: caption=%v audio=%v", sawCaption, hasAudio)
+			if !tc.wantAllowed {
+				if sawSuppressedCaption || hasAudio {
+					t.Fatalf("unsupported no-tool output leaked to client: caption=%v audio=%v", sawSuppressedCaption, hasAudio)
+				}
+				if len(captions) != 1 {
+					t.Fatalf("expected 1 safe visible no-dispatch caption, got %d (%+v)", len(captions), captions)
+				}
+				capMsg := captions[0]
+				if capMsg.Speaker != voiceproto.CaptionSpeakerAssistant || !capMsg.Final {
+					t.Fatalf("expected final assistant no-dispatch caption, got %+v", capMsg)
+				}
+				if strings.TrimSpace(capMsg.Text) == "" {
+					t.Fatal("expected non-empty safe no-dispatch caption text")
+				}
+				if strings.Contains(strings.ToLower(capMsg.Text), "sent") {
+					t.Fatalf("no-dispatch outcome must not contain 'sent' wording: %q", capMsg.Text)
+				}
 			}
 		})
 	}
+
+	t.Run("empty_no_tool_turn_complete_emits_safe_no_dispatch_outcome", func(t *testing.T) {
+		var providerTurns atomic.Int32
+		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+			if _, ok := raw["clientContent"]; ok {
+				providerTurns.Add(1)
+				_ = conn.WriteJSON(audioChunkMsg(nil, "", true))
+			}
+		})
+
+		agents := []voiceproto.DirectoryAgent{
+			{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+		}
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      ms.wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        agents,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		sess, disp, epoch := newTestSession(t, adapter, agents)
+		if err := runCommittedTurnErr(t, sess, epoch, "utt_empty", "req_empty", "Status?", 1); err != nil {
+			t.Fatalf("runCommittedTurnErr: %v", err)
+		}
+		if got := providerTurns.Load(); got != 1 {
+			t.Fatalf("provider turns = %d, want 1 (zero auto-retry)", got)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("dispatched %d DMs, want 0", len(disp.SentDMs()))
+		}
+		if len(sess.OutboundFrames()) != 0 {
+			t.Fatalf("emitted %d audio frames, want 0", len(sess.OutboundFrames()))
+		}
+
+		var captions []voiceproto.CaptionUpdateMessage
+		for _, m := range sess.OutboundMessages() {
+			switch m := m.(type) {
+			case voiceproto.ToolResultMessage:
+				t.Fatalf("unexpected tool.result receipt: %+v", m)
+			case voiceproto.SessionErrorMessage:
+				t.Fatalf("unexpected session.error: %+v", m)
+			case voiceproto.CaptionUpdateMessage:
+				captions = append(captions, m)
+			}
+		}
+		if len(captions) != 1 || strings.Contains(strings.ToLower(captions[0].Text), "sent") {
+			t.Fatalf("expected 1 safe no-dispatch caption without 'sent', got %+v", captions)
+		}
+	})
+
+	t.Run("user_discard_stays_quiet_with_zero_provider_or_dispatch", func(t *testing.T) {
+		var providerTurns atomic.Int32
+		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+			if _, ok := raw["clientContent"]; ok {
+				providerTurns.Add(1)
+				_ = conn.WriteJSON(audioChunkMsg(nil, "I sent your message to build-red.", true))
+			}
+		})
+
+		agents := []voiceproto.DirectoryAgent{
+			{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+		}
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      ms.wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        agents,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		sess, disp, epoch := newTestSession(t, adapter, agents)
+		sess.DrainOutbound()
+		if err := sess.HandleInputStart(voiceproto.InputStartMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputStart,
+			Epoch:       epoch,
+			UtteranceID: "utt_discard",
+			StreamID:    1,
+			Trigger:     voiceproto.TriggerPTT,
+			Audio:       format,
+		}, "req_discard", "Never mind"); err != nil {
+			t.Fatalf("HandleInputStart: %v", err)
+		}
+		if err := sess.HandleInputEnd(context.Background(), voiceproto.InputEndMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputEnd,
+			Epoch:       epoch,
+			UtteranceID: "utt_discard",
+			StreamID:    1,
+			Disposition: voiceproto.InputDispositionDiscard,
+			Reason:      voiceproto.InputEndCancel,
+		}); err != nil {
+			t.Fatalf("HandleInputEnd(discard): %v", err)
+		}
+
+		if got := providerTurns.Load(); got != 0 {
+			t.Fatalf("provider turns = %d, want 0 on discard", got)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("dispatched %d DMs on discard, want 0", len(disp.SentDMs()))
+		}
+		if len(sess.OutboundFrames()) != 0 {
+			t.Fatalf("emitted %d audio frames on discard, want 0", len(sess.OutboundFrames()))
+		}
+		if msgs := sess.OutboundMessages(); len(msgs) != 0 {
+			t.Fatalf("expected 0 outbound messages on discard, got %+v", msgs)
+		}
+	})
 }
 
 func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) {

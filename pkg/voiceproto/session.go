@@ -36,6 +36,7 @@ const (
 	TimelineStop               TimelineEventKind = "stop"
 	TimelineCompletion         TimelineEventKind = "completion"
 	TimelineToolResult         TimelineEventKind = "tool_result"
+	TimelineNoDispatch         TimelineEventKind = "no_dispatch"
 	TimelineSpeechFailed       TimelineEventKind = "speech_failed"
 	TimelineStaleRejected      TimelineEventKind = "stale_rejected"
 	TimelineReconciled         TimelineEventKind = "reconciled"
@@ -81,6 +82,12 @@ type ReplyRecord struct {
 // DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per
 // active utterance when SessionConfig.MaxUtteranceBytes is unset.
 const DefaultMaxUtteranceBytes int64 = 12 * 1024 * 1024
+
+// NoDispatchOutcomeText is the canonical assistant caption emitted when a
+// committed voice turn completes with neither a tool call nor an allowed
+// clarification question. It intentionally omits any dispatch receipt or
+// "sent" wording.
+const NoDispatchOutcomeText = "No message was dispatched. Say which agent or project to message and try again."
 
 // ReplyAckAction classifies a terminal reply acknowledgment produced by Session.
 type ReplyAckAction string
@@ -980,6 +987,12 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		return nil
 	}
 
+	// Committed turn finished with neither a tool call nor an allowed
+	// clarification: emit a safe, visible no-dispatch outcome (caption only,
+	// zero audio, zero dispatch receipt, zero auto-retry) before draining
+	// any queued pending replies.
+	s.emitNoDispatchOutcomeLocked(in.UtteranceID)
+
 	// Clear in-flight turn marker before draining queued pending replies.
 	if s.inFlightTurnID == turnID {
 		s.inFlightTurnID = 0
@@ -1871,6 +1884,21 @@ func (s *Session) emitPendingCardsLocked() {
 			s.emitReplyCardLocked(rec)
 		}
 	}
+}
+
+func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {
+	s.nextCaptionSeq++
+	_ = s.emitMessageLocked(CaptionUpdateMessage{
+		V:       ProtocolVersion,
+		Type:    TypeCaptionUpdate,
+		Epoch:   s.epoch,
+		Speaker: CaptionSpeakerAssistant,
+		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
+		Seq:     s.nextCaptionSeq,
+		Text:    NoDispatchOutcomeText,
+		Final:   true,
+	})
+	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 
 func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bool, requestID string) {
