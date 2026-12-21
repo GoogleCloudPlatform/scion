@@ -105,6 +105,9 @@ func (DelegationEdge) Indexes() []ent.Index {
 			Annotations(entsql.IndexWhere("active = true")),
 		// For revocation propagation queries.
 		index.Fields("delegator_type", "delegator_id", "active"),
+		// Supports bounded retention sweeps of deactivated edges.
+		index.Fields("deactivated_at").
+			Annotations(entsql.IndexWhere("active = false")),
 	}
 }
 

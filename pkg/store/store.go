@@ -5220,6 +5220,12 @@ type AgentSessionMetricsStore interface {
 	// returning distinct (agent_id, session_id, started_at) rows for
 	// timezone-aware per-day deduplication.
 	CountSessionMetrics(ctx context.Context, q SessionMetricsCountQuery) (*SessionMetricsCountResult, error)
+
+	// PurgeConvertedAgentSessionMetrics deletes up to batchSize rows from
+	// agent_session_metrics where converted_at IS NOT NULL and
+	// started_at < cutoff, oldest first. Unconverted rows (converted_at IS
+	// NULL) are never deleted. Returns ErrInvalidInput if batchSize <= 0.
+	PurgeConvertedAgentSessionMetrics(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
 // SessionMetricsCountQuery scopes distinct session counts over agent_session_metrics.
@@ -5635,6 +5641,13 @@ type AgentServiceAccountAssignmentStore interface {
 	// to. The rows stay inactive. to.Cause must satisfy
 	// ValidAssignmentDeactivationCause and to.OpID must be set.
 	RemarkDeactivatedAgentServiceAccountAssignments(ctx context.Context, agentID, rowID string, cause EdgeDeactivationCause, opID string, to Deactivation) (int, error)
+
+	// PurgeInactiveAgentServiceAccountAssignments deletes up to batchSize
+	// inactive rows older than cutoff (by deactivated_at, falling back to
+	// updated when deactivated_at IS NULL), excluding rows needed to restore
+	// a soft-deleted agent or an in-flight reincarnation. Returns
+	// ErrInvalidInput if batchSize <= 0.
+	PurgeInactiveAgentServiceAccountAssignments(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
 // DelegationEdgeStore defines delegation edge persistence operations.
@@ -5750,6 +5763,16 @@ type DelegationEdgeStore interface {
 	//
 	// Read-only; writes nothing.
 	ListDelegationDescendants(ctx context.Context, q DescendantQuery) (DescendantResult, error)
+
+	// PurgeInactiveDelegationEdges deletes up to batchSize inactive terminal
+	// leaf agent delegation edges older than cutoff (by deactivated_at,
+	// falling back to updated when deactivated_at IS NULL). Only edges whose
+	// delegate_type is 'agent', whose delegate_id no longer exists in agents,
+	// that have no outgoing edges in delegation_edges (preserving transitive
+	// bridges for ListDelegationDescendants), and that are not referenced by
+	// delegation_adoptions are eligible. Returns ErrInvalidInput if
+	// batchSize <= 0.
+	PurgeInactiveDelegationEdges(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
 // DelegationAdoptionStore persists delegation-provenance adoption records.
@@ -6207,6 +6230,12 @@ type QuotaStore interface {
 	// returns ErrInvalidTransfer before any read. Must not be called from
 	// inside WithTx.
 	TransferBrokerReservation(ctx context.Context, req BrokerReservationTransfer) (BrokerReservationTransferResult, error)
+
+	// PurgeReleasedUsageReservations deletes up to batchSize rows from
+	// usage_reservations where released_at IS NOT NULL and
+	// released_at < cutoff, oldest first. Active (unreleased) reservations
+	// are never deleted. Returns ErrInvalidInput if batchSize <= 0.
+	PurgeReleasedUsageReservations(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
 // BrokerReservationTransfer asks TransferBrokerReservation to leave AgentID

@@ -184,14 +184,33 @@ func (q *QuotaStore) UpdateLimitDefinition(ctx context.Context, def *store.Limit
 	return entLimitDefinitionToStore(updated), nil
 }
 
-// DeleteLimitDefinition deletes a limit definition by ID.
+// DeleteLimitDefinition deletes a limit definition by ID. Any historical
+// released usage_reservations referencing the limit definition are removed
+// first in the same transaction so the NO ACTION foreign key does not block
+// deletion; active (unreleased) reservations still prevent deletion.
 func (q *QuotaStore) DeleteLimitDefinition(ctx context.Context, id string) error {
 	uid, err := parseGetID(id)
 	if err != nil {
 		return err
 	}
-	err = q.client.LimitDefinition.DeleteOneID(uid).Exec(ctx)
-	return mapError(err)
+	tx, err := q.client.Tx(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.UsageReservation.Delete().
+		Where(
+			usagereservation.LimitDefinitionIDEQ(uid),
+			usagereservation.ReleasedAtNotNil(),
+		).
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if err := tx.LimitDefinition.DeleteOneID(uid).Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	return mapError(tx.Commit())
 }
 
 // ---------------------------------------------------------------------------
@@ -965,4 +984,20 @@ func (q *QuotaStore) TransferBrokerReservation(ctx context.Context, req store.Br
 	}
 	res.ReservationID = created.ID.String()
 	return res, nil
+}
+
+// PurgeReleasedUsageReservations deletes up to batchSize rows from
+// usage_reservations where released_at IS NOT NULL and released_at < cutoff,
+// oldest first. Active (unreleased) reservations are never deleted.
+func (q *QuotaStore) PurgeReleasedUsageReservations(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	const query = `
+DELETE FROM usage_reservations
+WHERE id IN (
+	SELECT id FROM usage_reservations
+	WHERE released_at IS NOT NULL
+	  AND released_at < ?
+	ORDER BY released_at ASC
+	LIMIT ?
+)`
+	return execRetentionDeleteBatch(ctx, q.client, query, []any{cutoff.UTC(), batchSize}, batchSize)
 }

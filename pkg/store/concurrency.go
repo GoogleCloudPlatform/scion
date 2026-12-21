@@ -432,6 +432,13 @@ const (
 	// artifact_event, broker_dispatch; ptone/scion#12279).
 	LockLowVolumeRetention AdvisoryLockKey = 0x5C100051
 
+	// LockTableRetentionSweep guards the periodic Hub DB table retention
+	// sweeper ("table-retention-sweep", ptone/scion#12276), ensuring at most
+	// one replica per tick purges expired inactive SA assignments, released
+	// usage reservations, converted session metrics, and terminal leaf
+	// delegation edges.
+	LockTableRetentionSweep AdvisoryLockKey = 0x5C100052
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).

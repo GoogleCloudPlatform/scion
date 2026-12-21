@@ -89,6 +89,9 @@ func (AgentServiceAccountAssignment) Indexes() []ent.Index {
 		index.Fields("agent_id").
 			Unique().
 			Annotations(entsql.IndexWhere("active = true")),
+		// Supports bounded retention sweeps of deactivated rows.
+		index.Fields("deactivated_at").
+			Annotations(entsql.IndexWhere("active = false")),
 	}
 }
 

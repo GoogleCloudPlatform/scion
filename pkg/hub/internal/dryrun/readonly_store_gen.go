@@ -4731,6 +4731,10 @@ func (r *ReadOnlyStore) PurgeAgentDelegatedCredentials(_ context.Context, _ time
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) PurgeConvertedAgentSessionMetrics(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) PurgeDelegateRepliesByOwner(_ context.Context, _ string) (int, error) {
 	return 0, ErrReadOnly
 }
@@ -4748,6 +4752,14 @@ func (r *ReadOnlyStore) PurgeExpiredAgentCredentials(_ context.Context, _ time.T
 }
 
 func (r *ReadOnlyStore) PurgeExpiredRotatedWebhookSecrets(_ context.Context, _ time.Time, _ time.Duration) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeInactiveAgentServiceAccountAssignments(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeInactiveDelegationEdges(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
 
@@ -4780,6 +4792,10 @@ func (r *ReadOnlyStore) PurgeOldTriggerSubjectClaims(_ context.Context, _ time.T
 }
 
 func (r *ReadOnlyStore) PurgeOrphanedNotifications(_ context.Context) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) PurgeReleasedUsageReservations(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
 

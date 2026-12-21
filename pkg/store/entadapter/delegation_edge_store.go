@@ -893,3 +893,43 @@ func canonicalPrincipalIDs(ids []string) []string {
 	}
 	return out
 }
+
+// PurgeInactiveDelegationEdges deletes up to batchSize inactive terminal leaf
+// agent delegation edges older than cutoff (by deactivated_at, falling back to
+// updated when deactivated_at IS NULL). Only rows whose delegate_type is
+// 'agent', whose delegate_id no longer exists in agents, that have no outgoing
+// edges in delegation_edges (preserving transitive bridges for
+// ListDelegationDescendants), and that are not referenced by
+// delegation_adoptions are eligible.
+func (s *DelegationEdgeStore) PurgeInactiveDelegationEdges(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	cutoffUTC := cutoff.UTC()
+	const query = `
+DELETE FROM delegation_edges
+WHERE id IN (
+	SELECT de.id FROM delegation_edges de
+	WHERE de.active = ?
+	  AND (
+		(de.deactivated_at IS NOT NULL AND de.deactivated_at < ?)
+		OR (de.deactivated_at IS NULL AND de.updated < ?)
+	  )
+	  AND de.delegate_type = 'agent'
+	  AND NOT EXISTS (
+		SELECT 1 FROM agents a
+		WHERE CAST(a.id AS TEXT) = de.delegate_id
+	  )
+	  AND NOT EXISTS (
+		SELECT 1 FROM delegation_edges child
+		WHERE child.delegator_type = 'agent'
+		  AND child.delegator_id = de.delegate_id
+	  )
+	  AND NOT EXISTS (
+		SELECT 1 FROM delegation_adoptions da
+		WHERE da.original_edge_id = CAST(de.id AS TEXT)
+		   OR da.adopted_edge_id = CAST(de.id AS TEXT)
+	  )
+	ORDER BY COALESCE(de.deactivated_at, de.updated) ASC
+	LIMIT ?
+)`
+	args := []any{false, cutoffUTC, cutoffUTC, batchSize}
+	return execRetentionDeleteBatch(ctx, s.client, query, args, batchSize)
+}
