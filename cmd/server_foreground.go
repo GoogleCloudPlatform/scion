@@ -5731,6 +5731,26 @@ func refuseErrorRuntimeAtStartup(rt runtime.Runtime) error {
 	return fmt.Errorf("runtime broker: configured substrate runtime failed config validation: %w", er.Err)
 }
 
+// reloadColocatedBrokerRuntime re-resolves the co-located broker's default
+// runtime from global settings (including any Hub DB settings overlay) and
+// swaps rhSrv when the full runtime identity changed — including runtime type
+// changes and Docker hardened-mode toggles.
+func reloadColocatedBrokerRuntime(
+	getRuntime func(projectPath, profileName string) (runtime.Runtime, config.RuntimeBuildRecord),
+	rhSrv *runtimebroker.Server,
+	hubSrv *hub.Server,
+) bool {
+	newRT, rec := getRuntime(serverRuntimeProjectPath, "")
+	if runtimebroker.RuntimeIdentityOf(newRT) == rhSrv.RuntimeIdentity() {
+		return false
+	}
+	rhSrv.SwapRuntime(newRT, rec)
+	if hubSrv != nil {
+		hubSrv.SetLocalImageChecker(newRT)
+	}
+	return true
+}
+
 // resolveBrokerDefaultRuntime resolves the broker's default runtime and its
 // build record with getRuntime (runtime.GetRuntimeWithRecord in
 // production), applies refuseErrorRuntimeAtStartup, and logs the runtime
@@ -6108,13 +6128,7 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 			return out, err
 		})
 		hubSrv.SetRuntimeReloadFunc(func() bool {
-			newRT, rec := runtime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
-			if newRT.Name() == rhSrv.RuntimeName() {
-				return false
-			}
-			rhSrv.SwapRuntime(newRT, rec)
-			hubSrv.SetLocalImageChecker(newRT)
-			return true
+			return reloadColocatedBrokerRuntime(runtime.GetRuntimeWithRecord, rhSrv, hubSrv)
 		})
 	}
 

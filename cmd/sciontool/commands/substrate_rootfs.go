@@ -175,15 +175,19 @@ var runHardenSudoInRoot = hardenSudoInRoot
 
 // applyHardenedContainerSudoHardening neutralizes passwordless sudo at
 // container init when the runtime opted into hardened container mode via
-// SCION_HARDENED=1 (envpolicy.HardenedEnvVar). Always unsets SCION_HARDENED
-// unconditionally so child processes and any environ-purge re-exec never
-// inherit it regardless of value. Returns whether hardened mode was active
-// (SCION_HARDENED == "1"). When SCION_HARDENED is not "1", no sudo binaries
-// or sudoers grants are modified so default runtimes keep sudo intact.
+// SCION_HARDENED=1 (envpolicy.HardenedEnvVar). Non-"1" values are unset
+// immediately. When SCION_HARDENED == "1", the marker is intentionally left in
+// the process environment so it survives RunInit's environ-purge re-exec on
+// hub-connected starts; RunInit unsets it right after the re-exec block (and
+// via defer on early returns) before any hook, scion-env write, sidecar
+// service, or child process launches. Idempotent across re-exec passes.
+// Returns whether hardened mode is active (SCION_HARDENED == "1"). When
+// SCION_HARDENED is not "1", no sudo binaries or sudoers grants are modified
+// so default runtimes keep sudo intact.
 func applyHardenedContainerSudoHardening() bool {
 	val := os.Getenv(envpolicy.HardenedEnvVar)
-	_ = os.Unsetenv(envpolicy.HardenedEnvVar)
 	if val != "1" {
+		_ = os.Unsetenv(envpolicy.HardenedEnvVar)
 		return false
 	}
 	if runInitGeteuid() != 0 {

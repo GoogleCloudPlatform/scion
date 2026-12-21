@@ -21,8 +21,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -750,4 +752,69 @@ func TestValidateRuntimeBrokerStartupSettings_InitMachineDefaultsAllowed(t *test
 		assert.Contains(t, err.Error(), "unconverted hosted profile settings")
 		assert.Contains(t, err.Error(), "scion runtime-broker convert")
 	})
+}
+
+func TestReloadColocatedBrokerRuntime_SwapsOnDockerHardenedToggle(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("CLOUD_RUN_INSTANCE", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+
+	prevOverlay := config.GetGlobalSettingsOverlay()
+	config.SetGlobalSettingsOverlay(nil)
+	t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
+
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+profiles:
+  local:
+    runtime: docker
+`), 0o600))
+
+	initialRT, initialRec := scionruntime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
+	initialDocker, ok := initialRT.(*scionruntime.DockerRuntime)
+	require.True(t, ok, "expected initial *DockerRuntime, got %T", initialRT)
+	require.False(t, initialDocker.Hardened)
+
+	rhSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(initialRT), initialRT, initialRec)
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Unchanged settings must not swap.
+	assert.False(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Toggling hardened: false -> true via the DB settings overlay must swap
+	// rhSrv's active runtime even though RuntimeName() stays "docker".
+	ov := config.NewSettingsOverlay()
+	ov.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: true}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	config.SetGlobalSettingsOverlay(ov)
+
+	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker|hardened=true", rhSrv.RuntimeIdentity())
+
+	// Repeated reload with hardened still true must not swap.
+	assert.False(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+
+	// Toggling hardened: true -> false must swap back.
+	ov.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: false}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
 }

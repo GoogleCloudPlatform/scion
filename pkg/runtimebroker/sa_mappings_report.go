@@ -426,7 +426,7 @@ func (s *Server) saDiscoveryClientset(profile string) (kubernetes.Interface, err
 	s.mu.RLock()
 	def := s.runtime
 	s.mu.RUnlock()
-	if def != nil && runtimeMatchesProfile(def, rtType, rtConfig) {
+	if def != nil && runtimeMatchesProfile(def, rtType, "", rtConfig) {
 		if c := kubernetesClientset(def); c != nil {
 			return c, nil
 		}

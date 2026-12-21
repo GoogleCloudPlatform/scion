@@ -973,6 +973,26 @@ func (s *Server) RuntimeName() string {
 	return s.runtime.Name()
 }
 
+// RuntimeIdentity returns the canonical identity of the currently active
+// container runtime, including disambiguating policy fields such as Docker
+// hardened mode, Kubernetes context/namespace/allowed_namespaces, and
+// Substrate endpoint.
+func (s *Server) RuntimeIdentity() string {
+	s.mu.RLock()
+	rt := s.runtime
+	s.mu.RUnlock()
+	return RuntimeIdentityOf(rt)
+}
+
+// RuntimeIdentityOf returns the canonical identity of rt, matching
+// Server.RuntimeIdentity.
+func RuntimeIdentityOf(rt scionrt.Runtime) string {
+	if rt == nil {
+		return ""
+	}
+	return auxiliaryRuntimeIdentity(rt)
+}
+
 // defaultPair returns one consistent snapshot of the broker's default
 // manager, runtime and the runtime's build record, read under s.mu:
 // SwapRuntime replaces all three together while requests are in flight. A
@@ -2682,20 +2702,29 @@ func canonicalRuntimeTypeName(runtimeType string) string {
 // A false result does not mean "this is definitely a different runtime"; it
 // means the cheap check could not prove a match, so the caller should fall
 // back to fully resolving the profile for a conclusive answer.
-func (s *Server) defaultRuntimeMatchesProfile(runtimeType string, rtConfig config.V1RuntimeConfig) bool {
-	return runtimeMatchesProfile(s.currentRuntime(), runtimeType, rtConfig)
+func (s *Server) defaultRuntimeMatchesProfile(runtimeType, entryName string, rtConfig config.V1RuntimeConfig) bool {
+	return runtimeMatchesProfile(s.currentRuntime(), runtimeType, entryName, rtConfig)
 }
 
 // runtimeMatchesProfile is defaultRuntimeMatchesProfile for a given
 // runtime, so a caller that read the default runtime under s.mu can check
 // its own snapshot.
-func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig config.V1RuntimeConfig) bool {
+func runtimeMatchesProfile(def scionrt.Runtime, runtimeType, entryName string, rtConfig config.V1RuntimeConfig) bool {
 	if canonicalRuntimeTypeName(runtimeType) != def.Name() {
 		return false
 	}
 
 	if defaultDocker, isDefaultDocker := def.(*scionrt.DockerRuntime); isDefaultDocker {
-		return rtConfig.Hardened == defaultDocker.Hardened
+		// Resolve Docker hardening strictly from operator settings (never
+		// trust project-merged rtConfig.Hardened) so a project-only Docker
+		// alias or embedded default cannot short-circuit to an unhardened
+		// default runtime when operator hardening applies. On error, refuse
+		// the shortcut so full resolution fails closed.
+		opHardened, err := scionrt.ResolveOperatorHardened(entryName)
+		if err != nil {
+			return false
+		}
+		return opHardened == defaultDocker.Hardened
 	}
 
 	if defaultSub, isDefaultSub := def.(*scionrt.SubstrateRuntime); isDefaultSub {

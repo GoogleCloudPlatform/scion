@@ -128,8 +128,12 @@ func globalEntryName(projectDir, name string) string {
 // builds, from one settings read.
 func selectRuntime(projectPath string, profileName string) runtimeSelection {
 	projectDir, _ := config.GetResolvedProjectDir(projectPath)
-	vs, warnings, _ := config.LoadEffectiveSettings(projectDir)
+	vs, warnings, loadErr := config.LoadEffectiveSettings(projectDir)
 	config.PrintDeprecationWarnings(warnings)
+	if loadErr != nil {
+		util.Debugf("GetRuntime: failed to load effective settings: %v", loadErr)
+		return runtimeSelection{projectDir: projectDir, profileName: profileName, err: loadErr}
+	}
 
 	util.Debugf("GetRuntime: projectPath=%q, profileName=%q, projectDir=%q, hasSettings=%v", projectPath, profileName, projectDir, vs != nil)
 
@@ -252,7 +256,12 @@ func selectRuntime(projectPath string, profileName string) runtimeSelection {
 		rtConfig.AllowedNamespaces = resolveOperatorAllowedNamespaces(entryName)
 	}
 	if runtimeType == "docker" {
-		rtConfig.Hardened = resolveOperatorHardened(entryName)
+		hardened, herr := ResolveOperatorHardened(entryName)
+		if herr != nil {
+			util.Debugf("GetRuntime: %v", herr)
+			return runtimeSelection{vs: vs, projectDir: projectDir, profileName: profileName, err: herr}
+		}
+		rtConfig.Hardened = hardened
 		hardenedResolved = true
 	}
 
@@ -332,7 +341,11 @@ func (s runtimeSelection) build() Runtime {
 		if s.hardenedResolved {
 			dr.Hardened = rtConfig.Hardened
 		} else {
-			dr.Hardened = resolveOperatorHardened(s.entryName)
+			hardened, herr := ResolveOperatorHardened(s.entryName)
+			if herr != nil {
+				return &ErrorRuntime{Err: herr}
+			}
+			dr.Hardened = hardened
 		}
 		return dr
 	case "podman":
@@ -541,35 +554,38 @@ func isGlobalDockerRuntimeEntryFold(name string, rt config.V1RuntimeConfig) bool
 	return strings.EqualFold(t, "docker")
 }
 
-// resolveOperatorHardened returns whether the resolved Docker runtime must run
-// in hardened mode, strictly from global settings, never from a project's
-// .scion/settings.yaml.
+// ResolveOperatorHardened returns whether the resolved Docker runtime must run
+// in hardened mode, strictly from operator-configured global settings or the
+// Hub DB overlay (excluding embedded defaults and retained built-ins), never
+// from a project's .scion/settings.yaml.
 //
-// If entryName matches an operator-defined Docker runtime entry in global
-// settings, that entry's Hardened setting applies so operators can define both
+// If entryName matches a Docker runtime entry explicitly configured by the
+// operator, that entry's Hardened setting applies so operators can define both
 // hardened and non-hardened Docker runtime entries explicitly. Otherwise
 // (empty entryName from direct/auto-detected selection, a project-only runtime
-// alias absent from global settings, or a project entry that redefines a
+// alias absent from operator settings, an entry inherited only from embedded
+// defaults or retained built-ins, or a project entry that redefines a
 // non-Docker global entry such as kubernetes/podman/container as type: docker),
-// if any operator-defined Docker runtime entry enables hardened: true, fail
-// closed to true so an untrusted project cannot downgrade operator-enforced
-// hardening.
-func resolveOperatorHardened(entryName string) bool {
-	gvs, _, err := config.LoadGlobalSettingsWithOverlay()
-	if err != nil || gvs == nil {
-		return false
+// if any operator-defined Docker runtime entry enables hardened: true, this
+// fails closed to true so an untrusted project cannot downgrade
+// operator-enforced hardening. Returns an error if operator settings cannot be
+// loaded.
+func ResolveOperatorHardened(entryName string) (bool, error) {
+	runtimes, err := config.LoadExplicitOperatorRuntimes()
+	if err != nil {
+		return false, fmt.Errorf("resolving operator hardened Docker policy: %w", err)
 	}
 	if entryName != "" {
-		if rt, ok := gvs.Runtimes[entryName]; ok && isGlobalDockerRuntimeEntry(entryName, rt) {
-			return rt.Hardened
+		if rt, ok := runtimes[entryName]; ok && isGlobalDockerRuntimeEntry(entryName, rt) {
+			return rt.Hardened, nil
 		}
 	}
-	for name, rt := range gvs.Runtimes {
+	for name, rt := range runtimes {
 		if rt.Hardened && isGlobalDockerRuntimeEntryFold(name, rt) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // applyKubernetesRuntimeConfig applies rtConfig's Kubernetes-specific fields

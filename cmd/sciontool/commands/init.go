@@ -34,6 +34,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/autoexpose"
@@ -544,16 +545,24 @@ func RunInit(args []string, opts InitRunOptions) int {
 	}
 
 	// When the runtime opted into hardened container mode (SCION_HARDENED=1),
-	// neutralize sudo (strip setuid bits and remove /etc/sudoers.d grants) and
-	// unconditionally unset SCION_HARDENED before user setup or any child
-	// process runs. When running as root (euid == 0) in hardened mode, also
-	// enforce a non-zero privilege-drop target so the agent workload can never
-	// launch as UID 0 with init's capabilities.
+	// neutralize sudo (strip setuid bits and remove /etc/sudoers.d grants).
+	// Keep SCION_HARDENED=1 intact until after reExecWithCleanEnv below so
+	// hardened mode survives the environ-purge re-exec on hub-connected starts;
+	// defer unsetting it so early-return paths also leave the env clean. When
+	// running as root (euid == 0) in hardened mode, enable full
+	// opts.RequirePrivilegeDrop so setupHostUser, fail-closed UID/GID checks,
+	// lifecycle hooks ($HOME/.scion/hooks), sidecar services, git/file helpers,
+	// and the harness supervisor all enforce non-root privilege separation.
 	hardenedActive := applyHardenedContainerSudoHardening()
-	hardenedRootDrop := hardenedActive && runInitGeteuid() == 0
+	if hardenedActive {
+		defer func() { _ = os.Unsetenv(envpolicy.HardenedEnvVar) }()
+	}
+	if hardenedActive && runInitGeteuid() == 0 {
+		opts.RequirePrivilegeDrop = true
+	}
 
 	// Set up scion user UID/GID to match host user
-	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop || hardenedRootDrop)
+	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
 	euid, egid := runInitGeteuid(), runInitGetegid()
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
 
@@ -572,7 +581,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// container mode when PID 1 is root). No secrets in this error:
 	// setupHostUser's own preceding log lines carry the specific reason
 	// (missing capability, unmapped UID, etc.).
-	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop || hardenedRootDrop); err != nil {
+	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop); err != nil {
 		log.Error("%v", err)
 		// Report the failure the same way the git-clone failure path below
 		// does (local agent-info state to PhaseError, plus a best-effort
@@ -824,11 +833,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 		}
 	}
 
-	// Load and unset the runtime-provided withheld-key marker after the
-	// environ-purge re-exec block (so the marker survives re-exec on
-	// hub-connected starts) and before any hook, startup child, or workload
-	// runs.
+	// Load and unset the runtime-provided withheld-key marker and hardened
+	// mode marker after the environ-purge re-exec block (so both markers
+	// survive re-exec on hub-connected starts) and before any hook, scion-env
+	// write, startup child, sidecar service, or workload runs.
 	initEnvPolicy := initenv.Load()
+	_ = os.Unsetenv(envpolicy.HardenedEnvVar)
 
 	// The resolved-auth entries the staging pass carried across the re-exec
 	// are read and their file removed now, before anything else runs; they
