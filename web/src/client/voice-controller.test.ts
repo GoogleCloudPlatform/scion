@@ -213,6 +213,75 @@ describe('VoiceController', () => {
     }
   });
 
+  describe('default disconnect copy follows turn and receipt state', () => {
+    const toolResult = (utterance: string, request: string, outcome = 'accepted') =>
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: request,
+        utterance_id: utterance,
+        outcome,
+        ...(outcome === 'accepted' ? { message_id: `msg_${request}` } : {}),
+      });
+    const utteranceOf = (sock: MockSocket, nth: number): string =>
+      sock.sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((s) => JSON.parse(s) as { type: string; utterance_id?: string })
+        .filter((m) => m.type === 'input.start')[nth].utterance_id!;
+
+    it('keeps an accepted receipt and does not suggest resending', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].receive(toolResult(utteranceOf(sockets[0], 0), 'req_1'));
+      sockets[0].drop(1006, 'network_drop');
+      const state = controller.getState();
+      expect(state.error?.message).toContain('no need to resend');
+      expect(state.receipts).toHaveLength(1);
+    });
+
+    it('asks to check delivery for a committed turn without a receipt', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].drop(1006, 'network_drop');
+      expect(controller.getState().error?.message).toContain(
+        'confirm delivery before trying again'
+      );
+    });
+
+    it('says discarded only for an active unsent capture', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      sockets[0].drop(1006, 'network_drop');
+      expect(controller.getState().error?.message).toContain('was discarded');
+    });
+
+    it('shows a neutral message when idle', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'discard');
+      sockets[0].drop(1006, 'network_drop');
+      const message = controller.getState().error?.message ?? '';
+      expect(message).toContain('Voice connection lost');
+      expect(message).not.toMatch(/discarded|already sent|confirm delivery/);
+    });
+
+    it('does not let a prior accepted turn mask a newer uncertain turn', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].receive(toolResult(utteranceOf(sockets[0], 0), 'req_1'));
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].drop(1006, 'network_drop');
+      const message = controller.getState().error?.message ?? '';
+      expect(message).toContain('confirm delivery before trying again');
+      expect(message).not.toContain('already sent');
+    });
+  });
+
   it('completes full simulated PTT round trip: Mic off -> On device -> Sending -> commit -> receipt + caption + playback.ack', async () => {
     const { controller, audio, sockets } = createHarness();
     const states: string[] = [];
