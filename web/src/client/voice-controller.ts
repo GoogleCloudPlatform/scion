@@ -245,7 +245,7 @@ export class VoiceController {
       },
       options.wsOptions
     );
-    this.audioEngine.setUnderrunListener?.(() => this.handlePlaybackUnderrun());
+    this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.attachGlobalListeners();
   }
 
@@ -1033,10 +1033,12 @@ export class VoiceController {
   /**
    * The worklet queue ran dry after audio was playing. Startup never reports (nothing
    * rendered yet) and flushes (interruption, supersede) reset the worklet, so what is
-   * left to exclude is the normal end: end received and every sent frame rendered.
+   * left to exclude is stale-generation signals and the normal end: end received and every sent frame rendered.
    */
-  private handlePlaybackUnderrun(): void {
+  private handlePlaybackUnderrun(generation?: number): void {
     if (!this.playbackActive || !this.activePlaybackId) return;
+    // A signal from an older generation can land after a newer playback.start.
+    if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
     if (this.playbackEndReceived && this.committedSeq >= this.playbackLastSentSeq) return;
     this.midSpeechUnderruns++;
   }

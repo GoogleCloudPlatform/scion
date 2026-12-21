@@ -65,7 +65,7 @@ export interface VoiceAudioEngine {
    * Optional: registers a payload-free callback fired when the playback queue runs
    * dry after audio was playing (includes normal end; the controller classifies it).
    */
-  setUnderrunListener?(listener: (() => void) | null): void;
+  setUnderrunListener?(listener: ((generation?: number) => void) | null): void;
   /** Immediately flushes queued playback audio and advances the generation floor. */
   flushPlayback(minGeneration: number): void;
   /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
@@ -110,7 +110,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private audioCtx: AudioContext | null = null;
   private workletLoadPromise: Promise<void> | null = null;
   private playbackNode: AudioWorkletNode | null = null;
-  private onUnderrunCallback: (() => void) | null = null;
+  private onUnderrunCallback: ((generation?: number) => void) | null = null;
   private onRenderedCallback: ((generation: number, seq: number) => void) | null = null;
 
   async acquireMicrophone(): Promise<MediaStream> {
@@ -226,7 +226,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
           this.onRenderedCallback?.(msg.generation, msg.seq);
         } else if (msg?.type === 'underrun') {
-          this.onUnderrunCallback?.();
+          this.onUnderrunCallback?.(msg.generation);
         }
       };
       node.connect(ctx.destination);
@@ -247,7 +247,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     );
   }
 
-  setUnderrunListener(listener: (() => void) | null): void {
+  setUnderrunListener(listener: ((generation?: number) => void) | null): void {
     this.onUnderrunCallback = listener;
   }
 

@@ -128,8 +128,8 @@ class FakeAudioEngine implements VoiceAudioEngine {
     return Promise.resolve();
   }
 
-  underrunListener: (() => void) | null = null;
-  setUnderrunListener(listener: (() => void) | null): void {
+  underrunListener: ((generation?: number) => void) | null = null;
+  setUnderrunListener(listener: ((generation?: number) => void) | null): void {
     this.underrunListener = listener;
   }
 
@@ -1902,6 +1902,33 @@ describe('VoiceController', () => {
         last_sent_seq: 2,
       });
       audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+    });
+
+    it('ignores a gen1 underrun that lands after gen2 playback.start', async () => {
+      const { controller, audio, send } = await startReply('cue');
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: FRAMES - 1,
+      });
+      for (let seq = 0; seq < FRAMES; seq++) audio.renderedCallback?.(1, seq);
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_2',
+        stream_id: 1,
+        generation: 2,
+        message_ids: ['m2'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      audio.underrunListener?.(1);
+      expect(controller.midSpeechUnderrunCount).toBe(0);
+      audio.underrunListener?.(2);
       expect(controller.midSpeechUnderrunCount).toBe(1);
     });
 

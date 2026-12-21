@@ -90,10 +90,19 @@ describe('scion-voice-playback underrun signal', () => {
     expect(underruns(p)).toHaveLength(0);
   });
 
+  it('tags the signal with the generation of the last rendered frame', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 1, 0);
+    render(p, 10);
+    sendFrame(p, 3, 0);
+    render(p, 10);
+    expect(underruns(p).map((m) => m.generation)).toEqual([1, 3]);
+  });
+
   it('carries no audio or content in the message', () => {
     const p = new PlaybackCtor();
     sendFrame(p, 1, 0);
     render(p, 10);
-    expect(underruns(p)[0]).toEqual({ type: 'underrun' });
+    expect(underruns(p)[0]).toEqual({ type: 'underrun', generation: 1 });
   });
 });
