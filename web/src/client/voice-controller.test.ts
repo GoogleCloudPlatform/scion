@@ -1646,4 +1646,68 @@ describe('VoiceController', () => {
 
     resetVoiceEventsStateForTests();
   });
+
+  it('preserves receipt and shows receipt-check guidance when idle timeout interrupts an in-flight turn after acceptance', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(controller);
+
+    const connectPromise = controller.connect();
+    sockets[0].completeHandshake(1, 'vs_idle_receipt');
+    await connectPromise;
+
+    // Server emits tool.result(accepted) before idle timeout interrupts receipt playback synthesis.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_idle_1',
+        utterance_id: 'utt_idle_1',
+        outcome: 'accepted',
+        message_id: 'msg_idle_1',
+        recipient: 'agent-alpha',
+        project: 'demo',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.close',
+        epoch: 1,
+        code: 'idle_timeout',
+        reason: 'idle_timeout_in_flight_turn',
+      })
+    );
+    sockets[0].drop(1000, 'idle_timeout_in_flight_turn');
+
+    const state = controller.getState();
+    expect(state.connectionState).toBe('disconnected');
+    expect(state.receipts).toHaveLength(1);
+    expect(state.receipts[0]).toMatchObject({
+      request_id: 'req_idle_1',
+      outcome: 'accepted',
+      message_id: 'msg_idle_1',
+    });
+    expect(state.error).toMatchObject({
+      kind: 'transport',
+      recoverable: true,
+    });
+    expect(state.error?.message).toMatch(/receipt/i);
+    expect(state.error?.message).not.toMatch(/\b(sent|unsent|reconnect)\b/i);
+    // Zero automatic reconnect or resend.
+    expect(sockets).toHaveLength(1);
+    resetVoiceEventsStateForTests();
+  });
 });

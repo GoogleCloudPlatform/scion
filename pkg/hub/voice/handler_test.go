@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1331,4 +1332,459 @@ func TestVoiceWS_FullCommitChannelDiscardsActiveInputBuffer(t *testing.T) {
 	if createdSess == nil || createdSess.HasActiveInput() {
 		t.Fatal("expected active input buffer to be cleared when overlapping commit is rejected")
 	}
+}
+
+type configurableTestProvider struct {
+	planEntered    chan struct{}
+	planRelease    chan struct{}
+	planResult     voiceproto.ProviderPlan
+	respondEntered chan struct{}
+	respondRelease chan struct{}
+}
+
+func (p *configurableTestProvider) PlanUtterance(ctx context.Context, _ voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	if p.planEntered != nil {
+		select {
+		case p.planEntered <- struct{}{}:
+		default:
+		}
+	}
+	if p.planRelease != nil {
+		select {
+		case <-p.planRelease:
+		case <-ctx.Done():
+			return voiceproto.ProviderPlan{}, ctx.Err()
+		}
+	}
+	return p.planResult, nil
+}
+
+func (p *configurableTestProvider) RespondToReceipt(ctx context.Context, _ string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	if p.respondEntered != nil {
+		select {
+		case p.respondEntered <- struct{}{}:
+		default:
+		}
+	}
+	if p.respondRelease != nil {
+		select {
+		case <-p.respondRelease:
+		case <-ctx.Done():
+			return voiceproto.SpokenResponse{}, ctx.Err()
+		}
+	}
+	return voiceproto.SpokenResponse{Text: "Accepted " + receipt.MessageID, FrameCount: 1}, nil
+}
+
+func (p *configurableTestProvider) SynthesizeSpeech(_ context.Context, _ string, _ string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
+	return [][]byte{make([]byte, format.BytesPerFrame())}, nil
+}
+
+type countingTestDispatcher struct {
+	calls   atomic.Int32
+	receipt voiceproto.DispatchReceipt
+}
+
+func (d *countingTestDispatcher) Dispatch(_ context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	d.calls.Add(1)
+	rec := d.receipt
+	if rec.RequestID == "" {
+		rec.RequestID = req.RequestID
+	}
+	return rec, nil
+}
+
+func (d *countingTestDispatcher) Reconcile(_ context.Context, reqID string) (voiceproto.DispatchReceipt, error) {
+	return voiceproto.DispatchReceipt{RequestID: reqID, Outcome: voiceproto.ToolOutcomeUnknown}, nil
+}
+
+func expectCloseCodeAndReason(t *testing.T, conn *websocket.Conn, wantCode int, wantReason string) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, _, err := conn.ReadMessage()
+		if err != nil {
+			var ce *websocket.CloseError
+			if errors.As(err, &ce) && ce.Code == wantCode && ce.Text == wantReason {
+				return
+			}
+			t.Fatalf("expected close code %d reason %q, got err=%v", wantCode, wantReason, err)
+		}
+	}
+}
+
+func TestVoiceWS_IdleTimeout_NormalVsInterruptedInFlightTurn(t *testing.T) {
+	t.Run("normal_idle", func(t *testing.T) {
+		var logBuf syncBuffer
+		deps := newFakeDeps()
+		deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		var now atomic.Int64
+		base := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+		now.Store(base.UnixNano())
+		cfg := DefaultConfig()
+		cfg.IdleTimeout = time.Second
+		cfg.Clock = func() time.Time { return time.Unix(0, now.Load()) }
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		now.Store(base.Add(2 * time.Second).UnixNano())
+		closeMsg, ok := readControl(t, conn).(voiceproto.SessionCloseMessage)
+		if !ok || closeMsg.Code != voiceproto.CloseCodeIdleTimeout || closeMsg.Reason != "session idle timeout exceeded" {
+			t.Fatalf("expected ordinary idle_timeout close, got %#v", closeMsg)
+		}
+		expectCloseCodeAndReason(t, conn, websocket.CloseNormalClosure, string(voiceproto.CloseCodeIdleTimeout))
+		if strings.Contains(logBuf.String(), "interrupted in-flight turn") {
+			t.Fatalf("normal idle should not log interrupted in-flight turn: %s", logBuf.String())
+		}
+	})
+
+	t.Run("blocked_planning_interrupted", func(t *testing.T) {
+		var logBuf syncBuffer
+		deps := newFakeDeps()
+		deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		const secretAudio = "SECRET_PLANNING_PCM_9911"
+		prov := &configurableTestProvider{
+			planEntered: make(chan struct{}, 1),
+			planRelease: make(chan struct{}),
+			planResult:  voiceproto.ProviderPlan{DirectReply: "late reply"},
+		}
+		defer close(prov.planRelease)
+
+		var now atomic.Int64
+		base := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+		now.Store(base.UnixNano())
+		cfg := DefaultConfig()
+		cfg.IdleTimeout = time.Second
+		cfg.Clock = func() time.Time { return time.Unix(0, now.Load()) }
+		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+			return voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), sc)
+		}
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_blocked_plan", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		bin, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: 1, Epoch: ready.Epoch, Sequence: 0, Payload: []byte(secretAudio),
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin); err != nil {
+			t.Fatalf("WriteMessage: %v", err)
+		}
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_blocked_plan", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+
+		select {
+		case <-prov.planEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for PlanUtterance")
+		}
+
+		now.Store(base.Add(2 * time.Second).UnixNano())
+		closeMsg, ok := readControl(t, conn).(voiceproto.SessionCloseMessage)
+		if !ok || closeMsg.Code != voiceproto.CloseCodeIdleTimeout || closeMsg.Reason != voiceproto.CloseReasonIdleTimeoutInFlightTurn {
+			t.Fatalf("expected idle_timeout_in_flight_turn close, got %#v", closeMsg)
+		}
+		expectCloseCodeAndReason(t, conn, websocket.CloseNormalClosure, voiceproto.CloseReasonIdleTimeoutInFlightTurn)
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, "voice session idle timeout interrupted in-flight turn") || !strings.Contains(logs, `"interrupted_in_flight_turn":true`) {
+			t.Fatalf("expected sanitized interrupted-turn warn log, got: %s", logs)
+		}
+		if strings.Contains(logs, secretAudio) || strings.Contains(logs, "u_blocked_plan") {
+			t.Fatalf("log leaked sensitive payload or utterance ID: %s", logs)
+		}
+	})
+
+	t.Run("timeout_after_acceptance", func(t *testing.T) {
+		var logBuf syncBuffer
+		deps := newFakeDeps()
+		deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		const secretBody = "SECRET_TOOL_BODY_4455"
+		prov := &configurableTestProvider{
+			planResult: voiceproto.ProviderPlan{
+				ToolCall: &voiceproto.ProviderToolCall{
+					RequestID:          "req_ws_acc_1",
+					ProviderToolCallID: "ptc_ws_1",
+					TargetHint:         "agent-alpha",
+					ProjectHint:        "demo",
+					Body:               secretBody,
+				},
+			},
+			respondEntered: make(chan struct{}, 1),
+			respondRelease: make(chan struct{}),
+		}
+		defer close(prov.respondRelease)
+
+		disp := &countingTestDispatcher{
+			receipt: voiceproto.DispatchReceipt{
+				RequestID: "req_ws_acc_1",
+				Outcome:   voiceproto.ToolOutcomeAccepted,
+				MessageID: "msg_ws_acc_1",
+				Recipient: "agent-alpha",
+				Project:   "demo",
+			},
+		}
+
+		var now atomic.Int64
+		base := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+		now.Store(base.UnixNano())
+		cfg := DefaultConfig()
+		cfg.IdleTimeout = time.Second
+		cfg.Clock = func() time.Time { return time.Unix(0, now.Load()) }
+		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+			return voiceproto.NewSession(prov, disp, sc)
+		}
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_acc_ws", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_acc_ws", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+
+		select {
+		case <-prov.respondEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for RespondToReceipt")
+		}
+
+		now.Store(base.Add(2 * time.Second).UnixNano())
+		firstMsg := readControl(t, conn)
+		toolRes, ok := firstMsg.(voiceproto.ToolResultMessage)
+		if !ok || toolRes.Outcome != voiceproto.ToolOutcomeAccepted || toolRes.MessageID != "msg_ws_acc_1" {
+			t.Fatalf("expected accepted tool.result before close, got %#v", firstMsg)
+		}
+		secondMsg := readControl(t, conn)
+		closeMsg, ok := secondMsg.(voiceproto.SessionCloseMessage)
+		if !ok || closeMsg.Code != voiceproto.CloseCodeIdleTimeout || closeMsg.Reason != voiceproto.CloseReasonIdleTimeoutInFlightTurn {
+			t.Fatalf("expected idle_timeout_in_flight_turn close after receipt, got %#v", secondMsg)
+		}
+		expectCloseCodeAndReason(t, conn, websocket.CloseNormalClosure, voiceproto.CloseReasonIdleTimeoutInFlightTurn)
+
+		if disp.calls.Load() != 1 {
+			t.Fatalf("expected exactly 1 dispatch call (zero auto-resend), got %d", disp.calls.Load())
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "voice session idle timeout interrupted in-flight turn") {
+			t.Fatalf("expected interrupted-turn warn log, got: %s", logs)
+		}
+		if strings.Contains(logs, secretBody) || strings.Contains(logs, "u_acc_ws") {
+			t.Fatalf("log leaked sensitive body or utterance ID: %s", logs)
+		}
+	})
+}
+
+func TestVoiceWS_UnmatchedInputEnd_CommitAndDiscard(t *testing.T) {
+	t.Run("mismatched_commit_surfaces_safe_outcome_and_keeps_active_input", func(t *testing.T) {
+		var logBuf syncBuffer
+		deps := newFakeDeps()
+		deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		const secretAudio = "SECRET_ACTIVE_PCM_7788"
+		prov := &configurableTestProvider{
+			planResult: voiceproto.ProviderPlan{DirectReply: "active turn complete"},
+		}
+		var createdSess *voiceproto.Session
+		cfg := DefaultConfig()
+		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+			createdSess = voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), sc)
+			return createdSess
+		}
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		// Start unrelated active input utterance.
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_active_1", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		bin1, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: 1, Epoch: ready.Epoch, Sequence: 0, Payload: []byte(secretAudio),
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin1); err != nil {
+			t.Fatalf("WriteMessage: %v", err)
+		}
+
+		// Send mismatched commit.
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_mismatched_commit", StreamID: 99, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+
+		msg := readControl(t, conn)
+		errMsg, ok := msg.(voiceproto.SessionErrorMessage)
+		if !ok || errMsg.Code != voiceproto.ErrCodeInvalidMessage || !errMsg.Recoverable {
+			t.Fatalf("expected recoverable invalid_message session.error, got %#v", msg)
+		}
+		if strings.Contains(strings.ToLower(errMsg.Message), "sent") {
+			t.Fatalf("unmatched commit error message must not contain 'sent' wording: %q", errMsg.Message)
+		}
+		if createdSess == nil || !createdSess.MatchesActiveInput("u_active_1", 1) {
+			t.Fatal("expected unrelated active input u_active_1 to remain intact after mismatched commit")
+		}
+
+		// Unrelated active input can still send frames and commit cleanly with no duplicate error.
+		bin2, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: 1, Epoch: ready.Epoch, Sequence: 1, Payload: []byte{0x01, 0x02, 0x03, 0x04},
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin2); err != nil {
+			t.Fatalf("WriteMessage frame 2: %v", err)
+		}
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_active_1", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+
+		// First control message for the valid commit must be playback.start (no duplicate session.error).
+		nextMsg := readControl(t, conn)
+		if _, ok := nextMsg.(voiceproto.PlaybackStartMessage); !ok {
+			t.Fatalf("expected playback.start for intact active input commit, got %#v", nextMsg)
+		}
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, "voice input.end commit unmatched") {
+			t.Fatalf("expected sanitized unmatched commit warn log, got: %s", logs)
+		}
+		if strings.Contains(logs, secretAudio) || strings.Contains(logs, "u_mismatched_commit") || strings.Contains(logs, "u_active_1") {
+			t.Fatalf("log leaked sensitive payload or utterance ID: %s", logs)
+		}
+	})
+
+	t.Run("mismatched_discard_logs_cleanly_without_alarming_and_keeps_active_input", func(t *testing.T) {
+		var logBuf syncBuffer
+		deps := newFakeDeps()
+		deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		const secretAudio = "SECRET_DISCARD_PCM_3344"
+		prov := &configurableTestProvider{
+			planResult: voiceproto.ProviderPlan{DirectReply: "active turn complete after discard"},
+		}
+		var createdSess *voiceproto.Session
+		cfg := DefaultConfig()
+		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+			createdSess = voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), sc)
+			return createdSess
+		}
+		ts, _ := startTestServer(t, deps, cfg)
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		// Start unrelated active input utterance.
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_active_2", StreamID: 2, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		bin1, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: 2, Epoch: ready.Epoch, Sequence: 0, Payload: []byte(secretAudio),
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin1); err != nil {
+			t.Fatalf("WriteMessage: %v", err)
+		}
+
+		// Send mismatched discard (intentional cancellation).
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_mismatched_discard", StreamID: 77, Disposition: voiceproto.InputDispositionDiscard, Reason: voiceproto.InputEndCancel,
+		})
+
+		// Follow immediately with a frame and matching commit for u_active_2.
+		// Because discard is synchronous in the read loop, any alarming session.error
+		// would appear before playback.start for u_active_2.
+		bin2, _ := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+			StreamID: 2, Epoch: ready.Epoch, Sequence: 1, Payload: []byte{0x05, 0x06, 0x07, 0x08},
+		})
+		if err := conn.WriteMessage(websocket.BinaryMessage, bin2); err != nil {
+			t.Fatalf("WriteMessage frame 2: %v", err)
+		}
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_active_2", StreamID: 2, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+
+		firstMsg := readControl(t, conn)
+		if _, ok := firstMsg.(voiceproto.PlaybackStartMessage); !ok {
+			t.Fatalf("expected playback.start without alarming session.error on mismatched discard, got %#v", firstMsg)
+		}
+		if createdSess == nil || createdSess.HasActiveInput() {
+			t.Fatal("expected u_active_2 to be consumed on matching commit")
+		}
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, "voice input.end discard unmatched") {
+			t.Fatalf("expected sanitized unmatched discard info log, got: %s", logs)
+		}
+		if strings.Contains(logs, secretAudio) || strings.Contains(logs, "u_mismatched_discard") || strings.Contains(logs, "u_active_2") {
+			t.Fatalf("log leaked sensitive payload or utterance ID: %s", logs)
+		}
+	})
 }

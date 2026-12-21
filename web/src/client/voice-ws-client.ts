@@ -103,6 +103,9 @@ const PROVIDER_UNCONFIGURED_MESSAGE =
   'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.';
 const SESSION_NOT_FOUND_MESSAGE =
   'Your previous voice session expired. Use the toolbar microphone to start a new session.';
+export const IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON = 'idle_timeout_in_flight_turn';
+const IDLE_TIMEOUT_IN_FLIGHT_TURN_MESSAGE =
+  'Voice session timed out while a request was still in progress. Check the receipt before retrying; use the toolbar microphone to start again.';
 
 export interface FormatSessionErrorOptions {
   readonly preReady?: boolean;
@@ -206,7 +209,8 @@ export function classifyVoiceClose(
   code: number,
   reason: string,
   protocolCode?: SessionCloseCode,
-  errorContext?: VoiceCloseErrorContext
+  errorContext?: VoiceCloseErrorContext,
+  protocolReason?: string
 ): VoiceCloseInfo {
   switch (code) {
     case 4401:
@@ -299,14 +303,18 @@ export function classifyVoiceClose(
           userMessage: 'Voice session disconnected.',
         };
       }
-      if (protocolCode === 'idle_timeout') {
+      if (protocolCode === 'idle_timeout' || reason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON) {
+        const interruptedInFlightTurn =
+          protocolReason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON ||
+          reason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON;
         return {
           code,
           reason,
-          protocolCode,
+          protocolCode: protocolCode ?? 'idle_timeout',
           terminal: false,
-          userMessage:
-            'Voice session timed out while idle. Use the toolbar microphone to talk again.',
+          userMessage: interruptedInFlightTurn
+            ? IDLE_TIMEOUT_IN_FLIGHT_TURN_MESSAGE
+            : 'Voice session timed out while idle. Use the toolbar microphone to talk again.',
         };
       }
       return {
@@ -348,6 +356,7 @@ export class VoiceWSClient {
   private activePlaybackGeneration = 0;
   private pendingCreditGrant = 0;
   private lastCloseProtocolCode: SessionCloseCode | undefined;
+  private lastCloseProtocolReason: string | undefined;
   private lastFatalError: VoiceCloseErrorContext | undefined;
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
@@ -405,6 +414,7 @@ export class VoiceWSClient {
     }
 
     this.lastCloseProtocolCode = undefined;
+    this.lastCloseProtocolReason = undefined;
     this.lastFatalError = undefined;
     this.setState('connecting');
 
@@ -459,9 +469,11 @@ export class VoiceWSClient {
         event.code,
         event.reason ?? '',
         this.lastCloseProtocolCode,
-        this.lastFatalError
+        this.lastFatalError,
+        this.lastCloseProtocolReason
       );
       this.lastCloseProtocolCode = undefined;
+      this.lastCloseProtocolReason = undefined;
       this.lastFatalError = undefined;
       if (info.errorCode === 'session_not_found') {
         this.sessionId = null;
@@ -486,6 +498,7 @@ export class VoiceWSClient {
       return;
     }
     this.lastCloseProtocolCode = code;
+    this.lastCloseProtocolReason = reason;
     if (socket.readyState === WebSocket.OPEN) {
       try {
         this.sendRawControl({
@@ -723,6 +736,7 @@ export class VoiceWSClient {
 
     if (msg.type === 'session.close') {
       this.lastCloseProtocolCode = msg.code;
+      this.lastCloseProtocolReason = msg.reason;
       this.callbacks.onControlMessage?.(msg);
       return;
     }
