@@ -1,0 +1,289 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"testing"
+)
+
+type receiptFn = func(context.Context, string, ToolResultMessage) (SpokenResponse, error)
+
+type receiptFallbackHarness struct {
+	sess  *Session
+	disp  *stubDispatcher
+	epoch uint64
+}
+
+func newReceiptFallbackHarness(t *testing.T, outcome ToolOutcome, mk func(*receiptFallbackHarness) receiptFn, receiptSynthErr error) *receiptFallbackHarness {
+	t.Helper()
+	h := &receiptFallbackHarness{}
+	h.disp = &stubDispatcher{
+		dispatchFn: func(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+			rec := DispatchReceipt{RequestID: req.RequestID, Outcome: outcome, Recipient: "build-red", Project: "red"}
+			if outcome == ToolOutcomeAccepted {
+				rec.MessageID = "msg_synthetic_1"
+			} else {
+				rec.Reason = "not allowed"
+			}
+			return rec, nil
+		},
+	}
+	prov := &stubProvider{
+		planFn: func(_ context.Context, req UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{ToolCall: &ProviderToolCall{
+				ProviderToolCallID: "call_1", RequestID: req.RequestID,
+				TargetHint: "build-red", ProjectHint: "red", Body: "status",
+			}}, nil
+		},
+		receiptFn: func(ctx context.Context, id string, r ToolResultMessage) (SpokenResponse, error) {
+			return mk(h)(ctx, id, r)
+		},
+		synthFn: func(_ context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, error) {
+			if text == "cue" {
+				return [][]byte{make([]byte, format.BytesPerFrame())}, nil
+			}
+			if receiptSynthErr != nil && refID == "req_fb" {
+				return nil, receiptSynthErr
+			}
+			if frameCount <= 0 {
+				frameCount = 1
+			}
+			frames := make([][]byte, frameCount)
+			for i := range frames {
+				frames[i] = make([]byte, format.BytesPerFrame())
+			}
+			return frames, nil
+		},
+	}
+	h.sess = NewSession(prov, h.disp, SessionConfig{SessionID: "vs_fallback", Clock: newFakeClock().Now})
+	ready, err := h.sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("hello: %v", err)
+	}
+	h.epoch = ready.Epoch
+	return h
+}
+
+func (h *receiptFallbackHarness) turn(t *testing.T, utt string, stream uint32, req string) error {
+	t.Helper()
+	if err := h.sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: h.epoch, UtteranceID: utt,
+		StreamID: stream, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, req, "status please"); err != nil {
+		t.Fatalf("input.start: %v", err)
+	}
+	return h.sess.HandleInputEnd(context.Background(), InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: h.epoch, UtteranceID: utt,
+		StreamID: stream, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+	})
+}
+
+type fallbackCounts struct {
+	errors, cues, receipts, replies, fallbackCaptions int
+}
+
+func countFallback(msgs []Message) fallbackCounts {
+	var c fallbackCounts
+	for _, m := range msgs {
+		switch msg := m.(type) {
+		case SessionErrorMessage:
+			c.errors++
+		case PlaybackStartMessage:
+			switch msg.Kind {
+			case PlaybackKindCue:
+				c.cues++
+			case PlaybackKindReceipt:
+				c.receipts++
+			case PlaybackKindReply:
+				c.replies++
+			}
+		case CaptionUpdateMessage:
+			if msg.Text == ReceiptFallbackCaption {
+				c.fallbackCaptions++
+			}
+		}
+	}
+	return c
+}
+
+func spokenOK(_ *receiptFallbackHarness) receiptFn {
+	return func(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
+		return SpokenResponse{Text: "Sent to build-red in project red.", FrameCount: 2}, nil
+	}
+}
+
+func failReceipt(err error) func(*receiptFallbackHarness) receiptFn {
+	return func(*receiptFallbackHarness) receiptFn {
+		return func(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
+			return SpokenResponse{}, err
+		}
+	}
+}
+
+func TestReceiptFallback_HandledCasesKeepCaptionAndSingleCue(t *testing.T) {
+	// The wrapped markers stand in for the adapter's refined errors; each wraps
+	// the package-level sentinel the session recognises.
+	audioMissing := fmt.Errorf("%w: audio_missing marker", ErrSpeechUnavailable)
+	suppressed := fmt.Errorf("%w: invariant_suppressed marker", ErrSpeechUnavailable)
+
+	cases := []struct {
+		name      string
+		receipt   func(*receiptFallbackHarness) receiptFn
+		synthErr  error
+		wantCause error
+	}{
+		{name: "audio_missing", receipt: spokenOK, synthErr: audioMissing, wantCause: audioMissing},
+		{name: "invariant_suppressed", receipt: spokenOK, synthErr: suppressed, wantCause: suppressed},
+		{
+			name:      "unexpected_tool_call",
+			receipt:   failReceipt(fmt.Errorf("receipt tool call: %w", ErrUnexpectedToolCall)),
+			wantCause: ErrUnexpectedToolCall,
+		},
+		{
+			name: "empty_receipt",
+			receipt: func(*receiptFallbackHarness) receiptFn {
+				return func(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
+					return SpokenResponse{Text: "  "}, nil
+				}
+			},
+			wantCause: ErrEmptyReceiptResponse,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, tc.receipt, tc.synthErr)
+			err := h.turn(t, "u1", 1, "req_fb")
+
+			var stageErr *ProviderStageError
+			if !errors.As(err, &stageErr) || !stageErr.Handled {
+				t.Fatalf("err = %v, want handled ProviderStageError", err)
+			}
+			if !errors.Is(err, tc.wantCause) {
+				t.Fatalf("error chain lost cause %v: %v", tc.wantCause, err)
+			}
+			c := countFallback(h.sess.OutboundMessages())
+			if c.errors != 0 {
+				t.Fatalf("session.error frames = %d, want 0", c.errors)
+			}
+			if c.fallbackCaptions != 1 || c.cues != 1 || c.receipts != 0 {
+				t.Fatalf("captions/cues/receipts = %d/%d/%d, want 1/1/0", c.fallbackCaptions, c.cues, c.receipts)
+			}
+			if h.disp.calls != 1 {
+				t.Fatalf("dispatch calls = %d, want exactly 1", h.disp.calls)
+			}
+			tr := findToolResult(t, h.sess.OutboundMessages(), "req_fb")
+			if tr.Outcome != ToolOutcomeAccepted || tr.MessageID != "msg_synthetic_1" {
+				t.Fatalf("tool.result = %+v", tr)
+			}
+
+			// Session stays open; a later authoritative reply plays audibly and
+			// is not marked speech-failed.
+			if err := h.sess.DeliverDelayedReply(context.Background(), IncomingReply{
+				MessageID: "reply_1", Sender: "build-red", Project: "red", Summary: "Done.", FrameCount: 4,
+			}); err != nil {
+				t.Fatalf("DeliverDelayedReply: %v", err)
+			}
+			after := countFallback(h.sess.OutboundMessages())
+			if after.replies != 1 || after.errors != 0 {
+				t.Fatalf("after reply: replies=%d errors=%d, want 1/0", after.replies, after.errors)
+			}
+			if rec := h.sess.replies["reply_1"]; rec == nil || rec.PlaybackState == CardPlaybackSpeechFailed {
+				t.Fatalf("reply record = %+v, want not speech_failed", rec)
+			}
+		})
+	}
+}
+
+func TestReceiptFallback_NoCueWhenCaptureActive(t *testing.T) {
+	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
+		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
+			if err := h.sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+				V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: h.epoch, Presence: PresenceTalking,
+			}); err != nil {
+				t.Errorf("talking: %v", err)
+			}
+			return SpokenResponse{}, ErrUnexpectedToolCall
+		}
+	}, nil)
+	_ = h.turn(t, "u1", 1, "req_fb")
+	c := countFallback(h.sess.OutboundMessages())
+	if c.fallbackCaptions != 1 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("captions/cues/errors = %d/%d/%d, want 1/0/0", c.fallbackCaptions, c.cues, c.errors)
+	}
+}
+
+func TestReceiptFallback_AwayDuringTurnEmitsNothingLate(t *testing.T) {
+	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
+		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
+			_ = h.sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+				V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: h.epoch, Presence: PresenceAway,
+			})
+			return SpokenResponse{}, ErrUnexpectedToolCall
+		}
+	}, nil)
+	if err := h.turn(t, "u1", 1, "req_fb"); err != nil {
+		t.Fatalf("superseded turn returned %v, want nil", err)
+	}
+	c := countFallback(h.sess.OutboundMessages())
+	if c.fallbackCaptions != 0 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("captions/cues/errors = %d/%d/%d, want 0/0/0", c.fallbackCaptions, c.cues, c.errors)
+	}
+}
+
+func TestReceiptFallback_RealErrorsAndNonAcceptedUnchanged(t *testing.T) {
+	transport := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}
+	t.Run("receipt_transport_error", func(t *testing.T) {
+		h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, failReceipt(transport), nil)
+		err := h.turn(t, "u1", 1, "req_fb")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || stageErr.Handled || stageErr.Stage != ErrorStageReceiptResponse || !errors.Is(err, transport) {
+			t.Fatalf("err = %v, want unhandled receipt_response error", err)
+		}
+		c := countFallback(h.sess.OutboundMessages())
+		if c.errors != 1 || c.fallbackCaptions != 0 || c.cues != 0 {
+			t.Fatalf("errors/captions/cues = %d/%d/%d, want 1/0/0", c.errors, c.fallbackCaptions, c.cues)
+		}
+	})
+	t.Run("synthesis_transport_error", func(t *testing.T) {
+		h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, spokenOK, transport)
+		err := h.turn(t, "u1", 1, "req_fb")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || stageErr.Handled || stageErr.Stage != ErrorStageSpeechSynthesis {
+			t.Fatalf("err = %v, want unhandled speech_synthesis error", err)
+		}
+		c := countFallback(h.sess.OutboundMessages())
+		if c.errors != 1 || c.fallbackCaptions != 0 || c.cues != 0 {
+			t.Fatalf("errors/captions/cues = %d/%d/%d, want 1/0/0", c.errors, c.fallbackCaptions, c.cues)
+		}
+	})
+	t.Run("denied_receipt_speech_unavailable", func(t *testing.T) {
+		h := newReceiptFallbackHarness(t, ToolOutcomeDenied, spokenOK, ErrSpeechUnavailable)
+		err := h.turn(t, "u1", 1, "req_fb")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || stageErr.Handled {
+			t.Fatalf("err = %v, want unhandled error for denied receipt", err)
+		}
+		c := countFallback(h.sess.OutboundMessages())
+		if c.errors != 1 || c.fallbackCaptions != 0 {
+			t.Fatalf("errors/captions = %d/%d, want 1/0", c.errors, c.fallbackCaptions)
+		}
+	})
+}

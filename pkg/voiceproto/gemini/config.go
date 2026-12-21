@@ -94,14 +94,22 @@ var (
 
 	// ErrUnexpectedToolCall is returned if the provider emits a tool call
 	// during an operation that forbids tool invocation (such as delayed-reply synthesis).
-	ErrUnexpectedToolCall = errors.New("gemini live: unexpected tool call during speech synthesis")
+	ErrUnexpectedToolCall = fmt.Errorf("%w: gemini live: unexpected tool call during speech synthesis", voiceproto.ErrUnexpectedToolCall)
 
 	// ErrSpeechUnavailable is returned when no valid speech audio is available
 	// (e.g., provider receipt output violated the hard receipt invariant and no
 	// CanonicalSynthesizer is configured, or the provider returned text-only /
 	// zero audio bytes). Callers treat this as a recoverable no-speech outcome
 	// while preserving visible Hub receipts and reply cards.
-	ErrSpeechUnavailable = errors.New("gemini live: no valid speech audio available")
+	ErrSpeechUnavailable = fmt.Errorf("%w: gemini live: no valid speech audio available", voiceproto.ErrSpeechUnavailable)
+
+	// ErrReceiptAudioMissing refines ErrSpeechUnavailable: the provider
+	// returned text-only or empty PCM for a turn.
+	ErrReceiptAudioMissing = fmt.Errorf("%w: provider audio missing", ErrSpeechUnavailable)
+
+	// ErrReceiptInvariantSuppressed refines ErrSpeechUnavailable: provider PCM
+	// was discarded because the spoken text violated the receipt invariant.
+	ErrReceiptInvariantSuppressed = fmt.Errorf("%w: provider audio suppressed by receipt invariant", ErrSpeechUnavailable)
 )
 
 // CredentialLookup resolves a server-side Gemini API credential at connect time.

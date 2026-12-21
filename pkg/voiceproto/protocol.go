@@ -395,6 +395,15 @@ func (s ErrorStage) Valid() bool {
 var (
 	ErrProviderUnavailable     = errors.New("voice provider unavailable")
 	ErrInvalidProviderResponse = errors.New("invalid voice provider response")
+
+	// ErrSpeechUnavailable marks a recoverable no-speech outcome: no usable
+	// audio could be produced for text the Hub already has.
+	ErrSpeechUnavailable = errors.New("voice speech unavailable")
+	// ErrUnexpectedToolCall marks a provider tool call during a turn that
+	// forbids tool invocation (for example a receipt response).
+	ErrUnexpectedToolCall = errors.New("voice provider unexpected tool call")
+	// ErrEmptyReceiptResponse marks a receipt response with no spoken text.
+	ErrEmptyReceiptResponse = errors.New("voice provider empty receipt response")
 )
 
 // ProviderStageError wraps an underlying error with the allowlisted ErrorStage
@@ -404,6 +413,10 @@ var (
 type ProviderStageError struct {
 	Stage ErrorStage
 	Err   error
+	// Handled is true when the session recovered with a user-visible fallback
+	// and emitted no provider_error frame. It exists only so the Hub can log
+	// which trigger fired.
+	Handled bool
 }
 
 func (e *ProviderStageError) Error() string {

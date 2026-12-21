@@ -64,7 +64,7 @@ type Adapter struct {
 	audioCache        map[string][]byte
 	audioCacheOrder   []string
 	audioCacheBytes   int
-	missingAudio      map[string]bool
+	missingAudio      map[string]error
 	missingAudioOrder []string
 	stats             AdapterStats
 
@@ -99,7 +99,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		cfg:          norm,
 		dialer:       dialer,
 		audioCache:   make(map[string][]byte),
-		missingAudio: make(map[string]bool),
+		missingAudio: make(map[string]error),
 		synthSem:     make(chan struct{}, norm.MaxConcurrentSyntheses),
 	}, nil
 }
@@ -289,7 +289,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				if audioBuf.Len() > 0 {
 					a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
 				} else {
-					a.markMissingAudio(req.UtteranceID)
+					a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
 				}
 			}
 			return voiceproto.ProviderPlan{DirectReply: replyText}, nil
@@ -382,7 +382,7 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		a.stateMu.Unlock()
 		// Discard non-compliant provider audio; SynthesizeSpeech will either
 		// use CanonicalSynthesizer for safeText or return ErrSpeechUnavailable.
-		a.markMissingAudio(receipt.RequestID)
+		a.markMissingAudio(receipt.RequestID, ErrReceiptInvariantSuppressed)
 		return voiceproto.SpokenResponse{
 			Text:       safeText,
 			FrameCount: 1,
@@ -391,7 +391,7 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 
 	if audioBuf.Len() == 0 {
 		// Text-only provider output: never fabricate synthetic counter frames.
-		a.markMissingAudio(receipt.RequestID)
+		a.markMissingAudio(receipt.RequestID, ErrReceiptAudioMissing)
 		return voiceproto.SpokenResponse{
 			Text:       safeText,
 			FrameCount: 1,
@@ -442,18 +442,21 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 
 	// 3. Overridden or text-only turn: synthesize canonical speech if configured,
 	//    otherwise return an explicit recoverable no-speech error.
-	if a.takeMissingAudio(refID) {
+	if reason, ok := a.takeMissingAudio(refID); ok {
+		if reason == nil {
+			reason = ErrSpeechUnavailable
+		}
 		if a.cfg.CanonicalSynthesizer != nil {
 			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
 			if err != nil {
-				return nil, fmt.Errorf("%w: canonical synthesizer: %v", ErrSpeechUnavailable, err)
+				return nil, fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
 			}
 			if len(frames) == 0 {
-				return nil, ErrSpeechUnavailable
+				return nil, reason
 			}
 			return frames, nil
 		}
-		return nil, ErrSpeechUnavailable
+		return nil, reason
 	}
 
 	// 4. Delayed reply or standalone speech synthesis over a dedicated,
@@ -826,7 +829,7 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	copy(cp, pcm)
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	if a.missingAudio[refID] {
+	if _, missing := a.missingAudio[refID]; missing {
 		delete(a.missingAudio, refID)
 		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
 	}
@@ -866,7 +869,9 @@ func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 	return pcm, ok
 }
 
-func (a *Adapter) markMissingAudio(refID string) {
+// markMissingAudio records why refID has no usable provider PCM so
+// SynthesizeSpeech can report a distinct sanitized cause.
+func (a *Adapter) markMissingAudio(refID string, reason error) {
 	if refID == "" {
 		return
 	}
@@ -878,10 +883,10 @@ func (a *Adapter) markMissingAudio(refID string) {
 		delete(a.audioCache, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
-	if !a.missingAudio[refID] {
+	if _, exists := a.missingAudio[refID]; !exists {
 		a.missingAudioOrder = append(a.missingAudioOrder, refID)
 	}
-	a.missingAudio[refID] = true
+	a.missingAudio[refID] = reason
 	for len(a.missingAudioOrder) > 0 && len(a.missingAudio) > a.cfg.MaxMissingAudioEntries {
 		oldest := a.missingAudioOrder[0]
 		a.missingAudioOrder = a.missingAudioOrder[1:]
@@ -889,18 +894,18 @@ func (a *Adapter) markMissingAudio(refID string) {
 	}
 }
 
-func (a *Adapter) takeMissingAudio(refID string) bool {
+func (a *Adapter) takeMissingAudio(refID string) (error, bool) {
 	if refID == "" {
-		return false
+		return nil, false
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	ok := a.missingAudio[refID]
+	reason, ok := a.missingAudio[refID]
 	if ok {
 		delete(a.missingAudio, refID)
 		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
 	}
-	return ok
+	return reason, ok
 }
 
 func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, transcriptParts *[]string, maxAudioBytes int) error {

@@ -532,7 +532,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 					var stageErr *voiceproto.ProviderStageError
 					if errors.As(err, &stageErr) {
-						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr.Stage, stageErr.Err)
+						h.logProviderStageError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr)
 					}
 				}
 				_ = flushOutbound(rec)

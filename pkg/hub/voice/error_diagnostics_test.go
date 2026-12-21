@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,7 +118,10 @@ func TestClassifyProviderErrorCause(t *testing.T) {
 		{name: "missing_credentials", err: fmt.Errorf("key=sk-123: %w", gemini.ErrMissingCredentials), want: ProviderCauseAuthFailed},
 		{name: "ws_policy_violation", err: &websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: "invalid api key"}, want: ProviderCauseAuthFailed},
 		{name: "invalid_provider_response", err: fmt.Errorf("raw payload: %w", voiceproto.ErrInvalidProviderResponse), want: ProviderCauseInvalidResponse},
-		{name: "unexpected_tool_call", err: gemini.ErrUnexpectedToolCall, want: ProviderCauseInvalidResponse},
+		{name: "unexpected_tool_call", err: fmt.Errorf("raw payload: %w", gemini.ErrUnexpectedToolCall), want: ProviderCauseUnexpectedToolCall},
+		{name: "empty_receipt", err: fmt.Errorf("%w: %w: raw", voiceproto.ErrInvalidProviderResponse, voiceproto.ErrEmptyReceiptResponse), want: ProviderCauseEmptyReceipt},
+		{name: "audio_missing", err: fmt.Errorf("raw: %w", gemini.ErrReceiptAudioMissing), want: ProviderCauseAudioMissing},
+		{name: "invariant_suppressed", err: fmt.Errorf("raw: %w: canonical synthesizer: x", gemini.ErrReceiptInvariantSuppressed), want: ProviderCauseInvariantSuppressed},
 		{name: "json_syntax_error", err: &json.SyntaxError{Offset: 12}, want: ProviderCauseInvalidResponse},
 		{name: "provider_unavailable", err: voiceproto.ErrProviderUnavailable, want: ProviderCauseProviderUnavailable},
 		{name: "speech_unavailable", err: gemini.ErrSpeechUnavailable, want: ProviderCauseProviderUnavailable},
@@ -292,7 +296,8 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 			synthFn: func(_ context.Context, _, _ string, _ voiceproto.AudioFormat, _ int) ([][]byte, error) {
 				return nil, fmt.Errorf(
 					"tts failed secret=%s transcript=%q payload=%s audio=%s: %w",
-					rawSecret, rawTranscript, rawPayload, rawAudioTag, gemini.ErrSpeechUnavailable,
+					rawSecret, rawTranscript, rawPayload, rawAudioTag,
+					&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
 				)
 			},
 		}
@@ -353,7 +358,7 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 		assertNoRawLeak(t, "speech Hub logs", speechLogs.String())
 	})
 
-	t.Run("post_acceptance_receipt_response_failure", func(t *testing.T) {
+	t.Run("post_acceptance_receipt_response_transport_failure", func(t *testing.T) {
 		logs := &syncLogBuffer{}
 		deps := newFakeDeps()
 		deps.logger = slog.New(slog.NewJSONHandler(logs, nil))
@@ -372,7 +377,7 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 			respondFn: func(_ context.Context, _ string, _ voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
 				return voiceproto.SpokenResponse{}, fmt.Errorf(
 					"receipt response failed secret=%s payload=%s: %w",
-					rawSecret, rawPayload, gemini.ErrUnexpectedToolCall,
+					rawSecret, rawPayload, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")},
 				)
 			},
 		}
@@ -410,8 +415,8 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 		assertNoRawLeak(t, "receipt_response session.error", errMsg.Message)
 
 		logRec := parseProviderErrorLog(t, logs.String())
-		if logRec["stage"] != string(voiceproto.ErrorStageReceiptResponse) || logRec["cause"] != string(ProviderCauseInvalidResponse) {
-			t.Fatalf("receipt_response log = %#v, want stage=receipt_response cause=invalid_response", logRec)
+		if logRec["stage"] != string(voiceproto.ErrorStageReceiptResponse) || logRec["cause"] != string(ProviderCauseProviderUnavailable) {
+			t.Fatalf("receipt_response log = %#v, want stage=receipt_response cause=provider_unavailable", logRec)
 		}
 		assertNoRawLeak(t, "receipt_response Hub logs", logs.String())
 	})
@@ -473,4 +478,163 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 			t.Fatalf("turn_busy log = %#v, want stage=turn_busy cause=rate_limited", logRec)
 		}
 	})
+}
+
+// TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause covers accepted
+// receipts whose spoken confirmation is unavailable: the client gets a caption
+// and one cue instead of provider_error, and the Hub still logs which trigger
+// fired exactly once, without any provider text.
+func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
+	const raw = "RAW_PROVIDER_TEXT_MARKER"
+	cases := []struct {
+		name      string
+		stage     voiceproto.ErrorStage
+		cause     ProviderErrorCause
+		respond   func(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error)
+		synthFail error
+	}{
+		{
+			name: "audio_missing", stage: voiceproto.ErrorStageSpeechSynthesis, cause: ProviderCauseAudioMissing,
+			synthFail: fmt.Errorf("%s: %w", raw, gemini.ErrReceiptAudioMissing),
+		},
+		{
+			name: "invariant_suppressed", stage: voiceproto.ErrorStageSpeechSynthesis, cause: ProviderCauseInvariantSuppressed,
+			synthFail: fmt.Errorf("%s: %w", raw, gemini.ErrReceiptInvariantSuppressed),
+		},
+		{
+			name: "unexpected_tool_call", stage: voiceproto.ErrorStageReceiptResponse, cause: ProviderCauseUnexpectedToolCall,
+			respond: func(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+				return voiceproto.SpokenResponse{}, fmt.Errorf("%s: %w", raw, gemini.ErrUnexpectedToolCall)
+			},
+		},
+		{
+			name: "empty_receipt", stage: voiceproto.ErrorStageReceiptResponse, cause: ProviderCauseEmptyReceipt,
+			respond: func(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+				return voiceproto.SpokenResponse{Text: " "}, nil
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &syncLogBuffer{}
+			deps := newFakeDeps()
+			deps.logger = slog.New(slog.NewJSONHandler(logs, nil))
+			var dispatches atomic.Int32
+			prov := &stubDiagnosticProvider{
+				planFn: func(_ context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+					return voiceproto.ProviderPlan{ToolCall: &voiceproto.ProviderToolCall{
+						ProviderToolCallID: "provider_call_fb", RequestID: req.RequestID,
+						TargetHint: "build-agent", ProjectHint: "alpha", Body: "status",
+					}}, nil
+				},
+				respondFn: tc.respond,
+				synthFn: func(_ context.Context, _, text string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
+					if text != "cue" && tc.synthFail != nil {
+						return nil, tc.synthFail
+					}
+					return [][]byte{make([]byte, format.BytesPerFrame())}, nil
+				},
+			}
+			disp := &countingDiagnosticDispatcher{stubDiagnosticDispatcher: stubDiagnosticDispatcher{
+				receipt: voiceproto.DispatchReceipt{
+					Outcome: voiceproto.ToolOutcomeAccepted, MessageID: "msg_fb", Recipient: "build-agent", Project: "alpha",
+				},
+			}, calls: &dispatches}
+			srv, _ := startTestServer(t, deps, Config{
+				SessionFactory: func(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session {
+					cfg.SessionID = sessionID
+					return voiceproto.NewSession(prov, disp, cfg)
+				},
+			})
+			hdr := http.Header{}
+			hdr.Set("Origin", srv.URL)
+			hdr.Set("Authorization", "Bearer user:alice")
+			hdr.Set("Sec-WebSocket-Protocol", SubprotocolV1)
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), hdr)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			writeControl(t, conn, voiceproto.SessionHelloMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+				ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+			})
+			ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+			writeControl(t, conn, voiceproto.InputStartMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+				UtteranceID: "utt_fb", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+			})
+			writeControl(t, conn, voiceproto.InputEndMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+				UtteranceID: "utt_fb", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+			})
+
+			var sawTool, sawCaption, sawCue bool
+			for !sawCue {
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				mt, data, err := conn.ReadMessage()
+				if err != nil {
+					t.Fatalf("read: %v (tool=%v caption=%v)", err, sawTool, sawCaption)
+				}
+				if mt != websocket.TextMessage {
+					continue
+				}
+				msg, err := voiceproto.UnmarshalMessage(data)
+				if err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				switch m := msg.(type) {
+				case voiceproto.ToolResultMessage:
+					sawTool = true
+				case voiceproto.CaptionUpdateMessage:
+					sawCaption = m.Text == voiceproto.ReceiptFallbackCaption
+				case voiceproto.PlaybackStartMessage:
+					sawCue = m.Kind == voiceproto.PlaybackKindCue
+				case voiceproto.SessionErrorMessage:
+					t.Fatalf("handled fallback must not emit provider_error: %#v", m)
+				}
+			}
+			if !sawTool || !sawCaption {
+				t.Fatalf("tool=%v caption=%v, want both before cue", sawTool, sawCaption)
+			}
+			if n := dispatches.Load(); n != 1 {
+				t.Fatalf("dispatch calls = %d, want 1", n)
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			var matches []map[string]any
+			for time.Now().Before(deadline) {
+				matches = nil
+				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+					var rec map[string]any
+					if json.Unmarshal([]byte(line), &rec) == nil && rec["msg"] == "voice provider error handled with fallback" {
+						matches = append(matches, rec)
+					}
+				}
+				if len(matches) > 0 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if len(matches) != 1 {
+				t.Fatalf("handled-fallback log records = %d, want 1:\n%s", len(matches), logs.String())
+			}
+			if matches[0]["stage"] != string(tc.stage) || matches[0]["cause"] != string(tc.cause) {
+				t.Fatalf("log = %#v, want stage=%s cause=%s", matches[0], tc.stage, tc.cause)
+			}
+			if strings.Contains(logs.String(), raw) {
+				t.Fatalf("Hub logs leaked provider text:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+type countingDiagnosticDispatcher struct {
+	stubDiagnosticDispatcher
+	calls *atomic.Int32
+}
+
+func (d *countingDiagnosticDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	d.calls.Add(1)
+	return d.stubDiagnosticDispatcher.Dispatch(ctx, req)
 }

@@ -38,6 +38,10 @@ const (
 	ProviderCauseAuthFailed          ProviderErrorCause = "auth_failed"
 	ProviderCauseProviderUnavailable ProviderErrorCause = "provider_unavailable"
 	ProviderCauseInvalidResponse     ProviderErrorCause = "invalid_response"
+	ProviderCauseAudioMissing        ProviderErrorCause = "audio_missing"
+	ProviderCauseInvariantSuppressed ProviderErrorCause = "invariant_suppressed"
+	ProviderCauseUnexpectedToolCall  ProviderErrorCause = "unexpected_tool_call"
+	ProviderCauseEmptyReceipt        ProviderErrorCause = "empty_receipt"
 	ProviderCauseUnknown             ProviderErrorCause = "unknown"
 )
 
@@ -73,7 +77,18 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 	if errors.Is(err, gemini.ErrMissingCredentials) {
 		return ProviderCauseAuthFailed
 	}
-	if errors.Is(err, voiceproto.ErrInvalidProviderResponse) || errors.Is(err, gemini.ErrUnexpectedToolCall) {
+	// Specific, payload-free receipt/speech triggers precede the generic buckets.
+	switch {
+	case errors.Is(err, gemini.ErrReceiptInvariantSuppressed):
+		return ProviderCauseInvariantSuppressed
+	case errors.Is(err, gemini.ErrReceiptAudioMissing):
+		return ProviderCauseAudioMissing
+	case errors.Is(err, voiceproto.ErrUnexpectedToolCall):
+		return ProviderCauseUnexpectedToolCall
+	case errors.Is(err, voiceproto.ErrEmptyReceiptResponse):
+		return ProviderCauseEmptyReceipt
+	}
+	if errors.Is(err, voiceproto.ErrInvalidProviderResponse) {
 		return ProviderCauseInvalidResponse
 	}
 	var syntaxErr *json.SyntaxError
@@ -108,7 +123,19 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 }
 
 func (h *Handler) logProviderError(sessionID, userID string, epoch uint64, stage voiceproto.ErrorStage, err error) {
-	h.logger().Warn("voice provider error",
+	h.logProviderStageError(sessionID, userID, epoch, &voiceproto.ProviderStageError{Stage: stage, Err: err})
+}
+
+// logProviderStageError logs a sanitized provider failure. Handled fallbacks
+// (no provider_error frame sent to the client) are logged with a distinct
+// message so operators can see which trigger fired.
+func (h *Handler) logProviderStageError(sessionID, userID string, epoch uint64, e *voiceproto.ProviderStageError) {
+	msg := "voice provider error"
+	if e.Handled {
+		msg = "voice provider error handled with fallback"
+	}
+	stage, err := e.Stage, e.Err
+	h.logger().Warn(msg,
 		"session_id", sessionID,
 		"user_id", userID,
 		"epoch", epoch,
