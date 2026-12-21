@@ -130,10 +130,11 @@ type AgentCompactItem struct {
 	// copied as is, so a graph loaded from the compact view shows the
 	// same deletion state as one loaded from the full view.
 	Deletion *store.DeletionInfo `json:"deletion"`
-	// HarnessConfig, HarnessVendor and ModelSize have the same types and tags
-	// as the full item's fields and are copied from it, so compact emits
-	// exactly what full emits, including omitting them when empty.
+	// HarnessConfig, Harness, HarnessVendor and ModelSize have the same types
+	// and tags as the full item's fields and are copied from it, so compact
+	// emits exactly what full emits, including omitting them when empty.
 	HarnessConfig string                     `json:"harnessConfig,omitempty"`
+	Harness       string                     `json:"harness,omitempty"`
 	HarnessVendor string                     `json:"harnessVendor,omitempty"`
 	ModelSize     string                     `json:"modelSize,omitempty"`
 	Avatar        *store.ResolvedAgentAvatar `json:"avatar,omitempty"`
@@ -183,6 +184,7 @@ func toCompact(a AgentWithCapabilities) AgentCompactItem {
 		Messageability:    a.Messageability,
 		Deletion:          a.Deletion,
 		HarnessConfig:     a.HarnessConfig,
+		Harness:           a.Harness,
 		HarnessVendor:     a.HarnessVendor,
 		ModelSize:         a.ModelSize,
 		Avatar:            a.Avatar,
@@ -382,6 +384,7 @@ func projectPeerAgentSummary(a AgentWithCapabilities) AgentWithCapabilities {
 		},
 		Cap:            a.Cap,
 		Messageability: a.Messageability,
+		Harness:        a.Harness,
 		HarnessVendor:  a.HarnessVendor,
 		ModelSize:      a.ModelSize,
 		Decisions:      a.Decisions,

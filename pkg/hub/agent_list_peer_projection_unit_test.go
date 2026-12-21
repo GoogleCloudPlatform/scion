@@ -122,6 +122,7 @@ func TestProjectPeerAgentSummary_OnlyAllowlistedFieldsNonZero(t *testing.T) {
 		"Agent":          true,
 		"Cap":            true,
 		"Messageability": true,
+		"Harness":        true,
 		"HarnessVendor":  true,
 		"ModelSize":      true,
 		"Decisions":      true,
@@ -196,6 +197,7 @@ func TestProjectPeerAgentSummary_OnlyAllowlistedFieldsNonZero(t *testing.T) {
 		"provisionedOnly":     true,
 		"_capabilities":       true,
 		"_messageability":     true,
+		"harness":             true,
 		"harnessVendor":       true,
 		"modelSize":           true,
 		"decisions":           true,
@@ -225,6 +227,7 @@ func TestProjectPeerAgentSummary_OnlyAllowlistedFieldsNonZero(t *testing.T) {
 	compact := toCompact(projected)
 	assert.Empty(t, compact.CreatorName)
 	assert.Empty(t, compact.Message)
+	assert.Equal(t, projected.Harness, compact.Harness)
 	assert.Equal(t, projected.HarnessVendor, compact.HarnessVendor)
 	assert.Equal(t, projected.ModelSize, compact.ModelSize)
 	assert.Equal(t, projected.HarnessConfig, compact.HarnessConfig)

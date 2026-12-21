@@ -118,38 +118,38 @@ var perfBudgets = []perfBudget{
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 280, dbReads: 4, bytes: 50476}, // authzStoreCalls 74->5 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 280, dbReads: 4, bytes: 50947}, // authzStoreCalls 74->5 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181); +471 for harness (ptone/scion#12258)
 	},
 	{
 		name: "project list, page by ids (25)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?sort=updated&dir=desc&limit=25&ids=" + strings.Join(f.agentIDs[25:50], ",")
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 205, dbReads: 4, bytes: 44843}, // authzStoreCalls 102->5 (ptone/scion#7518); bytes +571 for suspendPolicy (ptone/scion#9181)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 205, dbReads: 4, bytes: 45316}, // authzStoreCalls 102->5 (ptone/scion#7518); bytes +571 for suspendPolicy (ptone/scion#9181); +473 for harness (ptone/scion#12258)
 	},
 	{
 		name: "project list, graph (limit=500)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/projects/" + f.project.ID + "/agents?limit=500"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 905, dbReads: 2, bytes: 192691}, // 312/1005/4 -> 5/905/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 905, dbReads: 2, bytes: 194581}, // 312/1005/4 -> 5/905/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181); +1890 for harness (ptone/scion#12258)
 	},
 	{
 		name: "global list, first page (fit, stats)",
 		path: func(f *perfBudgetFixture) string {
 			return "/api/v1/agents?sort=updated&dir=desc&limit=25&fit=50&stats=1"
 		},
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 424, dbReads: 4, bytes: 52434}, // 84/474/5 -> 5/424/4 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 424, dbReads: 4, bytes: 52905}, // 84/474/5 -> 5/424/4 (ptone/scion#7518); bytes +581 for suspendPolicy (ptone/scion#9181); +471 for harness (ptone/scion#12258)
 	},
 	{
 		name:     "global list, legacy full",
 		path:     func(f *perfBudgetFixture) string { return "/api/v1/agents" },
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 200420}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 202310}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9181); +1890 for harness (ptone/scion#12258)
 	},
 	{
 		name:     "global list, legacy compact",
 		path:     func(f *perfBudgetFixture) string { return "/api/v1/agents?view=compact" },
-		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 86040}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9184)
+		baseline: perfBudgetCounts{authzStoreCalls: 5, decisions: 980, dbReads: 2, bytes: 87926}, // 356/1080/4 -> 5/980/2 (ptone/scion#7518); bytes +2306 for suspendPolicy (ptone/scion#9184); +1886 for harness (ptone/scion#12258)
 	},
 	{
 		// Store calls: per-request sender standing (upstream #3101).
@@ -173,7 +173,7 @@ var perfBudgets = []perfBudget{
 		// GoogleCloudPlatform/scion#4774). 15765: measured with the TX
 		// config.git_identity editability row (ptone/scion#8832).
 		// Store calls: the invited-user account-status check reads the user record per decision; this route has no request-local authz memo (ptone/scion#3684).
-		baseline: perfBudgetCounts{authzStoreCalls: 20, decisions: 10, dbReads: 0, bytes: 15765},
+		baseline: perfBudgetCounts{authzStoreCalls: 20, decisions: 10, dbReads: 0, bytes: 15784},
 	},
 	{
 		// Store calls: per-request sender standing (upstream #3101).
@@ -199,7 +199,7 @@ var perfBudgets = []perfBudget{
 		// GoogleCloudPlatform/scion#4774). 15765: measured with the TX
 		// config.git_identity editability row (ptone/scion#8832).
 		// Store calls: the invited-user account-status check reads the user record per decision; this route has no request-local authz memo (ptone/scion#3684).
-		baseline: perfBudgetCounts{authzStoreCalls: 19, decisions: 10, dbReads: 0, bytes: 15765},
+		baseline: perfBudgetCounts{authzStoreCalls: 19, decisions: 10, dbReads: 0, bytes: 15784},
 	},
 }
 

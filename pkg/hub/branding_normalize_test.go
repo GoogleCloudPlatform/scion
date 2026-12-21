@@ -361,3 +361,110 @@ func TestProxyModeWriteGuard_AllowsBrandingNormalizeMultipart(t *testing.T) {
 	mw.ServeHTTP(textRec, textReq)
 	require.Equal(t, http.StatusUnsupportedMediaType, textRec.Code)
 }
+
+func TestBrandingHarnessIcons_NormalizeSavePreserveAndPublicOmission(t *testing.T) {
+	webpRaw, err := base64.StdEncoding.DecodeString("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=")
+	require.NoError(t, err)
+	webpURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(webpRaw)
+	jpegRaw := makeHubTestJPEG(t, 256, 256)
+	jpegURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegRaw)
+
+	t.Run("normalize-asset endpoint accepts harness-icon slot and resizes to 64x64 PNG", func(t *testing.T) {
+		tempSettingsHome(t)
+		srv, _ := testServerWithOps(t, nil)
+
+		bodyBuf, contentType := buildBrandNormalizeMultipart(t, "harness-icon", "icon.jpg", "image/jpeg", jpegRaw)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/branding/normalize-asset", bodyBuf)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp struct {
+			DataURL   string `json:"dataUrl"`
+			MediaType string `json:"mediaType"`
+			Bytes     int    `json:"bytes"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, "image/png", resp.MediaType)
+		assert.Equal(t, 64, resp.Width)
+		assert.Equal(t, 64, resp.Height)
+		assert.True(t, strings.HasPrefix(resp.DataURL, "data:image/png;base64,"))
+		assert.Greater(t, resp.Bytes, 0)
+	})
+
+	t.Run("db mode normalises new harness icons, preserves unchanged stored icons, and omits from /api/v1/settings/public", func(t *testing.T) {
+		tempSettingsHome(t)
+		srv, _ := testServerWithOps(t, nil)
+		ops := srv.GetOperationalSettings()
+		ops.SetEventPublisher(NewChannelEventPublisher())
+		propCtx, stopProp := context.WithCancel(context.Background())
+		ops.StartPropagation(propCtx, srv)
+		t.Cleanup(func() {
+			stopProp()
+			ops.StopPropagation()
+		})
+
+		// Seed an existing WebP custom harness icon directly in opsettings.
+		seedDoc, err := json.Marshal(&opsettings.BrandingSettings{
+			BrandingConfig: config.BrandingConfig{
+				AgentBadges:  config.AgentBadgesOn,
+				HarnessIcons: map[string]string{"claude": webpURI},
+			},
+		})
+		require.NoError(t, err)
+		_, err = ops.Update(context.Background(), opsettings.BrandingSectionName, json.RawMessage(seedDoc), "test-seed", -1, "managed")
+		require.NoError(t, err)
+
+		// Save a second JPEG harness icon while keeping claude unchanged.
+		body, err := json.Marshal(map[string]any{
+			"server": map[string]any{
+				"hub": map[string]any{
+					"branding": map[string]any{
+						"harness_icons": map[string]string{
+							"claude":     webpURI,
+							"my-harness": jpegURI,
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", json.RawMessage(body))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		snap := ops.Snapshot().Branding
+		require.NotNil(t, snap)
+		assert.Equal(t, webpURI, snap.HarnessIcons["claude"], "unchanged stored harness icon must be preserved")
+		assert.True(t, strings.HasPrefix(snap.HarnessIcons["my-harness"], "data:image/png;base64,"), "new JPEG harness icon must be normalised to PNG")
+
+		resolved := srv.ResolvedBranding()
+		assert.True(t, strings.HasPrefix(resolved.HarnessIcons["claude"], "/brand/harness/claude?v="))
+		assert.True(t, strings.HasPrefix(resolved.HarnessIcons["my-harness"], "/brand/harness/my-harness?v="))
+
+		// Pre-auth GET /api/v1/settings/public must NOT expose harnessIcons.
+		pubRec := doRequestNoAuth(t, srv, http.MethodGet, "/api/v1/settings/public", nil)
+		require.Equal(t, http.StatusOK, pubRec.Code)
+		assert.NotContains(t, pubRec.Body.String(), "harnessIcons")
+		assert.NotContains(t, pubRec.Body.String(), "my-harness")
+	})
+
+	t.Run("file mode preserves unchanged stored harness icons on unrelated branding edit", func(t *testing.T) {
+		settingsPath := tempSettingsHome(t)
+		seedYAML := "schema_version: \"1\"\nserver:\n  hub:\n    branding:\n      name: File Harness Hub\n      harness_icons:\n        claude: \"" + webpURI + "\"\n"
+		require.NoError(t, os.WriteFile(settingsPath, []byte(seedYAML), 0o600))
+
+		srv, _ := testServer(t)
+		rr := httptest.NewRecorder()
+		srv.handlePutServerConfig(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"server":{"hub":{"branding":{"name":"Renamed File Harness Hub"}}}}`))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+		afterBytes, err := os.ReadFile(settingsPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(afterBytes), webpURI)
+	})
+}

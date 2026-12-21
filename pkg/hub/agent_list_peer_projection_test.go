@@ -287,6 +287,7 @@ func assertPeerRowProjected(t *testing.T, raw map[string]json.RawMessage, want *
 		"provisionedOnly",
 		"deletion",
 		"harnessConfig",
+		"harness",
 		"harnessVendor",
 		"modelSize",
 		"_capabilities",
@@ -308,6 +309,7 @@ func assertPeerRowProjected(t *testing.T, raw map[string]json.RawMessage, want *
 	assert.Equal(t, want.ExitReason, decoded.ExitReason)
 	assert.Equal(t, want.StalledFromActivity, decoded.StalledFromActivity)
 	assert.Equal(t, "claude", decoded.HarnessConfig)
+	assert.Equal(t, "claude", decoded.Harness)
 	assert.Equal(t, "anthropic", decoded.HarnessVendor)
 	assert.Equal(t, "medium", decoded.ModelSize)
 	if expectDecisions {

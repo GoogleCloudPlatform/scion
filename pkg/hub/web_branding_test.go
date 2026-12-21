@@ -464,3 +464,94 @@ func TestHubGoPages_BrandingAndAttribution(t *testing.T) {
 	assert.Contains(t, suspendedPageHTMLWithBranding(sysResolved, "alice@example.com"), wantSysStack)
 	assert.Contains(t, renderNoAssetsPage(sysResolved), wantSysStack)
 }
+
+func TestWebBranding_HarnessIconEndpointAndPathGuards(t *testing.T) {
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>`)
+	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgBytes)
+	resolved, errs := config.ResolveBranding(&config.BrandingConfig{
+		HarnessIcons: map[string]string{
+			"claude":         svgURI,
+			"my_custom-icon": svgURI,
+		},
+	})
+	require.Empty(t, errs)
+
+	ws := newTestWebServer(t, WebServerConfig{})
+	ws.SetBrandingSettingsProvider(staticBrandingProvider{resolved: resolved})
+
+	asset := resolved.HarnessAssets["claude"]
+	require.NotEmpty(t, asset.SHA8)
+
+	// 1. Valid GET with ?v={sha8} serves from memory with sandboxed security headers and immutable cache.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/brand/harness/claude?v="+asset.SHA8, nil)
+	ws.mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "image/svg+xml", rec.Header().Get("Content-Type"))
+	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	assert.Equal(t, brandAssetCSP, rec.Header().Get("Content-Security-Policy"))
+	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
+	assert.Equal(t, "public, max-age=31536000, immutable", rec.Header().Get("Cache-Control"))
+	assert.Equal(t, svgBytes, rec.Body.Bytes())
+
+	// 2. Valid GET without ?v uses no-cache and honors If-None-Match (304).
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/brand/harness/claude", nil)
+	ws.mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, cacheControlNoCache, rec.Header().Get("Cache-Control"))
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/brand/harness/claude", nil)
+	req.Header.Set("If-None-Match", etag)
+	ws.mux.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNotModified, rec.Code)
+
+	// 3. HEAD returns 200 with empty body; POST returns 405.
+	rec = httptest.NewRecorder()
+	ws.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/brand/harness/claude", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Body.Bytes())
+
+	rec = httptest.NewRecorder()
+	ws.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/brand/harness/claude", nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	// 4. Valid key not configured returns 404.
+	rec = httptest.NewRecorder()
+	ws.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/brand/harness/not-configured", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 5. Invalid keys and percent-encoded paths return 400.
+	badPaths := []string{
+		"/brand/harness/",
+		"/brand/harness/Claude",
+		"/brand/harness/-bad",
+		"/brand/harness/a/b",
+		"/brand/harness/%63laude",
+		"/brand/harness/foo%2fbar",
+	}
+	for _, p := range badPaths {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, p, nil)
+		ws.handleBrandAsset(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "path %q should return 400", p)
+	}
+
+	// 6. Pre-auth and maintenance bypass route checks admit clean /brand/harness/{name}
+	// and reject traversal, double-slash, and percent-encoded paths.
+	assert.True(t, isPublicRoute("/brand/harness/claude"))
+	assert.True(t, isMaintenanceBypassRoute("/brand/harness/claude"))
+	for _, bad := range []string{
+		"/brand/harness/../projects",
+		"/brand/harness/%2e%2e/projects",
+		"/brand/harness//claude",
+		"/brand/harness/foo%2fbar",
+		"/brand/harness/%63laude",
+	} {
+		assert.False(t, isPublicRoute(bad), "isPublicRoute(%q) must be false", bad)
+		assert.False(t, isMaintenanceBypassRoute(bad), "isMaintenanceBypassRoute(%q) must be false", bad)
+	}
+}

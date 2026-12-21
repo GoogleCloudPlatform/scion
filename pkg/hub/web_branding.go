@@ -54,7 +54,8 @@ type webAppManifest struct {
 }
 
 // handleBrandAsset serves validated, decoded data: image assets from the
-// in-memory ResolvedBranding snapshot at GET /brand/{slot}.
+// in-memory ResolvedBranding snapshot at GET /brand/{slot} and
+// GET /brand/harness/{name}.
 func (ws *WebServer) handleBrandAsset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -62,14 +63,32 @@ func (ws *WebServer) handleBrandAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slot := strings.TrimPrefix(r.URL.Path, "/brand/")
-	if !config.IsValidBrandSlot(slot) {
-		http.NotFound(w, r)
+	if r.URL.RawPath != "" {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
 
+	rest := strings.TrimPrefix(r.URL.Path, "/brand/")
 	resolved := ws.resolvedBranding()
-	asset, ok := resolved.Assets[slot]
+
+	var (
+		asset config.ResolvedBrandAsset
+		ok    bool
+	)
+	if strings.HasPrefix(rest, "harness/") {
+		name := strings.TrimPrefix(rest, "harness/")
+		if !config.IsValidBrandHarnessKey(name) {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		asset, ok = resolved.HarnessAssets[name]
+	} else {
+		if !config.IsValidBrandSlot(rest) {
+			http.NotFound(w, r)
+			return
+		}
+		asset, ok = resolved.Assets[rest]
+	}
 	if !ok || len(asset.Data) == 0 {
 		http.NotFound(w, r)
 		return

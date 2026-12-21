@@ -30,28 +30,34 @@ import (
 // badgeEventCases are agents whose record alone names the harness (or
 // does not), with the badge keys their events must carry ("" = omitted).
 var badgeEventCases = []struct {
-	name         string
-	ac           *store.AgentAppliedConfig
-	vendor, size string
+	name                  string
+	ac                    *store.AgentAppliedConfig
+	harness, vendor, size string
 }{
-	{"stamped", &store.AgentAppliedConfig{Harness: "claude", ModelSize: "large"}, "anthropic", "large"},
-	{"inline harness, canonicalized", &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "gemini"}}, "google", ""},
-	{"multi-vendor", &store.AgentAppliedConfig{Harness: "hermes", ModelSize: "small"}, "hermes", "small"},
-	{"custom harness", &store.AgentAppliedConfig{Harness: "my-harness", ModelSize: "medium"}, "", "medium"},
-	// No store access in events: a reference-only harness gets no vendor.
-	{"harness-config reference only", &store.AgentAppliedConfig{HarnessConfig: "team-default"}, "", ""},
-	{"no applied config", nil, "", ""},
+	{"stamped", &store.AgentAppliedConfig{Harness: "claude", ModelSize: "large"}, "claude", "anthropic", "large"},
+	{"inline harness, canonicalized", &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Harness: "gemini"}}, "gemini-cli", "google", ""},
+	{"multi-vendor", &store.AgentAppliedConfig{Harness: "hermes", ModelSize: "small"}, "hermes", "hermes", "small"},
+	{"custom harness", &store.AgentAppliedConfig{Harness: "my-harness", ModelSize: "medium"}, "my-harness", "", "medium"},
+	// No store access in events: a reference-only harness gets no harness or vendor.
+	{"harness-config reference only", &store.AgentAppliedConfig{HarnessConfig: "team-default"}, "", "", ""},
+	{"no applied config", nil, "", "", ""},
 }
 
 // assertBadgeKeys checks the badge keys of one event payload. An empty
-// harnessVendor is always omitted. An empty modelSize is omitted on a
-// created event, and sent as "" on a status event (sizeAlwaysSent), so the
-// web's delta merge clears a size a PATCH or reincarnation removed.
-func assertBadgeKeys(t *testing.T, data []byte, vendor, size string, sizeAlwaysSent bool) {
+// harness or harnessVendor is always omitted. An empty modelSize is omitted
+// on a created event, and sent as "" on a status event (sizeAlwaysSent), so
+// the web's delta merge clears a size a PATCH or reincarnation removed.
+func assertBadgeKeys(t *testing.T, data []byte, harnessName, vendor, size string, sizeAlwaysSent bool) {
 	t.Helper()
 	var m map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &m))
-	raw, present := m["harnessVendor"]
+	raw, present := m["harness"]
+	if harnessName == "" {
+		assert.False(t, present, "harness must be omitted, got %s", raw)
+	} else {
+		assert.JSONEq(t, `"`+harnessName+`"`, string(raw), "harness")
+	}
+	raw, present = m["harnessVendor"]
 	if vendor == "" {
 		assert.False(t, present, "harnessVendor must be omitted, got %s", raw)
 	} else {
@@ -95,7 +101,7 @@ func TestAgentBadges_CreatedAndStatusEventsCarryBadges(t *testing.T) {
 			for i := 0; i < 6; i++ {
 				evt := receiveBadgeEvent(t, ch)
 				t.Run(evt.Subject, func(t *testing.T) {
-					assertBadgeKeys(t, evt.Data, tc.vendor, tc.size, strings.HasSuffix(evt.Subject, ".status"))
+					assertBadgeKeys(t, evt.Data, tc.harness, tc.vendor, tc.size, strings.HasSuffix(evt.Subject, ".status"))
 				})
 			}
 		})
@@ -129,15 +135,19 @@ func TestAgentBadges_ListBadgesNeedNoStoreForRecordHarness(t *testing.T) {
 		{Agent: store.Agent{ID: "c", AppliedConfig: &store.AgentAppliedConfig{Harness: "muse-code", ModelSize: "s"}}},
 	}
 	srv.setAgentListBadges(context.Background(), agents)
+	assert.Equal(t, "codex", agents[0].Harness)
 	assert.Equal(t, "openai", agents[0].HarnessVendor)
 	assert.Equal(t, "extra-large", agents[0].ModelSize)
+	assert.Equal(t, "grok-build", agents[1].Harness)
 	assert.Equal(t, "xai", agents[1].HarnessVendor)
 	assert.Empty(t, agents[1].ModelSize)
+	assert.Equal(t, "muse-code", agents[2].Harness)
 	assert.Equal(t, "meta", agents[2].HarnessVendor)
 	assert.Equal(t, "s", agents[2].ModelSize, "the stored size is copied as is")
 
-	// The compact item copies both from the full item.
+	// The compact item copies all three badge fields from the full item.
 	c := toCompact(agents[0])
+	assert.Equal(t, "codex", c.Harness)
 	assert.Equal(t, "openai", c.HarnessVendor)
 	assert.Equal(t, "extra-large", c.ModelSize)
 }

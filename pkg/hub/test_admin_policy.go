@@ -303,6 +303,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.hub.branding.icons.icon_192":               testAdminPolicyDeny,
 	"server.hub.branding.icons.icon_512":               testAdminPolicyDeny,
 	"server.hub.branding.icons.icon_maskable_512":      testAdminPolicyDeny,
+	"server.hub.branding.harness_icons":                testAdminPolicyDeny,
 	"server.hub.branding.accent_color":                 testAdminPolicyDeny,
 	"server.hub.branding.palette_mode":                 testAdminPolicyDeny,
 	"server.hub.branding.palette":                      testAdminPolicyDeny,

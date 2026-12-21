@@ -264,8 +264,18 @@ func agentModelSize(agent *store.Agent) string {
 	return agent.AppliedConfig.ModelSize
 }
 
-// setAgentListBadges sets HarnessVendor and ModelSize on every item of an
-// agent list and returns the per-request harness lookup memo so opt-in list
+func agentBadgeHarness(agent *store.Agent, resolved string) string {
+	if !agentNamesHarness(agent) {
+		return ""
+	}
+	if resolved == "generic" && !strings.EqualFold(storedAgentHarness(agent), "generic") {
+		return ""
+	}
+	return resolved
+}
+
+// setAgentListBadges sets Harness, HarnessVendor and ModelSize on every item of
+// an agent list and returns the per-request harness lookup memo so opt-in list
 // capability enrichment (include=capabilities) can reuse it without extra
 // store reads. The harness comes from effectiveAgentHarnessTypeMemo: no store
 // lookup when storedAgentHarness names it, and otherwise at most one lookup
@@ -279,6 +289,7 @@ func (s *Server) setAgentListBadges(ctx context.Context, agents []AgentWithCapab
 			memo = newHarnessTypeMemo()
 		}
 		resolved := s.effectiveAgentHarnessTypeMemo(ctx, a, memo)
+		agents[i].Harness = agentBadgeHarness(a, resolved)
 		agents[i].HarnessVendor = harness.Vendor(resolved)
 		agents[i].ModelSize = agentModelSize(a)
 	}

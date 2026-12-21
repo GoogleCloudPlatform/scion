@@ -185,7 +185,7 @@ func isMaintenanceBypassRoute(path string) bool {
 	case raw == "/healthz":
 		// Allow health checks.
 		return true
-	case (isStaticAssetPath(raw) && isStaticAssetPath(decoded)) || strings.HasPrefix(raw, "/brand/") || isAppIconPath(raw):
+	case (isStaticAssetPath(raw) && isStaticAssetPath(decoded)) || (strings.HasPrefix(raw, "/brand/") && !strings.Contains(raw, "%")) || isAppIconPath(raw):
 		// Allow static assets and branding assets (required for login and maintenance pages).
 		return true
 	default:
