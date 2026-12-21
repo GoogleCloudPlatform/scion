@@ -306,32 +306,60 @@ func (w *Worker) run() {
 	}
 }
 
+// revertWatermarkIfUnchanged restores prior only if the persisted state still
+// equals expected (this sweep's initial watermark). Any newer sweep from
+// another HA replica or a later day is left untouched.
+func (w *Worker) revertWatermarkIfUnchanged(ctx context.Context, expected, prior State) (bool, error) {
+	if w == nil || w.deps == nil {
+		return false, nil
+	}
+	var reverted bool
+	err := w.deps.UpdateState(ctx, func(cur State) (State, bool) {
+		if cur != expected {
+			reverted = false
+			return cur, false
+		}
+		reverted = true
+		return prior, true
+	})
+	return reverted, err
+}
+
 func (w *Worker) revertDroppedOnShutdown(baseCtx context.Context, dropped []SweepRequest) {
 	if len(dropped) == 0 || w.deps == nil {
 		return
 	}
 	var (
 		prior    *State
+		expected State
 		localDay string
 	)
 	for i := range dropped {
 		if dropped[i].PriorState != nil {
-			prior = dropped[i].PriorState
-			localDay = dropped[i].Summary.LocalDay
-			break
+			if prior == nil {
+				prior = dropped[i].PriorState
+				localDay = dropped[i].Summary.LocalDay
+			}
+			expected = dropped[i].State
 		}
 	}
 	if prior == nil {
 		return
 	}
 	log := logging.Subsystem("hub.lifecycle.eod-shutoff")
-	log.Warn("EOD auto-shutoff: worker halted before starting pending sweep; reverting daily watermark for HA failover",
+	log.Warn("EOD auto-shutoff: worker halted before starting pending sweep; attempting fenced daily watermark revert for HA failover",
 		"local_day", localDay, "prior_date", prior.LastFiredDate, "dropped_batches", len(dropped))
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), w.postSweepTimeout())
 	defer cancel()
-	if err := w.deps.WriteState(revertCtx, *prior); err != nil {
+	reverted, err := w.revertWatermarkIfUnchanged(revertCtx, expected, *prior)
+	if err != nil {
 		log.Warn("EOD auto-shutoff: failed to revert daily watermark after dropping pending sweep on shutdown",
 			"local_day", localDay, "error", err)
+		return
+	}
+	if !reverted {
+		log.Info("EOD auto-shutoff: skipped daily watermark revert because persisted watermark already changed",
+			"local_day", localDay)
 	}
 }
 
@@ -465,17 +493,22 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 	defer cancelPersist()
 
 	// If shutdown halted or cancelled every target before any stop dispatched
-	// or recorded intent, restore the prior watermark so a healthy HA replica
-	// can still run the day's sweep within the remaining fire window.
+	// or recorded intent, restore the prior watermark conditionally via CAS so
+	// a healthy HA replica can still run the day's sweep within the remaining
+	// fire window without risking clobbering a newer sweep.
 	if req.PriorState != nil &&
 		stopped == 0 && stopRecorded == 0 && runChanged == 0 &&
 		nonShutdownFailed == 0 && shutdownAborted > 0 {
-		log.Warn("EOD auto-shutoff: sweep aborted by shutdown before dispatching any stops; reverting daily watermark for HA failover",
+		log.Warn("EOD auto-shutoff: sweep aborted by shutdown before dispatching any stops; attempting fenced daily watermark revert for HA failover",
 			"local_day", req.Summary.LocalDay, "prior_date", req.PriorState.LastFiredDate,
 			"shutdown_aborted", shutdownAborted)
-		if err := w.deps.WriteState(persistCtx, *req.PriorState); err != nil {
+		reverted, err := w.revertWatermarkIfUnchanged(persistCtx, req.State, *req.PriorState)
+		if err != nil {
 			log.Warn("EOD auto-shutoff: failed to revert daily watermark after zero-dispatch shutdown abort",
 				"local_day", req.Summary.LocalDay, "error", err)
+		} else if !reverted {
+			log.Info("EOD auto-shutoff: skipped zero-dispatch watermark revert because persisted watermark already changed",
+				"local_day", req.Summary.LocalDay)
 		}
 		return
 	}
@@ -492,7 +525,14 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 	finalState.LastFailedCount = failed
 	finalState.LastSkippedCount = summary.SkippedExempt
 
-	if err := w.deps.WriteState(persistCtx, finalState); err != nil {
+	// Fence final-count persistence so a slow Day D sweep can never rewind
+	// Day D+1's watermark or overwrite a newer HA replica's sweep.
+	if err := w.deps.UpdateState(persistCtx, func(cur State) (State, bool) {
+		if !sameWatermark(cur, req.State) {
+			return cur, false
+		}
+		return finalState, true
+	}); err != nil {
 		log.Warn("EOD auto-shutoff: failed to persist final sweep counts",
 			"local_day", summary.LocalDay, "error", err)
 	}

@@ -99,7 +99,7 @@ func (f *fakeDeps) ReadState(_ context.Context) (State, error) {
 	return f.state, nil
 }
 
-func (f *fakeDeps) WriteState(ctx context.Context, st State) error {
+func (f *fakeDeps) UpdateState(ctx context.Context, fn func(cur State) (State, bool)) error {
 	f.mu.Lock()
 	f.writeCtxErrs = append(f.writeCtxErrs, ctx.Err())
 	if f.writeStateErr != nil {
@@ -107,12 +107,17 @@ func (f *fakeDeps) WriteState(ctx context.Context, st State) error {
 		f.mu.Unlock()
 		return err
 	}
-	f.state = st
-	f.writeStates = append(f.writeStates, st)
+	next, write := fn(f.state)
+	if !write {
+		f.mu.Unlock()
+		return nil
+	}
+	f.state = next
+	f.writeStates = append(f.writeStates, next)
 	hook := f.writeHook
 	f.mu.Unlock()
 	if hook != nil {
-		hook(st)
+		hook(next)
 	}
 	return nil
 }
@@ -988,4 +993,167 @@ func TestWorker_RunBatchZeroDispatchShutdownRevertsWatermarkForHAFailover(t *tes
 			}
 		})
 	}
+}
+
+func TestWorker_FencedAsyncStateWritesNeverClobberNewerWatermark(t *testing.T) {
+	t.Run("delayed_rollback_does_not_clobber_newer_replica_watermark", func(t *testing.T) {
+		lifeCtx, cancelLife := context.WithCancel(context.Background())
+		defer cancelLife()
+
+		deps := &fakeDeps{
+			settings: Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+			state:    State{LastFiredDate: "2026-12-14", LastStoppedCount: 1},
+			agents:   []store.Agent{{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)}},
+		}
+
+		enteredPop := make(chan struct{})
+		proceedPop := make(chan struct{})
+		var once sync.Once
+
+		worker := NewWorker(deps, func() context.Context { return lifeCtx })
+		worker.beforePopHook = func() {
+			once.Do(func() {
+				close(enteredPop)
+				<-proceedPop
+			})
+		}
+
+		r := NewRunner(deps, worker)
+		r.Now = func() time.Time { return time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC) }
+		r.RunTick(context.Background())
+
+		<-enteredPop
+		// Simulate another HA replica advancing the persisted watermark before
+		// this shutting-down replica gets around to reverting its dropped batch.
+		newerReplicaState := State{
+			LastFiredDate:     "2026-12-15",
+			LastFiredTimezone: "UTC",
+			LastFiredTime:     "17:00",
+			LastFiredAt:       time.Date(2026, 12, 15, 17, 1, 0, 0, time.UTC).Format(time.RFC3339Nano),
+			LastStoppedCount:  7,
+		}
+		deps.mu.Lock()
+		deps.state = newerReplicaState
+		deps.mu.Unlock()
+
+		worker.Halt()
+		close(proceedPop)
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := worker.Wait(waitCtx); err != nil {
+			t.Fatalf("worker.Wait: %v", err)
+		}
+
+		deps.mu.Lock()
+		got := deps.state
+		deps.mu.Unlock()
+		if got != newerReplicaState {
+			t.Fatalf("delayed rollback clobbered newer HA replica watermark: got %+v, want %+v", got, newerReplicaState)
+		}
+	})
+
+	t.Run("slow_day_d_final_count_write_does_not_rewind_day_d_plus_1", func(t *testing.T) {
+		inStop := make(chan struct{})
+		releaseStop := make(chan struct{})
+
+		deps := &fakeDeps{
+			settings: Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+			agents:   []store.Agent{{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)}},
+		}
+		deps.stopFn = func(_ context.Context, a *store.Agent) (StopOutcome, error) {
+			close(inStop)
+			<-releaseStop
+			deps.mu.Lock()
+			deps.stoppedIDs = append(deps.stoppedIDs, a.ID)
+			deps.mu.Unlock()
+			return StopOutcomeStopped, nil
+		}
+
+		worker := NewWorker(deps, context.Background)
+		r := NewRunner(deps, worker)
+		r.Now = func() time.Time { return time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC) }
+		r.RunTick(context.Background())
+
+		<-inStop
+		// While Day D's stop is still finishing, Day D+1 fires on another replica.
+		dayDPlus1 := State{
+			LastFiredDate:     "2026-12-16",
+			LastFiredTimezone: "UTC",
+			LastFiredTime:     "17:00",
+			LastFiredAt:       time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
+			LastStoppedCount:  9,
+		}
+		deps.mu.Lock()
+		deps.state = dayDPlus1
+		deps.mu.Unlock()
+
+		close(releaseStop)
+		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := worker.Wait(waitCtx); err != nil {
+			t.Fatalf("worker.Wait: %v", err)
+		}
+
+		deps.mu.Lock()
+		got := deps.state
+		deps.mu.Unlock()
+		if got != dayDPlus1 {
+			t.Fatalf("slow Day D final-count write rewound Day D+1 watermark: got %+v, want %+v", got, dayDPlus1)
+		}
+	})
+
+	t.Run("zero_dispatch_shutdown_rollback_does_not_clobber_newer_replica_watermark", func(t *testing.T) {
+		lifeCtx, cancelLife := context.WithCancel(context.Background())
+		defer cancelLife()
+
+		deps := &fakeDeps{
+			settings: Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+			state:    State{LastFiredDate: "2026-12-14", LastStoppedCount: 2},
+			agents:   []store.Agent{{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)}},
+		}
+
+		enteredBatch := make(chan struct{})
+		proceedBatch := make(chan struct{})
+		var once sync.Once
+		worker := NewWorker(deps, func() context.Context { return lifeCtx })
+		worker.beforeBatchLoopHook = func() {
+			once.Do(func() {
+				close(enteredBatch)
+				<-proceedBatch
+			})
+		}
+
+		r := NewRunner(deps, worker)
+		r.Now = func() time.Time { return time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC) }
+		r.RunTick(context.Background())
+
+		<-enteredBatch
+		newerReplicaState := State{
+			LastFiredDate:     "2026-12-15",
+			LastFiredTimezone: "UTC",
+			LastFiredTime:     "17:00",
+			LastFiredAt:       time.Date(2026, 12, 15, 17, 2, 0, 0, time.UTC).Format(time.RFC3339Nano),
+			LastStoppedCount:  4,
+		}
+		deps.mu.Lock()
+		deps.state = newerReplicaState
+		deps.mu.Unlock()
+
+		cancelLife()
+		close(proceedBatch)
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := worker.Wait(waitCtx); err != nil {
+			t.Fatalf("worker.Wait: %v", err)
+		}
+
+		deps.mu.Lock()
+		got := deps.state
+		deps.mu.Unlock()
+		if got != newerReplicaState {
+			t.Fatalf("zero-dispatch shutdown rollback clobbered newer HA replica watermark: got %+v, want %+v", got, newerReplicaState)
+		}
+	})
 }

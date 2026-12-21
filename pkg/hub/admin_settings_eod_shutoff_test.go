@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -354,6 +355,27 @@ func TestPutServerConfig_AutoShutoffExperimentGating(t *testing.T) {
 		}`), ops)
 		require.Equal(t, http.StatusOK, echoRR.Code, echoRR.Body.String())
 
+		// Unnormalized stored exempt projects (whitespace, duplicates, empty)
+		// echoed back in normalized form (as GET returns) must not trigger 412.
+		_, err := fakeStore.UpsertHubSetting(context.Background(), "lifecycle", json.RawMessage(`{
+			"auto_shutoff_enabled": true,
+			"auto_shutoff_time": "17:00",
+			"auto_shutoff_timezone": "America/Edmonton",
+			"auto_shutoff_exempt_projects": [" proj-a ", "proj-a", ""]
+		}`), "seed", -1, "seeded")
+		require.NoError(t, err)
+		unnormEchoRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(unnormEchoRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{
+			"server":{"hub":{
+				"stalled_threshold": "7m",
+				"auto_shutoff_enabled": true,
+				"auto_shutoff_time": "17:00",
+				"auto_shutoff_timezone": "America/Edmonton",
+				"auto_shutoff_exempt_projects": ["proj-a"]
+			}}
+		}`), ops)
+		require.Equal(t, http.StatusOK, unnormEchoRR.Code, unnormEchoRR.Body.String())
+
 		// Changing a stored auto_shutoff_* value while experiment is off returns 412.
 		changeRR := httptest.NewRecorder()
 		srv.handlePutServerConfigDB(changeRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
@@ -406,6 +428,37 @@ func TestPutServerConfig_AutoShutoffExperimentGating(t *testing.T) {
 			}}
 		}`)
 		require.Equal(t, http.StatusOK, rrClear.Code, rrClear.Body.String())
+
+		// Unnormalized stored exempt projects in settings.yaml echoed back in
+		// normalized form while experiment is off must not fail with 412.
+		dir := t.TempDir()
+		t.Setenv("HOME", dir)
+		scionDir := filepath.Join(dir, ".scion")
+		require.NoError(t, os.MkdirAll(scionDir, 0o755))
+		settingsYAML := `schema_version: "1"
+server:
+  hub:
+    auto_shutoff_enabled: true
+    auto_shutoff_time: "17:00"
+    auto_shutoff_timezone: "UTC"
+    auto_shutoff_exempt_projects:
+      - " proj-a "
+      - "proj-a"
+      - ""
+`
+		require.NoError(t, os.WriteFile(filepath.Join(scionDir, "settings.yaml"), []byte(settingsYAML), 0o600))
+		srvEcho := &Server{maintenance: NewMaintenanceState(false, "")}
+		rrEcho := httptest.NewRecorder()
+		srvEcho.handlePutServerConfig(rrEcho, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{
+			"server":{"hub":{
+				"stalled_threshold": "8m",
+				"auto_shutoff_enabled": true,
+				"auto_shutoff_time": "17:00",
+				"auto_shutoff_timezone": "UTC",
+				"auto_shutoff_exempt_projects": ["proj-a"]
+			}}
+		}`))
+		require.Equal(t, http.StatusOK, rrEcho.Code, rrEcho.Body.String())
 	})
 }
 

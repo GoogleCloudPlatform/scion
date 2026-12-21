@@ -85,6 +85,14 @@ type State struct {
 	LastSkippedCount  int    `json:"last_skipped_count,omitempty"`
 }
 
+// sameWatermark reports whether a and b identify the same sweep watermark.
+func sameWatermark(a, b State) bool {
+	return a.LastFiredDate == b.LastFiredDate &&
+		a.LastFiredAt == b.LastFiredAt &&
+		a.LastFiredTimezone == b.LastFiredTimezone &&
+		a.LastFiredTime == b.LastFiredTime
+}
+
 // StopOutcome classifies the result of stopping a single agent.
 type StopOutcome string
 
@@ -117,7 +125,7 @@ type Deps interface {
 	ListTargetAgents(ctx context.Context, filter store.AgentFilter) ([]store.Agent, error)
 	DeleteStopNoop(agent *store.Agent) bool
 	ReadState(ctx context.Context) (State, error)
-	WriteState(ctx context.Context, st State) error
+	UpdateState(ctx context.Context, fn func(cur State) (next State, write bool)) error
 	StopAgent(ctx context.Context, agent *store.Agent) (StopOutcome, error)
 	EmitSweepAudit(ctx context.Context, summary SweepSummary)
 }
@@ -354,6 +362,13 @@ func (r *Runner) RunTick(ctx context.Context) {
 		return
 	}
 
+	// Target active agents (running, running intent, or holding an active
+	// idle-suspend claim when lifecycle.idle_suspend is on), matching
+	// handleStopAllAgents. Already-suspended rows are not listed here; if a
+	// listed agent concurrently finishes an auto-waking suspend (idle/stalled)
+	// before StopAgent executes, StopAgent converts it to PhaseStopped, while
+	// non-auto-waking suspends (user/self/budget) are skipped to preserve their
+	// checkpoints.
 	filter := store.AgentFilter{
 		Phase:             string(state.PhaseRunning),
 		OrRunIntent:       string(store.RunIntentRunning),
@@ -397,17 +412,32 @@ func (r *Runner) RunTick(ctx context.Context) {
 	// Persist the once-per-local-day watermark BEFORE handing off or
 	// dispatching any stops so a Hub restart or failover mid-sweep never
 	// causes a second sweep on the same local calendar day (and manually
-	// restarted agents stay running).
+	// restarted agents stay running). Compare-and-swap via UpdateState ensures
+	// concurrent replicas cannot double-fire even without advisory locking.
 	nextState := State{
 		LastFiredDate:     localDay,
 		LastFiredTimezone: cfg.Timezone,
 		LastFiredTime:     cfg.Time,
-		LastFiredAt:       now.Format(time.RFC3339),
+		LastFiredAt:       now.Format(time.RFC3339Nano),
 		LastSkippedCount:  skippedExempt,
 	}
-	if err := r.deps.WriteState(tickCtx, nextState); err != nil {
+	var (
+		priorState   State
+		alreadyFired bool
+	)
+	if err := r.deps.UpdateState(tickCtx, func(cur State) (State, bool) {
+		if cur.LastFiredDate != "" && localDay <= cur.LastFiredDate {
+			alreadyFired = true
+			return cur, false
+		}
+		priorState = cur
+		return nextState, true
+	}); err != nil {
 		log.Error("EOD auto-shutoff: failed to persist daily watermark, aborting tick",
 			"local_day", localDay, "timezone", cfg.Timezone, "error", err)
+		return
+	}
+	if alreadyFired {
 		return
 	}
 
@@ -428,23 +458,23 @@ func (r *Runner) RunTick(ctx context.Context) {
 		return
 	}
 
-	priorState := st
+	priorCopy := priorState
 	req := SweepRequest{
 		State:      nextState,
-		PriorState: &priorState,
+		PriorState: &priorCopy,
 		Summary:    summary,
 		Targets:    targets,
 	}
 	if r.Worker != nil {
 		if !r.Worker.Enqueue(req) && r.Worker.IsStopped() {
-			// Halt() raced between WriteState and Enqueue while this replica
-			// still holds the cluster singleton advisory lock: restore the
-			// prior watermark so a healthy HA replica fires on the next tick.
+			// Halt() raced between watermark commit and Enqueue: restore the
+			// prior watermark conditionally via CAS so a healthy HA replica
+			// fires on the next tick without risking clobbering a newer sweep.
 			log.Warn("EOD auto-shutoff: worker halted before enqueue; reverting daily watermark for HA failover",
-				"local_day", localDay, "prior_date", st.LastFiredDate)
+				"local_day", localDay, "prior_date", priorState.LastFiredDate)
 			revertCtx, cancelRevert := context.WithTimeout(context.WithoutCancel(tickCtx), r.postSweepTimeout())
 			defer cancelRevert()
-			if rerr := r.deps.WriteState(revertCtx, st); rerr != nil {
+			if _, rerr := r.Worker.revertWatermarkIfUnchanged(revertCtx, nextState, priorState); rerr != nil {
 				log.Warn("EOD auto-shutoff: failed to revert daily watermark after worker halt",
 					"local_day", localDay, "error", rerr)
 			}
