@@ -151,12 +151,64 @@ type serverEnvelope struct {
 	ServerContent *serverContentPayload `json:"serverContent,omitempty"`
 	ToolCall      *toolCallPayload      `json:"toolCall,omitempty"`
 	GoAway        *goAwayPayload        `json:"goAway,omitempty"`
+
+	// kind is derived while decoding from which known top-level keys were
+	// present. It never records key names or values.
+	kind voiceproto.EnvelopeKind
+}
+
+// UnmarshalJSON decodes the modelled fields and classifies the envelope by the
+// presence of known top-level keys. Unknown keys only influence the closed
+// "unknown" kind; their names and values are discarded.
+func (e *serverEnvelope) UnmarshalJSON(data []byte) error {
+	type plain serverEnvelope
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*e = serverEnvelope(p)
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(data, &keys) // already validated as decodable above
+	e.kind = classifyEnvelopeKeys(keys)
+	return nil
+}
+
+var knownEnvelopeKeys = map[string]voiceproto.EnvelopeKind{
+	"serverContent":           voiceproto.EnvelopeKindServerContent,
+	"toolCall":                voiceproto.EnvelopeKindToolCall,
+	"toolCallCancellation":    voiceproto.EnvelopeKindToolCallCancellation,
+	"goAway":                  voiceproto.EnvelopeKindGoAway,
+	"usageMetadata":           voiceproto.EnvelopeKindUsageMetadata,
+	"sessionResumptionUpdate": voiceproto.EnvelopeKindSessionResumptionUpdate,
+	"setupComplete":           voiceproto.EnvelopeKindSetupComplete,
+}
+
+func classifyEnvelopeKeys(keys map[string]json.RawMessage) voiceproto.EnvelopeKind {
+	if len(keys) == 0 {
+		return voiceproto.EnvelopeKindEmpty
+	}
+	var kind voiceproto.EnvelopeKind
+	n := 0
+	for k := range keys {
+		if kk, ok := knownEnvelopeKeys[k]; ok {
+			kind = kk
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return voiceproto.EnvelopeKindUnknown
+	case n > 1:
+		return voiceproto.EnvelopeKindMixed
+	}
+	return kind
 }
 
 type serverContentPayload struct {
 	ModelTurn           *wireContent       `json:"modelTurn,omitempty"`
 	TurnComplete        bool               `json:"turnComplete,omitempty"`
 	Interrupted         bool               `json:"interrupted,omitempty"`
+	GenerationComplete  bool               `json:"generationComplete,omitempty"`
 	OutputTranscription *wireTranscription `json:"outputTranscription,omitempty"`
 }
 

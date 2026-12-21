@@ -714,3 +714,56 @@ func TestLogProviderStageError_PlanningDiagnosticsAreContentFree(t *testing.T) {
 		t.Errorf("invalid timeout_source must be omitted: %v", second)
 	}
 }
+
+func TestLogProviderStageError_EnvelopeDiagnosticsAreClosedAndContentFree(t *testing.T) {
+	const raw = "RAW_ENVELOPE_KEY_ZZZ"
+	logs := &syncLogBuffer{}
+	deps := newFakeDeps()
+	deps.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	h := &Handler{deps: deps}
+	ms := int64(12)
+
+	h.logProviderStageError("vs_1", "user_1", 3, &voiceproto.ProviderStageError{
+		Stage: voiceproto.ErrorStagePlanning,
+		Err: &voiceproto.PlanPhaseError{
+			Phase: voiceproto.PlanPhaseLaterRead, Source: voiceproto.TimeoutSourceOpDeadline,
+			Envelope: &voiceproto.EnvelopeDiagnostics{
+				Count: 3, First: voiceproto.EnvelopeKindUsageMetadata, Last: voiceproto.EnvelopeKind(raw),
+				FirstAfterActivityEndMS: &ms, SawModelContent: true,
+			},
+			Err: context.DeadlineExceeded,
+		},
+	})
+	text := logs.String()
+	if strings.Contains(text, raw) {
+		t.Fatalf("unlisted kind leaked:\n%s", text)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &rec); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"envelope_count": float64(3), "first_envelope_kind": "usage_metadata", "last_envelope_kind": "unknown",
+		"first_envelope_ms_after_activity_end": float64(12),
+		"saw_model_content":                    true, "saw_interrupted": false, "saw_generation_complete": false,
+		"phase": "later_read", "stage": "planning",
+	}
+	for k, v := range want {
+		if rec[k] != v {
+			t.Errorf("%s = %v, want %v", k, rec[k], v)
+		}
+	}
+
+	// Omitted when absent.
+	logs2 := &syncLogBuffer{}
+	deps.logger = slog.New(slog.NewJSONHandler(logs2, nil))
+	h.logProviderStageError("vs_1", "user_1", 3, &voiceproto.ProviderStageError{
+		Stage: voiceproto.ErrorStagePlanning,
+		Err:   &voiceproto.PlanPhaseError{Phase: voiceproto.PlanPhaseFirstRead, Envelope: &voiceproto.EnvelopeDiagnostics{}, Err: context.DeadlineExceeded},
+	})
+	for _, k := range []string{"first_envelope_kind", "last_envelope_kind", "first_envelope_ms_after_activity_end"} {
+		if strings.Contains(logs2.String(), k) {
+			t.Errorf("%s should be omitted:\n%s", k, logs2.String())
+		}
+	}
+}

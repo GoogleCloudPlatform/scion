@@ -433,6 +433,55 @@ func (p PlanPhase) Valid() bool {
 	return false
 }
 
+// EnvelopeKind is a closed, content-free classification of one decoded
+// provider envelope, derived only from which known top-level fields were
+// present. Provider key names and values are never carried.
+type EnvelopeKind string
+
+const (
+	EnvelopeKindServerContent           EnvelopeKind = "server_content"
+	EnvelopeKindToolCall                EnvelopeKind = "tool_call"
+	EnvelopeKindToolCallCancellation    EnvelopeKind = "tool_call_cancellation"
+	EnvelopeKindGoAway                  EnvelopeKind = "go_away"
+	EnvelopeKindUsageMetadata           EnvelopeKind = "usage_metadata"
+	EnvelopeKindSessionResumptionUpdate EnvelopeKind = "session_resumption_update"
+	EnvelopeKindSetupComplete           EnvelopeKind = "setup_complete"
+	EnvelopeKindMixed                   EnvelopeKind = "mixed"
+	EnvelopeKindUnknown                 EnvelopeKind = "unknown"
+	EnvelopeKindEmpty                   EnvelopeKind = "empty"
+)
+
+// Valid reports whether k is empty (no envelope) or an allowlisted kind.
+func (k EnvelopeKind) Valid() bool {
+	switch k {
+	case "", EnvelopeKindServerContent, EnvelopeKindToolCall, EnvelopeKindToolCallCancellation,
+		EnvelopeKindGoAway, EnvelopeKindUsageMetadata, EnvelopeKindSessionResumptionUpdate,
+		EnvelopeKindSetupComplete, EnvelopeKindMixed, EnvelopeKindUnknown, EnvelopeKindEmpty:
+		return true
+	}
+	return false
+}
+
+// EnvelopeDiagnostics is content-free telemetry about the envelopes decoded by
+// one PlanUtterance after setupComplete.
+type EnvelopeDiagnostics struct {
+	// Count is the number of decoded envelopes.
+	Count int
+	// First and Last classify the first and last decoded envelope; empty when
+	// Count is zero.
+	First, Last EnvelopeKind
+	// FirstAfterActivityEndMS is the delay from the activityEnd local socket
+	// write completing to decoding the first envelope. Nil when the turn was
+	// text-only or no envelope was decoded. A near-zero value cannot prove the
+	// envelope arrived before the write: it may have been queued earlier.
+	FirstAfterActivityEndMS *int64
+	// SawModelContent, SawInterrupted and SawGenerationComplete are true if ANY
+	// decoded envelope (including mixed ones) carried that signal.
+	SawModelContent       bool
+	SawInterrupted        bool
+	SawGenerationComplete bool
+}
+
 // TimeoutSource is a closed, content-free enum naming what ended a provider
 // I/O operation. The empty value means the failure was not a timeout or cancel.
 type TimeoutSource string
@@ -465,7 +514,10 @@ type PlanPhaseError struct {
 	// DeadlineMS is the effective deadline (milliseconds) of the failing I/O
 	// operation, or 0 when unknown.
 	DeadlineMS int64
-	Err        error
+	// Envelope carries content-free telemetry about provider envelopes decoded
+	// during the failing planning turn. Nil unless a read phase failed.
+	Envelope *EnvelopeDiagnostics
+	Err      error
 }
 
 func (e *PlanPhaseError) Error() string {
