@@ -99,3 +99,15 @@ func (p *PostgresConfigProvider) Save(ctx context.Context, config map[string]str
 		}).
 		Exec(ctx)
 }
+
+// Delete removes the integration_configs row for this integration if present.
+func (p *PostgresConfigProvider) Delete(ctx context.Context) error {
+	_, err := p.client.IntegrationConfig.
+		Delete().
+		Where(integrationconfig.IntegrationEQ(p.integration)).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("delete integration config for %s: %w", p.integration, err)
+	}
+	return nil
+}

@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/pgprovider"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -287,14 +288,13 @@ func TestGetIntegration_MethodNotAllowed(t *testing.T) {
 	createTestUserWithRole(t, s, tid("integ-admin-ma"), "admin-ma@example.com", "admin", store.SystemRoleSuperAdmin)
 
 	admin := NewAuthenticatedUser(tid("integ-admin-ma"), "admin-ma@example.com", "Admin", "admin", "cli")
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/integrations/telegram", nil)
 	req = req.WithContext(integSessionContext(ctx, admin))
 	rr := httptest.NewRecorder()
 	srv.handleAdminIntegrationByName(rr, req)
 
-	// DELETE on a name with no action path (e.g. /integrations/telegram) is
-	// not a supported endpoint. The handler returns 404 "integration endpoint"
-	// via the default case after the empty-action GET-only check.
+	// PUT on a name with no action path (e.g. /integrations/telegram) is
+	// not a supported method (only GET and DELETE are allowed).
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d; body: %s", rr.Code, rr.Body.String())
 	}
@@ -4007,4 +4007,458 @@ func TestUpdateIntegration_ConcurrentDisableReconcilesDisabled(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	assert.False(t, mgr.HasPlugin("broker", "telegram"), "post-update reconcile must unload integration disabled during build")
 	assert.False(t, fanout.HasSpoke("telegram"), "post-update reconcile must remove spoke for integration disabled during build")
+}
+
+// --- Delete / Unregister integration tests (ptone/scion#12042) ---
+
+func TestDeleteIntegration_ManagedFullCleanup(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	brokerBinDir := filepath.Join(scionDir, "plugins", "broker")
+	require.NoError(t, os.MkdirAll(brokerBinDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	binFile := filepath.Join(brokerBinDir, "scion-plugin-telegram")
+	require.NoError(t, os.WriteFile(binFile, []byte("#!/bin/sh\n"), 0o755))
+
+	require.NoError(t, config.AddPluginToSettings("telegram", "~/.scion/scion-telegram.yaml"))
+	require.NoError(t, config.AddPluginToMessageBrokerTypes("telegram"))
+	require.NoError(t, config.AddPluginToSettings("discord", "~/.scion/scion-discord.yaml"))
+	require.NoError(t, config.AddPluginToMessageBrokerTypes("discord"))
+
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{"config_file": "~/.scion/scion-telegram.yaml"}
+	mgr.brokers = map[string]eventbus.EventBus{
+		"telegram": eventbus.NewInProcessEventBus(slog.Default()),
+	}
+
+	fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+		{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+		{Name: "telegram", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+	}, slog.Default())
+	require.True(t, fanout.HasSpoke("telegram"))
+
+	srv, st := testServer(t)
+	srv.pluginManager = mgr
+	srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+	ctx := context.Background()
+	adminID := tid("del-admin")
+	createTestUserWithRole(t, st, adminID, "del-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(adminID, "del-admin@example.com", "Admin", "admin", "cli")
+
+	// Seed Hub-scoped secrets for telegram.
+	require.NoError(t, srv.SetChatIntegrationSecret(ctx, config.SecretTelegramBotToken, "tok-123", "Telegram bot token", adminID))
+	require.NoError(t, srv.SetChatIntegrationSecret(ctx, config.SecretTelegramWebhookKey, "wh-456", "Telegram webhook secret", adminID))
+	require.True(t, srv.HasChatIntegrationSecret(ctx, config.SecretTelegramBotToken))
+
+	// Seed deterministic plugin-telegram runtime broker + HMAC secret.
+	brokerID := uuid.NewSHA1(pluginBrokerNS, []byte("plugin-broker-telegram")).String()
+	require.NoError(t, srv.ensurePluginBroker(ctx, "telegram", brokerID))
+	_, err := st.GetRuntimeBroker(ctx, brokerID)
+	require.NoError(t, err)
+
+	// DELETE /api/v1/admin/integrations/telegram
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, "ok", body["status"])
+	assert.Equal(t, "telegram", body["name"])
+	assert.Equal(t, false, body["self_managed"])
+	assert.Equal(t, false, body["forced"])
+
+	// Runtime unloaded and spoke removed.
+	assert.False(t, mgr.HasPlugin("broker", "telegram"))
+	assert.Equal(t, []string{"telegram"}, mgr.unloadCalls)
+	assert.False(t, fanout.HasSpoke("telegram"))
+
+	// Secrets deleted.
+	assert.False(t, srv.HasChatIntegrationSecret(ctx, config.SecretTelegramBotToken))
+	assert.False(t, srv.HasChatIntegrationSecret(ctx, config.SecretTelegramWebhookKey))
+
+	// Plugin broker row revoked.
+	_, err = st.GetRuntimeBroker(ctx, brokerID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Hub-managed config file and plugin binary removed.
+	_, err = os.Stat(cfgFile)
+	assert.True(t, os.IsNotExist(err), "expected config file removed, got %v", err)
+	_, err = os.Stat(binFile)
+	assert.True(t, os.IsNotExist(err), "expected binary removed, got %v", err)
+
+	// settings.yaml entry and message_broker.types removed while sibling discord preserved.
+	vs, err := config.LoadSingleFileVersioned(scionDir)
+	require.NoError(t, err)
+	_, hasTelegram := vs.Server.Plugins.Broker["telegram"]
+	assert.False(t, hasTelegram)
+	_, hasDiscord := vs.Server.Plugins.Broker["discord"]
+	assert.True(t, hasDiscord)
+	assert.NotContains(t, vs.Server.MessageBroker.Types, "telegram")
+	assert.Contains(t, vs.Server.MessageBroker.Types, "discord")
+
+	// Mutation audit record emitted.
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "integration.delete",
+		TargetType:   "integration",
+		TargetID:     "telegram",
+	})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	assert.Contains(t, audits[0].BeforeSummary, `"force":false`)
+
+	// Second DELETE returns 404.
+	req2 := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req2 = req2.WithContext(integSessionContext(req2.Context(), admin))
+	rr2 := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr2, req2)
+	assert.Equal(t, http.StatusNotFound, rr2.Code)
+}
+
+func TestDeleteIntegration_UnknownNonAdminAndValidation(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpHome, ".scion"), 0o700))
+
+	srv, st := testServer(t)
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{}
+	srv.pluginManager = mgr
+
+	ctx := context.Background()
+	seedRoleDefinitions(ctx, st)
+
+	adminID := tid("del-val-admin")
+	createTestUserWithRole(t, st, adminID, "del-val-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(adminID, "del-val-admin@example.com", "Admin", "admin", "cli")
+
+	memberID := tid("del-val-member")
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID: memberID, Email: "del-val-member@example.com", DisplayName: "Member", Role: "member", Status: "active",
+	}))
+	member := NewAuthenticatedUser(memberID, "del-val-member@example.com", "Member", "member", "cli")
+
+	guarded := srv.guarded("/api/v1/admin/integrations/", srv.handleAdminIntegrationByName)
+
+	// Unauthenticated -> 401.
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	rr := httptest.NewRecorder()
+	guarded(rr, req)
+	assert.Equal(t, http.StatusUnauthorized, rr.Code)
+
+	// Non-admin -> 403.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req = req.WithContext(integSessionContext(req.Context(), member))
+	rr = httptest.NewRecorder()
+	guarded(rr, req)
+	assert.Equal(t, http.StatusForbidden, rr.Code)
+	assert.True(t, mgr.HasPlugin("broker", "telegram"), "non-admin refusal must not remove integration")
+
+	// Unknown integration -> 404.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/nonexistent", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr = httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+
+	// Reserved "available" path -> 405.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/available", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr = httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+
+	// Invalid force query parameter -> 400.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram?force=notabool", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr = httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestDeleteIntegration_Guard409AndForcePreservesChatState(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", "~/.scion/scion-telegram.yaml"))
+	require.NoError(t, config.AddPluginToSettings("slack", "~/.scion/scion-slack.yaml"))
+
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{"config_file": "~/.scion/scion-telegram.yaml"}
+	mgr.plugins["slack"] = map[string]string{"config_file": "~/.scion/scion-slack.yaml"}
+
+	srv, st := testServer(t)
+	srv.pluginManager = mgr
+
+	ctx := context.Background()
+	adminID := tid("del-force-admin")
+	createTestUserWithRole(t, st, adminID, "del-force-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(adminID, "del-force-admin@example.com", "Admin", "admin", "cli")
+
+	projID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{ID: projID, Name: "Force Proj", Slug: "force-proj"}))
+	siblingProjID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{ID: siblingProjID, Name: "Sibling Proj", Slug: "sibling-proj"}))
+
+	// Create 1 active telegram group conversation + 1 message + enabled group chat trigger source,
+	// plus 1 archived telegram conversation (should not count as active),
+	// plus 1 active sibling-surface (discord) conversation + message + enabled group chat trigger source.
+	activeConvID := uuid.NewString()
+	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
+		ID:          activeConvID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "telegram",
+		ExternalRef: "tg-chat-100",
+		DriftState:  "active",
+	}))
+	err := st.CreateMessage(ctx, &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		ConversationID: activeConvID,
+		Sender:         "user:" + adminID,
+		SenderID:       adminID,
+		Recipient:      "group:" + activeConvID,
+		RecipientID:    activeConvID,
+		Msg:            "keep this history readable",
+		Type:           "instruction",
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:    projID,
+		GroupEnabled: true,
+		UpdatedBy:    adminID,
+	}))
+
+	archivedAt := time.Now().UTC()
+	archivedConvID := uuid.NewString()
+	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
+		ID:          archivedConvID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "telegram",
+		ExternalRef: "tg-chat-archived",
+		DriftState:  "active",
+		ArchivedAt:  &archivedAt,
+	}))
+
+	siblingConvID := uuid.NewString()
+	require.NoError(t, st.CreateConversation(ctx, &store.Conversation{
+		ID:          siblingConvID,
+		ProjectID:   &siblingProjID,
+		Kind:        "group",
+		Surface:     "discord",
+		ExternalRef: "discord-chan-200",
+		DriftState:  "active",
+	}))
+	require.NoError(t, st.CreateMessage(ctx, &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      siblingProjID,
+		ConversationID: siblingConvID,
+		Sender:         "user:" + adminID,
+		SenderID:       adminID,
+		Recipient:      "group:" + siblingConvID,
+		RecipientID:    siblingConvID,
+		Msg:            "sibling discord history",
+		Type:           "instruction",
+	}))
+	require.NoError(t, st.UpsertChatTriggerProjectSource(ctx, &store.ChatTriggerProjectSource{
+		ProjectID:    siblingProjID,
+		GroupEnabled: true,
+		UpdatedBy:    adminID,
+	}))
+
+	// Bound state on telegram and discord must NOT block deleting an unrelated
+	// integration (slack) without force.
+	slackReq := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/slack", nil)
+	slackReq = slackReq.WithContext(integSessionContext(slackReq.Context(), admin))
+	slackRR := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(slackRR, slackReq)
+	require.Equal(t, http.StatusOK, slackRR.Code, slackRR.Body.String())
+
+	// Without force -> 409 Conflict describing only telegram's bound state (not discord's).
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeConflict, errResp.Error.Code)
+	assert.Contains(t, errResp.Error.Message, "force=true")
+	assert.Equal(t, float64(1), errResp.Error.Details["active_conversations"])
+	assert.Equal(t, float64(1), errResp.Error.Details["trigger_sources"])
+	assert.Equal(t, true, errResp.Error.Details["force_required"])
+	assert.True(t, mgr.HasPlugin("broker", "telegram"), "409 guard must not unload plugin")
+
+	// With force=true -> 200 OK, integration removed, chat history and chat trigger source preserved.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram?force=true", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr = httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.False(t, mgr.HasPlugin("broker", "telegram"))
+
+	// Bound telegram conversation, message, and chat trigger project source are preserved readable.
+	gotConv, err := st.GetConversation(ctx, activeConvID)
+	require.NoError(t, err)
+	assert.Equal(t, "telegram", gotConv.Surface)
+	msgs, err := st.ListMessages(ctx, store.MessageFilter{ConversationID: activeConvID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs.Items, 1)
+	assert.Equal(t, "keep this history readable", msgs.Items[0].Msg)
+	gotSource, err := st.GetChatTriggerProjectSource(ctx, projID)
+	require.NoError(t, err)
+	assert.True(t, gotSource.GroupEnabled)
+
+	// Sibling-surface (discord) conversation, message, and chat trigger project source survive untouched.
+	gotSiblingConv, err := st.GetConversation(ctx, siblingConvID)
+	require.NoError(t, err)
+	assert.Equal(t, "discord", gotSiblingConv.Surface)
+	siblingMsgs, err := st.ListMessages(ctx, store.MessageFilter{ConversationID: siblingConvID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, siblingMsgs.Items, 1)
+	assert.Equal(t, "sibling discord history", siblingMsgs.Items[0].Msg)
+	gotSiblingSource, err := st.GetChatTriggerProjectSource(ctx, siblingProjID)
+	require.NoError(t, err)
+	assert.True(t, gotSiblingSource.GroupEnabled)
+
+	// Audit record notes force=true.
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "integration.delete",
+		TargetType:   "integration",
+		TargetID:     "telegram",
+	})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	assert.Contains(t, audits[0].BeforeSummary, `"force":true`)
+}
+
+func TestDeleteIntegration_SelfManagedUnregister(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	adminCfgFile := filepath.Join(scionDir, "scion-chat-app-admin.yaml")
+	bootstrapCfgFile := filepath.Join(scionDir, "scion-chat-app.yaml")
+	require.NoError(t, os.WriteFile(adminCfgFile, []byte("project_id: p1\n"), 0o600))
+	require.NoError(t, os.WriteFile(bootstrapCfgFile, []byte("hub_endpoint: http://localhost:8080\n"), 0o600))
+	require.NoError(t, config.AddSelfManagedPluginWithBrokerType(config.SelfManagedPluginEntry{
+		Name:       "chat-app",
+		Address:    "localhost:9090",
+		ConfigFile: "~/.scion/scion-chat-app-admin.yaml",
+	}))
+
+	mgr := newMockIntegrationManager()
+	mgr.plugins["chat-app"] = map[string]string{"config_file": "~/.scion/scion-chat-app-admin.yaml"}
+	mgr.selfManaged["chat-app"] = true
+
+	srv, st := testServer(t)
+	srv.pluginManager = mgr
+
+	ctx := context.Background()
+	adminID := tid("del-sm-admin")
+	createTestUserWithRole(t, st, adminID, "del-sm-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(adminID, "del-sm-admin@example.com", "Admin", "admin", "cli")
+
+	require.NoError(t, srv.SetChatIntegrationSecret(ctx, config.SecretGChatSigningKey, "gchat-key", "Google Chat signing key", adminID))
+	brokerID := uuid.NewSHA1(pluginBrokerNS, []byte("plugin-broker-chat-app")).String()
+	require.NoError(t, srv.ensurePluginBroker(ctx, "chat-app", brokerID))
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/chat-app", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	assert.Equal(t, true, body["self_managed"])
+
+	// Hub-managed admin config removed, operator bootstrap config preserved.
+	_, err := os.Stat(adminCfgFile)
+	assert.True(t, os.IsNotExist(err), "expected admin config removed")
+	_, err = os.Stat(bootstrapCfgFile)
+	assert.NoError(t, err, "operator bootstrap config must be preserved")
+
+	// Secret and broker row revoked.
+	assert.False(t, srv.HasChatIntegrationSecret(ctx, config.SecretGChatSigningKey))
+	_, err = st.GetRuntimeBroker(ctx, brokerID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Audit record uses integration.unregister.
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: "integration.unregister",
+		TargetType:   "integration",
+		TargetID:     "chat-app",
+	})
+	require.NoError(t, err)
+	require.Len(t, audits, 1)
+}
+
+func TestDeleteIntegration_PartialFailureIsRetrySafe(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0o700))
+
+	cfgFile := filepath.Join(scionDir, "scion-telegram.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("inbound_mode: polling\n"), 0o600))
+	require.NoError(t, config.AddPluginToSettings("telegram", "~/.scion/scion-telegram.yaml"))
+
+	srv, st, hook, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{Store: inner, Fault: f}
+	})
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{"config_file": "~/.scion/scion-telegram.yaml"}
+	srv.pluginManager = mgr
+
+	ctx := context.Background()
+	adminID := tid("del-retry-admin")
+	createTestUserWithRole(t, st, adminID, "del-retry-admin@example.com", "admin", store.SystemRoleSuperAdmin)
+	admin := NewAuthenticatedUser(adminID, "del-retry-admin@example.com", "Admin", "admin", "cli")
+
+	require.NoError(t, srv.SetChatIntegrationSecret(ctx, config.SecretTelegramBotToken, "tok-retry", "Telegram bot token", adminID))
+
+	// Inject failure on DeleteSecret: DELETE must fail with 500, leave
+	// settings.yaml intact so retrying DELETE succeeds.
+	hook.OnDeleteSecret = func(_ context.Context, _, _, _ string) error {
+		return errors.New("injected secret store failure")
+	}
+	fault.Arm()
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req = req.WithContext(integSessionContext(req.Context(), admin))
+	rr := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr, req)
+
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "retrying DELETE")
+	assert.NotNil(t, installedPluginSettingsEntry("telegram"), "settings.yaml entry must remain until cleanup finishes")
+
+	// Clear fault and retry DELETE: must succeed and complete cleanup.
+	hook.OnDeleteSecret = nil
+	req2 := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	req2 = req2.WithContext(integSessionContext(req2.Context(), admin))
+	rr2 := httptest.NewRecorder()
+	srv.handleAdminIntegrationByName(rr2, req2)
+
+	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
+	assert.Nil(t, installedPluginSettingsEntry("telegram"))
+	assert.False(t, srv.HasChatIntegrationSecret(ctx, config.SecretTelegramBotToken))
+	_, err := os.Stat(cfgFile)
+	assert.True(t, os.IsNotExist(err))
 }

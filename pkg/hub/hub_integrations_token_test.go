@@ -140,6 +140,31 @@ func TestIntegrationInstall_SessionOnlyForTokens(t *testing.T) {
 	require.NotEqual(t, http.StatusForbidden, rec.Code, rec.Body.String())
 }
 
+// TestIntegrationDelete_SessionOnlyForTokens requires removing/unregistering
+// an integration to be session-only (HOST_OPERATIONS): a super-admin's hub
+// token holding every integration selector is refused with 403 HOST_OPERATIONS,
+// while an interactive session is not refused with session-only.
+func TestIntegrationDelete_SessionOnlyForTokens(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpHome, ".scion"), 0o700))
+
+	srv, s := testServer(t)
+	mgr := newMockIntegrationManager()
+	mgr.plugins["telegram"] = map[string]string{}
+	srv.pluginManager = mgr
+	super := hubConfigTokenUser(t, s, "hit-del-super", store.SystemRoleSuperAdmin)
+	key := mintHubConfigToken(t, srv, super, hubBoundary(), "hub_integrations:read", "hub_integrations:update")
+
+	rec := doRequestWithToken(t, srv, key, http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	requireSessionOnlyRefusal(t, rec, authzop.ReasonHostOperations, "DELETE /api/v1/admin/integrations/telegram")
+	require.True(t, mgr.HasPlugin("broker", "telegram"), "token refusal must not unload plugin")
+
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/admin/integrations/telegram", nil)
+	requireNoSessionOnlyRefusal(t, rec)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
 // TestGitHubAppConfigUpdate_SessionOnlyForTokens requires the GitHub App
 // configuration update to be session-only (CREDENTIAL_MANAGEMENT), while
 // the same token manages installations on hub_github_app:update.

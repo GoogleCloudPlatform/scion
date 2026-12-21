@@ -871,3 +871,86 @@ func TestLoadPluginConfigFile_PreservesExistingStoredDBPath(t *testing.T) {
 		t.Errorf("db_path = %q, want %q", got["db_path"], "~/.scion/scion-teams.db")
 	}
 }
+
+func TestRemovePluginFromSettings_RemovesBrokerEntryAndMessageBrokerType(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	if err := os.MkdirAll(scionDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	if err := AddPluginToSettings("telegram", "~/.scion/scion-telegram.yaml"); err != nil {
+		t.Fatalf("AddPluginToSettings(telegram): %v", err)
+	}
+	if err := AddPluginToSettings("discord", "~/.scion/scion-discord.yaml"); err != nil {
+		t.Fatalf("AddPluginToSettings(discord): %v", err)
+	}
+	if err := AddPluginToMessageBrokerTypes("telegram"); err != nil {
+		t.Fatalf("AddPluginToMessageBrokerTypes(telegram): %v", err)
+	}
+	if err := AddPluginToMessageBrokerTypes("discord"); err != nil {
+		t.Fatalf("AddPluginToMessageBrokerTypes(discord): %v", err)
+	}
+
+	if err := RemovePluginFromSettings("telegram"); err != nil {
+		t.Fatalf("RemovePluginFromSettings(telegram): %v", err)
+	}
+
+	vs, err := LoadSingleFileVersioned(scionDir)
+	if err != nil {
+		t.Fatalf("LoadSingleFileVersioned: %v", err)
+	}
+	if _, exists := vs.Server.Plugins.Broker["telegram"]; exists {
+		t.Error("expected telegram to be removed from server.plugins.broker")
+	}
+	if _, exists := vs.Server.Plugins.Broker["discord"]; !exists {
+		t.Error("expected discord to be preserved in server.plugins.broker")
+	}
+	for _, typ := range vs.Server.MessageBroker.Types {
+		if typ == "telegram" {
+			t.Errorf("expected telegram to be stripped from server.message_broker.types, got %v", vs.Server.MessageBroker.Types)
+		}
+	}
+	foundDiscord := false
+	for _, typ := range vs.Server.MessageBroker.Types {
+		if typ == "discord" {
+			foundDiscord = true
+		}
+	}
+	if !foundDiscord {
+		t.Errorf("expected discord to remain in server.message_broker.types, got %v", vs.Server.MessageBroker.Types)
+	}
+}
+
+func TestRemovePluginFromSettings_IdempotentWhenMissing(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	scionDir := filepath.Join(tmpHome, ".scion")
+	if err := os.MkdirAll(scionDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	// Missing settings.yaml should succeed without creating the file.
+	if err := RemovePluginFromSettings("telegram"); err != nil {
+		t.Fatalf("RemovePluginFromSettings on missing file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(scionDir, "settings.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected settings.yaml not to be created, stat err = %v", err)
+	}
+
+	// Removing an absent plugin from an existing settings.yaml should be a no-op.
+	if err := AddPluginToSettings("discord", "~/.scion/scion-discord.yaml"); err != nil {
+		t.Fatalf("AddPluginToSettings(discord): %v", err)
+	}
+	if err := RemovePluginFromSettings("telegram"); err != nil {
+		t.Fatalf("RemovePluginFromSettings(absent): %v", err)
+	}
+	vs, err := LoadSingleFileVersioned(scionDir)
+	if err != nil {
+		t.Fatalf("LoadSingleFileVersioned: %v", err)
+	}
+	if _, exists := vs.Server.Plugins.Broker["discord"]; !exists {
+		t.Error("expected discord to remain intact")
+	}
+}

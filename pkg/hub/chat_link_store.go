@@ -221,3 +221,20 @@ func (s *ChatLinkStore) PurgeExpired(ctx context.Context) error {
 		Exec(ctx)
 	return err
 }
+
+// DeletePendingByProvider removes all pending link codes for a given provider.
+// Used when an integration is removed or unregistered so stale pending codes
+// cannot be redeemed afterward.
+func (s *ChatLinkStore) DeletePendingByProvider(ctx context.Context, provider chatlinkcode.Provider) (int, error) {
+	n, err := s.client.ChatLinkCode.
+		Delete().
+		Where(
+			chatlinkcode.ProviderEQ(provider),
+			chatlinkcode.StatusEQ(chatlinkcode.StatusPending),
+		).
+		Exec(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("chat link delete pending for %s: %w", provider, err)
+	}
+	return n, nil
+}

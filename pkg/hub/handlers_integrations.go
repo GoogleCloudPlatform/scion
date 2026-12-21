@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/pgprovider"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/chatlinkcode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
@@ -274,9 +275,12 @@ func (s *Server) handleAdminIntegrationByName(w http.ResponseWriter, r *http.Req
 
 	// Inline authorization for write operations — the route guard only
 	// checks the read permission. Writes need hub.integrations.update.
+	// Install, starting an update, and deleting/unregistering an integration
+	// modify host files or hub-scoped credentials/secrets, so they also
+	// require an interactive session (HOST_OPERATIONS).
 	switch r.Method {
 	case http.MethodPut, http.MethodPost, http.MethodDelete:
-		if action == "install" || action == "update" {
+		if action == "install" || action == "update" || (action == "" && r.Method == http.MethodDelete) {
 			if _, ok := s.requireSessionCredentialFor(w, r.Context(), authzop.ReasonHostOperations); !ok {
 				return
 			}
@@ -292,18 +296,25 @@ func (s *Server) handleAdminIntegrationByName(w http.ResponseWriter, r *http.Req
 	}
 
 	// Special-case: "available" as a name with no action is the available-integrations list.
-	if name == "available" && action == "" && r.Method == http.MethodGet {
+	if name == "available" && action == "" {
+		if r.Method != http.MethodGet {
+			MethodNotAllowed(w, http.MethodGet)
+			return
+		}
 		s.handleListAvailableIntegrations(w, r)
 		return
 	}
 
 	switch action {
 	case "":
-		if r.Method != http.MethodGet {
-			MethodNotAllowed(w, http.MethodGet)
-			return
+		switch r.Method {
+		case http.MethodGet:
+			s.handleGetIntegration(w, r, name)
+		case http.MethodDelete:
+			handleDeleteIntegration(s, w, r, name)
+		default:
+			MethodNotAllowed(w, http.MethodGet, http.MethodDelete)
 		}
-		s.handleGetIntegration(w, r, name)
 	case "config":
 		if r.Method != http.MethodPut {
 			MethodNotAllowed(w, http.MethodPut)
@@ -2542,6 +2553,391 @@ func handleEnableIntegration(s *Server, w http.ResponseWriter, r *http.Request, 
 		resp["warnings"] = warnings
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+type boundIntegrationState struct {
+	ActiveConversations int
+	TriggerSources      int
+}
+
+func integrationSurface(name string, entry *config.V1PluginEntry) string {
+	if kp := lookupKnownPlugin(name); kp != nil && kp.Platform != "" {
+		return kp.Platform
+	}
+	if entry != nil && entry.Surface != "" {
+		return entry.Surface
+	}
+	return name
+}
+
+func isExternalConversationSurface(surface string) bool {
+	switch surface {
+	case "discord", "slack", "telegram", "gchat", "teams":
+		return true
+	default:
+		return false
+	}
+}
+
+func chatLinkProviderForPlugin(name string) (chatlinkcode.Provider, bool) {
+	switch name {
+	case "telegram":
+		return chatlinkcode.ProviderTelegram, true
+	case "discord":
+		return chatlinkcode.ProviderDiscord, true
+	case "teams":
+		return chatlinkcode.ProviderTeams, true
+	case "slack":
+		return chatlinkcode.ProviderSlack, true
+	default:
+		return "", false
+	}
+}
+
+// countBoundIntegrationState counts active Hub conversations and enabled
+// project-level chat trigger sources associated with an external chat surface.
+// Active conversations are non-deleted, non-archived rows with
+// drift_state == "active" (or empty). Trigger sources count distinct projects
+// that have an active conversation on this surface whose kind (group/direct)
+// is enabled in chat_trigger_project_sources.
+func countBoundIntegrationState(ctx context.Context, s *Server, surface string) (boundIntegrationState, error) {
+	var state boundIntegrationState
+	if s.store == nil || !isExternalConversationSurface(surface) {
+		return state, nil
+	}
+
+	projectSources := make(map[string]*store.ChatTriggerProjectSource)
+	boundTriggerProjects := make(map[string]struct{})
+
+	opts := store.ListOptions{Limit: 200, SkipTotalCount: true}
+	for {
+		page, err := s.store.ListConversations(ctx, store.ConversationFilter{
+			Surface:  surface,
+			Archived: store.ArchivedInclude,
+		}, opts)
+		if err != nil {
+			return state, err
+		}
+		for i := range page.Items {
+			conv := &page.Items[i]
+			isActive := conv.ArchivedAt == nil && (conv.DriftState == "" || conv.DriftState == "active")
+			if !isActive {
+				continue
+			}
+			state.ActiveConversations++
+			if conv.ProjectID == nil || *conv.ProjectID == "" {
+				continue
+			}
+			projID := *conv.ProjectID
+			if _, alreadyCounted := boundTriggerProjects[projID]; alreadyCounted {
+				continue
+			}
+			src, cached := projectSources[projID]
+			if !cached {
+				var sErr error
+				src, sErr = s.store.GetChatTriggerProjectSource(ctx, projID)
+				if sErr != nil {
+					if errors.Is(sErr, store.ErrNotFound) {
+						projectSources[projID] = nil
+						continue
+					}
+					return state, sErr
+				}
+				projectSources[projID] = src
+			}
+			if src == nil {
+				continue
+			}
+			if (conv.Kind == "group" && src.GroupEnabled) || (conv.Kind == "direct" && src.DirectEnabled) {
+				boundTriggerProjects[projID] = struct{}{}
+			}
+		}
+		if page.NextCursor == "" || page.NextCursor == opts.Cursor {
+			break
+		}
+		opts.Cursor = page.NextCursor
+	}
+	state.TriggerSources = len(boundTriggerProjects)
+	return state, nil
+}
+
+// deletePluginBrokerRow revokes the deterministic plugin-<name> runtime broker
+// row and its associated broker_secrets HMAC key if it belongs to this plugin.
+func deletePluginBrokerRow(ctx context.Context, s *Server, name string) (bool, error) {
+	if s.store == nil {
+		return false, nil
+	}
+	brokerID := uuid.NewSHA1(pluginBrokerNS, []byte("plugin-broker-"+name)).String()
+	existing, err := s.store.GetRuntimeBroker(ctx, brokerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if existing.Labels[pluginBrokerLabel] != name {
+		slog.WarnContext(ctx, "Refusing to delete non-plugin broker row at deterministic plugin broker ID",
+			"plugin", name, "brokerId", brokerID)
+		return false, nil
+	}
+	if err := s.store.DeleteRuntimeBroker(ctx, brokerID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// removeIntegrationRegularFile deletes a single regular file directly inside
+// dirPath using scionfs (refusing symlinks, reparse points, and directories).
+// Returns (false, nil) if the directory or file does not exist.
+func removeIntegrationRegularFile(dirPath, fileName string) (bool, error) {
+	dir, err := scionfs.Open(dirPath, scionfs.Options{
+		Policy: scionfs.PolicyPrivateState,
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+
+	if err := dir.RemoveRegularFile(fileName); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// handleDeleteIntegration handles DELETE /api/v1/admin/integrations/{name}.
+//
+// It removes (or unregisters, for self-managed integrations) an installed chat
+// integration: stops/unloads the plugin and removes its FanOut spoke, deletes
+// Hub-scoped integration secrets, revokes the plugin-<name> broker/HMAC row,
+// evicts pending chat_link_codes, deletes HA integration_configs if Postgres,
+// removes Hub-managed host files (config file and ~/.scion/plugins/broker
+// binary, never $PATH binaries or self-managed bootstrap configs), and removes
+// the settings.yaml + message_broker.types entries last so any partial failure
+// remains retryable via DELETE.
+//
+// If active Hub conversations or enabled project chat trigger sources exist
+// for the integration's surface and ?force=true is not set, it returns
+// 409 Conflict describing the bound state. With ?force=true, the integration is
+// removed while preserving bound conversations, messages, and chat trigger
+// project source configuration.
+func handleDeleteIntegration(s *Server, w http.ResponseWriter, r *http.Request, name string) {
+	if !plugin.IsValidPluginName(name) {
+		NotFound(w, "integration")
+		return
+	}
+
+	force := false
+	if rawForce := strings.TrimSpace(r.URL.Query().Get("force")); rawForce != "" {
+		parsed, err := strconv.ParseBool(rawForce)
+		if err != nil {
+			ValidationError(w, "invalid force query parameter: must be a boolean", map[string]interface{}{
+				"field": "force",
+			})
+			return
+		}
+		force = parsed
+	}
+
+	s.mu.RLock()
+	mgr := s.pluginManager
+	s.mu.RUnlock()
+
+	defer lockIntegrationLifecycle(name)()
+
+	pluginsDir, pluginsDirErr := plugin.DefaultPluginsDir()
+	loaded := mgr != nil && mgr.HasPlugin(plugin.PluginTypeBroker, name)
+	entry := installedPluginSettingsEntry(name)
+	hasBinary := pluginsDirErr == nil && hasValidPluginBinary(pluginsDir, name)
+
+	if !loaded && entry == nil && !hasBinary {
+		NotFound(w, "integration")
+		return
+	}
+
+	mu := acquirePluginBuildLock(name)
+	if mu == nil {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			"a build is already in progress for this integration", nil)
+		return
+	}
+	defer releasePluginBuildLock(name)
+
+	kp := lookupKnownPlugin(name)
+	selfManaged := (kp != nil && kp.SelfManaged) ||
+		(entry != nil && (entry.SelfManaged || entry.Mode == "self-managed")) ||
+		(mgr != nil && mgr.IsSelfManaged(plugin.PluginTypeBroker, name))
+	surface := integrationSurface(name, entry)
+
+	ctx := r.Context()
+	bound, err := countBoundIntegrationState(ctx, s, surface)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to check bound chat state before removing integration",
+			"plugin", name, "surface", surface, "error", err)
+		InternalError(w)
+		return
+	}
+
+	if (bound.ActiveConversations > 0 || bound.TriggerSources > 0) && !force {
+		writeError(w, http.StatusConflict, ErrCodeConflict,
+			fmt.Sprintf("Integration %q has active bound chat state (%d active conversation(s), %d chat trigger source(s)); pass ?force=true to remove the integration while preserving chat history and chat trigger sources",
+				name, bound.ActiveConversations, bound.TriggerSources),
+			map[string]interface{}{
+				"integration":          name,
+				"surface":              surface,
+				"active_conversations": bound.ActiveConversations,
+				"trigger_sources":      bound.TriggerSources,
+				"force_required":       true,
+			})
+		return
+	}
+
+	// Step 1: Stop and unload runtime + FanOut spoke first so no live plugin
+	// process continues authenticating or writing config during cleanup.
+	removeBrokerSpoke(s, name)
+	if mgr != nil {
+		if err := mgr.UnloadPlugin(plugin.PluginTypeBroker, name); err != nil {
+			slog.ErrorContext(ctx, "Failed to unload integration during removal", "plugin", name, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to stop and unload integration; the integration remains registered so retrying DELETE will complete cleanup", nil)
+			return
+		}
+	}
+	removeBrokerSpoke(s, name)
+
+	// Step 2: Revoke Hub-scoped secrets, broker HMAC identity, pending link
+	// codes, and HA Postgres config rows (all idempotent).
+	secretsDeleted, err := deleteChatIntegrationSecrets(ctx, s, name)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to delete integration secrets during removal", "plugin", name, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to delete integration secrets; the integration remains registered so retrying DELETE will complete cleanup", nil)
+		return
+	}
+
+	brokerRevoked, err := deletePluginBrokerRow(ctx, s, name)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to revoke plugin broker identity during removal", "plugin", name, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to revoke integration broker credentials; the integration remains registered so retrying DELETE will complete cleanup", nil)
+		return
+	}
+
+	if provider, ok := chatLinkProviderForPlugin(name); ok && s.entClient != nil {
+		if _, err := NewChatLinkStore(s.entClient).DeletePendingByProvider(ctx, provider); err != nil {
+			slog.ErrorContext(ctx, "Failed to evict pending chat link codes during removal", "plugin", name, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to clear pending chat link codes; the integration remains registered so retrying DELETE will complete cleanup", nil)
+			return
+		}
+	}
+
+	if s.IsPostgres() && s.entClient != nil {
+		if err := pgprovider.NewPostgresConfigProvider(s.entClient, name).Delete(ctx); err != nil {
+			slog.ErrorContext(ctx, "Failed to delete HA integration config row during removal", "plugin", name, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to delete integration database configuration; the integration remains registered so retrying DELETE will complete cleanup", nil)
+			return
+		}
+	}
+
+	// Step 3: Remove Hub-managed host files before removing settings.yaml so
+	// an unreferenced binary in ~/.scion/plugins/broker cannot be
+	// auto-discovered on restart if binary deletion fails.
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to resolve global config directory during removal", "plugin", name, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to resolve Hub configuration directory; retrying DELETE will complete cleanup", nil)
+		return
+	}
+
+	configFileName := "scion-" + name + ".yaml"
+	if selfManaged {
+		// Preserve operator-managed bootstrap config (~/.scion/scion-<name>.yaml);
+		// remove only the Hub-managed flat admin config.
+		configFileName = "scion-" + name + "-admin.yaml"
+	}
+	configRemoved, err := removeIntegrationRegularFile(globalDir, configFileName)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to remove integration config file", "plugin", name, "file", configFileName, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to remove Hub-managed integration config file; the integration remains registered so retrying DELETE will complete cleanup", nil)
+		return
+	}
+
+	binaryRemoved := false
+	if !selfManaged && pluginsDirErr == nil && pluginsDir != "" {
+		brokerBinDir := filepath.Join(pluginsDir, plugin.PluginTypeBroker)
+		binaryFileName := plugin.PluginBinaryPrefix + name
+		binaryRemoved, err = removeIntegrationRegularFile(brokerBinDir, binaryFileName)
+		if err != nil {
+			slog.ErrorContext(ctx, "Failed to remove Hub-managed plugin binary", "plugin", name, "file", binaryFileName, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to remove Hub-managed plugin binary; the integration remains registered so retrying DELETE will complete cleanup", nil)
+			return
+		}
+	}
+
+	// Step 4: Remove settings.yaml and message_broker.types entries last so
+	// any earlier failure leaves the integration discoverable and retryable.
+	if err := config.RemovePluginFromSettings(name); err != nil {
+		slog.ErrorContext(ctx, "Failed to remove integration from settings.yaml", "plugin", name, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+			"Failed to remove integration from settings.yaml; retrying DELETE will complete cleanup", nil)
+		return
+	}
+
+	mutationType := "integration.delete"
+	if selfManaged {
+		mutationType = "integration.unregister"
+	}
+	beforeSummary, _ := json.Marshal(map[string]any{
+		"name":                 name,
+		"self_managed":         selfManaged,
+		"force":                force,
+		"active_conversations": bound.ActiveConversations,
+		"trigger_sources":      bound.TriggerSources,
+		"secrets_deleted":      secretsDeleted,
+		"broker_revoked":       brokerRevoked,
+		"config_removed":       configRemoved,
+		"binary_removed":       binaryRemoved,
+	})
+	s.emitMutationAuditSync(ctx, &store.MutationAuditRecord{
+		MutationType:  mutationType,
+		TargetType:    "integration",
+		TargetID:      name,
+		BeforeSummary: string(beforeSummary),
+	})
+
+	slog.InfoContext(ctx, "Removed integration",
+		"plugin", name,
+		"self_managed", selfManaged,
+		"force", force,
+		"secrets_deleted", secretsDeleted,
+		"broker_revoked", brokerRevoked,
+		"config_removed", configRemoved,
+		"binary_removed", binaryRemoved,
+	)
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":       "ok",
+		"name":         name,
+		"self_managed": selfManaged,
+		"forced":       force,
+		"preserved": map[string]int{
+			"active_conversations": bound.ActiveConversations,
+			"trigger_sources":      bound.TriggerSources,
+		},
+	})
 }
 
 // requirePostgres is a feature gate for Mode 3 (HA) endpoints that require
