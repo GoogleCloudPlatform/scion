@@ -820,3 +820,45 @@ func TestInvalidDispatcherAndProviderOutputReturnsErrorsWithoutPanic(t *testing.
 		}
 	})
 }
+
+func TestReturnCatchupCueAckIsAcceptedQuietly(t *testing.T) {
+	ctx := context.Background()
+	sess, _, _, ep := newConnectedSimSession(t, newFakeClock())
+	send := func(p PresenceState) {
+		t.Helper()
+		if err := sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ep, Presence: p,
+		}); err != nil {
+			t.Fatalf("presence %s: %v", p, err)
+		}
+	}
+	send(PresenceAway)
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "between", Sender: "build-red", Project: "red", Summary: "Update", FrameCount: 8,
+	}); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	send(PresenceActive)
+	var cue *PlaybackStartMessage
+	for _, m := range sess.OutboundMessages() {
+		if ps, ok := m.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCue {
+			cp := ps
+			cue = &cp
+		}
+	}
+	if cue == nil {
+		t.Fatal("no return cue emitted")
+	}
+	sess.DrainOutbound()
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ep, PlaybackID: cue.PlaybackID,
+		Generation: cue.Generation, Seq: 0, Status: PlaybackAckCompleted, CreditGrant: 1,
+	}); err != nil {
+		t.Fatalf("cue ack: %v", err)
+	}
+	for _, m := range sess.OutboundMessages() {
+		if _, ok := m.(SessionErrorMessage); ok {
+			t.Fatalf("unexpected session.error after cue ack: %+v", m)
+		}
+	}
+}
