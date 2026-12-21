@@ -78,18 +78,17 @@ func (a *Adapter) tagPlanPhase(ctx context.Context, phase voiceproto.PlanPhase, 
 		DeadlineMS: a.lastOpDeadline.Milliseconds(),
 		Err:        err,
 	}
+	// Source is derived from the error itself; ctx only decides whether a
+	// timeout came from the parent or the adapter's own operation deadline.
 	var netErr net.Error
+	isDeadline := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 	switch {
-	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled):
 		pe.Source = voiceproto.TimeoutSourceParentCanceled
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case isDeadline && (a.lastOpFromCtx || errors.Is(ctx.Err(), context.DeadlineExceeded)):
 		pe.Source = voiceproto.TimeoutSourceParentDeadline
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+	case isDeadline:
 		pe.Source = voiceproto.TimeoutSourceOpDeadline
-		if a.lastOpFromCtx {
-			// The operation deadline was clamped to an earlier parent deadline.
-			pe.Source = voiceproto.TimeoutSourceParentDeadline
-		}
 	}
 	return pe
 }

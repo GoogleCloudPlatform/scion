@@ -501,8 +501,6 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	headers := http.Header{}
 	headers.Set("x-goog-api-key", secret)
 
-	dialDeadline, dialFromCtx := a.effectiveDeadline(ctx)
-	a.lastOpDeadline, a.lastOpFromCtx = time.Until(dialDeadline), dialFromCtx
 	dialCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
 	defer cancel()
 
@@ -639,6 +637,8 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	headers := http.Header{}
 	headers.Set("x-goog-api-key", secret)
 
+	dialDeadline, dialFromCtx := a.effectiveDeadline(ctx)
+	a.lastOpDeadline, a.lastOpFromCtx = time.Until(dialDeadline), dialFromCtx
 	dialCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
 	defer cancel()
 

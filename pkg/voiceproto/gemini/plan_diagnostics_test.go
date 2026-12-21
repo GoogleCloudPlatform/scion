@@ -143,7 +143,7 @@ func TestPlanUtterance_PhaseDiagnostics(t *testing.T) {
 		assertNoLeak(t, pe)
 	})
 
-	t.Run("setup_close_error_keeps_code_only", func(t *testing.T) {
+	t.Run("setup_close_error_typed_chain_keeps_code_only", func(t *testing.T) {
 		url := diagServer(t, func(conn *websocket.Conn) {
 			var f map[string]any
 			_ = conn.ReadJSON(&f)
@@ -203,6 +203,23 @@ func TestPlanUtterance_PhaseDiagnostics(t *testing.T) {
 		}
 		assertOpDeadline(t, pe)
 		assertNoLeak(t, pe)
+	})
+
+	t.Run("text_write_stall", func(t *testing.T) {
+		url := diagServer(t, func(conn *websocket.Conn) {
+			if answerSetup(conn) {
+				time.Sleep(5 * time.Second) // stop reading so the write blocks
+			}
+		})
+		a := newDiagAdapter(t, url)
+		_, err := a.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			RequestID: "r1", Transcript: strings.Repeat("x", 64<<20),
+		})
+		pe := planPhaseOf(t, err)
+		if pe.Phase != voiceproto.PlanPhaseTextWrite {
+			t.Fatalf("Phase = %q, want text_write (err=%v)", pe.Phase, err)
+		}
+		assertOpDeadline(t, pe)
 	})
 
 	t.Run("first_read_stall", func(t *testing.T) {
@@ -278,4 +295,31 @@ func TestPlanUtterance_PhaseDiagnostics(t *testing.T) {
 			t.Fatalf("phase/source = %q/%q, want first_read/parent_canceled", pe.Phase, pe.Source)
 		}
 	})
+}
+
+// Planning diagnostics state is guarded by turnMu; concurrent isolated
+// synthesis (delayed replies) must not touch it. Run under -race.
+func TestPlanUtterance_ConcurrentSynthesisDoesNotRaceDiagnostics(t *testing.T) {
+	url := diagServer(t, func(conn *websocket.Conn) {
+		if answerSetup(conn) {
+			drain(conn, nil)
+		}
+	})
+	a := newDiagAdapter(t, url)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 5 {
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+			_, _ = a.SynthesizeSpeech(ctx, "ref", "hello", voiceproto.DefaultAudioFormat(), 1)
+			cancel()
+		}
+	}()
+	for range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, err := a.PlanUtterance(ctx, voiceproto.UtteranceRequest{RequestID: "r", AudioPCM16: shortAudio()})
+		cancel()
+		_ = planPhaseOf(t, err)
+	}
+	<-done
 }
