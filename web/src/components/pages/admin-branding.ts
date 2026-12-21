@@ -2368,10 +2368,13 @@ export class ScionPageAdminBranding extends LitElement {
         return;
       }
       const key = this.effectiveHarnessIconKey();
-      const existingBytes =
-        key && this.draft.harness_icons[key]
-          ? (parseDataUriInfo(this.draft.harness_icons[key])?.decodedBytes ?? 0)
-          : 0;
+      const existingDataUrl =
+        key && Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key)
+          ? this.draft.harness_icons[key]
+          : undefined;
+      const existingBytes = existingDataUrl
+        ? (parseDataUriInfo(existingDataUrl)?.decodedBytes ?? 0)
+        : 0;
       const otherBytes = totalDataUriBytes(this.draft) - existingBytes;
       if (otherBytes + storedBytes > MAX_BRAND_TOTAL_BYTES) {
         const remaining = Math.max(0, MAX_BRAND_TOTAL_BYTES - otherBytes);
@@ -2400,11 +2403,12 @@ export class ScionPageAdminBranding extends LitElement {
       return;
     }
     const existingKeys = Object.keys(this.draft.harness_icons);
-    if (!(key in this.draft.harness_icons) && existingKeys.length >= MAX_BRAND_HARNESS_ICONS) {
+    const hasExisting = Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key);
+    if (!hasExisting && existingKeys.length >= MAX_BRAND_HARNESS_ICONS) {
       this.harnessIconDialogError = `Cannot exceed ${MAX_BRAND_HARNESS_ICONS} custom harness icons.`;
       return;
     }
-    const existingBytes = this.draft.harness_icons[key]
+    const existingBytes = hasExisting
       ? (parseDataUriInfo(this.draft.harness_icons[key])?.decodedBytes ?? 0)
       : 0;
     const newBytes =
@@ -2429,7 +2433,7 @@ export class ScionPageAdminBranding extends LitElement {
   }
 
   private removeHarnessIcon(key: string): void {
-    if (!(key in this.draft.harness_icons)) return;
+    if (!Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key)) return;
     const next = { ...this.draft.harness_icons };
     delete next[key];
     this.draft = { ...this.draft, harness_icons: next };
@@ -3938,13 +3942,18 @@ export class ScionPageAdminBranding extends LitElement {
                   return html`
                     <div class="harness-icon-row" data-harness-icon-row=${key}>
                       <div class="harness-icon-row-main">
-                        <img
-                          class="harness-icon-preview"
-                          src=${dataUrl}
-                          width="24"
-                          height="24"
-                          alt=${harnessDisplayName(key)}
-                        />
+                        ${info
+                          ? html`
+                              <img
+                                class="harness-icon-preview"
+                                src=${dataUrl}
+                                width="24"
+                                height="24"
+                                referrerpolicy="no-referrer"
+                                alt=${harnessDisplayName(key)}
+                              />
+                            `
+                          : nothing}
                         <div class="harness-icon-meta">
                           <span class="harness-icon-label">${harnessDisplayName(key)}</span>
                           <span class="harness-icon-sub">
@@ -4050,13 +4059,14 @@ export class ScionPageAdminBranding extends LitElement {
               <sl-icon slot="prefix" name="upload"></sl-icon>
               Upload image
             </sl-button>
-            ${this.harnessIconDialogDataUrl
+            ${this.harnessIconDialogDataUrl && parseDataUriInfo(this.harnessIconDialogDataUrl)
               ? html`
                   <img
                     class="harness-icon-dialog-preview"
                     src=${this.harnessIconDialogDataUrl}
                     width="32"
                     height="32"
+                    referrerpolicy="no-referrer"
                     alt="Uploaded harness icon preview"
                   />
                   <span class="hint">

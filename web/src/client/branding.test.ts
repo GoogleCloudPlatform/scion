@@ -421,6 +421,10 @@ describe('branding state & runtime DOM sync', () => {
     expect(getCustomHarnessIconUrl('CLAUDE')).toBe('/brand/harness/claude?v=12345678');
     expect(getCustomHarnessIconUrl('../bad')).toBeUndefined();
     expect(getCustomHarnessIconUrl('evil')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('constructor')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('toString')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('valueOf')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('__proto__')).toBeUndefined();
 
     // Refresh from GET /api/v1/settings/public (which omits harnessIcons) with preserveHarnessIcons: true.
     applyBranding(

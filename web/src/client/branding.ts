@@ -64,7 +64,9 @@ export function getCustomHarnessIconUrl(harness: string | undefined): string | u
   if (!harness || !currentHarnessIcons) return undefined;
   const key = harness.trim().toLowerCase();
   if (!BRAND_HARNESS_KEY_RE.test(key)) return undefined;
-  return currentHarnessIcons[key];
+  return Object.prototype.hasOwnProperty.call(currentHarnessIcons, key)
+    ? currentHarnessIcons[key]
+    : undefined;
 }
 
 /**

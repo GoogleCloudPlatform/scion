@@ -1547,6 +1547,7 @@ describe('scion-page-admin-branding', () => {
     expect(row).not.toBeNull();
     const img = row?.querySelector('img');
     expect(img?.getAttribute('src')).toBe(normalizedUrl);
+    expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(row?.querySelector('svg')).toBeNull();
 
     // Save sends harness_icons in PUT /api/v1/admin/server-config.
