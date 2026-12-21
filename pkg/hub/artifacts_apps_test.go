@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
@@ -815,4 +816,148 @@ func TestRevalidateDeferredAppViewer_HardenedUATAndCredentialKinds(t *testing.T)
 			assert.False(t, allowed, "case %s must fail closed", tc.name)
 		})
 	}
+}
+
+func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ArtifactsApps: true,
+		experiments.IdleSuspend:   true,
+	})
+	disp := &wakeTrackingDispatcher{}
+	srv.SetDispatcher(disp)
+	t.Cleanup(func() { srv.autoWakeWork.wg.Wait() })
+
+	projectID := uuid.NewString()
+	brokerID := uuid.NewString()
+	viewerID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "app-wake-proj",
+		Slug: "app-wake-proj-" + projectID[:8],
+	}))
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Name:   "App Wake Broker",
+		Slug:   "app-wake-broker-" + brokerID[:8],
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			ArtifactAppReferenceV1: true,
+		},
+	}))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   brokerID,
+		BrokerName: "App Wake Broker",
+		Status:     store.BrokerStatusOnline,
+	}))
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          viewerID,
+		Email:       "app-viewer-" + viewerID[:8] + "@example.com",
+		DisplayName: "App Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}))
+	appRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-wake-viewer-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: appRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      viewerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        viewerID,
+	})
+	require.NoError(t, err)
+
+	viewerIdent := NewAuthenticatedUser(viewerID, "app-viewer@example.com", "App Viewer", store.UserRoleMember, "session")
+	viewerCtx := contextWithIdentity(ctx, viewerIdent)
+	appHost := newArtifactAppHost(srv)
+
+	makeOwner := func(slug, phase string, reason state.SuspendReason) *store.Agent {
+		ag := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       projectID,
+			RuntimeBrokerID: brokerID,
+			Phase:           phase,
+			SuspendReason:   string(reason),
+		}
+		require.NoError(t, st.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	// 1. Running owner -> available.
+	runningOwner := makeOwner("running-owner", string(state.PhaseRunning), "")
+	loadRes, err := appHost.CheckViewerCanInvoke(viewerCtx, projectID, runningOwner.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityAvailable, loadRes.OwnerAvailability)
+
+	// 2. User-suspended owner -> suspended on load, 503 on invoke, never wakes.
+	userSusp := makeOwner("user-susp-owner", string(state.PhaseSuspended), state.SuspendReasonUser)
+	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, userSusp.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilitySuspended, loadRes.OwnerAvailability)
+	_, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, userSusp.ID, true)
+	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
+	appHost.NotifyAppRequestAdmitted(userSusp.ID)
+	srv.autoWakeWork.wg.Wait()
+	assert.Equal(t, 0, disp.startedCount(userSusp.ID), "user-suspended owner must never auto-wake")
+
+	// 3. Stopped owner -> unavailable on load, 503 on invoke, never wakes.
+	stoppedOwner := makeOwner("stopped-owner", string(state.PhaseStopped), "")
+	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, stoppedOwner.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityUnavailable, loadRes.OwnerAvailability)
+	_, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, stoppedOwner.ID, true)
+	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
+	appHost.NotifyAppRequestAdmitted(stoppedOwner.ID)
+	srv.autoWakeWork.wg.Wait()
+	assert.Equal(t, 0, disp.startedCount(stoppedOwner.ID), "stopped owner must never auto-wake")
+
+	// 4. Idle-suspended owner under lifecycle.idle_suspend -> auto_wake on load,
+	// admitted on invoke without lifecycle permission, woken on NotifyAppRequestAdmitted.
+	idleSusp := makeOwner("idle-susp-owner", string(state.PhaseSuspended), state.SuspendReasonIdle)
+	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, idleSusp.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityAutoWake, loadRes.OwnerAvailability)
+	_, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, idleSusp.ID, true)
+	require.NoError(t, err, "idle-suspended owner should be admitted for auto-wake")
+	appHost.NotifyAppRequestAdmitted(idleSusp.ID)
+	require.Eventually(t, func() bool {
+		return disp.startedCount(idleSusp.ID) == 1
+	}, 5*time.Second, 20*time.Millisecond, "idle-suspended owner should be auto-woken")
+
+	// 5. Stalled-suspended owner under lifecycle.idle_suspend -> auto_wake + wakes.
+	stalledSusp := makeOwner("stalled-susp-owner", string(state.PhaseSuspended), state.SuspendReasonStalled)
+	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, stalledSusp.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityAutoWake, loadRes.OwnerAvailability)
+	_, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, stalledSusp.ID, true)
+	require.NoError(t, err, "stalled-suspended owner should be admitted for auto-wake")
+	appHost.NotifyAppRequestAdmitted(stalledSusp.ID)
+	require.Eventually(t, func() bool {
+		return disp.startedCount(stalledSusp.ID) == 1
+	}, 5*time.Second, 20*time.Millisecond, "stalled-suspended owner should be auto-woken")
+
+	// 6. Idle-suspended owner when lifecycle.idle_suspend is OFF -> suspended + 503, no wake.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ArtifactsApps: true,
+		experiments.IdleSuspend:   false,
+	})
+	idleSuspOff := makeOwner("idle-susp-off-owner", string(state.PhaseSuspended), state.SuspendReasonIdle)
+	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, idleSuspOff.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilitySuspended, loadRes.OwnerAvailability)
+	_, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, idleSuspOff.ID, true)
+	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
+	appHost.NotifyAppRequestAdmitted(idleSuspOff.ID)
+	srv.autoWakeWork.wg.Wait()
+	assert.Equal(t, 0, disp.startedCount(idleSuspOff.ID), "idle-suspended owner must not wake when lifecycle.idle_suspend is off")
 }

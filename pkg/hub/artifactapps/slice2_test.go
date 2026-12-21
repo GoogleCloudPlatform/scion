@@ -255,6 +255,74 @@ func TestHandleDeliverAppReference_DuplicateInFlightAndUnknownRPC(t *testing.T) 
 	}
 }
 
+func TestBrokerTransport_AutoWakingDefersWithoutPermanentFailure(t *testing.T) {
+	ctx := context.Background()
+	autoWaking := true
+	tr := NewBrokerTransport(BrokerTransportDeps{
+		PrepareAppDispatch: func(context.Context, string, string) (store.PrepareAppDispatchResult, error) {
+			return store.PrepareAppDispatchResult{
+				AgentID:    "agent-1",
+				ProjectID:  "proj-1",
+				Running:    false,
+				Ready:      false,
+				HoldReason: "not_running",
+			}, nil
+		},
+		GetAgent: func(context.Context, string) (*store.Agent, error) {
+			return &store.Agent{ID: "agent-1", ProjectID: "proj-1", Phase: "suspended"}, nil
+		},
+		GetBroker: func(context.Context, string) (*store.RuntimeBroker, error) {
+			return &store.RuntimeBroker{ID: "broker-1", Capabilities: &store.BrokerCapabilities{ArtifactAppReferenceV1: true}}, nil
+		},
+		IsAutoWaking: func(context.Context, string) bool { return autoWaking },
+	})
+
+	// While a background auto-wake is in flight, ResolveTarget reports
+	// Running=true, Held=true so the dispatcher defers without charging an
+	// attempt or failing with agent_unavailable.
+	p, err := tr.ResolveTarget(ctx, "proj-1", "agent-1")
+	if err != nil {
+		t.Fatalf("ResolveTarget error: %v", err)
+	}
+	if !p.Running || !p.Held {
+		t.Fatalf("while auto-waking: got Running=%v Held=%v, want Running=true Held=true", p.Running, p.Held)
+	}
+
+	outcome, err := tr.DispatchReference(ctx, AppReferenceDelivery{
+		V: 1, ProjectID: "proj-1", AgentID: "agent-1", RunID: "run-1",
+		ArtifactID: "art-1", RequestID: "req-1", DeliveryID: "del-1", LeaseID: "lease-1",
+		ExpiresAt: time.Now().UTC().Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("DispatchReference error: %v", err)
+	}
+	if outcome.Kind != DeliveryDeferred {
+		t.Fatalf("while auto-waking: DispatchReference outcome = %q, want deferred", outcome.Kind)
+	}
+
+	// Once auto-wake is no longer active (e.g. wake failed or user-suspended),
+	// ResolveTarget reports Running=false and DispatchReference fails permanently.
+	autoWaking = false
+	p, err = tr.ResolveTarget(ctx, "proj-1", "agent-1")
+	if err != nil {
+		t.Fatalf("ResolveTarget error: %v", err)
+	}
+	if p.Running {
+		t.Fatalf("without auto-wake: got Running=true, want false")
+	}
+	outcome, err = tr.DispatchReference(ctx, AppReferenceDelivery{
+		V: 1, ProjectID: "proj-1", AgentID: "agent-1", RunID: "run-1",
+		ArtifactID: "art-1", RequestID: "req-1", DeliveryID: "del-1", LeaseID: "lease-1",
+		ExpiresAt: time.Now().UTC().Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("DispatchReference error: %v", err)
+	}
+	if outcome.Kind != DeliveryPermanentFailure || outcome.ErrorCode != artifacts.AppErrorAgentUnavailable {
+		t.Fatalf("without auto-wake: outcome = %+v, want permanent_failure/agent_unavailable", outcome)
+	}
+}
+
 func TestBrokerTransport_CapabilityNegotiationAndShellRefusal(t *testing.T) {
 	ctx := context.Background()
 	brokerCaps := &store.BrokerCapabilities{ArtifactAppReferenceV1: false}

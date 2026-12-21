@@ -22,7 +22,7 @@ import {
   resetServerFlagStateForTests,
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
-import { validateAndNormalizeAppInput } from '../../client/artifacts-app.js';
+import { safeAppErrorMessage, validateAndNormalizeAppInput } from '../../client/artifacts-app.js';
 import { APP_BRIDGE_PROTOCOL } from './app-bridge.js';
 import {
   AUTO_CONFIRM_BURST_LIMIT,
@@ -738,6 +738,93 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     });
 
     ctrl.destroy();
+  });
+
+  it('maps agent_unavailable to a specific safe error message', () => {
+    const msg = safeAppErrorMessage('agent_unavailable');
+    expect(msg).not.toBe(safeAppErrorMessage('unknown_code'));
+    expect(msg).toContain('unavailable');
+  });
+
+  it('surfaces ownerAvailability from POST /app/load and renders upfront unavailable notice in scion-app-panel', async () => {
+    for (const availability of ['suspended', 'unavailable'] as const) {
+      globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+        const url = reqUrl(input);
+        if (url.endsWith('/app/load')) {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Forecast Agent',
+              ownerAvailability: availability,
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-avail',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      }) as unknown as typeof fetch;
+
+      let snap: ArtifactAppStateSnapshot | null = null;
+      const ctrl = new ArtifactAppController((s) => {
+        snap = s;
+      });
+      const mock = makeMockIframe();
+      await ctrl.mount(mock.iframe, {
+        artifactId: 'art-1',
+        seq: 1,
+        isCurrentVersion: true,
+        allowedFiles: ['index.html'],
+      });
+      expect(snap!.ownerAvailability).toBe(availability);
+      expect(snap!.panelOpen).toBe(true);
+
+      const panel = document.createElement('scion-app-panel') as ScionAppPanel;
+      panel.artifactId = 'art-1';
+      panel.viewedSeq = 1;
+      panel.isCurrentVersion = true;
+      panel.ownerDisplayName = snap!.ownerDisplayName;
+      panel.ownerAvailability = snap!.ownerAvailability;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      const notice = panel.shadowRoot?.querySelector('[data-app-owner-unavailable]');
+      expect(notice).not.toBeNull();
+      expect(notice?.getAttribute('data-owner-availability')).toBe(availability);
+      if (availability === 'suspended') {
+        expect(notice?.textContent).toContain('Forecast Agent is suspended');
+      } else {
+        expect(notice?.textContent).toContain('Forecast Agent is currently unavailable');
+      }
+
+      panel.remove();
+      ctrl.destroy();
+    }
+
+    // Available and auto_wake owners do not render the unavailable warning notice.
+    const autoWakePanel = document.createElement('scion-app-panel') as ScionAppPanel;
+    autoWakePanel.artifactId = 'art-1';
+    autoWakePanel.viewedSeq = 1;
+    autoWakePanel.isCurrentVersion = true;
+    autoWakePanel.ownerDisplayName = 'Forecast Agent';
+    autoWakePanel.ownerAvailability = 'auto_wake';
+    autoWakePanel.polling = true;
+    autoWakePanel.activeRequest = {
+      id: 'req-wake',
+      seq: 1,
+      action: 'explainVariance',
+      state: 'queued',
+      revision: 1,
+      createdAt: new Date().toISOString(),
+      deadline: new Date(Date.now() + 300_000).toISOString(),
+    };
+    document.body.appendChild(autoWakePanel);
+    await autoWakePanel.updateComplete;
+
+    expect(autoWakePanel.shadowRoot?.querySelector('[data-app-owner-unavailable]')).toBeNull();
+    expect(autoWakePanel.shadowRoot?.textContent).toContain('Waking Forecast Agent…');
+    autoWakePanel.remove();
   });
 });
 

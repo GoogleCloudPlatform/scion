@@ -43,6 +43,7 @@ import {
   waitArtifactAppRequest,
   type AppActionContract,
   type AppLoadResponse,
+  type AppOwnerAvailability,
   type AppViewerRequestProjection,
 } from '../../client/artifacts-app.js';
 import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
@@ -126,6 +127,7 @@ export interface ArtifactAppStateSnapshot {
   appVersionDetected: boolean;
   appEnabled: boolean;
   ownerDisplayName: string;
+  ownerAvailability: AppOwnerAvailability | '';
   actions: AppActionContract[];
   bridgeReady: boolean;
   bridgeTimedOut: boolean;
@@ -172,6 +174,7 @@ export class ArtifactAppController {
   private appVersionDetected = false;
   private appEnabled = false;
   private ownerDisplayName = '';
+  private ownerAvailability: AppOwnerAvailability | '' = '';
   private actions: AppActionContract[] = [];
   // Kept strictly in trusted memory; never sent to frame JS, URLs, or logs.
   private binding = '';
@@ -223,6 +226,7 @@ export class ArtifactAppController {
       appVersionDetected: this.appVersionDetected,
       appEnabled: this.appEnabled,
       ownerDisplayName: this.ownerDisplayName,
+      ownerAvailability: this.ownerAvailability,
       actions: this.actions,
       bridgeReady: this.bridgeReady,
       bridgeTimedOut: this.bridgeTimedOut,
@@ -563,6 +567,7 @@ export class ArtifactAppController {
     this.appVersionDetected = false;
     this.appEnabled = false;
     this.ownerDisplayName = '';
+    this.ownerAvailability = '';
     this.actions = [];
     this.binding = '';
     this.bindingExpiresAtMs = 0;
@@ -761,6 +766,7 @@ export class ArtifactAppController {
     if (this.mountId !== mountId || this.generation !== gen) return;
     const prevDigest = this.manifestDigest;
     this.ownerDisplayName = res.ownerDisplayName ?? '';
+    this.ownerAvailability = res.ownerAvailability ?? '';
     this.manifestDigest = res.digest ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
     this.appEnabled = Boolean(

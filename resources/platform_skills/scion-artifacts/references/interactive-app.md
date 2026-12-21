@@ -145,6 +145,8 @@ The Shell sends five `scion.app.v1` message `type` values:
 | `failed` | Matches `propose` | `{"reason": "<stable_code>"}` | Validation, rate-limit, availability, or execution failure. Contains only a safe stable reason code — never raw agent errors or secrets. |
 | `completed` | Matches `propose` | `{}` | Owning agent finished responding. **No `"result"` payload is sent to the iframe**: private answers render as plain text in trusted Scion chrome only and are never exposed to frame JavaScript. |
 
+Owner lifecycle: when `lifecycle.idle_suspend` is enabled, Hub-managed `idle`/`stalled` suspensions auto-wake on action invocation; `user`-suspended or stopped owners are never woken, surface an unavailable notice in trusted chrome, and fail invocation with `agent_temporarily_unavailable` (or `agent_unavailable` if an already-queued request cannot be delivered).
+
 ### 6. Multiplexing flat `scion.review.v1` messages
 
 When `"review"` is offered in bootstrap and included in `ready.payload.channels`,

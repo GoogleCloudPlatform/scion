@@ -49,10 +49,28 @@ var (
 	ErrAppForbidden = errors.New("viewer may not invoke owning agent")
 )
 
+const (
+	// AppOwnerAvailabilityAvailable indicates the owning agent is running and
+	// ready to accept interactive app requests.
+	AppOwnerAvailabilityAvailable = "available"
+	// AppOwnerAvailabilityAutoWake indicates the owning agent is suspended by
+	// Hub idle/stalled suspension (or waking from it) and will auto-wake when
+	// an action is invoked.
+	AppOwnerAvailabilityAutoWake = "auto_wake"
+	// AppOwnerAvailabilitySuspended indicates the owning agent is suspended
+	// without auto-wake (for example user-suspended or held) and must be
+	// manually resumed before actions can run.
+	AppOwnerAvailabilitySuspended = "suspended"
+	// AppOwnerAvailabilityUnavailable indicates the owning agent is stopped,
+	// deleted, in error, or otherwise unable to serve interactive app actions.
+	AppOwnerAvailabilityUnavailable = "unavailable"
+)
+
 // AppViewerCheckResult carries non-secret metadata returned by
 // AppHost.CheckViewerCanInvoke.
 type AppViewerCheckResult struct {
-	OwnerDisplayName string
+	OwnerDisplayName  string
+	OwnerAvailability string
 }
 
 // AppHost provides Hub-owned interactive app authorization, policy, signing,
@@ -67,7 +85,9 @@ type AppHost interface {
 	// CheckViewerCanInvoke checks ordinary viewer-to-owner message authorization
 	// (authorizeAgentMessage with isSystemPlane=false) and project membership.
 	// When requireRunning is true, returns ErrAppAgentTemporarilyUnavailable if
-	// the owning agent is stopped or lacks compatible runtime capability (never wakes).
+	// the owning agent is stopped/user-suspended or lacks compatible runtime
+	// capability; Hub-managed idle/stalled suspensions under lifecycle.idle_suspend
+	// are admitted and woken asynchronously via NotifyAppRequestAdmitted.
 	CheckViewerCanInvoke(ctx context.Context, projectID, ownerAgentID string, requireRunning bool) (AppViewerCheckResult, error)
 
 	// EvaluateAppInputPolicy evaluates project message policies (H2
@@ -162,13 +182,14 @@ func (s *Service) appFeatureEnabled(ctx context.Context) bool {
 // --- DTOs ---
 
 type appLoadResponse struct {
-	Seq              int                 `json:"seq"`
-	OwnerDisplayName string              `json:"ownerDisplayName,omitempty"`
-	Digest           string              `json:"digest,omitempty"`
-	Actions          []AppActionContract `json:"actions"`
-	Enabled          bool                `json:"enabled"`
-	Binding          string              `json:"binding,omitempty"`
-	ExpiresAt        string              `json:"expiresAt,omitempty"`
+	Seq               int                 `json:"seq"`
+	OwnerDisplayName  string              `json:"ownerDisplayName,omitempty"`
+	OwnerAvailability string              `json:"ownerAvailability,omitempty"`
+	Digest            string              `json:"digest,omitempty"`
+	Actions           []AppActionContract `json:"actions"`
+	Enabled           bool                `json:"enabled"`
+	Binding           string              `json:"binding,omitempty"`
+	ExpiresAt         string              `json:"expiresAt,omitempty"`
 }
 
 type appCreateRequestResponse struct {
@@ -422,10 +443,11 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	appVer, err := b.store.GetAppVersion(ctx, a.ID, targetSeq)
 	if errors.Is(err, ErrNotFound) || (err == nil && (appVer.DisabledAt != nil || targetSeq != a.CurrentSeq || appVer.OwnerAgentID != a.OwnerRef || appVer.ProjectID != a.ScopeRef)) {
 		writeJSON(w, http.StatusOK, appLoadResponse{
-			Seq:              targetSeq,
-			OwnerDisplayName: checkRes.OwnerDisplayName,
-			Actions:          []AppActionContract{},
-			Enabled:          false,
+			Seq:               targetSeq,
+			OwnerDisplayName:  checkRes.OwnerDisplayName,
+			OwnerAvailability: checkRes.OwnerAvailability,
+			Actions:           []AppActionContract{},
+			Enabled:           false,
 		})
 		return
 	}
@@ -460,13 +482,14 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	}
 
 	writeJSON(w, http.StatusOK, appLoadResponse{
-		Seq:              appVer.Seq,
-		OwnerDisplayName: checkRes.OwnerDisplayName,
-		Digest:           appVer.ManifestDigest,
-		Actions:          contract.Actions,
-		Enabled:          true,
-		Binding:          binding,
-		ExpiresAt:        exp.UTC().Format(time.RFC3339),
+		Seq:               appVer.Seq,
+		OwnerDisplayName:  checkRes.OwnerDisplayName,
+		OwnerAvailability: checkRes.OwnerAvailability,
+		Digest:            appVer.ManifestDigest,
+		Actions:           contract.Actions,
+		Enabled:           true,
+		Binding:           binding,
+		ExpiresAt:         exp.UTC().Format(time.RFC3339),
 	})
 }
 

@@ -5782,6 +5782,7 @@ export class ScionPageArtifactDetail extends LitElement {
               .viewedSeq=${v.seq}
               .isCurrentVersion=${v.seq === this.data!.artifact.currentSeq}
               .ownerDisplayName=${this.appState.ownerDisplayName}
+              .ownerAvailability=${this.appState.ownerAvailability}
               .actions=${this.appState.actions}
               .appEnabled=${this.appState.appEnabled}
               .bridgeReady=${this.appState.bridgeReady}
