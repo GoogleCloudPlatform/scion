@@ -375,14 +375,14 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		a.resetConnLocked()
 	}
 
-	safeText, overridden := EnforceReceiptInvariant(receipt, rawText)
-	if overridden {
+	safeText, invReason := EnforceReceiptInvariantReason(receipt, rawText)
+	if invReason != "" {
 		a.stateMu.Lock()
 		a.stats.InvariantOverrides++
 		a.stateMu.Unlock()
 		// Discard non-compliant provider audio; SynthesizeSpeech will either
 		// use CanonicalSynthesizer for safeText or return ErrSpeechUnavailable.
-		a.markMissingAudio(receipt.RequestID, ErrReceiptInvariantSuppressed)
+		a.markMissingAudio(receipt.RequestID, &ReceiptInvariantError{Reason: invReason})
 		return voiceproto.SpokenResponse{
 			Text:       safeText,
 			FrameCount: 1,

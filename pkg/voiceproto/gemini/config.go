@@ -115,6 +115,18 @@ var (
 	ErrReceiptInvariantSuppressed = fmt.Errorf("%w: provider audio suppressed by receipt invariant", ErrSpeechUnavailable)
 )
 
+// ReceiptInvariantError wraps ErrReceiptInvariantSuppressed with a closed,
+// content-free Reason. It carries no transcript text or labels.
+type ReceiptInvariantError struct {
+	Reason InvariantReason
+}
+
+func (e *ReceiptInvariantError) Error() string {
+	return fmt.Sprintf("%s (reason=%s)", ErrReceiptInvariantSuppressed.Error(), e.Reason)
+}
+
+func (e *ReceiptInvariantError) Unwrap() error { return ErrReceiptInvariantSuppressed }
+
 // CredentialLookup resolves a server-side Gemini API credential at connect time.
 // Callers in the Hub should inject a server-side secret store lookup or
 // EnvCredentialLookup; credentials must never originate from clients.

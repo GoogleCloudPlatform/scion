@@ -492,7 +492,13 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 		cause     ProviderErrorCause
 		respond   func(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error)
 		synthFail error
+		reason    string
 	}{
+		{
+			name: "invariant_suppressed_with_reason", stage: voiceproto.ErrorStageSpeechSynthesis, cause: ProviderCauseInvariantSuppressed,
+			synthFail: fmt.Errorf("%s: %w", raw, &gemini.ReceiptInvariantError{Reason: gemini.InvariantReasonLabelSeparatorMismatch}),
+			reason:    "label_separator_mismatch",
+		},
 		{
 			name: "audio_missing", stage: voiceproto.ErrorStageSpeechSynthesis, cause: ProviderCauseAudioMissing,
 			synthFail: fmt.Errorf("%s: %w", raw, gemini.ErrReceiptAudioMissing),
@@ -622,6 +628,9 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 			if matches[0]["stage"] != string(tc.stage) || matches[0]["cause"] != string(tc.cause) {
 				t.Fatalf("log = %#v, want stage=%s cause=%s", matches[0], tc.stage, tc.cause)
 			}
+			if got, _ := matches[0]["invariant_reason"].(string); got != tc.reason {
+				t.Fatalf("invariant_reason = %q, want %q", got, tc.reason)
+			}
 			if strings.Contains(logs.String(), raw) {
 				t.Fatalf("Hub logs leaked provider text:\n%s", logs.String())
 			}
@@ -637,4 +646,13 @@ type countingDiagnosticDispatcher struct {
 func (d *countingDiagnosticDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	d.calls.Add(1)
 	return d.stubDiagnosticDispatcher.Dispatch(ctx, req)
+}
+
+func TestSanitizeInvariantReason(t *testing.T) {
+	if got := sanitizeInvariantReason(gemini.InvariantReasonProjectMismatch); got != "project_mismatch" {
+		t.Fatalf("got %q", got)
+	}
+	if got := sanitizeInvariantReason("Sent to alice in project secret"); got != "unknown" {
+		t.Fatalf("unlisted reason must collapse to unknown, got %q", got)
+	}
 }
