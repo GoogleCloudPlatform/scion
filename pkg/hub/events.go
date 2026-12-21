@@ -306,6 +306,12 @@ type AgentStatusEvent struct {
 	// Forced is true when this status event records a forced manual suspend
 	// that overrode an active never-suspend policy.
 	Forced bool `json:"forced,omitempty"`
+	// SuppressIdleSuspendStopped is true when this status event records an
+	// intermediate stopped phase during a Hub-initiated idle auto-suspend of an
+	// agent whose pre-stop activity was completed or idle. NotificationDispatcher
+	// skips STOPPED notifications for such events while SSE and lifecycle hooks
+	// still observe the phase transition.
+	SuppressIdleSuspendStopped bool `json:"suppressIdleSuspendStopped,omitempty"`
 }
 
 // AgentCreatedEvent is published when an agent is created.
@@ -1231,12 +1237,56 @@ func agentStatusVisiblyChanged(before, after *store.Agent) bool {
 	return errA != nil || errB != nil || !bytes.Equal(a, b)
 }
 
+type suppressIdleSuspendStoppedKey struct{}
+
+// withSuppressIdleSuspendStopped marks a PublishAgentStatus call as an
+// intermediate stopped-phase event during a Hub-initiated idle auto-suspend of
+// an agent whose pre-stop activity was completed or idle.
+func withSuppressIdleSuspendStopped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, suppressIdleSuspendStoppedKey{}, true)
+}
+
+func suppressIdleSuspendStoppedFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressIdleSuspendStoppedKey{}).(bool)
+	return v
+}
+
+// shouldSuppressIdleSuspendStoppedNotification reports whether a status write's
+// resulting AgentStatusEvent represents an intermediate PhaseStopped report
+// during a Hub-initiated idle auto-suspend of a completed or idle agent.
+//
+// Because UpdateAgentStatus clears ActivityIdle to "" when writing PhaseStopped,
+// the decision uses the locked row's pre-write activity and claim state captured
+// in store.AgentStatusResult rather than re-reading the post-write row. Follow-up
+// reports on an already-stopped row (e.g. a broker heartbeat backfilling exit
+// metadata after the container's own stopped report already cleared idle) are
+// also suppressed while the idle auto-suspend claim remains active.
+func shouldSuppressIdleSuspendStoppedNotification(res store.AgentStatusResult, agent *store.Agent) bool {
+	if agent == nil || !strings.EqualFold(agent.Phase, string(state.PhaseStopped)) {
+		return false
+	}
+	if !res.IdleSuspendClaimActive || res.AutoSuspendClaimReason != state.SuspendReasonIdle {
+		return false
+	}
+	if strings.EqualFold(res.PriorActivity, string(state.ActivityCompleted)) ||
+		strings.EqualFold(res.PriorActivity, string(state.ActivityIdle)) {
+		return true
+	}
+	return strings.EqualFold(res.PriorPhase, string(state.PhaseStopped)) && res.PriorActivity == ""
+}
+
 // PublishAgentStatus publishes an agent status event to both agent-specific
 // and project-scoped subjects (dual-publish pattern).
 func (p *eventBuilder) PublishAgentStatus(ctx context.Context, agent *store.Agent) {
 	evt := agentStatusEvent(agent, time.Now())
 	if lifecycleSuspendForcedFromContext(ctx) {
 		evt.Forced = true
+	}
+	if suppressIdleSuspendStoppedFromContext(ctx) {
+		evt.SuppressIdleSuspendStopped = true
 	}
 	p.sink("agent."+agent.ID+".status", evt)
 	if agent.ProjectID != "" {

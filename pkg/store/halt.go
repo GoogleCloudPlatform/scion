@@ -49,6 +49,8 @@ type AgentStatusResult struct {
 	Unstalled bool
 	// PriorPhase is the phase the locked row had before this write.
 	PriorPhase string
+	// PriorActivity is the activity the locked row had before this write.
+	PriorActivity string
 	// WrittenPhase is the phase this write actually persisted to the row
 	// after all store-level guards (delete hold, reincarnation in flight,
 	// run check, restart window, sticky suspended/halted, halt upgrade,
@@ -56,6 +58,12 @@ type AgentStatusResult struct {
 	WrittenPhase string
 	// RunID is the locked row's run ID at the time of this write.
 	RunID string
+	// IdleSuspendClaimActive reports whether an auto-suspend claim remained
+	// active on the locked row after this write (not cleared by the write).
+	IdleSuspendClaimActive bool
+	// AutoSuspendClaimReason is the effective auto-suspend claim reason
+	// ("idle" or "stalled") when IdleSuspendClaimActive is true; otherwise "".
+	AutoSuspendClaimReason state.SuspendReason
 }
 
 // IsHaltEvidence reports whether an exit reason shows that the platform,

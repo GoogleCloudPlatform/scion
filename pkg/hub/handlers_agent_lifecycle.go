@@ -281,7 +281,11 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	// and a late report from its container must not resurrect it in clients.
 	if agent, err := s.store.GetAgent(ctx, id); err == nil {
 		if agent.DeletedAt.IsZero() {
-			s.events.PublishAgentStatus(ctx, agent)
+			publishCtx := ctx
+			if shouldSuppressIdleSuspendStoppedNotification(result, agent) {
+				publishCtx = withSuppressIdleSuspendStopped(publishCtx)
+			}
+			s.events.PublishAgentStatus(publishCtx, agent)
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
 			if agentShouldRedriveOnStatusChange(before, agent) {
 				s.clearNotReadyBackoff(agent.ID)

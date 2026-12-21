@@ -2390,7 +2390,11 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 						s.scheduleHeldMessageRedrive(updated.ID)
 					}
 					if agentStatusVisiblyChanged(agent, updated) {
-						s.events.PublishAgentStatus(ctx, updated)
+						publishCtx := ctx
+						if shouldSuppressIdleSuspendStoppedNotification(statusResult, updated) {
+							publishCtx = withSuppressIdleSuspendStopped(publishCtx)
+						}
+						s.events.PublishAgentStatus(publishCtx, updated)
 					}
 					s.logAgentErrorPhaseEntry(agent, updated, errorPhaseSourceHeartbeat)
 					if statusResult.Halted {

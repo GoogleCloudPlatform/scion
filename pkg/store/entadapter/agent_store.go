@@ -2232,9 +2232,18 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			return err
 		}
 		if su.Result != nil {
+			sa := entAgentToStore(current)
+			sa.SetIdleSuspendFlags(now, s.idleSuspendExtended())
+			var claimReason state.SuspendReason
+			if sa.IdleSuspendClaimActive {
+				claimReason = sa.EffectiveAutoSuspendClaimReason()
+			}
 			*su.Result = store.AgentStatusResult{
-				PriorPhase: current.Phase,
-				RunID:      current.RunID,
+				PriorPhase:             current.Phase,
+				PriorActivity:          current.Activity,
+				RunID:                  current.RunID,
+				IdleSuspendClaimActive: sa.IdleSuspendClaimActive,
+				AutoSuspendClaimReason: claimReason,
 			}
 		}
 		return nil
@@ -2814,13 +2823,23 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		return err
 	}
 	if su.Result != nil {
+		sa := entAgentToStore(current)
+		sa.SetIdleSuspendFlags(now, s.idleSuspendExtended())
+		claimActive := !upd.Mutation().IdleSuspendClaimUntilCleared() && sa.IdleSuspendClaimActive
+		var claimReason state.SuspendReason
+		if claimActive {
+			claimReason = sa.EffectiveAutoSuspendClaimReason()
+		}
 		*su.Result = store.AgentStatusResult{
-			Halted:       halting,
-			HaltedFrom:   haltedFrom,
-			Unstalled:    unstalled,
-			PriorPhase:   current.Phase,
-			WrittenPhase: su.Phase,
-			RunID:        current.RunID,
+			Halted:                 halting,
+			HaltedFrom:             haltedFrom,
+			Unstalled:              unstalled,
+			PriorPhase:             current.Phase,
+			PriorActivity:          current.Activity,
+			WrittenPhase:           su.Phase,
+			RunID:                  current.RunID,
+			IdleSuspendClaimActive: claimActive,
+			AutoSuspendClaimReason: claimReason,
 		}
 	}
 	return nil
