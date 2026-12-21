@@ -17,15 +17,24 @@
 package commands
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 const stagedEnvSecretCanary = "placeholder-canary-env-secret-4773"
@@ -257,5 +266,153 @@ func TestInitFirewallRequestedWithEnv_HonorsStagedSecret(t *testing.T) {
 	on, err = initFirewallRequestedWithEnv(map[string]string{initFirewallEnv: "false"})
 	if err != nil || on {
 		t.Errorf("initFirewallRequestedWithEnv(staged=false) = (%v, %v), want (false, nil)", on, err)
+	}
+}
+
+type stagedTelemetryCollector struct {
+	coltracepb.UnimplementedTraceServiceServer
+	colmetricpb.UnimplementedMetricsServiceServer
+	collogspb.UnimplementedLogsServiceServer
+
+	mu sync.Mutex
+	md []metadata.MD
+}
+
+func (c *stagedTelemetryCollector) record(ctx context.Context) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	c.mu.Lock()
+	c.md = append(c.md, md.Copy())
+	c.mu.Unlock()
+}
+
+func (c *stagedTelemetryCollector) Export(ctx context.Context, _ *coltracepb.ExportTraceServiceRequest) (*coltracepb.ExportTraceServiceResponse, error) {
+	c.record(ctx)
+	return &coltracepb.ExportTraceServiceResponse{}, nil
+}
+
+type stagedTelemetryMetricsServer struct {
+	colmetricpb.UnimplementedMetricsServiceServer
+	collector *stagedTelemetryCollector
+}
+
+func (s *stagedTelemetryMetricsServer) Export(ctx context.Context, _ *colmetricpb.ExportMetricsServiceRequest) (*colmetricpb.ExportMetricsServiceResponse, error) {
+	s.collector.record(ctx)
+	return &colmetricpb.ExportMetricsServiceResponse{}, nil
+}
+
+type stagedTelemetryLogsServer struct {
+	collogspb.UnimplementedLogsServiceServer
+	collector *stagedTelemetryCollector
+}
+
+func (s *stagedTelemetryLogsServer) Export(ctx context.Context, _ *collogspb.ExportLogsServiceRequest) (*collogspb.ExportLogsServiceResponse, error) {
+	s.collector.record(ctx)
+	return &collogspb.ExportLogsServiceResponse{}, nil
+}
+
+func startStagedTelemetryCollector(t *testing.T) (string, *stagedTelemetryCollector) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &stagedTelemetryCollector{}
+	server := grpc.NewServer()
+	coltracepb.RegisterTraceServiceServer(server, collector)
+	colmetricpb.RegisterMetricsServiceServer(server, &stagedTelemetryMetricsServer{collector: collector})
+	collogspb.RegisterLogsServiceServer(server, &stagedTelemetryLogsServer{collector: collector})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return listener.Addr().String(), collector
+}
+
+func TestRunInit_StagedEnvSecretsReachTelemetryWithoutMutatingInitEnv(t *testing.T) {
+	f := newRunInitStagedFixture(t)
+	t.Cleanup(telemetry.SetTelemetryTestSandboxed())
+
+	addr, collector := startStagedTelemetryCollector(t)
+
+	// Clear ambient telemetry env vars so only explicit test inputs apply.
+	for _, k := range []string{
+		telemetry.EnvEnabled,
+		telemetry.EnvCloudEnabled,
+		telemetry.EnvEndpoint,
+		telemetry.EnvProtocol,
+		telemetry.EnvInsecure,
+		telemetry.EnvSkipTLSVerify,
+		telemetry.EnvCAFile,
+		telemetry.EnvCertFile,
+		telemetry.EnvKeyFile,
+		telemetry.EnvHeaders,
+		telemetry.EnvGRPCPort,
+		telemetry.EnvHTTPPort,
+		telemetry.EnvProjectID,
+		telemetry.EnvGCPCredentials,
+		telemetry.EnvCloudProvider,
+		telemetry.EnvMetadataMode,
+		"SCION_USAGE_SOURCE",
+	} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("SCION_USAGE_SOURCE", "")
+	t.Setenv(telemetry.EnvEnabled, "true")
+	t.Setenv(telemetry.EnvCloudEnabled, "true")
+	t.Setenv(telemetry.EnvEndpoint, addr)
+	t.Setenv(telemetry.EnvProtocol, "grpc")
+	t.Setenv(telemetry.EnvInsecure, "true")
+	t.Setenv(telemetry.EnvGRPCPort, "0")
+	t.Setenv(telemetry.EnvHTTPPort, "0")
+
+	stageDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const otlpAuthCanary = "Bearer staged-otlp-token-4773"
+	if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+		telemetry.EnvHeaders: `{"Authorization":"` + otlpAuthCanary + `","X-Scion-Tenant":"tenant-4773"}`,
+	}); err != nil {
+		t.Fatalf("WriteEnvSecretsFile: %v", err)
+	}
+	t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+
+	if got := f.run(t, `sleep 0.5`); got != 0 {
+		t.Fatalf("RunInit() = %d, want 0", got)
+	}
+
+	// PID 1's process environment must never receive the staged telemetry secret.
+	if _, present := os.LookupEnv(telemetry.EnvHeaders); present {
+		t.Errorf("%s leaked into PID 1 process environment", telemetry.EnvHeaders)
+	}
+	for _, entry := range os.Environ() {
+		if strings.Contains(entry, otlpAuthCanary) {
+			t.Errorf("staged telemetry secret leaked into os.Environ(): %q", entry)
+		}
+	}
+	if strings.Contains(f.readLog(), otlpAuthCanary) {
+		t.Error("sciontool log leaked staged telemetry secret value")
+	}
+	if _, err := os.Lstat(filepath.Join(stageDir, stagedsecrets.EnvSecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staged env secrets file still present after RunInit: err=%v", err)
+	}
+
+	collector.mu.Lock()
+	mds := append([]metadata.MD(nil), collector.md...)
+	collector.mu.Unlock()
+	if len(mds) == 0 {
+		t.Fatal("expected OTLP collector to receive at least one export from RunInit telemetry pipeline")
+	}
+	foundAuth := false
+	foundTenant := false
+	for _, md := range mds {
+		if vals := md.Get("authorization"); len(vals) == 1 && vals[0] == otlpAuthCanary {
+			foundAuth = true
+		}
+		if vals := md.Get("x-scion-tenant"); len(vals) == 1 && vals[0] == "tenant-4773" {
+			foundTenant = true
+		}
+	}
+	if !foundAuth || !foundTenant {
+		t.Errorf("collector did not receive staged OTLP headers (foundAuth=%v, foundTenant=%v, metadata=%v)", foundAuth, foundTenant, mds)
 	}
 }

@@ -250,15 +250,15 @@ func (p *Pipeline) now() time.Time {
 // New creates a new telemetry pipeline.
 // Returns nil if telemetry is not enabled.
 func New() *Pipeline {
-	config := LoadConfig()
-	if !config.Enabled {
-		return nil
-	}
-	return &Pipeline{
-		config:      config,
-		policy:      newReceiverPolicy(config),
-		retryConfig: DefaultRetryConfig(),
-	}
+	return NewWithEnv(nil)
+}
+
+// NewWithEnv creates a new telemetry pipeline using overlay (for example,
+// environment-type secrets staged out-of-band by local container runtimes)
+// with fallback to os.LookupEnv, without mutating the process environment.
+// Returns nil if telemetry is not enabled.
+func NewWithEnv(overlay map[string]string) *Pipeline {
+	return NewWithConfig(LoadConfigWithEnv(overlay))
 }
 
 // NewWithConfig creates a new telemetry pipeline with explicit configuration.
@@ -464,7 +464,7 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	// Log credential resolution for diagnostics
 	if p.config.GCPCredentialsFile != "" {
 		source := "env"
-		if envVal := os.Getenv(EnvGCPCredentials); envVal == "" {
+		if p.config.gcpCredentialsFromFallback {
 			source = "well-known-path"
 		}
 		slog.Info("telemetry pipeline credential resolution",
@@ -492,14 +492,12 @@ func (p *Pipeline) Start(ctx context.Context) error {
 		// about it. We only warn when credentials are resolved via the
 		// well-known file path fallback, which is less reliable than an
 		// explicit environment variable.
-		if p.config.IsGCP() && p.config.GCPCredentialsFile != "" {
-			if envVal := os.Getenv(EnvGCPCredentials); envVal == "" {
-				slog.Warn("telemetry credentials loaded from well-known path fallback, not environment variable",
-					"credentials_file", p.config.GCPCredentialsFile,
-					"project_id", p.config.ProjectID,
-					"hint", fmt.Sprintf("set %s to make credential source explicit", EnvGCPCredentials),
-				)
-			}
+		if p.config.IsGCP() && p.config.GCPCredentialsFile != "" && p.config.gcpCredentialsFromFallback {
+			slog.Warn("telemetry credentials loaded from well-known path fallback, not environment variable",
+				"credentials_file", p.config.GCPCredentialsFile,
+				"project_id", p.config.ProjectID,
+				"hint", fmt.Sprintf("set %s to make credential source explicit", EnvGCPCredentials),
+			)
 		}
 
 		exporter, err := NewCloudExporter(ctx, p.config)

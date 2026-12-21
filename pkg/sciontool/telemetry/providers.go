@@ -46,7 +46,7 @@ func NewProviders(ctx context.Context, config *Config, batch bool) (*Providers, 
 		return nil, nil
 	}
 
-	res, err := buildResource(ctx)
+	res, err := buildResourceWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func NewHookProviders(ctx context.Context, config *Config) (*Providers, error) {
 		return nil, nil
 	}
 
-	res, err := buildResource(ctx)
+	res, err := buildResourceWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +140,10 @@ func loopbackCompressionDialOption() grpc.DialOption {
 
 // buildResource creates the OTel resource with service name and agent identifiers.
 func buildResource(ctx context.Context) (*resource.Resource, error) {
+	return buildResourceWithConfig(ctx, nil)
+}
+
+func buildResourceWithConfig(ctx context.Context, config *Config) (*resource.Resource, error) {
 	attrs := []resource.Option{
 		resource.WithAttributes(semconv.ServiceName("sciontool")),
 	}
@@ -173,7 +177,13 @@ func buildResource(ctx context.Context) (*resource.Resource, error) {
 			attribute.String("scion.broker.name", broker),
 		))
 	}
-	if gcpProjectID := os.Getenv(EnvProjectID); gcpProjectID != "" {
+	var gcpProjectID string
+	if config != nil && config.envProjectIDSet {
+		gcpProjectID = config.envProjectID
+	} else {
+		gcpProjectID = os.Getenv(EnvProjectID)
+	}
+	if gcpProjectID != "" {
 		attrs = append(attrs, resource.WithAttributes(
 			attribute.String("gcp.project_id", gcpProjectID),
 		))

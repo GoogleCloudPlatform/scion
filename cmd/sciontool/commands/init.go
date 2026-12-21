@@ -842,7 +842,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// so secret values never enter argv or container Config.Env. Read and
 	// immediately unlink the file now (after any environ-purge re-exec and
 	// before hooks, sidecar services, or the harness start), clear the path
-	// variable, and pass the entries only to the harness supervisor.
+	// variable, and pass the entries explicitly to PID 1 consumers that need
+	// them (telemetry config, init firewall, git clone/GitHub App) and to the
+	// harness supervisor without placing them into PID 1's os.Environ().
 	stagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
 	_ = os.Unsetenv(stagedsecrets.EnvSecretsDirEnv)
 	stagedEnvSecrets, err := takeStagedEnvSecrets(stagedEnvDir)
@@ -911,10 +913,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Start telemetry pipeline if configured. This must happen after
 	// staged secrets are written so that the GCP credentials file
-	// referenced by SCION_OTEL_GCP_CREDENTIALS exists on disk.
+	// referenced by SCION_OTEL_GCP_CREDENTIALS exists on disk, and passes
+	// stagedEnvSecrets explicitly so telemetry env secrets (e.g.
+	// SCION_OTEL_HEADERS) take effect without entering PID 1's os.Environ().
 	var telemetryPipeline *telemetry.Pipeline
 	telemetryCtx := context.Background()
-	if pipeline := telemetry.New(); pipeline != nil {
+	if pipeline := telemetry.NewWithEnv(stagedEnvSecrets); pipeline != nil {
 		// Usage analytics outbox: the agent home, owned by the agent user
 		// (init runs as root; hooks write the same outbox as that user).
 		pipeline.SetAnalyticsOutbox(agentHome, targetUID, targetGID)
