@@ -28,8 +28,10 @@ import (
 )
 
 // maxHarnessIconPutBodyBytes caps PUT /api/v1/admin/branding/harness-icons/{key}
-// at 256 KiB (sufficient for one normalised 128 KiB base64 data: URI plus JSON
-// framing, without raising PUT /api/v1/admin/server-config's body limit).
+// at 256 KiB. A single normalised asset is bounded to config.MaxBrandAssetBytes
+// (128 KiB decoded), which base64-encodes to ~171 KiB (~174,810 bytes including
+// the data: URI prefix and JSON framing), leaving comfortable headroom without
+// raising PUT /api/v1/admin/server-config's 1 MiB body limit.
 const maxHarnessIconPutBodyBytes int64 = 256 << 10
 
 // ValidationError signals a 422 validation_error from HarnessIconsBackend.
@@ -38,6 +40,14 @@ type ValidationError struct {
 }
 
 func (e *ValidationError) Error() string { return e.Message }
+
+// ConflictError signals a 409 conflict from HarnessIconsBackend when a
+// concurrent branding update exhausted CAS retries.
+type ConflictError struct {
+	Message string
+}
+
+func (e *ConflictError) Error() string { return e.Message }
 
 // HarnessIconOverride describes an explicit admin override stored in
 // server.hub.branding.harness_icons[key].
@@ -205,6 +215,11 @@ func HandleHarnessIconByKey(backend HarnessIconsBackend, updatedByFn func(contex
 					apierr.WriteError(w, http.StatusUnprocessableEntity, apierr.ErrCodeValidationError, valErr.Message, nil)
 					return
 				}
+				var conflictErr *ConflictError
+				if errors.As(err, &conflictErr) {
+					apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict, conflictErr.Message, nil)
+					return
+				}
 				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError, "failed to save harness icon override", nil)
 				return
 			}
@@ -217,6 +232,11 @@ func HandleHarnessIconByKey(backend HarnessIconsBackend, updatedByFn func(contex
 				var valErr *ValidationError
 				if errors.As(err, &valErr) {
 					apierr.WriteError(w, http.StatusUnprocessableEntity, apierr.ErrCodeValidationError, valErr.Message, nil)
+					return
+				}
+				var conflictErr *ConflictError
+				if errors.As(err, &conflictErr) {
+					apierr.WriteError(w, http.StatusConflict, apierr.ErrCodeConflict, conflictErr.Message, nil)
 					return
 				}
 				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError, "failed to remove harness icon override", nil)

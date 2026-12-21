@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
@@ -444,4 +445,87 @@ func TestHarnessIconsAdminEndpoints_AuthzAndPrecedence(t *testing.T) {
 		require.NotNil(t, resp.PackageDefault)
 		assert.Equal(t, pkgSVG, srv.ResolvedBranding().HarnessAssets["custom-x"].Data)
 	}
+}
+
+func TestHarnessIconsAdminEndpoints_ConcurrentWritesPreserveAllUpdates(t *testing.T) {
+	srv, st := testServerWithOps(t, nil)
+	admin, _ := profilingTestUsers(t, st)
+	adminToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		admin.ID, admin.Email, admin.DisplayName, admin.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+
+	svgA := makeTestSafeSVG("#aa1111")
+	svgB := makeTestSafeSVG("#11aa11")
+	svgC := makeTestSafeSVG("#1111aa")
+	dataA := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgA)
+	dataB := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgB)
+	dataC := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgC)
+
+	t.Run("two concurrent icon PUTs for different keys both persist", func(t *testing.T) {
+		var wg sync.WaitGroup
+		codes := make([]int, 2)
+		start := make(chan struct{})
+
+		putKey := func(idx int, key, dataURI string) {
+			defer wg.Done()
+			<-start
+			body, _ := json.Marshal(map[string]string{"dataUrl": dataURI})
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/branding/harness-icons/"+key, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			codes[idx] = rec.Code
+		}
+
+		wg.Add(2)
+		go putKey(0, "conc-a", dataA)
+		go putKey(1, "conc-b", dataB)
+		close(start)
+		wg.Wait()
+
+		assert.Equal(t, http.StatusOK, codes[0])
+		assert.Equal(t, http.StatusOK, codes[1])
+
+		resolved := srv.ResolvedBranding()
+		assert.Equal(t, svgA, resolved.HarnessAssets["conc-a"].Data)
+		assert.Equal(t, svgB, resolved.HarnessAssets["conc-b"].Data)
+	})
+
+	t.Run("icon PUT racing a branding-section update retries CAS and preserves both", func(t *testing.T) {
+		attempts := 0
+		prevHook := testHookBeforeBrandingIconUpsert
+		t.Cleanup(func() { testHookBeforeBrandingIconUpsert = prevHook })
+
+		testHookBeforeBrandingIconUpsert = func(attempt int) {
+			attempts++
+			if attempt == 0 {
+				// Inject a concurrent branding-section PUT between the icon
+				// handler's CAS read and its upsert.
+				secBody := []byte(`{"server":{"hub":{"branding":{"name":"Acme Cloud"}}}}`)
+				secReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/server-config", bytes.NewReader(secBody))
+				secReq.Header.Set("Authorization", "Bearer "+adminToken)
+				secReq.Header.Set("Content-Type", "application/json")
+				secRec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(secRec, secReq)
+				require.Equal(t, http.StatusOK, secRec.Code, secRec.Body.String())
+			}
+		}
+
+		body, _ := json.Marshal(map[string]string{"dataUrl": dataC})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/branding/harness-icons/conc-c", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.GreaterOrEqual(t, attempts, 2, "expected CAS conflict retry after racing branding update")
+
+		resolved := srv.ResolvedBranding()
+		assert.Equal(t, "Acme Cloud", resolved.Name)
+		assert.Equal(t, svgC, resolved.HarnessAssets["conc-c"].Data)
+		assert.Equal(t, svgA, resolved.HarnessAssets["conc-a"].Data)
+		assert.Equal(t, svgB, resolved.HarnessAssets["conc-b"].Data)
+	})
 }

@@ -533,6 +533,10 @@ func resolveAndNormalizeHarnessConfigLogo(
 ) (string, string, error) {
 	var explicitLogo string
 	if present && len(configYAML) > 0 {
+		// Malformed config.yaml files are already rejected by pre-collection
+		// loaders (loadLocalHarnessConfigDir/CheckDir) or logged and derived
+		// as empty by deriveHarnessConfigIndexWithSidecars; only extract logo:
+		// when config.yaml parses cleanly.
 		if parsed, err := config.ParseHarnessConfigYAML(configYAML); err == nil {
 			explicitLogo = parsed.Logo
 		}

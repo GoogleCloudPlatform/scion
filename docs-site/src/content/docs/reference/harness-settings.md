@@ -59,6 +59,24 @@ A harness-config's identifier defaults to its **directory name** (e.g. `claude`,
 `gemini-experimental`). A `config.yaml` may set an explicit `name:` field to override this. Every harness-config name must be a single path component — non-empty, not `.` or `..`, and containing no `/`, `\`, leading `:`, or `://`. A name in any other form is refused on local disk lookup, on `scion harness-config pull` without `--to`, on every Hub and store write (`CreateHarnessConfig`, `UpdateHarnessConfig`, create, rename, clone, or import) with `name must be a single path component`, and on agent create requests (`harness config must be a harness-config name`). A project default, template default, Hub default, or recorded harness-config in another form is ignored with a dispatch warning (`the <tier> harness config was ignored: it is not a harness-config name`). On the Hub, each config also has a URL-safe
 `slug`, and lookups match either the name or the slug.
 
+### Badge logos
+
+A **global** harness-config package can supply a default badge logo used for agents running that harness:
+
+- **Explicit path in `config.yaml` (optional):** set `logo:` to a canonical package-relative path to a regular image file inside the package (for example `logo: assets/badge.png`).
+- **Zero-config root convention:** when `config.yaml` omits `logo:`, the Hub checks for a top-level regular file in deterministic priority order: `logo.svg`, `logo.png`, `logo.webp`, `logo.jpg`, `logo.jpeg`, `logo.gif`.
+
+**Validation, limits, and error behavior:**
+- Logos must be regular files inside the package. Remote URLs (`http://`, `https://`, `file://`, `gs://`, `s3://`, `az://`, `data:`, `javascript:`), absolute paths, `..` traversal, backslashes, NUL bytes, symlinks, and non-regular files are rejected.
+- Every global package logo is normalised on commit through the same branding pipeline as Admin > Appearance uploads (4 MiB raw input cap, 4096×4096 / 16 MP dimension cap, single-frame raster downscaled to ≤ 64×64 PNG within 128 KiB, allowlisted static SVG without server-side rasterisation). Bulk imports bound cumulative logo normalisation work per request.
+- A malformed, mismatched-MIME, unsafe-SVG, or oversized conventional `logo.*` file in a global package — or an invalid, symlinked, or missing declared `logo:` path in **any** scope — fails commit/import with `HTTP 422` (`validation_error`).
+
+**Scope, precedence, and collisions:**
+- **Global-only scope:** Only `global` harness configs publish package-supplied badge defaults. Project- and user-scoped configs validate `logo:` syntax and reject symlinks, but never publish into global branding.
+- **Precedence:** Explicit Hub-admin uploads always win over package defaults (`Admin override → Global package default → Built-in vendor mark → Unknown`). Removing an admin override immediately reveals the package default.
+- **Key binding & collisions:** Non-canonical variants of built-in harnesses (`slug != harness`) cannot supply a package default for that built-in harness. If multiple active global configs supply a logo for the same custom `harness` key, the config with `slug == harness` wins; otherwise the lexicographically lowest `slug` wins.
+- **Management:** Hub administrators (with an interactive session) can upload, replace, or reset the badge override from either **Hub resources → Harness configs** or **Admin > Appearance** — both manage the exact same `server.hub.branding.harness_icons` resource.
+
 ### Installing from a source
 
 Add a new harness-config from a URL, local path, or archive:

@@ -103,6 +103,15 @@ Every logo and icon field accepts one of three URI forms:
 
 Both `/brand/*` and `/manifest.webmanifest` bypass web session authentication and maintenance-mode blocking so `/login`, browser favicon fetches, and maintenance pages render with custom branding.
 
+### Custom Harness Badge Icons (`harness_icons`)
+
+Hub administrators can assign custom badge images to built-in or custom harnesses via `server.hub.branding.harness_icons` (up to **64** entries, counted toward the shared **512 KiB** embedded asset budget). Uploaded images are normalised server-side (`POST /api/v1/admin/branding/normalize-asset` with `slot=harness-icon`: up to 4 MiB raw input, raster images downscaled to ≤ 64×64 PNG within 128 KiB, SVGs checked against the static SVG allowlist) and served from memory at `GET /brand/harness/{name}?v={sha8}` with the same sandboxed headers as `/brand/{slot}`. Custom harness icon URLs are delivered only on authenticated web shells (omitted from pre-auth `/api/v1/settings/public`).
+
+Global harness-config packages can also ship a package-supplied default logo (via `logo:` in `config.yaml` or a top-level `logo.{svg,png,webp,jpg,jpeg,gif}` file; see [Harness-Specific Settings — Badge logos](/scion/reference/harness-settings/#badge-logos)):
+
+- **Precedence:** Explicit admin overrides in `server.hub.branding.harness_icons` always take precedence over global package defaults. Removing an override (`Reset to package default`) immediately reveals the package-supplied default.
+- **Same resource from two pages:** Hub administrators (interactive session only; UATs are refused) can manage overrides from either **Admin > Appearance** or a global config's **Hub resources → Harness configs** detail page (`GET`/`PUT`/`DELETE /api/v1/admin/branding/harness-icons/{key}`). Both pages edit the exact same `server.hub.branding.harness_icons` override store.
+
 ### Colors & WCAG 2.1 AA Contrast Validation
 
 All color values must be 6-digit `#RRGGBB` hex strings.

@@ -1631,17 +1631,29 @@ func (b serverHarnessIconsBackend) mutateBrandingHarnessIcon(ctx context.Context
 	}
 
 	if ops := b.s.operationalSettings.Load(); ops != nil {
-		prev := ops.Snapshot().Branding
-		_, doc, err := applyMutation(prev)
-		if err != nil {
-			return err
+		for attempt := 0; attempt < maxBrandingHarnessIconCASAttempts; attempt++ {
+			prev, expectedRev, readErr := readBrandingSectionForCAS(ctx, ops)
+			if readErr != nil {
+				return readErr
+			}
+			_, doc, err := applyMutation(prev)
+			if err != nil {
+				return err
+			}
+			if hook := testHookBeforeBrandingIconUpsert; hook != nil {
+				hook(attempt)
+			}
+			_, _, err = ops.updateInternalWithTxHook(ctx, opsettings.BrandingSectionName, doc, updatedBy, expectedRev, "managed", false, nil)
+			if errors.Is(err, store.ErrRevisionConflict) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			ApplySnapshot(b.s, ops.Snapshot())
+			return nil
 		}
-		_, _, err = ops.updateInternalWithTxHook(ctx, opsettings.BrandingSectionName, doc, updatedBy, -1, "managed", false, nil)
-		if err != nil {
-			return err
-		}
-		ApplySnapshot(b.s, ops.Snapshot())
-		return nil
+		return &hubbranding.ConflictError{Message: "branding settings were modified concurrently; retry the request"}
 	}
 
 	if b.s.config.ConfigPath != "" {
@@ -1709,4 +1721,35 @@ func (b serverHarnessIconsBackend) mutateBrandingHarnessIcon(ctx context.Context
 	}
 	b.s.applyBrandingLocked(next)
 	return nil
+}
+
+const maxBrandingHarnessIconCASAttempts = 4
+
+// testHookBeforeBrandingIconUpsert is an optional test hook invoked between
+// reading the branding section revision and calling updateInternalWithTxHook.
+var testHookBeforeBrandingIconUpsert func(attempt int)
+
+// readBrandingSectionForCAS reads the branding section and its exact DB
+// revision together so single-key harness-icon mutations use compare-and-swap
+// instead of last-writer-wins.
+func readBrandingSectionForCAS(ctx context.Context, ops *OperationalSettings) (*config.BrandingConfig, int64, error) {
+	if ops.store != nil {
+		row, err := ops.store.GetHubSetting(ctx, opsettings.BrandingSectionName)
+		if err == nil {
+			var bs opsettings.BrandingSettings
+			if len(row.Value) > 0 {
+				if uErr := json.Unmarshal(row.Value, &bs); uErr != nil {
+					return nil, 0, fmt.Errorf("decode stored branding section: %w", uErr)
+				}
+			}
+			return &bs.BrandingConfig, row.Revision, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, 0, err
+		}
+		// Section does not exist in DB yet: start from startup/bootstrap
+		// branding with expectedRevision 0 (create-only CAS).
+		return ops.Snapshot().Branding.Clone(), 0, nil
+	}
+	return ops.Snapshot().Branding.Clone(), ops.SectionRevision(opsettings.BrandingSectionName), nil
 }

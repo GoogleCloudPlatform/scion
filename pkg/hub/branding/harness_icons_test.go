@@ -165,4 +165,14 @@ func TestHandleHarnessIconsCollection_AndByKey(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 	})
+
+	t.Run("maps ConflictError to 409 conflict", func(t *testing.T) {
+		backend.putErr = &ConflictError{Message: "concurrent update"}
+		defer func() { backend.putErr = nil }()
+		body, _ := json.Marshal(map[string]string{"dataUrl": dataURI})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/branding/harness-icons/custom-h", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusConflict, rec.Code)
+	})
 }
