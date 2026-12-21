@@ -31,6 +31,23 @@ import type { PageData, HarnessConfig } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
+  BRANDING_UPDATED_EVENT,
+  getCustomHarnessIconUrl,
+  setCustomHarnessIcons,
+} from '../../client/branding.js';
+import {
+  HARNESS_ICON_ACCEPT,
+  buildLiveHarnessIconsMap,
+  deleteHarnessIconOverride,
+  fetchHarnessIconByKey,
+  fetchHarnessIconsCollection,
+  isBuiltinHarnessKey,
+  isSafeHarnessIconUrl,
+  normalizeHarnessIconFile,
+  putHarnessIconOverride,
+  type HarnessIconByKeyResponse,
+} from '../../shared/harness-icon-upload.js';
+import {
   current,
   scopedResourceTrail,
   type Named,
@@ -126,6 +143,22 @@ export class ScionPageHarnessConfigDetail extends LitElement {
 
   @state()
   private loading = true;
+
+  @state()
+  private badgeIconState: HarnessIconByKeyResponse | null = null;
+
+  @state()
+  private badgeIconUploading = false;
+
+  @state()
+  private badgeIconRemoving = false;
+
+  @state()
+  private badgeIconError: string | null = null;
+
+  private readonly _onBrandingUpdated = (): void => {
+    this.requestUpdate();
+  };
 
   @state()
   private harnessConfig: HarnessConfig | null = null;
@@ -526,11 +559,109 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       color: var(--sl-color-danger-500);
       margin-bottom: 0.5rem;
     }
+
+    .header-badge-icon {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      vertical-align: middle;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      margin-right: 0.375rem;
+    }
+
+    .badge-logo-section {
+      margin-bottom: 1.5rem;
+      padding: 1rem 1.25rem;
+      background: var(--scion-surface, var(--sl-color-neutral-0));
+      border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
+      border-radius: var(--scion-radius, var(--sl-border-radius-medium));
+    }
+
+    .badge-logo-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .badge-logo-header h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--scion-text, var(--sl-color-neutral-900));
+    }
+
+    .badge-logo-body {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .badge-logo-info {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-width: 0;
+    }
+
+    .badge-logo-preview {
+      width: 32px;
+      height: 32px;
+      object-fit: contain;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      border: 1px solid var(--scion-border, var(--sl-color-neutral-200));
+      padding: 0.125rem;
+      background: var(--scion-bg-subtle, var(--sl-color-neutral-50));
+      flex-shrink: 0;
+    }
+
+    .badge-logo-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 0;
+    }
+
+    .badge-logo-source-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .badge-logo-sub {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, var(--sl-color-neutral-600));
+    }
+
+    .badge-logo-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .badge-logo-note {
+      margin: 0.75rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, var(--sl-color-neutral-600));
+    }
+
+    .badge-logo-error {
+      margin: 0.5rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--sl-color-danger-600);
+    }
   `;
 
   override connectedCallback(): void {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
+      window.addEventListener(BRANDING_UPDATED_EVENT, this._onBrandingUpdated);
       const projectMatch = window.location.pathname.match(
         /\/projects\/([^/]+)\/harness-configs\/([^/]+)/
       );
@@ -626,6 +757,11 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       if (harnessConfigImage(this.harnessConfig)) {
         void this.recheckImage();
       }
+      if (this.harnessConfig.scope === 'global') {
+        void this.loadBadgeLogoState();
+      } else {
+        this.badgeIconState = null;
+      }
     } catch (err) {
       console.error('Failed to load harness config:', err);
       this.error = err instanceof Error ? err.message : 'Failed to load harness config';
@@ -670,6 +806,192 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       this.editingFilePath = e.detail.path;
     }
     this.refreshFileBrowser();
+    if (this.harnessConfig?.scope === 'global') {
+      void this.syncGlobalBadgeLogos();
+    }
+  }
+
+  private async loadBadgeLogoState(): Promise<void> {
+    const hc = this.harnessConfig;
+    if (!hc || hc.scope !== 'global' || !hc.harness) {
+      this.badgeIconState = null;
+      return;
+    }
+    try {
+      this.badgeIconState = await fetchHarnessIconByKey(hc.harness);
+    } catch {
+      this.badgeIconState = null;
+    }
+  }
+
+  private async syncGlobalBadgeLogos(): Promise<void> {
+    const hc = this.harnessConfig;
+    if (!hc || hc.scope !== 'global') return;
+    try {
+      const col = await fetchHarnessIconsCollection();
+      if (col) {
+        setCustomHarnessIcons(buildLiveHarnessIconsMap(col));
+      }
+    } catch {
+      // Non-fatal: keep existing live branding map.
+    }
+    await this.loadBadgeLogoState();
+  }
+
+  private async handleBadgeLogoFileSelected(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    const hc = this.harnessConfig;
+    if (!file || !hc || hc.scope !== 'global' || !hc.harness) return;
+
+    const key = hc.harness.trim().toLowerCase();
+    this.badgeIconError = null;
+    this.badgeIconUploading = true;
+    try {
+      const normalized = await normalizeHarnessIconFile(file);
+      const updated = await putHarnessIconOverride(key, normalized.dataUrl);
+      this.badgeIconState = updated;
+      await this.syncGlobalBadgeLogos();
+      showToast('Badge logo override saved.', 'success');
+    } catch (err) {
+      this.badgeIconError = err instanceof Error ? err.message : 'Failed to upload badge logo.';
+    } finally {
+      this.badgeIconUploading = false;
+    }
+  }
+
+  private async handleRemoveBadgeLogoOverride(): Promise<void> {
+    const hc = this.harnessConfig;
+    if (!hc || hc.scope !== 'global' || !hc.harness) return;
+
+    const key = hc.harness.trim().toLowerCase();
+    this.badgeIconError = null;
+    this.badgeIconRemoving = true;
+    try {
+      const updated = await deleteHarnessIconOverride(key);
+      this.badgeIconState = updated;
+      await this.syncGlobalBadgeLogos();
+      showToast(
+        updated.packageDefault ? 'Reset to package default logo.' : 'Badge logo override removed.',
+        'success'
+      );
+    } catch (err) {
+      this.badgeIconError =
+        err instanceof Error ? err.message : 'Failed to remove badge logo override.';
+    } finally {
+      this.badgeIconRemoving = false;
+    }
+  }
+
+  private renderBadgeLogoSection() {
+    const hc = this.harnessConfig;
+    const st = this.badgeIconState;
+    if (!hc || hc.scope !== 'global' || !st) return nothing;
+
+    const key = hc.harness.trim().toLowerCase();
+    const effectiveUrl = isSafeHarnessIconUrl(st.effectiveUrl) ? st.effectiveUrl : '';
+    const isOverride = st.effectiveSource === 'override';
+    const isPackage = st.effectiveSource === 'package';
+    const isBuiltinVariant = isBuiltinHarnessKey(key) && hc.slug !== key;
+    const busy = this.badgeIconUploading || this.badgeIconRemoving;
+
+    return html`
+      <section class="badge-logo-section" data-badge-logo-section>
+        <div class="badge-logo-header">
+          <h2>Badge Logo</h2>
+          <a href="/admin/appearance" class="badge-logo-sub">Manage in Admin &gt; Appearance</a>
+        </div>
+        <div class="badge-logo-body">
+          <div class="badge-logo-info">
+            ${effectiveUrl
+              ? html`<img
+                  class="badge-logo-preview"
+                  src=${effectiveUrl}
+                  width="32"
+                  height="32"
+                  referrerpolicy="no-referrer"
+                  alt=${hc.harness}
+                  data-badge-logo-preview
+                />`
+              : nothing}
+            <div class="badge-logo-meta">
+              <div class="badge-logo-source-row">
+                <sl-badge
+                  variant=${isOverride ? 'primary' : isPackage ? 'success' : 'neutral'}
+                  data-badge-logo-source
+                >
+                  ${isOverride
+                    ? 'Admin override'
+                    : isPackage && st.packageDefault
+                      ? `Package default (${st.packageDefault.logoPath})`
+                      : 'Default vendor mark'}
+                </sl-badge>
+                ${isOverride && st.packageDefault
+                  ? html`<span class="badge-logo-sub" data-badge-logo-overrides-package>
+                      Overrides package default (${st.packageDefault.logoPath})
+                    </span>`
+                  : nothing}
+              </div>
+              <span class="badge-logo-sub">
+                Shared hub-wide badge for harness <code>${key}</code>.
+              </span>
+            </div>
+          </div>
+          <div class="badge-logo-actions">
+            <input
+              type="file"
+              hidden
+              data-badge-logo-file-input
+              accept=${HARNESS_ICON_ACCEPT}
+              @change=${(e: Event) => void this.handleBadgeLogoFileSelected(e)}
+            />
+            <sl-button
+              size="small"
+              variant="default"
+              data-badge-logo-upload-btn
+              ?loading=${this.badgeIconUploading}
+              ?disabled=${busy}
+              @click=${() => {
+                this.shadowRoot
+                  ?.querySelector<HTMLInputElement>('input[data-badge-logo-file-input]')
+                  ?.click();
+              }}
+            >
+              <sl-icon slot="prefix" name="upload"></sl-icon>
+              ${isOverride ? 'Replace override' : 'Upload override'}
+            </sl-button>
+            ${isOverride
+              ? html`
+                  <sl-button
+                    size="small"
+                    variant="danger"
+                    outline
+                    data-badge-logo-remove-btn
+                    ?loading=${this.badgeIconRemoving}
+                    ?disabled=${busy}
+                    @click=${() => void this.handleRemoveBadgeLogoOverride()}
+                  >
+                    ${st.packageDefault ? 'Reset to package default' : 'Remove override'}
+                  </sl-button>
+                `
+              : nothing}
+          </div>
+        </div>
+        ${isBuiltinVariant
+          ? html`<p class="badge-logo-note" data-badge-logo-builtin-note>
+              Uploading an override updates the badge for all agents using harness
+              <code>${key}</code>. Variant configs do not supply a package default for built-in
+              harnesses.
+            </p>`
+          : nothing}
+        ${this.badgeIconError
+          ? html`<p class="badge-logo-error" role="alert" data-badge-logo-error>
+              ${this.badgeIconError}
+            </p>`
+          : nothing}
+      </section>
+    `;
   }
 
   private refreshFileBrowser(): void {
@@ -701,8 +1023,9 @@ export class ScionPageHarnessConfigDetail extends LitElement {
     if (!this.harnessConfig) return nothing;
 
     return html`
-      ${this.renderHeader()} ${this.renderFilesSection()} ${this.renderImageSection()}
-      ${this.renderBuildDialog()} ${this.renderBuildLog()} ${this.renderDeleteDialog()}
+      ${this.renderHeader()} ${this.renderBadgeLogoSection()} ${this.renderFilesSection()}
+      ${this.renderImageSection()} ${this.renderBuildDialog()} ${this.renderBuildLog()}
+      ${this.renderDeleteDialog()}
     `;
   }
 
@@ -741,7 +1064,20 @@ export class ScionPageHarnessConfigDetail extends LitElement {
       <scion-detail-header heading=${hc.displayName || hc.name}>
         <scion-breadcrumb slot="back" .crumbs=${this.headerCrumbs(hc)}></scion-breadcrumb>
         <sl-icon slot="icon" name="sliders"></sl-icon>
-        ${hc.harness ? html`<span class="harness-badge">${hc.harness}</span>` : ''}
+        ${hc.harness
+          ? html`<span class="harness-badge">
+              ${hc.scope === 'global' && getCustomHarnessIconUrl(hc.harness)
+                ? html`<img
+                    class="header-badge-icon"
+                    src=${getCustomHarnessIconUrl(hc.harness)!}
+                    width="20"
+                    height="20"
+                    referrerpolicy="no-referrer"
+                    alt=${hc.harness}
+                  />`
+                : nothing}${hc.harness}</span
+            >`
+          : ''}
         ${hc.description
           ? html`<p slot="meta" class="resource-description">${hc.description}</p>`
           : ''}
@@ -1706,6 +2042,9 @@ export class ScionPageHarnessConfigDetail extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this._onBrandingUpdated);
+    }
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
     this.stopBuildPolling();

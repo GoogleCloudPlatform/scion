@@ -117,9 +117,14 @@ export class ScionAgentBadges extends LitElement {
     // role="img" with the full label: assistive tech reads it once and treats
     // the children (the mark's alt text, the chip text) as presentational.
     return html`<span class="badges" role="img" aria-label=${view.title} title=${view.title}>
-      <img class="mark" src=${mark.src} width="16" height="16" alt=${mark.label} />${view.size
-        ? html`<span class="size">${view.size.chip}</span>`
-        : nothing}
+      <img
+        class="mark"
+        src=${mark.src}
+        width="16"
+        height="16"
+        referrerpolicy="no-referrer"
+        alt=${mark.label}
+      />${view.size ? html`<span class="size">${view.size.chip}</span>` : nothing}
     </span>`;
   }
 }
