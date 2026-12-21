@@ -1,0 +1,406 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Pure, deterministic builder for the unified Voice Mode interaction feed.
+ *
+ * Correlation invariants (zero heuristics):
+ * - Replies attach to a dispatch group strictly when `reply.reply_to_message_id`
+ *   matches an accepted live `tool.result` receipt's `message_id` or a verified
+ *   hydrated `parent.messageId` (`parent.accepted === true`).
+ * - Replies with missing or unmatched `reply_to_message_id` render standalone.
+ * - Receipt captions bind strictly by `caption.requestId === receipt.request_id`.
+ * - Reply captions bind strictly via `caption.playbackId` -> `playback.message_ids`.
+ * - Clarification / no-dispatch captions bind by `caption.utteranceId` as
+ *   standalone turns without inventing a dispatch receipt.
+ * - Feed items sort newest dispatch first; replies within a dispatch group sort
+ *   chronologically in place (oldest-to-newest) without reordering the group.
+ */
+
+import type {
+  PendingReplyParentView,
+  RecipientCandidate,
+  ReplyCardMessage,
+  SessionErrorStage,
+  ToolOutcome,
+  ToolResultMessage,
+} from './voice-protocol.js';
+
+export interface VoiceCaptionEntry {
+  readonly epoch: number;
+  readonly spanId: string;
+  readonly speaker: 'user' | 'assistant';
+  readonly text: string;
+  readonly final: boolean;
+  readonly interrupted: boolean;
+  readonly seq: number;
+  readonly playbackId?: string;
+  readonly generation?: number;
+  readonly requestId?: string;
+  readonly utteranceId?: string;
+}
+
+export interface VoiceReceiptWarning {
+  readonly requestId: string;
+  readonly stage: SessionErrorStage;
+  readonly message: string;
+  readonly committed: boolean;
+}
+
+export interface VoiceReceiptRecord {
+  readonly receipt: ToolResultMessage;
+  readonly receivedAtMs: number;
+  readonly dispatchedAt: string;
+  readonly orderSeq: number;
+}
+
+export interface VoiceReplyMeta {
+  readonly receivedAtMs: number;
+  readonly createdAt?: string;
+  readonly orderSeq: number;
+}
+
+export interface VoiceCaptionMeta {
+  readonly receivedAtMs: number;
+  readonly orderSeq: number;
+}
+
+export interface VoiceFeedReplyEntry {
+  readonly card: ReplyCardMessage;
+  readonly createdAt?: string;
+  readonly captions: readonly VoiceCaptionEntry[];
+}
+
+export interface VoiceDispatchGroupItem {
+  readonly kind: 'dispatch';
+  readonly id: string;
+  readonly source: 'live' | 'hydrated';
+  readonly outcome: ToolOutcome;
+  readonly messageId?: string;
+  readonly requestId?: string;
+  readonly utteranceId?: string;
+  readonly recipient?: string;
+  readonly project?: string;
+  readonly dispatchedAt?: string;
+  readonly candidates?: readonly RecipientCandidate[];
+  readonly reason?: string;
+  readonly warning?: VoiceReceiptWarning;
+  readonly captions: readonly VoiceCaptionEntry[];
+  readonly replies: readonly VoiceFeedReplyEntry[];
+  readonly sortTimestampMs: number;
+  readonly sortOrderSeq: number;
+}
+
+export interface VoiceStandaloneReplyItem {
+  readonly kind: 'standalone_reply';
+  readonly id: string;
+  readonly reply: VoiceFeedReplyEntry;
+  readonly sortTimestampMs: number;
+  readonly sortOrderSeq: number;
+}
+
+export interface VoiceStandaloneTurnItem {
+  readonly kind: 'standalone_turn';
+  readonly id: string;
+  readonly utteranceId?: string;
+  readonly captions: readonly VoiceCaptionEntry[];
+  readonly sortTimestampMs: number;
+  readonly sortOrderSeq: number;
+}
+
+export type VoiceFeedItem =
+  | VoiceDispatchGroupItem
+  | VoiceStandaloneReplyItem
+  | VoiceStandaloneTurnItem;
+
+export interface VoiceFeedInput {
+  readonly receipts: readonly VoiceReceiptRecord[];
+  readonly hydratedParents: Readonly<Record<string, PendingReplyParentView>>;
+  readonly replyCards: readonly ReplyCardMessage[];
+  readonly replyMeta: Readonly<Record<string, VoiceReplyMeta>>;
+  readonly captions: readonly VoiceCaptionEntry[];
+  readonly captionMeta: Readonly<Record<string, VoiceCaptionMeta>>;
+  readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
+  readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
+}
+
+function parseIsoMs(iso: string | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function compareRepliesChronologically(
+  a: VoiceFeedReplyEntry,
+  b: VoiceFeedReplyEntry,
+  replyMeta: Readonly<Record<string, VoiceReplyMeta>>
+): number {
+  if (a.card.arrival_seq !== b.card.arrival_seq) {
+    return a.card.arrival_seq - b.card.arrival_seq;
+  }
+  const aMs = parseIsoMs(a.createdAt) || replyMeta[a.card.message_id]?.receivedAtMs || 0;
+  const bMs = parseIsoMs(b.createdAt) || replyMeta[b.card.message_id]?.receivedAtMs || 0;
+  if (aMs !== bMs) {
+    return aMs - bMs;
+  }
+  const aSeq = replyMeta[a.card.message_id]?.orderSeq ?? 0;
+  const bSeq = replyMeta[b.card.message_id]?.orderSeq ?? 0;
+  return aSeq - bSeq;
+}
+
+function compareFeedItemsNewestFirst(a: VoiceFeedItem, b: VoiceFeedItem): number {
+  if (a.sortTimestampMs !== b.sortTimestampMs) {
+    return b.sortTimestampMs - a.sortTimestampMs;
+  }
+  if (a.sortOrderSeq !== b.sortOrderSeq) {
+    return b.sortOrderSeq - a.sortOrderSeq;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+/** Builds the unified interaction feed from authoritative controller state. */
+export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
+  const {
+    receipts,
+    hydratedParents,
+    replyCards,
+    replyMeta,
+    captions,
+    captionMeta,
+    playbackMessageIds,
+    receiptWarnings,
+  } = input;
+
+  const replyIdSet = new Set(replyCards.map((c) => c.message_id));
+  const liveReceiptRequestIds = new Set(receipts.map((r) => r.receipt.request_id));
+
+  // 1. Bind reply captions strictly via playback_id -> playback.message_ids (reply IDs only).
+  const replyCaptionsByMsgId = new Map<string, VoiceCaptionEntry[]>();
+  const consumedCaptionSpans = new Set<string>();
+
+  for (const caption of captions) {
+    if (!caption.playbackId) continue;
+    const msgIds = playbackMessageIds[caption.playbackId];
+    if (!msgIds || msgIds.length === 0) continue;
+    let matchedReply = false;
+    for (const msgId of msgIds) {
+      if (!replyIdSet.has(msgId)) continue;
+      matchedReply = true;
+      let list = replyCaptionsByMsgId.get(msgId);
+      if (!list) {
+        list = [];
+        replyCaptionsByMsgId.set(msgId, list);
+      }
+      list.push(caption);
+    }
+    if (matchedReply) {
+      consumedCaptionSpans.add(caption.spanId);
+    }
+  }
+
+  // 2. Bind receipt captions strictly by request_id.
+  const receiptCaptionsByRequestId = new Map<string, VoiceCaptionEntry[]>();
+  for (const caption of captions) {
+    if (consumedCaptionSpans.has(caption.spanId)) continue;
+    if (!caption.requestId || !liveReceiptRequestIds.has(caption.requestId)) continue;
+    let list = receiptCaptionsByRequestId.get(caption.requestId);
+    if (!list) {
+      list = [];
+      receiptCaptionsByRequestId.set(caption.requestId, list);
+    }
+    list.push(caption);
+    consumedCaptionSpans.add(caption.spanId);
+  }
+
+  // 3. Build live dispatch groups (one per live tool.result receipt).
+  interface MutableDispatchGroup {
+    id: string;
+    source: 'live' | 'hydrated';
+    outcome: ToolOutcome;
+    messageId?: string;
+    requestId?: string;
+    utteranceId?: string;
+    recipient?: string;
+    project?: string;
+    dispatchedAt?: string;
+    candidates?: readonly RecipientCandidate[];
+    reason?: string;
+    warning?: VoiceReceiptWarning;
+    captions: VoiceCaptionEntry[];
+    replies: VoiceFeedReplyEntry[];
+    sortTimestampMs: number;
+    sortOrderSeq: number;
+  }
+
+  const dispatchGroups: MutableDispatchGroup[] = [];
+  const acceptedGroupByMsgId = new Map<string, MutableDispatchGroup>();
+
+  for (const rec of receipts) {
+    const r = rec.receipt;
+    const msgId = r.message_id?.trim() || undefined;
+    const group: MutableDispatchGroup = {
+      id: r.request_id,
+      source: 'live',
+      outcome: r.outcome,
+      ...(msgId ? { messageId: msgId } : {}),
+      requestId: r.request_id,
+      ...(r.utterance_id ? { utteranceId: r.utterance_id } : {}),
+      ...(r.recipient ? { recipient: r.recipient } : {}),
+      ...(r.project ? { project: r.project } : {}),
+      dispatchedAt: rec.dispatchedAt,
+      ...(r.candidates ? { candidates: r.candidates } : {}),
+      ...(r.reason ? { reason: r.reason } : {}),
+      ...(receiptWarnings[r.request_id] ? { warning: receiptWarnings[r.request_id] } : {}),
+      captions: receiptCaptionsByRequestId.get(r.request_id) ?? [],
+      replies: [],
+      sortTimestampMs: rec.receivedAtMs,
+      sortOrderSeq: rec.orderSeq,
+    };
+    dispatchGroups.push(group);
+    if (r.outcome === 'accepted' && msgId && !acceptedGroupByMsgId.has(msgId)) {
+      acceptedGroupByMsgId.set(msgId, group);
+    }
+  }
+
+  // 4. Attach replies strictly by reply_to_message_id === dispatch.messageId (or verified hydrated parent).
+  const standaloneReplies: VoiceStandaloneReplyItem[] = [];
+  let hydratedParentSeq = -1;
+
+  for (const card of replyCards) {
+    const meta = replyMeta[card.message_id];
+    const replyEntry: VoiceFeedReplyEntry = {
+      card,
+      ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
+      captions: replyCaptionsByMsgId.get(card.message_id) ?? [],
+    };
+
+    const parentId = card.reply_to_message_id?.trim() || '';
+    if (parentId) {
+      let targetGroup = acceptedGroupByMsgId.get(parentId);
+      if (!targetGroup) {
+        const parent = hydratedParents[parentId];
+        if (parent && parent.accepted === true && parent.messageId === parentId) {
+          const projectDisplay = parent.projectSlug || parent.projectId || undefined;
+          targetGroup = {
+            id: `parent:${parent.messageId}`,
+            source: 'hydrated',
+            outcome: 'accepted',
+            messageId: parent.messageId,
+            recipient: parent.recipientSlug,
+            ...(projectDisplay ? { project: projectDisplay } : {}),
+            ...(parent.dispatchedAt ? { dispatchedAt: parent.dispatchedAt } : {}),
+            captions: [],
+            replies: [],
+            sortTimestampMs: parseIsoMs(parent.dispatchedAt),
+            sortOrderSeq: hydratedParentSeq--,
+          };
+          dispatchGroups.push(targetGroup);
+          acceptedGroupByMsgId.set(parentId, targetGroup);
+        }
+      }
+
+      if (targetGroup) {
+        targetGroup.replies.push(replyEntry);
+        continue;
+      }
+    }
+
+    // Zero heuristics: missing or unmatched reply_to_message_id renders standalone.
+    const sortTimestampMs = parseIsoMs(meta?.createdAt) || meta?.receivedAtMs || 0;
+    const sortOrderSeq = meta?.orderSeq ?? card.arrival_seq;
+    standaloneReplies.push({
+      kind: 'standalone_reply',
+      id: `reply:${card.message_id}`,
+      reply: replyEntry,
+      sortTimestampMs,
+      sortOrderSeq,
+    });
+  }
+
+  // Sort replies chronologically in place within each dispatch group.
+  const feedItems: VoiceFeedItem[] = [];
+  for (const group of dispatchGroups) {
+    group.replies.sort((a, b) => compareRepliesChronologically(a, b, replyMeta));
+    feedItems.push({
+      kind: 'dispatch',
+      id: group.id,
+      source: group.source,
+      outcome: group.outcome,
+      ...(group.messageId ? { messageId: group.messageId } : {}),
+      ...(group.requestId ? { requestId: group.requestId } : {}),
+      ...(group.utteranceId ? { utteranceId: group.utteranceId } : {}),
+      ...(group.recipient ? { recipient: group.recipient } : {}),
+      ...(group.project ? { project: group.project } : {}),
+      ...(group.dispatchedAt ? { dispatchedAt: group.dispatchedAt } : {}),
+      ...(group.candidates ? { candidates: group.candidates } : {}),
+      ...(group.reason ? { reason: group.reason } : {}),
+      ...(group.warning ? { warning: group.warning } : {}),
+      captions: group.captions,
+      replies: group.replies,
+      sortTimestampMs: group.sortTimestampMs,
+      sortOrderSeq: group.sortOrderSeq,
+    });
+  }
+
+  feedItems.push(...standaloneReplies);
+
+  // 5. Group remaining captions (clarification-only, no-dispatch, or legacy v1 captions)
+  //    by utterance_id without inventing a receipt.
+  const standaloneTurnsByUtterance = new Map<
+    string,
+    {
+      id: string;
+      utteranceId?: string;
+      captions: VoiceCaptionEntry[];
+      sortTimestampMs: number;
+      sortOrderSeq: number;
+    }
+  >();
+
+  for (const caption of captions) {
+    if (consumedCaptionSpans.has(caption.spanId)) continue;
+    const meta = captionMeta[caption.spanId];
+    const ts = meta?.receivedAtMs ?? 0;
+    const seq = meta?.orderSeq ?? caption.seq;
+    const key = caption.utteranceId ? `turn:${caption.utteranceId}` : `caption:${caption.spanId}`;
+    let turn = standaloneTurnsByUtterance.get(key);
+    if (!turn) {
+      turn = {
+        id: key,
+        ...(caption.utteranceId ? { utteranceId: caption.utteranceId } : {}),
+        captions: [],
+        sortTimestampMs: ts,
+        sortOrderSeq: seq,
+      };
+      standaloneTurnsByUtterance.set(key, turn);
+    }
+    turn.captions.push(caption);
+  }
+
+  for (const turn of standaloneTurnsByUtterance.values()) {
+    feedItems.push({
+      kind: 'standalone_turn',
+      id: turn.id,
+      ...(turn.utteranceId ? { utteranceId: turn.utteranceId } : {}),
+      captions: turn.captions,
+      sortTimestampMs: turn.sortTimestampMs,
+      sortOrderSeq: turn.sortOrderSeq,
+    });
+  }
+
+  feedItems.sort(compareFeedItemsNewestFirst);
+  return feedItems;
+}

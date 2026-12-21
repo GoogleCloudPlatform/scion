@@ -59,6 +59,8 @@ import type {
   InputDisposition,
   InputEndReason,
   InputTrigger,
+  PendingReplyParentView,
+  PendingReplyView,
   PlaybackCursor,
   PlaybackEndMessage,
   PlaybackStartMessage,
@@ -66,6 +68,29 @@ import type {
   ServerVoiceMessage,
   ToolResultMessage,
 } from './voice-protocol.js';
+import {
+  buildVoiceFeed,
+  type VoiceCaptionEntry,
+  type VoiceCaptionMeta,
+  type VoiceDispatchGroupItem,
+  type VoiceFeedItem,
+  type VoiceFeedReplyEntry,
+  type VoiceReceiptRecord,
+  type VoiceReceiptWarning,
+  type VoiceReplyMeta,
+  type VoiceStandaloneReplyItem,
+  type VoiceStandaloneTurnItem,
+} from './voice-feed.js';
+
+export type {
+  VoiceCaptionEntry,
+  VoiceDispatchGroupItem,
+  VoiceFeedItem,
+  VoiceFeedReplyEntry,
+  VoiceReceiptWarning,
+  VoiceStandaloneReplyItem,
+  VoiceStandaloneTurnItem,
+};
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -77,15 +102,6 @@ export interface VoiceErrorBanner {
   readonly kind: VoiceErrorKind;
   readonly message: string;
   readonly recoverable: boolean;
-}
-
-export interface VoiceCaptionEntry {
-  readonly spanId: string;
-  readonly speaker: 'user' | 'assistant';
-  readonly text: string;
-  readonly final: boolean;
-  readonly interrupted: boolean;
-  readonly seq: number;
 }
 
 export interface VoiceControllerState {
@@ -102,22 +118,14 @@ export interface VoiceControllerState {
   readonly hydration: VoiceHydrationState;
   readonly receipts: readonly ToolResultMessage[];
   readonly captions: readonly VoiceCaptionEntry[];
+  readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
+  readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
+  readonly feedItems: readonly VoiceFeedItem[];
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
 
-/** One element of GET /api/v1/delegate/replies (pkg/hub/delegate PendingReplyView). */
-interface PendingReplyWire {
-  messageId: string;
-  senderAgentSlug?: string;
-  senderAgentId?: string;
-  projectId?: string;
-  body?: string;
-  state?: string;
-  createdAt?: string;
-}
-
-function createdAtMs(r: PendingReplyWire): number {
+function createdAtMs(r: PendingReplyView): number {
   const ms = Date.parse(r.createdAt ?? '');
   return Number.isFinite(ms) ? ms : 0;
 }
@@ -131,6 +139,7 @@ export interface VoiceControllerOptions {
 
 const MAX_CAPTIONS = 30;
 const MAX_RECEIPTS = 30;
+const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
 const MAX_PRECONNECT_FRAMES = 250;
 
@@ -145,6 +154,7 @@ export class VoiceController {
   private activeTrigger: InputTrigger | null = null;
   private playbackActive = false;
   private error: VoiceErrorBanner | null = null;
+  private errorIsTransientPlayback = false;
 
   private replyCards: ReplyCardMessage[] = [];
   private hydration: VoiceHydrationState = 'idle';
@@ -152,12 +162,21 @@ export class VoiceController {
   private hydrationToken = 0;
   /** Message ids completed or dismissed since the in-flight hydration began. */
   private settledDuringHydration = new Set<string>();
+  /** Message ids explicitly dismissed during this session (never resurrected by late HTTP). */
+  private dismissedCardIds = new Set<string>();
   private displayedCardIds = new Set<string>();
   private receipts: ToolResultMessage[] = [];
   // Committed utterances still awaiting a tool.result receipt (delivery unknown).
   private uncertainUtteranceIds: string[] = [];
   private newestCommittedUtteranceId: string | null = null;
   private lastTurnAccepted = false;
+  private receiptRecords: VoiceReceiptRecord[] = [];
+  private hydratedParents: Record<string, PendingReplyParentView> = {};
+  private replyMeta: Record<string, VoiceReplyMeta> = {};
+  private captionMeta: Record<string, VoiceCaptionMeta> = {};
+  private playbackMessageIds: Record<string, readonly string[]> = {};
+  private receiptWarnings: Record<string, VoiceReceiptWarning> = {};
+  private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
 
   // Capture tracking
@@ -202,6 +221,7 @@ export class VoiceController {
           }
           this.lastReadySessionId = ready.session_id;
           this.error = null;
+          this.errorIsTransientPlayback = false;
           this.notify();
         },
         getTurnState: () => ({
@@ -218,6 +238,7 @@ export class VoiceController {
             message: err.message,
             recoverable: true,
           };
+          this.errorIsTransientPlayback = false;
           this.notify();
         },
       },
@@ -227,6 +248,16 @@ export class VoiceController {
   }
 
   getState(): VoiceControllerState {
+    const feedItems = buildVoiceFeed({
+      receipts: this.receiptRecords,
+      hydratedParents: this.hydratedParents,
+      replyCards: this.replyCards,
+      replyMeta: this.replyMeta,
+      captions: this.captions,
+      captionMeta: this.captionMeta,
+      playbackMessageIds: this.playbackMessageIds,
+      receiptWarnings: this.receiptWarnings,
+    });
     return {
       micState: this.micState,
       connectionState: this.connectionState,
@@ -240,6 +271,9 @@ export class VoiceController {
       hydration: this.hydration,
       receipts: this.receipts,
       captions: this.captions,
+      receiptWarnings: this.receiptWarnings,
+      playbackMessageIds: this.playbackMessageIds,
+      feedItems,
     };
   }
 
@@ -265,14 +299,14 @@ export class VoiceController {
       this.hydration = 'loading';
       this.notify();
     }
-    let replies: PendingReplyWire[] | null = null;
+    let replies: PendingReplyView[] | null = null;
     try {
       // Default auth handling stays on: a 401 redirects to login and a suspended 403 reloads.
       const res = await apiFetch('/api/v1/delegate/replies', {
         suppressAccessDeniedToast: true,
       });
       if (res.ok) {
-        const body = (await res.json()) as { replies?: PendingReplyWire[] | null };
+        const body = (await res.json()) as { replies?: PendingReplyView[] | null };
         replies = Array.isArray(body?.replies) ? body.replies : [];
       }
     } catch {
@@ -286,22 +320,53 @@ export class VoiceController {
     }
     const settled = this.settledDuringHydration;
     const known = new Set(this.replyCards.map((c) => c.message_id));
+
+    // Record verified parent dispatch metadata for any non-dismissed reply
+    // (including replies already received over WS without an in-memory receipt).
+    const nextParents: Record<string, PendingReplyParentView> = { ...this.hydratedParents };
+    for (const r of replies) {
+      if (!r?.messageId || this.dismissedCardIds.has(r.messageId)) continue;
+      if (r.parent && r.parent.accepted === true && r.parent.messageId) {
+        if (!r.replyToMessageId || r.replyToMessageId === r.parent.messageId) {
+          nextParents[r.parent.messageId] = r.parent;
+        }
+      }
+    }
+    this.hydratedParents = nextParents;
+
     const hydrated: ReplyCardMessage[] = replies
-      .filter((r) => r?.messageId && !known.has(r.messageId) && !settled.has(r.messageId))
+      .filter(
+        (r) =>
+          r?.messageId &&
+          !known.has(r.messageId) &&
+          !settled.has(r.messageId) &&
+          !this.dismissedCardIds.has(r.messageId)
+      )
       .sort((a, b) => createdAtMs(a) - createdAtMs(b))
-      .map((r, i, all) => ({
-        v: 1,
-        type: 'reply.card',
-        epoch: 0,
-        message_id: r.messageId,
-        sender: r.senderAgentSlug || r.senderAgentId || 'agent',
-        project: r.projectId ?? '',
-        summary: r.body ?? '',
-        // Negative so the older backlog always sorts before live cards (server seqs are >= 1).
-        arrival_seq: i - all.length,
-        // A presented-but-unacknowledged reply was interrupted before completion.
-        playback_state: r.state === 'presented' ? 'interrupted' : 'pending',
-      }));
+      .map((r, i, all) => {
+        const replyTo = r.replyToMessageId?.trim() || undefined;
+        if (!this.replyMeta[r.messageId]) {
+          this.replyMeta[r.messageId] = {
+            receivedAtMs: createdAtMs(r),
+            ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+            orderSeq: i - all.length,
+          };
+        }
+        return {
+          v: 1,
+          type: 'reply.card',
+          epoch: 0,
+          message_id: r.messageId,
+          ...(replyTo ? { reply_to_message_id: replyTo } : {}),
+          sender: r.senderAgentSlug || r.senderAgentId || 'agent',
+          project: r.projectSlug || r.projectId || '',
+          summary: r.body ?? '',
+          // Negative so the older backlog always sorts before live cards (server seqs are >= 1).
+          arrival_seq: i - all.length,
+          // A presented-but-unacknowledged reply was interrupted before completion.
+          playback_state: r.state === 'presented' ? 'interrupted' : 'pending',
+        };
+      });
     this.replyCards = [...this.replyCards, ...hydrated].sort(
       (a, b) => a.arrival_seq - b.arrival_seq
     );
@@ -312,6 +377,7 @@ export class VoiceController {
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */
   async connect(): Promise<void> {
     this.error = null;
+    this.errorIsTransientPlayback = false;
     this.notify();
     try {
       await this.wsClient.connect(this.buildPlaybackCursor());
@@ -322,6 +388,7 @@ export class VoiceController {
           message: err instanceof Error ? err.message : 'Unable to connect to Voice Mode.',
           recoverable: true,
         };
+        this.errorIsTransientPlayback = false;
         this.notify();
       }
     }
@@ -403,6 +470,7 @@ export class VoiceController {
     const token = ++this.captureToken;
     const hadError = this.error !== null;
     this.error = null;
+    this.errorIsTransientPlayback = false;
     this.acquiringMic = true;
     this.activeTrigger = trigger;
 
@@ -652,6 +720,7 @@ export class VoiceController {
       return;
     }
     this.settledDuringHydration.add(messageId);
+    this.dismissedCardIds.add(messageId);
     this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
     this.notify();
   }
@@ -667,6 +736,7 @@ export class VoiceController {
       this.hydrationToken++;
       this.hydration = 'idle';
       this.settledDuringHydration.clear();
+      this.dismissedCardIds.clear();
       this.wsClient.resetSession();
       this.audioEngine.dispose();
       this.replyCards = [];
@@ -675,8 +745,15 @@ export class VoiceController {
       this.uncertainUtteranceIds = [];
       this.newestCommittedUtteranceId = null;
       this.lastTurnAccepted = false;
+      this.receiptRecords = [];
+      this.hydratedParents = {};
+      this.replyMeta = {};
+      this.captionMeta = {};
+      this.playbackMessageIds = {};
+      this.receiptWarnings = {};
       this.captions = [];
       this.error = null;
+      this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
       this.resetPlaybackTracking();
       this.notify();
@@ -732,14 +809,51 @@ export class VoiceController {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     switch (msg.type) {
-      case 'tool.result':
-        this.receipts = [msg, ...this.receipts].slice(0, MAX_RECEIPTS);
+      case 'tool.result': {
+        const existingIdx = this.receiptRecords.findIndex(
+          (r) => r.receipt.request_id === msg.request_id
+        );
+        if (existingIdx >= 0) {
+          const nextRecords = [...this.receiptRecords];
+          nextRecords[existingIdx] = {
+            ...nextRecords[existingIdx],
+            receipt: msg,
+          };
+          this.receiptRecords = nextRecords;
+        } else {
+          const now = Date.now();
+          const record: VoiceReceiptRecord = {
+            receipt: msg,
+            receivedAtMs: now,
+            dispatchedAt: new Date(now).toISOString(),
+            orderSeq: this.feedOrderCounter++,
+          };
+          this.receiptRecords = [record, ...this.receiptRecords].slice(0, MAX_RECEIPTS);
+        }
+        this.receipts = this.receiptRecords.map((r) => r.receipt);
         this.resolveCommittedTurn(msg);
         this.notify();
         break;
+      }
 
       case 'reply.card': {
-        if (msg.playback_state === 'completed') this.settledDuringHydration.add(msg.message_id);
+        if (msg.playback_state === 'completed') {
+          this.settledDuringHydration.add(msg.message_id);
+          if (this.errorIsTransientPlayback) {
+            this.error = null;
+            this.errorIsTransientPlayback = false;
+          }
+        } else if (msg.playback_state === 'speech_failed' && this.errorIsTransientPlayback) {
+          // Reply speech failure is scoped to the reply card itself; do not leave a stale global banner.
+          this.error = null;
+          this.errorIsTransientPlayback = false;
+        }
+        if (!this.replyMeta[msg.message_id]) {
+          this.replyMeta[msg.message_id] = {
+            receivedAtMs: Date.now(),
+            orderSeq: this.feedOrderCounter++,
+          };
+        }
         const existingIdx = this.replyCards.findIndex((c) => c.message_id === msg.message_id);
         const next = [...this.replyCards];
         if (existingIdx >= 0) {
@@ -765,18 +879,50 @@ export class VoiceController {
         this.handleCaptionUpdate(msg);
         break;
 
-      case 'session.error':
+      case 'session.error': {
+        const preReady = this.connectionState !== 'connected';
+        const isReceiptWarningStage =
+          !preReady &&
+          msg.code === 'provider_error' &&
+          (msg.stage === 'receipt_response' || msg.stage === 'speech_synthesis');
+
+        if (
+          isReceiptWarningStage &&
+          msg.request_id &&
+          this.receipts.some((r) => r.request_id === msg.request_id)
+        ) {
+          const committed = hasMatchingCommittedReceipt(msg.request_id, this.receipts);
+          const message = formatSessionErrorMessage(msg.code, {
+            preReady: false,
+            stage: msg.stage,
+            hasCommittedReceipt: committed,
+          });
+          this.receiptWarnings = {
+            ...this.receiptWarnings,
+            [msg.request_id]: {
+              requestId: msg.request_id,
+              stage: msg.stage!,
+              message,
+              committed,
+            },
+          };
+          this.notify();
+          break;
+        }
+
         this.error = {
           kind: 'protocol',
           message: formatSessionErrorMessage(msg.code, {
-            preReady: this.connectionState !== 'connected',
+            preReady,
             stage: msg.stage,
             hasCommittedReceipt: hasMatchingCommittedReceipt(msg.request_id, this.receipts),
           }),
           recoverable: msg.recoverable,
         };
+        this.errorIsTransientPlayback = msg.code === 'speech_failed' || isReceiptWarningStage;
         this.notify();
         break;
+      }
 
       default:
         break;
@@ -787,6 +933,27 @@ export class VoiceController {
     if (msg.generation < this.activePlaybackGeneration) return;
     if (msg.generation > this.activePlaybackGeneration) {
       this.audioEngine.flushPlayback(msg.generation);
+    }
+    if (
+      msg.kind !== 'receipt' &&
+      msg.kind !== 'clarification' &&
+      msg.kind !== 'cue' &&
+      Array.isArray(msg.message_ids) &&
+      msg.message_ids.length > 0
+    ) {
+      const nextMap: Record<string, readonly string[]> = {
+        ...this.playbackMessageIds,
+        [msg.playback_id]: [...msg.message_ids],
+      };
+      const keys = Object.keys(nextMap);
+      if (keys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+        delete nextMap[keys[0]];
+      }
+      this.playbackMessageIds = nextMap;
+    }
+    if (this.errorIsTransientPlayback) {
+      this.error = null;
+      this.errorIsTransientPlayback = false;
     }
     this.activePlaybackId = msg.playback_id;
     this.activePlaybackGeneration = msg.generation;
@@ -859,6 +1026,10 @@ export class VoiceController {
       this.completedPlaybackIds.push(playbackId);
     }
     this.playbackActive = false;
+    if (this.errorIsTransientPlayback) {
+      this.error = null;
+      this.errorIsTransientPlayback = false;
+    }
     this.notify();
   }
 
@@ -889,13 +1060,24 @@ export class VoiceController {
 
   private handleCaptionUpdate(msg: CaptionUpdateMessage): void {
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
+    if (!this.captionMeta[msg.span_id]) {
+      this.captionMeta[msg.span_id] = {
+        receivedAtMs: Date.now(),
+        orderSeq: this.feedOrderCounter++,
+      };
+    }
     const entry: VoiceCaptionEntry = {
+      epoch: msg.epoch,
       spanId: msg.span_id,
       speaker: msg.speaker,
       text: msg.text,
       final: msg.final,
       interrupted: Boolean(msg.interrupted),
       seq: msg.seq,
+      ...(msg.playback_id !== undefined ? { playbackId: msg.playback_id } : {}),
+      ...(msg.generation !== undefined ? { generation: msg.generation } : {}),
+      ...(msg.request_id !== undefined ? { requestId: msg.request_id } : {}),
+      ...(msg.utterance_id !== undefined ? { utteranceId: msg.utterance_id } : {}),
     };
     const next = [...this.captions];
     if (idx >= 0) {
@@ -925,6 +1107,7 @@ export class VoiceController {
         message: info.userMessage,
         recoverable: !info.terminal,
       };
+      this.errorIsTransientPlayback = false;
     }
     this.notify();
   }

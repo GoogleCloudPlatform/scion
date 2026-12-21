@@ -1184,7 +1184,7 @@ describe('VoiceController', () => {
     expect(planningError).not.toContain('sk-secret-token');
     expect(planningError).not.toContain('deploy now');
 
-    // 2. Post-acceptance speech failure with matching committed receipt -> distinct guidance WITH "already sent".
+    // 2. Post-acceptance speech failure with matching committed receipt -> scoped to receipt warning WITH "already sent".
     sockets[0].receive(
       JSON.stringify({
         v: 1,
@@ -1209,11 +1209,13 @@ describe('VoiceController', () => {
         recoverable: true,
       })
     );
-    const speechAcceptedError = controller.getState().error?.message ?? '';
-    expect(speechAcceptedError).not.toBe(planningError);
-    expect(speechAcceptedError.toLowerCase()).toContain('already sent');
-    expect(speechAcceptedError).not.toContain('sk-secret-token');
-    expect(speechAcceptedError).not.toContain('DEADBEEF');
+    const speechAcceptedWarning = controller.getState().receiptWarnings['req-accepted-1'];
+    expect(speechAcceptedWarning).toBeDefined();
+    expect(speechAcceptedWarning.committed).toBe(true);
+    expect(speechAcceptedWarning.message).not.toBe(planningError);
+    expect(speechAcceptedWarning.message.toLowerCase()).toContain('already sent');
+    expect(speechAcceptedWarning.message).not.toContain('sk-secret-token');
+    expect(speechAcceptedWarning.message).not.toContain('DEADBEEF');
 
     // 3. Planning failure AFTER an earlier accepted turn must STILL never say "already sent".
     sockets[0].receive(
@@ -1264,8 +1266,10 @@ describe('VoiceController', () => {
           recoverable: true,
         })
       );
-      const errMsg = controller.getState().error?.message ?? '';
-      expect(errMsg.toLowerCase()).not.toContain('already sent');
+      const scopedWarning = controller.getState().receiptWarnings[reqId];
+      expect(scopedWarning).toBeDefined();
+      expect(scopedWarning.committed).toBe(false);
+      expect(scopedWarning.message.toLowerCase()).not.toContain('already sent');
     }
 
     // 5. Speech failure with unmatched request_id or omitted request_id must NEVER say "already sent".

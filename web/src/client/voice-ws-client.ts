@@ -18,7 +18,8 @@
  * WebSocket transport client for GET /api/v1/voice/ws (ptone/scion#12199).
  *
  * Handles same-origin URL construction (zero query parameters), subprotocol
- * negotiation ('scion.voice.v1'), v1 handshake (session.hello -> session.ready),
+ * negotiation (['scion.voice.v1.feed', 'scion.voice.v1']), v1 handshake
+ * (session.hello -> session.ready),
  * epoch/generation fencing, credit-window playback.ack pacing, and close-code
  * classification. Never silently reconnects or restarts microphone capture.
  */
@@ -29,7 +30,7 @@ import {
   FrameFlags,
   FrameKind,
   VOICE_PROTOCOL_VERSION,
-  VOICE_WS_SUBPROTOCOL,
+  VOICE_WS_SUBPROTOCOLS,
   decodeAudioFrame,
   decodeServerMessage,
   defaultAudioFormat,
@@ -377,6 +378,7 @@ export class VoiceWSClient {
 
   private ws: WebSocket | null = null;
   private state: VoiceConnectionState = 'disconnected';
+  private negotiatedSubprotocol = '';
   private sessionId: string | null = null;
   private epoch = 0;
   private negotiatedAudio: AudioFormat = defaultAudioFormat();
@@ -421,6 +423,10 @@ export class VoiceWSClient {
     return this.creditWindowFrames;
   }
 
+  get subprotocol(): string {
+    return this.negotiatedSubprotocol;
+  }
+
   /**
    * Opens the WebSocket and completes the v1 session.hello -> session.ready handshake.
    * Reuses an in-flight connection or already-ready session.
@@ -457,7 +463,7 @@ export class VoiceWSClient {
     const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
     let socket: WebSocket;
     try {
-      socket = this.wsFactory(url, [VOICE_WS_SUBPROTOCOL]);
+      socket = this.wsFactory(url, [...VOICE_WS_SUBPROTOCOLS]);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       this.failPendingReady(error);
@@ -467,9 +473,11 @@ export class VoiceWSClient {
 
     socket.binaryType = 'arraybuffer';
     this.ws = socket;
+    this.negotiatedSubprotocol = '';
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      this.negotiatedSubprotocol = typeof socket.protocol === 'string' ? socket.protocol : '';
       const hello: ClientVoiceMessage = {
         v: VOICE_PROTOCOL_VERSION,
         type: 'session.hello',
