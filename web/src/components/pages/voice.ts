@@ -637,10 +637,7 @@ export class ScionPageVoice extends LitElement {
     const stateLabel = VOICE_MIC_STATE_LABELS[micState];
 
     return html`
-      <div
-        class="voice-layout"
-        data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}
-      >
+      <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
           <div class="status-bar">
             <div class="status-pills">
