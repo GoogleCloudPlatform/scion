@@ -9,11 +9,13 @@ package agentstatus
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 )
 
 // Run performs the status update: the local activity (handlers keep
@@ -41,6 +43,12 @@ func Run(definition Definition, message string) {
 	if err := loggingHandler.LogEvent(string(definition.Activity), logMessage); err != nil {
 		log.Error("Failed to log event: %v", err)
 	}
+
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "/home/scion"
+	}
+	statusrelay.SendCancel(statusrelay.SocketPath(home), definition.Activity)
 
 	if hubClient := hub.NewClient(); hubClient != nil && hubClient.IsConfigured() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

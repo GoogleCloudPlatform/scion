@@ -102,3 +102,41 @@ func TestListen_RefusesSymlinkParentDir(t *testing.T) {
 		t.Fatalf("expected Listen to refuse symlink parent directory")
 	}
 }
+
+func TestListenDatagramAndSendDatagram(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd unavailable on this host")
+	}
+	dir, err := os.MkdirTemp("", "wsd-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	sockPath := filepath.Join(dir, ".scion", "relay.sock")
+	if err := SendDatagram(sockPath, []byte(`{"kind":"update"}`)); err == nil {
+		t.Fatalf("expected SendDatagram to fail when socket does not exist")
+	}
+
+	got := make(chan string, 4)
+	closer, err := ListenDatagram(sockPath, Options{}, 4096, func(payload []byte) {
+		got <- string(payload)
+	})
+	if err != nil {
+		t.Fatalf("ListenDatagram: %v", err)
+	}
+	defer func() { _ = closer.Close() }()
+
+	want := `{"kind":"update","update":{"activity":"executing","toolName":"read_file"}}`
+	if err := SendDatagram(sockPath, []byte(want)); err != nil {
+		t.Fatalf("SendDatagram: %v", err)
+	}
+	select {
+	case msg := <-got:
+		if msg != want {
+			t.Fatalf("got payload %q, want %q", msg, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for datagram")
+	}
+}

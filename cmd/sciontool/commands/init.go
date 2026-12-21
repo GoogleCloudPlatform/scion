@@ -52,9 +52,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/services"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/startuplistener"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/wakesock"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
@@ -1505,6 +1507,35 @@ func RunInit(args []string, opts InitRunOptions) int {
 	stopHeldReportSender := runStartHeldReportSender(agentHome, harnessEnvOverlay, hub.NewClient)
 	defer stopHeldReportSender()
 
+	// Start the local Unix-socket status coalescer so rapid active-work hook
+	// transitions (thinking, executing, working) are debounced before POSTing
+	// to the Hub. Hooks fall back to direct POST if the socket is unavailable.
+	var statusRelay *statusrelay.Relay
+	if hubClient != nil && hubClient.IsConfigured() {
+		var relayOwner *wakesock.Owner
+		if targetUID > 0 {
+			relayOwner = &wakesock.Owner{UID: targetUID, GID: targetGID}
+		}
+		if r, err := statusrelay.New(statusrelay.Config{
+			SocketPath: statusrelay.SocketPath(agentHome),
+			Owner:      relayOwner,
+			Sender:     hubClient.UpdateStatus,
+		}); err != nil {
+			log.Error("Failed to create status relay: %v", err)
+		} else if err := r.Start(context.Background()); err != nil {
+			log.Warn("Status relay unavailable (hooks will fall back to direct Hub POST): %v", err)
+		} else {
+			statusRelay = r
+			defer func() {
+				flushCtx, flushCancel := context.WithTimeout(context.Background(), statusrelay.DefaultFlushTimeout)
+				defer flushCancel()
+				if err := statusRelay.Stop(flushCtx); err != nil {
+					log.Debug("Status relay stop error: %v", err)
+				}
+			}()
+		}
+	}
+
 	// Detect effective container CPU/memory limits from Linux cgroups, set
 	// unset GOMAXPROCS/GOMEMLIMIT so child processes (harness, builds, tests,
 	// SSH sessions) size themselves to the cgroup rather than the host, and
@@ -2247,6 +2278,17 @@ waitLoop:
 		} else {
 			log.Debug("Cleaned up GitHub token file: %s", tokenPath)
 		}
+	}
+
+	// Flush and stop the status relay before reporting stopping/stopped to
+	// the Hub so any pending active-work transition is delivered in order
+	// and no debounced update can fire after shutdown begins.
+	if statusRelay != nil {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), statusrelay.DefaultFlushTimeout)
+		if err := statusRelay.Stop(flushCtx); err != nil {
+			log.Debug("Status relay shutdown flush error: %v", err)
+		}
+		flushCancel()
 	}
 
 	// Report shutting down to Hub if in hosted mode, unless this exit is a

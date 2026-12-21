@@ -20,6 +20,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 )
 
 // hubCallTimeout caps a single Hub call made by a HubHandler.
@@ -33,6 +34,9 @@ type HubHandler struct {
 	// left in budget). A hook process sets one budget for all of its Hub
 	// calls so they cannot add up past the harness's hook timeout.
 	budget context.Context
+	// relaySocket overrides the Unix datagram socket path for the sciontool
+	// init status coalescer. Empty defaults to statusrelay.SocketPath(home).
+	relaySocket string
 }
 
 // NewHubHandler creates a new hub handler.
@@ -58,6 +62,50 @@ func (h *HubHandler) WithBudget(budget context.Context) *HubHandler {
 		h.budget = budget
 	}
 	return h
+}
+
+// WithRelaySocket overrides the Unix socket path used to send debounced status
+// updates to sciontool init. It returns h and is safe on a nil h.
+func (h *HubHandler) WithRelaySocket(path string) *HubHandler {
+	if h != nil {
+		h.relaySocket = path
+	}
+	return h
+}
+
+func (h *HubHandler) relaySocketPath() string {
+	if h != nil && h.relaySocket != "" {
+		return h.relaySocket
+	}
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "/home/scion"
+	}
+	return statusrelay.SocketPath(home)
+}
+
+// sendStatus delivers update to the Hub: routine active-work transitions
+// (thinking, executing, working) are sent to sciontool init's status coalescer
+// socket with direct-POST fallback on socket error; urgent, sticky, terminal,
+// and phase updates cancel any pending debounce timer first and POST
+// immediately and synchronously.
+func (h *HubHandler) sendStatus(ctx context.Context, update hub.StatusUpdate) error {
+	sockPath := h.relaySocketPath()
+	if statusrelay.IsDebouncedUpdate(update) {
+		if sockPath != "" {
+			if err := statusrelay.SendUpdate(sockPath, update); err == nil {
+				log.Debug("Hub: Queued debounced %s update via status relay", update.Activity)
+				return nil
+			} else {
+				log.Debug("Hub: Status relay unavailable (%v); falling back to direct POST", err)
+			}
+		}
+		return h.client.UpdateStatus(ctx, update)
+	}
+	if sockPath != "" {
+		statusrelay.SendCancel(sockPath, update.Activity)
+	}
+	return h.client.UpdateStatus(ctx, update)
 }
 
 // callContext returns the context for one Hub call: hubCallTimeout, cut
@@ -100,7 +148,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting working (sub-agent wait released)")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
-		err := h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err := h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityWorking,
 			Status:   as.DisplayStatus(),
 			Message:  "Ready",
@@ -146,7 +194,13 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 			}
 			source := strings.ToLower(strings.TrimSpace(event.Data.Source))
 			log.Debug("Hub: Reporting running/working (session restarted in place)")
-			err = h.client.ReportState(ctx, state.PhaseRunning, state.ActivityWorking, "Session restarted ("+source+")")
+			as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
+			err = h.sendStatus(ctx, hub.StatusUpdate{
+				Phase:    state.PhaseRunning,
+				Activity: state.ActivityWorking,
+				Status:   as.DisplayStatus(),
+				Message:  "Session restarted (" + source + ")",
+			})
 			break
 		}
 		// Promptless start: StatusHandler ran first and kept initializing so
@@ -158,7 +212,13 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		// New session - report running phase with working activity (clears any sticky)
 		log.Debug("Hub: Reporting running/working (session start)")
-		err = h.client.ReportState(ctx, state.PhaseRunning, state.ActivityWorking, "Session started")
+		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
+		err = h.sendStatus(ctx, hub.StatusUpdate{
+			Phase:    state.PhaseRunning,
+			Activity: state.ActivityWorking,
+			Status:   as.DisplayStatus(),
+			Message:  "Session started",
+		})
 
 	case hooks.EventPromptSubmit, hooks.EventAgentStart:
 		// New work events - always clear sticky status
@@ -168,7 +228,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting thinking")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityThinking}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityThinking,
 			Status:   as.DisplayStatus(),
 			Message:  message,
@@ -183,13 +243,20 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 			log.Debug("Hub: Skipping thinking (local activity is sticky)")
 			return nil
 		}
+		// Skip redundant thinking POSTs when local activity is already
+		// thinking (for example PostToolUse followed immediately by
+		// PreInvocation).
+		if isLocalRedundantModelStart() {
+			log.Debug("Hub: Skipping redundant thinking (local activity already thinking)")
+			return nil
+		}
 		message := "Processing"
 		if event.Data.Prompt != "" {
 			message = truncateMessage(event.Data.Prompt, 100)
 		}
 		log.Debug("Hub: Reporting thinking (model-start)")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityThinking}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityThinking,
 			Status:   as.DisplayStatus(),
 			Message:  message,
@@ -225,7 +292,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 			}
 			log.Debug("Hub: Reporting waiting_for_input (waiting: %s)", event.Data.ToolName)
 			as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWaitingForInput}
-			err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+			err = h.sendStatus(ctx, hub.StatusUpdate{
 				Activity: state.ActivityWaitingForInput,
 				Status:   as.DisplayStatus(),
 				Message:  message,
@@ -250,7 +317,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting executing (tool: %s)", event.Data.ToolName)
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityExecuting}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityExecuting,
 			ToolName: event.Data.ToolName,
 			Status:   as.DisplayStatus(),
@@ -268,7 +335,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 				return nil
 			}
 			log.Debug("Hub: Reporting %s", act)
-			err = h.client.UpdateStatus(ctx, HarnessFailureStatusUpdate(act, reason))
+			err = h.sendStatus(ctx, HarnessFailureStatusUpdate(act, reason))
 			break
 		}
 		// A sub-agent's failed turn is not the parent's and changes
@@ -303,7 +370,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting %s (step completed)", activity)
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: activity}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: activity,
 			Status:   as.DisplayStatus(),
 			Message:  message,
@@ -321,7 +388,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting working (sub-agent wait released)")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityWorking,
 			Status:   as.DisplayStatus(),
 			Message:  "Ready",
@@ -354,7 +421,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting waiting_for_input (notification)")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWaitingForInput}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity: state.ActivityWaitingForInput,
 			Status:   as.DisplayStatus(),
 			Message:  message,
@@ -367,7 +434,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		}
 		log.Debug("Hub: Reporting task completed (response-complete)")
 		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityCompleted}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Activity:    state.ActivityCompleted,
 			Status:      as.DisplayStatus(),
 			TaskSummary: summary,
@@ -394,7 +461,7 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		// Session ended
 		log.Debug("Hub: Reporting stopped (session end)")
 		as := state.AgentState{Phase: state.PhaseStopped}
-		err = h.client.UpdateStatus(ctx, hub.StatusUpdate{
+		err = h.sendStatus(ctx, hub.StatusUpdate{
 			Phase:   state.PhaseStopped,
 			Status:  as.DisplayStatus(),
 			Message: "Session ended",
@@ -468,6 +535,17 @@ func isLocalSessionRestartRelease() bool {
 	return activity == string(state.ActivityWorking) && source == activitySourceSessionRestart
 }
 
+// isLocalRedundantModelStart reports whether StatusHandler observed that local
+// activity was already thinking when EventModelStart ran (for example
+// PostToolUse followed immediately by PreInvocation), so HubHandler can skip
+// sending a duplicate thinking POST.
+func isLocalRedundantModelStart() bool {
+	info := readLocalAgentInfo()
+	activity, _ := info["activity"].(string)
+	source, _ := info[activitySourceKey].(string)
+	return activity == string(state.ActivityThinking) && source == activitySourceModelStartUnchanged
+}
+
 // isLocalHeldNonWaiting reports whether the local agent-info.json holds
 // blocked, completed, limits_exceeded or crashed.
 func (h *HubHandler) isLocalHeldNonWaiting() bool {
@@ -531,7 +609,7 @@ func (h *HubHandler) ReportWaitingForInput(message string) error {
 
 	log.Debug("Hub: Reporting waiting_for_input (ask_user: %s)", truncateMessage(message, 50))
 	as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWaitingForInput}
-	return h.client.UpdateStatus(ctx, hub.StatusUpdate{
+	return h.sendStatus(ctx, hub.StatusUpdate{
 		Activity: state.ActivityWaitingForInput,
 		Status:   as.DisplayStatus(),
 		Message:  message,
@@ -549,7 +627,7 @@ func (h *HubHandler) ReportTaskCompleted(taskSummary string) error {
 
 	log.Debug("Hub: Reporting task completed: %s", truncateMessage(taskSummary, 50))
 	as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityCompleted}
-	return h.client.UpdateStatus(ctx, hub.StatusUpdate{
+	return h.sendStatus(ctx, hub.StatusUpdate{
 		Activity:    state.ActivityCompleted,
 		Status:      as.DisplayStatus(),
 		TaskSummary: taskSummary,
@@ -567,7 +645,7 @@ func (h *HubHandler) ReportLimitsExceeded(message string) error {
 
 	log.Debug("Hub: Reporting limits_exceeded: %s", truncateMessage(message, 50))
 	as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityLimitsExceeded}
-	return h.client.UpdateStatus(ctx, hub.StatusUpdate{
+	return h.sendStatus(ctx, hub.StatusUpdate{
 		Activity: state.ActivityLimitsExceeded,
 		Status:   as.DisplayStatus(),
 		Message:  message,
