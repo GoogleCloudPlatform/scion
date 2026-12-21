@@ -640,4 +640,35 @@ describe('a thread message on both the project and the user subject', () => {
     await flush();
     expect(popups).toHaveLength(1);
   });
+
+  it('suppresses chimes and popups for system and state-change entries', async () => {
+    infos['topic-1'] = { muted: false, name: 'design-review', createdBy: ME };
+    const d = dispatcher();
+
+    const sysReason = await d.handle(
+      thread({
+        id: 'sys-part-add',
+        type: 'system',
+        sender: 'system',
+        senderId: THEM,
+        recipient: 'participant:added:agent:worker-1',
+        msg: 'Ada added Worker One to the conversation',
+      })
+    );
+    expect(sysReason).toBe('system-message');
+
+    const stateReason = await d.handle(
+      thread({
+        id: 'sys-state-1',
+        type: 'state-change',
+        sender: 'system',
+        senderId: '',
+        msg: 'Worker One is running',
+      })
+    );
+    expect(stateReason).toBe('system-message');
+
+    expect(popups).toHaveLength(0);
+    expect(playChimeThrottled).not.toHaveBeenCalled();
+  });
 });

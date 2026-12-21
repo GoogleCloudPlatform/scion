@@ -3437,15 +3437,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 							"error", ensureErr)
 					}
 				}
-				// Also register the recipient agent.
-				if joinOK, joinReason := s.groupAgentJoinAllowed(ctx, GetIdentityFromContext(ctx), agent); !joinOK {
-					s.messageLog.Info("recipient not registered as group participant: message mode",
-						"conversation_id", structuredMsg.ConversationID,
-						"agent_id", agent.ID,
-						"reason", joinReason)
-				} else {
-					s.ensureGroupParticipants(ctx, structuredMsg.ConversationID, []*store.Agent{agent})
-				}
+				// The primary recipient agent is registered post-dispatch by
+				// registerGroupPrimary once policy, authz, persistence, and
+				// delivery succeed.
 				groupConvIsExistingReference = true
 			default:
 				// Unknown conversation kind — fail closed.

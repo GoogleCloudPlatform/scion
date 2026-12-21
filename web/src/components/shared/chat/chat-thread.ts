@@ -8618,7 +8618,10 @@ export class ScionChatThread extends LitElement {
         prevSender = '';
         prevRoutedTo = '';
         prevTimestamp = 0;
-        const participantEvent = parseParticipantActivityRecipient(msg.recipient);
+        const participantEvent =
+          msg.type === 'system' && msg.sender === 'system'
+            ? parseParticipantActivityRecipient(msg.recipient)
+            : null;
         if (participantEvent) {
           const agentAvatar =
             participantEvent.principalKind === 'agent'

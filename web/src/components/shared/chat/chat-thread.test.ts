@@ -11264,6 +11264,36 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
               type: 'system',
               createdAt: '2026-01-01T00:02:00Z',
             },
+            {
+              id: 'm-part-add-user',
+              msg: 'Alice added Bob to the conversation',
+              sender: 'system',
+              senderId: 'u-alice',
+              recipient: 'participant:added:user:Bob',
+              recipientId: 'u-bob',
+              type: 'system',
+              createdAt: '2026-01-01T00:02:30Z',
+            },
+            {
+              id: 'm-sys-spoof-sender',
+              msg: 'Not a hub system line',
+              sender: 'user:alice@example.com',
+              senderId: 'u-alice',
+              recipient: 'participant:added:agent:worker-1',
+              recipientId: 'a-worker-1',
+              type: 'system',
+              createdAt: '2026-01-01T00:02:40Z',
+            },
+            {
+              id: 'm-state-change-participant-recipient',
+              msg: 'State change with participant recipient',
+              sender: 'system',
+              senderId: '',
+              recipient: 'participant:added:agent:worker-1',
+              recipientId: 'a-worker-1',
+              type: 'state-change',
+              createdAt: '2026-01-01T00:02:50Z',
+            },
           ],
         }),
     } as unknown as Response);
@@ -11298,7 +11328,7 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
     };
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(3);
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(6);
     });
 
     const lines = Array.from(el.shadowRoot!.querySelectorAll<SysLineEl>('scion-chat-system-line'));
@@ -11316,6 +11346,15 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
     expect(lines[2].agentAvatar).toBeUndefined();
     expect(lines[2].avatarName).toBe('deleted-bot');
     expect(lines[2].avatarSeed).toBe('a-deleted');
+
+    expect(lines[3].variant).toBe('participant');
+    expect(lines[3].message).toBe('Alice added Bob to the conversation');
+    expect(lines[3].agentAvatar).toBeUndefined();
+    expect(lines[3].avatarName).toBe('Bob');
+    expect(lines[3].avatarSeed).toBe('u-bob');
+
+    expect(lines[4].variant).toBe('default');
+    expect(lines[5].variant).toBe('default');
 
     // Live SSE event appends a new participant entry immediately.
     fakeStateManager.dispatchEvent(
@@ -11338,12 +11377,12 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
     );
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(4);
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(7);
     });
     const liveLines = Array.from(
       el.shadowRoot!.querySelectorAll<SysLineEl>('scion-chat-system-line')
     );
-    expect(liveLines[3].variant).toBe('participant');
-    expect(liveLines[3].agentAvatar?.family).toBe('pocket-bots');
+    expect(liveLines[6].variant).toBe('participant');
+    expect(liveLines[6].agentAvatar?.family).toBe('pocket-bots');
   });
 });

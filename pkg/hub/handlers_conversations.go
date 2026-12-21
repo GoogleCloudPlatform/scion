@@ -1754,7 +1754,7 @@ func resolveParticipantEventTarget(ctx context.Context, s *Server, principalKind
 }
 
 func publishConversationParticipantEvent(ctx context.Context, s *Server, conv *store.Conversation, principalKind, principalID, action string) {
-	if conv == nil || conv.Kind != "group" {
+	if s == nil || s.events == nil || conv == nil || conv.Kind != "group" {
 		return
 	}
 	var projectID string

@@ -96,6 +96,28 @@ func TestBrokerInboundRouted_GroupPost_ListsUserAsParticipant(t *testing.T) {
 
 	require.Contains(t, listConversationIDsAsUser(t, env.srv, env.user), convID,
 		"the group conversation must appear in the posting user's conversation list")
+
+	// Verify participant-added entries are attributed to the human sender, not System.
+	msgs, err := env.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	expectedActor := env.user.DisplayName
+	if expectedActor == "" {
+		expectedActor = env.user.Email
+	}
+	var addedByTarget = map[string]store.Message{}
+	for _, m := range msgs.Items {
+		if m.Type == messages.TypeSystem && m.Sender == "system" {
+			addedByTarget[m.RecipientID] = m
+		}
+	}
+	require.Len(t, addedByTarget, 2)
+	for _, ag := range []*store.Agent{env.agent1, env.agent2} {
+		m, ok := addedByTarget[ag.ID]
+		require.True(t, ok, "expected participant-added entry for agent %s", ag.Slug)
+		require.Equal(t, env.user.ID, m.SenderID)
+		require.Equal(t, expectedActor+" added "+ag.Name+" to the conversation", m.Msg)
+		require.Equal(t, "participant:added:agent:"+ag.Slug, m.Recipient)
+	}
 }
 
 func TestBrokerInboundRouted_GroupRepeatPost_DoesNotDuplicateUser(t *testing.T) {
@@ -225,6 +247,24 @@ func TestBrokerInbound_GroupPost_ListsUserAndAgentAsParticipants(t *testing.T) {
 
 	require.Contains(t, listConversationIDsAsUser(t, f.srv, f.user), convID,
 		"the group conversation must appear in the posting user's conversation list")
+
+	// Verify participant-added entry is emitted once and attributed to the human sender.
+	msgs, err := f.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	expectedActor := f.user.DisplayName
+	if expectedActor == "" {
+		expectedActor = f.user.Email
+	}
+	var systemEntries []store.Message
+	for _, m := range msgs.Items {
+		if m.Type == messages.TypeSystem && m.Sender == "system" {
+			systemEntries = append(systemEntries, m)
+		}
+	}
+	require.Len(t, systemEntries, 1, "repeat posts must emit participant-added entry exactly once")
+	require.Equal(t, f.user.ID, systemEntries[0].SenderID)
+	require.Equal(t, expectedActor+" added "+f.agent.Name+" to the conversation", systemEntries[0].Msg)
+	require.Equal(t, "participant:added:agent:"+f.agent.Slug, systemEntries[0].Recipient)
 }
 
 func TestBrokerInbound_GroupPost_DeferredAgent_ListsOnlyUser(t *testing.T) {
