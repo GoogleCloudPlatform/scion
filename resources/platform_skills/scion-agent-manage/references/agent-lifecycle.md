@@ -169,8 +169,11 @@ can delete it directly or explicit human instruction is required.
    follow-up dispatch against a state that does not yet exist. Default auto-subscriptions
    exclude routine lifecycle transitions (`IDLE`, `SUSPENDED`, `RESUMED`) while keeping
    `COMPLETED`, `WAITING_FOR_INPUT`, `LIMITS_EXCEEDED`, `STALLED`, `ERROR`,
-   `HARNESS_ERROR`, `QUOTA_EXHAUSTED`, `DEGENERATE_OUTPUT`, `HALTED`, and `STOPPED`;
-   if you want to customize a subscription's triggers (or opt into routine events), use
+   `HARNESS_ERROR`, `QUOTA_EXHAUSTED`, `DEGENERATE_OUTPUT`, `HALTED`, and `STOPPED`.
+   Hub-initiated idle auto-suspension of a `completed` or `idle` agent also skips the
+   intermediate `STOPPED` notification (while `SUSPENDED` remains opt-in), whereas
+   user-/owner-initiated stops, unplanned exits, crashes, and stalled auto-suspends
+   still notify. If you want to customize a subscription's triggers (or opt into routine events), use
    `scion notifications update <subscription-id> --triggers <triggers>`
    (use the full `id` from `scion notifications subscriptions --json`, matching `agentId`
    to the child's ID from `scion list --format json`).

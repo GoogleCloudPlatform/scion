@@ -211,6 +211,11 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 
 	nd.trackAgentTransition(statusEvt)
 
+	if statusEvt.SuppressIdleSuspendStopped &&
+		strings.EqualFold(notificationEventStatus(statusEvt), string(state.PhaseStopped)) {
+		return
+	}
+
 	ctx, span := tracer.Start(context.Background(), "hub.notification.evaluate")
 	defer span.End()
 	span.SetAttributes(
