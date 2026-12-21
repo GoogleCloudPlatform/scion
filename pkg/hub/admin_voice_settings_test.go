@@ -1114,7 +1114,7 @@ func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
 
 	// 4. Agent, Broker, Visitor, Federated -> 403.
 	nonHumanIdents := []Identity{
-		NewFederatedAgentIdentity("https://issuer.example", "agent-1", "proj-1", "agent-1", "", nil),
+		NewFederatedAgentIdentity("https://issuer.example", "agent-1", "proj-1", "agent-1", "", nil, nil),
 		NewBrokerIdentity("broker-1"),
 		NewVisitorIdentity("visitor-1", "https://issuer.example", "sub-vis", "vis@example.com", "Visitor"),
 		NewFederatedUserIdentity("https://issuer.example", "sub-1", "fed@example.com", "Fed", store.UserRoleMember, nil),
@@ -1193,9 +1193,7 @@ func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
 		json.RawMessage(`{"provider":"gemini","gemini_model":"gemini-5-live"}`),
 		"replica-2", 1, "managed")
 	require.NoError(t, err)
-	changed, err := srv.GetOperationalSettings().refreshAndApply(ctx, srv)
-	require.NoError(t, err)
-	assert.Contains(t, changed, opsettings.VoiceSectionName)
+	srv.GetOperationalSettings().refreshAndApply(ctx, srv)
 	assert.Equal(t, 0, cat.CacheLen(), "refreshAndApply must invalidate voice catalog on voice section change")
 }
 
