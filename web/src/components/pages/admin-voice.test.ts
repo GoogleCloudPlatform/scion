@@ -134,8 +134,9 @@ describe('scion-page-admin-voice', () => {
   async function mountLoaded(
     voiceOverride: Partial<typeof SAMPLE_VOICE_PAYLOAD> = {}
   ): Promise<ScionPageAdminVoice> {
+    const payload = { ...SAMPLE_VOICE_PAYLOAD, ...voiceOverride };
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ ...SAMPLE_VOICE_PAYLOAD, ...voiceOverride }), {
+      new Response(JSON.stringify(payload), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -146,11 +147,28 @@ describe('scion-page-admin-voice', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     );
+    const expectsCatalog =
+      payload.effective_provider === 'gemini' &&
+      payload.credential_configured &&
+      payload.gemini_credential_source !== 'unconfigured';
+    if (expectsCatalog) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    }
     el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
     document.body.appendChild(el);
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('sl-switch')).toBeTruthy();
     });
+    if (expectsCatalog) {
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+      });
+    }
     return el;
   }
 
@@ -356,6 +374,12 @@ describe('scion-page-admin-voice', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
 
     const saveBtn = el.shadowRoot?.querySelector(
       '[data-action="save-voice-config"]'
@@ -363,12 +387,14 @@ describe('scion-page-admin-voice', () => {
     saveBtn.click();
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
     });
-    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const [putUrl, init] = fetchMock.mock.calls[3] as [string, RequestInit];
+    expect(putUrl).toBe('/api/v1/admin/voice');
     const sent = JSON.parse(init.body as string) as Record<string, unknown>;
     expect(sent).not.toHaveProperty('gemini_api_key');
     expect(sent).not.toHaveProperty('confirm_secret_change');
+    expect(fetchMock.mock.calls[4]?.[0]).toBe('/api/v1/admin/voice/voices');
   });
 
   it('opens confirmation dialog before replacing an existing API key and sends confirm_secret_change=true', async () => {
@@ -398,7 +424,7 @@ describe('scion-page-admin-voice', () => {
     await el.updateComplete;
     // Input cleared immediately and replace dialog opened without sending PUT yet.
     expect(keyInput.value).toBe('');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     const replaceDialog = el.shadowRoot?.querySelector('[data-confirm-replace-dialog]');
     expect(replaceDialog?.hasAttribute('open')).toBe(true);
 
@@ -417,10 +443,11 @@ describe('scion-page-admin-voice', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.textContent).toContain('Backend failed');
     });
-    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const [, init] = fetchMock.mock.calls[3] as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toEqual({
       provider: 'gemini',
       gemini_model: '',
+      gemini_voice: '',
       gemini_api_key: replacement,
       confirm_secret_change: true,
       expected_revision: 3,
@@ -477,14 +504,18 @@ describe('scion-page-admin-voice', () => {
         el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
       ).toBe('Missing');
     });
-    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const [, init] = fetchMock.mock.calls[3] as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toEqual({
       provider: 'gemini',
       gemini_model: '',
+      gemini_voice: '',
       clear_gemini_api_key: true,
       confirm_secret_change: true,
       expected_revision: 3,
     });
+    // Clearing the last credential clears the preset voice catalog without refetching.
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(el.shadowRoot?.textContent).toContain('Missing API key');
   });
 
   it('opens confirmation dialog for Reset to defaults warning that system API key remains intact', async () => {
@@ -528,9 +559,9 @@ describe('scion-page-admin-voice', () => {
     confirmReset.click();
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
-    const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[3] as [string, RequestInit];
     expect(url).toBe('/api/v1/admin/voice');
     expect(init.method).toBe('DELETE');
     expect(JSON.parse(init.body as string)).toEqual({ expected_revision: 3 });
@@ -727,7 +758,6 @@ describe('scion-page-admin-voice', () => {
       provider: 'gemini',
       gemini_model: 'gemini-4-live',
       gemini_voice: 'Puck',
-      gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
       expected_revision: 4,
     });
   });

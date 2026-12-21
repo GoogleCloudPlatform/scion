@@ -1266,11 +1266,6 @@ func (s *Server) invalidateVoiceCatalog() {
 	s.voiceCatalogArea().InvalidateAll()
 }
 
-func (s *Server) onVoiceConfigChanged(wsCode int, errCode, errMsg string) {
-	s.invalidateVoiceCatalog()
-	s.closeVoiceSessions(wsCode, errCode, errMsg)
-}
-
 func (s *Server) handleAdminVoiceCatalog(w http.ResponseWriter, r *http.Request) {
 	hubvoice.NewCatalogHandler(voiceCatalogDeps{s}).HandleAdminList(w, r)
 }

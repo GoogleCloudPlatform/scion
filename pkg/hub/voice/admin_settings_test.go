@@ -478,8 +478,8 @@ func TestAdminSettingsHandler_VoiceOnlyChangeSkipsEviction(t *testing.T) {
 	if len(deps.auditCalls) != 1 {
 		t.Fatalf("expected 1 audit call, got %d", len(deps.auditCalls))
 	}
-	if !strings.Contains(VoiceSettingsAuditSummary(deps.auditCalls[0].after), `gemini_voice="Aoede"`) {
-		t.Fatalf("audit summary missing gemini_voice: %s", VoiceSettingsAuditSummary(deps.auditCalls[0].after))
+	if !strings.Contains(deps.auditCalls[0].after, `gemini_voice="Aoede"`) {
+		t.Fatalf("audit summary missing gemini_voice: %s", deps.auditCalls[0].after)
 	}
 	if deps.configChanged != 0 {
 		t.Fatalf("voice-only change must NOT trigger OnConfigChanged, got %d", deps.configChanged)

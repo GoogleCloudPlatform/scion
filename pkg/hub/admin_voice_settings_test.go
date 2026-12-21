@@ -873,37 +873,16 @@ func TestAdminVoiceCatalog_AuthorizationAndBehavior(t *testing.T) {
 
 	srv, s, admin, member := voiceAdminTestServer(t)
 	srv.config.VoiceCatalog = cat
+	srv.SetSecretBackend(secret.NewLocalBackend(s, srv.hubID, "test-voice-catalog-key"))
 
-	// Configure a Hub-scoped secret and voice settings.
-	if srv.secretBackend != nil {
-		_, _, err := srv.secretBackend.Set(ctx, &secret.SetSecretInput{
-			Name:          "VOICE_CATALOG_KEY",
-			Value:         "test-gemini-key-for-catalog",
-			SecretType:    store.SecretTypeEnvironment,
-			Scope:         store.ScopeHub,
-			ScopeID:       srv.hubID,
-			InjectionMode: "as_needed",
-			CreatedBy:     admin.ID,
-			UpdatedBy:     admin.ID,
-		})
-		require.NoError(t, err)
-	} else {
-		require.NoError(t, s.CreateSecret(ctx, &store.Secret{
-			ID:             uuid.NewString(),
-			Key:            "VOICE_CATALOG_KEY",
-			EncryptedValue: "test-gemini-key-for-catalog",
-			SecretType:     store.SecretTypeEnvironment,
-			Scope:          store.ScopeHub,
-			ScopeID:        srv.hubID,
-		}))
-	}
-
+	// Configure Hub voice settings with a write-only system-managed API key.
+	const initialAPIKey = "AIzaSyVoiceCatalogInitialKey_0001"
 	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_model":          "gemini-4-live",
-		"gemini_voice":          "Aoede",
-		"gemini_credential_ref": "VOICE_CATALOG_KEY",
-		"expected_revision":     0,
+		"provider":          "gemini",
+		"gemini_model":      "gemini-4-live",
+		"gemini_voice":      "Aoede",
+		"gemini_api_key":    initialAPIKey,
+		"expected_revision": 0,
 	})
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
@@ -1057,11 +1036,57 @@ func TestAdminVoiceCatalog_AuthorizationAndBehavior(t *testing.T) {
 	require.Equal(t, http.StatusOK, putModelChange.Code, putModelChange.Body.String())
 	assert.Equal(t, 0, cat.CacheLen(), "model change PUT must invalidate voice catalog")
 
-	// 11. /api/v1/settings/public never exposes voice default or provider fields.
+	// 10b. Replacing or clearing the system-managed API key updates CredentialRevision
+	// and invalidates VoiceCatalog immediately.
+	fetcher.err = nil
+	now = now.Add(2 * time.Minute)
+	refillRec := doRequestAsUser(t, srv, admin, http.MethodGet, adminCatalogPath, nil)
+	require.Equal(t, http.StatusOK, refillRec.Code, refillRec.Body.String())
+	assert.Equal(t, 1, cat.CacheLen(), "expected catalog to repopulate after model change")
+	snapBeforeReplace, revBeforeReplace, _ := (voiceCatalogDeps{s: srv}).ReadEffectiveSnapshot(ctx)
+	metaBeforeReplace := resolveVoiceCredentialMeta(ctx, srv, snapBeforeReplace, revBeforeReplace)
+	assert.True(t, metaBeforeReplace.Configured)
+	assert.Equal(t, "system_secret", metaBeforeReplace.Source)
+
+	putReplaceKey := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"gemini_api_key":        "AIzaSyVoiceCatalogReplacedKey_0002",
+		"confirm_secret_change": true,
+		"expected_revision":     3,
+	})
+	require.Equal(t, http.StatusOK, putReplaceKey.Code, putReplaceKey.Body.String())
+	assert.Equal(t, 0, cat.CacheLen(), "replacing system secret must invalidate voice catalog immediately")
+	snapAfterReplace, revAfterReplace, _ := (voiceCatalogDeps{s: srv}).ReadEffectiveSnapshot(ctx)
+	metaAfterReplace := resolveVoiceCredentialMeta(ctx, srv, snapAfterReplace, revAfterReplace)
+	assert.True(t, metaAfterReplace.Configured)
+	assert.Equal(t, "system_secret", metaAfterReplace.Source)
+	assert.NotEqual(t, metaBeforeReplace.Revision.String(), metaAfterReplace.Revision.String(),
+		"replacing system secret must change CredentialRevision")
+
+	now = now.Add(2 * time.Minute)
+	refillRec2 := doRequestAsUser(t, srv, admin, http.MethodGet, adminCatalogPath, nil)
+	require.Equal(t, http.StatusOK, refillRec2.Code, refillRec2.Body.String())
+	assert.Equal(t, 1, cat.CacheLen())
+	callsBeforeClear := fetcher.calls
+
+	putClearKey := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"clear_gemini_api_key":  true,
+		"confirm_secret_change": true,
+		"expected_revision":     4,
+	})
+	require.Equal(t, http.StatusOK, putClearKey.Code, putClearKey.Body.String())
+	assert.Equal(t, 0, cat.CacheLen(), "clearing system secret must invalidate voice catalog immediately")
+	afterClearRec := doRequestAsUser(t, srv, admin, http.MethodGet, adminCatalogPath, nil)
+	require.Equal(t, http.StatusOK, afterClearRec.Code, afterClearRec.Body.String())
+	var afterClearResp hubvoice.AdminVoiceCatalogResponse
+	require.NoError(t, json.Unmarshal(afterClearRec.Body.Bytes(), &afterClearResp))
+	assert.Equal(t, hubvoice.CatalogStatusMissingCredentials, afterClearResp.Status)
+	assert.Equal(t, callsBeforeClear, fetcher.calls, "cleared system secret must not call upstream fetcher")
+
+	// 11. /api/v1/settings/public never exposes voice default, provider, or secret fields.
 	pubRec := doRequestNoAuth(t, srv, http.MethodGet, "/api/v1/settings/public", nil)
 	require.Equal(t, http.StatusOK, pubRec.Code)
 	assert.NotContains(t, pubRec.Body.String(), "gemini_voice")
-	assert.NotContains(t, pubRec.Body.String(), "VOICE_CATALOG_KEY")
+	assert.NotContains(t, pubRec.Body.String(), initialAPIKey)
 }
 
 func TestUserVoiceCatalog_AuthorizationAndSanitization(t *testing.T) {
