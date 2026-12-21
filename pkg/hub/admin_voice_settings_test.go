@@ -749,7 +749,8 @@ func TestAdminVoiceSettings_AllAuthModesCSRFAndContentType(t *testing.T) {
 
 func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 	ctx := context.Background()
-	srv, _, admin, _ := voiceAdminTestServer(t)
+	srv, s, admin, _ := voiceAdminTestServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(s, srv.hubID, "test-voice-secret-key"))
 
 	// 1. Predicate & sanitization parity: voice.provider.* and sanitized forms are reserved,
 	// while ordinary VOICE_GEMINI_API_KEY / voice_token keys are NOT reserved.
