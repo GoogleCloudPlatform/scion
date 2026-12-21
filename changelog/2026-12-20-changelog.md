@@ -1,0 +1,41 @@
+# Release Notes (2026-12-20)
+
+This day's changes replaced per-conversation chat trigger bindings with project-level chat trigger sources, which raises the downgrade floor. Chat messages are now retained for 90 days by default, `auto` became the default model alias, and agents commit under a neutral git identity. The Hub gained broad retention sweeps, and the Helm chart, deploy scripts and Terraform moved to flat Runtime Brokers. Voice mode, agent avatar packs, interactive artifact apps and an `agent-designer` template also landed.
+
+## ⚠️ BREAKING CHANGES
+* **Downgrade floor raised to `nightly-20261221`** (#7561): The `chat_trigger_bindings` table is dropped. A Hub running this release refuses to update to anything older than `nightly-20261221`.
+* **Chat trigger sources are project-level** (#7561): Per-conversation chat trigger bindings and their CLI commands are removed, and existing bindings are dropped. A human project administrator with `trigger.chat_manage` (project owner, project admin or Hub admin) now enables chat trigger sources for the whole project with `scion trigger chat enable --group` and/or `--direct`. Direct conversations also require the server-only `hub.chat_triggers_direct` experiment. Chat triggers still require `hub.triggers` and `hub.chat_triggers`. Projects that relied on bindings must enable sources again.
+* **Chat messages retained for 90 days by default** (#7597, #7611): When no `chat_retention` settings are stored, chat retention is now on, with a 90-day message window and a 30-day grace period for deleted conversations. Drained deleted conversations are then hard-deleted, and orphaned agent direct messages are swept. To keep messages longer or forever, set `chat_retention` explicitly.
+* **`auto` is the default model alias** (#7641): The new `auto` alias lets a harness use its native model routing. Harnesses that don't define `auto` fall back to `medium`. `auto` is now the out-of-the-box default model.
+* **Neutral default git identity for agents** (#7625): Agent commits default to `Scion Agent <agent@scion.dev>` in every workspace mode, without the agent's name. Set a different identity per project or template with `git_identity`, or with `GIT_AUTHOR_*`/`GIT_COMMITTER_*` environment variables.
+* **Hub-managed plugins get a minimal environment** (#7628): Message-broker plugins started by the Hub no longer inherit the host environment. They get a minimal base (`PATH`, `HOME`, `TMPDIR`, locale and TLS certificate variables) plus any names listed in `server.plugins.broker.<name>.env_allowlist`.
+* **Deployments use flat Runtime Brokers** (#7602, #7622): The `scion-hub` Helm chart, the starter Hub and Cloud Run deploy scripts, and the `hub-cloudrun` and `agent-runtime-k8s` Terraform modules now render `server.broker.instances` and drop the retired hosted profile keys. The Cloud Run flat broker defaults to the name `Cloud Run`.
+* **Workspace uploads use signed URLs, capped at 5 GiB per file** (#7407, #7614): Broker workspace upload and apply go through Hub-issued signed URLs. Syncing a running agent's workspace fails with `409` on local storage, and files larger than 5 GiB are refused with `400`.
+
+## 🚀 Features
+* **Voice mode (experimental)** (#7557, #7551, #7588, #7623, #7638, #7653, #7644, #7650, #7654, #7655, #7657): Under the `hub.voice_mode` experiment, the web UI adds a push-to-talk Voice page and a toolbar mic control, and `scion live` adds a push-to-talk voice client to the CLI. Voice turns route through Gemini Live and reply in your direct messages. Users set microphone and voice preferences in their profile, and admins configure voice, including a write-only provider secret, in Admin settings.
+* **Agent avatar packs and live poses** (#7555, #7573, #7585, #7643, #7567, #7564, #7565, #7583, #7591): Avatar families can be imported and exported as portable packs, previewed in a sheet, and assigned in templates. Avatars show live state poses and animated conversation headers, in the composer's agent picker and next to group titles. Human senders' profile images now appear in chat. A new opt-in skill helps author avatar packs.
+* **Interactive artifact apps (experimental)** (#7547, #7615, #7607, #7616): Under the `hub.artifacts_apps` experiment, artifacts can be interactive apps that call private actions, delivered over Conduit without exec. An authoring kit, accessibility support and review integration are included.
+* **Built-in `agent-designer` template** (#7590): A new template and `agent-design` skill help design agents and templates.
+* **Sparse checkouts for clone-per-agent** (#7267): Clone-per-agent workspaces support cone-mode sparse checkout with `sparse_paths`. *(Contributor: ernani)*
+* **Wake for exec schedules** (#7629, #7647): Exec schedules can optionally wake a suspended agent (`--wake` in the CLI and a toggle in the web UI).
+* **Chat participants** (#7578, #7652, #7571, #7596, #7627): Agents can be removed from group conversations, and participant changes show in the conversation. Member rail sort and filter are remembered per user. The destination chip shows the reply-target agent, and single newlines in agent messages are preserved.
+* **Agent badges and harness badge images in Appearance** (#7595, #7649, #7601): Agent badges moved from the retired `web.agent_badges` experiment to an Appearance setting (off by default). Admins can upload custom harness badge images, and uploaded branding images are normalized.
+* **Remove a chat integration** (#7617): Admins can remove an installed chat integration. Removal is refused while trigger sources use it, unless forced.
+* **Live trigger reactions** (#7600, #7580): Reactions placed by triggers are labeled with their source and the trigger's name.
+* **As-needed environment on start** (#7632): Starting or restarting an agent gathers missing as-needed environment variables, and the broker checks they're complete before it stops anything.
+* **Short-lived access tokens** (#7605): Access tokens can be created with 10-minute, 1-hour or 1-day expirations.
+* **Message policy tests in agent mode** (#7648): Agents can run message-policy tests, gated by the new `project.test_message_policies` permission. Live System One tests still need manage permission.
+* **Web UI refinements** (#7598, #7620, #7610, #7606, #7569, #7568, #7633): The Project Overview is a compact KPI strip. Agent card actions are inline, broker rows are decluttered, and the Agents nav shows only the total count. Project import sections collapse, and filter boxes suggest agent names.
+
+## 🔒 Security
+* **Agents can read descendants' logs** (#7639): Agents can now read the logs of agents they started, directly or indirectly.
+* **User-safe broker errors** (#7631): Runtime Broker errors shown to users are made safe, and WARN logs are sanitized.
+* **Clear scope error for trigger presets** (#7566): Project-bound tokens without `project:read` get a clear `403` when compiling trigger presets.
+
+## 🐛 Fixes
+* **No false agent errors** (#7624): Signal exits during a requested shutdown count as clean stops, and late or unconfirmed reports no longer push agents into an error state.
+* **Idle-suspended agents wake for routed messages** (#7645): Messages routed in from chat plugins, and delegated sends, now wake idle-suspended agents.
+* **Antigravity hooks** (#7661, #7663): The `antigravity` harness no longer freezes on its second turn and keeps subagent state separate. It is verified against the Antigravity CLI (`agy`) 1.6.1.
+* **Retention sweeps** (#7587, #7589, #7592, #7593, #7594, #7612): Unacknowledged notifications are purged after 90 days, and uploaded trajectory data after 30 days. Expired agent credentials and stale low-volume records are swept. With GCS analytics export enabled, usage events are kept in the database for 7 days.
+* **Smaller fixes** (#7559, #7618, #7483, #7556, #7582, #7640, #7637, #7634): Per-user subscription notifications reach Discord direct messages. `scion shared-dir list` inside an agent now shows Hub-managed shared directories and mounted volumes, with kind labels. Chat falls back to email or ID for empty display names. *(Contributor: carlosmscabral)* The review editor is upgraded to Milkdown 7.26.0. *(Contributor: Saul-Mirone)* GCP log message keys no longer collide. Several mobile chat layout issues are fixed.
