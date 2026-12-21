@@ -61,6 +61,7 @@ import {
   stripBasePath,
 } from '../../client/navigation.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
+import { clearAllAutoConfirmStorage } from '../../client/app-autoconfirm-storage.js';
 import {
   ARTIFACT_MANAGE_ACCESS_FLAG,
   ARTIFACTS_APPS_FLAG,
@@ -3052,6 +3053,7 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private onAccountTeardown = (): void => {
+    clearAllAutoConfirmStorage();
     this.draftLoadGen++;
     this.disposeDraftController();
     this.teardownArtifactApp('identity_change');
@@ -5790,9 +5792,13 @@ export class ScionPageArtifactDetail extends LitElement {
               .activeRequest=${this.appState.activeRequest}
               .polling=${this.appState.polling}
               .statusError=${this.appState.statusError}
+              .autoConfirm=${this.appState.autoConfirm}
+              .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
               @app-panel-close=${this.onAppPanelClose}
               @app-panel-retry=${(): void => void this.appController?.refreshActiveRequestStatus()}
               @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
+              @app-panel-autoconfirm-change=${(e: CustomEvent<{ enabled: boolean }>): void =>
+                this.appController?.setAutoConfirm(Boolean(e.detail?.enabled))}
             ></scion-app-panel>`
           : nothing}
         ${this.appState?.pendingProposal
@@ -6271,6 +6277,7 @@ export class ScionPageArtifactDetail extends LitElement {
       artifactId,
       seq: v.seq,
       isCurrentVersion: v.seq === currentSeq,
+      viewerId: this.pageData?.user?.id ?? '',
       allowedFiles: v.files
         .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
         .map((x) => x.path),

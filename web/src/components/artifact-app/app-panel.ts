@@ -50,6 +50,8 @@ export class ScionAppPanel extends LitElement {
   @property({ attribute: false }) activeRequest: AppViewerRequestProjection | null = null;
   @property({ type: Boolean }) polling = false;
   @property({ type: String }) statusError = '';
+  @property({ type: Boolean }) autoConfirm = false;
+  @property({ type: String }) autoConfirmPausedReason = '';
 
   @state() private historyOpen = false;
   @state() private historyLoading = false;
@@ -118,6 +120,11 @@ export class ScionAppPanel extends LitElement {
     .panel-btn[aria-expanded='true'] {
       border-color: var(--scion-primary);
       background: var(--scion-bg-subtle);
+    }
+    .panel-btn.autoconfirm-on {
+      border-color: var(--scion-warning-500);
+      background: var(--scion-warning-50);
+      color: var(--scion-text);
     }
     .panel-btn:disabled {
       opacity: 0.6;
@@ -394,6 +401,26 @@ export class ScionAppPanel extends LitElement {
     );
   };
 
+  private onAutoConfirmToggle = (): void => {
+    this.dispatchEvent(
+      new CustomEvent<{ enabled: boolean }>('app-panel-autoconfirm-change', {
+        detail: { enabled: !this.autoConfirm },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  };
+
+  private onAutoConfirmTurnOff = (): void => {
+    this.dispatchEvent(
+      new CustomEvent<{ enabled: boolean }>('app-panel-autoconfirm-change', {
+        detail: { enabled: false },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  };
+
   private computeLiveAnnouncement(): string {
     if (this.statusError) {
       return this.statusError;
@@ -422,6 +449,9 @@ export class ScionAppPanel extends LitElement {
     }
     if (!this.isCurrentVersion) {
       return `Viewing older version v${this.viewedSeq}. New actions are disabled; previous answers remain available in History.`;
+    }
+    if (!this.autoConfirm && this.autoConfirmPausedReason) {
+      return this.autoConfirmPausedReason;
     }
     return '';
   }
@@ -456,6 +486,22 @@ export class ScionAppPanel extends LitElement {
               : nothing}
           </div>
           <div class="panel-actions">
+            ${this.appEnabled && this.isCurrentVersion
+              ? html`
+                  <button
+                    type="button"
+                    class="panel-btn ${this.autoConfirm ? 'autoconfirm-on' : ''}"
+                    aria-pressed=${this.autoConfirm ? 'true' : 'false'}
+                    data-app-autoconfirm-toggle
+                    @click=${this.onAutoConfirmToggle}
+                  >
+                    <sl-icon
+                      name=${this.autoConfirm ? 'lightning-charge' : 'shield-check'}
+                    ></sl-icon>
+                    <span>${this.autoConfirm ? 'Auto-confirm: On' : 'Confirm actions: On'}</span>
+                  </button>
+                `
+              : nothing}
             <button
               type="button"
               class="panel-btn"
@@ -480,6 +526,37 @@ export class ScionAppPanel extends LitElement {
           </div>
         </div>
 
+        ${this.autoConfirm && this.appEnabled && this.isCurrentVersion
+          ? html`
+              <div class="notice-bar warning" role="status" data-app-autoconfirm-notice>
+                <span class="notice-bar-content">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>
+                    Auto-confirm is on for v${this.viewedSeq}. Actions from this app are sent to
+                    ${this.ownerDisplayName || 'owning agent'} without asking.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  class="panel-btn"
+                  data-app-autoconfirm-turn-off
+                  @click=${this.onAutoConfirmTurnOff}
+                >
+                  <span>Turn off</span>
+                </button>
+              </div>
+            `
+          : nothing}
+        ${!this.autoConfirm && this.autoConfirmPausedReason
+          ? html`
+              <div class="notice-bar warning" role="status" data-app-autoconfirm-paused>
+                <span class="notice-bar-content">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>${this.autoConfirmPausedReason}</span>
+                </span>
+              </div>
+            `
+          : nothing}
         ${showTimeoutDiagnostic
           ? html`
               <div

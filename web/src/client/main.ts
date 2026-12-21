@@ -86,6 +86,7 @@ import {
   vetoPopState,
 } from './navigation.js';
 import { clearChatScrollAnchor } from '../components/shared/chat/chat-scroll-anchor.js';
+import { clearAllAutoConfirmStorage } from './app-autoconfirm-storage.js';
 import { deepActiveElement } from '../components/shared/deep-active-element.js';
 import { installViewportFrame } from './viewport.js';
 import {
@@ -1249,6 +1250,8 @@ async function init(): Promise<void> {
   window.addEventListener(ACCOUNT_TEARDOWN_EVENT, (e) => {
     // A chat scroll position belongs to this account's session.
     clearChatScrollAnchor();
+    // Interactive app auto-confirm preferences belong to this account's session.
+    clearAllAutoConfirmStorage();
     // So does its admin status: drop it and any request still in flight.
     clearAdminStatus();
     // Explicit logout only: suspend ingestion and clear this account's
