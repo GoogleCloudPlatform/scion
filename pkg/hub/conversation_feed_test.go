@@ -1863,15 +1863,28 @@ func TestConversationWatch_ExcludesFanoutCopies_RealProducers(t *testing.T) {
 		require.Equal(t, messages.TypeMention, row1.Type)
 		require.False(t, row1.FanoutCopy)
 
-		// Raw store has 3 rows: promoted primary1 + promoted primary2 + fan-out copy for agentB.
+		// Raw store has 3 non-system rows: promoted primary1 + promoted primary2 + fan-out copy for agentB
+		// (plus participant-added system entries for agentA and agentB).
 		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: row1.ConversationID}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, 3, raw.TotalCount)
+		var nonSystemRaw int
+		for _, m := range raw.Items {
+			if m.Type != messages.TypeSystem {
+				nonSystemRaw++
+			}
+		}
+		require.Equal(t, 3, nonSystemRaw)
 
-		// Watch shows both promoted TypeMention primaries once each (2 events, not 0 and not 3).
+		// Watch shows both promoted TypeMention primaries once each (2 non-system events, not 0 and not 3).
 		res := watchConv(t, srv, octx, row1.ConversationID, "?start=beginning&filter=all&wait=0")
-		require.Len(t, res.Events, 2)
-		assert.Equal(t, []string{msgID1, msgID2}, []string{res.Events[0].Data.ID, res.Events[1].Data.ID})
+		var watchNonSystemIDs []string
+		for _, ev := range res.Events {
+			if ev.Data.Type != messages.TypeSystem {
+				watchNonSystemIDs = append(watchNonSystemIDs, ev.Data.ID)
+			}
+		}
+		require.Len(t, watchNonSystemIDs, 2)
+		assert.Equal(t, []string{msgID1, msgID2}, watchNonSystemIDs)
 	})
 
 	t.Run("dm_fallback_sole_copy_visible_in_watch", func(t *testing.T) {

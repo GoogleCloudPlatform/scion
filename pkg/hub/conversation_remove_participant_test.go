@@ -594,7 +594,7 @@ func TestConversationParticipantActivityMessages_AddRemoveAndMention(t *testing.
 	// 4. Mention-driven re-add via ensureGroupParticipantsWithActor (human actor)
 	// re-activates the soft-removed agent and emits once.
 	actorIdent := NewAuthenticatedUser(f.member, memberUser.Email, memberName, "member", "web")
-	ack := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent)
+	ack := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent, true)
 	assert.Equal(t, []string{f.agentA.ID}, ack)
 
 	reAddedEvt := readChatMsg(t)
@@ -609,7 +609,7 @@ func TestConversationParticipantActivityMessages_AddRemoveAndMention(t *testing.
 	}
 
 	// Subsequent mention on already-active agent -> acknowledged, but NO duplicate entry.
-	ackRepeat := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent)
+	ackRepeat := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent, true)
 	assert.Equal(t, []string{f.agentA.ID}, ackRepeat)
 	select {
 	case evt := <-chatMsgCh:
@@ -627,7 +627,7 @@ func TestConversationParticipantActivityMessages_AddRemoveAndMention(t *testing.
 	}
 	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
 	agentActor := GetAgentIdentityFromContext(agentCtx(ctx, f.agentA))
-	ackAgent := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{agentA2}, agentActor)
+	ackAgent := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{agentA2}, agentActor, true)
 	assert.Equal(t, []string{agentA2.ID}, ackAgent)
 
 	agentAddedEvt := readChatMsg(t)
@@ -697,39 +697,58 @@ func TestHandleAgentMessage_GroupConversationID_DeferredParticipantEntryAndOrder
 		assert.NotEqual(t, messages.TypeSystem, m.Type, "rejected send must not emit a participant-added entry")
 	}
 
-	// 2. When dispatch succeeds, the triggering message is persisted before the
-	// participant-added system entry.
+	// 2. When dispatch succeeds, primary agentA is registered silently (no
+	// system entry) while an @-mentioned agentA2 emits a participant-added
+	// entry strictly after the triggering message.
+	agentA2 := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "group-mention-target",
+		Name:            "Group Mention Target",
+		ProjectID:       f.projA,
+		Phase:           string(state.PhaseRunning),
+		RuntimeBrokerID: "broker-test",
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
 	f.agentA.RuntimeBrokerID = "broker-test"
 	require.NoError(t, f.s.UpdateAgent(ctx, f.agentA))
 	f.srv.SetDispatcher(noopMessageDispatcher{})
 	okRec := f.session(t, f.owner, http.MethodPost, "/api/v1/agents/"+f.agentA.ID+"/message", map[string]any{
 		"structured_message": &messages.StructuredMessage{
 			Version:        messages.Version,
-			Msg:            "hello group agent",
+			Msg:            "hello group agent @" + agentA2.Slug,
 			Type:           messages.TypeInstruction,
 			ConversationID: convID,
 		},
+		"mentions": []string{agentA2.Slug},
 	})
 	require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
 
 	activeAfterOK, err := isConversationParticipant(ctx, f.s, convID, "agent", f.agentA.ID)
 	require.NoError(t, err)
 	assert.True(t, activeAfterOK)
+	activeMentionAfterOK, err := isConversationParticipant(ctx, f.s, convID, "agent", agentA2.ID)
+	require.NoError(t, err)
+	assert.True(t, activeMentionAfterOK)
 
 	msgsAfterOK, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
 	require.NoError(t, err)
 	var triggerMsg, systemMsg *store.Message
+	var primarySystemMsg *store.Message
 	for i := range msgsAfterOK.Items {
 		m := &msgsAfterOK.Items[i]
-		if m.Msg == "hello group agent" {
+		if m.Msg == "hello group agent @"+agentA2.Slug && m.Type == messages.TypeInstruction {
 			triggerMsg = m
 		}
-		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+f.agentA.Slug {
+		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+agentA2.Slug {
 			systemMsg = m
+		}
+		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+f.agentA.Slug {
+			primarySystemMsg = m
 		}
 	}
 	require.NotNil(t, triggerMsg, "triggering message must be persisted")
-	require.NotNil(t, systemMsg, "participant-added system entry must be persisted")
+	assert.Nil(t, primarySystemMsg, "non-mentioned primary agent must register silently")
+	require.NotNil(t, systemMsg, "participant-added system entry for mentioned agent must be persisted")
 	assert.Greater(t, systemMsg.ConversationSeq, triggerMsg.ConversationSeq,
 		"participant-added entry must appear after the triggering message")
 }

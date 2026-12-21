@@ -721,7 +721,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		// handled separately above and are unchanged.
 		if effectiveConv != nil && effectiveConv.Kind == "group" {
 			if !agentReincarnating {
-				ensureGroupParticipantsWithActor(r.Context(), s, effectiveConv.ConversationID, []*store.Agent{agent}, senderIdentity)
+				ensureGroupParticipantsWithActor(r.Context(), s, effectiveConv.ConversationID, []*store.Agent{agent}, senderIdentity, req.Message.Type == messages.TypeMention)
 			}
 			if strings.HasPrefix(req.Message.Sender, "user:") {
 				s.ensureGroupUserParticipant(r.Context(), effectiveConv.ConversationID, senderUserID)

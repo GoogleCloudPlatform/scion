@@ -336,7 +336,13 @@ func TestMentionFanout_AgentToGroupConversationOutboundConvRef_BodyMentionFanned
 	// (see handlers_outbound_def162_test.go's waitForBrokerMessage), so this
 	// polls rather than asserting immediately.
 	visible := waitForNonMentionMessages(t, s, created.ID, 1)
-	require.Len(t, visible, 1, "exactly one non-mention row must be visible in the group conversation")
+	var nonSystemVisible []store.Message
+	for _, m := range visible {
+		if m.Type != messages.TypeSystem {
+			nonSystemVisible = append(nonSystemVisible, m)
+		}
+	}
+	require.Len(t, nonSystemVisible, 1, "exactly one non-mention row must be visible in the group conversation")
 }
 
 // Path 4: agent → human user via outbound-message with recipient=user:<email>

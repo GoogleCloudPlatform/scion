@@ -1009,23 +1009,32 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 		require.False(t, row1.FanoutCopy)
 		require.NotEmpty(t, row1.ConversationID)
 
-		// Raw store has 3 rows: promoted primary1 + promoted primary2 + fan-out copy for agentB.
+		// Raw store has 3 non-system rows: promoted primary1 + promoted primary2 + fan-out copy for agentB.
 		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: row1.ConversationID}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, 3, raw.TotalCount)
+		nonSystem := func(items []store.Message) []store.Message {
+			out := make([]store.Message, 0, len(items))
+			for _, m := range items {
+				if m.Type != messages.TypeSystem {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+		require.Len(t, nonSystem(raw.Items), 3)
 
-		// Human caller sees each post exactly once (2 items, not 0 and not 3).
+		// Human caller sees each post exactly once (2 non-system items, not 0 and not 3).
 		hres := listConv(t, srv, octx, row1.ConversationID, "")
-		require.Equal(t, 2, hres.TotalCount)
-		require.Len(t, hres.Items, 2)
-		require.Equal(t, []string{msgID2, msgID1}, []string{hres.Items[0].ID, hres.Items[1].ID})
+		hItems := nonSystem(hres.Items)
+		require.Len(t, hItems, 2)
+		require.Equal(t, []string{msgID2, msgID1}, []string{hItems[0].ID, hItems[1].ID})
 
 		// Agent caller sees the same 2 posts.
 		actx := projectReaderAgentContext(t, s, agentA.ID, project.ID)
 		ares := listConv(t, srv, actx, row1.ConversationID, "")
-		require.Equal(t, 2, ares.TotalCount)
-		require.Len(t, ares.Items, 2)
-		require.Equal(t, []string{msgID2, msgID1}, []string{ares.Items[0].ID, ares.Items[1].ID})
+		aItems := nonSystem(ares.Items)
+		require.Len(t, aItems, 2)
+		require.Equal(t, []string{msgID2, msgID1}, []string{aItems[0].ID, aItems[1].ID})
 	})
 
 	t.Run("web_user_agent_dm_with_other_agent_mention_listed_once", func(t *testing.T) {
@@ -1324,15 +1333,26 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 
 		raw, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: project.ID}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
-		require.Len(t, raw.Items, 2)
+		var nonSystemRaw []store.Message
+		for _, m := range raw.Items {
+			if m.Type != messages.TypeSystem {
+				nonSystemRaw = append(nonSystemRaw, m)
+			}
+		}
+		require.Len(t, nonSystemRaw, 2)
 
 		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
-		for _, row := range raw.Items {
+		for _, row := range nonSystemRaw {
 			require.False(t, row.FanoutCopy, "legacy /broker/inbound must fail open (surface=%s)", row.Channel)
 			res := listConv(t, srv, uctx, row.ConversationID, "")
-			require.Equal(t, 1, res.TotalCount)
-			require.Len(t, res.Items, 1)
-			require.Equal(t, row.ID, res.Items[0].ID)
+			var visible []store.Message
+			for _, m := range res.Items {
+				if m.Type != messages.TypeSystem {
+					visible = append(visible, m)
+				}
+			}
+			require.Len(t, visible, 1)
+			require.Equal(t, row.ID, visible[0].ID)
 		}
 	})
 
@@ -1394,13 +1414,24 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 
 		raw, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: primaryRow.ConversationID}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
-		require.Equal(t, 2, raw.TotalCount)
+		var nonSystemRaw int
+		for _, m := range raw.Items {
+			if m.Type != messages.TypeSystem {
+				nonSystemRaw++
+			}
+		}
+		require.Equal(t, 2, nonSystemRaw)
 
 		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
 		got := listConv(t, srv, uctx, primaryRow.ConversationID, "")
-		require.Equal(t, 1, got.TotalCount)
-		require.Len(t, got.Items, 1)
-		require.Equal(t, primaryRow.ID, got.Items[0].ID)
+		var visible []store.Message
+		for _, m := range got.Items {
+			if m.Type != messages.TypeSystem {
+				visible = append(visible, m)
+			}
+		}
+		require.Len(t, visible, 1)
+		require.Equal(t, primaryRow.ID, visible[0].ID)
 	})
 
 	t.Run("broker_inbound_routed_phase5_dm_secondary_visible", func(t *testing.T) {
@@ -1460,9 +1491,14 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 
 		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
 		got := listConv(t, srv, uctx, secondaryRow.ConversationID, "")
-		require.Equal(t, 1, got.TotalCount)
-		require.Len(t, got.Items, 1)
-		require.Equal(t, secondaryRow.ID, got.Items[0].ID)
+		var visible []store.Message
+		for _, m := range got.Items {
+			if m.Type != messages.TypeSystem {
+				visible = append(visible, m)
+			}
+		}
+		require.Len(t, visible, 1)
+		require.Equal(t, secondaryRow.ID, visible[0].ID)
 	})
 
 	t.Run("broker_inbound_routed_primary_persist_failure_secondary_visible", func(t *testing.T) {
@@ -1536,9 +1572,14 @@ func TestConvListMessages_RealProducerMentionVisibility(t *testing.T) {
 
 		uctx := contextWithIdentity(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, "member", "cli"))
 		got := listConv(t, srv, uctx, secondaryRow.ConversationID, "")
-		require.Equal(t, 1, got.TotalCount)
-		require.Len(t, got.Items, 1)
-		require.Equal(t, secondaryRow.ID, got.Items[0].ID)
+		var visible []store.Message
+		for _, m := range got.Items {
+			if m.Type != messages.TypeSystem {
+				visible = append(visible, m)
+			}
+		}
+		require.Len(t, visible, 1)
+		require.Equal(t, secondaryRow.ID, visible[0].ID)
 	})
 
 	t.Run("persisted_primary_dm_fallback_copy_visible", func(t *testing.T) {

@@ -1597,7 +1597,19 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func ensureGroupParticipantsWithActor(ctx context.Context, s *Server, conversationID string, agents []*store.Agent, actor Identity) []string {
+func isMentionedAgentSlug(mentionNames []string, slug string) bool {
+	if slug == "" {
+		return false
+	}
+	for _, m := range mentionNames {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(m), "@"), slug) {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureGroupParticipantsWithActor(ctx context.Context, s *Server, conversationID string, agents []*store.Agent, actor Identity, emitActivity bool) []string {
 	if conversationID == "" {
 		return nil
 	}
@@ -1636,7 +1648,9 @@ func ensureGroupParticipantsWithActor(ctx context.Context, s *Server, conversati
 		}
 		if conv != nil && conv.Kind == "group" {
 			publishConversationParticipantEvent(ctx, s, conv, "agent", agent.ID, ChatParticipantActionAdded)
-			emitParticipantActivityMessage(ctx, s, conv, actor, ChatParticipantActionAdded, "agent", agent.ID, agent)
+			if emitActivity {
+				emitParticipantActivityMessage(ctx, s, conv, actor, ChatParticipantActionAdded, "agent", agent.ID, agent)
+			}
 		}
 	}
 	return ackIDs

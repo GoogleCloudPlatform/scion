@@ -3038,9 +3038,28 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// F2b (design doc §3.3): record every actually-dispatched agent as a
 	// group participant. Skipped for DM keys (Kind == "direct") and for
 	// unlinked/unresolved conversations (chatV2ConvResult == nil) — best
-	// effort, never affects the response (AC-12).
+	// effort, never affects the response (AC-12). Only agents added via an
+	// @-mention (secondary mentions, promoted shell-primary mentions, or an
+	// explicitly mentioned primary) emit a participant-added thread entry.
 	if chatV2ConvResult != nil && chatV2ConvResult.Kind == "group" {
-		s.ensureGroupParticipants(ctx, chatV2ConvResult.ConversationID, dispatchedAgents)
+		var silentAgents, mentionedAgents []*store.Agent
+		for _, ag := range dispatchedAgents {
+			if ag == nil {
+				continue
+			}
+			isPrimary := primaryAgent != nil && ag.ID == primaryAgent.ID
+			if !isPrimary || storeMsg.Type == messages.TypeMention || isMentionedAgentSlug(mentionNames, ag.Slug) {
+				mentionedAgents = append(mentionedAgents, ag)
+			} else {
+				silentAgents = append(silentAgents, ag)
+			}
+		}
+		if len(silentAgents) > 0 {
+			ensureGroupParticipantsWithActor(ctx, s, chatV2ConvResult.ConversationID, silentAgents, user, false)
+		}
+		if len(mentionedAgents) > 0 {
+			ensureGroupParticipantsWithActor(ctx, s, chatV2ConvResult.ConversationID, mentionedAgents, user, true)
+		}
 	}
 
 	resp := chatMessageResponse{

@@ -5222,7 +5222,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 			if groupConversationID != "" {
 				if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-					s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+					ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 				}
 			}
 			continue
@@ -5255,7 +5255,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 				results[i].Status = "held"
 				if groupConversationID != "" {
 					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+						ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 					}
 				}
 				continue
@@ -5300,7 +5300,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 				if groupConversationID != "" {
 					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+						ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 					}
 				}
 				continue
@@ -5329,7 +5329,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 						results[i].Status = "held"
 						if groupConversationID != "" {
 							if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-								s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+								ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 							}
 						}
 						continue
@@ -5373,7 +5373,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// message mode (group_message_mode.go).
 		if groupConversationID != "" {
 			if joinOK, joinReason := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-				s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+				ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 			} else {
 				s.messageLog.Info("mention target not registered as group participant: message mode",
 					"conversation_id", groupConversationID, "agent_id", mentionAgent.ID, "reason", joinReason)

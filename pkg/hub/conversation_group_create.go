@@ -343,7 +343,7 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 // agent merely named (e.g. an @-mention denied by authorization, or a
 // human-mention notification target).
 func (s *Server) ensureGroupParticipants(ctx context.Context, conversationID string, agents []*store.Agent) []string {
-	return ensureGroupParticipantsWithActor(ctx, s, conversationID, agents, GetIdentityFromContext(ctx))
+	return ensureGroupParticipantsWithActor(ctx, s, conversationID, agents, GetIdentityFromContext(ctx), false)
 }
 
 const participantActivityRecipientPrefix = "participant:"

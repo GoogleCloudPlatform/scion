@@ -221,7 +221,12 @@ func TestAgentMentionRewrite_ChatScheduledSend(t *testing.T) {
 			assert.Equal(t, tc.wantStored, f.row(t, f.bob, sm.ID).Content, "scheduled body")
 
 			require.Equal(t, 1, f.srv.sweepScheduledMessages(ctx, fireAt.Add(time.Minute)))
-			msgs := f.topicMessages(t)
+			var msgs []store.Message
+			for _, m := range f.topicMessages(t) {
+				if m.Type != messages.TypeSystem {
+					msgs = append(msgs, m)
+				}
+			}
 			require.Len(t, msgs, 1)
 			assert.Equal(t, tc.wantStored, msgs[0].Msg, "stored body")
 		})
