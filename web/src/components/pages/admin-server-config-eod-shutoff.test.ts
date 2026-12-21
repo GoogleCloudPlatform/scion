@@ -108,6 +108,14 @@ function makeFetchHandler(
   const handler = (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
 
+    if (rawUrl.includes('/api/v1/auth/admin-status')) {
+      return jsonResponse({
+        isAdmin: true,
+        isSuperAdmin: true,
+        permissions: ['hub.config.read', 'hub.config.update', 'hub.experiments.update'],
+      });
+    }
+
     if (
       init?.method === 'PUT' &&
       rawUrl.includes('/api/v1/admin/server-config') &&
@@ -186,6 +194,8 @@ type PageElement = HTMLElement & {
   updateComplete: Promise<boolean>;
   loading: boolean;
   availableProjectsLoaded: boolean;
+  activeTab: string;
+  pageData?: { user?: { id: string } };
   hubStalledThreshold: string;
   hubSoftDeleteRetention: string;
   hubAutoShutoffEnabled: boolean;
@@ -212,6 +222,7 @@ async function createPage(
   const el = document.createElement(
     'scion-page-admin-operations-settings'
   ) as unknown as PageElement;
+  el.pageData = { user: { id: 'admin-1' } };
   document.body.appendChild(el);
   element = el;
   await vi.waitFor(() => {
@@ -979,33 +990,149 @@ describe('Admin Operations Settings — Automatic End-of-Day Agent Shut-off', ()
       expect(el.availableProjectsLoaded).toBe(false);
     });
 
-    it('shows mismatch warning banner without edit controls when hub.auto_shutoff is off and stored auto_shutoff_enabled is true', async () => {
+    it('shows mismatch warning banner with Experiments tab switch and direct disable button (no /admin/experiments 404 link)', async () => {
       setFeatureFlag(AUTO_SHUTOFF_FLAG, false);
-      const { el, projectUrls } = await createPage(
+      let storedEnabled = true;
+      const liveConfig = (): Record<string, unknown> =>
         makeConfig({
           settings_tier: 'db',
           server: {
             hub: {
               port: 9810,
-              auto_shutoff_enabled: true,
+              auto_shutoff_enabled: storedEnabled,
               auto_shutoff_time: '17:00',
               auto_shutoff_timezone: 'America/Edmonton',
               auto_shutoff_exempt_projects: ['proj-alpha'],
             },
           },
-        }),
-        { waitForProjects: false }
-      );
+        });
+      const mock = makeFetchHandler(liveConfig(), {
+        onPut: (body) => {
+          const hub = (body.server as Record<string, unknown> | undefined)?.hub as
+            | Record<string, unknown>
+            | undefined;
+          if (hub && hub.auto_shutoff_enabled === false) {
+            storedEnabled = false;
+          }
+          return {
+            status: 200,
+            body: { config: liveConfig(), reload: { applied: ['lifecycle'], applied_keys: [] } },
+          };
+        },
+      });
+      const dynamicHandler = (
+        url: string | URL | Request,
+        init?: RequestInit
+      ): Promise<Response> => {
+        const rawUrl =
+          typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+        if (
+          (!init?.method || init.method === 'GET') &&
+          rawUrl.includes('/api/v1/admin/server-config') &&
+          !rawUrl.includes('/schema')
+        ) {
+          return jsonResponse(liveConfig());
+        }
+        return mock.handler(url, init);
+      };
+      vi.stubGlobal('fetch', vi.fn(dynamicHandler));
+      const el = document.createElement(
+        'scion-page-admin-operations-settings'
+      ) as unknown as PageElement;
+      el.pageData = { user: { id: 'admin-1' } };
+      document.body.appendChild(el);
+      element = el;
+      await vi.waitFor(() => {
+        expect(el.loading).toBe(false);
+        expect(el.shadowRoot!.querySelector('[data-open-experiments-tab]')).not.toBeNull();
+      });
+      await el.updateComplete;
 
       expect(el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')).toBeNull();
       const banner = el.shadowRoot!.querySelector('[data-auto-shutoff-mismatch]');
       expect(banner).not.toBeNull();
       expect(norm(banner?.textContent)).toContain('server.hub.auto_shutoff_enabled');
       expect(norm(banner?.textContent)).toContain(AUTO_SHUTOFF_FLAG);
-      const link = banner!.querySelector('a[href="/admin/experiments"]');
-      expect(link).not.toBeNull();
-      expect(projectUrls.filter((u) => u.includes('limit=200'))).toEqual([]);
+      // Must NOT link to nonexistent /admin/experiments SPA route.
+      expect(banner!.querySelector('a[href="/admin/experiments"]')).toBeNull();
+      expect(mock.projectUrls.filter((u) => u.includes('limit=200'))).toEqual([]);
       expect(el.availableProjectsLoaded).toBe(false);
+
+      // Clicking "Open Experiments tab" switches activeTab to 'experiments'.
+      const openTabBtn = banner!.querySelector('[data-open-experiments-tab]') as HTMLElement;
+      expect(openTabBtn).not.toBeNull();
+      openTabBtn.click();
+      await el.updateComplete;
+      expect(el.activeTab).toBe('experiments');
+
+      // Switch back to lifecycle tab and click "Disable automatic shut-off".
+      el.activeTab = 'lifecycle';
+      await el.updateComplete;
+      const disableBtn = el.shadowRoot!.querySelector('[data-disable-auto-shutoff]') as HTMLElement;
+      expect(disableBtn).not.toBeNull();
+      disableBtn.click();
+      await vi.waitFor(() => {
+        expect(mock.putBodies).toHaveLength(1);
+        expect(el.shadowRoot!.querySelector('[data-auto-shutoff-mismatch]')).toBeNull();
+      });
+
+      const sentHub = (mock.putBodies[0].server as Record<string, unknown>).hub as Record<
+        string,
+        unknown
+      >;
+      expect(sentHub).toEqual({ auto_shutoff_enabled: false });
+    });
+
+    it('resets unsaved EOD edits when hub.auto_shutoff toggles off so unrelated saves do not leak auto_shutoff_* or trigger bogus mismatch banner', async () => {
+      const { el, putBodies } = await createPage(makeConfig({ settings_tier: 'db' }));
+
+      // Make unsaved edits while experiment is ON.
+      const sw = getSwitch(el);
+      sw.checked = true;
+      sw.dispatchEvent(new Event('sl-change'));
+      const timeInput = getTimeInput(el);
+      timeInput.value = '18:00';
+      timeInput.dispatchEvent(new Event('sl-input'));
+      const tzPicker = getTimezonePicker(el);
+      tzPicker.dispatchEvent(
+        new CustomEvent<TimezoneChangeDetail>('timezone-change', {
+          detail: { timezone: 'UTC' },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await selectExemptProject(el, 'proj-alpha');
+      await el.updateComplete;
+      expect(el.hubAutoShutoffEnabled).toBe(true);
+
+      // Toggle experiment OFF mid-session before saving.
+      setFeatureFlag(AUTO_SHUTOFF_FLAG, false);
+      await el.updateComplete;
+
+      // Unsaved edits must be reset, controls hidden, and NO bogus mismatch
+      // banner shown (stored auto_shutoff_enabled is still false).
+      expect(el.hubAutoShutoffEnabled).toBe(false);
+      expect(el.hubAutoShutoffTime).toBe('');
+      expect(el.hubAutoShutoffTimezone).toBe('');
+      expect(el.hubAutoShutoffExemptProjects).toEqual([]);
+      expect(el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')).toBeNull();
+      expect(el.shadowRoot!.querySelector('[data-auto-shutoff-mismatch]')).toBeNull();
+
+      // Saving an unrelated lifecycle field must NOT leak any auto_shutoff_* keys.
+      el.hubStalledThreshold = '10m';
+      await el.updateComplete;
+      await el.handleSave();
+
+      expect(putBodies).toHaveLength(1);
+      const sentHub = (putBodies[0].server as Record<string, unknown>).hub as Record<
+        string,
+        unknown
+      >;
+      expect(sentHub.stalled_threshold).toBe('10m');
+      expect(sentHub).not.toHaveProperty('auto_shutoff_enabled');
+      expect(sentHub).not.toHaveProperty('auto_shutoff_time');
+      expect(sentHub).not.toHaveProperty('auto_shutoff_timezone');
+      expect(sentHub).not.toHaveProperty('auto_shutoff_exempt_projects');
     });
 
     it('reveals controls and loads /api/v1/projects when hub.auto_shutoff toggles on dynamically', async () => {
