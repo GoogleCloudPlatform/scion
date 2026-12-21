@@ -874,7 +874,7 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
     );
     expect(el.dialogOpen).toBe(true);
 
-    // Retry succeeds and sends clean exec body with no message/wake/interrupt fields.
+    // Retry succeeds and sends clean exec body with no message/interrupt fields (and wake omitted when unchecked).
     postFailMessage = null;
     await el.handleCreate(new Event('submit'));
     await settle(el);
@@ -887,6 +887,28 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
       fireIn: '30m',
     });
     expect(el.dialogOpen).toBe(false);
+
+    // Checking Wake agent on an exec event sends wake: true.
+    el.openCreateDialog();
+    el.handleEventTypeChange('exec');
+    await settle(el);
+    const wakeLabel = Array.from(el.shadowRoot!.querySelectorAll('label.checkbox-label')).find(
+      (l) => l.textContent?.includes('Wake agent')
+    );
+    expect(wakeLabel, 'exec create dialog offers Wake agent').toBeDefined();
+    el.dialogExecAgentId = 'agent-ok';
+    el.dialogExecCommand = ['/bin/true'];
+    el.dialogWake = true;
+    await el.handleCreate(new Event('submit'));
+    await settle(el);
+    expect(posts).toHaveLength(3);
+    expect(posts[2]).toEqual({
+      eventType: 'exec',
+      agentId: 'agent-ok',
+      command: ['/bin/true'],
+      wake: true,
+      fireIn: '30m',
+    });
   });
 
   it('renders revealed and redacted exec event details with execSummary, no-output note, and no output view', async () => {
@@ -909,6 +931,7 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
             agentName: 'worker',
             command: ['pytest', '-q'],
             timeoutSeconds: 90,
+            wake: true,
           }),
           status: 'fired',
           createdAt: '2026-10-01T11:00:00Z',
@@ -949,11 +972,20 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
     (rows[0] as HTMLElement).click();
     await el.updateComplete;
 
+    const readDetailRow = (d: Element | null, label: string): string | undefined => {
+      if (!d) return undefined;
+      const row = Array.from(d.querySelectorAll('.detail-row')).find(
+        (r) => r.querySelector('strong')?.textContent?.trim() === label
+      );
+      return row?.textContent?.replace(label, '').trim();
+    };
+
     let dialog = el.shadowRoot!.querySelector('sl-dialog[label="Scheduled Event"]')!;
     let text = dialog.textContent ?? '';
     expect(text).toContain('pytest');
     expect(text).toContain('-q');
     expect(text).toContain('90s');
+    expect(readDetailRow(dialog, 'Wake:')).toBe('Yes');
     expect(text).toContain('nonzero');
     expect(text).toContain('2');
     expect(text).toContain('1.5s');
@@ -968,6 +1000,7 @@ describe('scion-scheduled-event-list exec authoring and detail (ptone/scion#7886
     dialog = el.shadowRoot!.querySelector('sl-dialog[label="Scheduled Event"]')!;
     text = dialog.textContent ?? '';
     expect(dialog.querySelector('.exec-redacted-notice')).not.toBeNull();
+    expect(readDetailRow(dialog, 'Wake:')).toBe('No');
     expect(text).toContain('4 args');
     expect(text).toContain('sha256: abcd1234ef56');
     expect(text).toContain("Command output isn't stored; check the agent's own logs.");

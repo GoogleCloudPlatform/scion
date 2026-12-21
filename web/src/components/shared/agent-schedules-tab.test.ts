@@ -93,7 +93,7 @@ describe('scion-agent-schedules-tab', () => {
         id: 'sched-target-exec',
         name: 'health-exec',
         eventType: 'exec',
-        payload: '{"agentId":"agent-1","commandRedacted":true,"argc":2}',
+        payload: '{"agentId":"agent-1","commandRedacted":true,"argc":2,"wake":true}',
         cronExpr: '0 12 * * *',
         status: 'active',
         lastRunAt: undefined,
@@ -159,6 +159,9 @@ describe('scion-agent-schedules-tab', () => {
     ]);
     expect(targetSection.textContent).toContain('wake');
     expect(targetSection.textContent).toContain('exec');
+    const targetRows = Array.from(targetSection.querySelectorAll('tbody tr'));
+    expect(targetRows[1]?.textContent).toContain('exec');
+    expect(targetRows[1]?.textContent).toContain('wake');
     expect(targetSection.textContent).toContain('agent offline');
     expect(targetSection.textContent).toContain('Never run');
 

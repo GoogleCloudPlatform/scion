@@ -66,11 +66,18 @@ An agent that Scion suspended because it was idle or completed is woken
 by any scheduled message, without `--wake`. For any other suspended agent,
 a scheduled message fails unless the schedule sets
 `--wake` (on `create` or `create-recurring`). With `--wake` the fire resumes
-the agent, then delivers. It needs permission to start the agent; without
-it, or for a held agent, the fire is refused and nothing starts. A stopped
-agent is not resumed. An agent can schedule its own wake-up this way only
-if it holds lifecycle permission (the `full` agent role); with the
-`baseline` or `readonly` role every wake fire is refused.
+the agent, then delivers. It needs permission to start the agent
+(`agent.lifecycle`); without it, or for a held agent, the fire is refused and
+nothing starts. A stopped agent is not resumed. An agent can schedule its own
+wake-up this way only if it holds lifecycle permission (the `full` agent role);
+with the `baseline` or `readonly` role every wake fire is refused.
+
+Exec schedules (`--type exec`) also accept `--wake`, but are **strictly
+opt-in**: without `--wake`, all suspended targets (including hub
+idle-suspended targets) are skipped (`target not running`). With `--wake`,
+`agent.lifecycle` is required upfront at authoring/update/resume as well as at
+fire time (`agent.attach` never implies `agent.lifecycle`), and `stopped`
+targets are still skipped.
 
 ## Event schedules: one-shot vs recurring
 
@@ -98,9 +105,10 @@ has a name, can be paused and resumed, and maintains execution history.
 ## Exec events and schedules (`--type exec`, experimental)
 
 When a one-shot event or recurring schedule only needs to run a deterministic
-command or script in a running agent's container — with no message and no LLM
+command or script in an agent's container — with no message and no LLM
 turn — pass `--type exec` (optional `--timeout`, `1s`–`60m` in whole seconds,
-default `60s`) and place `argv` after `--`:
+default `60s`; optional `--wake` to resume a suspended target) and place `argv`
+after `--`:
 
 ```bash
 # One-shot exec event
@@ -131,7 +139,15 @@ scion schedule create-recurring --non-interactive \
   durations from `1s` to `60m` (`3600s`, default `60s`). Exit `0` records
   `fired` (`lastRunStatus: success`); non-zero records `failed` (`exit status
   N`); timeout kills the process group (`SIGTERM`, then `SIGKILL` after 5s).
-  Non-running targets are `skipped` (`--wake` is not supported for `exec`).
+  Without `--wake` (default), non-running targets (including suspended and
+  idle-suspended targets) are `skipped` (`target not running`). With `--wake`,
+  a `suspended` target is resumed (and a `starting` target is awaited) within
+  the 90s wake budget until its Conduit session advertises `exec-start` and
+  `exec-status` (plus `exec_capture.v1` when capturing); `stopped` targets
+  remain `skipped`, wake/readiness timeouts record `failed`, and
+  broker-capacity blocks defer to `waiting` on the 30m retry queue. Passing
+  `--wake` requires `agent.lifecycle` in addition to `agent.attach` at
+  authoring (`create`, `PATCH`, `resume`, manual run) and at fire time.
   For recurring schedules, a fire arriving while a previous run is still active
   is `skipped` (`previous run in progress`) via the Hub's per-schedule DB
   overlap lease (`timeout + 120s`) and `sciontool`'s live-process guard; every

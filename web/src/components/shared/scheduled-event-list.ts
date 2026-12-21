@@ -414,6 +414,7 @@ export class ScionScheduledEventList extends LitElement {
           ...(pickedById || !this.execAgentsError ? { agentId: target } : { agentName: target }),
           command: [...this.dialogExecCommand],
           ...(timeoutRes.value > 0 ? { timeoutSeconds: timeoutRes.value } : {}),
+          ...(this.dialogWake ? { wake: true } : {}),
         };
       } else {
         body = {
@@ -958,23 +959,23 @@ export class ScionScheduledEventList extends LitElement {
                     >
                   </span>
                 </label>
-
-                <label class="checkbox-label">
-                  <input
-                    type="checkbox"
-                    .checked=${this.dialogWake}
-                    @change=${(e: Event) =>
-                      (this.dialogWake = (e.target as HTMLInputElement).checked)}
-                  />
-                  <span class="checkbox-text">
-                    <span>Wake agent</span>
-                    <span class="checkbox-description"
-                      >Resume the agent if it is suspended when the message fires. Requires
-                      permission to start the agent.</span
-                    >
-                  </span>
-                </label>
               `}
+
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              .checked=${this.dialogWake}
+              @change=${(e: Event) => (this.dialogWake = (e.target as HTMLInputElement).checked)}
+            />
+            <span class="checkbox-text">
+              <span>Wake agent</span>
+              <span class="checkbox-description"
+                >${isExec
+                  ? 'Resume the agent if it is suspended when the command fires. Requires permission to start the agent.'
+                  : 'Resume the agent if it is suspended when the message fires. Requires permission to start the agent.'}</span
+              >
+            </span>
+          </label>
         </form>
 
         <sl-button slot="footer" variant="default" @click=${this.closeDialog}>Cancel</sl-button>

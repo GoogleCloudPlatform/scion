@@ -1007,7 +1007,7 @@ describe('scion-schedule-list Wake column (ptone/scion#9082)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('parseScheduleWake returns boolean for message schedules and null for other types', () => {
+  it('parseScheduleWake returns boolean for message and exec schedules and null for other types', () => {
     expect(
       mod.parseScheduleWake({ eventType: 'message', payload: '{"agentName":"w","wake":true}' })
     ).toBe(true);
@@ -1022,11 +1022,21 @@ describe('scion-schedule-list Wake column (ptone/scion#9082)', () => {
       mod.parseScheduleWake({ eventType: 'dispatch_agent', payload: '{"wake":true}' })
     ).toBeNull();
     expect(
-      mod.parseScheduleWake({ eventType: 'exec', payload: '{"command":["true"]}' })
-    ).toBeNull();
+      mod.parseScheduleWake({ eventType: 'exec', payload: '{"command":["true"],"wake":true}' })
+    ).toBe(true);
+    expect(mod.parseScheduleWake({ eventType: 'exec', payload: '{"command":["true"]}' })).toBe(
+      false
+    );
+    expect(
+      mod.parseScheduleWake({
+        eventType: 'exec',
+        payload: '{"commandRedacted":true,"wake":true,"argc":1}',
+      })
+    ).toBe(true);
+    expect(mod.parseScheduleWake({ eventType: 'exec', payload: 'not-json' })).toBe(false);
   });
 
-  it('renders Wake column with Yes/No for message schedules and em-dash for dispatch_agent/exec', async () => {
+  it('renders Wake column with Yes/No for message and exec schedules and em-dash for dispatch_agent', async () => {
     const el = await mount([
       schedule({
         id: 's-msg-wake',
@@ -1052,6 +1062,12 @@ describe('scion-schedule-list Wake column (ptone/scion#9082)', () => {
         eventType: 'exec',
         payload: '{"agentId":"a1","command":["true"]}',
       }),
+      schedule({
+        id: 's-exec-wake',
+        name: 'exec-wake-sched',
+        eventType: 'exec',
+        payload: '{"agentId":"a1","command":["true"],"wake":true}',
+      }),
     ]);
 
     const headers = Array.from((el.shadowRoot as ShadowRoot).querySelectorAll('thead th')).map(
@@ -1066,7 +1082,82 @@ describe('scion-schedule-list Wake column (ptone/scion#9082)', () => {
     expect(wakeCellText('msg-wake')).toBe('Yes');
     expect(wakeCellText('msg-nowake')).toBe('No');
     expect(wakeCellText('dispatch-sched')).toBe('—');
-    expect(wakeCellText('exec-sched')).toBe('—');
+    expect(wakeCellText('exec-sched')).toBe('No');
+    expect(wakeCellText('exec-wake-sched')).toBe('Yes');
+  });
+
+  it('buildScheduleEdit emits wake diff on exec schedules (true, false, or omitted)', () => {
+    const baseSched = {
+      name: 'exec-job',
+      cronExpr: '0 * * * *',
+      status: 'active',
+      eventType: 'exec',
+      payload: '{"agentId":"a-1","command":["true"],"timeoutSeconds":60,"wake":false}',
+    };
+    const unchanged = mod.buildScheduleEdit(baseSched, {
+      name: 'exec-job',
+      cronExpr: '0 * * * *',
+      resume: false,
+      exec: { agentId: 'a-1', command: ['true'], timeoutInput: '60', wake: false },
+    });
+    expect(unchanged).toEqual({ patch: {} });
+
+    const enableWake = mod.buildScheduleEdit(baseSched, {
+      name: 'exec-job',
+      cronExpr: '0 * * * *',
+      resume: false,
+      exec: { agentId: 'a-1', command: ['true'], timeoutInput: '60', wake: true },
+    });
+    expect(enableWake).toEqual({ patch: { wake: true } });
+
+    const disableWake = mod.buildScheduleEdit(
+      {
+        ...baseSched,
+        payload: '{"agentId":"a-1","command":["true"],"timeoutSeconds":60,"wake":true}',
+      },
+      {
+        name: 'exec-job',
+        cronExpr: '0 * * * *',
+        resume: false,
+        exec: { agentId: 'a-1', command: ['true'], timeoutInput: '60', wake: false },
+      }
+    );
+    expect(disableWake).toEqual({ patch: { wake: false } });
+  });
+
+  it('shows Wake: Yes/No in exec schedule detail dialog', async () => {
+    const el = await mount([
+      schedule({
+        id: 's-exec-wake',
+        name: 'exec-wake-detail',
+        eventType: 'exec',
+        payload: '{"agentId":"a1","agentName":"worker","command":["true"],"wake":true}',
+      }),
+      schedule({
+        id: 's-exec-nowake',
+        name: 'exec-nowake-detail',
+        eventType: 'exec',
+        payload: '{"agentId":"a1","agentName":"worker","command":["true"]}',
+      }),
+    ]);
+
+    const readDetailRow = (dialog: Element | null, label: string): string | undefined => {
+      if (!dialog) return undefined;
+      const row = Array.from(dialog.querySelectorAll('.detail-row')).find(
+        (r) => r.querySelector('strong')?.textContent?.trim() === label
+      );
+      return row?.textContent?.replace(label, '').trim();
+    };
+
+    rowFor(el, 'exec-wake-detail').click();
+    await el.updateComplete;
+    let dialog = (el.shadowRoot as ShadowRoot).querySelector('sl-dialog[label^="Schedule:"]')!;
+    expect(readDetailRow(dialog, 'Wake:')).toBe('Yes');
+
+    rowFor(el, 'exec-nowake-detail').click();
+    await el.updateComplete;
+    dialog = (el.shadowRoot as ShadowRoot).querySelector('sl-dialog[label^="Schedule:"]')!;
+    expect(readDetailRow(dialog, 'Wake:')).toBe('No');
   });
 });
 
@@ -1239,6 +1330,116 @@ describe('scion-schedule-list exec authoring, detail history, and PATCH (ptone/s
       command: ['/usr/bin/make', 'audit'],
       timeoutSeconds: 300,
     });
+  });
+
+  it('supports Wake agent checkbox in exec create and edit dialogs', async () => {
+    const { setFeatureFlag } = await import('../../utils/feature-flags.js');
+    setFeatureFlag('hub.exec_schedules', true);
+
+    const posts: Record<string, unknown>[] = [];
+    const patches: Record<string, unknown>[] = [];
+    const existing = schedule({
+      id: 's-exec-toggle',
+      name: 'wake-toggle',
+      cronExpr: '0 * * * *',
+      eventType: 'exec',
+      payload: JSON.stringify({
+        agentId: 'a-live',
+        agentName: 'worker',
+        command: ['/bin/true'],
+        timeoutSeconds: 60,
+        wake: false,
+      }),
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = new URL(requestUrl(input), 'http://x');
+        if (init?.method === 'POST' && u.pathname.endsWith('/schedules')) {
+          const raw = typeof init.body === 'string' ? init.body : '{}';
+          posts.push(JSON.parse(raw) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse({ id: 's-new', eventType: 'exec' }));
+        }
+        if (init?.method === 'PATCH' && u.pathname.endsWith('/schedules/s-exec-toggle')) {
+          const raw = typeof init.body === 'string' ? init.body : '{}';
+          patches.push(JSON.parse(raw) as Record<string, unknown>);
+          return Promise.resolve(jsonResponse(existing));
+        }
+        if (u.pathname.endsWith('/agents')) {
+          return Promise.resolve(
+            jsonResponse({
+              agents: [{ id: 'a-live', name: 'worker', _capabilities: { actions: ['attach'] } }],
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({ schedules: [existing] }));
+      })
+    );
+
+    const el = document.createElement('scion-schedule-list') as ListEl;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await settle(el);
+
+    const root = el.shadowRoot as ShadowRoot;
+    // Create exec schedule with Wake agent checked
+    (root.querySelector('sl-button') as HTMLElement).click();
+    await settle(el);
+    const createDialog = root.querySelector('sl-dialog[label="Create Recurring Schedule"]')!;
+    const setField = (sel: string, value: string) => {
+      const input = createDialog.querySelector(sel) as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('sl-input'));
+    };
+    setField('sl-input[label="Name"]', 'wake-exec');
+    setField('sl-input[label="Cron Expression"]', '0 3 * * *');
+    const typeSelect = createDialog.querySelector(
+      'sl-select[label="Event Type"]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    typeSelect.value = 'exec';
+    typeSelect.dispatchEvent(new Event('sl-change'));
+    await settle(el);
+
+    const agentSelect = createDialog.querySelector('sl-select.exec-agent-select') as HTMLElement & {
+      value: string;
+    };
+    agentSelect.value = 'a-live';
+    agentSelect.dispatchEvent(new Event('sl-change'));
+    const argInput = createDialog.querySelector('.exec-argv-input') as HTMLInputElement;
+    argInput.value = '/bin/true';
+    argInput.dispatchEvent(new Event('sl-input'));
+    const wakeBox = createDialog.querySelector('input.exec-wake-checkbox') as HTMLInputElement;
+    expect(wakeBox).not.toBeNull();
+    wakeBox.checked = true;
+    wakeBox.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    const createBtn = Array.from(createDialog.querySelectorAll('sl-button')).find(
+      (b) => b.textContent?.trim() === 'Create'
+    ) as HTMLElement;
+    createBtn.click();
+    await settle(el);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ eventType: 'exec', wake: true });
+
+    // Edit exec schedule to enable Wake agent
+    (
+      rowFor(el, 'wake-toggle').querySelector('sl-icon-button[label="Edit"]') as HTMLElement
+    ).click();
+    await settle(el);
+    const editDialog = root.querySelector('sl-dialog[label^="Edit Schedule"]')!;
+    const editWakeBox = editDialog.querySelector('input.edit-exec-wake') as HTMLInputElement;
+    expect(editWakeBox).not.toBeNull();
+    expect(editWakeBox.checked).toBe(false);
+    editWakeBox.checked = true;
+    editWakeBox.dispatchEvent(new Event('change'));
+    await settle(el);
+    (editDialog.querySelector('sl-button.edit-save') as HTMLElement).click();
+    await settle(el);
+    expect(patches).toEqual([{ wake: true }]);
   });
 
   it('renders revealed vs redacted exec schedule detail, fetches /history, shows no-output note, and has no output view', async () => {
