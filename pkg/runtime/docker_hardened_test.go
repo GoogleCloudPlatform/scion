@@ -598,4 +598,224 @@ profiles:
 			})
 		}
 	})
+
+	t.Run("unrecognized or mixed-case runtime types and omitted type cannot bypass global hardened docker", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+
+		globalDir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+profiles:
+  local:
+    runtime: docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 1 & 2: custom runtime entries with unrecognized type, mixed-case
+		// type, whitespace-padded type, or omitted type under a custom key.
+		projDir := filepath.Join(home, "repo-custom", ".scion")
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  custom-rt:
+    type: custom
+  mixed-case-rt:
+    type: Docker
+  padded-rt:
+    type: " docker "
+  my-rt: {}
+profiles:
+  bypass-custom:
+    runtime: custom-rt
+  bypass-mixed-case:
+    runtime: mixed-case-rt
+  bypass-padded:
+    runtime: padded-rt
+  bypass-omitted-type:
+    runtime: my-rt
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		assertNeverUnhardenedDocker := func(t *testing.T, dir, profile string) {
+			t.Helper()
+			rt, rec := GetRuntimeWithRecord(dir, profile)
+			switch r := rt.(type) {
+			case *ErrorRuntime:
+				if r.Err == nil {
+					t.Fatalf("GetRuntime(%q, %q) returned *ErrorRuntime with nil Err", dir, profile)
+				}
+				if rec.Present {
+					t.Errorf("GetRuntimeWithRecord(%q, %q) record = %+v, want zero record for *ErrorRuntime", dir, profile, rec)
+				}
+			case *DockerRuntime:
+				if !r.Hardened {
+					t.Errorf("GetRuntime(%q, %q) returned unhardened *DockerRuntime, bypassing operator hardened: true", dir, profile)
+				}
+			default:
+				t.Fatalf("GetRuntime(%q, %q) = %T, want *ErrorRuntime or hardened *DockerRuntime", dir, profile, rt)
+			}
+		}
+
+		for _, profile := range []string{
+			"bypass-custom",
+			"bypass-mixed-case",
+			"bypass-padded",
+			"bypass-omitted-type",
+		} {
+			t.Run(profile, func(t *testing.T) {
+				assertNeverUnhardenedDocker(t, projDir, profile)
+			})
+		}
+
+		// Case 3: project redefines global runtimes.docker with an unrecognized
+		// or mixed-case type while global runtimes.docker.hardened: true is set.
+		for _, tc := range []struct {
+			name        string
+			projectType string
+		}{
+			{name: "redefine-global-docker-custom-type", projectType: "custom"},
+			{name: "redefine-global-docker-mixed-case", projectType: "Docker"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				redefDir := filepath.Join(home, tc.name, ".scion")
+				if err := os.MkdirAll(redefDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				content := fmt.Sprintf("schema_version: \"1\"\nruntimes:\n  docker:\n    type: %q\n", tc.projectType)
+				if err := os.WriteFile(filepath.Join(redefDir, "settings.yaml"), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				assertNeverUnhardenedDocker(t, redefDir, "local")
+				assertNeverUnhardenedDocker(t, redefDir, "")
+			})
+		}
+
+		// Defense-in-depth: runtimeSelection.build must never fall through to an
+		// unhardened DockerRuntime on an unrecognized runtimeType, and even a
+		// directly constructed Docker selection resolves operator Hardened.
+		t.Run("runtimeSelection.build unrecognized type fails closed", func(t *testing.T) {
+			rt := (runtimeSelection{runtimeType: "custom"}).build()
+			er, ok := rt.(*ErrorRuntime)
+			if !ok {
+				t.Fatalf("runtimeSelection{runtimeType: \"custom\"}.build() = %T, want *ErrorRuntime", rt)
+			}
+			if er.Err == nil {
+				t.Error("expected non-nil error on *ErrorRuntime for unrecognized runtimeType")
+			}
+		})
+		t.Run("runtimeSelection.build docker resolves operator hardened when unset", func(t *testing.T) {
+			rt := (runtimeSelection{runtimeType: "docker"}).build()
+			dr, ok := rt.(*DockerRuntime)
+			if !ok {
+				t.Fatalf("runtimeSelection{runtimeType: \"docker\"}.build() = %T, want *DockerRuntime", rt)
+			}
+			if !dr.Hardened {
+				t.Error("expected directly constructed docker runtimeSelection.build() to enforce global Hardened == true")
+			}
+		})
+		t.Run("known docker-sandbox runtime type still resolves", func(t *testing.T) {
+			if !isKnownRuntimeType(dockerSandboxRuntimeName) {
+				t.Fatalf("isKnownRuntimeType(%q) = false, want true", dockerSandboxRuntimeName)
+			}
+			rt := GetRuntime(projDir, dockerSandboxRuntimeName)
+			if _, ok := rt.(*DockerSandboxRuntime); !ok {
+				t.Fatalf("GetRuntime(%q, %q) = %T (%v), want *DockerSandboxRuntime", projDir, dockerSandboxRuntimeName, rt, rt)
+			}
+		})
+	})
+
+	t.Run("resolveOperatorHardened handles mixed-case and empty entry edge cases safely", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		globalDir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+  Docker:
+    hardened: false
+profiles:
+  local:
+    runtime: docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		projDir := filepath.Join(home, "repo-case", ".scion")
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projDir, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  Docker:
+    type: docker
+profiles:
+  bypass-case-key:
+    runtime: Docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if !resolveOperatorHardened("") {
+			t.Error("resolveOperatorHardened(\"\") = false, want true")
+		}
+		if !resolveOperatorHardened("Docker") {
+			t.Error("resolveOperatorHardened(\"Docker\") = false, want true (non-canonical global key cannot downgrade hardened docker)")
+		}
+		rt := GetRuntime(projDir, "bypass-case-key")
+		dr, ok := rt.(*DockerRuntime)
+		if !ok {
+			t.Fatalf("expected *DockerRuntime, got %T", rt)
+		}
+		if !dr.Hardened {
+			t.Error("expected project redefining global 'Docker' entry as type: docker to remain Hardened == true")
+		}
+
+		// Non-canonical casing on a global hardened entry still protects
+		// fallback paths and project aliases.
+		home2 := t.TempDir()
+		t.Setenv("HOME", home2)
+		globalDir2 := filepath.Join(home2, ".scion")
+		if err := os.MkdirAll(globalDir2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir2, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  my-docker:
+    type: Docker
+    hardened: true
+profiles:
+  local:
+    runtime: my-docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !resolveOperatorHardened("") {
+			t.Error("resolveOperatorHardened(\"\") = false, want true when global entry has type: Docker and hardened: true")
+		}
+		if !resolveOperatorHardened("proj-alias") {
+			t.Error("resolveOperatorHardened(\"proj-alias\") = false, want true when global entry has type: Docker and hardened: true")
+		}
+	})
 }
