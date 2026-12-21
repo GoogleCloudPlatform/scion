@@ -92,15 +92,9 @@ var (
 	runInstallInterceptionRules = metadata.InstallInterceptionRules
 )
 
-// initFirewallRequested reports whether SCION_INIT_FIREWALL asks for the
-// firewall. Unset or empty means no.
-func initFirewallRequested() (bool, error) {
-	return initFirewallRequestedWithEnv(nil)
-}
-
-// initFirewallRequestedWithEnv is initFirewallRequested that also checks
-// stagedEnv (environment-type secrets staged out-of-band via
-// SCION_STAGED_ENV_DIR), which overrides a lower-precedence value in PID 1's
+// initFirewallRequestedWithEnv reports whether SCION_INIT_FIREWALL asks for
+// the firewall (unset or empty means no), consulting stagedEnv (environment-
+// type secrets staged out-of-band via SCION_STAGED_ENV_DIR) before PID 1's
 // environment (matching effectiveInitFirewall in pkg/runtime).
 func initFirewallRequestedWithEnv(stagedEnv map[string]string) (bool, error) {
 	raw, ok := stagedEnv[initFirewallEnv]
