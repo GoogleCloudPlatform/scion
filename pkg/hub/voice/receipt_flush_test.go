@@ -428,3 +428,94 @@ func TestVoiceWS_ToolResultExactlyOnceOnIdleTimeoutDuringBlockedRespondToReceipt
 		t.Fatalf("tool.result count = %d, want exactly 1", toolResultCount)
 	}
 }
+
+// fallbackCueProvider returns an empty receipt response so the session emits its local fallback cue.
+type fallbackCueProvider struct {
+	*blockingReceiptProvider
+}
+
+func (p *fallbackCueProvider) RespondToReceipt(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	return voiceproto.SpokenResponse{Text: "  "}, nil
+}
+
+func TestVoiceWS_FallbackCueAckProducesNoSessionError(t *testing.T) {
+	prov := &fallbackCueProvider{newBlockingReceiptProvider()}
+	deps := newFakeDeps()
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(sessionID string, sessCfg voiceproto.SessionConfig) *voiceproto.Session {
+		sessCfg.SessionID = sessionID
+		return voiceproto.NewSession(prov, &stubReceiptDispatcher{}, sessCfg)
+	}
+	ts, _ := startTestServer(t, deps, cfg)
+	dialer := websocket.Dialer{Subprotocols: []string{SubprotocolV1}}
+	conn, resp, err := dialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial failed: %v (resp=%v)", err, resp)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindCLI, Audio: voiceproto.DefaultAudioFormat(), RequestedCreditWindow: 12,
+	})
+	ready, ok := readControl(t, conn).(voiceproto.SessionReadyMessage)
+	if !ok {
+		t.Fatalf("expected SessionReadyMessage")
+	}
+	// Reuse the turn driver; it waits for RespondToReceipt entry, so signal it.
+	close(prov.receiptEntered)
+	startBlockedReceiptTurn(t, conn, ready.Epoch, prov.blockingReceiptProvider)
+
+	var cueStart *voiceproto.PlaybackStartMessage
+	ended := false
+	frames := 0
+	for cueStart == nil || !ended || frames < cueStart.TotalFrames {
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("reading cue stream: %v", err)
+		}
+		if mt == websocket.BinaryMessage {
+			frames++
+			continue
+		}
+		m, err := voiceproto.UnmarshalMessage(raw)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		switch v := m.(type) {
+		case voiceproto.SessionErrorMessage:
+			t.Fatalf("unexpected session.error before ack: %+v", v)
+		case voiceproto.PlaybackStartMessage:
+			if v.Kind == voiceproto.PlaybackKindCue {
+				cp := v
+				cueStart = &cp
+			}
+		case voiceproto.PlaybackEndMessage:
+			ended = true
+		}
+	}
+
+	writeControl(t, conn, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: ready.Epoch,
+		PlaybackID: cueStart.PlaybackID, Generation: cueStart.Generation, Seq: 0,
+		Status: voiceproto.PlaybackAckCompleted, CreditGrant: 1,
+	})
+
+	// No session.error may follow the ack.
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(deadline)
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		if m, err := voiceproto.UnmarshalMessage(raw); err == nil {
+			if e, isErr := m.(voiceproto.SessionErrorMessage); isErr {
+				t.Fatalf("session.error after valid cue ack: %+v", e)
+			}
+		}
+	}
+}

@@ -163,6 +163,16 @@ type activeInputState struct {
 	ByteCount   int64
 }
 
+// maxPendingCues bounds how many unacked cue streams are remembered.
+const maxPendingCues = 4
+
+// cueStreamState identifies an emitted cue stream awaiting its client ack.
+type cueStreamState struct {
+	Epoch      uint64
+	PlaybackID string
+	Generation uint64
+}
+
 type activePlaybackState struct {
 	PlaybackID    string
 	StreamID      uint32
@@ -253,6 +263,11 @@ type Session struct {
 	// unackedPlayback retains an active playback across transport disconnect
 	// until the client reconciles or completes it.
 	unackedPlayback *activePlaybackState
+	// pendingCues lists recently emitted local cue streams (oldest first)
+	// whose client ack has not arrived. Cue streams never become
+	// activePlayback, but clients ack them like any other playback; this lets
+	// a matching ack be consumed quietly. Bounded by maxPendingCues.
+	pendingCues []cueStreamState
 
 	replies                map[string]*ReplyRecord
 	pendingOrder           []string
@@ -438,6 +453,7 @@ func (s *Session) Close() {
 		s.activePlayback = nil
 	}
 	s.unackedPlayback = nil
+	s.pendingCues = nil
 	s.onOutboundReady = nil
 	s.talking = false
 	s.connected = false
@@ -484,6 +500,7 @@ func (s *Session) PendingReplyIDs() []string {
 func (s *Session) BeginTransportConnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pendingCues = nil
 	if s.activePlayback != nil {
 		s.unackedPlayback = s.activePlayback
 		s.activePlayback = nil
@@ -500,6 +517,7 @@ func (s *Session) BeginTransportConnect() {
 func (s *Session) Disconnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pendingCues = nil
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
@@ -1350,6 +1368,10 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 	}
 	s.lastActivity = s.clock()
 
+	if s.consumeCueAckLocked(ack) {
+		return nil
+	}
+
 	pb := s.activePlayback
 	if pb == nil {
 		s.recordTimelineLocked(TimelineStaleRejected, ack.Generation, "", ack.PlaybackID, "no_active_playback")
@@ -1723,6 +1745,23 @@ func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
 	return s.emitCueFramesLocked(refID, frames)
 }
 
+// consumeCueAckLocked quietly accepts a client ack for a recently emitted cue
+// stream, whether or not newer speech is active. It never touches
+// activePlayback. Progress acks leave the cue pending; completed and
+// interrupted acks consume it, so a duplicate is rejected as stale.
+func (s *Session) consumeCueAckLocked(ack PlaybackAckMessage) bool {
+	for i, c := range s.pendingCues {
+		if ack.Epoch != c.Epoch || ack.PlaybackID != c.PlaybackID || ack.Generation != c.Generation || ack.Seq != 0 {
+			continue
+		}
+		if ack.Status != PlaybackAckProgress {
+			s.pendingCues = append(s.pendingCues[:i:i], s.pendingCues[i+1:]...)
+		}
+		return true
+	}
+	return false
+}
+
 func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 	s.generation++
 	s.nextStreamID++
@@ -1765,6 +1804,10 @@ func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 		LastSentSeq: 0,
 	}); err != nil {
 		return err
+	}
+	s.pendingCues = append(s.pendingCues, cueStreamState{Epoch: s.epoch, PlaybackID: pbID, Generation: s.generation})
+	if len(s.pendingCues) > maxPendingCues {
+		s.pendingCues = s.pendingCues[len(s.pendingCues)-maxPendingCues:]
 	}
 	s.recordTimelineLocked(TimelineCueEmitted, s.generation, "", pbID, refID)
 	return nil
