@@ -25,7 +25,10 @@ vi.mock('./api.js', async (importOriginal) => {
 });
 
 import { apiFetch } from './api.js';
-import { removeConversationAgentParticipant } from './chat-participants.js';
+import {
+  addConversationAgentParticipant,
+  removeConversationAgentParticipant,
+} from './chat-participants.js';
 
 const apiFetchMock = vi.mocked(apiFetch);
 
@@ -60,6 +63,44 @@ describe('removeConversationAgentParticipant', () => {
       ok: false,
       status: 404,
       errorMessage: 'participant not found',
+    });
+  });
+});
+
+describe('addConversationAgentParticipant', () => {
+  it('calls POST with encoded conversationId and agent payload and returns ok on 201', async () => {
+    apiFetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'p1', principalKind: 'agent', principalId: 'agent-2' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const result = await addConversationAgentParticipant('conv/1?a', 'agent-2');
+
+    expect(result).toEqual({ ok: true });
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/v1/conversations/conv%2F1%3Fa/participants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ principalKind: 'agent', principalId: 'agent-2' }),
+      suppressAccessDeniedToast: true,
+    });
+  });
+
+  it('returns error details on non-ok responses', async () => {
+    apiFetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: 'participant already exists' } }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const result = await addConversationAgentParticipant('conv-1', 'agent-1');
+
+    expect(result).toEqual({
+      ok: false,
+      status: 409,
+      errorMessage: 'participant already exists',
     });
   });
 });

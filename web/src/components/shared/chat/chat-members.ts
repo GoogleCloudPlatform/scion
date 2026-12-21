@@ -305,6 +305,13 @@ export class ScionChatMembers extends LitElement {
   isGroupConversation = false;
 
   /**
+   * True when the current user is allowed to add agent participants to the
+   * active group conversation.
+   */
+  @property({ type: Boolean })
+  canAddParticipant = false;
+
+  /**
    * True when the current user is allowed to remove agent participants from the
    * active group conversation.
    */
@@ -401,6 +408,74 @@ export class ScionChatMembers extends LitElement {
          its own footer below this list, which takes the inset, sets
          --chat-list-inset-bottom to 0px (see chat.ts's .palette-footer). */
       padding-bottom: var(--chat-list-inset-bottom, env(safe-area-inset-bottom, 0px));
+    }
+
+    .members-body--has-footer {
+      padding-bottom: 0;
+    }
+
+    /* Pinned below the list in participants-only mode, matching the left
+       rail's quick switcher footer (chat.ts .palette-footer). */
+    .add-participant-footer {
+      flex: 0 0 auto;
+      padding: 0.375rem;
+      padding-bottom: max(
+        0.375rem,
+        var(--chat-list-inset-bottom, env(safe-area-inset-bottom, 0px))
+      );
+      border-top: 1px solid var(--scion-border, #e2e8f0);
+      background: var(--scion-surface, #ffffff);
+    }
+
+    .add-participant-btn {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 2.5rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0 0.625rem;
+      border: 0;
+      border-radius: calc(var(--scion-radius) * 0.75);
+      background: transparent;
+      color: var(--scion-text, #1e293b);
+      font: inherit;
+      font-size: var(--chat-fs-base, 0.875rem);
+      font-weight: 550;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .add-participant-btn sl-icon {
+      flex: 0 0 auto;
+      font-size: 1.25rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .add-participant-label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .add-participant-btn:focus-visible {
+      background: var(--scion-bg-subtle, #f1f5f9);
+      outline: 2px solid var(--scion-primary, #3b82f6);
+      outline-offset: -2px;
+    }
+
+    @media (hover: hover) {
+      .add-participant-btn:hover {
+        background: var(--scion-bg-subtle, #f1f5f9);
+      }
+    }
+
+    @media (max-width: 768px), (hover: none) and (pointer: coarse) {
+      .add-participant-btn {
+        min-height: 44px;
+      }
     }
 
     .section-label {
@@ -919,10 +994,52 @@ export class ScionChatMembers extends LitElement {
     this.recentlyChangedAgents = next;
   }
 
+  private get showAddParticipantFooter(): boolean {
+    return (
+      this.showOnlyParticipants &&
+      this.isGroupConversation &&
+      this.canAddParticipant &&
+      this.participantAgentIds !== null
+    );
+  }
+
+  private renderAddParticipantFooter(): TemplateResult | typeof nothing {
+    if (!this.showAddParticipantFooter) return nothing;
+    return html`
+      <div class="add-participant-footer">
+        <button
+          type="button"
+          class="add-participant-btn"
+          aria-label="Add participant"
+          aria-haspopup="dialog"
+          @click=${this.handleAddParticipantClick}
+        >
+          <sl-icon name="plus-lg" aria-hidden="true"></sl-icon>
+          <span class="add-participant-label">Add participant</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private handleAddParticipantClick(e: Event): void {
+    const btn = e.currentTarget as HTMLElement | null;
+    btn?.focus({ preventScroll: true });
+    this.dispatchEvent(
+      new CustomEvent('member-add-participant-request', {
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   override render() {
+    const hasFooter = this.showAddParticipantFooter;
     return html`
       ${this.renderHeader()} ${this.renderPeopleSearch()}
-      <div class="members-body">${this.renderHumans()} ${this.renderAgents()}</div>
+      <div class=${hasFooter ? 'members-body members-body--has-footer' : 'members-body'}>
+        ${this.renderHumans()} ${this.renderAgents()}
+      </div>
+      ${this.renderAddParticipantFooter()}
       ${this.contextMenuTarget && !this.menuAsSheet ? this.renderContextMenu() : nothing}
       ${this.renderMenuSheet()}
     `;

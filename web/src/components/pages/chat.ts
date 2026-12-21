@@ -85,7 +85,12 @@ import type { SeedEpochToken } from '../../client/state.js';
 import { dispatchPageTitle, PAGE_TITLE_EVENT } from '../../client/page-title.js';
 import type { PageTitleDetail } from '../../client/page-title.js';
 import { chatNotifications } from '../../client/chat-notifications.js';
-import { removeConversationAgentParticipant } from '../../client/chat-participants.js';
+import {
+  addConversationAgentParticipant,
+  removeConversationAgentParticipant,
+} from '../../client/chat-participants.js';
+import { buildAgentCandidate } from '../../client/agent-palette-candidate.js';
+import { QuickPaletteHost } from '../shared/palette/quick-palette-host.js';
 import { chatUnread, type UnreadCountAnswer } from '../../client/chat-unread.js';
 import { badgeCountFromLists, type ChatDMListEntry } from '../../client/chat-unread-dms.js';
 // Type-only: the rail module itself is loaded lazily (loadSpaceRail).
@@ -809,8 +814,10 @@ export class ScionPageChat extends LitElement {
   private _onChatThreadGroup = this.handleChatThreadGroup.bind(this);
   private _onChatParticipant = this.handleChatParticipant.bind(this);
   private _onPresenceUpdated = this.handlePresenceUpdated.bind(this);
+  @state() private v2CanAddParticipant = false;
   @state() private v2CanRemoveParticipant = false;
   private _resolvedGroupConversationId = '';
+  private _addParticipantPalette: QuickPaletteHost | null = null;
   private _participantsLoadingKey = '';
   private _unsubscribeCurrentUser: (() => void) | null = null;
   private _onChatTyping = this.handleChatTyping.bind(this);
@@ -1282,7 +1289,8 @@ export class ScionPageChat extends LitElement {
   /** The persistent "promoted to a thread" link toast, while it shows. */
   private _promotedThreadToast: HTMLElement | null = null;
   /** The mounted switcher/palette element, if any — excluded from the modal guard's live query. */
-  @query('scion-quick-palette') private _switcherEl?: Element;
+  @query('#quick-switcher-palette') private _switcherEl?: Element;
+  @query('.add-participant-palette-mount') private _addParticipantPaletteMount?: HTMLElement;
   /** Whether the search panel is visible. */
   @state() private v2SearchActive = false;
   /** Whether the search component has been lazy-loaded. */
@@ -2265,6 +2273,8 @@ export class ScionPageChat extends LitElement {
     this._unsubscribeCurrentUser = null;
     this._cancelPalettePreload?.();
     this._cancelPalettePreload = null;
+    this._addParticipantPalette?.dispose();
+    this._addParticipantPalette = null;
     chatUnread.setSource(null);
     this._freshDMsLoad = null;
     this._localDMReadAt.clear();
@@ -2413,8 +2423,12 @@ export class ScionPageChat extends LitElement {
       // Drop any participant set from the previous conversation immediately so
       // a switch never filters the new conversation against stale IDs.
       this.v2ParticipantAgentIds = null;
+      this.v2CanAddParticipant = false;
+      this.v2CanRemoveParticipant = false;
+      this._resolvedGroupConversationId = '';
       this._participantsLoadedForKey = '';
       this._participantsLoadSeq++;
+      this._addParticipantPalette?.hide();
       // Another conversation opened in place (the rail, a DM, a search
       // result): its URL decides the filter, so none is carried over.
       const filter = this.urlMessageFilter();
@@ -2503,6 +2517,7 @@ export class ScionPageChat extends LitElement {
       if (!this.v2Conversation) {
         this._participantsLoadSeq++;
         this.v2ParticipantAgentIds = null;
+        this.v2CanAddParticipant = false;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
         this._participantsLoadingKey = '';
@@ -2516,6 +2531,14 @@ export class ScionPageChat extends LitElement {
     }
     if (changedProperties.has('v2AgentMembers')) {
       this.checkHeaderAgentStateChanges();
+    }
+    if (
+      (changedProperties.has('v2AgentMembers') || changedProperties.has('v2ParticipantAgentIds')) &&
+      this._addParticipantPalette?.isOpen
+    ) {
+      this._addParticipantPalette.setCandidates(
+        this.buildAddParticipantCandidates(this.v2Conversation)
+      );
     }
     if (changedProperties.has('v2Conversation') || changedProperties.has('v2AgentMembers')) {
       this.syncHeaderCurrentAgent();
@@ -7649,6 +7672,7 @@ export class ScionPageChat extends LitElement {
       ${this.v2SwitcherLoaded
         ? html`
             <scion-quick-palette
+              id="quick-switcher-palette"
               label="Quick switcher"
               placeholder="Search threads, agents, people, documents…"
               .open=${this.v2PaletteOpen}
@@ -7662,6 +7686,7 @@ export class ScionPageChat extends LitElement {
             ></scion-quick-palette>
           `
         : nothing}
+      <div class="add-participant-palette-mount"></div>
       <scion-chat-file-preview
         .target=${this._paletteFilePreviewTarget}
         @chat-file-preview-close=${() => this._closePaletteFilePreview()}
@@ -7726,6 +7751,7 @@ export class ScionPageChat extends LitElement {
             .showOnlyParticipants=${this.v2ShowOnlyParticipants}
             .participantAgentIds=${this.v2ParticipantAgentIds}
             .isGroupConversation=${Boolean(this.v2Conversation && !this.v2Conversation.isDM)}
+            .canAddParticipant=${this.v2CanAddParticipant}
             .canRemoveParticipant=${this.v2CanRemoveParticipant}
             .typingUserIds=${this.v2TypingUserIds}
             .unreadFromIds=${this.v2UnreadFromIds}
@@ -7737,6 +7763,7 @@ export class ScionPageChat extends LitElement {
             )}"
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
+            @member-add-participant-request=${this.handleMemberAddParticipantRequest}
             @member-remove-participant=${this.handleMemberRemoveParticipant}
             @member-search=${this._handleMemberSearch}
             @participants-filter-change=${this.handleParticipantsFilterChange}
@@ -9200,6 +9227,70 @@ export class ScionPageChat extends LitElement {
     }
   };
 
+  private buildAddParticipantCandidates(conv: V2ConversationState | null): PaletteCandidate[] {
+    if (!conv || conv.isDM) return [];
+    const existing = this.v2ParticipantAgentIds;
+    const candidates: PaletteCandidate[] = [];
+    for (const agent of this.v2AgentMembers) {
+      if (!agent.id) continue;
+      if (existing?.has(agent.id)) continue;
+      if (conv.projectId && agent.projectId && agent.projectId !== conv.projectId) continue;
+      candidates.push(
+        buildAgentCandidate(
+          {
+            id: agent.id,
+            name: agent.displayName,
+            ...(agent.slug ? { slug: agent.slug } : {}),
+            ...(agent.projectId ? { projectId: agent.projectId } : {}),
+          },
+          (projectId) => this._projectIdToSlug.get(projectId)
+        )
+      );
+    }
+    return candidates;
+  }
+
+  private handleMemberAddParticipantRequest = (): void => {
+    const conv = this.v2Conversation;
+    if (!conv || conv.isDM || !this.v2CanAddParticipant) return;
+    const mount = this._addParticipantPaletteMount;
+    if (!mount) return;
+    this._addParticipantPalette ??= new QuickPaletteHost({
+      mount,
+      label: 'Add participant',
+      placeholder: 'Search agents…',
+      load: () => Promise.resolve(this.buildAddParticipantCandidates(this.v2Conversation)),
+      onSelect: (target) => {
+        void this.addAgentParticipantToConversation(this.v2Conversation, target.agentId);
+      },
+    });
+    this._addParticipantPalette.open();
+  };
+
+  private async addAgentParticipantToConversation(
+    conv: V2ConversationState | null,
+    agentId: string
+  ): Promise<void> {
+    if (!conv || conv.isDM || !agentId) return;
+    const convId = conv.conversationId || this._resolvedGroupConversationId;
+    if (!convId) {
+      showToast('Unable to add participant: conversation ID unavailable.', 'danger');
+      return;
+    }
+    const result = await addConversationAgentParticipant(convId, agentId);
+    if (!result.ok) {
+      showToast(result.errorMessage, 'danger');
+      return;
+    }
+    if (this.v2Conversation?.conversationKey !== conv.conversationKey) return;
+    if (this.v2ParticipantAgentIds) {
+      const next = new Set(this.v2ParticipantAgentIds);
+      next.add(agentId);
+      this.v2ParticipantAgentIds = next;
+    }
+    void this.loadConversationParticipants(this.v2Conversation);
+  }
+
   private handleMemberRemoveParticipant = async (
     e: CustomEvent<{ agentId?: string; displayName?: string; slug?: string }>
   ): Promise<void> => {
@@ -9245,6 +9336,7 @@ export class ScionPageChat extends LitElement {
     const seq = ++this._participantsLoadSeq;
     if (!conv || !conv.conversationKey) {
       this.v2ParticipantAgentIds = null;
+      this.v2CanAddParticipant = false;
       this.v2CanRemoveParticipant = false;
       this._resolvedGroupConversationId = '';
       this._participantsLoadingKey = '';
@@ -9254,6 +9346,7 @@ export class ScionPageChat extends LitElement {
     const targetKey = conv.conversationKey;
 
     if (conv.isDM) {
+      this.v2CanAddParticipant = false;
       this.v2CanRemoveParticipant = false;
       this._resolvedGroupConversationId = '';
       this._participantsLoadingKey = '';
@@ -9282,6 +9375,7 @@ export class ScionPageChat extends LitElement {
         if (isStale()) return;
         if (!topicRes.ok) {
           this.v2ParticipantAgentIds = null;
+          this.v2CanAddParticipant = false;
           this.v2CanRemoveParticipant = false;
           this._resolvedGroupConversationId = '';
           return;
@@ -9291,6 +9385,7 @@ export class ScionPageChat extends LitElement {
         convId = typeof topicData?.conversationId === 'string' ? topicData.conversationId : '';
         if (!convId) {
           this.v2ParticipantAgentIds = null;
+          this.v2CanAddParticipant = false;
           this.v2CanRemoveParticipant = false;
           this._resolvedGroupConversationId = '';
           return;
@@ -9303,6 +9398,7 @@ export class ScionPageChat extends LitElement {
       if (isStale()) return;
       if (!res.ok) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanAddParticipant = false;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
         return;
@@ -9324,6 +9420,7 @@ export class ScionPageChat extends LitElement {
         (data.participants !== undefined && !Array.isArray(data.participants))
       ) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanAddParticipant = false;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
         return;
@@ -9341,15 +9438,18 @@ export class ScionPageChat extends LitElement {
         }
       }
       const actions = Array.isArray(data._capabilities?.actions) ? data._capabilities.actions : [];
+      const hasAddCap = actions.includes('add_participant');
       const hasRemoveCap = actions.includes('remove_participant');
 
       this._resolvedGroupConversationId = convId;
       this.v2ParticipantAgentIds = agentIds;
+      this.v2CanAddParticipant = hasAddCap && currentUserIsParticipant;
       this.v2CanRemoveParticipant = hasRemoveCap && currentUserIsParticipant;
       this._participantsLoadedForKey = targetKey;
     } catch {
       if (!isStale()) {
         this.v2ParticipantAgentIds = null;
+        this.v2CanAddParticipant = false;
         this.v2CanRemoveParticipant = false;
         this._resolvedGroupConversationId = '';
       }
