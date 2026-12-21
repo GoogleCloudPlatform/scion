@@ -21,10 +21,11 @@
  * load correctly when served by the Go server (which doesn't serve node_modules).
  *
  * To add a new icon: add its Bootstrap Icons name to the USED_ICONS array below,
- * then run `npm run copy:shoelace-icons`.
+ * then run `npm run copy:shoelace-icons`. Icons that Bootstrap Icons lacks live as
+ * SVG files in web/icons/ and are copied automatically (e.g. `voice-head`).
  */
 
-import { cpSync, mkdirSync, existsSync } from 'fs';
+import { cpSync, mkdirSync, existsSync, readdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -34,6 +35,8 @@ const ROOT = resolve(__dirname, '..');
 const SRC = resolve(ROOT, 'node_modules/@shoelace-style/shoelace/dist/assets/icons');
 const SRC_FALLBACK = resolve(ROOT, 'node_modules/bootstrap-icons/icons');
 const DEST = resolve(ROOT, 'public/shoelace/assets/icons');
+/** Tracked, project-owned icons (not part of Bootstrap Icons); copied unconditionally. */
+const CUSTOM_SRC = resolve(ROOT, 'icons');
 
 /** Icons referenced via <sl-icon name="..."> across the app. */
 const USED_ICONS = [
@@ -261,6 +264,14 @@ for (const name of USED_ICONS) {
   } else {
     console.warn(`  warning: icon "${name}.svg" not found in Shoelace or Bootstrap Icons`);
     missing++;
+  }
+}
+
+if (existsSync(CUSTOM_SRC)) {
+  for (const file of readdirSync(CUSTOM_SRC)) {
+    if (!file.endsWith('.svg')) continue;
+    cpSync(resolve(CUSTOM_SRC, file), resolve(DEST, file));
+    copied++;
   }
 }
 

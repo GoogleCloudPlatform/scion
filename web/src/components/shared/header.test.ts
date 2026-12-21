@@ -1464,6 +1464,53 @@ describe('mode switcher: Console label and distinct icon', () => {
   });
 });
 
+describe('mode switcher: Voice navigation icon', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+  });
+
+  it('uses the speaking-head icon, not the mic, in wide, narrow and selected-mode paths while keeping the Voice name', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+    for (const currentPath of ['/projects/p1', '/voice']) {
+      const el = await mountHeader({ currentPath });
+
+      const switches = Array.from(el.shadowRoot?.querySelectorAll('.mode-switch') ?? []);
+      expect(switches).toHaveLength(2);
+      for (const sw of switches) {
+        const button = sw.querySelector('button[data-mode="voice"]');
+        expect(button?.getAttribute('aria-label')).toBe('Voice');
+        expect(button?.querySelector('.mode-label')?.textContent?.trim()).toBe('Voice');
+        expect(button?.querySelector('sl-icon')?.getAttribute('name')).toBe('voice-head');
+      }
+
+      const dropdown = el.shadowRoot?.querySelector('.compact-mode-dropdown');
+      const item = dropdown?.querySelector('sl-menu-item[value="voice"]');
+      expect(item?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe(
+        'voice-head'
+      );
+      expect(item?.textContent).toContain('Voice');
+      el.remove();
+    }
+
+    const selected = await mountHeader({ currentPath: '/voice' });
+    const dropdown = selected.shadowRoot?.querySelector('.compact-mode-dropdown');
+    expect(dropdown?.querySelector('.mode-trigger .mode-icon sl-icon')?.getAttribute('name')).toBe(
+      'voice-head'
+    );
+    expect(dropdown?.querySelector('.mode-trigger .mode-dropdown-label')?.textContent?.trim()).toBe(
+      'Voice'
+    );
+    // No mode-switcher icon uses the mic; the toolbar mic control is a separate component.
+    expect(
+      selected.shadowRoot?.querySelectorAll(
+        '.mode-switch sl-icon[name^="mic"], .compact-mode-dropdown sl-icon[name^="mic"]'
+      )
+    ).toHaveLength(0);
+  });
+});
+
 describe('mode switcher: Terminals label', () => {
   afterEach(() => {
     window.dispatchEvent(new CustomEvent(TERMINAL_SESSION_COUNT_EVENT, { detail: { count: 0 } }));
