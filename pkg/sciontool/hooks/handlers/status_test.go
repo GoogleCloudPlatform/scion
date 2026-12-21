@@ -1648,3 +1648,94 @@ func TestAntigravityStop_FullyIdleReportsNoBackgroundWork(t *testing.T) {
 		assert.Equal(t, []interface{}{siblingID}, info[notificationWaitAgentsKey])
 	})
 }
+
+func TestAntigravityTurnStart_ClearsStickyActivity(t *testing.T) {
+	turnStart := func(t *testing.T) *hooks.Event {
+		return antigravityEvent(t, "PreInvocation", antigravityRootConvID, antigravityRootConvID, nil)
+	}
+	midTurn := func(t *testing.T) *hooks.Event {
+		return antigravityEvent(t, "PreInvocation", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{"invocationNum": 1})
+	}
+	for _, held := range []string{"idle", "blocked", "completed", "waiting_for_input", "ask_user", "notification", "harness_error"} {
+		t.Run("turn start clears "+held, func(t *testing.T) {
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, held)
+			got, info := parentHeldStep(t, sh, hh, sent, turnStart(t))
+			assert.Equal(t, []string{"thinking"}, got)
+			assert.Equal(t, "thinking", info["activity"])
+			assert.Equal(t, antigravityRootConvID, info["primarySessionId"])
+		})
+		t.Run("mid-turn invocation keeps "+held, func(t *testing.T) {
+			if held == "harness_error" {
+				t.Skip("mid-turn progress clears harness_error by design")
+			}
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, held)
+			got, info := parentHeldStep(t, sh, hh, sent, midTurn(t))
+			assert.Empty(t, got)
+			assert.NotEqual(t, "thinking", info["activity"])
+		})
+	}
+	t.Run("subagent turn start never clears parent sticky state", func(t *testing.T) {
+		for _, held := range []string{"idle", "blocked", "completed", "ask_user"} {
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, held)
+			got, info := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, "PreInvocation", antigravitySubConvID, antigravityRootConvID, nil))
+			assert.Empty(t, got, held)
+			assert.NotEqual(t, "thinking", info["activity"], held)
+		}
+	})
+	t.Run("missing invocationNum is not a turn start", func(t *testing.T) {
+		ev := antigravityEvent(t, "PreInvocation", antigravityRootConvID, antigravityRootConvID, nil)
+		delete(ev.Data.Raw, "invocationNum")
+		assert.False(t, IsTurnStartModelStart(ev))
+	})
+	t.Run("turn 2 Stop error after completed becomes harness_error", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "completed")
+		parentHeldStep(t, sh, hh, sent, turnStart(t))
+		stop := antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": "ERROR", "error": "Error 400, Message: FAILED_PRECONDITION",
+		})
+		got, info := parentHeldStep(t, sh, hh, sent, stop)
+		assert.Equal(t, []string{"harness_error"}, got)
+		assert.Equal(t, "harness_error", info["activity"])
+	})
+}
+
+// Other harnesses' model-start events never count as an Antigravity turn
+// start, even with a stray invocationNum, and keep their sticky states.
+func TestTurnStartModelStart_DoesNotRegressOtherHarnesses(t *testing.T) {
+	for _, dialect := range []string{"claude", "codex", "gemini"} {
+		for _, held := range []string{"idle", "blocked", "completed"} {
+			t.Run(dialect+"/"+held, func(t *testing.T) {
+				sh, hh, sent := claudeHubSetup(t)
+				parentHeldHold(t, sh, held)
+				ev := &hooks.Event{Name: hooks.EventModelStart, Dialect: dialect, Data: hooks.EventData{
+					SessionID: "s1", Raw: map[string]interface{}{"invocationNum": float64(0)},
+				}}
+				assert.False(t, IsTurnStartModelStart(ev))
+				got, info := parentHeldStep(t, sh, hh, sent, ev)
+				assert.Empty(t, got)
+				assert.Equal(t, held, info["activity"])
+			})
+		}
+		t.Run(dialect+" new-work events still clear sticky", func(t *testing.T) {
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, "idle")
+			ev := &hooks.Event{Name: hooks.EventPromptSubmit, Dialect: dialect, Data: hooks.EventData{SessionID: "s1"}}
+			got, info := parentHeldStep(t, sh, hh, sent, ev)
+			assert.Equal(t, []string{"thinking"}, got)
+			assert.Equal(t, "thinking", info["activity"])
+		})
+		t.Run(dialect+" model-end and agent-end sticky", func(t *testing.T) {
+			for _, name := range []string{hooks.EventModelEnd, hooks.EventAgentEnd, hooks.EventSubagentEnd} {
+				sh, hh, sent := claudeHubSetup(t)
+				parentHeldHold(t, sh, "blocked")
+				got, info := parentHeldStep(t, sh, hh, sent, &hooks.Event{Name: name, Dialect: dialect, Data: hooks.EventData{SessionID: "s1"}})
+				assert.Empty(t, got, name)
+				assert.Equal(t, "blocked", info["activity"], name)
+			}
+		})
+	}
+}

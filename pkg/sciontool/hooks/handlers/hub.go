@@ -150,8 +150,11 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		})
 
 	case hooks.EventModelStart:
-		// Model start - report thinking, but respect sticky activity
-		if h.isLocalActivitySticky() {
+		// Model start - report thinking, but respect sticky activity. An
+		// Antigravity turn-start PreInvocation is new work: the
+		// StatusHandler already cleared the sticky state, so it always
+		// reports thinking.
+		if !IsTurnStartModelStart(event) && h.isLocalActivitySticky() {
 			log.Debug("Hub: Skipping thinking (local activity is sticky)")
 			return nil
 		}

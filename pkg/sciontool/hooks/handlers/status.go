@@ -412,6 +412,14 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 		return h.updateActivityIfNotSticky(result.activity, event.Data.ToolName, clearNotificationWaiting, subagentID(event), "")
 	}
 
+	// An Antigravity parent's first PreInvocation of a turn (invocationNum 0)
+	// is its only new-work hook: it has no prompt-submit or agent-start. It
+	// clears every sticky activity like those events. Mid-turn invocations
+	// (invocationNum >= 1) keep the clearModelStart rule below.
+	if IsTurnStartModelStart(event) {
+		return h.handleNewWorkEvent(event, result.activity)
+	}
+
 	// A session-start that restarts the session inside the running harness
 	// (clear, compact) is not new work. It releases only a notification-set
 	// wait, which keeps the stale-owner bound for that wait; every other
