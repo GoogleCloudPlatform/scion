@@ -22,7 +22,8 @@
  *    PCM16 sample rate and posts exact `samplesPerFrame` transferable ArrayBuffers.
  * 2. `scion-voice-playback`: maintains a bounded PCM16 -> Float32 ring buffer with
  *    immediate generation-fenced flush (silence within one 128-sample render quantum)
- *    and posts `{ type: 'rendered', generation, seq }` notifications for playback.ack.
+ *    and posts `{ type: 'rendered', generation, seq }` notifications for playback.ack, plus a
+ *    payload-free `{ type: 'underrun' }` when the queue runs dry after audio was playing.
  */
 
 // Minimal AudioWorkletGlobalScope declarations so this module typechecks cleanly
@@ -133,6 +134,9 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
   private sourceSampleRateHz = 24000;
   private minGeneration = 1;
   private queue: QueuedPlaybackFrame[] = [];
+  // True once audible samples were rendered since the last flush or starvation.
+  // Startup (nothing rendered yet) and flushed/interrupted playback never report.
+  private rendering = false;
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -158,6 +162,7 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
           this.minGeneration = msg.minGeneration;
         }
         this.queue = [];
+        this.rendering = false;
         return;
       }
 
@@ -210,6 +215,14 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
           seq: head.seq,
         });
       }
+    }
+
+    if (writeIdx > 0) this.rendering = true;
+    if (writeIdx < out.length && this.rendering) {
+      // Queue ran dry after audio was playing. Payload-free signal: the
+      // controller decides whether this was a normal end or a mid-speech gap.
+      this.rendering = false;
+      this.port.postMessage({ type: 'underrun' });
     }
 
     return true;

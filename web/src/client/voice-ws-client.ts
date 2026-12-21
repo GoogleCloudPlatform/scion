@@ -369,6 +369,13 @@ export function classifyVoiceClose(
 
 const CREDIT_BATCH_THRESHOLD = 4;
 
+/**
+ * Requested playback credit window. Acks are batched every CREDIT_BATCH_THRESHOLD
+ * rendered frames, so when an ack leaves the browser (window - batch) frames remain
+ * queued: 8 frames (160 ms) at the Hub default of 12, 20 frames (400 ms) at 24.
+ */
+export const PREFERRED_CREDIT_WINDOW_FRAMES = 24;
+
 export class VoiceWSClient {
   private readonly callbacks: VoiceWSClientCallbacks;
   private readonly wsFactory: WebSocketFactory;
@@ -399,7 +406,7 @@ export class VoiceWSClient {
     this.callbacks = callbacks;
     this.wsFactory = options.wsFactory ?? ((url, protocols) => new WebSocket(url, protocols));
     this.explicitUrl = options.url;
-    this.requestedCreditWindow = options.requestedCreditWindow ?? DEFAULT_CREDIT_WINDOW_FRAMES;
+    this.requestedCreditWindow = options.requestedCreditWindow ?? PREFERRED_CREDIT_WINDOW_FRAMES;
     this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
   }
 

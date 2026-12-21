@@ -61,6 +61,11 @@ export interface VoiceAudioEngine {
     format: AudioFormat,
     onRendered: (generation: number, seq: number) => void
   ): Promise<void>;
+  /**
+   * Optional: registers a payload-free callback fired when the playback queue runs
+   * dry after audio was playing (includes normal end; the controller classifies it).
+   */
+  setUnderrunListener?(listener: (() => void) | null): void;
   /** Immediately flushes queued playback audio and advances the generation floor. */
   flushPlayback(minGeneration: number): void;
   /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
@@ -105,6 +110,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private audioCtx: AudioContext | null = null;
   private workletLoadPromise: Promise<void> | null = null;
   private playbackNode: AudioWorkletNode | null = null;
+  private onUnderrunCallback: (() => void) | null = null;
   private onRenderedCallback: ((generation: number, seq: number) => void) | null = null;
 
   async acquireMicrophone(): Promise<MediaStream> {
@@ -219,6 +225,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         const msg = event.data as { type?: string; generation?: number; seq?: number };
         if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
           this.onRenderedCallback?.(msg.generation, msg.seq);
+        } else if (msg?.type === 'underrun') {
+          this.onUnderrunCallback?.();
         }
       };
       node.connect(ctx.destination);
@@ -237,6 +245,10 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       },
       [copy.buffer]
     );
+  }
+
+  setUnderrunListener(listener: (() => void) | null): void {
+    this.onUnderrunCallback = listener;
   }
 
   flushPlayback(minGeneration: number): void {
@@ -259,6 +271,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       this.playbackNode = null;
     }
     this.onRenderedCallback = null;
+    this.onUnderrunCallback = null;
     this.workletLoadPromise = null;
     if (this.audioCtx) {
       const ctx = this.audioCtx;
