@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"log/slog"
@@ -70,9 +71,10 @@ type HealthProvider func(ctx context.Context) interface{}
 
 // WebHealthInfo holds the web server's own health information.
 type WebHealthInfo struct {
-	Status         string `json:"status"`
-	AssetsDir      string `json:"assetsDir"`
-	AssetsEmbedded bool   `json:"assetsEmbedded"`
+	Status          string `json:"status"`
+	AssetsDir       string `json:"assetsDir"`
+	AssetsEmbedded  bool   `json:"assetsEmbedded"`
+	WebAssetsCommit string `json:"webAssetsCommit,omitempty"`
 }
 
 // CompositeHealthResponse is the top-level health response returned by the
@@ -1754,9 +1756,10 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	webHealth := &WebHealthInfo{
-		Status:         "ok",
-		AssetsDir:      ws.config.AssetsDir,
-		AssetsEmbedded: web.AssetsEmbedded,
+		Status:          "ok",
+		AssetsDir:       ws.config.AssetsDir,
+		AssetsEmbedded:  web.AssetsEmbedded,
+		WebAssetsCommit: readWebAssetsCommit(ws.assets),
 	}
 
 	resp := CompositeHealthResponse{
@@ -1809,6 +1812,39 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// webBuildCommitPath is the build commit stamp written into web/dist/client
+// by web/scripts/stamp-build-commit.mjs during `npm run build`.
+const (
+	webBuildCommitPath     = ".build-commit"
+	maxWebBuildCommitBytes = 128
+)
+
+var validWebBuildCommit = regexp.MustCompile(`^[0-9a-f]{7,64}(-dirty)?$`)
+
+// readWebAssetsCommit returns the validated commit stamp from an embedded web
+// asset filesystem, or "" when no assets are embedded or the stamp is absent,
+// oversized, blank, or not a valid hex commit with optional -dirty suffix.
+func readWebAssetsCommit(fsys fs.FS) string {
+	if fsys == nil {
+		return ""
+	}
+	f, err := fsys.Open(webBuildCommitPath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxWebBuildCommitBytes+1))
+	if err != nil || len(raw) > maxWebBuildCommitBytes {
+		return ""
+	}
+	commit := strings.TrimSpace(string(raw))
+	if !validWebBuildCommit.MatchString(commit) {
+		return ""
+	}
+	return commit
 }
 
 // staticHandler returns an http.Handler that serves static assets.
