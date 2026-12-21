@@ -60,6 +60,8 @@ class ScionVoiceCaptureProcessor extends AudioWorkletProcessor {
   private outOffset = 0;
   private fracPos = 0;
   private lastSample = 0;
+  // Peak absolute device sample (pre-conversion) since the last posted frame.
+  private sourcePeak = 0;
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -94,6 +96,11 @@ class ScionVoiceCaptureProcessor extends AudioWorkletProcessor {
     const channel = inputs[0]?.[0];
     if (!channel || channel.length === 0) return true;
 
+    for (let i = 0; i < channel.length; i++) {
+      const a = Math.abs(channel[i]);
+      if (a > this.sourcePeak) this.sourcePeak = a;
+    }
+
     const ratio = sampleRate / this.targetSampleRateHz;
     let pos = this.fracPos;
 
@@ -109,7 +116,9 @@ class ScionVoiceCaptureProcessor extends AudioWorkletProcessor {
 
       if (this.outOffset >= this.samplesPerFrame) {
         const chunk = this.outBuffer.buffer;
-        this.port.postMessage({ type: 'pcm', pcm: chunk }, [chunk]);
+        // sourcePeak is a local-only level for the input meter (never sent to the Hub).
+        this.port.postMessage({ type: 'pcm', pcm: chunk, sourcePeak: this.sourcePeak }, [chunk]);
+        this.sourcePeak = 0;
         this.outBuffer = new Int16Array(this.samplesPerFrame);
         this.outOffset = 0;
       }

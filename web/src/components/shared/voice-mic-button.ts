@@ -45,6 +45,7 @@ import {
   getLoadedVoiceControllerModule,
   loadVoiceController,
 } from '../../client/voice-controller-loader.js';
+import { inputStatusText } from '../../client/voice-input-meter.js';
 import { isInHiddenSubtree } from '../../client/view-mode-shortcuts.js';
 import { voiceModeEnabled } from '../../utils/feature-flags.js';
 
@@ -58,6 +59,12 @@ export interface VoiceToolbarPresentation {
   readonly ariaPressed: 'true' | 'false';
   readonly unavailable: boolean;
   readonly capturing: boolean;
+  /** Local capture level (0..1) driving the mic glyph fill; null when no meter is active. */
+  readonly meterLevel: number | null;
+  /** Local input status for styling; null when no meter is active. */
+  readonly meterStatus: string | null;
+  /** Content-free accessible meter status text; empty when nothing should be announced. */
+  readonly meterText: string;
 }
 
 /**
@@ -114,14 +121,22 @@ export function getVoiceToolbarPresentation(
     text = `Voice microphone off (${connText}). ${actionText}`;
   }
 
+  const meter = capturing ? (snapshot.inputMeter ?? null) : null;
+  const meterText = meter ? inputStatusText(meter) : '';
+  const ariaLabel = meterText ? `${text}. Input: ${meterText}` : text;
+  const title = meter?.deviceLabel ? `${ariaLabel} (${meter.deviceLabel})` : ariaLabel;
+
   return {
     iconName,
     dotState,
-    ariaLabel: text,
-    title: text,
+    ariaLabel,
+    title,
     ariaPressed: capturing ? 'true' : 'false',
     unavailable,
     capturing,
+    meterLevel: meter ? meter.level : null,
+    meterStatus: meter ? meter.status : null,
+    meterText,
   };
 }
 
@@ -198,6 +213,36 @@ export class ScionVoiceMicButton extends LitElement {
       cursor: not-allowed;
     }
 
+    .voice-mic-glyph {
+      width: 1em;
+      height: 1em;
+      overflow: visible;
+    }
+
+    .voice-mic-fill {
+      fill: currentColor;
+      stroke: none;
+      transition:
+        y 0.06s ease-out,
+        height 0.06s ease-out;
+    }
+
+    .voice-mic-btn[data-input-status='exact_zero'],
+    .voice-mic-btn[data-input-status='no_frames'],
+    .voice-mic-btn[data-input-status='muted'],
+    .voice-mic-btn[data-input-status='ended'] {
+      border-style: dashed;
+    }
+
+    .voice-meter-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
     .voice-status-dot {
       display: inline-block;
       width: 0.5rem;
@@ -232,6 +277,10 @@ export class ScionVoiceMicButton extends LitElement {
     }
 
     @media (prefers-reduced-motion: reduce) {
+      .voice-mic-fill {
+        transition: none;
+      }
+
       .voice-status-dot[data-dot-state='capturing'] {
         animation: none;
         transform: none;
@@ -446,6 +495,54 @@ export class ScionVoiceMicButton extends LitElement {
     getLoadedVoiceControllerModule()?.getVoiceController().endPushToTalk(reason, disposition);
   }
 
+  /**
+   * Mic glyph whose capsule fills bottom-to-top with the converted-PCM level.
+   * Outline, stem and base stay steady; the fill is the only moving part.
+   */
+  private renderMicGlyph(level: number): TemplateResult {
+    const top = 1.5;
+    const height = 8;
+    const fill = Math.max(0, Math.min(1, level)) * height;
+    return html`<svg
+      class="voice-mic-glyph"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      data-meter-level=${String(level)}
+    >
+      <defs>
+        <clipPath id="voice-mic-capsule">
+          <rect x="5.5" y=${top} width="5" height=${height} rx="2.5" />
+        </clipPath>
+      </defs>
+      <rect
+        class="voice-mic-fill"
+        clip-path="url(#voice-mic-capsule)"
+        x="5.5"
+        y=${top + height - fill}
+        width="5"
+        height=${fill}
+      />
+      <rect
+        x="5.5"
+        y=${top}
+        width="5"
+        height=${height}
+        rx="2.5"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1"
+      />
+      <path
+        d="M3.5 7.5v1a4.5 4.5 0 0 0 9 0v-1M8 13v2M5.5 15h5"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1"
+        stroke-linecap="round"
+      />
+    </svg>`;
+  }
+
   override render(): TemplateResult {
     const p = getVoiceToolbarPresentation(this.voiceChrome);
     return html`
@@ -456,6 +553,7 @@ export class ScionVoiceMicButton extends LitElement {
           aria-label=${p.ariaLabel}
           title=${p.title}
           aria-pressed=${p.ariaPressed}
+          data-input-status=${p.meterStatus ?? nothing}
           aria-disabled=${p.unavailable ? 'true' : nothing}
           data-unavailable=${p.unavailable ? 'true' : nothing}
           @pointerdown=${this.handlePointerDown}
@@ -467,8 +565,11 @@ export class ScionVoiceMicButton extends LitElement {
           @blur=${this.handleBlur}
           @click=${this.handleClick}
         >
-          <sl-icon name=${p.iconName} aria-hidden="true"></sl-icon>
+          ${p.meterLevel === null
+            ? html`<sl-icon name=${p.iconName} aria-hidden="true"></sl-icon>`
+            : this.renderMicGlyph(p.meterLevel)}
         </button>
+        <span class="voice-meter-status" role="status" data-voice-meter-status>${p.meterText}</span>
         <span class="voice-status-dot" data-dot-state=${p.dotState} aria-hidden="true"></span>
       </span>
     `;

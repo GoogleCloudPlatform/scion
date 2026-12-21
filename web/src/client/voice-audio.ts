@@ -37,6 +37,12 @@ export class VoiceAudioError extends Error {
   }
 }
 
+/** Local-only metadata delivered with each converted capture frame. */
+export interface VoiceCaptureFrameMeta {
+  /** Peak absolute pre-conversion device sample (0..1) covered by this frame. */
+  readonly sourcePeak?: number | undefined;
+}
+
 export interface VoiceAudioCaptureSession {
   /** Stops all MediaStreamTracks and disconnects audio graph nodes immediately. */
   stop(): void;
@@ -51,7 +57,7 @@ export interface VoiceAudioEngine {
   startCaptureWorklet(
     stream: MediaStream,
     format: AudioFormat,
-    onPcmFrame: (pcm: Uint8Array) => void
+    onPcmFrame: (pcm: Uint8Array, meta?: VoiceCaptureFrameMeta) => void
   ): Promise<VoiceAudioCaptureSession>;
   /** Queues a decoded PCM16 playback frame into the same-origin playback AudioWorklet. */
   enqueuePlaybackFrame(
@@ -153,7 +159,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   async startCaptureWorklet(
     stream: MediaStream,
     format: AudioFormat,
-    onPcmFrame: (pcm: Uint8Array) => void
+    onPcmFrame: (pcm: Uint8Array, meta?: VoiceCaptureFrameMeta) => void
   ): Promise<VoiceAudioCaptureSession> {
     const ctx = await this.ensureAudioContextWithWorklet();
     const source = ctx.createMediaStreamSource(stream);
@@ -170,9 +176,9 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     let stopped = false;
     captureNode.port.onmessage = (event: MessageEvent) => {
       if (stopped) return;
-      const data = event.data as { type?: string; pcm?: ArrayBuffer };
+      const data = event.data as { type?: string; pcm?: ArrayBuffer; sourcePeak?: number };
       if (data?.type === 'pcm' && data.pcm instanceof ArrayBuffer) {
-        onPcmFrame(new Uint8Array(data.pcm));
+        onPcmFrame(new Uint8Array(data.pcm), { sourcePeak: data.sourcePeak });
       }
     };
 
