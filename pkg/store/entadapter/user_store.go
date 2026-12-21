@@ -87,6 +87,13 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 	if len(p.VoiceHotwordPhrases) > 0 {
 		phrases = append([]string(nil), p.VoiceHotwordPhrases...)
 	}
+	var presets map[string]string
+	if len(p.VoicePresets) > 0 {
+		presets = make(map[string]string, len(p.VoicePresets))
+		for k, v := range p.VoicePresets {
+			presets[k] = v
+		}
+	}
 	return &entschema.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
@@ -94,6 +101,7 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
 		VoiceMode:                   p.VoiceMode,
 		VoiceHotwordPhrases:         phrases,
+		VoicePresets:                presets,
 	}
 }
 
@@ -106,6 +114,13 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 	if len(p.VoiceHotwordPhrases) > 0 {
 		phrases = append([]string(nil), p.VoiceHotwordPhrases...)
 	}
+	var presets map[string]string
+	if len(p.VoicePresets) > 0 {
+		presets = make(map[string]string, len(p.VoicePresets))
+		for k, v := range p.VoicePresets {
+			presets[k] = v
+		}
+	}
 	return &store.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
@@ -113,6 +128,7 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
 		VoiceMode:                   p.VoiceMode,
 		VoiceHotwordPhrases:         phrases,
+		VoicePresets:                presets,
 	}
 }
 

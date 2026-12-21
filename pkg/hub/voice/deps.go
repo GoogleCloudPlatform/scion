@@ -72,6 +72,7 @@ type ResolvedReply struct {
 type GeminiProviderConfig struct {
 	EndpointURL      string
 	Model            string
+	VoiceName        string
 	ThinkingLevel    string
 	CredentialLookup gemini.CredentialLookup
 	// AllowInsecureLoopbackWS permits ws:// loopback endpoints strictly for
@@ -162,7 +163,10 @@ type Config struct {
 	// ProviderConfig, when non-nil, resolves the live effective ProviderMode
 	// and GeminiProviderConfig for each new session instead of freezing the
 	// startup snapshot.
-	ProviderConfig              func() (ProviderMode, GeminiProviderConfig)
+	ProviderConfig func() (ProviderMode, GeminiProviderConfig)
+	// ResolveEffectiveVoice, when non-nil, resolves the effective preset voice
+	// for userID once at session creation without blocking on upstream fetches.
+	ResolveEffectiveVoice       func(ctx context.Context, userID string, provider ProviderMode, model string) EffectiveVoiceResolution
 	MaxWSReadBytes              int64
 	HelloTimeout                time.Duration
 	PingInterval                time.Duration

@@ -413,6 +413,8 @@
 - [hub.chatretention.update](#hubchatretentionupdate) — Read and update the chat message retention settings (session only)
 - [hub.voice.config.read](#hubvoiceconfigread) — Read Hub Voice Mode provider configuration (non-secret metadata and credential reference name only)
 - [hub.voice.config.update](#hubvoiceconfigupdate) — Update or reset Hub Voice Mode provider configuration (interactive Hub-admin session only)
+- [hub.voice.catalog.read](#hubvoicecatalogread) — Read Hub Voice Mode preset voice catalog for the configured provider/model (non-secret voice options only)
+- [hub.voice.catalog.refresh](#hubvoicecatalogrefresh) — Force-refresh Hub Voice Mode preset voice catalog from the configured provider (interactive Hub-admin session only, same-origin, rate-limited, audited)
 - [hub.decisionretention.update](#hubdecisionretentionupdate) — Read and update the settled-decision retention settings (session only)
 - [hub.experiments.update](#hubexperimentsupdate) — Read and update hub-wide experiment overrides
 - [hub.conduitgrantkeys.rotate](#hubconduitgrantkeysrotate) — Rotate the conduit grant signing key (kids and timestamps only in the response)
@@ -604,6 +606,7 @@
 - [agent.delegation.read](#agentdelegationread) — Read one agent delegation grant; a grant outside the caller's authority answers as missing
 - [agent.delegation.revokeall](#agentdelegationrevokeall) — Revoke every unrevoked agent delegation grant the caller issued, or every one bound to an agent, with the credentials exchanged from them; grants outside the caller's authority are skipped and reported
 - [voice.session.connect](#voicesessionconnect) — Connect to the shared Hub Voice Mode WebSocket endpoint for interactive human voice sessions (v1 voiceproto). Enforces human-only session authentication, strict same-origin browser upgrade checks, per-user session ownership, and live standing/experiment rechecks; returns 404 before upgrade while hub.voice_mode is off
+- [voice.catalog.read](#voicecatalogread) — Read sanitized preset voice options and effective voice resolution for the authenticated interactive human user; returns 404 while hub.voice_mode is off
 
 ---
 
@@ -15994,6 +15997,70 @@
 
 ---
 
+## hub.voice.catalog.read
+
+**Domain:** hub
+
+**Description:** Read Hub Voice Mode preset voice catalog for the configured provider/model (non-secret voice options only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/voice/voices` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `hub.config.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAdminVoiceCatalog_AuthorizationAndBehavior`
+
+---
+
+## hub.voice.catalog.refresh
+
+**Domain:** hub
+
+**Description:** Force-refresh Hub Voice Mode preset voice catalog from the configured provider (interactive Hub-admin session only, same-origin, rate-limited, audited)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/voice/voices/refresh` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CREDENTIAL_MANAGEMENT`)
+
+**Base Permission:** `hub.config.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestAdminVoiceCatalog_AuthorizationAndBehavior`
+
+---
+
 ## hub.decisionretention.update
 
 **Domain:** hub
@@ -23064,6 +23131,40 @@
 ### Exemptions
 
 - **authentication_only:** Voice Mode connects an interactive human caller to their own user-bound in-memory voice session; no project or agent permission applies at WebSocket connect time (scope: caller's own interactive voice session) — waives: `base_permission`
+
+---
+
+## voice.catalog.read
+
+**Domain:** voice
+
+**Description:** Read sanitized preset voice options and effective voice resolution for the authenticated interactive human user; returns 404 while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/voices` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestUserVoiceCatalog_AuthorizationAndSanitization`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode preset catalog returns non-secret provider voice options and the caller's own effective voice resolution for their interactive human session; no project or agent permission applies (scope: caller's own interactive voice preferences) — waives: `base_permission`
 
 ---
 

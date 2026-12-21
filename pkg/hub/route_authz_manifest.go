@@ -190,8 +190,9 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/users/me/inbox/summary":   "authenticated", // GET: caller's inbox summary across categories; session or UAT with inbox:read
 	"/api/v1/users/me/messages/stream": "authenticated", // GET (SSE): caller's best-effort inbox message stream; session, UAT (inbox:read + REST conversation scopes), or project visitor (federation.project_visitors); gated by hub.mcp_server
 
-	// ── Voice Mode WebSocket endpoint ──────────────────────────────────
-	"/api/v1/voice/ws": "authenticated", // GET (WebSocket): interactive human session only; strict same-origin check; gated by hub.voice_mode
+	// ── Voice Mode WebSocket & user preset voice catalog ───────────────
+	"/api/v1/voice/ws":         "authenticated", // GET (WebSocket): interactive human session only; strict same-origin check; gated by hub.voice_mode
+	"GET /api/v1/voice/voices": "authenticated", // GET: interactive human session only; sanitized preset voice catalog; gated by hub.voice_mode
 
 	// ── Hub-scoped injected skills ─────────────────────────────────────
 	"/api/v1/hub/settings/injected-skills": "authenticated", // GET: authenticated (any user), PUT: admin (role check in handler)
@@ -259,6 +260,8 @@ var routeAuthzManifest = map[string]string{
 	"GET /api/v1/admin/voice":                    "admin",         // Read Hub Voice Mode provider settings
 	"PUT /api/v1/admin/voice":                    "admin",         // Update Hub Voice Mode provider settings (session only)
 	"DELETE /api/v1/admin/voice":                 "admin",         // Reset Hub Voice Mode provider settings (session only)
+	"GET /api/v1/admin/voice/voices":             "admin",         // Read Hub Voice Mode preset voice catalog
+	"POST /api/v1/admin/voice/voices/refresh":    "admin",         // Force refresh Hub Voice Mode preset voice catalog (session only)
 	"/api/v1/admin/decision-retention":           "admin",         // Admin decision retention settings (session only)
 	"/api/v1/admin/system-one/adapters":          "admin",         // System One provider adapter capabilities (session only; 404 when hub.system_one is off)
 	"/api/v1/admin/system-one/instances":         "admin",         // System One provider instances (session only; 404 when hub.system_one is off)

@@ -305,3 +305,143 @@ func TestVoiceDeps_ExternalBearerTokenExpiryPropagated(t *testing.T) {
 		t.Fatalf("RecheckStanding(after expiry) = %v, want StandingTokenExpired", got)
 	}
 }
+
+func TestVoiceDeps_ResolveCredentialMetaAndSessionVoice(t *testing.T) {
+	ctx := context.Background()
+	secVersion := 1
+	hs := &hubstorefakes.HookStore{
+		OnGetSecret: func(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
+			if key == "VOICE_META_KEY" && scope == store.ScopeHub && scopeID == "hub-1" {
+				return &store.Secret{
+					ID:         "sec-id-1",
+					Key:        key,
+					SecretType: store.SecretTypeEnvironment,
+					Scope:      scope,
+					ScopeID:    scopeID,
+					Version:    secVersion,
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if id == "u-1" {
+				return &store.User{
+					ID: "u-1",
+					Preferences: &store.UserPreferences{
+						VoicePresets: map[string]string{"gemini": "Puck"},
+					},
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+	}
+
+	srv := &Server{store: hs, hubID: "hub-1"}
+	snap := hubvoice.EffectiveVoiceSnapshot{
+		EffectiveProvider:      hubvoice.ProviderModeGemini,
+		EffectiveGeminiModel:   "gemini-4-live",
+		EffectiveCredentialRef: "VOICE_META_KEY",
+		GeminiCredentialSource: "hub_secret",
+		CredentialConfigured:   true,
+	}
+
+	meta1 := resolveVoiceCredentialMeta(ctx, srv, snap, 7)
+	if !meta1.Configured || meta1.Source != "hub_secret" || meta1.Revision.SecretID != "sec-id-1" || meta1.Revision.SecretVersion != 1 || meta1.Revision.SectionRevision != 7 {
+		t.Fatalf("unexpected meta1: %+v", meta1)
+	}
+
+	// Out-of-band secret version bump changes CredentialRevision immediately.
+	secVersion = 2
+	meta2 := resolveVoiceCredentialMeta(ctx, srv, snap, 7)
+	if meta2.Revision.SecretVersion != 2 || meta2.Revision.String() == meta1.Revision.String() {
+		t.Fatalf("expected bumped secret version in meta2: %+v", meta2)
+	}
+
+	// Unconfigured returns Configured=false.
+	unconf := resolveVoiceCredentialMeta(ctx, srv, hubvoice.EffectiveVoiceSnapshot{GeminiCredentialSource: "unconfigured"}, 7)
+	if unconf.Configured || unconf.Source != "unconfigured" {
+		t.Fatalf("expected unconfigured meta, got %+v", unconf)
+	}
+
+	// Cold-cache non-blocking session voice resolution preserves user preference.
+	res := resolveSessionEffectiveVoice(ctx, srv, "u-1", hubvoice.ProviderModeGemini, "gemini-4-live")
+	if res.EffectiveVoice != "Puck" || res.EffectiveSource != hubvoice.EffectiveVoiceSourceUser {
+		t.Fatalf("expected user voice Puck on cold cache, got %+v", res)
+	}
+}
+
+func TestVoiceDeps_ResolveCredentialMeta_SystemSecretAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	sysSecretVersion := 1
+	sysSecretPresent := true
+	hs := &hubstorefakes.HookStore{
+		OnGetSecret: func(_ context.Context, key, scope, scopeID string) (*store.Secret, error) {
+			if sysSecretPresent && key == voiceGeminiAPIKeySecret && scope == store.ScopeHub && scopeID == "hub-1" {
+				return &store.Secret{
+					ID:         "sys-sec-1",
+					Key:        key,
+					SecretType: store.SecretTypeInternal,
+					Scope:      scope,
+					ScopeID:    scopeID,
+					Version:    sysSecretVersion,
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+	}
+
+	now := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+	cat := hubvoice.NewVoiceCatalog(hubvoice.VoiceCatalogConfig{
+		Fetchers: map[hubvoice.ProviderMode]hubvoice.CatalogFetcher{
+			hubvoice.ProviderModeGemini: &hubvoice.StaticCatalogProvider{
+				Version:       "test-v1",
+				DefaultVoices: []hubvoice.PresetVoice{{ID: "Aoede", DisplayName: "Aoede"}},
+			},
+		},
+		Clock: func() time.Time { return now },
+	})
+	srv := &Server{
+		store:  hs,
+		hubID:  "hub-1",
+		config: ServerConfig{VoiceCatalog: cat},
+	}
+
+	snap := hubvoice.EffectiveVoiceSnapshot{
+		EffectiveProvider:      hubvoice.ProviderModeGemini,
+		EffectiveGeminiModel:   "gemini-4-live",
+		GeminiCredentialSource: "system_secret",
+		SystemSecretConfigured: true,
+		CredentialConfigured:   true,
+	}
+
+	meta1 := resolveVoiceCredentialMeta(ctx, srv, snap, 3)
+	if !meta1.Configured || meta1.Source != "system_secret" || meta1.Revision.SecretID != "sys-sec-1" || meta1.Revision.SecretVersion != 1 || meta1.Revision.SectionRevision != 3 {
+		t.Fatalf("unexpected system_secret meta1: %+v", meta1)
+	}
+
+	// Populate catalog under meta1, then fire onVoiceConfigChanged -> immediate invalidation.
+	if _, err := cat.Get(ctx, hubvoice.ProviderModeGemini, "gemini-4-live", meta1, ""); err != nil {
+		t.Fatalf("cat.Get: %v", err)
+	}
+	if cat.CacheLen() != 1 {
+		t.Fatalf("CacheLen = %d, want 1", cat.CacheLen())
+	}
+	onVoiceConfigChanged(srv, 1001, "provider_error", "changed")
+	if cat.CacheLen() != 0 {
+		t.Fatalf("onVoiceConfigChanged must invalidate VoiceCatalog, CacheLen = %d", cat.CacheLen())
+	}
+
+	// Secret replacement bumps version and changes CredentialRevision.
+	sysSecretVersion = 2
+	meta2 := resolveVoiceCredentialMeta(ctx, srv, snap, 4)
+	if !meta2.Configured || meta2.Revision.SecretVersion != 2 || meta2.Revision.String() == meta1.Revision.String() {
+		t.Fatalf("expected replaced system_secret revision to change: meta1=%+v meta2=%+v", meta1, meta2)
+	}
+
+	// Cleared system secret fails closed to unconfigured.
+	sysSecretPresent = false
+	meta3 := resolveVoiceCredentialMeta(ctx, srv, snap, 5)
+	if meta3.Configured || meta3.Source != "unconfigured" {
+		t.Fatalf("expected cleared system_secret to return unconfigured, got %+v", meta3)
+	}
+}

@@ -818,6 +818,9 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	out.ProviderConfig = func() (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
 		return resolveLiveHubVoiceProvider(s)
 	}
+	out.ResolveEffectiveVoice = func(ctx context.Context, userID string, provider hubvoice.ProviderMode, model string) hubvoice.EffectiveVoiceResolution {
+		return resolveSessionEffectiveVoice(ctx, s, userID, provider, model)
+	}
 	return out
 }
 
@@ -847,6 +850,249 @@ func checkAdminVoiceWriteOriginAndContentType(r *http.Request) (int, string, str
 		return http.StatusForbidden, ErrCodeForbidden, "Same-origin Origin header is required"
 	}
 	return 0, "", ""
+}
+
+func resolveVoiceCredentialMeta(ctx context.Context, s *Server, snap hubvoice.EffectiveVoiceSnapshot, sectionRev int64) hubvoice.CredentialMeta {
+	unconfigured := hubvoice.CredentialMeta{
+		Source:     "unconfigured",
+		Configured: false,
+		Revision: hubvoice.CredentialRevision{
+			SectionRevision:  sectionRev,
+			CredentialSource: "unconfigured",
+		},
+	}
+	switch snap.GeminiCredentialSource {
+	case "system_secret":
+		key, ok := voiceSystemSecretKey(opsettings.VoiceProviderGemini)
+		if !ok || s == nil {
+			return unconfigured
+		}
+		if s.secretBackend != nil {
+			meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+			if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+				return unconfigured
+			}
+			return hubvoice.CredentialMeta{
+				Source:     "system_secret",
+				Configured: true,
+				Revision: hubvoice.CredentialRevision{
+					SectionRevision:  sectionRev,
+					CredentialSource: "system_secret",
+					SecretID:         meta.ID,
+					SecretVersion:    meta.Version,
+					BackendVersion:   meta.BackendVersion,
+				},
+			}
+		}
+		if s.store != nil {
+			sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+			if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+				return unconfigured
+			}
+			return hubvoice.CredentialMeta{
+				Source:     "system_secret",
+				Configured: true,
+				Revision: hubvoice.CredentialRevision{
+					SectionRevision:  sectionRev,
+					CredentialSource: "system_secret",
+					SecretID:         sec.ID,
+					SecretVersion:    sec.Version,
+				},
+			}
+		}
+		return unconfigured
+	case "hub_secret":
+		refName := snap.EffectiveCredentialRef
+		if s == nil ||
+			!opsettings.IsValidVoiceCredentialRefName(refName) ||
+			isSystemOneReservedSecretKey(refName) ||
+			isHubInfrastructureSecretKey(refName) {
+			return unconfigured
+		}
+		if s.secretBackend != nil {
+			meta, err := s.secretBackend.GetMeta(ctx, refName, store.ScopeHub, s.hubID)
+			if err != nil || meta == nil || !isAllowedNamedSecretType(meta.SecretType) {
+				return unconfigured
+			}
+			return hubvoice.CredentialMeta{
+				Source:     "hub_secret",
+				Configured: true,
+				Revision: hubvoice.CredentialRevision{
+					SectionRevision:  sectionRev,
+					CredentialSource: "hub_secret",
+					SecretID:         meta.ID,
+					SecretVersion:    meta.Version,
+					BackendVersion:   meta.BackendVersion,
+				},
+			}
+		}
+		if s.store != nil {
+			sec, err := s.store.GetSecret(ctx, refName, store.ScopeHub, s.hubID)
+			if err != nil || sec == nil || !isAllowedNamedSecretType(sec.SecretType) {
+				return unconfigured
+			}
+			return hubvoice.CredentialMeta{
+				Source:     "hub_secret",
+				Configured: true,
+				Revision: hubvoice.CredentialRevision{
+					SectionRevision:  sectionRev,
+					CredentialSource: "hub_secret",
+					SecretID:         sec.ID,
+					SecretVersion:    sec.Version,
+				},
+			}
+		}
+		return unconfigured
+	case "environment":
+		if !snap.CredentialConfigured {
+			return unconfigured
+		}
+		return hubvoice.CredentialMeta{
+			Source:     "environment",
+			Configured: true,
+			Revision: hubvoice.CredentialRevision{
+				SectionRevision:  sectionRev,
+				CredentialSource: "environment",
+			},
+		}
+	default:
+		return unconfigured
+	}
+}
+
+func readUserVoicePreset(ctx context.Context, s *Server, userID, provider string) string {
+	if s == nil || s.store == nil || userID == "" || provider == "" {
+		return ""
+	}
+	u, err := s.store.GetUser(ctx, userID)
+	if err != nil || u == nil || u.Preferences == nil {
+		return ""
+	}
+	return u.Preferences.VoicePresets[provider]
+}
+
+func resolveSessionEffectiveVoice(
+	ctx context.Context,
+	s *Server,
+	userID string,
+	provider hubvoice.ProviderMode,
+	model string,
+) hubvoice.EffectiveVoiceResolution {
+	stored, secRev, _ := (voiceAdminDeps{s}).ReadStoredSettings()
+	snap := hubvoice.ResolveEffectiveVoiceSnapshot(
+		ctx,
+		stored,
+		(voiceAdminDeps{s}).HasVoiceSystemSecret,
+		(voiceAdminDeps{s}).HasHubCredentialRef,
+	)
+	credMeta := resolveVoiceCredentialMeta(ctx, s, snap, secRev)
+	userVoice := readUserVoicePreset(ctx, s, userID, string(provider))
+
+	var cachedVoices []hubvoice.PresetVoice
+	var catalogKnown bool
+	if cat := s.voiceCatalogArea(); cat != nil {
+		cachedVoices, catalogKnown = cat.LookupCached(provider, model, credMeta)
+	}
+	return hubvoice.ResolveEffectiveVoice(string(provider), model, userVoice, snap.EffectiveGeminiVoice, cachedVoices, catalogKnown)
+}
+
+func initHubVoiceCatalog(s *Server) *hubvoice.VoiceCatalog {
+	if s != nil && s.config.VoiceCatalog != nil {
+		return s.config.VoiceCatalog
+	}
+	fetchers := map[hubvoice.ProviderMode]hubvoice.CatalogFetcher{}
+	client, err := gemini.NewVoiceListClient(gemini.VoiceListClientConfig{
+		CredentialLookup: func(ctx context.Context) (string, error) {
+			mode, gcfg := resolveLiveHubVoiceProvider(s)
+			if mode != hubvoice.ProviderModeGemini || gcfg.CredentialLookup == nil {
+				return "", gemini.ErrMissingCredentials
+			}
+			return gcfg.CredentialLookup(ctx)
+		},
+		Logger: (voiceDeps{s}).Logger(),
+	})
+	if err == nil && client != nil {
+		fetchers[hubvoice.ProviderModeGemini] = &hubvoice.GeminiVoiceFetcher{Client: client}
+	}
+	return hubvoice.NewVoiceCatalog(hubvoice.VoiceCatalogConfig{
+		Fetchers: fetchers,
+	})
+}
+
+type voiceCatalogDeps struct {
+	s *Server
+}
+
+var _ hubvoice.CatalogHandlerDeps = voiceCatalogDeps{}
+
+func (d voiceCatalogDeps) Catalog() *hubvoice.VoiceCatalog {
+	return d.s.voiceCatalogArea()
+}
+
+func (d voiceCatalogDeps) ReadEffectiveSnapshot(ctx context.Context) (hubvoice.EffectiveVoiceSnapshot, int64, bool) {
+	stored, rev, hasOps := voiceAdminDeps(d).ReadStoredSettings()
+	snap := hubvoice.ResolveEffectiveVoiceSnapshot(
+		ctx,
+		stored,
+		voiceAdminDeps(d).HasVoiceSystemSecret,
+		voiceAdminDeps(d).HasHubCredentialRef,
+	)
+	return snap, rev, hasOps
+}
+
+func (d voiceCatalogDeps) ResolveCredentialMeta(ctx context.Context, snap hubvoice.EffectiveVoiceSnapshot, sectionRev int64) hubvoice.CredentialMeta {
+	return resolveVoiceCredentialMeta(ctx, d.s, snap, sectionRev)
+}
+
+func (d voiceCatalogDeps) ReadUserVoicePreset(ctx context.Context, userID string, provider string) string {
+	return readUserVoicePreset(ctx, d.s, userID, provider)
+}
+
+func (d voiceCatalogDeps) CallerID(r *http.Request) string {
+	if id := GetIdentityFromContext(r.Context()); !isNilIdentity(id) {
+		return id.ID()
+	}
+	return ""
+}
+
+func (d voiceCatalogDeps) ExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode)
+}
+
+func (d voiceCatalogDeps) CheckOrigin(r *http.Request) bool {
+	return checkVoiceOrigin(r)
+}
+
+func (d voiceCatalogDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {
+	return voiceDeps(d).AdmitRequest(r)
+}
+
+func (d voiceCatalogDeps) RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool {
+	return voiceAdminDeps(d).RejectTestAdminWrite(w, r)
+}
+
+func (d voiceCatalogDeps) AuditCatalogRefresh(ctx context.Context, provider, model string) error {
+	if d.s == nil || d.s.store == nil {
+		return errors.New("no store for voice catalog refresh audit record")
+	}
+	rec := &store.MutationAuditRecord{
+		MutationType:  hubvoice.AdminVoiceCatalogRefreshAuditMutation,
+		TargetType:    gcpIAMAuditTarget,
+		TargetID:      opsettings.VoiceSectionName,
+		BeforeSummary: "",
+		AfterSummary:  fmt.Sprintf("provider=%q,model=%q", provider, model),
+		ExecutorKind:  gcpIAMSurfaceKind,
+		ExecutorID:    hubvoice.AdminVoiceAuditSurface,
+	}
+	auditActorFromContext(ctx).ApplyActor(rec)
+	if rec.ActorPrincipalKind == "" || rec.ActorPrincipalID == "" {
+		return errors.New("recording voice catalog refresh: no actor")
+	}
+	rec.Timestamp = time.Now().UTC()
+	if err := d.s.store.CreateMutationAudit(ctx, rec); err != nil {
+		return fmt.Errorf("recording voice catalog refresh: %w", err)
+	}
+	return nil
 }
 
 type voiceAdminDeps struct {
@@ -975,6 +1221,7 @@ func onVoiceConfigChanged(s *Server, wsCode int, errCode, errMsg string) {
 	if s == nil {
 		return
 	}
+	s.invalidateVoiceCatalog()
 	if s.voiceHandler != nil {
 		s.voiceHandler.CloseAndEvictAll(wsCode, errCode, errMsg)
 	}
@@ -1006,6 +1253,34 @@ func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminVoice(w http.ResponseWriter, r *http.Request) {
 	hubvoice.NewAdminSettingsHandler(voiceAdminDeps{s}).ServeHTTP(w, r)
+}
+
+func (s *Server) voiceCatalogArea() *hubvoice.VoiceCatalog {
+	s.voiceCatalogOnce.Do(func() {
+		if s.voiceCatalog == nil {
+			s.voiceCatalog = initHubVoiceCatalog(s)
+		}
+	})
+	return s.voiceCatalog
+}
+
+func (s *Server) invalidateVoiceCatalog() {
+	if s == nil {
+		return
+	}
+	s.voiceCatalogArea().InvalidateAll()
+}
+
+func (s *Server) handleAdminVoiceCatalog(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewCatalogHandler(voiceCatalogDeps{s}).HandleAdminList(w, r)
+}
+
+func (s *Server) handleAdminVoiceCatalogRefresh(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewCatalogHandler(voiceCatalogDeps{s}).HandleAdminRefresh(w, r)
+}
+
+func (s *Server) handleUserVoiceCatalog(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewCatalogHandler(voiceCatalogDeps{s}).HandleUserList(w, r)
 }
 
 func (s *Server) closeVoiceSessions(wsCode int, errCode, errMsg string) {

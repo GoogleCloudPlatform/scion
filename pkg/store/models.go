@@ -2311,6 +2311,7 @@ const (
 
 	VoiceMaxHotwordPhrases     = 16
 	VoiceMaxHotwordPhraseRunes = 64
+	VoiceMaxPresetProviders    = 8
 )
 
 // UserPreferences holds user preferences.
@@ -2328,6 +2329,10 @@ type UserPreferences struct {
 	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases
 	// (preserved across mode changes; consumed by local hotword detection).
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
+	// VoicePresets maps a voice provider identifier (closed allowlist, e.g.
+	// "gemini") to the user's preferred preset voice ID for that provider.
+	// Absent key or empty string means "Use Hub default".
+	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 }
 
 // UserRole constants

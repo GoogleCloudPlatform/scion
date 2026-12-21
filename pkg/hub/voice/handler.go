@@ -191,9 +191,15 @@ func (h *Handler) buildSession(
 		if err != nil {
 			return nil, nil, err
 		}
+		voiceName := geminiCfg.VoiceName
+		if h.cfg.ResolveEffectiveVoice != nil {
+			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, providerMode, geminiCfg.Model)
+			voiceName = res.EffectiveVoice
+		}
 		adapter, err := gemini.NewAdapter(gemini.Config{
 			EndpointURL:      geminiCfg.EndpointURL,
 			Model:            geminiCfg.Model,
+			VoiceName:        voiceName,
 			ThinkingLevel:    geminiCfg.ThinkingLevel,
 			CredentialLookup: geminiCfg.CredentialLookup,
 			Directory:        dir,

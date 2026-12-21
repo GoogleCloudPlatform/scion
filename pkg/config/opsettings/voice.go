@@ -32,6 +32,8 @@ const (
 
 	// VoiceMaxModelLength caps configured Gemini Live model identifiers.
 	VoiceMaxModelLength = 128
+	// VoiceMaxVoiceIDLength caps preset voice identifiers.
+	VoiceMaxVoiceIDLength = 64
 	// VoiceMaxCredentialRefLength caps Hub-scoped credential reference names.
 	VoiceMaxCredentialRefLength = 128
 )
@@ -43,6 +45,7 @@ const (
 type VoiceSettings struct {
 	Provider            string `json:"provider,omitempty"`
 	GeminiModel         string `json:"gemini_model,omitempty"`
+	GeminiVoice         string `json:"gemini_voice,omitempty"`
 	GeminiCredentialRef string `json:"gemini_credential_ref,omitempty"`
 	CredentialVersion   int64  `json:"credential_version,omitempty"`
 }
@@ -114,12 +117,35 @@ func IsValidVoiceModel(model string) bool {
 	return true
 }
 
+// IsValidVoiceID checks that a preset voice identifier is either empty (unset)
+// or 1..VoiceMaxVoiceIDLength ASCII bytes matching ^[A-Za-z0-9._-]{1,64}$.
+// Rejects whitespace, control characters, slashes, query/fragment characters,
+// HTML/markup characters, and non-ASCII bytes.
+func IsValidVoiceID(id string) bool {
+	if id == "" {
+		return true
+	}
+	if len(id) > VoiceMaxVoiceIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // Validate normalizes and validates VoiceSettings against the closed provider
-// allowlist, model identifier rules, and credential reference identifier rules.
+// allowlist, model identifier rules, voice identifier rules, and credential
+// reference identifier rules.
 func (s VoiceSettings) Validate() (VoiceSettings, error) {
 	out := VoiceSettings{
 		Provider:            strings.ToLower(strings.TrimSpace(s.Provider)),
 		GeminiModel:         strings.TrimSpace(s.GeminiModel),
+		GeminiVoice:         strings.Trim(s.GeminiVoice, " "),
 		GeminiCredentialRef: strings.TrimSpace(s.GeminiCredentialRef),
 		CredentialVersion:   s.CredentialVersion,
 	}
@@ -134,6 +160,9 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 	}
 	if out.GeminiModel != "" && !IsValidVoiceModel(out.GeminiModel) {
 		return VoiceSettings{}, fmt.Errorf("invalid gemini_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.GeminiModel, VoiceMaxModelLength)
+	}
+	if out.GeminiVoice != "" && !IsValidVoiceID(out.GeminiVoice) {
+		return VoiceSettings{}, fmt.Errorf("invalid gemini_voice %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._-]", out.GeminiVoice, VoiceMaxVoiceIDLength)
 	}
 	if out.GeminiCredentialRef != "" && !IsValidVoiceCredentialRefName(out.GeminiCredentialRef) {
 		if looksLikeRawAPIKey(out.GeminiCredentialRef) {
@@ -168,6 +197,10 @@ func voiceSchema() map[string]interface{} {
 			"gemini_model": map[string]interface{}{
 				"type":      "string",
 				"maxLength": VoiceMaxModelLength,
+			},
+			"gemini_voice": map[string]interface{}{
+				"type":      "string",
+				"maxLength": VoiceMaxVoiceIDLength,
 			},
 			"gemini_credential_ref": map[string]interface{}{
 				"type":      "string",

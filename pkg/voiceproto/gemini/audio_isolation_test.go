@@ -197,6 +197,8 @@ func TestAdapter_IsolatedDelayedReplySynthesisHasZeroToolsAndClosesConn(t *testi
 	var connCount int
 	var connClosedCount int
 	var synthToolsLen = -1
+	var routingVoiceName string
+	var synthVoiceName string
 
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,11 +221,22 @@ func TestAdapter_IsolatedDelayedReplySynthesisHasZeroToolsAndClosesConn(t *testi
 		if err := conn.ReadJSON(&setup); err != nil {
 			return
 		}
-		if id >= 2 {
-			mu.Lock()
-			synthToolsLen = len(setup.Setup.Tools)
-			mu.Unlock()
+		voiceName := ""
+		if setup.Setup.GenerationConfig != nil &&
+			setup.Setup.GenerationConfig.SpeechConfig != nil &&
+			setup.Setup.GenerationConfig.SpeechConfig.VoiceConfig != nil &&
+			setup.Setup.GenerationConfig.SpeechConfig.VoiceConfig.PrebuiltVoiceConfig != nil {
+			voiceName = setup.Setup.GenerationConfig.SpeechConfig.VoiceConfig.PrebuiltVoiceConfig.VoiceName
 		}
+		mu.Lock()
+		if id == 1 {
+			routingVoiceName = voiceName
+		}
+		if id >= 2 {
+			synthToolsLen = len(setup.Setup.Tools)
+			synthVoiceName = voiceName
+		}
+		mu.Unlock()
 		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
 
 		var msg map[string]any
@@ -262,6 +275,7 @@ func TestAdapter_IsolatedDelayedReplySynthesisHasZeroToolsAndClosesConn(t *testi
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 	adapter, err := NewAdapter(Config{
 		EndpointURL:      wsURL,
+		VoiceName:        "Aoede",
 		CredentialLookup: StaticCredentialLookup("test-key"),
 	})
 	if err != nil {
@@ -291,6 +305,32 @@ func TestAdapter_IsolatedDelayedReplySynthesisHasZeroToolsAndClosesConn(t *testi
 	}
 	if synthToolsLen != 0 {
 		t.Fatalf("isolated synthesis setup declared %d tools, want 0", synthToolsLen)
+	}
+	if routingVoiceName != "Aoede" {
+		t.Fatalf("routing setup voiceName = %q, want %q", routingVoiceName, "Aoede")
+	}
+	if synthVoiceName != "Aoede" {
+		t.Fatalf("isolated synthesis setup voiceName = %q, want %q", synthVoiceName, "Aoede")
+	}
+}
+
+func TestBuildSetupEnvelopes_SpeechConfigOmittedWhenEmpty(t *testing.T) {
+	cfg, err := (Config{
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	}).normalized()
+	if err != nil {
+		t.Fatalf("normalized: %v", err)
+	}
+	primary := buildSetupEnvelope(cfg)
+	if primary.Setup.GenerationConfig.SpeechConfig != nil {
+		t.Fatalf("expected nil SpeechConfig on primary setup when VoiceName is empty, got %+v", primary.Setup.GenerationConfig.SpeechConfig)
+	}
+	synth := buildSynthesisSetupEnvelope(cfg)
+	if synth.Setup.GenerationConfig.SpeechConfig != nil {
+		t.Fatalf("expected nil SpeechConfig on synthesis setup when VoiceName is empty, got %+v", synth.Setup.GenerationConfig.SpeechConfig)
+	}
+	if len(synth.Setup.Tools) != 0 {
+		t.Fatalf("expected zero tools on synthesis setup, got %d", len(synth.Setup.Tools))
 	}
 }
 

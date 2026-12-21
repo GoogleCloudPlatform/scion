@@ -30,13 +30,14 @@ import type { ScionPageProfileVoice } from './profile-voice.js';
 
 describe('scion-page-profile-voice', () => {
   let el: ScionPageProfileVoice;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
 
   beforeEach(() => {
+    delete window.__SCION_FEATURES__;
     resetVoiceEventsStateForTests();
     resetServerFlagStateForTests();
     setServerFlags({ [VOICE_MODE_FLAG]: false });
-    fetchMock = vi.fn();
+    fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -160,5 +161,321 @@ describe('scion-page-profile-voice', () => {
         voiceHotwordPhrases: ['Hey <Scion>'],
       },
     });
+    // Experiment-off guard: never fetches /api/v1/voice/voices and never sends voicePresets.
+    expect(fetchMock.mock.calls.map((c) => c[0])).not.toContain('/api/v1/voice/voices');
+    expect(el.shadowRoot?.textContent).toContain(
+      'Preset voice selection is available when Hub Voice Mode is enabled'
+    );
+  });
+
+  it('loads preset voices when hub.voice_mode is enabled, filters client-side, and saves personal override vs Use Hub default', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+
+    const sampleCatalog = {
+      provider: 'gemini',
+      model: 'gemini-4-live',
+      status: 'ready',
+      stale: false,
+      voices: [
+        {
+          id: 'Aoede',
+          display_name: 'Aoede',
+          description: 'Breezy, middle pitch',
+          locale: 'en-US',
+          gender: 'FEMALE',
+        },
+        {
+          id: 'Puck',
+          display_name: 'Puck',
+          description: 'Upbeat, energetic',
+          locale: 'en-US',
+          gender: 'MALE',
+        },
+      ],
+      total_count: 2,
+      hub_default_voice: 'Puck',
+      user_voice: '',
+      effective_voice: 'Puck',
+      effective_source: 'hub',
+      user_voice_compatible: true,
+      hub_voice_compatible: true,
+      unavailable_reason: '',
+      applies_at: 'next_session',
+    };
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'user-123', preferences: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (input === '/api/v1/voice/voices') {
+        return Promise.resolve(
+          new Response(JSON.stringify(sampleCatalog), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'user-123' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('sl-select[label="Preferred preset voice"]')
+      ).toBeTruthy();
+    });
+
+    const text = (el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain('Effective voice: Puck (Hub default)');
+    expect(text).toContain(
+      'Voice changes apply at your next voice session for both immediate and delayed replies.'
+    );
+
+    // Client-side search filters cached options without extra fetches.
+    const callCountBeforeSearch = fetchMock.mock.calls.length;
+    const filterInput = el.shadowRoot?.querySelector(
+      'sl-input[label="Filter voices"]'
+    ) as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    filterInput.value = 'aoede';
+    filterInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    const filteredValues = Array.from(
+      el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(filteredValues).toEqual(['', 'Aoede']);
+    expect(fetchMock.mock.calls.length).toBe(callCountBeforeSearch);
+
+    // Select personal override Aoede and save.
+    const voiceSelect = el.shadowRoot?.querySelector(
+      'sl-select[label="Preferred preset voice"]'
+    ) as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    voiceSelect.value = 'Aoede';
+    voiceSelect.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Save preferences')
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('(Personal override)');
+    });
+    const patchCall = fetchMock.mock.calls.find(
+      (c) => c[0] === '/api/v1/users/user-123' && (c[1] as RequestInit)?.method === 'PATCH'
+    );
+    expect(patchCall).toBeTruthy();
+    expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).toEqual({
+      preferences: {
+        voiceMode: 'push_to_talk',
+        voiceHotwordPhrases: [],
+        voicePresets: { gemini: 'Aoede' },
+      },
+    });
+
+    // Revert to "Use Hub default" ("") and save again.
+    voiceSelect.value = '';
+    voiceSelect.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('(Hub default)');
+    });
+    const patchCalls = fetchMock.mock.calls.filter(
+      (c) => c[0] === '/api/v1/users/user-123' && (c[1] as RequestInit)?.method === 'PATCH'
+    );
+    expect(patchCalls.length).toBe(2);
+    expect(JSON.parse((patchCalls[1]?.[1] as RequestInit).body as string)).toEqual({
+      preferences: {
+        voiceMode: 'push_to_talk',
+        voiceHotwordPhrases: [],
+        voicePresets: { gemini: '' },
+      },
+    });
+  });
+
+  it('explains incompatible saved personal voice with warning alert while preserving the selection', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'user-123',
+              preferences: { voicePresets: { gemini: 'LegacyVoice' } },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            provider: 'gemini',
+            model: 'gemini-4-live',
+            status: 'ready',
+            stale: false,
+            voices: [{ id: 'Puck', display_name: 'Puck', locale: 'en-US' }],
+            total_count: 1,
+            hub_default_voice: 'Puck',
+            user_voice: 'LegacyVoice',
+            effective_voice: 'Puck',
+            effective_source: 'hub',
+            user_voice_compatible: false,
+            hub_voice_compatible: true,
+            unavailable_reason:
+              'Your saved voice "LegacyVoice" is unavailable for gemini (gemini-4-live). Your selection is preserved; using Hub default (Puck).',
+            applies_at: 'next_session',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const warn = el.shadowRoot?.querySelector(
+        '[data-section="preset-voice"] sl-alert[variant="warning"]'
+      );
+      expect(warn).toBeTruthy();
+    });
+
+    const text = el.shadowRoot?.textContent ?? '';
+    expect(text).toContain('LegacyVoice');
+    expect(text).toContain('unavailable');
+    expect(text).toContain('preserved');
+    expect(text).toContain('Hub default (Puck)');
+
+    // Selection is preserved in the select control.
+    const optionValues = Array.from(
+      el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(optionValues).toEqual(['', 'Puck', 'LegacyVoice']);
+  });
+
+  it('shows neutral alerts for unavailable and stale_cached catalog states without leaking admin metadata', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+
+    // 1. Unavailable catalog state
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'user-123', preferences: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            provider: 'gemini',
+            model: 'gemini-4-live',
+            status: 'unavailable',
+            stale: false,
+            voices: [],
+            total_count: 0,
+            hub_default_voice: '',
+            user_voice: '',
+            effective_voice: '',
+            effective_source: 'provider_default',
+            user_voice_compatible: true,
+            hub_voice_compatible: true,
+            unavailable_reason: '',
+            applies_at: 'next_session',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const neutral = el.shadowRoot?.querySelector(
+        '[data-section="preset-voice"] sl-alert[variant="neutral"]'
+      );
+      expect(neutral).toBeTruthy();
+    });
+    const unavailableText = el.shadowRoot?.textContent ?? '';
+    expect(unavailableText).toContain('Preset voice options are currently unavailable');
+    expect(unavailableText).not.toContain('API key');
+    expect(unavailableText).not.toContain('credential');
+    expect(
+      Array.from(
+        el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option') ?? []
+      ).map((o) => o.getAttribute('value'))
+    ).toEqual(['']);
+
+    // 2. Stale cached catalog state
+    el.remove();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'user-123', preferences: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            provider: 'gemini',
+            model: 'gemini-4-live',
+            status: 'stale_cached',
+            stale: true,
+            voices: [{ id: 'Aoede', display_name: 'Aoede', locale: 'en-US' }],
+            total_count: 1,
+            hub_default_voice: '',
+            user_voice: '',
+            effective_voice: '',
+            effective_source: 'provider_default',
+            user_voice_compatible: true,
+            hub_voice_compatible: true,
+            unavailable_reason: '',
+            applies_at: 'next_session',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('Showing cached preset voices');
+    });
+    expect(
+      Array.from(
+        el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option') ?? []
+      ).map((o) => o.getAttribute('value'))
+    ).toEqual(['', 'Aoede']);
   });
 });

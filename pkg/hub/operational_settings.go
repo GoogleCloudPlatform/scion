@@ -1474,8 +1474,10 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 				}
 			}
 			if expDisabled {
+				server.invalidateVoiceCatalog()
 				server.closeVoiceSessions(4404, "experiment_disabled", "voice mode experiment has been disabled")
 			} else if voiceChanged {
+				server.invalidateVoiceCatalog()
 				server.closeVoiceSessions(1001, "provider_error", "voice session closed because hub voice configuration changed")
 			}
 		}

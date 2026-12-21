@@ -43,7 +43,34 @@ type wireEmptyObject struct{}
 
 type wireGenerationConfig struct {
 	ResponseModalities []string            `json:"responseModalities,omitempty"`
+	SpeechConfig       *wireSpeechConfig   `json:"speechConfig,omitempty"`
 	ThinkingConfig     *wireThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+type wireSpeechConfig struct {
+	VoiceConfig *wireVoiceConfig `json:"voiceConfig,omitempty"`
+}
+
+type wireVoiceConfig struct {
+	PrebuiltVoiceConfig *wirePrebuiltVoiceConfig `json:"prebuiltVoiceConfig,omitempty"`
+}
+
+type wirePrebuiltVoiceConfig struct {
+	VoiceName string `json:"voiceName"`
+}
+
+func buildSpeechConfig(voiceName string) *wireSpeechConfig {
+	name := strings.TrimSpace(voiceName)
+	if name == "" {
+		return nil
+	}
+	return &wireSpeechConfig{
+		VoiceConfig: &wireVoiceConfig{
+			PrebuiltVoiceConfig: &wirePrebuiltVoiceConfig{
+				VoiceName: name,
+			},
+		},
+	}
 }
 
 type wireThinkingConfig struct {
@@ -203,6 +230,7 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 			},
 			GenerationConfig: &wireGenerationConfig{
 				ResponseModalities: []string{"AUDIO"},
+				SpeechConfig:       buildSpeechConfig(cfg.VoiceName),
 				ThinkingConfig: &wireThinkingConfig{
 					ThinkingLevel: cfg.ThinkingLevel,
 				},
@@ -236,6 +264,7 @@ func buildSynthesisSetupEnvelope(cfg Config) setupEnvelope {
 			Tools: nil,
 			GenerationConfig: &wireGenerationConfig{
 				ResponseModalities: []string{"AUDIO"},
+				SpeechConfig:       buildSpeechConfig(cfg.VoiceName),
 				ThinkingConfig: &wireThinkingConfig{
 					ThinkingLevel: cfg.ThinkingLevel,
 				},
