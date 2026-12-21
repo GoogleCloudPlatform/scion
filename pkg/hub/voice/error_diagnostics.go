@@ -100,6 +100,7 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 		errors.Is(err, voiceproto.ErrProviderUnavailable) ||
 		errors.Is(err, gemini.ErrSpeechUnavailable) ||
 		errors.Is(err, gemini.ErrInvalidConfig) ||
+		errors.Is(err, gemini.ErrConnectFailed) ||
 		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) {
 		return ProviderCauseProviderUnavailable
@@ -143,6 +144,9 @@ func (h *Handler) logProviderStageError(sessionID, userID string, epoch uint64, 
 		"stage", sanitizeProviderStage(stage),
 		"cause", string(classifyProviderErrorCause(err)),
 	}
+	if stage == voiceproto.ErrorStagePlanning {
+		attrs = append(attrs, planningDiagnosticAttrs(e)...)
+	}
 	var invErr *gemini.ReceiptInvariantError
 	if errors.As(err, &invErr) {
 		attrs = append(attrs, "invariant_reason", sanitizeInvariantReason(invErr.Reason))
@@ -160,6 +164,38 @@ func sanitizeInvariantReason(r gemini.InvariantReason) string {
 		gemini.InvariantReasonLabelSeparatorMismatch,
 		gemini.InvariantReasonNonCanonicalText,
 		gemini.InvariantReasonUnsupportedOutcome:
+		return string(r)
+	}
+	return "unknown"
+}
+
+// planningDiagnosticAttrs returns content-free planning diagnostics: the
+// allowlisted phase, timeout source, effective operation deadline, elapsed time
+// since input.end, and the input.end reason. Values come only from closed enums
+// and numbers; no provider text is ever included.
+func planningDiagnosticAttrs(e *voiceproto.ProviderStageError) []any {
+	attrs := []any{"elapsed_ms", e.ElapsedSinceInputEnd.Milliseconds()}
+	if e.InputEndReason != "" {
+		attrs = append(attrs, "input_end_reason", sanitizeInputEndReason(e.InputEndReason))
+	}
+	var pe *voiceproto.PlanPhaseError
+	if errors.As(e.Err, &pe) {
+		phase := string(pe.Phase)
+		if !pe.Phase.Valid() {
+			phase = "unknown"
+		}
+		attrs = append(attrs, "phase", phase, "deadline_ms", pe.DeadlineMS)
+		if pe.Source != "" && pe.Source.Valid() {
+			attrs = append(attrs, "timeout_source", string(pe.Source))
+		}
+	}
+	return attrs
+}
+
+func sanitizeInputEndReason(r voiceproto.InputEndReason) string {
+	switch r {
+	case voiceproto.InputEndRelease, voiceproto.InputEndStop, voiceproto.InputEndCancel,
+		voiceproto.InputEndFocusLost, voiceproto.InputEndEOF, voiceproto.InputEndTransportLost:
 		return string(r)
 	}
 	return "unknown"

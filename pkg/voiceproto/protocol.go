@@ -20,6 +20,7 @@ package voiceproto
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 const (
@@ -406,6 +407,81 @@ var (
 	ErrEmptyReceiptResponse = errors.New("voice provider empty receipt response")
 )
 
+// PlanPhase is a closed, content-free enum naming the provider I/O phase in
+// which a planning failure occurred.
+type PlanPhase string
+
+const (
+	// PlanPhaseSetup covers credential lookup, dial, and the setup handshake.
+	PlanPhaseSetup PlanPhase = "setup"
+	// PlanPhaseAudioWrite covers sending the utterance audio frames.
+	PlanPhaseAudioWrite PlanPhase = "audio_write"
+	// PlanPhaseTextWrite covers sending a transcript-only utterance turn.
+	PlanPhaseTextWrite PlanPhase = "text_write"
+	// PlanPhaseFirstRead is waiting for the first provider envelope.
+	PlanPhaseFirstRead PlanPhase = "first_read"
+	// PlanPhaseLaterRead is waiting after at least one envelope arrived.
+	PlanPhaseLaterRead PlanPhase = "later_read"
+)
+
+// Valid reports whether p is an allowlisted PlanPhase.
+func (p PlanPhase) Valid() bool {
+	switch p {
+	case PlanPhaseSetup, PlanPhaseAudioWrite, PlanPhaseTextWrite, PlanPhaseFirstRead, PlanPhaseLaterRead:
+		return true
+	}
+	return false
+}
+
+// TimeoutSource is a closed, content-free enum naming what ended a provider
+// I/O operation. The empty value means the failure was not a timeout or cancel.
+type TimeoutSource string
+
+const (
+	// TimeoutSourceOpDeadline is the adapter's per-operation I/O deadline.
+	TimeoutSourceOpDeadline TimeoutSource = "op_deadline"
+	// TimeoutSourceParentDeadline is a deadline inherited from the caller context.
+	TimeoutSourceParentDeadline TimeoutSource = "parent_deadline"
+	// TimeoutSourceParentCanceled is cancellation of the caller context
+	// (session close, idle timeout, superseding turn, or connection loss).
+	TimeoutSourceParentCanceled TimeoutSource = "parent_canceled"
+)
+
+// Valid reports whether s is empty or an allowlisted TimeoutSource.
+func (s TimeoutSource) Valid() bool {
+	switch s {
+	case "", TimeoutSourceOpDeadline, TimeoutSourceParentDeadline, TimeoutSourceParentCanceled:
+		return true
+	}
+	return false
+}
+
+// PlanPhaseError tags a planning failure with its phase, what ended the
+// operation, and the effective per-operation deadline. Error text is that of
+// the wrapped error unchanged; Unwrap preserves the cause chain.
+type PlanPhaseError struct {
+	Phase  PlanPhase
+	Source TimeoutSource
+	// DeadlineMS is the effective deadline (milliseconds) of the failing I/O
+	// operation, or 0 when unknown.
+	DeadlineMS int64
+	Err        error
+}
+
+func (e *PlanPhaseError) Error() string {
+	if e == nil || e.Err == nil {
+		return "plan phase error"
+	}
+	return e.Err.Error()
+}
+
+func (e *PlanPhaseError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // ProviderStageError wraps an underlying error with the allowlisted ErrorStage
 // where a post-ready provider_error occurred. Callers (such as Hub logging)
 // can extract Stage and inspect Unwrap() to classify a sanitized cause category
@@ -417,6 +493,11 @@ type ProviderStageError struct {
 	// and emitted no provider_error frame. It exists only so the Hub can log
 	// which trigger fired.
 	Handled bool
+	// ElapsedSinceInputEnd is the time from input.end handling to this error.
+	// Set only for planning failures.
+	ElapsedSinceInputEnd time.Duration
+	// InputEndReason is the closed-enum reason of the triggering input.end.
+	InputEndReason InputEndReason
 }
 
 func (e *ProviderStageError) Error() string {
