@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -104,11 +105,12 @@ const (
 	MaxBrandHTTPSURLLen    = 2048
 	MaxBrandPathLen        = 512
 
-	MaxBrandAssetBytes = 128 << 10 // 128 KiB decoded per data: URI
-	MaxBrandTotalBytes = 512 << 10 // 512 KiB decoded across all branding data: URIs
+	MaxBrandAssetBytes   = 128 << 10 // 128 KiB decoded per data: URI
+	MaxBrandTotalBytes   = 512 << 10 // 512 KiB decoded across all branding data: URIs
+	MaxBrandHarnessIcons = 64        // Maximum number of custom harness badge image entries
 )
 
-// Brand asset slot identifiers for /brand/{slot}.
+// Brand asset slot identifiers for /brand/{slot} and upload normalisation.
 const (
 	BrandSlotLogoLight       = "logo-light"
 	BrandSlotLogoDark        = "logo-dark"
@@ -117,6 +119,9 @@ const (
 	BrandSlotIcon192         = "icon-192"
 	BrandSlotIcon512         = "icon-512"
 	BrandSlotIconMaskable512 = "icon-maskable-512"
+	// BrandSlotHarnessIcon is the normalisation slot name for custom harness
+	// badge images (served at /brand/harness/{name}, not /brand/{slot}).
+	BrandSlotHarnessIcon = "harness-icon"
 )
 
 // IsValidBrandSlot reports whether slot is one of the canonical /brand/{slot}
@@ -143,6 +148,17 @@ var agentAvatarPackSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 // IsValidAgentAvatarPackSlug reports whether s is a valid avatar pack slug.
 func IsValidAgentAvatarPackSlug(s string) bool {
 	return agentAvatarPackSlugRe.MatchString(s)
+}
+
+// brandHarnessKeyRe strictly validates custom harness badge keys on both write
+// and /brand/harness/{name} lookup (1..64 lowercase ASCII chars, starting with
+// [a-z0-9], followed by [a-z0-9_-]). Rejects '/', '..', '%', whitespace,
+// uppercase, and control characters.
+var brandHarnessKeyRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// IsValidBrandHarnessKey reports whether name is a valid custom harness badge key.
+func IsValidBrandHarnessKey(name string) bool {
+	return brandHarnessKeyRe.MatchString(name)
 }
 
 // googleFontFamilyRe permits only ASCII alphanumeric characters, internal
@@ -322,6 +338,7 @@ type BrandingConfig struct {
 	AgentBadges       string                 `json:"agent_badges,omitempty" yaml:"agent_badges,omitempty" koanf:"agent_badges"`
 	Logo              *BrandingLogoConfig    `json:"logo,omitempty" yaml:"logo,omitempty" koanf:"logo"`
 	Icons             *BrandingIconsConfig   `json:"icons,omitempty" yaml:"icons,omitempty" koanf:"icons"`
+	HarnessIcons      map[string]string      `json:"harness_icons,omitempty" yaml:"harness_icons,omitempty" koanf:"harness_icons"`
 	AccentColor       string                 `json:"accent_color,omitempty" yaml:"accent_color,omitempty" koanf:"accent_color"`
 	PaletteMode       string                 `json:"palette_mode,omitempty" yaml:"palette_mode,omitempty" koanf:"palette_mode"`
 	Palette           *BrandingPaletteConfig `json:"palette,omitempty" yaml:"palette,omitempty" koanf:"palette"`
@@ -340,6 +357,7 @@ func (c BrandingConfig) IsZero() bool {
 		c.AgentBadges == "" &&
 		c.Logo.IsZero() &&
 		c.Icons.IsZero() &&
+		len(c.HarnessIcons) == 0 &&
 		c.AccentColor == "" &&
 		c.PaletteMode == "" &&
 		c.Palette.IsZero()
@@ -349,6 +367,13 @@ func (c BrandingConfig) IsZero() bool {
 func (c *BrandingConfig) Clone() *BrandingConfig {
 	if c == nil || c.IsZero() {
 		return nil
+	}
+	var harnessIcons map[string]string
+	if len(c.HarnessIcons) > 0 {
+		harnessIcons = make(map[string]string, len(c.HarnessIcons))
+		for k, v := range c.HarnessIcons {
+			harnessIcons[k] = v
+		}
 	}
 	return &BrandingConfig{
 		Name:              c.Name,
@@ -362,6 +387,7 @@ func (c *BrandingConfig) Clone() *BrandingConfig {
 		AgentBadges:       c.AgentBadges,
 		Logo:              c.Logo.Clone(),
 		Icons:             c.Icons.Clone(),
+		HarnessIcons:      harnessIcons,
 		AccentColor:       c.AccentColor,
 		PaletteMode:       c.PaletteMode,
 		Palette:           c.Palette.Clone(),
@@ -406,6 +432,7 @@ type PublicBranding struct {
 	FaviconURL          string                   `json:"faviconUrl,omitempty"`
 	AppleTouchIconURL   string                   `json:"appleTouchIconUrl,omitempty"`
 	NotificationIconURL string                   `json:"notificationIconUrl,omitempty"`
+	HarnessIcons        map[string]string        `json:"harnessIcons,omitempty"`
 	ThemeColor          string                   `json:"themeColor"`
 	PaletteMode         string                   `json:"paletteMode,omitempty"`
 	CSSText             string                   `json:"cssText,omitempty"`
@@ -445,6 +472,8 @@ type ResolvedBranding struct {
 	Dark                  BrandingSemanticMode
 	Scales                map[string]BrandingScale
 	Assets                map[string]ResolvedBrandAsset
+	HarnessIcons          map[string]string
+	HarnessAssets         map[string]ResolvedBrandAsset
 	Malformed             bool
 }
 
@@ -490,9 +519,9 @@ func (r *ResolvedBranding) AgentBadgesEnabled() bool {
 	return r != nil && r.AgentBadges == AgentBadgesOn
 }
 
-// IsCustomized reports whether any effective branding value differs from
-// compiled stock Scion defaults.
-func (r *ResolvedBranding) IsCustomized() bool {
+// hasPublicCustomization reports whether any pre-auth public branding field
+// differs from compiled stock Scion defaults.
+func (r *ResolvedBranding) hasPublicCustomization() bool {
 	if r == nil {
 		return false
 	}
@@ -514,12 +543,36 @@ func (r *ResolvedBranding) IsCustomized() bool {
 		r.HasCustomStyle
 }
 
+// IsCustomized reports whether any effective branding value differs from
+// compiled stock Scion defaults.
+func (r *ResolvedBranding) IsCustomized() bool {
+	if r == nil {
+		return false
+	}
+	return r.hasPublicCustomization() || len(r.HarnessIcons) > 0
+}
+
 // Public returns a deep-copied PublicBranding for pre-auth delivery, or nil
-// when the Hub uses compiled stock defaults (!r.IsCustomized()).
+// when no pre-auth branding fields are customized. Custom harness badge URLs
+// are omitted from pre-auth delivery; authenticated shells use
+// PublicAuthenticated.
 func (r *ResolvedBranding) Public() *PublicBranding {
+	if !r.hasPublicCustomization() {
+		return nil
+	}
+	return r.buildPublicBranding(false)
+}
+
+// PublicAuthenticated returns a deep-copied PublicBranding for authenticated
+// web shells, including custom harness badge icon URLs when configured.
+func (r *ResolvedBranding) PublicAuthenticated() *PublicBranding {
 	if !r.IsCustomized() {
 		return nil
 	}
+	return r.buildPublicBranding(true)
+}
+
+func (r *ResolvedBranding) buildPublicBranding(includeHarnessIcons bool) *PublicBranding {
 	out := &PublicBranding{
 		Name:                r.Name,
 		ShortName:           r.ShortName,
@@ -546,6 +599,12 @@ func (r *ResolvedBranding) Public() *PublicBranding {
 	}
 	if r.AgentBadges != "" && r.AgentBadges != AgentBadgesOff {
 		out.AgentBadges = r.AgentBadges
+	}
+	if includeHarnessIcons && len(r.HarnessIcons) > 0 {
+		out.HarnessIcons = make(map[string]string, len(r.HarnessIcons))
+		for k, v := range r.HarnessIcons {
+			out.HarnessIcons[k] = v
+		}
 	}
 	if r.HasCustomPalette || r.HasCustomStyle {
 		out.CSSText = r.CSSText
@@ -803,6 +862,61 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		notificationIconURL = faviconURL
 	}
 
+	// 2b. Custom harness badge images
+	var harnessIcons map[string]string
+	var harnessAssets map[string]ResolvedBrandAsset
+	if len(cfg.HarnessIcons) > 0 {
+		if len(cfg.HarnessIcons) > MaxBrandHarnessIcons {
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".harness_icons",
+				Message: fmt.Sprintf("cannot exceed %d custom harness icons (got %d)", MaxBrandHarnessIcons, len(cfg.HarnessIcons)),
+			})
+		} else {
+			harnessKeys := make([]string, 0, len(cfg.HarnessIcons))
+			for k := range cfg.HarnessIcons {
+				harnessKeys = append(harnessKeys, k)
+			}
+			sort.Strings(harnessKeys)
+			harnessIcons = make(map[string]string, len(harnessKeys))
+			harnessAssets = make(map[string]ResolvedBrandAsset, len(harnessKeys))
+			for _, k := range harnessKeys {
+				if !IsValidBrandHarnessKey(k) {
+					errs = append(errs, ValidationError{
+						Path:    BrandingSectionKey + ".harness_icons",
+						Message: fmt.Sprintf("invalid harness icon key %q (must match ^[a-z0-9][a-z0-9_-]{0,63}$)", k),
+					})
+					continue
+				}
+				raw := cfg.HarnessIcons[k]
+				if raw == "" || hasControlOrSpace(raw) || !strings.HasPrefix(strings.ToLower(raw), "data:") {
+					errs = append(errs, ValidationError{
+						Path:    BrandingSectionKey + ".harness_icons." + k,
+						Message: "custom harness icon must be a base64 data:image URI without whitespace or control characters",
+					})
+					continue
+				}
+				u, _, asset, err := parseBrandHarnessDataURI(raw, k)
+				if err != nil {
+					errs = append(errs, ValidationError{
+						Path:    BrandingSectionKey + ".harness_icons." + k,
+						Message: err.Error(),
+					})
+					continue
+				}
+				totalAssetBytes += len(asset.Data)
+				if totalAssetBytes > MaxBrandTotalBytes {
+					errs = append(errs, ValidationError{
+						Path:    BrandingSectionKey + ".harness_icons." + k,
+						Message: fmt.Sprintf("total decoded data: asset size exceeds %d bytes (%d KiB)", MaxBrandTotalBytes, MaxBrandTotalBytes>>10),
+					})
+					continue
+				}
+				harnessIcons[k] = u
+				harnessAssets[k] = *asset
+			}
+		}
+	}
+
 	// 3. Palette & WCAG 2.1 AA contrast validation
 	scales, light, dark, hasCustomPalette, paletteErrs := resolveAndValidatePalette(cfg)
 	errs = append(errs, paletteErrs...)
@@ -821,6 +935,10 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 	}
 	if len(assets) == 0 {
 		assets = nil
+	}
+	if len(harnessIcons) == 0 {
+		harnessIcons = nil
+		harnessAssets = nil
 	}
 
 	return &ResolvedBranding{
@@ -853,6 +971,8 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 		Dark:                  dark,
 		Scales:                scales,
 		Assets:                assets,
+		HarnessIcons:          harnessIcons,
+		HarnessAssets:         harnessAssets,
 	}, nil
 }
 
@@ -1047,6 +1167,17 @@ func inferAssetMediaTypeFromPath(p string) string {
 	default:
 		return ""
 	}
+}
+
+func parseBrandHarnessDataURI(raw, harnessKey string) (resolvedURL, mediaType string, asset *ResolvedBrandAsset, err error) {
+	_, mt, parsed, err := parseBrandDataURI(raw, BrandSlotHarnessIcon, false)
+	if err != nil {
+		return "", "", nil, err
+	}
+	u := fmt.Sprintf("/brand/harness/%s?v=%s", harnessKey, parsed.SHA8)
+	parsed.Slot = harnessKey
+	parsed.URL = u
+	return u, mt, parsed, nil
 }
 
 func parseBrandDataURI(raw, slot string, pngOnly bool) (resolvedURL, mediaType string, asset *ResolvedBrandAsset, err error) {

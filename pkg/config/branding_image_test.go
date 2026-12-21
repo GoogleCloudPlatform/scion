@@ -477,3 +477,70 @@ func TestNormalizeBrandingAssetsWithPrev_PreservesStoredValidAssets(t *testing.T
 		t.Fatal("expected new decompression bomb in changed slot to be rejected")
 	}
 }
+
+func TestNormalizeBrandAsset_HarnessIconSlot(t *testing.T) {
+	// Oversized 256x256 JPEG is downscaled to 64x64 PNG.
+	raw := makeTestJPEG(t, 256, 256, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	norm, err := NormalizeBrandAsset(BrandSlotHarnessIcon, "image/jpeg", raw)
+	if err != nil {
+		t.Fatalf("NormalizeBrandAsset(harness-icon) failed: %v", err)
+	}
+	if norm.MediaType != "image/png" {
+		t.Errorf("MediaType = %q, want image/png", norm.MediaType)
+	}
+	if norm.Width != 64 || norm.Height != 64 {
+		t.Errorf("dimensions = %dx%d, want 64x64", norm.Width, norm.Height)
+	}
+	if !strings.HasPrefix(norm.DataURL, "data:image/png;base64,") {
+		t.Errorf("unexpected DataURL prefix: %q", norm.DataURL[:min(32, len(norm.DataURL))])
+	}
+
+	// Safe SVG passes through unchanged; unsafe SVG is rejected.
+	safeSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>`)
+	svgNorm, err := NormalizeBrandAsset(BrandSlotHarnessIcon, "image/svg+xml", safeSVG)
+	if err != nil {
+		t.Fatalf("safe SVG failed: %v", err)
+	}
+	if svgNorm.MediaType != "image/svg+xml" {
+		t.Errorf("SVG MediaType = %q, want image/svg+xml", svgNorm.MediaType)
+	}
+	unsafeSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	if _, err := NormalizeBrandAsset(BrandSlotHarnessIcon, "image/svg+xml", unsafeSVG); err == nil {
+		t.Fatal("expected unsafe SVG to be rejected for harness-icon slot")
+	}
+}
+
+func TestNormalizeBrandingAssetsWithPrev_HarnessIcons(t *testing.T) {
+	webpBytes := makeMinimalVP8LWebP()
+	webpURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(webpBytes)
+	jpegURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeTestJPEG(t, 128, 128, color.RGBA{R: 40, G: 50, B: 60, A: 255}))
+
+	prev := &BrandingConfig{
+		HarnessIcons: map[string]string{
+			"claude": webpURI,
+		},
+	}
+	cfg := &BrandingConfig{
+		HarnessIcons: map[string]string{
+			"claude":     webpURI, // unchanged stored WebP preserved without re-encoding
+			"my-harness": jpegURI, // new JPEG normalised to 64x64 PNG
+		},
+	}
+	if errs := NormalizeBrandingAssetsWithPrev(cfg, prev); len(errs) != 0 {
+		t.Fatalf("NormalizeBrandingAssetsWithPrev failed: %v", errs)
+	}
+	if cfg.HarnessIcons["claude"] != webpURI {
+		t.Fatal("expected unchanged stored harness icon to be preserved byte-for-byte")
+	}
+	if !strings.HasPrefix(cfg.HarnessIcons["my-harness"], "data:image/png;base64,") {
+		t.Fatalf("expected new JPEG harness icon to be normalised to PNG")
+	}
+
+	// Invalid key fails normalisation.
+	badKeyCfg := &BrandingConfig{
+		HarnessIcons: map[string]string{"../bad": jpegURI},
+	}
+	if errs := NormalizeBrandingAssetsWithPrev(badKeyCfg, prev); len(errs) == 0 {
+		t.Fatal("expected invalid harness key to fail normalisation")
+	}
+}

@@ -4260,6 +4260,17 @@
           },
           "additionalProperties": false
         },
+        "harness_icons": {
+          "type": "object",
+          "description": "Custom harness badge images keyed by harness identifier (^[a-z0-9][a-z0-9_-]{0,63}$), mapping to base64 data: image URIs.",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "accent_color": {
           "$ref": "#/$defs/hexColor",
           "description": "Optional #RRGGBB accent shorthand that generates a luminance-calibrated OKLCH primary 50..950 ramp.",

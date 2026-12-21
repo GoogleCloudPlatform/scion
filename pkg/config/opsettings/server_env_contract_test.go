@@ -87,6 +87,7 @@ var envContractStructuredKeys = map[string]bool{
 	"server.federation.trusted_issuers":           true, // list of objects (ptone/scion#3836)
 	"server.hub.branding.palette.danger":          true, // map
 	"server.hub.branding.palette.neutral":         true, // map
+	"server.hub.branding.harness_icons":           true, // map
 	"server.hub.branding.palette.primary":         true, // map
 	"server.hub.branding.palette.success":         true, // map
 	"server.hub.branding.palette.warning":         true, // map
