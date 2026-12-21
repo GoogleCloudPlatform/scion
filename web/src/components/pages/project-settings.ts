@@ -655,6 +655,9 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private brokersError: string | null = null;
 
+  @state()
+  private brokerActionError: string | null = null;
+
   // Add Broker modal state
   @state()
   private addBrokerModalOpen = false;
@@ -1471,7 +1474,8 @@ export class ScionPageProjectSettings extends LitElement {
         width: 100%;
       }
 
-      .add-broker-error {
+      .add-broker-error,
+      .broker-action-error {
         display: flex;
         align-items: center;
         gap: 0.5rem;
@@ -4803,6 +4807,7 @@ export class ScionPageProjectSettings extends LitElement {
   private async loadBrokers(): Promise<void> {
     this.brokersLoading = true;
     this.brokersError = null;
+    this.brokerActionError = null;
     try {
       const response = await apiFetch(`/api/v1/runtime-brokers?projectId=${this.projectId}`);
       if (!response.ok) {
@@ -5294,6 +5299,7 @@ export class ScionPageProjectSettings extends LitElement {
   }
 
   private async handleSetDefaultBroker(brokerId: string): Promise<void> {
+    this.brokerActionError = null;
     try {
       const response = await apiFetch(`/api/v1/projects/${this.projectId}`, {
         method: 'PATCH',
@@ -5310,6 +5316,7 @@ export class ScionPageProjectSettings extends LitElement {
       this.project = caps ? { ...updated, _capabilities: caps } : updated;
     } catch (err) {
       console.error('Failed to set default broker:', err);
+      this.brokerActionError = err instanceof Error ? err.message : 'Failed to set default broker';
     }
   }
 
@@ -5595,6 +5602,14 @@ export class ScionPageProjectSettings extends LitElement {
             `
           : nothing}
       </div>
+      ${this.brokerActionError
+        ? html`
+            <div class="broker-action-error" role="alert" data-testid="broker-action-error">
+              <sl-icon name="exclamation-triangle"></sl-icon>
+              <span>${this.brokerActionError}</span>
+            </div>
+          `
+        : nothing}
       ${this.brokers.length === 0
         ? html`
             <div class="empty-brokers" data-testid="empty-brokers">
