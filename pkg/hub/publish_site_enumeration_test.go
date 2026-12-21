@@ -152,7 +152,7 @@ func TestPersistedRowEffectEnumeration(t *testing.T) {
 
 		// emitParticipantActivityMessage: CreateMessage error triggers early
 		// return before publish.
-		"handlers_conversations.go:emitParticipantActivityMessage": "CreateMessage error triggers early return before publish",
+		"conversation_group_create.go:emitParticipantActivityMessage": "CreateMessage error triggers early return before publish",
 	}
 
 	// -------------------------------------------------------------------

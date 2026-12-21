@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -108,6 +109,15 @@ func TestScheduledSend_TwoHubReplicasPostgres_OneDelivery(t *testing.T) {
 
 	rows, err := storeA.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, storeA, project.ID, topicID)}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
-	assert.Len(t, rows.Items, rounds, "one delivered message per scheduled message")
+	var delivered, participantAdded int
+	for _, m := range rows.Items {
+		if m.Type == messages.TypeSystem {
+			participantAdded++
+			continue
+		}
+		delivered++
+	}
+	assert.Equal(t, rounds, delivered, "one delivered message per scheduled message")
+	assert.Equal(t, 1, participantAdded, "agent added to conversation once across rounds")
 	assert.Equal(t, rounds, len(dispA.getMessages())+len(dispB.getMessages()), "one dispatch per scheduled message")
 }
