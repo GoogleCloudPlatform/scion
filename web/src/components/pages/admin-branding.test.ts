@@ -1494,4 +1494,125 @@ describe('scion-page-admin-branding', () => {
       expect(dialog.querySelector('[data-testid="avatar-pack-sheet-grid"]')).toBeNull();
     });
   });
+
+  it('adds, renders via <img>, saves, and deletes custom harness badge images via dialog', async () => {
+    const normalizedUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+    const handler = createHandler({
+      normalize: {
+        status: 200,
+        body: {
+          dataUrl: normalizedUrl,
+          mediaType: 'image/png',
+          bytes: 512,
+          width: 64,
+          height: 64,
+        },
+      },
+    });
+    element = await mountPage(handler);
+
+    expect(query(element, '[data-custom-harness-icons-section]')).not.toBeNull();
+    expect(query(element, '[data-harness-icons-empty]')).not.toBeNull();
+
+    // Open "Add custom harness icon" dialog.
+    const addBtn = query<HTMLElement>(element, '[data-add-harness-icon-btn]')!;
+    addBtn.click();
+    await element.updateComplete;
+    const dialog = query<HTMLElement>(element, '[data-harness-icon-dialog]')!;
+    expect(dialog.hasAttribute('open')).toBe(true);
+
+    // Pick a harness ("claude").
+    const select = query<HTMLInputElement>(element, '[data-harness-icon-select]')!;
+    select.value = 'claude';
+    select.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await element.updateComplete;
+
+    // Upload an image -> calls normalize-asset with slot=harness-icon.
+    const fileInput = query<HTMLInputElement>(element, 'input[data-harness-icon-file-input]')!;
+    const file = new File([new Uint8Array(1024)], 'claude.png', { type: 'image/png' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.normalizes).toHaveLength(1);
+    expect(handler.normalizes[0].get('slot')).toBe('harness-icon');
+
+    // Confirm adding the icon -> row appears with <img> preview.
+    const confirmBtn = query<HTMLElement>(element, '[data-confirm-harness-icon-btn]')!;
+    confirmBtn.click();
+    await element.updateComplete;
+
+    const row = query(element, '[data-harness-icon-row="claude"]');
+    expect(row).not.toBeNull();
+    const img = row?.querySelector('img');
+    expect(img?.getAttribute('src')).toBe(normalizedUrl);
+    expect(row?.querySelector('svg')).toBeNull();
+
+    // Save sends harness_icons in PUT /api/v1/admin/server-config.
+    const saveBtn = query<HTMLElement>(element, '[data-save-btn]')!;
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.puts).toHaveLength(1);
+    expect(handler.puts[0]).toMatchObject({
+      server: {
+        hub: {
+          branding: {
+            harness_icons: {
+              claude: normalizedUrl,
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('deletes an existing custom harness badge image row and saves empty map', async () => {
+    const normalizedUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+    const handler = createHandler({
+      config: {
+        settings_tier: 'db',
+        server: {
+          hub: {
+            branding: {
+              harness_icons: {
+                claude: normalizedUrl,
+              },
+            },
+          },
+        },
+        section_metadata: {
+          branding: { source: 'db', origin: 'managed', revision: 4 },
+        },
+        env_overrides: [],
+      },
+    });
+    element = await mountPage(handler);
+
+    expect(query(element, '[data-harness-icon-row="claude"]')).not.toBeNull();
+    const deleteBtn = query<HTMLElement>(element, '[data-delete-harness-icon="claude"]')!;
+    deleteBtn.click();
+    await element.updateComplete;
+
+    expect(query(element, '[data-harness-icon-row="claude"]')).toBeNull();
+    expect(query(element, '[data-harness-icons-empty]')).not.toBeNull();
+
+    const saveBtn = query<HTMLElement>(element, '[data-save-btn]')!;
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 50));
+    await element.updateComplete;
+
+    expect(handler.puts).toHaveLength(1);
+    expect(handler.puts[0]).toMatchObject({
+      server: {
+        hub: {
+          branding: {
+            harness_icons: {},
+          },
+        },
+      },
+    });
+  });
 });

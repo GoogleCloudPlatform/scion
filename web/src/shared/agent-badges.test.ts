@@ -77,4 +77,47 @@ describe('agent badge view', () => {
     expect(view.size).toBeNull();
     expect(view.title).toBe('Harness: Hermes');
   });
+
+  it('prefers custom /brand/harness/{name} icon over vendor mark and unknown, rejecting unsafe URLs', () => {
+    // 1. Custom icon overrides built-in vendor mark and keeps size chip for single-vendor harness.
+    const claudeCustom = agentBadgeView(
+      'anthropic',
+      'large',
+      'claude',
+      '/brand/harness/claude?v=1234abcd'
+    );
+    expect(claudeCustom.mark.src).toBe('/brand/harness/claude?v=1234abcd');
+    expect(claudeCustom.mark.label).toBe('Claude');
+    expect(claudeCustom.size).toEqual({ chip: 'L', label: 'Large' });
+    expect(claudeCustom.title).toBe('Harness: Claude (Anthropic)\nConfigured model size: Large');
+
+    // 2. Custom icon on a custom harness (no vendor) overrides unknown mark and keeps size chip.
+    const customHarness = agentBadgeView(
+      undefined,
+      'medium',
+      'my-harness',
+      '/brand/harness/my-harness?v=deadbeef'
+    );
+    expect(customHarness.mark.src).toBe('/brand/harness/my-harness?v=deadbeef');
+    expect(customHarness.mark.label).toBe('my-harness');
+    expect(customHarness.size).toEqual({ chip: 'M', label: 'Medium' });
+    expect(customHarness.title).toBe('Harness: my-harness\nConfigured model size: Medium');
+
+    // 3. Multi-vendor harness with custom icon still hides the size chip.
+    const multiCustom = agentBadgeView('opencode', 'large', 'opencode', '/brand/harness/opencode');
+    expect(multiCustom.mark.src).toBe('/brand/harness/opencode');
+    expect(multiCustom.size).toBeNull();
+
+    // 4. Non-/brand/harness/ URLs are rejected and fall back to vendor mark / unknown.
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'https://evil.example/x.png',
+      'data:image/svg+xml;base64,PHN2Zz4=',
+      '/brand/harness/../logo-light',
+      '/brand/harness/Claude',
+    ]) {
+      const fallback = agentBadgeView('anthropic', 'small', 'claude', badUrl);
+      expect(fallback.mark.src).toBe(VENDOR_MARKS.anthropic.src);
+    }
+  });
 });

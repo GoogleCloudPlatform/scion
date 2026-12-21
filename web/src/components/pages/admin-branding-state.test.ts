@@ -79,6 +79,7 @@ describe('admin-branding-state', () => {
           icon_512: '',
           icon_maskable_512: '',
         },
+        harness_icons: {},
         palette: defaultPaletteFormState(),
       });
     });
@@ -619,6 +620,38 @@ describe('admin-branding-state', () => {
         false
       );
       expect('agent_badges' in resetLocked).toBe(false);
+    });
+
+    it('loads, diffs, deletes, resets, and accounts for harness_icons in totalDataUriBytes', () => {
+      const def = defaultBrandingFormState();
+      const svgUri =
+        'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg"/>');
+      const loaded = brandingFromConfig({ harness_icons: { claude: svgUri } });
+      expect(loaded.harness_icons).toEqual({ claude: svgUri });
+      expect(hasAnyConfiguredBranding(loaded, false)).toBe(true);
+      expect(totalDataUriBytes(loaded)).toBeGreaterThan(0);
+
+      // Adding an icon emits the full map in the diff.
+      expect(buildBrandingDiff(loaded, def, new Set())).toEqual({
+        harness_icons: { claude: svgUri },
+      });
+
+      // Deleting the last icon emits {} to clear stored overrides.
+      expect(buildBrandingDiff(def, loaded, new Set())).toEqual({
+        harness_icons: {},
+      });
+
+      // Unchanged map is omitted from diff.
+      expect(buildBrandingDiff(loaded, loaded, new Set())).toEqual({});
+
+      // File-mode reset clears harness_icons unless locked.
+      const resetAll = buildFileModeResetPayload(new Set(), false);
+      expect(resetAll.harness_icons).toEqual({});
+      const resetLocked = buildFileModeResetPayload(
+        new Set(['server.hub.branding.harness_icons']),
+        false
+      );
+      expect('harness_icons' in resetLocked).toBe(false);
     });
   });
 });

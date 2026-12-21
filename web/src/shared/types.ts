@@ -236,6 +236,11 @@ export interface PublicBranding {
   faviconUrl?: string;
   appleTouchIconUrl?: string;
   notificationIconUrl?: string;
+  /**
+   * Custom harness badge image URLs (/brand/harness/{name}?v={sha8}), keyed
+   * by validated harness identifier. Delivered only on authenticated shells.
+   */
+  harnessIcons?: Record<string, string>;
   themeColor: string;
   paletteMode?: 'accent_only' | 'derived';
   cssText?: string;
@@ -1322,6 +1327,12 @@ export interface Agent {
   harnessAuth?: string;
   resolvedHarness?: string;
   harnessCapabilities?: HarnessAdvancedCapabilities;
+  /**
+   * The resolved harness identifier (e.g. "claude", "gemini-cli", or a custom
+   * harness name), used for custom harness badge lookup. Set on list items
+   * (full and compact), the single-agent GET and SSE created/status events.
+   */
+  harness?: string;
   /**
    * The harness vendor (pkg/harness Vendor): the model vendor of a
    * single-vendor harness ("anthropic", "google", "openai", "xai", "meta"),

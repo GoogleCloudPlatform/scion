@@ -27,8 +27,10 @@ import {
   getBrandMonogram,
   getBrandName,
   getBrandSubtitle,
+  getCustomHarnessIconUrl,
   getNotificationIconUrl,
   isCustomBranding,
+  setCustomHarnessIcons,
   shouldShowAttribution,
 } from './branding.js';
 import { BRANDING_FONT_SANS_ID, buildBrandingCSS, syncBrandingDOM } from './branding-runtime.js';
@@ -400,5 +402,46 @@ describe('branding state & runtime DOM sync', () => {
       agentBadges: 'on',
     });
     expect(agentBadgesEnabled()).toBe(true);
+  });
+
+  it('stores validated custom harness icon URLs and preserves them across pre-auth public settings refreshes', () => {
+    applyBranding({
+      name: 'Scion',
+      shortName: 'Scion',
+      attribution: 'shown',
+      themeColor: '#1e293b',
+      agentBadges: 'on',
+      harnessIcons: {
+        claude: '/brand/harness/claude?v=12345678',
+        '../bad': '/brand/harness/bad',
+        evil: 'https://evil.example/icon.png',
+      },
+    });
+    expect(getCustomHarnessIconUrl('claude')).toBe('/brand/harness/claude?v=12345678');
+    expect(getCustomHarnessIconUrl('CLAUDE')).toBe('/brand/harness/claude?v=12345678');
+    expect(getCustomHarnessIconUrl('../bad')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('evil')).toBeUndefined();
+
+    // Refresh from GET /api/v1/settings/public (which omits harnessIcons) with preserveHarnessIcons: true.
+    applyBranding(
+      {
+        name: 'Scion',
+        shortName: 'Scion',
+        attribution: 'shown',
+        themeColor: '#1e293b',
+        agentBadges: 'on',
+      },
+      { preserveHarnessIcons: true }
+    );
+    expect(getCustomHarnessIconUrl('claude')).toBe('/brand/harness/claude?v=12345678');
+
+    // Live SPA update via setCustomHarnessIcons replaces the map.
+    setCustomHarnessIcons({ 'my-harness': '/brand/harness/my-harness' });
+    expect(getCustomHarnessIconUrl('claude')).toBeUndefined();
+    expect(getCustomHarnessIconUrl('my-harness')).toBe('/brand/harness/my-harness');
+
+    // Full reset clears custom icons.
+    applyBranding(null);
+    expect(getCustomHarnessIconUrl('my-harness')).toBeUndefined();
   });
 });

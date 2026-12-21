@@ -108,31 +108,43 @@ export function vendorMark(vendor: string | undefined): VendorMark {
   return VENDOR_MARKS[vendor.toLowerCase()] ?? { label: vendor, src: UNKNOWN_VENDOR_MARK.src };
 }
 
+const SAFE_HARNESS_ICON_URL_RE =
+  /^\/brand\/harness\/[a-z0-9][a-z0-9_-]{0,63}(\?v=[a-zA-Z0-9_-]+)?$/;
+
 /**
- * What the badges show: the vendor mark, and a size chip only for a known
- * size on a harness that is not multi-vendor. `harness` is the harness name
- * when the row has it (full rows: `appliedConfig.harness` or
- * `resolvedHarness`; compact rows carry only the vendor).
+ * What the badges show: the custom harness icon (when configured) or vendor
+ * mark, and a size chip only for a known size on a harness that is not
+ * multi-vendor. Lookup order: custom icon -> vendor mark -> unknown.
  */
 export function agentBadgeView(
   vendor: string | undefined,
   size: string | undefined,
-  harness?: string
+  harness?: string,
+  customIconUrl?: string
 ): AgentBadgeView {
-  const mark = vendorMark(vendor);
+  const baseVendor = vendorMark(vendor);
+  const validCustomUrl =
+    customIconUrl && SAFE_HARNESS_ICON_URL_RE.test(customIconUrl) ? customIconUrl : undefined;
+  const mark: VendorMark = validCustomUrl
+    ? {
+        label: harness ? harnessDisplayName(harness) : baseVendor.label,
+        src: validCustomUrl,
+        ...(baseVendor.multiVendor ? { multiVendor: true } : {}),
+      }
+    : baseVendor;
   const chip = !mark.multiVendor && size ? (MODEL_SIZE_CHIPS[size.toLowerCase()] ?? null) : null;
   const harnessText = harness
-    ? `Harness: ${harnessDisplayName(harness)}${mark === UNKNOWN_VENDOR_MARK || mark.multiVendor ? '' : ` (${mark.label})`}`
-    : mark === UNKNOWN_VENDOR_MARK
+    ? `Harness: ${harnessDisplayName(harness)}${baseVendor === UNKNOWN_VENDOR_MARK || baseVendor.multiVendor ? '' : ` (${baseVendor.label})`}`
+    : baseVendor === UNKNOWN_VENDOR_MARK
       ? 'Harness: unknown'
-      : mark.multiVendor
-        ? `Harness: ${mark.label}`
-        : `Harness vendor: ${mark.label}`;
+      : baseVendor.multiVendor
+        ? `Harness: ${baseVendor.label}`
+        : `Harness vendor: ${baseVendor.label}`;
   const title = chip ? `${harnessText}\nConfigured model size: ${chip.label}` : harnessText;
   return { mark, size: chip, title };
 }
 
-/** The harness name a row carries, if any (absent on compact rows). */
+/** The harness name a row carries, if any. */
 export function agentHarnessName(agent: Agent): string | undefined {
-  return agent.appliedConfig?.harness || agent.resolvedHarness || undefined;
+  return agent.harness || agent.appliedConfig?.harness || agent.resolvedHarness || undefined;
 }

@@ -205,6 +205,7 @@ export const COMPACT_KEYS = [
   'lastActivityEvent',
   '_capabilities',
   '_messageability',
+  'harness',
   'harnessVendor',
   'modelSize',
   'avatar',
