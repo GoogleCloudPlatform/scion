@@ -22,6 +22,7 @@ import {
   resetServerFlagStateForTests,
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
+import { validateAndNormalizeAppInput } from '../../client/artifacts-app.js';
 import { APP_BRIDGE_PROTOCOL } from './app-bridge.js';
 import { ArtifactAppController, type ArtifactAppStateSnapshot } from './app-controller.js';
 import './app-confirm-dialog.js';
@@ -618,5 +619,118 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     expect(panel.shadowRoot?.querySelector('[data-app-history-list]')?.textContent).toContain(
       'Historical Q4 answer'
     );
+  });
+
+  it('supports zero-input actions end-to-end in validation, controller, and confirm dialog', async () => {
+    const GET_STATE_ACTION = {
+      name: 'get_state',
+      label: 'Get state',
+      mode: 'typed',
+      input: {},
+      output: {
+        status: { kind: 'string' as const, type: 'string', maxLength: 200 },
+      },
+    };
+
+    expect(validateAndNormalizeAppInput(GET_STATE_ACTION, {})).toEqual({
+      ok: true,
+      normalized: {},
+    });
+    expect(validateAndNormalizeAppInput(GET_STATE_ACTION, { extra: 'x' })).toEqual({
+      ok: false,
+      reason: 'invalid_input',
+    });
+
+    const postedBodies: unknown[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = reqUrl(input);
+      if (url.endsWith('/app/load')) {
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            ownerDisplayName: 'State Agent',
+            digest: 'sha256-state',
+            actions: [GET_STATE_ACTION],
+            enabled: true,
+            binding: 'signed-binding-token',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        postedBodies.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}'));
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: 'req-zero-1',
+              seq: 1,
+              state: 'completed',
+              revision: 2,
+              deadline: new Date(Date.now() + 60_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    }) as unknown as typeof fetch;
+
+    let snap: ArtifactAppStateSnapshot | null = null;
+    const ctrl = new ArtifactAppController((s) => {
+      snap = s;
+    });
+    const mock = makeMockIframe();
+    await ctrl.mount(mock.iframe, {
+      artifactId: 'art-zero',
+      seq: 1,
+      isCurrentVersion: true,
+      allowedFiles: ['index.html'],
+    });
+    const port = mock.getPort();
+    const boot = mock.getBoot();
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'ready',
+      correlationId: 'frame:ready',
+      payload: { channels: ['app'], file: 'index.html' },
+    });
+    await flush();
+
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'propose',
+      correlationId: 'req-1',
+      payload: { action: 'get_state', input: {} },
+    });
+    await flush();
+
+    expect(snap!.pendingProposal).not.toBeNull();
+    expect(snap!.pendingProposal!.normalizedInput).toEqual({});
+
+    const dialog = document.createElement('scion-app-confirm-dialog') as ScionAppConfirmDialog;
+    dialog.open = true;
+    dialog.proposal = snap!.pendingProposal;
+    document.body.appendChild(dialog);
+    await dialog.updateComplete;
+
+    expect(dialog.shadowRoot?.querySelector('[data-confirm-fields]')?.textContent?.trim()).toBe(
+      'No input fields'
+    );
+    expect(dialog.shadowRoot?.querySelector('[data-confirm-sr-summary]')?.textContent).toContain(
+      'Normalized input fields: none.'
+    );
+
+    await ctrl.confirmProposal();
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0]).toMatchObject({
+      action: 'get_state',
+      input: {},
+    });
+
+    ctrl.destroy();
   });
 });

@@ -388,5 +388,113 @@ describe('ArtifactAppBridge (scion.app.v1)', () => {
     const helperJs = readFileSync(resolve(fixtureDir, 'scion-app-helper.js'), 'utf8');
     expect(helperJs).toContain('scion.app.v1:bootstrap');
     expect(helperJs).toContain('scion.review.v1');
+    expect(helperJs).toContain('scion:app-ready');
+  });
+
+  it('scion-app-helper.js notifies onReady callbacks (including late subscribers), supports unsubscribe, and dispatches scion:app-ready', async () => {
+    const fixtureDir = resolve(process.cwd(), '../pkg/artifacts/testdata/interactive-app');
+    const helperJs = readFileSync(resolve(fixtureDir, 'scion-app-helper.js'), 'utf8');
+
+    const prevScionApp = (window as unknown as Record<string, unknown>).scionApp;
+    const channel = new MessageChannel();
+    const portMessages: unknown[] = [];
+    channel.port1.onmessage = (e: MessageEvent) => {
+      portMessages.push(e.data);
+    };
+    channel.port1.start();
+
+    const readyEvents: Array<{ detail: { channels: string[]; file: string }; wasReady: boolean }> =
+      [];
+    const onDomReady = (ev: Event): void => {
+      const ce = ev as CustomEvent<{ channels: string[]; file: string }>;
+      const api = (window as unknown as { scionApp?: { isReady: () => boolean } }).scionApp;
+      readyEvents.push({ detail: ce.detail, wasReady: Boolean(api?.isReady()) });
+    };
+    window.addEventListener('scion:app-ready', onDomReady);
+
+    try {
+      // Load the classic helper script in the test window.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      new Function(helperJs)();
+
+      const api = (
+        window as unknown as {
+          scionApp: {
+            isReady: () => boolean;
+            onReady: (fn: (detail: { channels: string[]; file: string }) => void) => () => void;
+            propose: (action: string, input?: Record<string, unknown>) => Promise<unknown>;
+          };
+        }
+      ).scionApp;
+
+      expect(api.isReady()).toBe(false);
+
+      const cbCalls: Array<{ detail: { channels: string[]; file: string }; wasReady: boolean }> =
+        [];
+      const unsubCalls: unknown[] = [];
+
+      // Listener that throws must not block other listeners or the DOM event.
+      api.onReady(() => {
+        throw new Error('listener boom');
+      });
+      api.onReady((detail) => {
+        cbCalls.push({ detail, wasReady: api.isReady() });
+      });
+      const unsub = api.onReady((detail) => {
+        unsubCalls.push(detail);
+      });
+      unsub();
+
+      // Simulate parent Shell bootstrap handshake.
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: APP_BOOTSTRAP_TYPE,
+            mountId: 'mount-helper-test',
+            generation: 1,
+            theme: 'light',
+            tokens: { '--scion-surface': '#ffffff' },
+            channels: ['app', 'review'],
+          },
+          ports: [channel.port2],
+        })
+      );
+      await flushPort();
+
+      expect(api.isReady()).toBe(true);
+      expect(cbCalls).toHaveLength(1);
+      expect(cbCalls[0].wasReady).toBe(true);
+      expect(cbCalls[0].detail.channels).toEqual(['app', 'review']);
+      expect(unsubCalls).toHaveLength(0);
+
+      expect(readyEvents).toHaveLength(1);
+      expect(readyEvents[0].wasReady).toBe(true);
+      expect(readyEvents[0].detail.channels).toEqual(['app', 'review']);
+
+      // Late subscriber fires immediately with ready detail.
+      const lateCalls: Array<{ channels: string[]; file: string }> = [];
+      api.onReady((detail) => {
+        lateCalls.push(detail);
+      });
+      expect(lateCalls).toHaveLength(1);
+      expect(lateCalls[0].channels).toEqual(['app', 'review']);
+
+      // Zero-input propose omits input and sends {}.
+      void api.propose('get_state');
+      await flushPort();
+      const proposeMsg = portMessages.find((m) => (m as { type?: string }).type === 'propose') as
+        | { payload?: { action?: string; input?: Record<string, unknown> } }
+        | undefined;
+      expect(proposeMsg?.payload).toEqual({ action: 'get_state', input: {} });
+    } finally {
+      window.removeEventListener('scion:app-ready', onDomReady);
+      channel.port1.close();
+      channel.port2.close();
+      if (prevScionApp === undefined) {
+        delete (window as unknown as Record<string, unknown>).scionApp;
+      } else {
+        (window as unknown as Record<string, unknown>).scionApp = prevScionApp;
+      }
+    }
   });
 });

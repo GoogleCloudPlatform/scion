@@ -516,6 +516,12 @@ func TestPlatformSkillsFS_ScionArtifactsInteractiveApp(t *testing.T) {
 		"`completed`",
 		"**No `\"result\"` payload is sent to the iframe**",
 		"32 KiB",
+		"window.scionApp.onReady(fn)",
+		"scion:app-ready",
+		"scion artifact app respond",
+		`{"result":`,
+		`{"error":"cannot_answer"}`,
+		"--error cannot_answer",
 	} {
 		if !strings.Contains(refContent, want) {
 			t.Errorf("embedded scion-artifacts/references/interactive-app.md missing required protocol documentation %q", want)

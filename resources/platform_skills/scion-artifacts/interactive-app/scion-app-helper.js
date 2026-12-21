@@ -26,6 +26,8 @@
   var activeGeneration = 0;
   var offeredChannels = [];
   var readySent = false;
+  var readyListeners = [];
+  var lastReadyDetail = null;
   var reviewEnabled = false;
   var reviewArmed = false;
   var correlationSeq = 0;
@@ -314,6 +316,49 @@
     true
   );
 
+  function cloneReadyDetail() {
+    if (!lastReadyDetail) return null;
+    return {
+      channels: lastReadyDetail.channels.slice(),
+      file: lastReadyDetail.file
+    };
+  }
+
+  function dispatchReadyEvent(detail) {
+    try {
+      if (typeof window.dispatchEvent !== "function") return;
+      var ev;
+      if (typeof CustomEvent === "function") {
+        ev = new CustomEvent("scion:app-ready", { detail: detail });
+      } else if (document && typeof document.createEvent === "function") {
+        ev = document.createEvent("CustomEvent");
+        ev.initCustomEvent("scion:app-ready", false, false, detail);
+      }
+      if (ev) {
+        window.dispatchEvent(ev);
+      }
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function notifyReady(detail) {
+    lastReadyDetail = {
+      channels: detail.channels.slice(),
+      file: detail.file
+    };
+    var listeners = readyListeners.slice();
+    readyListeners = [];
+    for (var i = 0; i < listeners.length; i++) {
+      try {
+        listeners[i](cloneReadyDetail());
+      } catch (_err) {
+        // isolate listener errors
+      }
+    }
+    dispatchReadyEvent(cloneReadyDetail());
+  }
+
   window.addEventListener("message", function (e) {
     var data = e && e.data;
     if (!data || typeof data !== "object" || data.type !== APP_BOOTSTRAP_TYPE) return;
@@ -350,16 +395,39 @@
     if (offeredChannels.indexOf("app") !== -1) supported.push("app");
     if (offeredChannels.indexOf("review") !== -1) supported.push("review");
 
-    readySent = true;
-    postApp("ready", "frame:ready", {
+    var readyPayload = {
       channels: supported,
       file: currentFileName()
-    });
+    };
+
+    readySent = true;
+    postApp("ready", "frame:ready", readyPayload);
+    notifyReady(readyPayload);
   });
 
   window.scionApp = {
     isReady: function () {
       return Boolean(activePort && readySent);
+    },
+    onReady: function (fn) {
+      if (typeof fn !== "function") {
+        return function () {};
+      }
+      if (activePort && readySent) {
+        try {
+          fn(cloneReadyDetail());
+        } catch (_err) {
+          // isolate listener errors
+        }
+        return function () {};
+      }
+      readyListeners.push(fn);
+      return function () {
+        var idx = readyListeners.indexOf(fn);
+        if (idx !== -1) {
+          readyListeners.splice(idx, 1);
+        }
+      };
     },
     isReviewArmed: function () {
       return Boolean(reviewEnabled && reviewArmed);

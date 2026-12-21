@@ -110,6 +110,14 @@ export class ScionAppConfirmDialog extends LitElement {
         white-space: pre-wrap;
         word-break: break-word;
       }
+      .field-empty {
+        padding: 0.5rem 0.75rem;
+        border-radius: var(--scion-radius);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text-muted);
+        font-size: 0.8125rem;
+      }
       .privacy-note {
         display: flex;
         align-items: flex-start;
@@ -276,18 +284,30 @@ export class ScionAppConfirmDialog extends LitElement {
                   <span class="dest-value" data-confirm-action>${p.action.label}</span>
                 </div>
                 <div class="fields-heading" id="app-confirm-fields-heading">Input fields</div>
-                <dl
-                  class="field-list"
-                  aria-labelledby="app-confirm-fields-heading"
-                  data-confirm-fields
-                >
-                  ${entries.map(
-                    ([k, v]) => html`
-                      <dt>${k}</dt>
-                      <dd>${String(v)}</dd>
+                ${entries.length > 0
+                  ? html`
+                      <dl
+                        class="field-list"
+                        aria-labelledby="app-confirm-fields-heading"
+                        data-confirm-fields
+                      >
+                        ${entries.map(
+                          ([k, v]) => html`
+                            <dt>${k}</dt>
+                            <dd>${String(v)}</dd>
+                          `
+                        )}
+                      </dl>
                     `
-                  )}
-                </dl>
+                  : html`
+                      <div
+                        class="field-empty"
+                        aria-labelledby="app-confirm-fields-heading"
+                        data-confirm-fields
+                      >
+                        No input fields
+                      </div>
+                    `}
                 ${this.errorMessage
                   ? html`
                       <div class="error-box" role="alert" data-confirm-error>

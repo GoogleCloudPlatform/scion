@@ -142,7 +142,7 @@ export function validateAndNormalizeAppInput(
   action: AppActionContract,
   rawInput: unknown
 ): { ok: true; normalized: Record<string, AppScalarValue> } | { ok: false; reason: string } {
-  if (!isPlainRecord(rawInput)) {
+  if (!isPlainRecord(rawInput) || !isPlainRecord(action.input)) {
     return { ok: false, reason: 'invalid_input' };
   }
   const schemaKeys = Object.keys(action.input).sort();
