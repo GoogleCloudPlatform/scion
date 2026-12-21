@@ -45,7 +45,7 @@ const (
 
 	maxAdminVoiceBodyBytes = 16 * 1024
 
-	invalidVoiceSecretMsg = "Invalid provider API key: must be 1-4096 printable ASCII characters with no whitespace or control characters"
+	invalidVoiceSecretMsg = "invalid provider API key: must be 1-4096 printable ASCII characters with no whitespace or control characters"
 )
 
 // ValidateVoiceProviderSecret validates a write-only voice provider API key.
