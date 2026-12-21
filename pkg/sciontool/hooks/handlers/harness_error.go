@@ -43,15 +43,52 @@ func isTurnEndError(event *hooks.Event) bool {
 	case hooks.EventAgentError:
 		return true
 	case hooks.EventAgentEnd:
-		return strings.TrimSpace(event.Data.Error) != ""
+		return strings.TrimSpace(event.Data.Error) != "" || isAntigravityErrorStop(event)
 	}
 	return false
+}
+
+// antigravityTerminationError is the Antigravity Stop.terminationReason that
+// reports a failed turn.
+const antigravityTerminationError = "ERROR"
+
+// isAntigravityErrorStop reports whether event is an Antigravity Stop whose
+// terminationReason is ERROR, whether or not it carries error text.
+func isAntigravityErrorStop(event *hooks.Event) bool {
+	return event.Dialect == "antigravity" && event.Name == hooks.EventAgentEnd &&
+		event.Data.Reason == antigravityTerminationError
+}
+
+// antigravityStopMessage returns a concise detail.message for an Antigravity
+// Stop that ended for a reason other than a normal finish, or "" for a
+// normal (or unknown) reason.
+func antigravityStopMessage(event *hooks.Event) string {
+	if event.Dialect != "antigravity" || event.Name != hooks.EventAgentEnd {
+		return ""
+	}
+	switch event.Data.Reason {
+	case "MAX_TOKEN_BUDGET_EXCEEDED":
+		return "Stopped: token budget exceeded"
+	case "MAX_INVOCATIONS":
+		return "Stopped: max invocations reached"
+	case "MAX_FORCED_INVOCATIONS":
+		return "Stopped: max forced invocations reached"
+	case "USER_CANCELED":
+		return "Stopped: canceled by user"
+	case "TERMINAL_CUSTOM_HOOK":
+		return "Stopped: terminated by hook"
+	}
+	return ""
 }
 
 // harnessErrorReason returns the harness_error reason for a turn-end error
 // event, in the form "<source>: <text>".
 func harnessErrorReason(event *hooks.Event) string {
-	return formatHarnessErrorReason(harnessErrorSourceModelAPI, event.Data.Error)
+	text := event.Data.Error
+	if strings.TrimSpace(text) == "" && isAntigravityErrorStop(event) {
+		text = "execution terminated with ERROR"
+	}
+	return formatHarnessErrorReason(harnessErrorSourceModelAPI, text)
 }
 
 // isHarnessFailureActivity reports whether a is a live-harness failure

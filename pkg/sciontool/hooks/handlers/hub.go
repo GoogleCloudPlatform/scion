@@ -86,6 +86,31 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 	// only: outcome and elapsed_ms, never the request body.
 	callStart := time.Now()
 
+	// A sub-agent's stop and an Antigravity sub-agent's passive events never
+	// change the parent's status. The Hub reports working only when the
+	// StatusHandler, which ran first, released the last owner of a
+	// sub-agent-held wait.
+	if isSubagentStop(event) || isPassiveAntigravitySubagentEvent(event) {
+		switch event.Name {
+		case hooks.EventModelStart, hooks.EventModelEnd:
+			return nil
+		}
+		if !isLocalSubagentEndRelease() {
+			return nil
+		}
+		log.Debug("Hub: Reporting working (sub-agent wait released)")
+		as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWorking}
+		err := h.client.UpdateStatus(ctx, hub.StatusUpdate{
+			Activity: state.ActivityWorking,
+			Status:   as.DisplayStatus(),
+			Message:  "Ready",
+		})
+		if err != nil {
+			slog.Error("hub status update failed", "event", event.Name, "elapsed_ms", time.Since(callStart).Milliseconds(), "error", err)
+		}
+		return nil
+	}
+
 	// A codex or claude sub-agent's new-work or tool-start event must not
 	// clear a status the parent agent holds. The StatusHandler runs first in
 	// the same hook process and keeps a held status locally; the Hub follows
@@ -150,8 +175,11 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		})
 
 	case hooks.EventModelStart:
-		// Model start - report thinking, but respect sticky activity
-		if h.isLocalActivitySticky() {
+		// Model start - report thinking, but respect sticky activity. An
+		// Antigravity turn-start PreInvocation is new work: the
+		// StatusHandler already cleared the sticky state, so it always
+		// reports thinking.
+		if !IsTurnStartModelStart(event) && h.isLocalActivitySticky() {
 			log.Debug("Hub: Skipping thinking (local activity is sticky)")
 			return nil
 		}
@@ -254,6 +282,17 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		// replaced locally on tool-end/agent-end; this mirrors that result.
 		activity := state.ActivityWorking
 		message := "Ready"
+		// An Antigravity PostInvocation mid-turn leaves thinking/executing
+		// in place locally; the Hub follows rather than flashing working.
+		// The turn's Stop reports the end-of-turn working.
+		if event.Name == hooks.EventModelEnd && event.Dialect == "antigravity" &&
+			isMidTurnActivity(readLocalActivity()) {
+			log.Debug("Hub: Skipping working (model-end mid-turn)")
+			return nil
+		}
+		if m := antigravityStopMessage(event); m != "" {
+			message = m
+		}
 		if event.Name == hooks.EventToolEnd && !isSubagentEvent(event) {
 			activity = state.ActivityThinking
 			message = "Processing"

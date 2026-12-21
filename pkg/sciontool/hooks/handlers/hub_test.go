@@ -1092,7 +1092,6 @@ func TestHubHandler_AntigravitySubagentIsolation(t *testing.T) {
 			{"PreInvocation", "thinking"},
 			{"PreToolUse", "executing"},
 			{"PostToolUse", "thinking"},
-			{"PostInvocation", "working"},
 			{"Stop", "working"},
 		}
 		for _, tc := range steps {
@@ -1105,4 +1104,93 @@ func TestHubHandler_AntigravitySubagentIsolation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestHubHandler_AntigravityPostInvocationNoReadyFlash(t *testing.T) {
+	post := func(t *testing.T) *hooks.Event {
+		return antigravityEvent(t, "PostInvocation", antigravityRootConvID, antigravityRootConvID, nil)
+	}
+	for _, mid := range []string{"thinking", "executing"} {
+		t.Run("mid-turn "+mid+" is kept", func(t *testing.T) {
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, mid)
+			got, info := parentHeldStep(t, sh, hh, sent, post(t))
+			if len(got) != 0 {
+				t.Errorf("PostInvocation sent hub updates %v, want none", got)
+			}
+			if info["activity"] != mid {
+				t.Errorf("activity = %v, want %s", info["activity"], mid)
+			}
+		})
+	}
+	t.Run("clears harness_error to working", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "harness_error")
+		got, info := parentHeldStep(t, sh, hh, sent, post(t))
+		if len(got) != 1 || got[0] != "working" || info["activity"] != "working" {
+			t.Errorf("got %v / %v, want [working] / working", got, info["activity"])
+		}
+	})
+	t.Run("Stop owns the end-of-turn working", func(t *testing.T) {
+		sh, hh, sent := claudeHubSetup(t)
+		parentHeldHold(t, sh, "thinking")
+		parentHeldStep(t, sh, hh, sent, post(t))
+		got, _ := parentHeldStep(t, sh, hh, sent, antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, nil))
+		if len(got) != 1 || got[0] != "working" {
+			t.Errorf("Stop hub updates = %v, want [working]", got)
+		}
+	})
+	t.Run("other harnesses' model-end still reports working", func(t *testing.T) {
+		for _, dialect := range []string{"claude", "codex", "gemini"} {
+			sh, hh, sent := claudeHubSetup(t)
+			parentHeldHold(t, sh, "thinking")
+			ev := &hooks.Event{Name: hooks.EventModelEnd, Dialect: dialect, Data: hooks.EventData{SessionID: "s"}}
+			got, info := parentHeldStep(t, sh, hh, sent, ev)
+			if len(got) != 1 || got[0] != "working" || info["activity"] != "working" {
+				t.Errorf("%s model-end = %v / %v, want [working] / working", dialect, got, info["activity"])
+			}
+		}
+	})
+}
+
+func TestHubHandler_AntigravityStopReason(t *testing.T) {
+	stop := func(t *testing.T, reason string) *hooks.Event {
+		return antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{"terminationReason": reason})
+	}
+	for reason, want := range map[string]string{
+		"MAX_TOKEN_BUDGET_EXCEEDED": "Stopped: token budget exceeded",
+		"MAX_INVOCATIONS":           "Stopped: max invocations reached",
+		"MAX_FORCED_INVOCATIONS":    "Stopped: max forced invocations reached",
+		"USER_CANCELED":             "Stopped: canceled by user",
+		"TERMINAL_CUSTOM_HOOK":      "Stopped: terminated by hook",
+		"NO_TOOL_CALL":              "",
+	} {
+		if got := antigravityStopMessage(stop(t, reason)); got != want {
+			t.Errorf("antigravityStopMessage(%s) = %q, want %q", reason, got, want)
+		}
+	}
+	// Other dialects never get an Antigravity stop message.
+	if got := antigravityStopMessage(&hooks.Event{Name: hooks.EventAgentEnd, Dialect: "claude", Data: hooks.EventData{Reason: "USER_CANCELED"}}); got != "" {
+		t.Errorf("claude stop message = %q, want empty", got)
+	}
+
+	// A non-normal reason replaces the generic "Ready"; a normal one keeps it.
+	for reason, want := range map[string]string{
+		"USER_CANCELED": "Stopped: canceled by user",
+		"NO_TOOL_CALL":  "Ready",
+	} {
+		sh, hh, reports := hubRecorderSetup(t)
+		parentHeldHold(t, sh, "thinking")
+		ev := stop(t, reason)
+		if err := sh.Handle(ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := hh.Handle(ev); err != nil {
+			t.Fatal(err)
+		}
+		got := reports()
+		if len(got) != 1 || got[0].Activity != "working" || got[0].Message != want {
+			t.Errorf("%s hub reports = %+v, want one working %q", reason, got, want)
+		}
+	}
 }

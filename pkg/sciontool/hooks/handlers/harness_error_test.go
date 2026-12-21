@@ -505,3 +505,38 @@ func TestStatusHandler_DegenerateOutputStickyPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityErrorStopWithoutErrorText(t *testing.T) {
+	stop := func(t *testing.T, reason, errText string) *hooks.Event {
+		return antigravityEvent(t, "Stop", antigravityRootConvID, antigravityRootConvID, map[string]interface{}{
+			"terminationReason": reason, "error": errText,
+		})
+	}
+	t.Run("reason ERROR with no text is harness_error", func(t *testing.T) {
+		h := newTempStatusHandler(t)
+		writeAgentInfoJSON(t, h, `{"phase":"running","activity":"thinking"}`)
+		ev := stop(t, "ERROR", "")
+		assert.True(t, isTurnEndError(ev))
+		require.NoError(t, h.Handle(ev))
+		info := readAgentInfoMap(t, h.StatusPath)
+		assert.Equal(t, "harness_error", info["activity"])
+		assert.Equal(t, "model API: execution terminated with ERROR", detailMessage(info))
+	})
+	t.Run("error text wins over the fallback", func(t *testing.T) {
+		h := newTempStatusHandler(t)
+		writeAgentInfoJSON(t, h, `{"phase":"running","activity":"thinking"}`)
+		require.NoError(t, h.Handle(stop(t, "ERROR", "FAILED_PRECONDITION")))
+		assert.Equal(t, "model API: FAILED_PRECONDITION", detailMessage(readAgentInfoMap(t, h.StatusPath)))
+	})
+	t.Run("non-error reasons and other dialects are not errors", func(t *testing.T) {
+		for _, reason := range []string{"NO_TOOL_CALL", "USER_CANCELED", "MAX_INVOCATIONS"} {
+			assert.False(t, isTurnEndError(stop(t, reason, "")), reason)
+		}
+		ev := &hooks.Event{Name: hooks.EventAgentEnd, Dialect: "claude", Data: hooks.EventData{Reason: "ERROR"}}
+		assert.False(t, isTurnEndError(ev))
+	})
+	t.Run("sub-agent ERROR stop is not the parent's", func(t *testing.T) {
+		sub := antigravityEvent(t, "Stop", antigravitySubConvID, antigravityRootConvID, map[string]interface{}{"terminationReason": "ERROR"})
+		assert.False(t, isTurnEndError(sub))
+	})
+}

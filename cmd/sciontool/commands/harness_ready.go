@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
@@ -302,26 +303,7 @@ func isCompactSessionStart(ev *hooks.Event) bool {
 }
 
 func isContinuationModelStart(ev *hooks.Event) bool {
-	if ev == nil || ev.Data.Raw == nil {
-		return false
-	}
-	v, ok := ev.Data.Raw["invocationNum"]
-	if !ok || v == nil {
-		return false
-	}
-	switch n := v.(type) {
-	case float64:
-		return n >= 1
-	case int:
-		return n >= 1
-	case int64:
-		return n >= 1
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return i >= 1
-		}
-	}
-	return false
+	return handlers.IsContinuationModelStart(ev)
 }
 
 // writeFileAtomicNoFollow writes data to path by creating a temp file with a
