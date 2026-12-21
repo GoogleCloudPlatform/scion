@@ -1165,6 +1165,9 @@ export class ScionPageProjectDetail extends LitElement {
       }
 
       .agent-card {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
         background: var(--scion-surface, #ffffff);
         border: 1px solid var(--scion-border, #e2e8f0);
         border-radius: var(--scion-radius-lg, 0.75rem);
@@ -1172,7 +1175,10 @@ export class ScionPageProjectDetail extends LitElement {
         transition: all var(--scion-transition-fast, 150ms ease);
         text-decoration: none;
         color: inherit;
-        display: block;
+      }
+
+      .agent-card > :nth-last-child(2) {
+        margin-bottom: 1rem;
       }
 
       .agent-card:hover {
@@ -1272,7 +1278,7 @@ export class ScionPageProjectDetail extends LitElement {
       }
 
       .agent-actions {
-        margin-top: 1rem;
+        margin-top: auto;
         padding-top: 1rem;
         border-top: 1px solid var(--scion-border, #e2e8f0);
       }

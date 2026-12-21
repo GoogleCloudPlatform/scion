@@ -217,4 +217,31 @@ describe('scion-page-project-detail agent badges', () => {
     expect(status.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(meta.closest('.agent-header')).toBeNull();
   });
+
+  it('grid: bottom-aligns .agent-actions in a flex-column .agent-card without extra wrapper DOM (ptone/scion#12430)', async () => {
+    localStorage.setItem('scion-view-project-agents', 'grid');
+    element = await createComponent();
+
+    const card = element.shadowRoot!.querySelector('.agent-card')!;
+    expect(card).not.toBeNull();
+    const directChildren = Array.from(card.children);
+    expect(directChildren.map((c) => c.classList[0])).toEqual([
+      'agent-header',
+      'agent-meta',
+      'agent-actions',
+    ]);
+    expect(card.querySelector('.agent-card-body')).toBeNull();
+
+    const ctor = element.constructor as unknown as { styles: Array<{ cssText?: string }> };
+    const cssText = ctor.styles.map((s) => s.cssText ?? '').join('\n');
+    expect(cssText).toMatch(
+      /\.agent-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*min-width:\s*0;/s
+    );
+    expect(cssText).toMatch(
+      /\.agent-card\s*>\s*:nth-last-child\(2\)\s*\{[^}]*margin-bottom:\s*1rem;/s
+    );
+    expect(cssText).toMatch(
+      /\.agent-actions\s*\{[^}]*margin-top:\s*auto;[^}]*border-top:\s*1px solid/s
+    );
+  });
 });
