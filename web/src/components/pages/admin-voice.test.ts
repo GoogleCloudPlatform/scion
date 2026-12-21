@@ -38,15 +38,18 @@ const SAMPLE_VOICE_PAYLOAD = {
   default_gemini_endpoint:
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
   custom_endpoint_operator_only: true,
+  credential_status: 'missing',
+  credential_configured: false,
+  system_secret_configured: false,
+  gemini_credential_source: 'unconfigured',
   gemini_credential_ref: '',
   effective_gemini_credential_ref: '',
-  gemini_credential_source: 'unconfigured',
-  credential_configured: false,
+  credential_config_revision: 'rev-3:unconfigured:cv-0',
   experiment_enabled: false,
   revision: 3,
   restart_required: false,
   startup_only_notes: [
-    'Hub-managed Voice settings saved here take effect live.',
+    'Hub-managed Voice settings and API keys saved here take effect live.',
     'Deploy-time env vars require a Hub restart.',
   ],
 };
@@ -71,6 +74,8 @@ describe('scion-page-admin-voice', () => {
   beforeEach(() => {
     delete window.__SCION_FEATURES__;
     resetServerFlagStateForTests();
+    localStorage.clear();
+    sessionStorage.clear();
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -80,9 +85,11 @@ describe('scion-page-admin-voice', () => {
     vi.unstubAllGlobals();
   });
 
-  async function mountLoaded(): Promise<ScionPageAdminVoice> {
+  async function mountLoaded(
+    voiceOverride: Partial<typeof SAMPLE_VOICE_PAYLOAD> = {}
+  ): Promise<ScionPageAdminVoice> {
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_VOICE_PAYLOAD), {
+      new Response(JSON.stringify({ ...SAMPLE_VOICE_PAYLOAD, ...voiceOverride }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -101,8 +108,12 @@ describe('scion-page-admin-voice', () => {
     return el;
   }
 
-  it('renders closed provider allowlist (no simulator), effective sources, and operator-only endpoint', async () => {
+  it('renders closed provider allowlist, Missing status, masked write-only input, and makes zero outbound provider calls', async () => {
     await mountLoaded();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/admin/voice');
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/admin/experiments');
 
     const options = Array.from(el.shadowRoot?.querySelectorAll('sl-option') ?? []).map((o) =>
       o.getAttribute('value')
@@ -110,10 +121,44 @@ describe('scion-page-admin-voice', () => {
     expect(options).toEqual(['', 'gemini']);
     expect(options).not.toContain('simulator');
 
-    const text = el.shadowRoot?.textContent ?? '';
-    expect(text).toContain('generativelanguage.googleapis.com');
-    expect(text).toContain('source: default');
-    expect(text).toContain('Credential not configured');
+    const statusBadge = el.shadowRoot?.querySelector('[data-credential-status-badge]');
+    expect(statusBadge?.textContent?.trim()).toBe('Missing');
+    const sourceBadge = el.shadowRoot?.querySelector('[data-credential-source-badge]');
+    expect(sourceBadge?.textContent?.trim()).toBe('Source: None');
+
+    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as HTMLElement & {
+      value: string;
+    };
+    expect(keyInput).toBeTruthy();
+    expect(keyInput.getAttribute('type')).toBe('password');
+    expect(keyInput.getAttribute('autocomplete')).toBe('new-password');
+    expect(keyInput.getAttribute('data-1p-ignore')).toBe('true');
+    expect(keyInput.getAttribute('data-lpignore')).toBe('true');
+    expect(keyInput.value).toBe('');
+
+    // Clear API key button hidden when no system secret exists.
+    expect(el.shadowRoot?.querySelector('[data-action="clear-voice-api-key"]')).toBeNull();
+  });
+
+  it('renders legacy hub_secret and environment sources cleanly', async () => {
+    await mountLoaded({
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: false,
+      gemini_credential_source: 'hub_secret',
+      gemini_credential_ref: 'LEGACY_VOICE_KEY',
+      effective_gemini_credential_ref: 'LEGACY_VOICE_KEY',
+    });
+
+    expect(
+      el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
+    ).toBe('Configured');
+    expect(
+      el.shadowRoot?.querySelector('[data-credential-source-badge]')?.textContent?.trim()
+    ).toBe('Source: Legacy Hub secret (LEGACY_VOICE_KEY)');
+    expect((el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ')).toContain(
+      'without modifying or deleting the legacy shared secret'
+    );
   });
 
   it('toggles hub.voice_mode via /api/v1/admin/experiments and syncs client feature flags', async () => {
@@ -163,7 +208,7 @@ describe('scion-page-admin-voice', () => {
     }
   });
 
-  it('saves provider config via PUT /api/v1/admin/voice with expected_revision and credential ref only', async () => {
+  it('sets first-time API key directly, clears input immediately on submit, and never writes client storage', async () => {
     await mountLoaded();
 
     const sel = el.shadowRoot?.querySelector('sl-select') as unknown as {
@@ -173,16 +218,13 @@ describe('scion-page-admin-voice', () => {
     sel.value = 'gemini';
     sel.dispatchEvent(new Event('sl-change'));
 
-    const inputs = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-input') ?? []
-    ) as unknown as Array<{
+    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
       value: string;
       dispatchEvent: (e: Event) => boolean;
-    }>;
-    inputs[0].value = 'gemini-4-live';
-    inputs[0].dispatchEvent(new Event('sl-input'));
-    inputs[1].value = 'HUB_VOICE_GEMINI_KEY';
-    inputs[1].dispatchEvent(new Event('sl-input'));
+    };
+    const secretVal = 'AIzaSyTestFirstTimeKey_12345';
+    keyInput.value = secretVal;
+    keyInput.dispatchEvent(new Event('sl-input'));
 
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -191,35 +233,250 @@ describe('scion-page-admin-voice', () => {
           provider: 'gemini',
           effective_provider: 'gemini',
           provider_source: 'database',
-          gemini_model: 'gemini-4-live',
-          gemini_model_source: 'database',
-          gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
-          effective_gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
-          gemini_credential_source: 'hub_secret',
+          credential_status: 'configured',
           credential_configured: true,
+          system_secret_configured: true,
+          gemini_credential_source: 'system_secret',
           revision: 4,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
 
-    const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
-      b.textContent?.includes('Save provider settings')
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
     ) as HTMLElement;
     saveBtn.click();
 
+    await el.updateComplete;
+    // Input cleared immediately upon submit.
+    expect(keyInput.value).toBe('');
+
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.textContent).toContain('Credential resolved');
+      expect(
+        el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
+      ).toBe('Configured');
     });
+
     const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(url).toBe('/api/v1/admin/voice');
     expect(init.method).toBe('PUT');
     expect(JSON.parse(init.body as string)).toEqual({
       provider: 'gemini',
-      gemini_model: 'gemini-4-live',
-      gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
+      gemini_model: '',
+      gemini_api_key: secretVal,
       expected_revision: 3,
     });
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    expect(el.shadowRoot?.textContent).not.toContain(secretVal);
+  });
+
+  it('omits gemini_api_key on blank save when already configured and clears input on failed submit', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: true,
+      gemini_credential_source: 'system_secret',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          provider: 'gemini',
+          effective_provider: 'gemini',
+          provider_source: 'database',
+          credential_status: 'configured',
+          credential_configured: true,
+          system_secret_configured: true,
+          gemini_credential_source: 'system_secret',
+          revision: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(sent).not.toHaveProperty('gemini_api_key');
+    expect(sent).not.toHaveProperty('confirm_secret_change');
+  });
+
+  it('opens confirmation dialog before replacing an existing API key and sends confirm_secret_change=true', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: true,
+      gemini_credential_source: 'system_secret',
+    });
+
+    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    const replacement = 'AIzaSyReplacementSecret_9999';
+    keyInput.value = replacement;
+    keyInput.dispatchEvent(new Event('sl-input'));
+
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await el.updateComplete;
+    // Input cleared immediately and replace dialog opened without sending PUT yet.
+    expect(keyInput.value).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const replaceDialog = el.shadowRoot?.querySelector('[data-confirm-replace-dialog]');
+    expect(replaceDialog?.hasAttribute('open')).toBe(true);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'internal_error', message: 'Backend failed' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const confirmBtn = el.shadowRoot?.querySelector(
+      '[data-action="confirm-replace-key"]'
+    ) as HTMLElement;
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('Backend failed');
+    });
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      provider: 'gemini',
+      gemini_model: '',
+      gemini_api_key: replacement,
+      confirm_secret_change: true,
+      expected_revision: 3,
+    });
+    expect(keyInput.value).toBe('');
+  });
+
+  it('opens confirmation dialog before clearing API key and sends clear_gemini_api_key + confirm_secret_change', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: true,
+      gemini_credential_source: 'system_secret',
+    });
+
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-action="clear-voice-api-key"]'
+    ) as HTMLElement;
+    expect(clearBtn).toBeTruthy();
+    clearBtn.click();
+
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-confirm-clear-dialog]')?.hasAttribute('open')).toBe(
+      true
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          provider: 'gemini',
+          effective_provider: 'gemini',
+          provider_source: 'database',
+          credential_status: 'missing',
+          credential_configured: false,
+          system_secret_configured: false,
+          gemini_credential_source: 'unconfigured',
+          revision: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const confirmClear = el.shadowRoot?.querySelector(
+      '[data-action="confirm-clear-key"]'
+    ) as HTMLElement;
+    confirmClear.click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
+      ).toBe('Missing');
+    });
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      provider: 'gemini',
+      gemini_model: '',
+      clear_gemini_api_key: true,
+      confirm_secret_change: true,
+      expected_revision: 3,
+    });
+  });
+
+  it('opens confirmation dialog for Reset to defaults warning that system API key remains intact', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: true,
+      gemini_credential_source: 'system_secret',
+    });
+
+    const resetBtn = el.shadowRoot?.querySelector(
+      '[data-action="reset-voice-config"]'
+    ) as HTMLElement;
+    resetBtn.click();
+
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-reset-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain('remains intact');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          credential_status: 'configured',
+          credential_configured: true,
+          system_secret_configured: true,
+          gemini_credential_source: 'system_secret',
+          revision: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const confirmReset = el.shadowRoot?.querySelector(
+      '[data-action="confirm-reset-config"]'
+    ) as HTMLElement;
+    confirmReset.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(url).toBe('/api/v1/admin/voice');
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body as string)).toEqual({ expected_revision: 3 });
   });
 
   it('renders read-only view when voice GET succeeds (200) and experiments GET returns 403', async () => {

@@ -103,7 +103,7 @@ func withoutSystemOneReservedSecrets(metas []secret.SecretMeta) []secret.SecretM
 	}
 	out := make([]secret.SecretMeta, 0, len(metas))
 	for _, m := range metas {
-		if isSystemOneReservedSecretKey(m.Name) {
+		if isSystemOneReservedSecretKey(m.Name) || isVoiceReservedSecretKey(m.Name) {
 			continue
 		}
 		out = append(out, m)
@@ -514,7 +514,7 @@ func isHubInfrastructureSecretKey(key string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if isWebhookEndpointReservedSecretKey(trimmed) || isJiraReservedSecretKey(trimmed) {
+	if isWebhookEndpointReservedSecretKey(trimmed) || isJiraReservedSecretKey(trimmed) || isVoiceReservedSecretKey(trimmed) {
 		return true
 	}
 	switch strings.ToLower(trimmed) {

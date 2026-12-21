@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -103,7 +105,7 @@ func TestAdminVoiceSettings_AuthorizationAndSecurity(t *testing.T) {
 	assert.False(t, got.CredentialConfigured)
 	assert.True(t, got.CustomEndpointOperatorOnly)
 
-	// PUT rejects simulator, raw api_key, and arbitrary endpoint_url.
+	// PUT rejects simulator, raw api_key, legacy gemini_credential_ref, and arbitrary endpoint_url.
 	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
 		"provider":          "simulator",
 		"expected_revision": got.Revision,
@@ -117,49 +119,66 @@ func TestAdminVoiceSettings_AuthorizationAndSecurity(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
-	// Valid PUT succeeds.
 	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
 		"provider":              "gemini",
-		"gemini_model":          "gemini-4-live",
 		"gemini_credential_ref": "VOICE_GEMINI_KEY",
 		"expected_revision":     got.Revision,
 	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Valid PUT with write-only gemini_api_key succeeds and never echoes the key.
+	const canaryKey = "AIzaSyHubAdminWriteOnlyCanaryKey_9999"
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":          "gemini",
+		"gemini_model":      "gemini-4-live",
+		"gemini_api_key":    canaryKey,
+		"expected_revision": got.Revision,
+	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), canaryKey)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, "gemini", got.EffectiveProvider)
 	assert.Equal(t, "database", got.ProviderSource)
-	assert.Equal(t, "VOICE_GEMINI_KEY", got.EffectiveCredentialRef)
-	assert.Equal(t, "hub_secret", got.GeminiCredentialSource)
+	assert.Equal(t, "configured", got.CredentialStatus)
+	assert.True(t, got.CredentialConfigured)
+	assert.True(t, got.SystemSecretConfigured)
+	assert.Equal(t, "system_secret", got.GeminiCredentialSource)
+	assert.Equal(t, "", got.EffectiveCredentialRef)
+	assert.Contains(t, got.CredentialConfigRevision, "system_secret:cv-1")
 
-	// /api/v1/settings/public never leaks voice provider config or credential refs.
+	// /api/v1/settings/public never leaks voice provider config or secrets.
 	pubRec := doRequestNoAuth(t, srv, http.MethodGet, "/api/v1/settings/public", nil)
 	require.Equal(t, http.StatusOK, pubRec.Code)
-	assert.NotContains(t, pubRec.Body.String(), "VOICE_GEMINI_KEY")
+	assert.NotContains(t, pubRec.Body.String(), canaryKey)
 	assert.NotContains(t, pubRec.Body.String(), "voice_mode")
 	assert.NotContains(t, pubRec.Body.String(), "gemini_credential_ref")
 
-	// DELETE resets to defaults.
+	// DELETE resets provider/model to defaults while preserving the system-owned secret.
 	rec = doRequestAsUser(t, srv, admin, http.MethodDelete, voiceAdminPath, map[string]any{
 		"expected_revision": got.Revision,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, "", got.Provider)
-	assert.Equal(t, "", got.GeminiCredentialRef)
+	assert.Equal(t, "", got.GeminiModel)
+	assert.True(t, got.SystemSecretConfigured, "DELETE reset must leave system-owned secret intact")
 }
 
 func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
+	t.Setenv(gemini.DefaultCredentialEnvVar, "env-fallback-key-value")
 	ctx := context.Background()
 	srv, s, admin, _ := voiceAdminTestServer(t)
 
-	const secretVal = "super-secret-gemini-api-key-value-12345"
+	const legacyVal = "legacy-shared-hub-secret-value-12345"
+	const systemVal = "system-owned-voice-secret-value-67890"
+	const rotatedVal = "system-owned-voice-secret-rotated-999"
 
-	setSec := func(name, secType, scope, scopeID string) {
+	setSec := func(name, val, secType, scope, scopeID string) {
 		t.Helper()
 		if srv.secretBackend != nil {
 			_, _, err := srv.secretBackend.Set(ctx, &secret.SetSecretInput{
 				Name:          name,
-				Value:         secretVal,
+				Value:         val,
 				SecretType:    secType,
 				Scope:         scope,
 				ScopeID:       scopeID,
@@ -173,7 +192,7 @@ func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
 		require.NoError(t, s.CreateSecret(ctx, &store.Secret{
 			ID:             uuid.NewString(),
 			Key:            name,
-			EncryptedValue: secretVal,
+			EncryptedValue: val,
 			SecretType:     secType,
 			Scope:          scope,
 			ScopeID:        scopeID,
@@ -181,48 +200,111 @@ func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
 	}
 
 	// Put a secret ONLY in ScopeProject: must NOT resolve for Hub Voice.
-	setSec("VOICE_PROJECT_ONLY_KEY", store.SecretTypeEnvironment, store.ScopeProject, "proj-1")
+	setSec("VOICE_PROJECT_ONLY_KEY", legacyVal, store.SecretTypeEnvironment, store.ScopeProject, "proj-1")
 	_, err := resolveVoiceHubSecret(ctx, srv, "VOICE_PROJECT_ONLY_KEY")
 	assert.ErrorIs(t, err, gemini.ErrMissingCredentials)
 
-	// Put a SecretTypeInternal secret in ScopeHub: must be rejected on PUT and resolution.
-	setSec("VOICE_INTERNAL_SECRET", store.SecretTypeInternal, store.ScopeHub, srv.hubID)
-	rec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_credential_ref": "VOICE_INTERNAL_SECRET",
-		"expected_revision":     0,
-	})
-	assert.Equal(t, http.StatusBadRequest, rec.Code, "SecretTypeInternal must be rejected")
+	// Put a SecretTypeInternal secret in ScopeHub: must be rejected by legacy resolveVoiceHubSecret.
+	setSec("VOICE_INTERNAL_SECRET", legacyVal, store.SecretTypeInternal, store.ScopeHub, srv.hubID)
 	_, err = resolveVoiceHubSecret(ctx, srv, "VOICE_INTERNAL_SECRET")
 	assert.ErrorIs(t, err, gemini.ErrMissingCredentials)
 
-	// Infrastructure key must be rejected on PUT and resolution.
-	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_credential_ref": SecretKeyAgentSigningKey,
-		"expected_revision":     0,
-	})
-	assert.Equal(t, http.StatusBadRequest, rec.Code, "Hub infrastructure secret key must be rejected")
+	// Infrastructure key must be rejected by legacy resolveVoiceHubSecret.
 	_, err = resolveVoiceHubSecret(ctx, srv, SecretKeyAgentSigningKey)
 	assert.ErrorIs(t, err, gemini.ErrMissingCredentials)
 
-	// Valid Hub-scoped environment secret resolves and never echoes raw value in API responses.
-	setSec("VOICE_HUB_KEY", store.SecretTypeEnvironment, store.ScopeHub, srv.hubID)
-	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_credential_ref": "VOICE_HUB_KEY",
-		"expected_revision":     0,
-	})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), secretVal, "raw secret value must never appear in response")
+	// Non-internal row squatting voice.provider.gemini.api_key fails closed on resolveVoiceSystemSecret.
+	setSec(voiceGeminiAPIKeySecret, "squatted-non-internal-key", store.SecretTypeEnvironment, store.ScopeHub, srv.hubID)
+	assert.False(t, hasVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini), "non-internal row must not count as system secret")
+	_, err = resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini)
+	assert.ErrorIs(t, err, gemini.ErrMissingCredentials)
+	// Clean up squatted test row before proceeding.
+	if srv.secretBackend != nil {
+		_ = srv.secretBackend.Delete(ctx, voiceGeminiAPIKeySecret, store.ScopeHub, srv.hubID)
+	} else {
+		_ = s.DeleteSecret(ctx, voiceGeminiAPIKeySecret, store.ScopeHub, srv.hubID)
+	}
 
+	// 1. Env-only fallback when neither system secret nor legacy ref is configured.
+	rec := doRequestAsUser(t, srv, admin, http.MethodGet, voiceAdminPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
 	var resp hubvoice.AdminVoiceResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.True(t, resp.CredentialConfigured)
+	assert.Equal(t, "environment", resp.GeminiCredentialSource)
+	assert.Equal(t, "configured", resp.CredentialStatus)
+	assert.False(t, resp.SystemSecretConfigured)
 
-	resolved, err := resolveVoiceHubSecret(ctx, srv, "VOICE_HUB_KEY")
+	// 2. Legacy Hub-scoped secret ref seeded in operational_settings takes precedence over env.
+	setSec("VOICE_HUB_KEY", legacyVal, store.SecretTypeEnvironment, store.ScopeHub, srv.hubID)
+	legacyDoc, err := json.Marshal(opsettings.VoiceSettings{
+		Provider:            "gemini",
+		GeminiCredentialRef: "VOICE_HUB_KEY",
+	})
 	require.NoError(t, err)
-	assert.Equal(t, secretVal, resolved)
+	rev, err := srv.GetOperationalSettings().Update(ctx, opsettings.VoiceSectionName, legacyDoc, admin.Email, 0, "managed")
+	require.NoError(t, err)
+
+	rec = doRequestAsUser(t, srv, admin, http.MethodGet, voiceAdminPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "hub_secret", resp.GeminiCredentialSource)
+	assert.Equal(t, "VOICE_HUB_KEY", resp.EffectiveCredentialRef)
+	assert.Equal(t, "configured", resp.CredentialStatus)
+	assert.False(t, resp.SystemSecretConfigured)
+
+	_, gcfg := resolveLiveHubVoiceProvider(srv)
+	require.NotNil(t, gcfg.CredentialLookup)
+	resolved, err := gcfg.CredentialLookup(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, legacyVal, resolved)
+
+	// 3. Saving dedicated system-owned key overrides legacy ref without modifying/deleting VOICE_HUB_KEY.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"gemini_api_key":    systemVal,
+		"expected_revision": rev,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), systemVal)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "system_secret", resp.GeminiCredentialSource)
+	assert.True(t, resp.SystemSecretConfigured)
+	assert.Equal(t, "VOICE_HUB_KEY", resp.GeminiCredentialRef, "legacy ref preserved read-only")
+
+	_, gcfg = resolveLiveHubVoiceProvider(srv)
+	resolved, err = gcfg.CredentialLookup(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, systemVal, resolved)
+
+	// 4. Confirmed replace updates live resolved key.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"gemini_api_key":        rotatedVal,
+		"confirm_secret_change": true,
+		"expected_revision":     resp.Revision,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), rotatedVal)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+	_, gcfg = resolveLiveHubVoiceProvider(srv)
+	resolved, err = gcfg.CredentialLookup(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, rotatedVal, resolved)
+
+	// 5. Confirmed clear removes system key and falls back to untouched legacy shared secret.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"clear_gemini_api_key":  true,
+		"confirm_secret_change": true,
+		"expected_revision":     resp.Revision,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.False(t, resp.SystemSecretConfigured)
+	assert.Equal(t, "hub_secret", resp.GeminiCredentialSource)
+	assert.Equal(t, "VOICE_HUB_KEY", resp.EffectiveCredentialRef)
+
+	legacyAfter, err := resolveVoiceHubSecret(ctx, srv, "VOICE_HUB_KEY")
+	require.NoError(t, err)
+	assert.Equal(t, legacyVal, legacyAfter, "legacy shared secret must never be modified or deleted")
 }
 
 func TestAdminVoiceSettings_DurableAuditAndExperimentToggle(t *testing.T) {
@@ -239,11 +321,12 @@ func TestAdminVoiceSettings_DurableAuditAndExperimentToggle(t *testing.T) {
 		return h
 	})
 
-	// 1. PUT /api/v1/admin/voice writes durable audit record.
+	// 1. PUT /api/v1/admin/voice writes durable value-free audit record.
+	const auditCanaryKey = "AIzaSyAuditCanarySecretValue_5555"
 	rec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_credential_ref": "VOICE_AUDIT_KEY",
-		"expected_revision":     0,
+		"provider":          "gemini",
+		"gemini_api_key":    auditCanaryKey,
+		"expected_revision": 0,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
@@ -251,7 +334,12 @@ func TestAdminVoiceSettings_DurableAuditAndExperimentToggle(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, audits)
 	assert.Equal(t, hubvoice.AdminVoiceAuditMutation, audits[0].MutationType)
-	assert.Contains(t, audits[0].AfterSummary, "VOICE_AUDIT_KEY")
+	assert.Contains(t, audits[0].AfterSummary, `action="set"`)
+	assert.Contains(t, audits[0].AfterSummary, `credential_source="system_secret"`)
+	assert.NotContains(t, audits[0].BeforeSummary, auditCanaryKey)
+	assert.NotContains(t, audits[0].AfterSummary, auditCanaryKey)
+	assert.NotContains(t, audits[0].AfterSummary, auditCanaryKey[:8])
+	assert.NotContains(t, audits[0].AfterSummary, auditCanaryKey[len(auditCanaryKey)-4:])
 	assert.Equal(t, admin.ID, audits[0].ActorPrincipalID)
 
 	// 2. PUT /api/v1/admin/experiments toggling hub.voice_mode writes durable audit record.
@@ -274,15 +362,20 @@ func TestAdminVoiceSettings_DurableAuditAndExperimentToggle(t *testing.T) {
 	assert.Contains(t, expAudits[0].BeforeSummary, "hub.voice_mode=false")
 	assert.Contains(t, expAudits[0].AfterSummary, "hub.voice_mode=true")
 
-	// 3. Fail-closed when CreateMutationAudit fails.
+	// 3. Fail-closed when CreateMutationAudit fails (both DB and existing secret remain intact).
 	fault.Arm()
 
 	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":          "",
-		"expected_revision": 1,
+		"provider":              "",
+		"gemini_api_key":        "AIzaSyReplacementShouldNotLand_7777",
+		"confirm_secret_change": true,
+		"expected_revision":     1,
 	})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Equal(t, "gemini", srv.GetOperationalSettings().Voice().Provider, "failed audit must leave settings unchanged")
+	resolved, err := resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini)
+	require.NoError(t, err)
+	assert.Equal(t, auditCanaryKey, resolved, "failed audit must leave existing system secret intact")
 }
 
 func TestUpdateUser_Preferences_VoiceSettings(t *testing.T) {
@@ -428,6 +521,7 @@ func TestAdminVoiceSettings_RawAPIKeyTestAdminViewAsMemberAndProjectOwner(t *tes
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		req := httptest.NewRequest(method, voiceAdminPath, bytes.NewBufferString(`{"provider":"gemini","expected_revision":0}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://example.com")
 		reqCtx := contextWithIdentity(req.Context(), testAdminIdent)
 		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(testAdminIdent))
 		req = req.WithContext(reqCtx)
@@ -514,17 +608,21 @@ func TestAdminVoiceSettings_LiveReloadAndActiveSessionEviction(t *testing.T) {
 		return conn
 	}
 
-	// 1. PUT /api/v1/admin/voice immediately evicts active WS session and updates live provider config.
+	// 1. PUT /api/v1/admin/voice immediately evicts active WS session, updates live provider config, and invokes config-changed hooks.
+	hookCalls := 0
+	RegisterVoiceConfigChangedHook(srv, func() { hookCalls++ })
+
 	conn1 := dialAndHello()
 	defer func() { _ = conn1.Close() }()
 
 	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
-		"provider":              "gemini",
-		"gemini_model":          "gemini-live-reloaded",
-		"gemini_credential_ref": "VOICE_LIVE_KEY",
-		"expected_revision":     0,
+		"provider":          "gemini",
+		"gemini_model":      "gemini-live-reloaded",
+		"gemini_api_key":    "AIzaSyLiveReloadSecret_1111",
+		"expected_revision": 0,
 	})
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+	assert.Equal(t, 1, hookCalls, "config-changed invalidation hook must fire on secret set")
 
 	_ = conn1.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var sawError1 bool
@@ -578,4 +676,160 @@ func TestAdminVoiceSettings_LiveReloadAndActiveSessionEviction(t *testing.T) {
 	assert.True(t, sawExpDisabled, "expected session.error with experiment_disabled")
 	require.NotNil(t, closeErr2, "expected WebSocket close error on hub.voice_mode disable")
 	assert.Equal(t, hubvoice.WSCloseExperimentOff, closeErr2.Code)
+}
+
+func TestAdminVoiceSettings_AllAuthModesCSRFAndContentType(t *testing.T) {
+	for _, authMode := range []string{"local", "proxy"} {
+		t.Run("auth_mode="+authMode, func(t *testing.T) {
+			srv, _, admin, _ := voiceAdminTestServer(t)
+			srv.authConfig.AuthMode = authMode
+
+			token, _, _, err := srv.userTokenService.GenerateTokenPair(
+				admin.ID, admin.Email, admin.DisplayName, admin.Role, ClientTypeWeb,
+			)
+			require.NoError(t, err)
+
+			doReq := func(method string, ct string, headers map[string]string, cookieBridged bool) *httptest.ResponseRecorder {
+				body := `{"provider":"gemini","expected_revision":0}`
+				if method == http.MethodDelete {
+					body = `{"expected_revision":0}`
+				}
+				req := httptest.NewRequest(method, "https://hub.example.com"+voiceAdminPath, bytes.NewBufferString(body))
+				req.Host = "hub.example.com"
+				if ct != "" {
+					req.Header.Set("Content-Type", ct)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				for k, v := range headers {
+					req.Header.Set(k, v)
+				}
+				if cookieBridged {
+					req = req.WithContext(authctx.WithCookieBridged(req.Context()))
+				}
+				rr := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rr, req)
+				return rr
+			}
+
+			for _, method := range []string{http.MethodPut, http.MethodDelete} {
+				// Non-application/json Content-Type -> 415.
+				for _, badCT := range []string{"", "text/plain", "application/x-www-form-urlencoded"} {
+					rr := doReq(method, badCT, map[string]string{"Origin": "https://hub.example.com"}, false)
+					assert.Equal(t, http.StatusUnsupportedMediaType, rr.Code, "%s bad CT %q must be 415", method, badCT)
+				}
+
+				// Cross-site / mismatched / null / missing Origin checks -> 403.
+				badHeaderSets := []struct {
+					name          string
+					headers       map[string]string
+					cookieBridged bool
+				}{
+					{"cross-site", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, false},
+					{"mismatched-origin", map[string]string{"Origin": "https://evil.example"}, false},
+					{"null-origin", map[string]string{"Origin": "null"}, false},
+					{"same-origin-fetch-mismatched-origin", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"}, false},
+					{"same-origin-fetch-missing-origin", map[string]string{"Sec-Fetch-Site": "same-origin"}, false},
+					{"cookie-bridged-missing-origin", map[string]string{}, true},
+				}
+				for _, tc := range badHeaderSets {
+					rr := doReq(method, "application/json", tc.headers, tc.cookieBridged)
+					assert.Equal(t, http.StatusForbidden, rr.Code, "%s %s must be 403 (body: %s)", method, tc.name, rr.Body.String())
+				}
+			}
+
+			// Valid same-origin Origin + application/json succeeds.
+			rr := doReq(http.MethodPut, "application/json", map[string]string{
+				"Origin":         "https://hub.example.com",
+				"Sec-Fetch-Site": "same-origin",
+			}, true)
+			require.Equal(t, http.StatusOK, rr.Code, "same-origin PUT must succeed: %s", rr.Body.String())
+		})
+	}
+}
+
+func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
+	ctx := context.Background()
+	srv, s, admin, _ := voiceAdminTestServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(s, srv.hubID, "test-voice-secret-key"))
+
+	// 1. Predicate & sanitization parity: voice.provider.* and sanitized forms are reserved,
+	// while ordinary VOICE_GEMINI_API_KEY / voice_token keys are NOT reserved.
+	for _, reserved := range []string{
+		voiceGeminiAPIKeySecret,
+		"VOICE.PROVIDER.GEMINI.API_KEY",
+		"voice-provider-gemini-api-key",
+		"  voice.provider.custom.api_key  ",
+	} {
+		assert.True(t, isVoiceReservedSecretKey(reserved), "expected %q to be reserved", reserved)
+		assert.True(t, isHubInfrastructureSecretKey(reserved), "expected %q to be hub infrastructure key", reserved)
+	}
+	for _, allowed := range []string{"VOICE_GEMINI_API_KEY", "voice_token", "voice-api-key"} {
+		assert.False(t, isVoiceReservedSecretKey(allowed), "expected %q NOT to be reserved", allowed)
+	}
+
+	// 2. Squatting blocked before system key exists across generic secrets/env APIs.
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	for _, key := range []string{voiceGeminiAPIKeySecret, "VOICE.PROVIDER.GEMINI.API_KEY", "voice-provider-gemini-api-key"} {
+		rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+key+"?scope=hub", map[string]any{
+			"scope": "hub",
+			"value": b64("squat-attempt"),
+			"type":  "environment",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "PUT /api/v1/secrets/%s must be blocked before creation: %s", key, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "reserved", "PUT /api/v1/secrets/%s must hit reserved-prefix guard", key)
+
+		rec = doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/env/"+key+"?scope=hub", map[string]any{
+			"value": "squat-attempt",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "PUT /api/v1/env/%s must be blocked before creation: %s", key, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "reserved", "PUT /api/v1/env/%s must hit reserved-prefix guard", key)
+	}
+
+	// 3. Ordinary legacy secret VOICE_GEMINI_API_KEY remains writable/readable via generic secrets API.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/VOICE_GEMINI_API_KEY?scope=hub", map[string]any{
+		"scope": "hub",
+		"value": b64("ordinary-legacy-secret"),
+		"type":  "environment",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "ordinary VOICE_GEMINI_API_KEY must remain allowed: %s", rec.Body.String())
+
+	// 4. Create the real system secret via PUT /api/v1/admin/voice, then verify generic list/get/put/patch/delete cannot see or mutate it.
+	const realKey = "AIzaSyIsolatedVoiceSystemKey_4242"
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":          "gemini",
+		"gemini_api_key":    realKey,
+		"expected_revision": 0,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// List must hide voice.provider.gemini.api_key.
+	listRec := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/secrets?scope=hub", nil)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	assert.NotContains(t, listRec.Body.String(), voiceGeminiAPIKeySecret)
+	assert.NotContains(t, listRec.Body.String(), realKey)
+
+	// Get must return 404.
+	getRec := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/secrets/"+voiceGeminiAPIKeySecret+"?scope=hub", nil)
+	assert.Equal(t, http.StatusNotFound, getRec.Code)
+
+	// Put / Patch / Delete on existing SecretTypeInternal row must be refused (409 internal_secret or 400/404, never 2xx).
+	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+voiceGeminiAPIKeySecret+"?scope=hub", map[string]any{
+		"scope": "hub",
+		"value": b64("overwrite-attempt"),
+		"type":  "environment",
+	})
+	assert.Equal(t, http.StatusConflict, putRec.Code, "PUT on existing internal voice secret must be 409: %s", putRec.Body.String())
+
+	delRec := doRequestAsUser(t, srv, admin, http.MethodDelete, "/api/v1/secrets/"+voiceGeminiAPIKeySecret+"?scope=hub", nil)
+	assert.Equal(t, http.StatusConflict, delRec.Code, "DELETE on existing internal voice secret must be 409: %s", delRec.Body.String())
+
+	// System secret value remains intact!
+	resolved, err := resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini)
+	require.NoError(t, err)
+	assert.Equal(t, realKey, resolved)
+
+	// 5. Project transfer env/secret key validator rejects voice.provider.* and sanitized form.
+	assert.NotEmpty(t, validateImportedEnvVarKey(voiceGeminiAPIKeySecret))
+	assert.NotEmpty(t, validateImportedEnvVarKey("voice-provider-gemini-api-key"))
+	assert.Empty(t, validateImportedEnvVarKey("VOICE_GEMINI_API_KEY"))
 }

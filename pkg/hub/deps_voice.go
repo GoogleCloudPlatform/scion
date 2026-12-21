@@ -570,6 +570,160 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 	return nil
 }
 
+const (
+	voiceReservedSecretPrefix  = "voice.provider."
+	voiceSanitizedSecretPrefix = "voice-provider-"
+	voiceGeminiAPIKeySecret    = "voice.provider.gemini.api_key"
+)
+
+func voiceSystemSecretKey(provider string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case opsettings.VoiceProviderGemini:
+		return voiceGeminiAPIKeySecret, true
+	default:
+		return "", false
+	}
+}
+
+func hasVoiceReservedPrefix(s string) bool {
+	sanitized := systemOneKeyNonIDChars.ReplaceAllString(s, "-")
+	return strings.HasPrefix(strings.ToLower(sanitized), voiceSanitizedSecretPrefix)
+}
+
+// isVoiceReservedSecretKey reports whether key falls under the reserved
+// "voice.provider." secret-key namespace (including case-folded and GCP Secret
+// Manager character-sanitized forms such as "voice-provider-...").
+func isVoiceReservedSecretKey(key string) bool {
+	if hasVoiceReservedPrefix(key) {
+		return true
+	}
+	trimmed := strings.TrimSpace(key)
+	return trimmed != key && hasVoiceReservedPrefix(trimmed)
+}
+
+// rejectVoiceReservedSecretWrite rejects generic secret/env writes to the
+// reserved "voice.provider." namespace. Callers run this after
+// refuseInternalSecretMutation so mutations of an already-stored
+// SecretTypeInternal row continue to answer 409 internal_secret.
+func rejectVoiceReservedSecretWrite(w http.ResponseWriter, key string) bool {
+	if !isVoiceReservedSecretKey(key) {
+		return false
+	}
+	ValidationError(w, fmt.Sprintf("secret key prefix %q is reserved for system-managed voice provider secrets", voiceReservedSecretPrefix), map[string]interface{}{
+		"field": "key",
+		"value": key,
+	})
+	return true
+}
+
+func redactVoiceSecret(msg, secretVal string) string {
+	if secretVal == "" || msg == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secretVal, "[REDACTED]")
+}
+
+func setVoiceSystemSecret(ctx context.Context, s *Server, provider, value, userID string) error {
+	key, ok := voiceSystemSecretKey(provider)
+	if !ok || s == nil {
+		return errors.New("unsupported voice provider")
+	}
+	trimmed, err := hubvoice.ValidateVoiceProviderSecret(value)
+	if err != nil {
+		return err
+	}
+	if err := s.setHubSecret(ctx, key, trimmed, "Hub-managed Voice Mode provider API key", userID); err != nil {
+		slog.Error("failed to store voice provider system secret",
+			"provider", provider,
+			"action", "set",
+			"error", redactVoiceSecret(err.Error(), trimmed),
+		)
+		return errors.New("failed to store voice provider secret")
+	}
+	return nil
+}
+
+func hasVoiceSystemSecret(ctx context.Context, s *Server, provider string) bool {
+	key, ok := voiceSystemSecretKey(provider)
+	if !ok || s == nil {
+		return false
+	}
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+		return err == nil && meta != nil && meta.SecretType == store.SecretTypeInternal
+	}
+	if s.store != nil {
+		sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+		return err == nil && sec != nil && sec.SecretType == store.SecretTypeInternal
+	}
+	return false
+}
+
+// resolveVoiceSystemSecret loads the Hub-scoped SecretTypeInternal API key for
+// a voice provider. Unexported: only Hub-internal voice session/discovery code
+// may call it. Fails closed on any secret-type mismatch or backend error.
+func resolveVoiceSystemSecret(ctx context.Context, s *Server, provider string) (string, error) {
+	key, ok := voiceSystemSecretKey(provider)
+	if !ok || s == nil {
+		return "", gemini.ErrMissingCredentials
+	}
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return "", gemini.ErrMissingCredentials
+		}
+		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
+			return "", gemini.ErrMissingCredentials
+		}
+		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
+		if err != nil {
+			return "", gemini.ErrMissingCredentials
+		}
+		return val, nil
+	}
+	if s.store == nil {
+		return "", gemini.ErrMissingCredentials
+	}
+	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+		return "", gemini.ErrMissingCredentials
+	}
+	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
+	if err != nil {
+		return "", gemini.ErrMissingCredentials
+	}
+	val, err = hubvoice.ValidateVoiceProviderSecret(val)
+	if err != nil {
+		return "", gemini.ErrMissingCredentials
+	}
+	return val, nil
+}
+
+func deleteVoiceSystemSecret(ctx context.Context, s *Server, provider string) error {
+	key, ok := voiceSystemSecretKey(provider)
+	if !ok || s == nil {
+		return errors.New("unsupported voice provider")
+	}
+	if s.secretBackend != nil {
+		err := s.secretBackend.Delete(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Error("failed to delete voice provider system secret", "provider", provider, "action", "clear", "error", err.Error())
+			return errors.New("failed to delete voice provider secret")
+		}
+		return nil
+	}
+	if s.store == nil {
+		return nil
+	}
+	err := s.store.DeleteSecret(ctx, key, store.ScopeHub, s.hubID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		slog.Error("failed to delete voice provider system secret", "provider", provider, "action", "clear", "error", err.Error())
+		return errors.New("failed to delete voice provider secret")
+	}
+	return nil
+}
+
 func resolveVoiceHubSecret(ctx context.Context, s *Server, refName string) (string, error) {
 	if s == nil ||
 		!opsettings.IsValidVoiceCredentialRefName(refName) ||
@@ -598,6 +752,22 @@ func resolveVoiceHubSecret(ctx context.Context, s *Server, refName string) (stri
 	return val, nil
 }
 
+// resolveVoiceGeminiCredential resolves the active Gemini API key following
+// the Hub's configured precedence: dedicated system secret -> legacy Hub
+// secret reference -> deploy-time GEMINI_API_KEY env -> fail closed.
+func resolveVoiceGeminiCredential(ctx context.Context, s *Server, snap hubvoice.EffectiveVoiceSnapshot) (string, error) {
+	switch snap.GeminiCredentialSource {
+	case "system_secret":
+		return resolveVoiceSystemSecret(ctx, s, opsettings.VoiceProviderGemini)
+	case "hub_secret":
+		return resolveVoiceHubSecret(ctx, s, snap.EffectiveCredentialRef)
+	case "environment":
+		return gemini.EnvCredentialLookup(gemini.DefaultCredentialEnvVar)(ctx)
+	default:
+		return "", gemini.ErrMissingCredentials
+	}
+}
+
 func resolveLiveHubVoiceProvider(s *Server) (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
 	var stored opsettings.VoiceSettings
 	if s != nil {
@@ -605,23 +775,27 @@ func resolveLiveHubVoiceProvider(s *Server) (hubvoice.ProviderMode, hubvoice.Gem
 			stored = ops.Voice()
 		}
 	}
-	snap := hubvoice.ResolveEffectiveVoiceSnapshot(context.Background(), stored, nil)
+	snap := hubvoice.ResolveEffectiveVoiceSnapshot(
+		context.Background(),
+		stored,
+		func(ctx context.Context, provider string) bool {
+			return hasVoiceSystemSecret(ctx, s, provider)
+		},
+		func(ctx context.Context, refName string) bool {
+			return voiceAdminDeps{s}.HasHubCredentialRef(ctx, refName)
+		},
+	)
 	switch snap.EffectiveProvider {
 	case hubvoice.ProviderModeGemini:
 		gcfg := hubvoice.GeminiProviderConfig{
 			EndpointURL: snap.EffectiveGeminiEndpoint,
 			Model:       snap.EffectiveGeminiModel,
 		}
-		switch snap.GeminiCredentialSource {
-		case "hub_secret":
-			refName := snap.EffectiveCredentialRef
+		if snap.GeminiCredentialSource != "unconfigured" {
+			resolvedSnap := snap
 			gcfg.CredentialLookup = func(ctx context.Context) (string, error) {
-				return resolveVoiceHubSecret(ctx, s, refName)
+				return resolveVoiceGeminiCredential(ctx, s, resolvedSnap)
 			}
-		case "environment":
-			gcfg.CredentialLookup = gemini.EnvCredentialLookup(gemini.DefaultCredentialEnvVar)
-		default:
-			gcfg.CredentialLookup = nil
 		}
 		return hubvoice.ProviderModeGemini, gcfg
 	case hubvoice.ProviderModeSimulator:
@@ -640,6 +814,34 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 		return resolveLiveHubVoiceProvider(s)
 	}
 	return out
+}
+
+// checkAdminVoiceWriteOriginAndContentType enforces strict application/json
+// Content-Type and same-origin Origin / Sec-Fetch-Site validation on
+// state-changing /api/v1/admin/voice requests across all auth modes.
+func checkAdminVoiceWriteOriginAndContentType(r *http.Request) (int, string, string) {
+	mt, ok := requestMediaType(r)
+	if !ok || mt != "application/json" {
+		return http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json"
+	}
+	if requestIsCrossSite(r) {
+		return http.StatusForbidden, ErrCodeForbidden, "Cross-site requests are not permitted"
+	}
+	origin := r.Header.Get("Origin")
+	secFetchSite := r.Header.Get("Sec-Fetch-Site")
+	if origin != "" {
+		if !originMatchesHost(origin, r.Host) {
+			return http.StatusForbidden, ErrCodeForbidden, "Cross-origin requests are not permitted"
+		}
+		return 0, "", ""
+	}
+	if secFetchSite != "" || authctx.IsCookieBridged(r.Context()) {
+		return http.StatusForbidden, ErrCodeForbidden, "Same-origin Origin header is required"
+	}
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		return http.StatusForbidden, ErrCodeForbidden, "Same-origin Origin header is required"
+	}
+	return 0, "", ""
 }
 
 type voiceAdminDeps struct {
@@ -678,31 +880,27 @@ func (d voiceAdminDeps) UpdateStoredSettings(ctx context.Context, settings opset
 	return ops.Update(ctx, opsettings.VoiceSectionName, doc, updatedBy, expectedRev, "managed")
 }
 
-func (d voiceAdminDeps) ValidateHubCredentialRef(ctx context.Context, refName string) error {
-	if !opsettings.IsValidVoiceCredentialRefName(refName) {
-		return errors.New("invalid gemini_credential_ref: must be a valid Hub-scoped secret reference name")
+func (d voiceAdminDeps) HasVoiceSystemSecret(ctx context.Context, provider string) bool {
+	return hasVoiceSystemSecret(ctx, d.s, provider)
+}
+
+func (d voiceAdminDeps) SetVoiceSystemSecret(ctx context.Context, provider, value string) error {
+	userID := ""
+	if caller := GetUserIdentityFromContext(ctx); caller != nil {
+		userID = caller.ID()
 	}
-	if isHubInfrastructureSecretKey(refName) || isSystemOneReservedSecretKey(refName) {
-		return fmt.Errorf("credential reference %q is reserved and cannot be used for Voice Mode", refName)
-	}
-	if d.s.secretBackend != nil {
-		meta, err := d.s.secretBackend.GetMeta(ctx, refName, store.ScopeHub, d.s.hubID)
-		if err == nil && meta != nil && !isAllowedNamedSecretType(meta.SecretType) {
-			return fmt.Errorf("credential reference %q has ineligible secret type %q", refName, meta.SecretType)
-		}
-		return nil
-	}
-	if d.s.store != nil {
-		sec, err := d.s.store.GetSecret(ctx, refName, store.ScopeHub, d.s.hubID)
-		if err == nil && sec != nil && !isAllowedNamedSecretType(sec.SecretType) {
-			return fmt.Errorf("credential reference %q has ineligible secret type %q", refName, sec.SecretType)
-		}
-	}
-	return nil
+	return setVoiceSystemSecret(ctx, d.s, provider, value, userID)
+}
+
+func (d voiceAdminDeps) DeleteVoiceSystemSecret(ctx context.Context, provider string) error {
+	return deleteVoiceSystemSecret(ctx, d.s, provider)
 }
 
 func (d voiceAdminDeps) HasHubCredentialRef(ctx context.Context, refName string) bool {
-	if d.ValidateHubCredentialRef(ctx, refName) != nil {
+	if d.s == nil ||
+		!opsettings.IsValidVoiceCredentialRefName(refName) ||
+		isHubInfrastructureSecretKey(refName) ||
+		isSystemOneReservedSecretKey(refName) {
 		return false
 	}
 	if d.s.secretBackend != nil {
@@ -716,7 +914,7 @@ func (d voiceAdminDeps) HasHubCredentialRef(ctx context.Context, refName string)
 	return false
 }
 
-func (d voiceAdminDeps) AuditVoiceSettingsChange(ctx context.Context, mutation string, before, after opsettings.VoiceSettings) error {
+func (d voiceAdminDeps) AuditVoiceSettingsChange(ctx context.Context, mutation string, beforeSummary, afterSummary string) error {
 	if d.s == nil || d.s.store == nil {
 		return errors.New("no store for voice settings audit record")
 	}
@@ -724,8 +922,8 @@ func (d voiceAdminDeps) AuditVoiceSettingsChange(ctx context.Context, mutation s
 		MutationType:  mutation,
 		TargetType:    gcpIAMAuditTarget,
 		TargetID:      opsettings.VoiceSectionName,
-		BeforeSummary: hubvoice.VoiceSettingsAuditSummary(before),
-		AfterSummary:  hubvoice.VoiceSettingsAuditSummary(after),
+		BeforeSummary: beforeSummary,
+		AfterSummary:  afterSummary,
 		ExecutorKind:  gcpIAMSurfaceKind,
 		ExecutorID:    hubvoice.AdminVoiceAuditSurface,
 	}
@@ -745,11 +943,43 @@ func (d voiceAdminDeps) ExperimentEnabled() bool {
 }
 
 func (d voiceAdminDeps) OnConfigChanged(wsCode int, errCode, errMsg string) {
-	d.s.closeVoiceSessions(wsCode, errCode, errMsg)
+	onVoiceConfigChanged(d.s, wsCode, errCode, errMsg)
 }
 
 func (d voiceAdminDeps) RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool {
 	return d.s.rejectTestAdminSettingsWrite(w, r, []string{opsettings.VoiceSectionName}, nil)
+}
+
+func (d voiceAdminDeps) ValidateWriteOriginAndContentType(r *http.Request) (int, string, string) {
+	return checkAdminVoiceWriteOriginAndContentType(r)
+}
+
+// RegisterVoiceConfigChangedHook registers a callback invoked whenever Hub
+// voice configuration or credentials change (locally or via OperationalSettings
+// propagation) or hub.voice_mode is disabled.
+func RegisterVoiceConfigChangedHook(s *Server, fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.voiceConfigChangedMu.Lock()
+	s.voiceConfigChangedHooks = append(s.voiceConfigChangedHooks, fn)
+	s.voiceConfigChangedMu.Unlock()
+}
+
+func onVoiceConfigChanged(s *Server, wsCode int, errCode, errMsg string) {
+	if s == nil {
+		return
+	}
+	if s.voiceHandler != nil {
+		s.voiceHandler.CloseAndEvictAll(wsCode, errCode, errMsg)
+	}
+	s.voiceConfigChangedMu.RLock()
+	hooks := make([]func(), len(s.voiceConfigChangedHooks))
+	copy(hooks, s.voiceConfigChangedHooks)
+	s.voiceConfigChangedMu.RUnlock()
+	for _, hook := range hooks {
+		hook()
+	}
 }
 
 func (s *Server) ensureVoiceInitialized() {
@@ -774,7 +1004,5 @@ func (s *Server) handleAdminVoice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) closeVoiceSessions(wsCode int, errCode, errMsg string) {
-	if s != nil && s.voiceHandler != nil {
-		s.voiceHandler.CloseAndEvictAll(wsCode, errCode, errMsg)
-	}
+	onVoiceConfigChanged(s, wsCode, errCode, errMsg)
 }

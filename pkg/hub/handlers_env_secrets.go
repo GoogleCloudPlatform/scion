@@ -532,7 +532,7 @@ func (s *Server) serveEnvVarByKey(w http.ResponseWriter, ctx context.Context, ke
 
 	envVar, err := s.store.GetEnvVar(ctx, key, scope, scopeID)
 	if err != nil {
-		if !hideProjectSecretMeta && errors.Is(err, store.ErrNotFound) && s.secretBackend != nil && !isSystemOneReservedSecretKey(key) {
+		if !hideProjectSecretMeta && errors.Is(err, store.ErrNotFound) && s.secretBackend != nil && !isSystemOneReservedSecretKey(key) && !isVoiceReservedSecretKey(key) {
 			// Fallback: check if this key exists as an environment secret.
 			// Defence in depth: agentHiddenHubSecret and installation-only
 			// blocked targets are checked regardless of which route reached
@@ -555,7 +555,7 @@ func (s *Server) serveEnvVarByKey(w http.ResponseWriter, ctx context.Context, ke
 			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
 		}
-		if s.secretBackend != nil && !isSystemOneReservedSecretKey(key) {
+		if s.secretBackend != nil && !isSystemOneReservedSecretKey(key) && !isVoiceReservedSecretKey(key) {
 			meta, metaErr := s.secretBackend.GetMeta(ctx, key, scope, scopeID)
 			if metaErr != nil && !errors.Is(metaErr, store.ErrNotFound) {
 				s.envSecretLog.Warn("failed to check environment secret shadow for env var read", "key", key, "error", metaErr)
@@ -663,6 +663,9 @@ func (s *Server) setEnvVar(w http.ResponseWriter, r *http.Request, key string) {
 		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
+		if rejectVoiceReservedSecretWrite(w, key) {
+			return
+		}
 		if scope == store.ScopeProject {
 			if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
 				if refuseAppManaged(w, existing.ManagedBy) {
@@ -712,6 +715,9 @@ func (s *Server) setEnvVar(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	if rejectJiraReservedSecretWrite(w, key) {
+		return
+	}
+	if rejectVoiceReservedSecretWrite(w, key) {
 		return
 	}
 	injectionMode := req.InjectionMode
@@ -771,7 +777,7 @@ func (s *Server) deleteEnvVar(w http.ResponseWriter, r *http.Request, key string
 	if !ok {
 		return
 	}
-	if isSystemOneReservedSecretKey(key) {
+	if isSystemOneReservedSecretKey(key) || isVoiceReservedSecretKey(key) {
 		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
 	}
@@ -1222,7 +1228,7 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request, key string) {
 	if !ok {
 		return
 	}
-	if isSystemOneReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
+	if isSystemOneReservedSecretKey(key) || isVoiceReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
 		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
 	}
@@ -1470,6 +1476,9 @@ func (s *Server) setSecret(w http.ResponseWriter, r *http.Request, key string) {
 	if rejectJiraReservedSecretWrite(w, key) {
 		return
 	}
+	if rejectVoiceReservedSecretWrite(w, key) {
+		return
+	}
 
 	// allowProgeny is only valid on user-scoped secrets.
 	// Unlike env vars, secrets do NOT require injectionMode=always when
@@ -1578,6 +1587,9 @@ func (s *Server) patchSecretValidateAndUpdate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if rejectJiraReservedSecretWrite(w, key) {
+		return
+	}
+	if rejectVoiceReservedSecretWrite(w, key) {
 		return
 	}
 
@@ -1725,6 +1737,10 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request, key string
 		return
 	}
 	if s.refuseInternalSecretMutation(w, ctx, key, scope, scopeID) {
+		return
+	}
+	if isVoiceReservedSecretKey(key) {
+		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
 	}
 
@@ -2065,6 +2081,9 @@ func (s *Server) handleAgentSecrets(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if rejectJiraReservedSecretWrite(w, key) {
+			return
+		}
+		if rejectVoiceReservedSecretWrite(w, key) {
 			return
 		}
 	}
@@ -2748,6 +2767,9 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 			if rejectJiraReservedSecretWrite(w, key) {
 				return
 			}
+			if rejectVoiceReservedSecretWrite(w, key) {
+				return
+			}
 			if scope == store.ScopeProject {
 				if existing, err := s.store.GetEnvVar(ctx, key, scope, scopeID); err == nil && existing != nil {
 					if refuseAppManaged(w, existing.ManagedBy) {
@@ -2790,6 +2812,9 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
+		if rejectVoiceReservedSecretWrite(w, key) {
+			return
+		}
 		injectionMode := req.InjectionMode
 		if injectionMode == "" {
 			injectionMode = store.InjectionModeAsNeeded
@@ -2822,7 +2847,7 @@ func (s *Server) handleScopedEnvVarByKey(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusOK, SetEnvVarResponse{EnvVar: envVar, Created: created})
 
 	case http.MethodDelete:
-		if isSystemOneReservedSecretKey(key) {
+		if isSystemOneReservedSecretKey(key) || isVoiceReservedSecretKey(key) {
 			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
 		}
@@ -3006,7 +3031,7 @@ func (s *Server) handleScopedSecretByKey(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return
 		}
-		if isSystemOneReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
+		if isSystemOneReservedSecretKey(key) || isVoiceReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
 			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
 		}
@@ -3120,6 +3145,9 @@ func (s *Server) handleScopedSecretByKey(w http.ResponseWriter, r *http.Request,
 		if rejectJiraReservedSecretWrite(w, key) {
 			return
 		}
+		if rejectVoiceReservedSecretWrite(w, key) {
+			return
+		}
 		input := &secret.SetSecretInput{
 			Name:          key,
 			Value:         string(decoded),
@@ -3151,6 +3179,10 @@ func (s *Server) handleScopedSecretByKey(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if s.refuseInternalSecretMutation(w, ctx, key, scope, scopeID) {
+			return
+		}
+		if isVoiceReservedSecretKey(key) {
+			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
 		}
 		if err := s.secretBackend.Delete(ctx, key, scope, scopeID); err != nil {

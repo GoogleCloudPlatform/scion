@@ -44,6 +44,7 @@ type VoiceSettings struct {
 	Provider            string `json:"provider,omitempty"`
 	GeminiModel         string `json:"gemini_model,omitempty"`
 	GeminiCredentialRef string `json:"gemini_credential_ref,omitempty"`
+	CredentialVersion   int64  `json:"credential_version,omitempty"`
 }
 
 // DefaultVoiceSettings returns the fail-closed zero configuration.
@@ -120,6 +121,10 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 		Provider:            strings.ToLower(strings.TrimSpace(s.Provider)),
 		GeminiModel:         strings.TrimSpace(s.GeminiModel),
 		GeminiCredentialRef: strings.TrimSpace(s.GeminiCredentialRef),
+		CredentialVersion:   s.CredentialVersion,
+	}
+	if out.CredentialVersion < 0 {
+		return VoiceSettings{}, fmt.Errorf("invalid credential_version: must be non-negative")
 	}
 	switch out.Provider {
 	case VoiceProviderUnconfigured, VoiceProviderGemini:
@@ -167,6 +172,10 @@ func voiceSchema() map[string]interface{} {
 			"gemini_credential_ref": map[string]interface{}{
 				"type":      "string",
 				"maxLength": VoiceMaxCredentialRefLength,
+			},
+			"credential_version": map[string]interface{}{
+				"type":    "integer",
+				"minimum": 0,
 			},
 		},
 		"additionalProperties": false,
