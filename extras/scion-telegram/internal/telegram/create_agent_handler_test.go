@@ -81,7 +81,7 @@ func TestNew_DM_CreatesAgentAsLinkedUser(t *testing.T) {
 	c := waitCreation(t, hub)
 	assert.Equal(t, "proj-1", c.projectID)
 	assert.Equal(t, principal, c.onBehalfOf)
-	assert.Equal(t, CreateAgentRequest{Name: "fix-bug", Template: "dev-template", Profile: "gpu", Task: "fix the login page", Notify: true}, c.req)
+	assert.Equal(t, CreateAgentRequest{Name: "fix-bug", Template: "dev-template", RuntimeBrokerID: "gpu", Task: "fix the login page", Notify: true}, c.req)
 }
 
 func TestNew_ExplicitTemplateWinsOverDefault(t *testing.T) {
@@ -92,7 +92,7 @@ func TestNew_ExplicitTemplateWinsOverDefault(t *testing.T) {
 
 	c := waitCreation(t, hub)
 	assert.Equal(t, "other", c.req.Template)
-	assert.Equal(t, "gpu", c.req.Profile)
+	assert.Equal(t, "gpu", c.req.RuntimeBrokerID)
 }
 
 func TestNew_UnknownProjectIsReported(t *testing.T) {

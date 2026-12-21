@@ -52,8 +52,9 @@ type CreateAgentRequest struct {
 	Name     string `json:"name"`
 	Template string `json:"template,omitempty"`
 	Task     string `json:"task,omitempty"`
-	// Profile is the runtime broker profile of the agent.
-	Profile string `json:"profile,omitempty"`
+	// RuntimeBrokerID selects the runtime broker that runs the agent. Empty
+	// uses the project's default broker.
+	RuntimeBrokerID string `json:"runtimeBrokerId,omitempty"`
 	// Notify subscribes the creator to the agent's state changes.
 	Notify bool `json:"notify,omitempty"`
 }
@@ -200,7 +201,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		return
 	}
 
-	defTemplate, profile := projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
+	defTemplate, broker := projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
 	if template == "" {
 		template = defTemplate
 	}
@@ -236,7 +237,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		defer done()
 		cctx, ccancel := context.WithTimeout(h.bgCtx, createAgentTimeout)
 		defer ccancel()
-		agent, err := creator.CreateAgent(cctx, projectID, CreateAgentRequest{Name: slug, Template: template, Task: task, Profile: profile, Notify: true}, principal)
+		agent, err := creator.CreateAgent(cctx, projectID, CreateAgentRequest{Name: slug, Template: template, Task: task, RuntimeBrokerID: broker, Notify: true}, principal)
 		var he *HubError
 		if errors.As(err, &he) && he.Code == "start_outcome_unknown" {
 			// The hub stopped waiting for the broker; the agent usually comes up anyway.
@@ -346,22 +347,22 @@ func createErrorText(err error, email, project, slug string) string {
 }
 
 // newAgentDefaultsEnv names the optional environment variable that sets the
-// template and runtime broker profile /new uses per project when the user
-// gives none: "project=template:profile,project2=template2:profile2". Either
+// template and runtime broker id /new uses per project when the user gives
+// none: "project=template:broker-id,project2=template2:broker-id2". Either
 // part may be empty to keep the Hub's own default. The key is the project slug.
 const newAgentDefaultsEnv = "SCION_TELEGRAM_NEW_AGENT_DEFAULTS"
 
 // projectDefaults parses a newAgentDefaultsEnv value and returns the defaults
 // of one project; an empty part (or an unknown project) leaves the Hub's own
 // default.
-func projectDefaults(spec, project string) (template, profile string) {
+func projectDefaults(spec, project string) (template, broker string) {
 	for _, item := range strings.Split(spec, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
 		if !ok || !strings.EqualFold(strings.TrimSpace(k), project) {
 			continue
 		}
-		t, p, _ := strings.Cut(v, ":")
-		return strings.TrimSpace(t), strings.TrimSpace(p)
+		t, b, _ := strings.Cut(v, ":")
+		return strings.TrimSpace(t), strings.TrimSpace(b)
 	}
 	return "", ""
 }

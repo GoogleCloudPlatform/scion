@@ -210,7 +210,7 @@ An agent's message to a linked user who has no remembered chat for that agent is
 
 `/new` creates the agent as your linked Scion account, so the Hub applies your own permissions (`agent:create`) and the agent is yours. The task is optional text after the name. `template=<name>` selects a template; without it the project's default template is used. The creator is subscribed to the agent's state changes.
 
-To give a project its own default template and runtime broker profile for `/new`, set `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` in the plugin's environment (see [Hub Environment Variables](#hub-environment-variables)). An explicit `template=` always wins.
+To give a project its own default template and runtime broker for `/new`, set `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` in the plugin's environment (see [Hub Environment Variables](#hub-environment-variables)). An explicit `template=` always wins.
 
 ### Receiving Messages from Agents
 
@@ -352,7 +352,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | Variable | Value | Description |
 |----------|-------|-------------|
 | `SCION_TELEGRAM_V1` | `1` | Optional. Falls back to the legacy v1 broker (v2 is the default). In hub-managed plugin mode, also add `SCION_TELEGRAM_V1` to `server.plugins.broker.telegram.env_allowlist` in `settings.yaml` so the Hub forwards it to the plugin subprocess. |
-| `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` | e.g., `alpha=dev-template:gpu,beta=:small` | Optional. Per-project defaults for `/new`, as `project=template:profile` pairs separated by commas (`project` is the project slug, matched case-insensitively). `template` is used when the command has no `template=`; `profile` is the runtime broker profile of the new agent. Either part may be empty |
+| `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` | e.g., `alpha=dev-template:broker-1,beta=:broker-2` | Optional. Per-project defaults for `/new`, as `project=template:broker-id` pairs separated by commas (`project` is the project slug, matched case-insensitively). `template` is used when the command has no `template=`; `broker-id` is the id of the runtime broker that runs the new agent. Either part may be empty |
 | `SCION_MAINTENANCE_REPO_BRANCH` | e.g., `scion/chat-tee` | Optional. Use a development branch for hub provisioning |
 
 ### Example settings.yaml (Complete)
