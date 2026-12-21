@@ -53,9 +53,13 @@ type Adapter struct {
 
 	// turnMu serializes WebSocket lifecycle and turn-based wire exchanges so
 	// concurrent callers never interleave reads/writes on the connection.
-	turnMu                         sync.Mutex
-	conn                           *websocket.Conn
-	closed                         bool
+	turnMu sync.Mutex
+	conn   *websocket.Conn
+	closed bool
+	// lastOpDeadline is the effective deadline of the most recent I/O
+	// operation, kept for content-free planning diagnostics (guarded by turnMu).
+	lastOpDeadline                 time.Duration
+	lastOpFromCtx                  bool // deadline clamped to an earlier parent-context deadline
 	expectTrailingToolTurnComplete bool
 
 	// stateMu guards audioCache, missingAudio, and stats independently so
@@ -159,6 +163,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
+	a.lastOpDeadline, a.lastOpFromCtx = 0, false
 
 	// If a previous toolCall turn never ran RespondToReceipt, reset the stream
 	// before starting a new utterance so any stale trailing empty turnComplete
@@ -168,12 +173,12 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	}
 
 	if err := a.ensureConnectedLocked(ctx); err != nil {
-		return voiceproto.ProviderPlan{}, err
+		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
 
 	if hasAudio {
 		if err := a.sendAudioUtteranceLocked(ctx, req.AudioPCM16, req.AudioFormat); err != nil {
-			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send audio utterance: %w", err)
+			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseAudioWrite, fmt.Errorf("gemini live: send audio utterance: %w", err))
 		}
 	} else {
 		userText := req.Transcript
@@ -192,17 +197,21 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			},
 		}
 		if err := a.writeJSONLocked(ctx, turnMsg); err != nil {
-			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: send utterance: %w", err)
+			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseTextWrite, fmt.Errorf("gemini live: send utterance: %w", err))
 		}
 	}
 
 	var audioBuf bytes.Buffer
 	var transcriptParts []string
 
-	for {
+	for envelopes := 0; ; envelopes++ {
 		env, err := a.readEnvelopeLocked(ctx)
 		if err != nil {
-			return voiceproto.ProviderPlan{}, fmt.Errorf("gemini live: read plan response: %w", err)
+			phase := voiceproto.PlanPhaseFirstRead
+			if envelopes > 0 {
+				phase = voiceproto.PlanPhaseLaterRead
+			}
+			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, phase, fmt.Errorf("gemini live: read plan response: %w", err))
 		}
 		if env.GoAway != nil {
 			a.resetConnLocked()
@@ -628,6 +637,8 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	headers := http.Header{}
 	headers.Set("x-goog-api-key", secret)
 
+	dialDeadline, dialFromCtx := a.effectiveDeadline(ctx)
+	a.lastOpDeadline, a.lastOpFromCtx = time.Until(dialDeadline), dialFromCtx
 	dialCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
 	defer cancel()
 
@@ -636,7 +647,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		return fmt.Errorf("gemini live: dial endpoint: %s", redactSecret(err.Error(), secret))
+		return newSanitizedIOError("gemini live: dial endpoint: "+redactSecret(err.Error(), secret), err)
 	}
 
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
@@ -646,13 +657,13 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	// Send BidiGenerateContent setup frame and wait for setupComplete.
 	if err := a.writeJSONLocked(ctx, buildSetupEnvelope(a.cfg)); err != nil {
 		a.resetConnLocked()
-		return fmt.Errorf("gemini live: send setup: %s", redactSecret(err.Error(), secret))
+		return newSanitizedIOError("gemini live: send setup: "+redactSecret(err.Error(), secret), err)
 	}
 
 	env, err := a.readEnvelopeLocked(ctx)
 	if err != nil {
 		a.resetConnLocked()
-		return fmt.Errorf("gemini live: read setupComplete: %s", redactSecret(err.Error(), secret))
+		return newSanitizedIOError("gemini live: read setupComplete: "+redactSecret(err.Error(), secret), err)
 	}
 	if env.SetupComplete == nil {
 		a.resetConnLocked()
@@ -719,6 +730,7 @@ func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
 		return err
 	}
 	deadline, fromCtx := a.effectiveDeadline(ctx)
+	a.lastOpDeadline, a.lastOpFromCtx = time.Until(deadline), fromCtx
 	if err := a.conn.SetWriteDeadline(deadline); err != nil {
 		a.resetConnLocked()
 		return err
@@ -741,6 +753,7 @@ func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error
 		return serverEnvelope{}, err
 	}
 	deadline, fromCtx := a.effectiveDeadline(ctx)
+	a.lastOpDeadline, a.lastOpFromCtx = time.Until(deadline), fromCtx
 	if err := a.conn.SetReadDeadline(deadline); err != nil {
 		a.resetConnLocked()
 		return serverEnvelope{}, err

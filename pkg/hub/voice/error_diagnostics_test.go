@@ -656,3 +656,61 @@ func TestSanitizeInvariantReason(t *testing.T) {
 		t.Fatalf("unlisted reason must collapse to unknown, got %q", got)
 	}
 }
+
+func TestLogProviderStageError_PlanningDiagnosticsAreContentFree(t *testing.T) {
+	const raw = "RAW_PROVIDER_TEXT_ZZZ sk-secret-777"
+	logs := &syncLogBuffer{}
+	deps := newFakeDeps()
+	deps.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	h := &Handler{deps: deps}
+
+	// The wrapped error text carries raw provider text; the logged fields must not.
+	h.logProviderStageError("vs_1", "user_1", 3, &voiceproto.ProviderStageError{
+		Stage: voiceproto.ErrorStagePlanning,
+		Err: &voiceproto.PlanPhaseError{
+			Phase:      voiceproto.PlanPhaseFirstRead,
+			Source:     voiceproto.TimeoutSourceOpDeadline,
+			DeadlineMS: 30000,
+			Err:        fmt.Errorf("read plan response: %s: %w", raw, context.DeadlineExceeded),
+		},
+		ElapsedSinceInputEnd: 6700 * time.Millisecond,
+		InputEndReason:       voiceproto.InputEndRelease,
+	})
+	// Unvalidated values collapse to allowlisted placeholders.
+	h.logProviderStageError("vs_1", "user_1", 3, &voiceproto.ProviderStageError{
+		Stage:          voiceproto.ErrorStagePlanning,
+		Err:            &voiceproto.PlanPhaseError{Phase: voiceproto.PlanPhase(raw), Source: voiceproto.TimeoutSource(raw), Err: errors.New(raw)},
+		InputEndReason: voiceproto.InputEndReason(raw),
+	})
+
+	text := logs.String()
+	if strings.Contains(text, "RAW_PROVIDER_TEXT_ZZZ") || strings.Contains(text, "sk-secret-777") {
+		t.Fatalf("diagnostics leaked raw text:\n%s", text)
+	}
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want 2:\n%s", len(lines), text)
+	}
+	var first, second map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"stage": "planning", "cause": "timeout", "phase": "first_read", "timeout_source": "op_deadline",
+		"deadline_ms": float64(30000), "elapsed_ms": float64(6700), "input_end_reason": "release",
+	}
+	for k, v := range want {
+		if first[k] != v {
+			t.Errorf("first[%q] = %v, want %v", k, first[k], v)
+		}
+	}
+	if second["phase"] != "unknown" || second["input_end_reason"] != "unknown" {
+		t.Errorf("unvalidated values not sanitized: %v", second)
+	}
+	if _, ok := second["timeout_source"]; ok {
+		t.Errorf("invalid timeout_source must be omitted: %v", second)
+	}
+}

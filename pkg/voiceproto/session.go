@@ -899,6 +899,7 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	if err := msg.Validate(); err != nil {
 		return err
 	}
+	inputEndAt := s.clock()
 
 	s.mu.Lock()
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
@@ -986,8 +987,14 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	}
 	if err != nil {
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider failed to plan utterance", true, in.RequestID)
+		elapsed := s.clock().Sub(inputEndAt)
 		s.mu.Unlock()
-		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
+		return &ProviderStageError{
+			Stage:                ErrorStagePlanning,
+			Err:                  err,
+			ElapsedSinceInputEnd: elapsed,
+			InputEndReason:       msg.Reason,
+		}
 	}
 
 	if plan.ToolCall != nil {
