@@ -201,6 +201,41 @@ describe('scion-page-agents agent badges', () => {
     expect(meta.closest('.agent-header')).toBeNull();
   });
 
+  it('grid: wraps card body above .agent-actions in a flex-column .agent-card (ptone/scion#12430)', async () => {
+    localStorage.setItem('scion-view-agents', 'grid');
+    const el = await mount([
+      agent('a1', {
+        project: 'One',
+        runtimeBrokerId: 'b1',
+        taskSummary: 'Running verification checks',
+        labels: { area: 'ui' },
+      }),
+    ]);
+
+    const card = el.shadowRoot!.querySelector('.agent-card')!;
+    expect(card).not.toBeNull();
+    const directChildren = Array.from(card.children);
+    expect(directChildren.map((c) => c.classList[0])).toEqual(['agent-card-body', 'agent-actions']);
+
+    const body = directChildren[0]!;
+    const actions = directChildren[1]!;
+    expect(body.querySelector('.agent-header')).not.toBeNull();
+    expect(body.querySelector('.agent-meta')).not.toBeNull();
+    expect(body.querySelector('.agent-task')).not.toBeNull();
+    expect(body.querySelector('.agent-labels')).not.toBeNull();
+    expect(actions.closest('.agent-card-body')).toBeNull();
+
+    const ctor = el.constructor as unknown as { styles: Array<{ cssText?: string }> };
+    const cssText = ctor.styles.map((s) => s.cssText ?? '').join('\n');
+    expect(cssText).toMatch(
+      /\.agent-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s
+    );
+    expect(cssText).toMatch(/\.agent-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
+    expect(cssText).toMatch(
+      /\.agent-actions\s*\{[^}]*margin-top:\s*1rem;[^}]*border-top:\s*1px solid/s
+    );
+  });
+
   it('an SSE-created agent shows its badges with no request, and a status event clears its size', async () => {
     setBadges('on');
     const el = await mount([agent('a1')]);
