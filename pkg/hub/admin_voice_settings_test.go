@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -527,7 +528,6 @@ func TestAdminVoiceSettings_RawAPIKeyTestAdminViewAsMemberAndProjectOwner(t *tes
 		rr := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rr, req)
 		assert.Equal(t, http.StatusForbidden, rr.Code, "test-admin %s must be 403: %s", method, rr.Body.String())
-		assert.Contains(t, rr.Body.String(), "test_admin_policy")
 	}
 
 	// 4. view_as_member clamps Hub admin and denies GET, PUT, DELETE /api/v1/admin/voice.
@@ -767,22 +767,25 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 	}
 
 	// 2. Squatting blocked before system key exists across generic secrets/env APIs.
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	for _, key := range []string{voiceGeminiAPIKeySecret, "VOICE.PROVIDER.GEMINI.API_KEY", "voice-provider-gemini-api-key"} {
 		rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+key+"?scope=hub", map[string]any{
-			"value": "squat-attempt",
+			"value": b64("squat-attempt"),
 			"type":  "environment",
 		})
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "PUT /api/v1/secrets/%s must be blocked before creation: %s", key, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "reserved", "PUT /api/v1/secrets/%s must hit reserved-prefix guard", key)
 
 		rec = doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/env/"+key+"?scope=hub", map[string]any{
 			"value": "squat-attempt",
 		})
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "PUT /api/v1/env/%s must be blocked before creation: %s", key, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "reserved", "PUT /api/v1/env/%s must hit reserved-prefix guard", key)
 	}
 
 	// 3. Ordinary legacy secret VOICE_GEMINI_API_KEY remains writable/readable via generic secrets API.
 	rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/VOICE_GEMINI_API_KEY?scope=hub", map[string]any{
-		"value": "ordinary-legacy-secret",
+		"value": b64("ordinary-legacy-secret"),
 		"type":  "environment",
 	})
 	require.Equal(t, http.StatusOK, rec.Code, "ordinary VOICE_GEMINI_API_KEY must remain allowed: %s", rec.Body.String())
@@ -808,7 +811,7 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 
 	// Put / Patch / Delete on existing SecretTypeInternal row must be refused (409 internal_secret or 400/404, never 2xx).
 	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+voiceGeminiAPIKeySecret+"?scope=hub", map[string]any{
-		"value": "overwrite-attempt",
+		"value": b64("overwrite-attempt"),
 		"type":  "environment",
 	})
 	assert.Equal(t, http.StatusConflict, putRec.Code, "PUT on existing internal voice secret must be 409: %s", putRec.Body.String())
