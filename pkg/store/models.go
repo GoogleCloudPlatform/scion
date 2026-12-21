@@ -4342,6 +4342,11 @@ type Message struct {
 	// Internal store field only — never serialized.
 	FanoutPrimaryID string `json:"-"`
 
+	// ReplyToMessageID records the authoritative parent message ID when this
+	// message is an explicit reply (e.g. an agent reply to an outbound
+	// personal-delegate dispatch; ptone/scion#12406). Empty when omitted.
+	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
+
 	// ConversationSeq is the commit-ordered per-conversation sequence number
 	// allocated in CreateMessage (ptone/scion#8136). Internal store field only;
 	// API responses expose opaque cursors instead.

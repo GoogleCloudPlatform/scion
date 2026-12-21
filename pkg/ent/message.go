@@ -92,6 +92,8 @@ type Message struct {
 	TriggerFireID *string `json:"trigger_fire_id,omitempty"`
 	// DelegateRequestKey holds the value of the "delegate_request_key" field.
 	DelegateRequestKey *string `json:"delegate_request_key,omitempty"`
+	// ReplyToMessageID holds the value of the "reply_to_message_id" field.
+	ReplyToMessageID *uuid.UUID `json:"reply_to_message_id,omitempty"`
 	// Created holds the value of the "created" field.
 	Created      time.Time `json:"created,omitempty"`
 	selectValues sql.SelectValues
@@ -102,7 +104,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case message.FieldFanoutPrimaryID, message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID:
+		case message.FieldFanoutPrimaryID, message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID, message.FieldReplyToMessageID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case message.FieldUrgent, message.FieldBroadcasted, message.FieldRead, message.FieldChatV2Origin, message.FieldFanoutCopy:
 			values[i] = new(sql.NullBool)
@@ -378,6 +380,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				_m.DelegateRequestKey = new(string)
 				*_m.DelegateRequestKey = value.String
 			}
+		case message.FieldReplyToMessageID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field reply_to_message_id", values[i])
+			} else if value.Valid {
+				_m.ReplyToMessageID = new(uuid.UUID)
+				*_m.ReplyToMessageID = *value.S.(*uuid.UUID)
+			}
 		case message.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -571,6 +580,11 @@ func (_m *Message) String() string {
 	if v := _m.DelegateRequestKey; v != nil {
 		builder.WriteString("delegate_request_key=")
 		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.ReplyToMessageID; v != nil {
+		builder.WriteString("reply_to_message_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
 	builder.WriteString("created=")

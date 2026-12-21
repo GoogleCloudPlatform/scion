@@ -225,6 +225,14 @@ func (Message) Fields() []ent.Field {
 			Nillable().
 			Immutable().
 			MaxLen(200),
+		// reply_to_message_id records the authoritative parent message ID for
+		// an explicit reply (e.g. an agent reply to an accepted outbound
+		// personal-delegate DM; ptone/scion#12406). Nullable: standalone
+		// replies and legacy rows leave it NULL. Immutable once stamped.
+		field.UUID("reply_to_message_id", uuid.UUID{}).
+			Optional().
+			Nillable().
+			Immutable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),

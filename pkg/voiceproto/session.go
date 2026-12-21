@@ -58,12 +58,13 @@ type TimelineEvent struct {
 // IncomingReply represents a delayed agent reply arriving at the Hub for a user's
 // voice session.
 type IncomingReply struct {
-	MessageID  string
-	Sender     string
-	Project    string
-	Summary    string
-	Link       string
-	FrameCount int
+	MessageID        string
+	ReplyToMessageID string
+	Sender           string
+	Project          string
+	Summary          string
+	Link             string
+	FrameCount       int
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -137,6 +138,16 @@ type SessionConfig struct {
 	// MaxUtteranceBytes caps bounded in-memory PCM16 buffering per active
 	// utterance (<= 0 defaults to DefaultMaxUtteranceBytes).
 	MaxUtteranceBytes int64
+	// FeedCorrelation enables additive v1 feed-correlation fields on Hub->Client
+	// envelopes (reply_to_message_id on reply.card; request_id/utterance_id on
+	// caption.update). Must stay false for strict unupgraded v1 clients so
+	// DisallowUnknownFields decoders never reject Hub emissions.
+	FeedCorrelation bool
+}
+
+type captionCorrelation struct {
+	RequestID   string
+	UtteranceID string
 }
 
 type activeInputState struct {
@@ -210,6 +221,7 @@ type Session struct {
 	maxTimelineEvents  int
 	maxRetainedReplies int
 	maxUtteranceBytes  int64
+	feedCorrelation    bool
 
 	epoch               uint64
 	generation          uint64
@@ -300,9 +312,18 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxTimelineEvents:  cfg.MaxTimelineEvents,
 		maxRetainedReplies: cfg.MaxRetainedReplies,
 		maxUtteranceBytes:  maxUtteranceBytes,
+		feedCorrelation:    cfg.FeedCorrelation,
 		userPresent:        true,
 		replies:            make(map[string]*ReplyRecord),
 	}
+}
+
+// SetFeedCorrelation toggles emission of additive v1 feed-correlation fields
+// (negotiated via the scion.voice.v1.feed WebSocket subprotocol).
+func (s *Session) SetFeedCorrelation(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.feedCorrelation = enabled
 }
 
 // Epoch returns the current server-issued session/ownership epoch.
@@ -1038,7 +1059,10 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		s.inFlightReceiptRequest = reqID
 		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount); err != nil {
+			if err := s.startPlaybackWithCorrelationLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
+				RequestID:   reqID,
+				UtteranceID: in.UtteranceID,
+			}); err != nil {
 				if errors.Is(err, errPlaybackSuperseded) {
 					s.mu.Unlock()
 					return nil
@@ -1057,7 +1081,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 
 	if strings.TrimSpace(plan.DirectReply) != "" {
 		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4); err != nil {
+			if err := s.startPlaybackWithCorrelationLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
+				UtteranceID: in.UtteranceID,
+			}); err != nil {
 				if errors.Is(err, errPlaybackSuperseded) {
 					s.mu.Unlock()
 					return nil
@@ -1785,7 +1811,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	if len(cueFrames) > 0 {
 		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
 	}
-	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames); err != nil {
+	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}); err != nil {
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.CardPreserved = true
 		s.emitErrorLocked(ErrCodeSpeechFailed, "speech synthesis failed", true, "")
@@ -1846,6 +1872,10 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 var errPlaybackSuperseded = errors.New("playback superseded during speech synthesis")
 
 func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int) error {
+	return s.startPlaybackWithCorrelationLocked(ctx, kind, messageIDs, refID, text, frameCount, captionCorrelation{})
+}
+
+func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int, corr captionCorrelation) error {
 	if !s.canEmitAudioLocked() {
 		return errors.New("session not eligible for audio output")
 	}
@@ -1862,10 +1892,10 @@ func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, me
 	if err != nil {
 		return err
 	}
-	return s.beginPlaybackWithFramesLocked(kind, messageIDs, text, frames)
+	return s.beginPlaybackWithFramesLocked(kind, messageIDs, text, frames, corr)
 }
 
-func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte) error {
+func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation) error {
 
 	s.generation++
 	s.nextStreamID++
@@ -1914,6 +1944,10 @@ func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []
 		Final:      true,
 		PlaybackID: pb.PlaybackID,
 		Generation: pb.Generation,
+	}
+	if s.feedCorrelation {
+		captionMsg.RequestID = corr.RequestID
+		captionMsg.UtteranceID = corr.UtteranceID
 	}
 	if err := s.emitMessageLocked(captionMsg); err != nil {
 		return err
@@ -2029,18 +2063,23 @@ func (s *Session) pumpPlaybackFramesLocked() {
 }
 
 func (s *Session) emitReplyCardLocked(rec *ReplyRecord) {
+	var replyTo string
+	if s.feedCorrelation {
+		replyTo = rec.ReplyToMessageID
+	}
 	_ = s.emitMessageLocked(ReplyCardMessage{
-		V:             ProtocolVersion,
-		Type:          TypeReplyCard,
-		Epoch:         s.epoch,
-		MessageID:     rec.MessageID,
-		Sender:        rec.Sender,
-		Project:       rec.Project,
-		Summary:       rec.Summary,
-		Link:          rec.Link,
-		ArrivalSeq:    rec.ArrivalSeq,
-		PlaybackState: rec.PlaybackState,
-		HasRemainder:  rec.HasRemainder,
+		V:                ProtocolVersion,
+		Type:             TypeReplyCard,
+		Epoch:            s.epoch,
+		MessageID:        rec.MessageID,
+		ReplyToMessageID: replyTo,
+		Sender:           rec.Sender,
+		Project:          rec.Project,
+		Summary:          rec.Summary,
+		Link:             rec.Link,
+		ArrivalSeq:       rec.ArrivalSeq,
+		PlaybackState:    rec.PlaybackState,
+		HasRemainder:     rec.HasRemainder,
 	})
 	s.recordTimelineLocked(TimelineCardEmitted, s.generation, rec.MessageID, "", string(rec.PlaybackState))
 }
@@ -2087,7 +2126,7 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID string,
 
 func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {
 	s.nextCaptionSeq++
-	_ = s.emitMessageLocked(CaptionUpdateMessage{
+	captionMsg := CaptionUpdateMessage{
 		V:       ProtocolVersion,
 		Type:    TypeCaptionUpdate,
 		Epoch:   s.epoch,
@@ -2096,7 +2135,11 @@ func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {
 		Seq:     s.nextCaptionSeq,
 		Text:    NoDispatchOutcomeText,
 		Final:   true,
-	})
+	}
+	if s.feedCorrelation {
+		captionMsg.UtteranceID = utteranceID
+	}
+	_ = s.emitMessageLocked(captionMsg)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 

@@ -57,6 +57,7 @@ func cliClientTimezone() string {
 var msgInterrupt bool
 var msgAttach []string
 var msgWake bool
+var msgReplyTo string
 var msgBody string
 var msgBodyFile string
 var msgWait string
@@ -1117,13 +1118,14 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		// the outbound endpoint with conversation_ref. The server resolves
 		// the ref inline and handles wake, attachments, and auth.
 		outMsg := &hubclient.OutboundMessageRequest{
-			Msg:             message,
-			Type:            "instruction",
-			Urgent:          interrupt,
-			ConversationRef: ref.Raw,
-			Attachments:     attachments,
-			Wake:            wake,
-			Metadata:        artifactRefsMetadata(msgArtifactRefs),
+			Msg:              message,
+			Type:             "instruction",
+			Urgent:           interrupt,
+			ConversationRef:  ref.Raw,
+			ReplyToMessageID: strings.TrimSpace(msgReplyTo),
+			Attachments:      attachments,
+			Wake:             wake,
+			Metadata:         artifactRefsMetadata(msgArtifactRefs),
 		}
 		if ref.Kind == messaging.RefEmail {
 			outMsg.Recipient = "user:" + ref.Value
@@ -1270,12 +1272,13 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	agentSvc := hubCtx.Client.ProjectAgents(projectID)
 
 	outMsg := &hubclient.OutboundMessageRequest{
-		Recipient:   userRecipient,
-		Msg:         message,
-		Type:        "instruction",
-		Urgent:      urgent,
-		Attachments: msgAttach,
-		Metadata:    artifactRefsMetadata(msgArtifactRefs),
+		Recipient:        userRecipient,
+		Msg:              message,
+		Type:             "instruction",
+		Urgent:           urgent,
+		ReplyToMessageID: strings.TrimSpace(msgReplyTo),
+		Attachments:      msgAttach,
+		Metadata:         artifactRefsMetadata(msgArtifactRefs),
 	}
 	applyDecisionsToOutbound(outMsg)
 	applySecretRequestsToOutbound(outMsg)
@@ -2362,6 +2365,7 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
+	messageCmd.Flags().StringVar(&msgReplyTo, "reply-to", "", "Parent message ID (UUID) this message replies to (e.g., an outbound delegate DM message ID)")
 	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")

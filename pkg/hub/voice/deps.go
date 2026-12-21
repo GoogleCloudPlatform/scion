@@ -83,6 +83,13 @@ type GeminiProviderConfig struct {
 // SubprotocolV1 is the negotiated WebSocket subprotocol for Voice Mode v1.
 const SubprotocolV1 = "scion.voice.v1"
 
+// SubprotocolV1Feed is the negotiated WebSocket subprotocol for Voice Mode v1
+// clients that accept additive feed-correlation fields (reply_to_message_id on
+// reply.card and request_id/utterance_id on caption.update). Clients advertise
+// ["scion.voice.v1.feed", "scion.voice.v1"] so an older Hub cleanly falls back
+// to scion.voice.v1 and a newer Hub omits additive fields for strict v1 clients.
+const SubprotocolV1Feed = "scion.voice.v1.feed"
+
 // Application-level WebSocket close codes for Voice Mode.
 const (
 	WSCloseUnauthorized  = 4401

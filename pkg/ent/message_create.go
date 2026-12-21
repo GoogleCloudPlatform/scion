@@ -510,6 +510,20 @@ func (_c *MessageCreate) SetNillableDelegateRequestKey(v *string) *MessageCreate
 	return _c
 }
 
+// SetReplyToMessageID sets the "reply_to_message_id" field.
+func (_c *MessageCreate) SetReplyToMessageID(v uuid.UUID) *MessageCreate {
+	_c.mutation.SetReplyToMessageID(v)
+	return _c
+}
+
+// SetNillableReplyToMessageID sets the "reply_to_message_id" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableReplyToMessageID(v *uuid.UUID) *MessageCreate {
+	if v != nil {
+		_c.SetReplyToMessageID(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *MessageCreate) SetCreated(v time.Time) *MessageCreate {
 	_c.mutation.SetCreated(v)
@@ -887,6 +901,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.DelegateRequestKey(); ok {
 		_spec.SetField(message.FieldDelegateRequestKey, field.TypeString, value)
 		_node.DelegateRequestKey = &value
+	}
+	if value, ok := _c.mutation.ReplyToMessageID(); ok {
+		_spec.SetField(message.FieldReplyToMessageID, field.TypeUUID, value)
+		_node.ReplyToMessageID = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(message.FieldCreated, field.TypeTime, value)
@@ -1461,6 +1479,9 @@ func (u *MessageUpsertOne) UpdateNewValues() *MessageUpsertOne {
 		}
 		if _, exists := u.create.mutation.DelegateRequestKey(); exists {
 			s.SetIgnore(message.FieldDelegateRequestKey)
+		}
+		if _, exists := u.create.mutation.ReplyToMessageID(); exists {
+			s.SetIgnore(message.FieldReplyToMessageID)
 		}
 		if _, exists := u.create.mutation.Created(); exists {
 			s.SetIgnore(message.FieldCreated)
@@ -2259,6 +2280,9 @@ func (u *MessageUpsertBulk) UpdateNewValues() *MessageUpsertBulk {
 			}
 			if _, exists := b.mutation.DelegateRequestKey(); exists {
 				s.SetIgnore(message.FieldDelegateRequestKey)
+			}
+			if _, exists := b.mutation.ReplyToMessageID(); exists {
+				s.SetIgnore(message.FieldReplyToMessageID)
 			}
 			if _, exists := b.mutation.Created(); exists {
 				s.SetIgnore(message.FieldCreated)

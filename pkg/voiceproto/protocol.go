@@ -875,17 +875,18 @@ func (m ToolResultMessage) Validate() error {
 
 // ReplyCardMessage delivers a visual reply card for a delayed or attributed agent reply.
 type ReplyCardMessage struct {
-	V             int               `json:"v"`
-	Type          MessageType       `json:"type"`
-	Epoch         uint64            `json:"epoch"`
-	MessageID     string            `json:"message_id"`
-	Sender        string            `json:"sender"`
-	Project       string            `json:"project"`
-	Summary       string            `json:"summary"`
-	Link          string            `json:"link,omitempty"`
-	ArrivalSeq    uint64            `json:"arrival_seq"`
-	PlaybackState CardPlaybackState `json:"playback_state"`
-	HasRemainder  bool              `json:"has_remainder,omitempty"`
+	V                int               `json:"v"`
+	Type             MessageType       `json:"type"`
+	Epoch            uint64            `json:"epoch"`
+	MessageID        string            `json:"message_id"`
+	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
+	Sender           string            `json:"sender"`
+	Project          string            `json:"project"`
+	Summary          string            `json:"summary"`
+	Link             string            `json:"link,omitempty"`
+	ArrivalSeq       uint64            `json:"arrival_seq"`
+	PlaybackState    CardPlaybackState `json:"playback_state"`
+	HasRemainder     bool              `json:"has_remainder,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -903,6 +904,9 @@ func (m ReplyCardMessage) Validate() error {
 	}
 	if len(m.MessageID) > MaxIdentifierLen {
 		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.ReplyToMessageID) > MaxIdentifierLen {
+		return fmt.Errorf("reply_to_message_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.Sender == "" {
 		return errors.New("sender is required")
@@ -1036,6 +1040,8 @@ type CaptionUpdateMessage struct {
 	Interrupted bool           `json:"interrupted,omitempty"`
 	PlaybackID  string         `json:"playback_id,omitempty"`
 	Generation  uint64         `json:"generation,omitempty"`
+	RequestID   string         `json:"request_id,omitempty"`
+	UtteranceID string         `json:"utterance_id,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1053,6 +1059,12 @@ func (m CaptionUpdateMessage) Validate() error {
 	}
 	if m.SpanID == "" {
 		return errors.New("span_id is required")
+	}
+	if len(m.RequestID) > MaxIdentifierLen {
+		return fmt.Errorf("request_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
 	}
 	return nil
 }

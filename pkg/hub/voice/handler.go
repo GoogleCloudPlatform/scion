@@ -54,7 +54,7 @@ func NewHandler(deps Deps, cfg Config) *Handler {
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		Subprotocols:    []string{SubprotocolV1},
+		Subprotocols:    []string{SubprotocolV1Feed, SubprotocolV1},
 		CheckOrigin: func(r *http.Request) bool {
 			return deps.CheckOrigin(r)
 		},
@@ -134,7 +134,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "WebSocket upgrade required")
 		return
 	}
-	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) {
+	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) {
 		writeJSONError(w, http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1")
 		return
 	}
@@ -385,6 +385,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 
+	feedCorrelation := conn.Subprotocol() == SubprotocolV1Feed
+
 	handle := newConnHandle()
 	rec, prevSupersede, err := h.registry.AttachOrCreate(
 		snap.UserID,
@@ -399,6 +401,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxTimelineEvents:  h.cfg.MaxTimelineEvents,
 				MaxRetainedReplies: h.cfg.MaxRetainedReplies,
 				MaxUtteranceBytes:  h.cfg.MaxUtteranceBytes,
+				FeedCorrelation:    feedCorrelation,
 			})
 		},
 	)
@@ -418,6 +421,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// existing session_id propagate updated token expiry, session generation,
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
+	rec.Session.SetFeedCorrelation(feedCorrelation)
 	if prevSupersede != nil {
 		prevSupersede()
 	}
