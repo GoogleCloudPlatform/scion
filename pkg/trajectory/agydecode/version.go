@@ -37,6 +37,7 @@ var VerifiedVersions = []string{
 	"1.5.18",
 	"1.5.20",
 	"1.5.31",
+	"1.6.1",
 }
 
 // semverRe matches a canonical 3-part semver (optional leading 'v' and optional

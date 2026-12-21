@@ -742,7 +742,7 @@ func (grokBuildUsageRule) MatchLog(_, eventName string, record *logspb.LogRecord
 
 // antigravityUsageEventName is Antigravity's per-invocation native OTLP log
 // event (scope "antigravity.language_server", carried in event.name and body).
-// Verified against live captures of agy 1.5.31 exporting uncompressed
+// Verified against live captures of agy 1.5.31 and 1.6.1 exporting uncompressed
 // application/x-protobuf over OTLP/HTTP to a local receiver (see
 // loadAntigravityUsageFixture in usage_antigravity_test.go).
 //
@@ -758,7 +758,7 @@ func (grokBuildUsageRule) MatchLog(_, eventName string, record *logspb.LogRecord
 // failures emit one ERROR record with error.type (e.g. "generator_error") and
 // antigravity.retry_reason, and zero tokens.
 //
-// Token mapping (verified against agy 1.5.31):
+// Token mapping (verified against agy 1.5.31 and 1.6.1):
 //   - input = gen_ai.usage.input_tokens (already exclusive of cache_read)
 //   - output = gen_ai.usage.output_tokens (already inclusive of thinking_output_tokens)
 //   - cache_read = gen_ai.usage.cache_read.input_tokens
@@ -778,6 +778,7 @@ const antigravityUsageEventName = "antigravity.gen_ai.usage"
 // the bump and re-verification process.
 var AntigravityVerifiedVersions = []string{
 	"1.5.31",
+	"1.6.1",
 }
 
 // matchAntigravityVerifiedVersion extracts the version token from raw (using
