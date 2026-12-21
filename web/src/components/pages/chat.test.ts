@@ -89,14 +89,15 @@ vi.mock('../../client/api.js', async (importOriginal) => {
 });
 
 let ScionPageChat: any;
+const createdPages: any[] = [];
 
 // A connected page retains the agent store's hub list, which opens the
 // store's feed; it never connects here.
 beforeEach(() => {
   vi.stubGlobal('EventSource', FakeEventSource);
   // Page-wide shared list loads: one test's DM list must not answer the next.
-  chatDMsLoad.invalidate();
-  chatSpacesLoad.invalidate();
+  chatDMsLoad.reset();
+  chatSpacesLoad.reset();
 });
 
 /**
@@ -180,6 +181,7 @@ function createPage(): any {
   el.v2HumanMembers = [
     { id: 'user-1', kind: 'user', displayName: 'Ada Lovelace', email: 'ada@example.com' },
   ];
+  createdPages.push(el);
   return el;
 }
 
@@ -331,6 +333,20 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  // Most tests create pages without appending them, so disconnectedCallback
+  // never runs. Cancel their coalesced-refresh and typing timers before
+  // switching back to real timers so a leaked real setTimeout (e.g. from
+  // _dmDotsRefresh) cannot fire inside a later fake-timer test and inject
+  // a spurious /api/v1/chat/dms fetch.
+  for (const el of createdPages.splice(0)) {
+    el._railReload.cancel();
+    el._dmDotsRefresh.cancel();
+    el._railCatchUp.cancel();
+    for (const refresh of el._canAttachRefresh.values()) refresh.cancel();
+    el._canAttachRefresh.clear();
+    for (const timer of el._typingTimers.values()) clearTimeout(timer);
+    el._typingTimers.clear();
+  }
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
