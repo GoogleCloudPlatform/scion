@@ -108,7 +108,14 @@ describe('<scion-page-voice>', () => {
   const mounted: ScionPageVoice[] = [];
   const controllers: VoiceController[] = [];
 
+  let repliesResponder: () => Promise<Response> = () =>
+    Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+
   async function mountPage() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => repliesResponder())
+    );
     const audio = new StubAudioEngine();
     const sockets: StubSocket[] = [];
     const controller = new VoiceController({
@@ -137,6 +144,62 @@ describe('<scion-page-voice>', () => {
     while (mounted.length > 0) mounted.pop()!.remove();
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
     resetVoiceEventsStateForTests();
+    vi.unstubAllGlobals();
+    repliesResponder = () =>
+      Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+  });
+
+  it('shows loading, then hydrated replies with disconnected Play/Dismiss disabled', async () => {
+    let release!: (r: Response) => void;
+    repliesResponder = () => new Promise<Response>((r) => (release = r));
+    const { el, sockets, audio } = await mountPage();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-pending-state="loading"]')).not.toBeNull();
+    release(
+      new Response(
+        JSON.stringify({
+          replies: [
+            {
+              messageId: 'm1',
+              senderAgentSlug: 'build-agent',
+              projectId: 'scion',
+              body: 'Tests passed.',
+              state: 'pending',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    await vi.waitFor(() => expect(root.querySelector('[data-reply-card="m1"]')).not.toBeNull());
+    await el.updateComplete;
+    expect(root.querySelector('[data-pending-state]')).toBeNull();
+    expect(root.querySelectorAll('[data-reply-card="m1"] button[disabled]')).toHaveLength(2);
+    expect(root.querySelector('[data-pending-hint="offline"]')).not.toBeNull();
+    expect(sockets).toHaveLength(0);
+    expect(audio.streams).toHaveLength(0);
+  });
+
+  it('shows a true empty state and an error state with retry', async () => {
+    const { el } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-pending-state="empty"]')).not.toBeNull()
+    );
+
+    repliesResponder = () => Promise.resolve(new Response('{}', { status: 500 }));
+    const { el: el2 } = await mountPage();
+    const root2 = el2.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root2.querySelector('[data-pending-state="error"]')).not.toBeNull()
+    );
+    expect(root2.querySelector('[data-pending-state="empty"]')).toBeNull();
+    repliesResponder = () => Promise.resolve(new Response('{"replies":[]}', { status: 200 }));
+    (root2.querySelector('[data-pending-state="error"] button') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(root2.querySelector('[data-pending-state="empty"]')).not.toBeNull()
+    );
   });
 
   it('does not render Hold to talk, Mic off, or Reconnect buttons and displays status/errors/replies', async () => {
