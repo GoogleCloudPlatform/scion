@@ -1080,7 +1080,7 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		updated, putErr := hubCtx.Client.Triggers(projectID).PutChatSources(ctx, plan.req)
 		if putErr != nil {
 			return fmt.Errorf(
-				"trigger %q (%s) was created, but the chat trigger source was not enabled: %w\nRun '%s' to enable it.",
+				"trigger %q (%s) was created, but the chat trigger source was not enabled: %w\nRun '%s' to enable it",
 				triggerTerminalText(created.Name, false),
 				triggerTerminalText(created.ID, false),
 				putErr,
