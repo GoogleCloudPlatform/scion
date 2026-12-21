@@ -255,4 +255,112 @@ describe('<scion-page-voice>', () => {
       el.shadowRoot!.querySelector('[data-reply-card="c_ok_proj"] .card-link')?.getAttribute('href')
     ).toBe('/projects/123');
   });
+
+  it('clears stale playing state under disconnect banner and enables explicit replay after reconnect', async () => {
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+
+    const repliesHeading = el.shadowRoot!.querySelector('section[aria-label="Replies"] h2');
+    expect(repliesHeading?.textContent?.trim()).toBe('Replies');
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_ui_play',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Deploy complete.',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_ui_queued',
+        sender: 'qa-agent',
+        project: 'scion',
+        summary: 'Tests queued.',
+        arrival_seq: 2,
+        playback_state: 'queued',
+      })
+    );
+    await el.updateComplete;
+
+    let cardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')!;
+    expect(cardEl.textContent).toContain('Playing');
+    let queuedCardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_queued"]')!;
+    const queuedMeta = queuedCardEl.querySelector('.item-meta')!;
+    expect(queuedMeta.textContent).toContain('Ready');
+    expect(queuedMeta.textContent).not.toMatch(/\b(pending|queued)\b/i);
+
+    // Transport drops mid-playback
+    sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
+    await el.updateComplete;
+
+    const banner = el.shadowRoot!.querySelector('.error-banner')!;
+    expect(banner.textContent).toContain('Voice connection lost');
+
+    cardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')!;
+    expect(cardEl.getAttribute('data-playback-state')).toBe('interrupted');
+    expect(cardEl.textContent).toContain('Interrupted');
+    expect(cardEl.textContent).not.toMatch(/\bplaying\b/i);
+    expect(cardEl.textContent).toContain('build-agent');
+    expect(cardEl.textContent).toContain('Deploy complete.');
+
+    queuedCardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_queued"]')!;
+    expect(queuedCardEl.textContent).toContain('Disconnected');
+
+    const [playBtnDisconnected, dismissBtnDisconnected] = Array.from(
+      cardEl.querySelectorAll('button')
+    );
+    expect(playBtnDisconnected.textContent?.trim()).toBe('Play');
+    expect(playBtnDisconnected.disabled).toBe(true);
+    expect(dismissBtnDisconnected.textContent?.trim()).toBe('Dismiss');
+    expect(dismissBtnDisconnected.disabled).toBe(true);
+
+    // Explicit reconnect re-enables Play/Dismiss without auto-sending card.action("selected")
+    await controller.connect();
+    await el.updateComplete;
+    const sock2Before = sockets[1].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type: string; action?: string });
+    expect(sock2Before.some((m) => m.type === 'card.action' && m.action === 'selected')).toBe(
+      false
+    );
+
+    const [playBtnConnected, dismissBtnConnected] = Array.from(
+      el.shadowRoot!.querySelectorAll('[data-reply-card="msg_ui_play"] button')
+    ) as HTMLButtonElement[];
+    expect(playBtnConnected.disabled).toBe(false);
+    expect(dismissBtnConnected.disabled).toBe(false);
+    playBtnConnected.click();
+
+    const sock2After = sockets[1].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type: string; action?: string; message_id?: string });
+    expect(
+      sock2After.some(
+        (m) => m.type === 'card.action' && m.action === 'selected' && m.message_id === 'msg_ui_play'
+      )
+    ).toBe(true);
+
+    // Dismissing while connected removes the card and sends card.action("dismissed")
+    dismissBtnConnected.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')).toBeNull();
+    const sock2Dismiss = sockets[1].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type: string; action?: string; message_id?: string });
+    expect(
+      sock2Dismiss.some(
+        (m) =>
+          m.type === 'card.action' && m.action === 'dismissed' && m.message_id === 'msg_ui_play'
+      )
+    ).toBe(true);
+  });
 });
