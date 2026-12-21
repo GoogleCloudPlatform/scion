@@ -1729,8 +1729,9 @@ func TestIdleSuspend_DelegatedSenderDMWithActiveClaim(t *testing.T) {
 		rec := httptest.NewRecorder()
 		srv.handleAgentMessage(rec, req, target.ID)
 
-		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeUnavailable)
+		assert.Contains(t, rec.Body.String(), "is suspending and did not finish stopping in time")
 		assert.Empty(t, disp.getCalls(), "delegatedSender DM must never dispatch into dying container while claim is active")
 
 		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
@@ -1763,8 +1764,9 @@ func TestIdleSuspend_DelegatedSenderDMWithActiveClaim(t *testing.T) {
 		rec := httptest.NewRecorder()
 		srv.handleAgentMessage(rec, req, target.ID)
 
-		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeUnavailable)
+		assert.Contains(t, rec.Body.String(), "is suspending and did not finish stopping in time")
 		assert.Empty(t, disp.getCalls(), "delegatedSender DM must never dispatch into dying container when claim wins before MarkAgentDelivery")
 
 		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})

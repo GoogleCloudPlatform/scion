@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1823,4 +1824,335 @@ func TestAutoWake_MentionStalledSuspendedWithExperimentOffMatchesBase(t *testing
 	require.Len(t, msgs.Items, 1)
 	assert.Equal(t, store.MessageDispatchAwaitingSession, msgs.Items[0].DispatchState)
 	assert.Equal(t, store.MessageHoldKindSuspended, msgs.Items[0].HoldKind)
+}
+
+// --- Chat-plugin routed inbound and delegated sends (ptone/scion#8108) -----
+
+func setupRoutedAutoWakeEnv(t *testing.T, experimentOn bool) (routedTestEnv, *wakeTrackingDispatcher) {
+	t.Helper()
+	ctx := context.Background()
+	env := setupRoutedTestEnv(t)
+	setIdleSuspendExperiment(t, env.srv, experimentOn)
+
+	broker := &store.RuntimeBroker{
+		ID:     tid("broker-routed-aw"),
+		Name:   "Routed Auto-Wake Broker",
+		Slug:   "routed-aw-broker",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, env.store.CreateRuntimeBroker(ctx, broker))
+	for _, ag := range []*store.Agent{env.agent1, env.agent2} {
+		ag.RuntimeBrokerID = broker.ID
+		require.NoError(t, env.store.UpdateAgent(ctx, ag))
+	}
+
+	disp := &wakeTrackingDispatcher{}
+	env.srv.SetDispatcher(disp)
+	t.Cleanup(env.srv.waitAutoWakeIdle)
+	return env, disp
+}
+
+func TestAutoWake_RoutedInbound(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason state.SuspendReason
+	}{
+		{name: "idle-suspended primary wakes and receives message", reason: state.SuspendReasonIdle},
+		{name: "stalled-suspended primary wakes and receives message", reason: state.SuspendReasonStalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, disp := setupRoutedAutoWakeEnv(t, true)
+			awSuspendFor(t, env.store, env.agent1, tc.reason)
+			awReadyOnStart(t, env.store, env.agent1.ID)
+
+			rec := env.doRoutedRequest(t, routedInboundRequest{
+				ProjectID:    env.project.ID,
+				DefaultAgent: env.agent1.Slug,
+				Message: &messages.StructuredMessage{
+					Version:   messages.Version,
+					Timestamp: time.Now().UTC().Format(time.RFC3339),
+					Channel:   "slack",
+					Sender:    "user:" + env.user.Email,
+					Msg:       "routed wake hello",
+					Type:      messages.TypeInstruction,
+				},
+			})
+
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+			var resp routedInboundResponse
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+			assert.True(t, resp.Delivered)
+			require.Len(t, resp.Results, 1)
+			assert.Equal(t, "delivered", resp.Results[0].Status)
+
+			require.Len(t, disp.getStartCalls(), 1, "hub-suspended routed primary must auto-wake once")
+			assert.True(t, disp.getStartCalls()[0].Continue, "auto-wake resumes the session")
+			msgs := disp.getMessageCalls()
+			require.Len(t, msgs, 1)
+			assert.Equal(t, "routed wake hello", msgs[0].Message)
+			assert.Equal(t, string(state.PhaseRunning), awAgentPhase(t, env.store, env.agent1.ID))
+			got, err := env.store.GetAgent(context.Background(), env.agent1.ID)
+			require.NoError(t, err)
+			assert.Empty(t, got.SuspendReason)
+		})
+	}
+
+	t.Run("idle-suspended secondary mention wakes and receives message", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent2, state.SuspendReasonIdle)
+		awReadyOnStart(t, env.store, env.agent2.ID)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "looping in @alpha and @beta",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var resp routedInboundResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		assert.True(t, resp.Delivered)
+		require.Len(t, resp.Results, 2)
+		assert.Equal(t, "delivered", resp.Results[0].Status)
+		assert.Equal(t, "delivered", resp.Results[1].Status)
+		assert.Equal(t, env.agent2.Slug, resp.Results[1].AgentSlug)
+
+		require.Len(t, disp.getStartCalls(), 1, "only idle-suspended secondary should be woken")
+		assert.Equal(t, env.agent2.ID, disp.getStartCalls()[0].AgentID)
+		assert.Len(t, disp.getMessageCalls(), 2)
+		assert.Equal(t, string(state.PhaseRunning), awAgentPhase(t, env.store, env.agent2.ID))
+	})
+
+	t.Run("user-suspended primary is refused and not woken", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonUser)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "do not wake user-suspended",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("held idle-suspended primary is refused and not woken", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+		holdAgentFor(t, env.store, env.agent1.ID, env.project.ID, env.project.OwnerID)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "do not wake held target",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("experiment off keeps refusal for idle-suspended primary", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, false)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "do not wake when experiment off",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("validation failure refuses without waking idle-suspended primary", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "invalid metadata",
+				Type:      messages.TypeInstruction,
+				Metadata: map[string]string{
+					strings.Repeat("k", messages.MaxMetadataKeySize+1): "v",
+				},
+			},
+		})
+
+		assert.Equal(t, http.StatusBadGateway, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "validation failed")
+		assert.Empty(t, disp.getStartCalls(), "failed validation must not wake idle-suspended target")
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+
+	t.Run("conversation resolution failure refuses without waking idle-suspended primary", func(t *testing.T) {
+		env, disp := setupRoutedAutoWakeEnv(t, true)
+		awSuspendFor(t, env.store, env.agent1, state.SuspendReasonIdle)
+
+		rec := env.doRoutedRequest(t, routedInboundRequest{
+			ProjectID:    env.project.ID,
+			DefaultAgent: env.agent1.Slug,
+			Surface:      "slack",
+			ExternalRef:  "dm:agent:123:user:456",
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339),
+				Channel:   "slack",
+				Sender:    "user:" + env.user.Email,
+				Msg:       "bad external ref",
+				Type:      messages.TypeInstruction,
+			},
+		})
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeConversationNotResolved)
+		assert.Empty(t, disp.getStartCalls(), "failed conversation resolution must not wake idle-suspended target")
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, env.store, env.agent1.ID))
+	})
+}
+
+func doDelegatedAutoWakeSend(t *testing.T, srv *Server, sender, target *store.Agent, msg string) *httptest.ResponseRecorder {
+	t.Helper()
+	bodyBytes, err := json.Marshal(map[string]any{"message": msg})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	delegated := newTestDelegatedAgentIdentity(sender.ID, sender.ProjectID, target.Ancestry[0], tid("aw-delegated-grant"))
+	req = req.WithContext(contextWithIdentity(req.Context(), delegated))
+	rec := httptest.NewRecorder()
+	srv.handleAgentMessage(rec, req, target.ID)
+	return rec
+}
+
+func TestAutoWake_DelegatedSend(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name   string
+		reason state.SuspendReason
+	}{
+		{name: "idle-suspended target wakes and receives message", reason: state.SuspendReasonIdle},
+		{name: "stalled-suspended target wakes and receives message", reason: state.SuspendReasonStalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, s, sender, target, disp := autoWakeFixture(t, tc.reason)
+			awReadyOnStart(t, s, target.ID)
+
+			rec := doDelegatedAutoWakeSend(t, srv, sender, target, "delegated wake hello")
+
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+			require.Len(t, disp.getStartCalls(), 1, "hub-suspended target must auto-wake once")
+			assert.True(t, disp.getStartCalls()[0].Continue, "auto-wake resumes the session")
+			msgs := disp.getMessageCalls()
+			require.Len(t, msgs, 1)
+			assert.Equal(t, "delegated wake hello", msgs[0].Message)
+			assert.Equal(t, string(state.PhaseRunning), awAgentPhase(t, s, target.ID))
+
+			got, err := s.GetAgent(ctx, target.ID)
+			require.NoError(t, err)
+			assert.Empty(t, got.SuspendReason)
+
+			stored, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, stored.Items, 1)
+			assert.Equal(t, sender.ID, stored.Items[0].SenderID)
+			assert.NotEmpty(t, stored.Items[0].DelegationGrantID)
+		})
+	}
+
+	t.Run("user-suspended target is refused and not woken", func(t *testing.T) {
+		srv, s, sender, target, disp := autoWakeFixture(t, state.SuspendReasonUser)
+
+		rec := doDelegatedAutoWakeSend(t, srv, sender, target, "do not wake user-suspended")
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, s, target.ID))
+
+		stored, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, stored.Items)
+	})
+
+	t.Run("held idle-suspended target is refused and not woken", func(t *testing.T) {
+		srv, s, sender, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
+		holdAgentFor(t, s, target.ID, target.ProjectID, target.Ancestry[0])
+
+		rec := doDelegatedAutoWakeSend(t, srv, sender, target, "do not wake held target")
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, s, target.ID))
+
+		stored, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, stored.Items)
+	})
+
+	t.Run("experiment off keeps refusal for idle-suspended target", func(t *testing.T) {
+		srv, s, sender, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
+		setIdleSuspendExperiment(t, srv, false)
+
+		rec := doDelegatedAutoWakeSend(t, srv, sender, target, "do not wake when experiment off")
+
+		assert.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeAgentNotRunning)
+		assert.Empty(t, disp.getStartCalls())
+		assert.Empty(t, disp.getMessageCalls())
+		assert.Equal(t, string(state.PhaseSuspended), awAgentPhase(t, s, target.ID))
+
+		stored, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: target.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, stored.Items)
+	})
 }
