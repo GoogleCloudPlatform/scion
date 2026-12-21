@@ -116,8 +116,65 @@ func (d eodShutoffDeps) ReadState(ctx context.Context) (eodshutoff.State, error)
 	return st, nil
 }
 
-func (d eodShutoffDeps) WriteState(ctx context.Context, st eodshutoff.State) error {
-	return d.s.writeHubSettingJSON(ctx, eodshutoff.HubSettingSectionState, st)
+// UpdateState performs an atomic read-modify-write of agent_eod_shutoff_state
+// using HubSettingStore revision CAS so concurrent HA replicas or slow async
+// sweeps can never clobber a newer watermark or rewind LastFiredDate.
+func (d eodShutoffDeps) UpdateState(ctx context.Context, fn func(cur eodshutoff.State) (eodshutoff.State, bool)) error {
+	const maxAttempts = 5
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var (
+			cur         eodshutoff.State
+			expectedRev int64
+		)
+		setting, err := d.s.store.GetHubSetting(ctx, eodshutoff.HubSettingSectionState)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("read %s: %w", eodshutoff.HubSettingSectionState, err)
+			}
+			expectedRev = 0
+		} else {
+			expectedRev = setting.Revision
+			if len(setting.Value) > 0 {
+				if uerr := json.Unmarshal(setting.Value, &cur); uerr != nil {
+					d.s.lifecycleLogger().Warn("Ignoring unreadable agent_eod_shutoff_state setting during conditional update", "error", uerr)
+					cur = eodshutoff.State{}
+				}
+			}
+		}
+
+		next, write := fn(cur)
+		if !write {
+			return nil
+		}
+
+		value, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", eodshutoff.HubSettingSectionState, err)
+		}
+		_, err = d.s.store.UpsertHubSetting(ctx, eodshutoff.HubSettingSectionState, json.RawMessage(value), "system", expectedRev, "managed")
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			continue
+		}
+		return fmt.Errorf("write %s: %w", eodshutoff.HubSettingSectionState, err)
+	}
+	return fmt.Errorf("write %s: %w", eodshutoff.HubSettingSectionState, store.ErrRevisionConflict)
+}
+
+// preMutationShutdown classifies pre-mutation shutdown conditions before
+// falling back to StopOutcomeError so CleanupBackgroundResources cancelling
+// baseCtx or BeginShutdown() setting shuttingDown preserves zero-dispatch
+// watermark rollback while per-agent DeadlineExceeded still counts as failed.
+func (d eodShutoffDeps) preMutationShutdown(ctx context.Context, err error) (eodshutoff.StopOutcome, error, bool) {
+	if d.s.ShuttingDown() {
+		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown, true
+	}
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return eodshutoff.StopOutcomeShutdown, context.Canceled, true
+	}
+	return "", nil, false
 }
 
 // StopAgent performs a stop-only lifecycle transition matching
@@ -131,37 +188,48 @@ func (d eodShutoffDeps) WriteState(ctx context.Context, st eodshutoff.State) err
 //     reservations, settles lifecycle state, notifies third-party subscribers,
 //     and publishes agent status.
 func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eodshutoff.StopOutcome, error) {
+	if out, serr, ok := d.preMutationShutdown(ctx, nil); ok {
+		return out, serr
+	}
 	if err := ctx.Err(); err != nil {
 		return eodshutoff.StopOutcomeError, err
-	}
-	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 
 	// Capture the target's RunID from the tick's list snapshot BEFORE
 	// re-reading the row so an agent that was manually restarted into a new
-	// run between ListTargetAgents and StopAgent is never stopped.
+	// run (including from "" to a non-empty RunID) between ListTargetAgents
+	// and StopAgent is never stopped.
 	expectedRunID := agent.RunID
 	fresh, err := d.s.store.GetAgent(ctx, agent.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return eodshutoff.StopOutcomeSkipped, nil
 		}
+		if out, serr, ok := d.preMutationShutdown(ctx, err); ok {
+			return out, serr
+		}
 		return eodshutoff.StopOutcomeError, err
 	}
 	if deleteStopNoop(fresh) || !fresh.DeletedAt.IsZero() {
 		return eodshutoff.StopOutcomeSkipped, nil
 	}
-	if expectedRunID != "" && fresh.RunID != expectedRunID {
+	if fresh.RunID != expectedRunID {
 		return eodshutoff.StopOutcomeRunChanged, nil
 	}
 	// If the agent is already stopped or inactive with no active idle-suspend
 	// claim and no running intent, skip it without touching state or inflating
-	// LastStoppedCount.
+	// LastStoppedCount. For PhaseSuspended, only hub auto-suspended rows
+	// (idle/stalled, AutoWakes()==true) are converted to PhaseStopped so EOD
+	// shut-off prevents overnight auto-wake; non-auto-waking checkpoints
+	// (user, self, budget_exhausted, hold) are preserved untouched.
 	if !fresh.IdleSuspendClaimActive && fresh.RunIntent != store.RunIntentRunning {
 		switch state.Phase(fresh.Phase) {
 		case state.PhaseStopped, state.PhaseError, state.PhaseCreated, state.PhaseHalted, state.PhaseStopping:
 			return eodshutoff.StopOutcomeSkipped, nil
+		case state.PhaseSuspended:
+			if !state.SuspendReason(fresh.SuspendReason).AutoWakes() {
+				return eodshutoff.StopOutcomeSkipped, nil
+			}
 		}
 	}
 	agent = fresh
@@ -175,17 +243,20 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 	}
 
 	if _, err := d.s.pinnedPlacementBroker(ctx, agent); err != nil {
+		if out, serr, ok := d.preMutationShutdown(ctx, err); ok {
+			return out, serr
+		}
 		return eodshutoff.StopOutcomeError, err
 	}
-	// Re-check context cancellation/deadline and Hub shutdown state after
+	// Re-check Hub shutdown state and context cancellation/deadline after
 	// store & placement reads and BEFORE recording RunIntentStopped so an
 	// expired context or BeginShutdown() never strands RunIntent=stopped on a
 	// still-running agent.
+	if out, serr, ok := d.preMutationShutdown(ctx, nil); ok {
+		return out, serr
+	}
 	if err := ctx.Err(); err != nil {
 		return eodshutoff.StopOutcomeError, err
-	}
-	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 
 	dispatcher := d.s.GetDispatcher()
@@ -205,11 +276,11 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 		return eodshutoff.StopOutcomeError, err
 	}
 	if !needsDispatch {
-		// Transition suspended rows (especially hub auto-suspended rows with
-		// SuspendReason "idle"/"stalled") through finishStoppedStatus so Phase
-		// becomes PhaseStopped and SuspendReason is cleared, preventing
-		// auto-wake on incoming messages.
-		if agent.Phase == string(state.PhaseSuspended) {
+		// Transition hub auto-suspended rows (SuspendReason "idle"/"stalled")
+		// through finishStoppedStatus so Phase becomes PhaseStopped and
+		// SuspendReason is cleared, preventing auto-wake on incoming messages.
+		// Non-auto-waking suspended rows keep their checkpoint intact.
+		if agent.Phase == string(state.PhaseSuspended) && state.SuspendReason(agent.SuspendReason).AutoWakes() {
 			writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
 			defer cancelWrite()
 			if agent.RuntimeBrokerID != "" {
@@ -237,6 +308,10 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 				d.s.rollbackStopStopping(cleanupCtx, agent.ID, priorPhase, stopRunID)
 			}
 			d.s.clearWorkspaceAtStop(cleanupCtx, agent)
+			if errors.Is(dispatchErr, ErrStopRunNotFound) {
+				d.s.logStopRunMismatch(agent, "eod-shutoff", dispatchErr)
+				return eodshutoff.StopOutcomeRunChanged, nil
+			}
 			return eodshutoff.StopOutcomeError, dispatchErr
 		}
 	}
@@ -258,11 +333,11 @@ func (d eodShutoffDeps) stopManagedAgent(
 	stopRunID, preActionPhase, preActionSuspendReason string,
 	needsDispatch bool,
 ) (eodshutoff.StopOutcome, error) {
+	if out, serr, ok := d.preMutationShutdown(ctx, nil); ok {
+		return out, serr
+	}
 	if err := ctx.Err(); err != nil {
 		return eodshutoff.StopOutcomeError, err
-	}
-	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 	defer d.s.beginLifecycleOp(agent.ID)()
 
@@ -270,7 +345,7 @@ func (d eodShutoffDeps) stopManagedAgent(
 		return eodshutoff.StopOutcomeError, err
 	}
 	if !needsDispatch {
-		if agent.Phase == string(state.PhaseSuspended) {
+		if agent.Phase == string(state.PhaseSuspended) && state.SuspendReason(agent.SuspendReason).AutoWakes() {
 			writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
 			defer cancelWrite()
 			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
@@ -394,7 +469,9 @@ func autoShutoffSaveSetsValue(candidate, stored opsettings.LifecycleSettings) bo
 	if candidate.AutoShutoffTimezone != "" && candidate.AutoShutoffTimezone != stored.AutoShutoffTimezone {
 		return true
 	}
-	if len(candidate.AutoShutoffExemptProjects) > 0 && !slices.Equal(candidate.AutoShutoffExemptProjects, stored.AutoShutoffExemptProjects) {
+	if len(candidate.AutoShutoffExemptProjects) > 0 &&
+		!slices.Equal(candidate.AutoShutoffExemptProjects, stored.AutoShutoffExemptProjects) &&
+		!slices.Equal(candidate.AutoShutoffExemptProjects, opsettings.NormalizeAutoShutoffExemptProjects(stored.AutoShutoffExemptProjects)) {
 		return true
 	}
 	return false

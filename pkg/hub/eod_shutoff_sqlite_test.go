@@ -55,6 +55,15 @@ func (d *eodRecordingDispatcher) StoppedIDs() []string {
 	return out
 }
 
+type eodErrorDispatcher struct {
+	mockDispatcher
+	err error
+}
+
+func (d *eodErrorDispatcher) DispatchAgentStop(_ context.Context, _ *store.Agent) error {
+	return d.err
+}
+
 func TestEODShutoff_RegisteredSingleton(t *testing.T) {
 	srv, _ := testServer(t)
 	srv.scheduler = NewScheduler(srv.store, logging.Subsystem("hub.scheduler"))
@@ -458,26 +467,43 @@ func TestEODShutoff_DispatcherNilAndCancelledContextLeaveAgentIntact(t *testing.
 	assert.Equal(t, string(state.PhaseRunning), got.Phase, "nil dispatcher must not mark broker-backed agent stopped")
 	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "nil dispatcher must not strand RunIntentStopped")
 
-	// 2. With a cancelled context (even with a valid dispatcher): must fail
-	//    before recording RunIntentStopped and leave agent intact.
+	// 2. With a per-agent deadline exceeded context: must fail with
+	//    StopOutcomeError before recording RunIntentStopped and leave agent intact.
 	srv.SetDispatcher(&eodRecordingDispatcher{})
+	expiredCtx, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancelExpired()
+	outcome, stopErr = deps.StopAgent(expiredCtx, agent)
+	require.ErrorIs(t, stopErr, context.DeadlineExceeded)
+	assert.Equal(t, eodshutoff.StopOutcomeError, outcome)
+
+	got, err = s.GetAgent(ctx, agentID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), got.Phase)
+	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "expired ctx must not strand RunIntentStopped")
+
+	// 2b. With a parent-cancelled context (simulating CleanupBackgroundResources
+	//     cancelling baseCtx before stopEODShutoffWorker): must classify as
+	//     StopOutcomeShutdown so zero-dispatch watermark rollback is preserved.
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	outcome, stopErr = deps.StopAgent(cancelledCtx, agent)
-	require.Error(t, stopErr)
-	assert.Equal(t, eodshutoff.StopOutcomeError, outcome)
+	require.ErrorIs(t, stopErr, context.Canceled)
+	assert.Equal(t, eodshutoff.StopOutcomeShutdown, outcome)
 
 	got, err = s.GetAgent(ctx, agentID)
 	require.NoError(t, err)
 	assert.Equal(t, string(state.PhaseRunning), got.Phase)
 	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "cancelled ctx must not strand RunIntentStopped")
 
-	// 3. After BeginShutdown() (while ctx is NOT cancelled yet, simulating the
-	//    HTTP drain window): must return ErrHubShuttingDown with
-	//    StopOutcomeShutdown before calling recordRunIntent and leave agent
-	//    intact with RunIntentRunning.
+	// 3. After BeginShutdown() (both with live ctx and with already-cancelled
+	//    ctx): must return ErrHubShuttingDown with StopOutcomeShutdown before
+	//    calling recordRunIntent and leave agent intact with RunIntentRunning.
 	srv.BeginShutdown()
 	outcome, stopErr = deps.StopAgent(ctx, agent)
+	require.ErrorIs(t, stopErr, ErrHubShuttingDown)
+	assert.Equal(t, eodshutoff.StopOutcomeShutdown, outcome)
+
+	outcome, stopErr = deps.StopAgent(cancelledCtx, agent)
 	require.ErrorIs(t, stopErr, ErrHubShuttingDown)
 	assert.Equal(t, eodshutoff.StopOutcomeShutdown, outcome)
 
@@ -656,13 +682,18 @@ func TestEODShutoff_StopAgentGuards_RunChangedAlreadyStoppedAndSuspended(t *test
 
 		// Execute a worker batch over these already-inactive snapshots and confirm
 		// LastStoppedCount stays 0 (not inflated).
+		initState := eodshutoff.State{
+			LastFiredDate:     "2026-12-15",
+			LastFiredTimezone: "UTC",
+			LastFiredTime:     "17:00",
+			LastFiredAt:       "2026-12-15T17:00:00Z",
+		}
+		require.NoError(t, deps.UpdateState(ctx, func(_ eodshutoff.State) (eodshutoff.State, bool) {
+			return initState, true
+		}))
 		w := eodshutoff.NewWorker(deps, context.Background)
 		req := eodshutoff.SweepRequest{
-			State: eodshutoff.State{
-				LastFiredDate:     "2026-12-15",
-				LastFiredTimezone: "UTC",
-				LastFiredTime:     "17:00",
-			},
+			State: initState,
 			Summary: eodshutoff.SweepSummary{
 				LocalDay:      "2026-12-15",
 				ScheduledTime: "17:00",
@@ -741,4 +772,226 @@ func TestEODShutoff_StopAgentGuards_RunChangedAlreadyStoppedAndSuspended(t *test
 			})
 		}
 	})
+
+	t.Run("empty_to_nonempty_run_id_restart_returns_run_changed", func(t *testing.T) {
+		agentID := uuid.NewString()
+		require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+			ID:              agentID,
+			Slug:            "agent-empty-run",
+			Name:            "agent-empty-run",
+			ProjectID:       projID,
+			RuntimeBrokerID: brokerID,
+			Phase:           string(state.PhaseRunning),
+		}))
+		_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+		require.NoError(t, err)
+
+		snapshot, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+		require.Empty(t, snapshot.RunID)
+
+		// Agent restarts and mints a fresh non-empty RunID before StopAgent runs.
+		_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-fresh-1", agentID)
+		require.NoError(t, err)
+
+		outcome, stopErr := deps.StopAgent(ctx, snapshot)
+		require.NoError(t, stopErr)
+		assert.Equal(t, eodshutoff.StopOutcomeRunChanged, outcome)
+
+		got, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+		assert.Equal(t, "run-fresh-1", got.RunID)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Equal(t, store.RunIntentRunning, got.RunIntent)
+		assert.NotContains(t, disp.StoppedIDs(), agentID)
+	})
+
+	t.Run("broker_err_stop_run_not_found_returns_run_changed", func(t *testing.T) {
+		agentID := uuid.NewString()
+		require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+			ID:              agentID,
+			Slug:            "agent-broker-mismatch",
+			Name:            "agent-broker-mismatch",
+			ProjectID:       projID,
+			RuntimeBrokerID: brokerID,
+			Phase:           string(state.PhaseRunning),
+		}))
+		_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-stale-1", agentID)
+		require.NoError(t, err)
+
+		snapshot, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+
+		srv.SetDispatcher(&eodErrorDispatcher{err: ErrStopRunNotFound})
+		defer srv.SetDispatcher(disp)
+
+		outcome, stopErr := deps.StopAgent(ctx, snapshot)
+		require.NoError(t, stopErr)
+		assert.Equal(t, eodshutoff.StopOutcomeRunChanged, outcome)
+
+		got, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase, "ErrStopRunNotFound must not overwrite phase to PhaseStopped")
+	})
+
+	t.Run("phase_suspended_non_autowaking_preserves_checkpoint_and_returns_skipped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			reason  state.SuspendReason
+			runtime string
+		}{
+			{name: "user_broker", reason: state.SuspendReasonUser, runtime: "docker"},
+			{name: "self_broker", reason: state.SuspendReasonSelf, runtime: "docker"},
+			{name: "budget_exhausted_broker", reason: state.SuspendReasonBudgetExhausted, runtime: "docker"},
+			{name: "user_managed", reason: state.SuspendReasonUser, runtime: ManagedRuntimePrefix + "test"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				agentID := uuid.NewString()
+				require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+					ID:              agentID,
+					Slug:            "agent-preserve-" + tc.name,
+					Name:            "agent-preserve-" + tc.name,
+					ProjectID:       projID,
+					RuntimeBrokerID: brokerID,
+					Runtime:         tc.runtime,
+					Phase:           string(state.PhaseRunning),
+				}))
+				_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-pres-"+tc.name, agentID)
+				require.NoError(t, err)
+
+				snapshot, err := s.GetAgent(ctx, agentID)
+				require.NoError(t, err)
+
+				// Concurrently suspended by user/self/budget before StopAgent executes.
+				require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+					Phase:           string(state.PhaseSuspended),
+					ContainerStatus: "stopped",
+					SuspendReason:   string(tc.reason),
+				}))
+				_, err = s.SetRunIntent(ctx, agentID, store.RunIntentStopped)
+				require.NoError(t, err)
+
+				outcome, stopErr := deps.StopAgent(ctx, snapshot)
+				require.NoError(t, stopErr)
+				assert.Equal(t, eodshutoff.StopOutcomeSkipped, outcome)
+				assert.NotContains(t, disp.StoppedIDs(), agentID)
+
+				after, err := s.GetAgent(ctx, agentID)
+				require.NoError(t, err)
+				assert.Equal(t, string(state.PhaseSuspended), after.Phase, "non-auto-waking suspend checkpoint must be preserved")
+				assert.Equal(t, string(tc.reason), after.SuspendReason, "SuspendReason must remain intact")
+			})
+		}
+	})
+}
+
+func TestEODShutoff_SQLiteCASFencingAndCancelledBaseCtxRollback(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
+	disp := &eodRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	brokerID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Name:   "eod-cas-broker",
+		Slug:   "eod-cas-broker",
+		Status: store.BrokerStatusOnline,
+	}))
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "EOD CAS Project",
+		Slug: "eod-cas-project",
+	}))
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:              agentID,
+		Slug:            "agent-cas-rollback",
+		Name:            "agent-cas-rollback",
+		ProjectID:       projID,
+		RuntimeBrokerID: brokerID,
+		Phase:           string(state.PhaseRunning),
+	}))
+	_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+	require.NoError(t, err)
+
+	deps := eodShutoffDeps{s: srv}
+
+	// 1. Real SQLite CAS fencing: UpdateState preserves Day D+1 when a slow Day D
+	//    callback refuses to overwrite a newer watermark.
+	dayD := eodshutoff.State{
+		LastFiredDate:     "2026-12-15",
+		LastFiredTimezone: "UTC",
+		LastFiredTime:     "17:00",
+		LastFiredAt:       "2026-12-15T17:00:00Z",
+	}
+	dayDPlus1 := eodshutoff.State{
+		LastFiredDate:     "2026-12-16",
+		LastFiredTimezone: "UTC",
+		LastFiredTime:     "17:00",
+		LastFiredAt:       "2026-12-16T17:00:00Z",
+		LastStoppedCount:  5,
+	}
+	require.NoError(t, deps.UpdateState(ctx, func(_ eodshutoff.State) (eodshutoff.State, bool) {
+		return dayD, true
+	}))
+	require.NoError(t, deps.UpdateState(ctx, func(_ eodshutoff.State) (eodshutoff.State, bool) {
+		return dayDPlus1, true
+	}))
+	// Simulated slow Day D final-count worker sees Day D+1 and leaves it untouched.
+	require.NoError(t, deps.UpdateState(ctx, func(cur eodshutoff.State) (eodshutoff.State, bool) {
+		if cur.LastFiredDate != dayD.LastFiredDate || cur.LastFiredAt != dayD.LastFiredAt {
+			return cur, false
+		}
+		stale := dayD
+		stale.LastStoppedCount = 1
+		return stale, true
+	}))
+	gotState, err := deps.ReadState(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, dayDPlus1, gotState, "SQLite CAS must not allow slow Day D write to rewind Day D+1")
+
+	// 2. Real SQLite end-to-end zero-dispatch rollback when baseCtx is cancelled
+	//    (simulating CleanupBackgroundResources cancelling baseCtx before stop).
+	prior := eodshutoff.State{LastFiredDate: "2026-12-14", LastStoppedCount: 3}
+	require.NoError(t, deps.UpdateState(ctx, func(_ eodshutoff.State) (eodshutoff.State, bool) {
+		return prior, true
+	}))
+	current := eodshutoff.State{
+		LastFiredDate:     "2026-12-15",
+		LastFiredTimezone: "UTC",
+		LastFiredTime:     "17:00",
+		LastFiredAt:       "2026-12-15T17:00:00Z",
+	}
+	require.NoError(t, deps.UpdateState(ctx, func(_ eodshutoff.State) (eodshutoff.State, bool) {
+		return current, true
+	}))
+
+	agent, err := s.GetAgent(ctx, agentID)
+	require.NoError(t, err)
+
+	cancelledLife, cancelLife := context.WithCancel(ctx)
+	cancelLife()
+	w := eodshutoff.NewWorker(deps, func() context.Context { return cancelledLife })
+	priorCopy := prior
+	require.True(t, w.Enqueue(eodshutoff.SweepRequest{
+		State:      current,
+		PriorState: &priorCopy,
+		Summary:    eodshutoff.SweepSummary{LocalDay: "2026-12-15", ScheduledTime: "17:00", Timezone: "UTC"},
+		Targets:    []store.Agent{*agent},
+	}))
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	require.NoError(t, w.Wait(waitCtx))
+
+	gotAfterRollback, err := deps.ReadState(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, prior, gotAfterRollback, "cancelled baseCtx shutdown must revert SQLite watermark to prior state")
+	assert.Empty(t, disp.StoppedIDs())
 }
