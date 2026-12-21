@@ -899,51 +899,11 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 		}
 	}
 	if freq.App {
-		var manifestFile *File
-		var entryFile *File
 		for i := range files {
-			f := files[i]
-			if f.Origin == FileOriginRemote {
+			if files[i].Origin == FileOriginRemote {
 				writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode does not allow remote entries")
 				return
 			}
-			if f.Path == v.EntryPath {
-				cp := f
-				entryFile = &cp
-			}
-			if f.Path == AppManifestFilename {
-				cp := f
-				manifestFile = &cp
-			}
-		}
-		if entryFile == nil || entryFile.MediaType != "text/html" {
-			writeError(w, http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded HTML entry")
-			return
-		}
-		if manifestFile == nil || manifestFile.Origin != FileOriginUpload {
-			writeError(w, http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded local scion-app.json manifest")
-			return
-		}
-		if manifestFile.Size > MaxAppManifestBytes {
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "scion-app.json exceeds 64 KiB limit")
-			return
-		}
-		rawManifest, rerr := readBoundedBlob(ctx, b, manifestFile.SHA256, MaxAppManifestBytes)
-		if rerr != nil {
-			slog.ErrorContext(ctx, "artifacts: read app manifest blob failed", "error", rerr)
-			writeError(w, http.StatusInternalServerError, "internal", "could not read scion-app.json")
-			return
-		}
-		_, digest, contractJSON, verr := ParseAndValidateAppManifest(rawManifest, v.EntryPath)
-		if verr != nil {
-			writeError(w, http.StatusBadRequest, "invalid_app_manifest", verr.Error())
-			return
-		}
-		appDecl = &AppVersionDecl{
-			ProjectID:      a.ScopeRef,
-			OwnerAgentID:   a.OwnerRef,
-			ManifestDigest: digest,
-			ContractJSON:   contractJSON,
 		}
 	}
 	// Before claiming/committing a review, check whether a user-suspended
@@ -985,6 +945,12 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	// given up, before another one may take its claim over.
 	work, cancel := context.WithTimeout(ctx, finalizeWorkLimit)
 	defer cancel()
+	if freq.App {
+		var done bool
+		if appDecl, done = s.finalizeAppManifest(w, r.WithContext(work), b, a, v, files, claim); done {
+			return
+		}
+	}
 	base := 0
 	if v.Kind == VersionKindReview {
 		var done bool
@@ -1071,6 +1037,63 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 
 // maxFinalizeBodyBytes caps the JSON body of a finalize request.
 const maxFinalizeBodyBytes = 16 << 10
+
+// finalizeAppManifest validates a claimed interactive app version's HTML entry
+// and scion-app.json manifest. Versions rejected for manifest or entry defects
+// are discarded so they do not accumulate against MaxPendingVersions.
+// Transient storage read failures release the claim so the caller may retry.
+// done=true means the response was written.
+func (s *Service) finalizeAppManifest(w http.ResponseWriter, r *http.Request, b backend, a *Artifact, v *Version, files []File, claim time.Time) (*AppVersionDecl, bool) {
+	ctx := r.Context()
+	var manifestFile *File
+	var entryFile *File
+	for i := range files {
+		f := files[i]
+		if f.Path == v.EntryPath {
+			cp := f
+			entryFile = &cp
+		}
+		if f.Path == AppManifestFilename {
+			cp := f
+			manifestFile = &cp
+		}
+	}
+	discardInvalid := func(status int, code, msg string) (*AppVersionDecl, bool) {
+		if !s.discard(w, r, b, a, v.Seq, claim, FailReasonInvalidAppManifest) {
+			return nil, true
+		}
+		writeError(w, status, code, msg)
+		return nil, true
+	}
+	if entryFile == nil || entryFile.MediaType != "text/html" {
+		return discardInvalid(http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded HTML entry")
+	}
+	if manifestFile == nil || manifestFile.Origin != FileOriginUpload {
+		return discardInvalid(http.StatusBadRequest, "invalid_app_manifest", "app mode requires an uploaded local scion-app.json manifest")
+	}
+	if manifestFile.Size > MaxAppManifestBytes {
+		return discardInvalid(http.StatusRequestEntityTooLarge, "payload_too_large", "scion-app.json exceeds 64 KiB limit")
+	}
+	rawManifest, rerr := readBoundedBlob(ctx, b, manifestFile.SHA256, MaxAppManifestBytes)
+	if rerr != nil {
+		if relErr := b.store.ReleaseFinalize(context.WithoutCancel(ctx), a.ID, v.Seq, claim); relErr != nil {
+			slog.ErrorContext(ctx, "artifacts: release finalize failed", "error", relErr)
+		}
+		slog.ErrorContext(ctx, "artifacts: read app manifest blob failed", "error", rerr)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read scion-app.json")
+		return nil, true
+	}
+	_, digest, contractJSON, verr := ParseAndValidateAppManifest(rawManifest, v.EntryPath)
+	if verr != nil {
+		return discardInvalid(http.StatusBadRequest, "invalid_app_manifest", verr.Error())
+	}
+	return &AppVersionDecl{
+		ProjectID:      a.ScopeRef,
+		OwnerAgentID:   a.OwnerRef,
+		ManifestDigest: digest,
+		ContractJSON:   contractJSON,
+	}, false
+}
 
 // decodeFinalize reads the optional finalize body. An empty body is an
 // empty request. ok=false means the response was written.

@@ -165,6 +165,11 @@ func publishBundle(ctx context.Context, svc hubclient.ArtifactService, out, errO
 	if err != nil {
 		return err
 	}
+	if opts.App {
+		if err := validateLocalAppBundle(files, entry); err != nil {
+			return err
+		}
+	}
 	req := &hubclient.CreateVersionRequest{Title: opts.Title, Key: opts.Key, Scope: opts.Scope, Entry: entry, Note: opts.Note, ExpiresIn: opts.ExpiresIn}
 	byPath := make(map[string]*localFile, len(files))
 	for i := range files {
@@ -204,6 +209,44 @@ func publishBundle(ctx context.Context, svc hubclient.ArtifactService, out, errO
 	_, _ = fmt.Fprintf(out, "%s  (v%d)\n", artifacts.FormatRef(id, 0), seq)
 	if page := artifactPageURL(hubEndpoint, resp.Artifact.ScopeRef, id); page != "" {
 		_, _ = fmt.Fprintln(out, page)
+	}
+	return nil
+}
+
+// validateLocalAppBundle validates an interactive app bundle locally before
+// creating a pending version on the hub, reusing the hub's manifest v1 rules.
+func validateLocalAppBundle(files []localFile, entry string) error {
+	ext := strings.ToLower(path.Ext(entry))
+	if ext != ".html" && ext != ".htm" {
+		return fmt.Errorf("--app requires an HTML entry file (.html or .htm), got %q", entry)
+	}
+	var manifest *localFile
+	for i := range files {
+		if files[i].rel == artifacts.AppManifestFilename {
+			manifest = &files[i]
+			break
+		}
+	}
+	if manifest == nil {
+		return fmt.Errorf("--app requires %s in the bundle", artifacts.AppManifestFilename)
+	}
+	if manifest.size > artifacts.MaxAppManifestBytes {
+		return fmt.Errorf("%s exceeds %d byte limit", artifacts.AppManifestFilename, artifacts.MaxAppManifestBytes)
+	}
+	f, err := os.Open(manifest.abs)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", artifacts.AppManifestFilename, err)
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, artifacts.MaxAppManifestBytes+1))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", artifacts.AppManifestFilename, err)
+	}
+	if len(raw) > artifacts.MaxAppManifestBytes {
+		return fmt.Errorf("%s exceeds %d byte limit", artifacts.AppManifestFilename, artifacts.MaxAppManifestBytes)
+	}
+	if _, _, _, err := artifacts.ParseAndValidateAppManifest(raw, entry); err != nil {
+		return fmt.Errorf("invalid %s: %w", artifacts.AppManifestFilename, err)
 	}
 	return nil
 }
@@ -372,6 +415,8 @@ func discardReasonText(reason string) string {
 		return "discarded: a newer version was being published"
 	case artifacts.FailReasonExpired:
 		return "discarded: the upload was not finished in time"
+	case artifacts.FailReasonInvalidAppManifest:
+		return "discarded: scion-app.json failed manifest validation"
 	default:
 		return "discarded: no reason recorded"
 	}
