@@ -23,6 +23,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -893,6 +894,40 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 		return ag
 	}
 
+	startedCount := func(agentID string) int {
+		n := 0
+		for _, c := range disp.getStartCalls() {
+			if c.AgentID == agentID {
+				n++
+			}
+		}
+		return n
+	}
+
+	readyOnStart := func(agentID string) {
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		t.Cleanup(func() { close(done); wg.Wait() })
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(15 * time.Millisecond):
+				}
+				a, err := st.GetAgent(context.Background(), agentID)
+				if err == nil && a.Phase == string(state.PhaseStarting) {
+					_ = st.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{
+						Phase:    string(state.PhaseRunning),
+						Activity: "idle",
+					})
+				}
+			}
+		}()
+	}
+
 	// 1. Running owner -> available.
 	runningOwner := makeOwner("running-owner", string(state.PhaseRunning), "")
 	loadRes, err := appHost.CheckViewerCanInvoke(viewerCtx, projectID, runningOwner.ID, false)
@@ -908,7 +943,7 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
 	appHost.NotifyAppRequestAdmitted(userSusp.ID)
 	srv.autoWakeWork.wg.Wait()
-	assert.Equal(t, 0, disp.startedCount(userSusp.ID), "user-suspended owner must never auto-wake")
+	assert.Equal(t, 0, startedCount(userSusp.ID), "user-suspended owner must never auto-wake")
 
 	// 3. Stopped owner -> unavailable on load, 503 on invoke, never wakes.
 	stoppedOwner := makeOwner("stopped-owner", string(state.PhaseStopped), "")
@@ -919,11 +954,12 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
 	appHost.NotifyAppRequestAdmitted(stoppedOwner.ID)
 	srv.autoWakeWork.wg.Wait()
-	assert.Equal(t, 0, disp.startedCount(stoppedOwner.ID), "stopped owner must never auto-wake")
+	assert.Equal(t, 0, startedCount(stoppedOwner.ID), "stopped owner must never auto-wake")
 
 	// 4. Idle-suspended owner under lifecycle.idle_suspend -> auto_wake on load,
 	// admitted on invoke without lifecycle permission, woken on NotifyAppRequestAdmitted.
 	idleSusp := makeOwner("idle-susp-owner", string(state.PhaseSuspended), state.SuspendReasonIdle)
+	readyOnStart(idleSusp.ID)
 	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, idleSusp.ID, false)
 	require.NoError(t, err)
 	assert.Equal(t, artifacts.AppOwnerAvailabilityAutoWake, loadRes.OwnerAvailability)
@@ -931,11 +967,12 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	require.NoError(t, err, "idle-suspended owner should be admitted for auto-wake")
 	appHost.NotifyAppRequestAdmitted(idleSusp.ID)
 	require.Eventually(t, func() bool {
-		return disp.startedCount(idleSusp.ID) == 1
+		return startedCount(idleSusp.ID) == 1
 	}, 5*time.Second, 20*time.Millisecond, "idle-suspended owner should be auto-woken")
 
 	// 5. Stalled-suspended owner under lifecycle.idle_suspend -> auto_wake + wakes.
 	stalledSusp := makeOwner("stalled-susp-owner", string(state.PhaseSuspended), state.SuspendReasonStalled)
+	readyOnStart(stalledSusp.ID)
 	loadRes, err = appHost.CheckViewerCanInvoke(viewerCtx, projectID, stalledSusp.ID, false)
 	require.NoError(t, err)
 	assert.Equal(t, artifacts.AppOwnerAvailabilityAutoWake, loadRes.OwnerAvailability)
@@ -943,7 +980,7 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	require.NoError(t, err, "stalled-suspended owner should be admitted for auto-wake")
 	appHost.NotifyAppRequestAdmitted(stalledSusp.ID)
 	require.Eventually(t, func() bool {
-		return disp.startedCount(stalledSusp.ID) == 1
+		return startedCount(stalledSusp.ID) == 1
 	}, 5*time.Second, 20*time.Millisecond, "stalled-suspended owner should be auto-woken")
 
 	// 6. Idle-suspended owner when lifecycle.idle_suspend is OFF -> suspended + 503, no wake.
@@ -959,5 +996,5 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	assert.ErrorIs(t, err, artifacts.ErrAppAgentTemporarilyUnavailable)
 	appHost.NotifyAppRequestAdmitted(idleSuspOff.ID)
 	srv.autoWakeWork.wg.Wait()
-	assert.Equal(t, 0, disp.startedCount(idleSuspOff.ID), "idle-suspended owner must not wake when lifecycle.idle_suspend is off")
+	assert.Equal(t, 0, startedCount(idleSuspOff.ID), "idle-suspended owner must not wake when lifecycle.idle_suspend is off")
 }
