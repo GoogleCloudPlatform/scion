@@ -56,8 +56,11 @@ class TestAgentControlsHost extends LitElement {
 
   override render(): ReturnType<typeof html> {
     return html`
-      <div class=${this.controls.actionClass}>
-        ${this.controls.renderActions(this.agent, this.busy, this.deleting, this.layout)}
+      ${this.controls.renderOptions(this.layout === 'list')}
+      <div class=${this.controls.tableClass}>
+        <div class=${this.controls.actionClass}>
+          ${this.controls.renderActions(this.agent, this.busy, this.deleting, this.layout)}
+        </div>
       </div>
       ${this.controls.renderDialog()}
     `;
@@ -105,6 +108,8 @@ describe('AgentListControls.renderActions', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     delete window.__SCION_FEATURES__;
+    localStorage.removeItem('scion-agent-compact');
+    localStorage.removeItem('scion-agent-colors');
     resetServerFlagStateForTests();
   });
 
@@ -234,12 +239,15 @@ describe('AgentListControls.renderActions', () => {
     expect(tooltip?.getAttribute('content')).toBe('alpha only accepts messages from its owner.');
   });
 
-  it('keeps the More menu for list rows (default and explicit list layout)', async () => {
+  it('keeps only the More menu for compact list rows (default and explicit compact)', async () => {
     const host = await mountHost(makeAgent(), { layout: 'list' });
     const root = host.shadowRoot!;
 
+    expect(host.controls.isCompact).toBe(true);
+    expect(host.controls.tableClass).toBe('agent-list compact');
     const more = root.querySelector<HTMLButtonElement>('.agent-more');
     expect(more).not.toBeNull();
+    expect(root.querySelector('.agent-action')).toBeNull();
     expect(root.querySelector('[data-action="suspend"]')).toBeNull();
     expect(root.querySelector('[data-action="stop"]')).toBeNull();
     expect(root.querySelector('[data-action="delete"]')).toBeNull();
@@ -249,6 +257,91 @@ describe('AgentListControls.renderActions', () => {
     expect(root.querySelector('.agent-menu [data-action="suspend"]')).not.toBeNull();
     expect(root.querySelector('.agent-menu [data-action="stop"]')).not.toBeNull();
     expect(root.querySelector('.agent-menu [data-action="delete"]')).not.toBeNull();
+  });
+
+  it('renders inline secondary actions and overflow fallback in non-compact list mode', async () => {
+    localStorage.setItem('scion-agent-compact', 'false');
+    const host = await mountHost(makeAgent(), { layout: 'list' });
+    const root = host.shadowRoot!;
+
+    expect(host.controls.isCompact).toBe(false);
+    expect(host.controls.tableClass).toBe('agent-list');
+
+    const suspend = root.querySelector<HTMLButtonElement>('.agent-action[data-action="suspend"]');
+    const stop = root.querySelector<HTMLButtonElement>('.agent-action[data-action="stop"]');
+    const del = root.querySelector<HTMLButtonElement>('.agent-action[data-action="delete"]');
+    const more = root.querySelector<HTMLButtonElement>('.agent-more');
+
+    expect(suspend?.getAttribute('aria-label')).toBe('Suspend alpha');
+    expect(stop?.getAttribute('aria-label')).toBe('Stop alpha');
+    expect(del?.getAttribute('aria-label')).toBe('Delete alpha');
+    expect(more).not.toBeNull();
+
+    // Clicking inline actions triggers the lifecycle handler directly.
+    suspend!.click();
+    stop!.click();
+    del!.click();
+    expect(host.runs.map((r) => [r.id, r.action])).toEqual([
+      ['agent-1', 'suspend'],
+      ['agent-1', 'stop'],
+      ['agent-1', 'delete'],
+    ]);
+
+    // Overflow fallback menu remains wired for narrower containers.
+    host.runs = [];
+    more!.click();
+    await host.updateComplete;
+    const menuStop = root.querySelector<HTMLButtonElement>('.agent-menu [data-action="stop"]');
+    expect(menuStop).not.toBeNull();
+    menuStop!.click();
+    expect(host.runs.map((r) => [r.id, r.action])).toEqual([['agent-1', 'stop']]);
+  });
+
+  it('respects busy, deleting, and compact toggle in non-compact list mode', async () => {
+    localStorage.setItem('scion-agent-compact', 'false');
+    const host = await mountHost(makeAgent(), { layout: 'list', busy: true });
+    const root = host.shadowRoot!;
+
+    for (const action of ['suspend', 'stop', 'delete']) {
+      expect(
+        root.querySelector<HTMLButtonElement>(`.agent-action[data-action="${action}"]`)?.disabled
+      ).toBe(true);
+    }
+    expect(root.querySelector<HTMLButtonElement>('.agent-more')?.disabled).toBe(true);
+
+    // Toggling compact back on removes inline secondary actions and closes any open menu.
+    host.busy = false;
+    await host.updateComplete;
+    root.querySelector<HTMLButtonElement>('.agent-more')!.click();
+    await host.updateComplete;
+    expect(root.querySelector('.agent-menu')).not.toBeNull();
+
+    const menu = root.querySelector('.agent-options sl-menu')!;
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', {
+        detail: { item: { value: 'compact' } },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await host.updateComplete;
+
+    expect(host.controls.isCompact).toBe(true);
+    expect(root.querySelector('.agent-action')).toBeNull();
+    expect(root.querySelector('.agent-menu')).toBeNull();
+    expect(root.querySelector('.agent-more')).not.toBeNull();
+
+    host.deleting = true;
+    await host.updateComplete;
+    expect(root.querySelectorAll('.row-tools button')).toHaveLength(0);
+  });
+
+  it('defines container-query styles to toggle inline actions vs overflow menu in non-compact list mode', () => {
+    const cssText = agentListStyles.cssText;
+    expect(cssText).toMatch(/\.agent-list:not\(\.compact\)\s+\.agent-more\s*\{\s*display:\s*none;/);
+    expect(cssText).toMatch(
+      /@container\s+agent-list\s*\(max-width:\s*960px\)\s*\{[\s\S]*\.agent-list:not\(\.compact\)\s+\.agent-action\s*\{\s*display:\s*none;[\s\S]*\.agent-list:not\(\.compact\)\s+\.agent-more\s*\{\s*display:\s*inline-flex;/
+    );
   });
 
   it('does not reuse a focused inline button for a different action after a live phase change', async () => {
