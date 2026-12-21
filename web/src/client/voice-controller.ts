@@ -56,9 +56,11 @@ import {
 import type {
   AudioFrame,
   CaptionUpdateMessage,
+  CompletedReplyView,
   InputDisposition,
   InputEndReason,
   InputTrigger,
+  ListInteractionsResponse,
   PendingReplyParentView,
   PendingReplyView,
   PlaybackCursor,
@@ -116,6 +118,8 @@ export interface VoiceControllerState {
   readonly replyCards: readonly ReplyCardMessage[];
   /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
   readonly hydration: VoiceHydrationState;
+  /** Bounded interaction-history hydration status (independent of pending replies). */
+  readonly historyHydration: VoiceHydrationState;
   readonly receipts: readonly ToolResultMessage[];
   readonly captions: readonly VoiceCaptionEntry[];
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
@@ -125,7 +129,7 @@ export interface VoiceControllerState {
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
 
-function createdAtMs(r: PendingReplyView): number {
+function createdAtMs(r: { createdAt?: string }): number {
   const ms = Date.parse(r.createdAt ?? '');
   return Number.isFinite(ms) ? ms : 0;
 }
@@ -158,12 +162,18 @@ export class VoiceController {
 
   private replyCards: ReplyCardMessage[] = [];
   private hydration: VoiceHydrationState = 'idle';
+  private historyHydration: VoiceHydrationState = 'idle';
   /** Invalidates in-flight hydration on account change or experiment disable. */
   private hydrationToken = 0;
+  private historyHydrationToken = 0;
   /** Message ids completed or dismissed since the in-flight hydration began. */
   private settledDuringHydration = new Set<string>();
-  /** Message ids explicitly dismissed during this session (never resurrected by late HTTP). */
+  /** Message ids explicitly dismissed during this session (never resurrected by late HTTP or WS). */
   private dismissedCardIds = new Set<string>();
+  /** Message ids known to be completed (never regressed by late HTTP or WS). */
+  private completedCardIds = new Set<string>();
+  /** Message ids restored as read-only completed history (never sent to WS or counted as pending). */
+  private hydratedHistoryReplyIds = new Set<string>();
   private displayedCardIds = new Set<string>();
   private receipts: ToolResultMessage[] = [];
   // Committed utterances still awaiting a tool.result receipt (delivery unknown).
@@ -172,6 +182,7 @@ export class VoiceController {
   private lastTurnAccepted = false;
   private receiptRecords: VoiceReceiptRecord[] = [];
   private hydratedParents: Record<string, PendingReplyParentView> = {};
+  private hydratedDispatches: PendingReplyParentView[] = [];
   private replyMeta: Record<string, VoiceReplyMeta> = {};
   private captionMeta: Record<string, VoiceCaptionMeta> = {};
   private playbackMessageIds: Record<string, readonly string[]> = {};
@@ -251,7 +262,9 @@ export class VoiceController {
     const feedItems = buildVoiceFeed({
       receipts: this.receiptRecords,
       hydratedParents: this.hydratedParents,
+      hydratedDispatches: this.hydratedDispatches,
       replyCards: this.replyCards,
+      historyReplyIds: this.hydratedHistoryReplyIds,
       replyMeta: this.replyMeta,
       captions: this.captions,
       captionMeta: this.captionMeta,
@@ -269,6 +282,7 @@ export class VoiceController {
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
+      historyHydration: this.historyHydration,
       receipts: this.receipts,
       captions: this.captions,
       receiptWarnings: this.receiptWarnings,
@@ -340,7 +354,8 @@ export class VoiceController {
           r?.messageId &&
           !known.has(r.messageId) &&
           !settled.has(r.messageId) &&
-          !this.dismissedCardIds.has(r.messageId)
+          !this.dismissedCardIds.has(r.messageId) &&
+          !this.completedCardIds.has(r.messageId)
       )
       .sort((a, b) => createdAtMs(a) - createdAtMs(b))
       .map((r, i, all) => {
@@ -371,6 +386,113 @@ export class VoiceController {
       (a, b) => a.arrival_seq - b.arrival_seq
     );
     this.hydration = 'ready';
+    this.notify();
+  }
+
+  /**
+   * Silently loads bounded 7-day read-only reload history (recent accepted
+   * dispatches and explicitly completed replies) from GET /api/v1/delegate/interactions.
+   * Runs independently of hydratePendingReplies so a history failure cannot hide
+   * pending work (and vice versa). Never touches the microphone, WebSocket,
+   * playback, displayed frames, card actions, or completion acks.
+   */
+  async hydrateInteractionHistory(): Promise<void> {
+    if (this.historyHydration === 'loading') return;
+    const token = ++this.historyHydrationToken;
+    if (this.historyHydration !== 'ready') {
+      this.historyHydration = 'loading';
+      this.notify();
+    }
+    let body: ListInteractionsResponse | null = null;
+    try {
+      const res = await apiFetch('/api/v1/delegate/interactions', {
+        suppressAccessDeniedToast: true,
+      });
+      if (res.ok) {
+        body = (await res.json()) as ListInteractionsResponse;
+      }
+    } catch {
+      body = null;
+    }
+    if (token !== this.historyHydrationToken) return;
+    if (body === null) {
+      this.historyHydration = this.historyHydration === 'ready' ? 'ready' : 'error';
+      this.notify();
+      return;
+    }
+
+    const rawDispatches = Array.isArray(body.dispatches) ? body.dispatches : [];
+    const rawCompleted = Array.isArray(body.completedReplies) ? body.completedReplies : [];
+
+    // Deduplicate accepted dispatches by messageId (preserving newest-first server order).
+    const seenDispatchIds = new Set<string>();
+    const nextDispatches: PendingReplyParentView[] = [];
+    const nextParents: Record<string, PendingReplyParentView> = { ...this.hydratedParents };
+    for (const d of rawDispatches) {
+      if (!d || d.accepted !== true || !d.messageId || seenDispatchIds.has(d.messageId)) continue;
+      seenDispatchIds.add(d.messageId);
+      nextDispatches.push(d);
+      nextParents[d.messageId] = d;
+    }
+
+    // Record verified parent dispatch metadata for completed replies.
+    for (const r of rawCompleted) {
+      if (!r?.messageId || r.ackReason !== 'completed' || this.dismissedCardIds.has(r.messageId)) {
+        continue;
+      }
+      if (r.parent && r.parent.accepted === true && r.parent.messageId) {
+        if (!r.replyToMessageId || r.replyToMessageId === r.parent.messageId) {
+          nextParents[r.parent.messageId] = r.parent;
+        }
+      }
+    }
+    this.hydratedDispatches = nextDispatches;
+    this.hydratedParents = nextParents;
+
+    const known = new Set(this.replyCards.map((c) => c.message_id));
+    const filteredCompleted: CompletedReplyView[] = rawCompleted
+      .filter(
+        (r) =>
+          Boolean(r?.messageId) &&
+          r.ackReason === 'completed' &&
+          !known.has(r.messageId) &&
+          !this.dismissedCardIds.has(r.messageId)
+      )
+      .sort((a, b) => createdAtMs(a) - createdAtMs(b));
+
+    const hydratedCompleted: ReplyCardMessage[] = filteredCompleted.map((r, i, all) => {
+      const replyTo = r.replyToMessageId?.trim() || undefined;
+      // Place restored history before both pending backlog (negative) and live WS cards (>= 1).
+      const seq = -10000 + (i - all.length);
+      this.hydratedHistoryReplyIds.add(r.messageId);
+      this.completedCardIds.add(r.messageId);
+      if (!this.replyMeta[r.messageId]) {
+        this.replyMeta[r.messageId] = {
+          receivedAtMs: createdAtMs(r),
+          ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+          orderSeq: seq,
+        };
+      }
+      return {
+        v: 1,
+        type: 'reply.card',
+        epoch: 0,
+        message_id: r.messageId,
+        ...(replyTo ? { reply_to_message_id: replyTo } : {}),
+        sender: r.senderAgentSlug || r.senderAgentId || 'agent',
+        project: r.projectSlug || r.projectId || '',
+        summary: r.body ?? '',
+        arrival_seq: seq,
+        playback_state: 'completed',
+      };
+    });
+
+    if (hydratedCompleted.length > 0) {
+      this.replyCards = [...this.replyCards, ...hydratedCompleted].sort(
+        (a, b) => a.arrival_seq - b.arrival_seq
+      );
+    }
+    this.historyHydration = 'ready';
     this.notify();
   }
 
@@ -696,6 +818,8 @@ export class VoiceController {
 
   /** Marks a reply card as displayed once when rendered by <scion-page-voice>. */
   markCardDisplayed(messageId: string): void {
+    // Never send displayed frames for read-only hydrated history cards.
+    if (this.hydratedHistoryReplyIds.has(messageId)) return;
     if (this.displayedCardIds.has(messageId)) return;
     // Only remember the card once the Hub accepted it; a disconnected page retries on connect.
     if (this.wsClient.sendCardAction(messageId, 'displayed')) {
@@ -708,6 +832,7 @@ export class VoiceController {
    * stops within one render quantum before sending card.action("selected").
    */
   selectCard(messageId: string): void {
+    if (this.hydratedHistoryReplyIds.has(messageId)) return;
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback('card_selected');
     }
@@ -716,6 +841,7 @@ export class VoiceController {
 
   /** Dismisses a reply card only when the Hub transport can accept card.action("dismissed"). */
   dismissCard(messageId: string): void {
+    if (this.hydratedHistoryReplyIds.has(messageId)) return;
     if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
       return;
     }
@@ -734,9 +860,13 @@ export class VoiceController {
 
     if (reason === 'account_teardown') {
       this.hydrationToken++;
+      this.historyHydrationToken++;
       this.hydration = 'idle';
+      this.historyHydration = 'idle';
       this.settledDuringHydration.clear();
       this.dismissedCardIds.clear();
+      this.completedCardIds.clear();
+      this.hydratedHistoryReplyIds.clear();
       this.wsClient.resetSession();
       this.audioEngine.dispose();
       this.replyCards = [];
@@ -747,6 +877,7 @@ export class VoiceController {
       this.lastTurnAccepted = false;
       this.receiptRecords = [];
       this.hydratedParents = {};
+      this.hydratedDispatches = [];
       this.replyMeta = {};
       this.captionMeta = {};
       this.playbackMessageIds = {};
@@ -837,8 +968,16 @@ export class VoiceController {
       }
 
       case 'reply.card': {
+        // Never resurrect a dismissed card or regress an already-completed card on WS resume.
+        if (this.dismissedCardIds.has(msg.message_id)) {
+          break;
+        }
+        if (this.completedCardIds.has(msg.message_id) && msg.playback_state !== 'completed') {
+          break;
+        }
         if (msg.playback_state === 'completed') {
           this.settledDuringHydration.add(msg.message_id);
+          this.completedCardIds.add(msg.message_id);
           if (this.errorIsTransientPlayback) {
             this.error = null;
             this.errorIsTransientPlayback = false;
@@ -1131,11 +1270,14 @@ export class VoiceController {
 
   private notify(): void {
     const snapshot = this.getState();
+    const pendingReplyCount = snapshot.replyCards.filter(
+      (c) => !this.hydratedHistoryReplyIds.has(c.message_id) && c.playback_state !== 'completed'
+    ).length;
     publishVoiceChromeSnapshot({
       micState: snapshot.micState,
       connectionState: snapshot.connectionState,
       localListening: snapshot.localListening,
-      pendingReplyCount: snapshot.replyCards.length,
+      pendingReplyCount,
       playbackActive: snapshot.playbackActive,
       errorMessage: snapshot.error?.message ?? null,
     });
@@ -1199,8 +1341,16 @@ export class VoiceController {
     const enabled = (event as CustomEvent<VoiceExperimentChangedDetail>).detail?.enabled;
     if (enabled === false) {
       this.hydrationToken++;
+      this.historyHydrationToken++;
+      const hydrationWasLoading =
+        this.hydration === 'loading' || this.historyHydration === 'loading';
       if (this.hydration === 'loading') {
         this.hydration = 'idle';
+      }
+      if (this.historyHydration === 'loading') {
+        this.historyHydration = 'idle';
+      }
+      if (hydrationWasLoading) {
         this.notify();
       }
       const hadLocal = this.localListening;

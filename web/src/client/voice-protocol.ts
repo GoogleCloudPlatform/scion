@@ -476,6 +476,32 @@ export interface PendingReplyView {
   parent?: PendingReplyParentView;
 }
 
+/** One element of GET /api/v1/delegate/interactions completedReplies. */
+export interface CompletedReplyView {
+  id?: string;
+  delegateId?: string;
+  conversationId?: string;
+  messageId: string;
+  senderAgentId?: string;
+  senderAgentSlug?: string;
+  projectId?: string;
+  projectSlug?: string;
+  body?: string;
+  state?: 'acknowledged';
+  ackReason?: 'completed';
+  createdAt?: string;
+  acknowledgedAt?: string;
+  replyToMessageId?: string;
+  parent?: PendingReplyParentView;
+}
+
+/** Response returned by GET /api/v1/delegate/interactions. */
+export interface ListInteractionsResponse {
+  delegateId?: string;
+  dispatches?: PendingReplyParentView[] | null;
+  completedReplies?: CompletedReplyView[] | null;
+}
+
 export interface PlaybackStartMessage {
   v: 1;
   type: 'playback.start';

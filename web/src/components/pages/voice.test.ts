@@ -110,11 +110,22 @@ describe('<scion-page-voice>', () => {
 
   let repliesResponder: () => Promise<Response> = () =>
     Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+  let interactionsResponder: () => Promise<Response> = () =>
+    Promise.resolve(
+      new Response(JSON.stringify({ dispatches: [], completedReplies: [] }), { status: 200 })
+    );
 
   async function mountPage() {
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => repliesResponder())
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/v1/delegate/interactions')) {
+          return interactionsResponder();
+        }
+        return repliesResponder();
+      })
     );
     const audio = new StubAudioEngine();
     const sockets: StubSocket[] = [];
@@ -147,6 +158,10 @@ describe('<scion-page-voice>', () => {
     vi.unstubAllGlobals();
     repliesResponder = () =>
       Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ dispatches: [], completedReplies: [] }), { status: 200 })
+      );
   });
 
   it('shows loading, then hydrated replies with disconnected Play/Dismiss disabled', async () => {
@@ -530,5 +545,152 @@ describe('<scion-page-voice>', () => {
     expect(completedCard).not.toBeNull();
     expect(completedCard.getAttribute('data-playback-state')).toBe('completed');
     expect(completedCard.textContent).toContain('Completed');
+  });
+
+  it('restores sent-only dispatches and completed exchanges on reload with zero pending replies, hiding Play/Dismiss and using Sent to copy', async () => {
+    repliesResponder = () =>
+      Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            dispatches: [
+              {
+                messageId: 'disp-solo',
+                dispatchedAt: '2026-06-01T12:05:00Z',
+                recipientSlug: 'planner',
+                projectSlug: 'alpha',
+                accepted: true,
+              },
+              {
+                messageId: 'disp-exch',
+                dispatchedAt: '2026-06-01T12:00:00Z',
+                recipientSlug: 'builder',
+                projectSlug: 'alpha',
+                accepted: true,
+              },
+            ],
+            completedReplies: [
+              {
+                id: 'rep-comp-1',
+                messageId: 'msg-comp-1',
+                senderAgentSlug: 'builder',
+                projectSlug: 'alpha',
+                body: 'All checks passed.',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T12:01:00Z',
+                replyToMessageId: 'disp-exch',
+                parent: {
+                  messageId: 'disp-exch',
+                  dispatchedAt: '2026-06-01T12:00:00Z',
+                  recipientSlug: 'builder',
+                  projectSlug: 'alpha',
+                  accepted: true,
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets, audio } = await mountPage();
+    const root = el.shadowRoot!;
+
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-dispatch-message-id="disp-solo"]')).not.toBeNull()
+    );
+    await el.updateComplete;
+
+    // Silent mount: no WS, no mic, no offline pending-actions hint.
+    expect(sockets).toHaveLength(0);
+    expect(audio.streams).toHaveLength(0);
+    expect(root.querySelector('[data-pending-state]')).toBeNull();
+    expect(root.querySelector('[data-pending-hint="offline"]')).toBeNull();
+
+    // Sent-only dispatch card uses "Sent to [recipient]" copy (not "Delivered") and keeps ID out of primary copy.
+    const soloEl = root.querySelector('[data-dispatch-message-id="disp-solo"]')!;
+    const soloBody = soloEl.querySelector('.dispatch-header .item-body')!.textContent ?? '';
+    expect(soloBody).toContain('Sent to');
+    expect(soloBody).toContain('planner');
+    expect(soloBody).not.toContain('Delivered');
+    expect(soloBody).not.toContain('disp-solo');
+    expect(soloEl.querySelectorAll('button')).toHaveLength(0);
+
+    // Completed exchange card is read-only: Play and Dismiss are hidden.
+    const exchEl = root.querySelector('[data-dispatch-message-id="disp-exch"]')!;
+    const compCard = exchEl.querySelector('[data-reply-card="msg-comp-1"]')!;
+    expect(compCard).not.toBeNull();
+    expect(compCard.hasAttribute('data-history-readonly')).toBe(true);
+    expect(compCard.getAttribute('data-playback-state')).toBe('completed');
+    expect(compCard.textContent).toContain('All checks passed.');
+    expect(compCard.querySelectorAll('button')).toHaveLength(0);
+
+    // Connecting WS afterward does NOT send card.action(displayed) for hydrated completed history.
+    await controller.connect();
+    await el.updateComplete;
+    const sentFrames = sockets[0].sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as { type: string; message_id?: string });
+    expect(sentFrames.filter((m) => m.type === 'card.action')).toHaveLength(0);
+  });
+
+  it('keeps pending replies visible when history fetch fails, and keeps history visible when pending fetch fails', async () => {
+    // 1. History fails (500), pending succeeds -> pending card still renders with live controls.
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            replies: [
+              {
+                messageId: 'pending-1',
+                senderAgentSlug: 'builder',
+                projectSlug: 'alpha',
+                body: 'Needs attention.',
+                state: 'pending',
+                createdAt: '2026-06-01T12:10:00Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () => Promise.resolve(new Response('{}', { status: 500 }));
+
+    const { el } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-reply-card="pending-1"]')).not.toBeNull()
+    );
+    expect(root.querySelectorAll('[data-reply-card="pending-1"] button')).toHaveLength(2);
+
+    // 2. Pending fails (500), history succeeds -> history card still renders read-only.
+    repliesResponder = () => Promise.resolve(new Response('{}', { status: 500 }));
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            dispatches: [
+              {
+                messageId: 'disp-hist-only',
+                dispatchedAt: '2026-06-01T12:00:00Z',
+                recipientSlug: 'reviewer',
+                projectSlug: 'alpha',
+                accepted: true,
+              },
+            ],
+            completedReplies: [],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el: el2 } = await mountPage();
+    const root2 = el2.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root2.querySelector('[data-dispatch-message-id="disp-hist-only"]')).not.toBeNull()
+    );
+    expect(root2.querySelector('[data-pending-state="error"]')).toBeNull();
   });
 });
