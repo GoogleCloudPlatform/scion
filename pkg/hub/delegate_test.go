@@ -692,8 +692,8 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	aliceBinding := bindProjectRoleForDelegateTest(t, s, alice.ID, projA.ID, store.ProjectRoleMember)
 	bindProjectRoleForDelegateTest(t, s, bob.ID, projB.ID, store.ProjectRoleMember)
 
-	agentA := &store.Agent{ID: uuid.NewString(), Slug: "builder-a", Name: "Builder A", ProjectID: projA.ID, MessageMode: store.MessageModeDirect}
-	agentB := &store.Agent{ID: uuid.NewString(), Slug: "builder-b", Name: "Builder B", ProjectID: projB.ID, MessageMode: store.MessageModeDirect}
+	agentA := &store.Agent{ID: uuid.NewString(), Slug: "builder-a", Name: "Builder A", ProjectID: projA.ID, OwnerID: alice.ID, MessageMode: store.MessageModeProject}
+	agentB := &store.Agent{ID: uuid.NewString(), Slug: "builder-b", Name: "Builder B", ProjectID: projB.ID, OwnerID: bob.ID, MessageMode: store.MessageModeProject}
 	require.NoError(t, s.CreateAgent(ctx, agentA))
 	require.NoError(t, s.CreateAgent(ctx, agentB))
 
