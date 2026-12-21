@@ -89,6 +89,25 @@ const DefaultMaxUtteranceBytes int64 = 12 * 1024 * 1024
 // "sent" wording.
 const NoDispatchOutcomeText = "No message was dispatched. Say which agent or project to message and try again."
 
+// CloseReasonIdleTimeoutInFlightTurn is the sanitized SessionCloseMessage.Reason
+// emitted when idle timeout interrupts an in-flight committed voice turn.
+const CloseReasonIdleTimeoutInFlightTurn = "idle_timeout_in_flight_turn"
+
+// ErrUnmatchedInputEnd is returned by HandleInputEnd when the input.end
+// utterance_id and stream_id do not match any active input utterance.
+var ErrUnmatchedInputEnd = errors.New("no matching active input utterance")
+
+// IsUnmatchedInputEnd reports whether err indicates an unmatched input.end.
+func IsUnmatchedInputEnd(err error) bool {
+	return errors.Is(err, ErrUnmatchedInputEnd)
+}
+
+// IdleTimeoutOutcome describes the result of evaluating a session's idle timeout.
+type IdleTimeoutOutcome struct {
+	TimedOut                bool
+	InterruptedInFlightTurn bool
+}
+
 // ReplyAckAction classifies a terminal reply acknowledgment produced by Session.
 type ReplyAckAction string
 
@@ -301,6 +320,14 @@ func (s *Session) HasActiveInput() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.activeInput != nil
+}
+
+// MatchesActiveInput reports whether an open input utterance stream matches
+// the given utterance_id and stream_id.
+func (s *Session) MatchesActiveInput(utteranceID string, streamID uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeInput != nil && s.activeInput.UtteranceID == utteranceID && s.activeInput.StreamID == streamID
 }
 
 // DiscardActiveInput immediately zeroes and drops any buffered PCM16 audio
@@ -797,8 +824,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 
 	in := s.activeInput
 	if in == nil || in.UtteranceID != msg.UtteranceID || in.StreamID != msg.StreamID {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "unmatched_input_end_"+string(msg.Disposition))
 		s.mu.Unlock()
-		return errors.New("no matching active input utterance")
+		return ErrUnmatchedInputEnd
 	}
 	pcm := in.AudioBuf
 	in.AudioBuf = nil
@@ -1383,15 +1411,23 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 // transitions any unfinished reply playback back to pending/recoverable, and
 // suppresses further audio.
 func (s *Session) CheckIdleTimeout() bool {
+	return s.CheckIdleTimeoutOutcome().TimedOut
+}
+
+// CheckIdleTimeoutOutcome evaluates the bounded idle/session timeout and reports
+// whether an in-flight committed turn was interrupted before cancellation.
+func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if !s.connected {
-		return false
+		return IdleTimeoutOutcome{}
 	}
 	if s.clock().Sub(s.lastActivity) < s.idleTimeout {
-		return false
+		return IdleTimeoutOutcome{}
 	}
+
+	interruptedInFlightTurn := s.inFlightTurnID != 0 || s.inFlightCancel != nil
 
 	s.cancelInFlightTurnLocked()
 	s.clearActiveInputLocked()
@@ -1408,18 +1444,28 @@ func (s *Session) CheckIdleTimeout() bool {
 	}
 	s.talking = false
 
+	closeReason := "session idle timeout exceeded"
+	timelineDetail := string(CloseCodeIdleTimeout)
+	if interruptedInFlightTurn {
+		closeReason = CloseReasonIdleTimeoutInFlightTurn
+		timelineDetail = CloseReasonIdleTimeoutInFlightTurn
+	}
+
 	_ = s.emitMessageLocked(SessionCloseMessage{
 		V:      ProtocolVersion,
 		Type:   TypeSessionClose,
 		Epoch:  s.epoch,
 		Code:   CloseCodeIdleTimeout,
-		Reason: "session idle timeout exceeded",
+		Reason: closeReason,
 	})
-	s.recordTimelineLocked(TimelineSessionClosed, s.generation, "", "", string(CloseCodeIdleTimeout))
+	s.recordTimelineLocked(TimelineSessionClosed, s.generation, "", "", timelineDetail)
 	s.connected = false
 	s.reconciled = false
 	s.returnedWithPending = s.pendingCountLocked() > 0
-	return true
+	return IdleTimeoutOutcome{
+		TimedOut:                true,
+		InterruptedInFlightTurn: interruptedInFlightTurn,
+	}
 }
 
 // HandleClose processes a client-initiated session.close, preserving any

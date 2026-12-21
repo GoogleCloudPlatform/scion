@@ -492,3 +492,377 @@ func TestSession_OnOutboundReadyFlushesToolResultBeforeRespondToReceipt(t *testi
 		t.Fatalf("expected reconciled tool.result to be flushed by hook, got %+v", flushed)
 	}
 }
+
+type receiptBlockingProvider struct {
+	planResult     ProviderPlan
+	respondEntered chan struct{}
+	respondRelease chan struct{}
+}
+
+func (p *receiptBlockingProvider) PlanUtterance(_ context.Context, _ UtteranceRequest) (ProviderPlan, error) {
+	return p.planResult, nil
+}
+
+func (p *receiptBlockingProvider) RespondToReceipt(ctx context.Context, _ string, receipt ToolResultMessage) (SpokenResponse, error) {
+	if p.respondEntered != nil {
+		select {
+		case p.respondEntered <- struct{}{}:
+		default:
+		}
+	}
+	if p.respondRelease != nil {
+		select {
+		case <-p.respondRelease:
+		case <-ctx.Done():
+			return SpokenResponse{}, ctx.Err()
+		}
+	}
+	return SpokenResponse{Text: "Accepted " + receipt.MessageID, FrameCount: 2}, nil
+}
+
+func (p *receiptBlockingProvider) SynthesizeSpeech(_ context.Context, _ string, _ string, format AudioFormat, frameCount int) ([][]byte, error) {
+	if frameCount <= 0 {
+		frameCount = 2
+	}
+	out := make([][]byte, frameCount)
+	for i := range frameCount {
+		out[i] = make([]byte, format.BytesPerFrame())
+	}
+	return out, nil
+}
+
+type countingDispatcher struct {
+	mu      sync.Mutex
+	calls   int
+	receipt DispatchReceipt
+}
+
+func (d *countingDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	d.mu.Lock()
+	d.calls++
+	rec := d.receipt
+	d.mu.Unlock()
+	if rec.RequestID == "" {
+		rec.RequestID = req.RequestID
+	}
+	return rec, nil
+}
+
+func (d *countingDispatcher) Reconcile(_ context.Context, reqID string) (DispatchReceipt, error) {
+	return DispatchReceipt{RequestID: reqID, Outcome: ToolOutcomeUnknown}, nil
+}
+
+func (d *countingDispatcher) Calls() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.calls
+}
+
+func TestSession_IdleTimeoutOutcome_NormalVsInFlightPlanningAndPostAcceptance(t *testing.T) {
+	t.Run("normal_idle", func(t *testing.T) {
+		ctx := context.Background()
+		var clkMu sync.Mutex
+		now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		sess := NewSession(&blockingProvider{}, NewSimDispatcher(nil), SessionConfig{
+			SessionID:   "vs_idle_normal",
+			IdleTimeout: 10 * time.Second,
+			Clock: func() time.Time {
+				clkMu.Lock()
+				defer clkMu.Unlock()
+				return now
+			},
+		})
+		if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+
+		clkMu.Lock()
+		now = now.Add(11 * time.Second)
+		clkMu.Unlock()
+
+		outcome := sess.CheckIdleTimeoutOutcome()
+		if !outcome.TimedOut || outcome.InterruptedInFlightTurn {
+			t.Fatalf("expected {TimedOut:true InterruptedInFlightTurn:false}, got %+v", outcome)
+		}
+		msgs, _ := sess.DrainOutbound()
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 close message, got %d: %+v", len(msgs), msgs)
+		}
+		cm, ok := msgs[0].(SessionCloseMessage)
+		if !ok || cm.Code != CloseCodeIdleTimeout || cm.Reason != "session idle timeout exceeded" {
+			t.Fatalf("unexpected close message: %+v", msgs[0])
+		}
+		tl := sess.Timeline()
+		if len(tl) == 0 || tl[len(tl)-1].Kind != TimelineSessionClosed || tl[len(tl)-1].Detail != string(CloseCodeIdleTimeout) {
+			t.Fatalf("unexpected timeline tail: %+v", tl)
+		}
+	})
+
+	t.Run("blocked_planning_interrupted", func(t *testing.T) {
+		ctx := context.Background()
+		var clkMu sync.Mutex
+		now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		prov := &blockingProvider{
+			planEntered: make(chan struct{}, 1),
+			planRelease: make(chan struct{}),
+			planResult:  ProviderPlan{DirectReply: "late reply"},
+		}
+		sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{
+			SessionID:   "vs_idle_plan",
+			IdleTimeout: 10 * time.Second,
+			Clock: func() time.Time {
+				clkMu.Lock()
+				defer clkMu.Unlock()
+				return now
+			},
+		})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_plan", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "req_plan", ""); err != nil {
+			t.Fatalf("HandleInputStart: %v", err)
+		}
+		doneCh := make(chan error, 1)
+		go func() {
+			doneCh <- sess.HandleInputEnd(ctx, InputEndMessage{
+				V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+				UtteranceID: "u_plan", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+			})
+		}()
+		select {
+		case <-prov.planEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for PlanUtterance")
+		}
+
+		clkMu.Lock()
+		now = now.Add(11 * time.Second)
+		clkMu.Unlock()
+
+		outcome := sess.CheckIdleTimeoutOutcome()
+		if !outcome.TimedOut || !outcome.InterruptedInFlightTurn {
+			t.Fatalf("expected {TimedOut:true InterruptedInFlightTurn:true}, got %+v", outcome)
+		}
+		close(prov.planRelease)
+		select {
+		case err := <-doneCh:
+			_ = err
+		case <-time.After(2 * time.Second):
+			t.Fatal("HandleInputEnd did not exit after idle cancellation")
+		}
+
+		msgs, _ := sess.DrainOutbound()
+		var closeMsg *SessionCloseMessage
+		for _, m := range msgs {
+			if m.MessageType() == TypePlaybackStart {
+				t.Fatalf("unexpected playback.start after idle cancellation: %+v", m)
+			}
+			if cm, ok := m.(SessionCloseMessage); ok {
+				cp := cm
+				closeMsg = &cp
+			}
+		}
+		if closeMsg == nil || closeMsg.Code != CloseCodeIdleTimeout || closeMsg.Reason != CloseReasonIdleTimeoutInFlightTurn {
+			t.Fatalf("expected idle_timeout_in_flight_turn close, got %+v", closeMsg)
+		}
+		tl := sess.Timeline()
+		foundClosed := false
+		for _, ev := range tl {
+			if ev.Kind == TimelineSessionClosed && ev.Detail == CloseReasonIdleTimeoutInFlightTurn {
+				foundClosed = true
+			}
+		}
+		if !foundClosed {
+			t.Fatalf("expected TimelineSessionClosed with %q, got %+v", CloseReasonIdleTimeoutInFlightTurn, tl)
+		}
+	})
+
+	t.Run("timeout_after_acceptance", func(t *testing.T) {
+		ctx := context.Background()
+		var clkMu sync.Mutex
+		now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		prov := &receiptBlockingProvider{
+			planResult: ProviderPlan{
+				ToolCall: &ProviderToolCall{
+					RequestID:          "req_acc_1",
+					ProviderToolCallID: "ptc_1",
+					TargetHint:         "agent-alpha",
+					ProjectHint:        "demo",
+					Body:               "status update",
+				},
+			},
+			respondEntered: make(chan struct{}, 1),
+			respondRelease: make(chan struct{}),
+		}
+		disp := &countingDispatcher{
+			receipt: DispatchReceipt{
+				RequestID: "req_acc_1",
+				Outcome:   ToolOutcomeAccepted,
+				MessageID: "msg_acc_1",
+				Recipient: "agent-alpha",
+				Project:   "demo",
+			},
+		}
+		sess := NewSession(prov, disp, SessionConfig{
+			SessionID:   "vs_idle_acc",
+			IdleTimeout: 10 * time.Second,
+			Clock: func() time.Time {
+				clkMu.Lock()
+				defer clkMu.Unlock()
+				return now
+			},
+		})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_acc", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "req_acc_1", ""); err != nil {
+			t.Fatalf("HandleInputStart: %v", err)
+		}
+		doneCh := make(chan error, 1)
+		go func() {
+			doneCh <- sess.HandleInputEnd(ctx, InputEndMessage{
+				V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+				UtteranceID: "u_acc", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+			})
+		}()
+		select {
+		case <-prov.respondEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for RespondToReceipt")
+		}
+
+		clkMu.Lock()
+		now = now.Add(11 * time.Second)
+		clkMu.Unlock()
+
+		outcome := sess.CheckIdleTimeoutOutcome()
+		if !outcome.TimedOut || !outcome.InterruptedInFlightTurn {
+			t.Fatalf("expected {TimedOut:true InterruptedInFlightTurn:true}, got %+v", outcome)
+		}
+		close(prov.respondRelease)
+		select {
+		case err := <-doneCh:
+			_ = err
+		case <-time.After(2 * time.Second):
+			t.Fatal("HandleInputEnd did not exit after post-acceptance idle cancellation")
+		}
+
+		if disp.Calls() != 1 {
+			t.Fatalf("expected exactly 1 dispatch call (zero auto-resend), got %d", disp.Calls())
+		}
+		msgs, _ := sess.DrainOutbound()
+		var sawToolResult, sawClose bool
+		for _, m := range msgs {
+			switch typed := m.(type) {
+			case ToolResultMessage:
+				if typed.Outcome != ToolOutcomeAccepted || typed.MessageID != "msg_acc_1" {
+					t.Fatalf("unexpected tool.result: %+v", typed)
+				}
+				sawToolResult = true
+			case SessionCloseMessage:
+				if typed.Code != CloseCodeIdleTimeout || typed.Reason != CloseReasonIdleTimeoutInFlightTurn {
+					t.Fatalf("unexpected session.close: %+v", typed)
+				}
+				sawClose = true
+			case PlaybackStartMessage:
+				t.Fatalf("unexpected playback.start after idle cancellation: %+v", typed)
+			}
+		}
+		if !sawToolResult || !sawClose {
+			t.Fatalf("expected both tool.result and session.close, got msgs=%+v", msgs)
+		}
+	})
+}
+
+func TestSession_UnmatchedInputEnd_SentinelAndPreservesActiveInput(t *testing.T) {
+	ctx := context.Background()
+	prov := &blockingProvider{
+		planResult: ProviderPlan{DirectReply: "ok"},
+	}
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_unmatched"})
+	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutbound()
+
+	// Start an unrelated active utterance.
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+		UtteranceID: "u_active", StreamID: 7, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_active", ""); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if err := sess.HandleInputFrame(AudioFrame{
+		Version: ProtocolVersion, Kind: FrameKindInput, StreamID: 7, Epoch: ready.Epoch, Sequence: 0, Payload: []byte{1, 2, 3, 4},
+	}); err != nil {
+		t.Fatalf("HandleInputFrame: %v", err)
+	}
+
+	// Mismatched commit returns ErrUnmatchedInputEnd, emits no outbound messages, and leaves u_active intact.
+	err = sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+		UtteranceID: "u_wrong", StreamID: 99, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+	})
+	if !errors.Is(err, ErrUnmatchedInputEnd) || !IsUnmatchedInputEnd(err) {
+		t.Fatalf("expected ErrUnmatchedInputEnd on mismatched commit, got %v", err)
+	}
+	if msgs, _ := sess.DrainOutbound(); len(msgs) != 0 {
+		t.Fatalf("expected 0 outbound messages from Session on mismatched commit, got %+v", msgs)
+	}
+	if !sess.MatchesActiveInput("u_active", 7) {
+		t.Fatal("expected unrelated active input u_active/stream 7 to remain intact after mismatched commit")
+	}
+
+	// Mismatched discard also returns ErrUnmatchedInputEnd, emits nothing, and leaves u_active intact.
+	err = sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+		UtteranceID: "u_wrong_discard", StreamID: 88, Disposition: InputDispositionDiscard, Reason: InputEndCancel,
+	})
+	if !errors.Is(err, ErrUnmatchedInputEnd) || !IsUnmatchedInputEnd(err) {
+		t.Fatalf("expected ErrUnmatchedInputEnd on mismatched discard, got %v", err)
+	}
+	if msgs, _ := sess.DrainOutbound(); len(msgs) != 0 {
+		t.Fatalf("expected 0 outbound messages from Session on mismatched discard, got %+v", msgs)
+	}
+	if !sess.MatchesActiveInput("u_active", 7) {
+		t.Fatal("expected unrelated active input u_active/stream 7 to remain intact after mismatched discard")
+	}
+
+	// Unrelated active input can still accept frames and commit cleanly.
+	if err := sess.HandleInputFrame(AudioFrame{
+		Version: ProtocolVersion, Kind: FrameKindInput, StreamID: 7, Epoch: ready.Epoch, Sequence: 1, Payload: []byte{5, 6, 7, 8},
+	}); err != nil {
+		t.Fatalf("HandleInputFrame after unmatched ends: %v", err)
+	}
+	if err := sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+		UtteranceID: "u_active", StreamID: 7, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+	}); err != nil {
+		t.Fatalf("HandleInputEnd(u_active): %v", err)
+	}
+	if sess.HasActiveInput() {
+		t.Fatal("expected u_active to be consumed on matching commit")
+	}
+}

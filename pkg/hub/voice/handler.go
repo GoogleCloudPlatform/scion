@@ -514,6 +514,26 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				return
 			case m := <-commitCh:
 				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
+					if voiceproto.IsUnmatchedInputEnd(err) {
+						h.logger().Warn("voice input.end commit unmatched",
+							"session_id", rec.SessionID,
+							"user_id", snap.UserID,
+							"epoch", m.Epoch,
+							"disposition", string(m.Disposition),
+							"reason", string(m.Reason),
+							"has_active_input", rec.Session.HasActiveInput(),
+						)
+						_ = flushOutbound(rec)
+						_ = writeText(voiceproto.SessionErrorMessage{
+							V:           voiceproto.ProtocolVersion,
+							Type:        voiceproto.TypeSessionError,
+							Epoch:       m.Epoch,
+							Code:        voiceproto.ErrCodeInvalidMessage,
+							Message:     "voice input did not match an active recording",
+							Recoverable: true,
+						})
+						continue
+					}
 					var stageErr *voiceproto.ProviderStageError
 					if errors.As(err, &stageErr) {
 						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr.Stage, stageErr.Err)
@@ -593,9 +613,20 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					return
 				}
 			case <-idleTicker.C:
-				if rec.Session.CheckIdleTimeout() {
+				if outcome := rec.Session.CheckIdleTimeoutOutcome(); outcome.TimedOut {
+					closeReason := string(voiceproto.CloseCodeIdleTimeout)
+					if outcome.InterruptedInFlightTurn {
+						closeReason = voiceproto.CloseReasonIdleTimeoutInFlightTurn
+						h.logger().Warn("voice session idle timeout interrupted in-flight turn",
+							"session_id", rec.SessionID,
+							"user_id", snap.UserID,
+							"client_kind", string(helloMsg.ClientKind),
+							"epoch", rec.Session.Epoch(),
+							"interrupted_in_flight_turn", true,
+						)
+					}
 					_ = flushOutbound(rec)
-					sendClose(websocket.CloseNormalClosure, string(voiceproto.CloseCodeIdleTimeout))
+					sendClose(websocket.CloseNormalClosure, closeReason)
 					return
 				}
 			}
@@ -675,16 +706,21 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						closeForStanding(rec.Session.Epoch(), res)
 						return
 					}
-					if err := utterance.CheckDuration(now); err != nil {
+					matchesActive := rec.Session.MatchesActiveInput(m.UtteranceID, m.StreamID)
+					if matchesActive {
+						if err := utterance.CheckDuration(now); err != nil {
+							utterance.Reset()
+							closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
+							return
+						}
 						utterance.Reset()
-						closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
-						return
 					}
-					utterance.Reset()
 					select {
 					case commitCh <- m:
 					default:
-						rec.Session.DiscardActiveInput()
+						if matchesActive {
+							rec.Session.DiscardActiveInput()
+						}
 						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), voiceproto.ErrorStageTurnBusy, errTurnBusy)
 						_ = writeText(voiceproto.SessionErrorMessage{
 							V:           voiceproto.ProtocolVersion,
@@ -699,6 +735,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					continue
 				}
 				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
+					if voiceproto.IsUnmatchedInputEnd(err) {
+						h.logger().Info("voice input.end discard unmatched",
+							"session_id", rec.SessionID,
+							"user_id", snap.UserID,
+							"epoch", m.Epoch,
+							"disposition", string(m.Disposition),
+							"reason", string(m.Reason),
+							"has_active_input", rec.Session.HasActiveInput(),
+						)
+					}
 					if !rec.Session.HasActiveInput() {
 						utterance.Reset()
 					}

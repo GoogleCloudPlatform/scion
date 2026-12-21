@@ -23,6 +23,7 @@ import {
   type AudioFrame,
 } from './voice-protocol.js';
 import {
+  IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON,
   VoiceWSClient,
   buildVoiceWebSocketUrl,
   classifyVoiceClose,
@@ -685,5 +686,120 @@ describe('VoiceWSClient', () => {
       ])
     ).toBe(false);
     expect(hasMatchingCommittedReceipt(undefined, [])).toBe(false);
+  });
+
+  it('distinguishes idle timeout interrupting an in-flight turn from ordinary idle close', async () => {
+    const ordinary = classifyVoiceClose(
+      1000,
+      'idle_timeout',
+      'idle_timeout',
+      undefined,
+      'session idle timeout exceeded'
+    );
+    expect(ordinary.terminal).toBe(false);
+    expect(ordinary.userMessage).toBe(
+      'Voice session timed out while idle. Use the toolbar microphone to talk again.'
+    );
+
+    const interruptedFromEnvelope = classifyVoiceClose(
+      1000,
+      'idle_timeout',
+      'idle_timeout',
+      undefined,
+      IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON
+    );
+    expect(interruptedFromEnvelope.terminal).toBe(false);
+    expect(interruptedFromEnvelope.userMessage).toMatch(/receipt/i);
+    expect(interruptedFromEnvelope.userMessage).not.toMatch(/\b(sent|unsent|reconnect)\b/i);
+
+    const interruptedFromFrameReason = classifyVoiceClose(1000, IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON);
+    expect(interruptedFromFrameReason.protocolCode).toBe('idle_timeout');
+    expect(interruptedFromFrameReason.userMessage).toBe(interruptedFromEnvelope.userMessage);
+
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      { onClose },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    // 1. Interrupted in-flight turn close via session.close reason + WS 1000.
+    const first = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_idle_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await first;
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.close',
+        epoch: 1,
+        code: 'idle_timeout',
+        reason: IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON,
+      })
+    );
+    sockets[0].triggerClose(1000, IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON);
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        code: 1000,
+        protocolCode: 'idle_timeout',
+        terminal: false,
+        userMessage: interruptedFromEnvelope.userMessage,
+      })
+    );
+
+    // 2. Subsequent ordinary idle close must not inherit prior interrupted-turn reason.
+    const second = client.connect();
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_idle_1',
+        epoch: 2,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await second;
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.close',
+        epoch: 2,
+        code: 'idle_timeout',
+        reason: 'session idle timeout exceeded',
+      })
+    );
+    sockets[1].triggerClose(1000, 'idle_timeout');
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        code: 1000,
+        protocolCode: 'idle_timeout',
+        terminal: false,
+        userMessage: ordinary.userMessage,
+      })
+    );
   });
 });
