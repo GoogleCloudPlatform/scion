@@ -133,7 +133,10 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('hydrates silently: no mic, no WebSocket, no playback, no acks', async () => {
-    const f = stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m2', 'presented', '2026-01-02T00:00:00Z'), reply('m1')] })
+    const f = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({ replies: [reply('m2', 'presented', '2026-01-02T00:00:00Z'), reply('m1')] })
+      )
     );
     const { controller, acquire, wsFactory, audio } = harness();
     await controller.hydratePendingReplies();
@@ -162,7 +165,7 @@ describe('VoiceController pending-reply hydration', () => {
     stubFetch(() => {
       call++;
       if (call === 1) return d.promise;
-      if (call === 2) return Promise.resolve(jsonResponse({ error: 'x' }, 500)));
+      if (call === 2) return Promise.resolve(jsonResponse({ error: 'x' }, 500));
       return Promise.resolve(jsonResponse({ replies: [reply('m1')] }));
     });
     const { controller } = harness();
