@@ -1,11 +1,11 @@
 ---
-title: Branding & White-Labeling
-description: Customize a Scion Hub's product name, logos, icons, color palette, corner style, and typeface.
+title: Appearance & Branding
+description: Customize a Scion Hub's product name, logos, icons, color palette, corner style, typeface, and agent avatars.
 ---
 
-Hub administrators can white-label a Scion Hub's web interface, pre-auth pages, PWA manifest, and CLI login callback using the `server.hub.branding.*` operational settings. Branding is **hub-wide** and works in Workstation, Single-node hosted, and HA hosted deployments.
+Hub administrators can customize a Scion Hub's appearance and white-label its web interface, pre-auth pages, PWA manifest, and CLI login callback using the `server.hub.branding.*` operational settings. Appearance settings are **hub-wide** and work in Workstation, Single-node hosted, and HA hosted deployments.
 
-Configure and manage branding in the Web Admin UI at **Admin > Appearance** (`/admin/branding`), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
+Configure and manage appearance and branding in the Web Admin UI at **Admin > Appearance** (`/admin/branding`, renamed from Branding), or via `scion hub settings`, the [Admin Server Config API](#admin-server-config-api), `settings.yaml`, or `SCION_SEED_*` environment variables.
 
 ## What Branding Covers
 
@@ -47,6 +47,16 @@ All branding keys belong to the Layer-1 **`branding`** section under `server.hub
 | `font_sans` | string | `"default"` | Controls `--scion-font-sans` across the UI. Accepted values: `"default"` (Inter via Google Fonts), `"system"` (native OS sans-serif stack; drops the Google Fonts Inter stylesheet, while the JetBrains Mono stylesheet and preconnect hints remain and fall back to local monospace fonts when unreachable), a curated preset slug (`"ibm-plex-sans"`, `"plus-jakarta-sans"`, `"dm-sans"`, `"source-sans-3"`), or any Google Fonts family name matching `^[A-Za-z0-9]([A-Za-z0-9 -]{0,62}[A-Za-z0-9-])?$` (1–64 ASCII characters, no leading/trailing whitespace). |
 
 Monospace typography (`--scion-font-mono`, JetBrains Mono) is intentionally unaffected so code editors and `xterm.js` terminals preserve column alignment.
+
+### Agent Avatars & Badges
+
+| Key | Type | Default | Accepted Values & Behavior |
+| :--- | :--- | :--- | :--- |
+| `agent_avatars` | string | `"off"` | `"off"`, `"pocket-bots"`, `"mix"`, or a valid installed avatar pack slug (`[a-z0-9][a-z0-9-]{0,63}`). Off by default. When enabled, each agent keeps a stable avatar shown across agent detail, chat, list, and redesigned graph views, and users can pick an avatar when creating or editing an agent. |
+| `agent_avatar_motion` | enum | `"enabled"` | `"enabled"` or `"disabled"`. Controls optional avatar motion/animation when agent avatars are enabled. |
+| `agent_badges` | enum | `"off"` | `"off"` or `"on"`. Displays a harness vendor mark and configured model-size chip (**S**, **M**, **L**, **XL**) on agent cards, rows, and graph cards. |
+
+**User avatars:** User avatar URLs supplied by OAuth or identity providers are sanitized to trimmed `https://` URLs (non-HTTPS or invalid values are cleared) and served live across user profiles and chat views.
 
 ### Logos & Icons
 

@@ -19,7 +19,7 @@ Exporting uses an allowlist per resource kind. Secrets, credentials, and hub-spe
 | **Project harness-configs** (`harness-configs/<slug>/`) | Full file tree exported byte-for-byte |
 | **Project-scoped skills** (`skills/<slug>/<version>/`) | Latest published, non-deprecated version exported |
 | **Skill injections** | Own-project URIs rewritten to `skill://project/<name>@<version>`; global/platform/registry URIs kept verbatim and added to `requirements.skills`; other-project and user-scoped injections are excluded with a warning |
-| **Portable project settings** | Allowlisted portable settings only (e.g., `defaultTemplate`, `defaultHarnessConfig`, `defaultModel`, `defaultMaxTurns`) |
+| **Portable project settings** | Allowlisted portable settings only (e.g., `defaultTemplate`, `defaultHarnessConfig`, `defaultModel`, `defaultMaxTurns`); importing an unusable `defaultHarnessConfig` (anything other than a single path component) fails with `422` (omitting or clearing it still works) |
 | **Environment variables** | Plain env vars exported with values; `Sensitive` env vars exported as **declaration-only** (no value); `Secret` env vars exported as `requiredSecrets` |
 | **Required secrets** | Metadata only (`key`, `type`, `target`, `description`); internal secrets are omitted |
 | **Pre-start hook** | Active project pre-start hook script exported (`hooks/pre-start/<slug>.sh`); archived hooks are not exported |

@@ -24,7 +24,7 @@ Both modes are stateless (`Stateless: true` on the MCP Streamable HTTP handler) 
 
 ## Configuration
 
-Configure the MCP listener under `server.mcp` in `settings.yaml` (or via `SCION_SERVER_MCP_*` environment variables):
+Configure the MCP listener under `server.mcp` in `settings.yaml`. On Hub-enabled processes, Layer-1 `server.mcp.*` keys (`enabled`, `path`, `public_url`, `allowed_origins`, `max_streams_per_principal`, `stream_wait`, `oauth.*`) use `SCION_SEED_SERVER_MCP_*` environment variables for startup seeding, while only the Layer-0 bootstrap keys (`host`, `port`, and `hub_endpoint`) use `SCION_SERVER_MCP_*` (a standalone MCP container without a Hub/DB reads `SCION_SERVER_MCP_*` directly):
 
 ```yaml
 schema_version: "1"
