@@ -128,14 +128,27 @@ export interface OptimisticReactionActor {
 /** Format the accessible label for a reaction chip (e.g. "👍 3 reactions, including you"). */
 export function formatReactionAriaLabel(item: ReactionSummary): string {
   const unit = item.count === 1 ? 'reaction' : 'reactions';
-  const base = `${item.emoji} ${item.count} ${unit}`;
-  return item.mine ? `${base}, including you` : base;
+  let label = `${item.emoji} ${item.count} ${unit}`;
+  if (item.mine) {
+    label += ', including you';
+  }
+  const shown = item.actors.slice(0, 10);
+  if (shown.some((a) => isTriggerReactionSource(a.source))) {
+    const allAutomated =
+      item.count === shown.length && shown.every((a) => isTriggerReactionSource(a.source));
+    label += allAutomated ? ', automated' : ', includes automated';
+  }
+  return label;
 }
 
 /** Format the tooltip text listing actors who reacted (up to 10 names + "and N others"). */
 export function formatReactionTooltip(item: ReactionSummary): string {
   const shown = item.actors
-    .map((a) => a.name.trim())
+    .map((a) => {
+      const name = a.name.trim();
+      if (name.length === 0) return '';
+      return isTriggerReactionSource(a.source) ? `${name} (auto)` : name;
+    })
     .filter((n) => n.length > 0)
     .slice(0, 10);
   const remaining = Math.max(0, item.count - shown.length);
