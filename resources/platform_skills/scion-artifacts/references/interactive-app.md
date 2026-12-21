@@ -1,0 +1,150 @@
+---
+experiment: hub.artifacts_apps
+---
+
+# Interactive Artifact Apps (`scion.app.v1`)
+
+When `hub.artifacts_apps` is enabled on the Hub and your token has
+`project:artifact:app:publish` and `project:artifact:app:respond`, you can
+publish a self-contained HTML folder bundle backed by typed interactive actions.
+Viewers invoke actions privately through trusted Scion chrome while authorized
+HTML review stays completely independent on the same bundle.
+
+## Bundled helper script
+
+Copy `interactive-app/scion-app-helper.js` from this skill directory into your
+bundle folder and load it as a classic local script:
+
+```html
+<script src="./scion-app-helper.js"></script>
+```
+
+The bundled helper:
+
+- Makes zero network calls and zero storage access, and stays completely inert
+  outside Scion's viewer.
+- Handles the `scion.app.v1:bootstrap` `MessageChannel` handshake, applies
+  allowlisted `--scion-*` semantic theme tokens, and sends `ready` immediately.
+- Multiplexes flat `scion.review.v1` messages on the same `MessagePort` when
+  `"review"` is negotiated, without adding `channel` or `correlationId` fields
+  to review messages.
+- Exposes `window.scionApp`:
+  - `window.scionApp.isReady()` — returns `true` once bootstrap and `ready`
+    have completed.
+  - `window.scionApp.isReviewArmed()` — returns `true` while Review mode is
+    armed for element selection (guard action click handlers with
+    `window.scionApp.isReady() && !window.scionApp.isReviewArmed()`).
+  - `window.scionApp.propose(action, input)` — sends a `propose` message and
+    returns a `Promise` resolving to
+    `{ status: "accepted" | "declined" | "failed" | "completed", reason?: string }`
+    (returns `{ status: "failed", reason: "not_ready" }` before `ready`).
+
+## `scion.app.v1` wire protocol
+
+Use `interactive-app/scion-app-helper.js` directly unless you are writing a
+custom bridge. Any custom implementation must follow the exact contract below.
+
+### 1. Bootstrap (`window.postMessage` + transferred `MessagePort`)
+
+When the artifact iframe loads, the Scion Shell creates a `MessageChannel` and
+transfers `port2` exclusively to `iframe.contentWindow` via `postMessage`:
+
+```json
+{
+  "type": "scion.app.v1:bootstrap",
+  "mountId": "<32-hex-char mount id>",
+  "generation": 1,
+  "theme": "light",
+  "tokens": {
+    "--scion-surface": "#ffffff",
+    "--scion-surface-subtle": "#f8fafc",
+    "--scion-text": "#0f172a",
+    "--scion-text-secondary": "#475569",
+    "--scion-divider": "#e2e8f0",
+    "--scion-accent": "#2563eb",
+    "--scion-selection-fill": "rgba(37, 99, 235, 0.14)"
+  },
+  "channels": ["app", "review"]
+}
+```
+
+- `event.ports[0]` is the `MessagePort` for this mount. All subsequent
+  `scion.app.v1` (and multiplexed `scion.review.v1`) traffic travels over that
+  `MessagePort` only — never over `window.postMessage`.
+- `generation` increases monotonically on each re-attach; ignore any bootstrap
+  with `generation <= activeGeneration`, close any previous port, and call
+  `port.start()`.
+- `theme` is `"light"` or `"dark"`. `tokens` contains only the 7 allowlisted
+  `--scion-*` semantic custom properties.
+- `channels` lists the channels offered by the Shell (`["app"]` or
+  `["app", "review"]`).
+
+### 2. Five-second `ready` timeout
+
+After posting `scion.app.v1:bootstrap`, the Shell waits **5 seconds**
+(`5000 ms`) for the Frame to reply with a valid `ready` message on the
+transferred `MessagePort`.
+
+- If no `ready` arrives within 5 seconds, the Shell disables app actions for
+  that mount (with a non-alarming diagnostic) while keeping ordinary viewing and
+  authorized HTML review working.
+
+### 3. Strict 6-key envelope and limits
+
+Every post-bootstrap `scion.app.v1` message in either direction on the
+`MessagePort` must be a plain object with **exact 6 keys** (no missing keys, no
+extra keys, no `__proto__`/`constructor`/`prototype` keys):
+
+```json
+{
+  "protocol": "scion.app.v1",
+  "mountId": "<mountId from bootstrap>",
+  "generation": 1,
+  "type": "<message type>",
+  "correlationId": "<non-empty string, <= 128 chars>",
+  "payload": {}
+}
+```
+
+- **Size cap:** **32 KiB** (`32768` bytes) maximum per message (bounded
+  recursion depth `5`, at most `32` keys per plain object, at most `64` items
+  per array, finite numbers only).
+- **Rate limit:** at most **30 messages/second** from Frame to Shell.
+- **Port hygiene:** no transferred `MessagePort`s are permitted on port
+  messages.
+- `mountId` and `generation` must match the active mount.
+- `correlationId` must be a non-empty string (`<= 128` characters) with no
+  Unicode control or format characters (`\p{Cc}`, `\p{Cf}`).
+
+### 4. Frame → Shell messages
+
+Only two message `type` values are accepted from the Frame:
+
+| `type` | `correlationId` | `payload` | Notes |
+|---|---|---|---|
+| `ready` | Non-empty string (helper sends `"frame:ready"`) | `{"channels": ["app"], "file": "index.html"}` | Sent once within 5 seconds of bootstrap. `channels` must be a subset of the offered channels (`"app"`, `"review"`). `file` is optional and, when set, must match a file in the bundle (no control/format chars). |
+| `propose` | Unique non-empty string (helper sends `"req-1"`, `"req-2"`, ...) | `{"action": "<name>", "input": { ... }}` | Exact 2 payload keys (`action`, `input`). `action` matches `^[A-Za-z][A-Za-z0-9_]{0,63}$`. `input` is a plain object validated against the action's manifest schema (`<= 16 KiB` encoded). Accepted only when the `"app"` channel is active. |
+
+### 5. Shell → Frame messages
+
+The Shell sends five `scion.app.v1` message `type` values:
+
+| `type` | `correlationId` | `payload` | Meaning |
+|---|---|---|---|
+| `setTheme` | `"shell:theme"` | `{"theme": "light" \| "dark", "tokens": { ... }}` | Sent whenever the host light/dark theme changes. |
+| `accepted` | Matches `propose` | `{}` | Viewer confirmed the action in trusted Scion chrome. Contains no binding, request ID, or credentials. |
+| `declined` | Matches `propose` | `{"reason": "user_declined"}` | Viewer cancelled/declined the confirmation dialog (or another safe reason code). |
+| `failed` | Matches `propose` | `{"reason": "<stable_code>"}` | Validation, rate-limit, availability, or execution failure. Contains only a safe stable reason code — never raw agent errors or secrets. |
+| `completed` | Matches `propose` | `{}` | Owning agent finished responding. **No `"result"` payload is sent to the iframe**: private answers render as plain text in trusted Scion chrome only and are never exposed to frame JavaScript. |
+
+### 6. Multiplexing flat `scion.review.v1` messages
+
+When `"review"` is offered in bootstrap and included in `ready.payload.channels`,
+flat `scion.review.v1` messages share the same `MessagePort` while Review is
+enabled:
+
+- Review messages keep their flat envelope (`protocol: "scion.review.v1"`,
+  `mountId`, `generation`, `type`, plus flat fields) with **no** `channel` or
+  `correlationId` wrapper.
+- When Review is disabled, the Shell ignores `scion.review.v1` messages while
+  `scion.app.v1` remains active.

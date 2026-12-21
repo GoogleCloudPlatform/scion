@@ -251,11 +251,17 @@ network calls or storage access):
    `./scion-app-helper.js` as a classic local script and call
    `window.scionApp.propose("<action>", { ... })` on explicit user clicks (guard
    with `window.scionApp.isReady()` and `!window.scionApp.isReviewArmed()`).
-2. **App helper (`scion-app-helper.js`):** Handles the `scion.app.v1:bootstrap`
-   `MessageChannel` handshake, sends `ready` within 5 seconds, forwards typed
-   `propose` messages, and multiplexes unchanged flat `scion.review.v1` messages
-   (no `channel` or `correlationId` fields on review messages) when Review is
-   enabled. Keep the helper inert outside Scion.
+2. **App helper (`scion-app-helper.js`):** Copy
+   `interactive-app/scion-app-helper.js` from this skill directory into your
+   bundle folder (alongside `index.html`). It handles the
+   `scion.app.v1:bootstrap` `MessageChannel` handshake, sends `ready` within 5
+   seconds, forwards typed `propose` messages over the strict 6-key
+   `scion.app.v1` envelope (`<= 32 KiB`), and multiplexes unchanged flat
+   `scion.review.v1` messages (no `channel` or `correlationId` fields on review
+   messages) when Review is enabled. Keep the helper inert outside Scion. See
+   `references/interactive-app.md` for the full `scion.app.v1` wire protocol
+   (`ready`/`propose`, `setTheme`/`accepted`/`declined`/`failed`/`completed`,
+   and no `"result"` payload returned to the iframe).
 3. **App manifest (`scion-app.json`):** Declares the strict v1 contract below.
 4. **Optional review target index (`scion-review.json`):** Pair unique
    `data-review-id` attributes on interactive controls with public labels in

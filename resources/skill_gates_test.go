@@ -15,9 +15,12 @@
 package resources
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -366,13 +369,17 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	for _, e := range entries {
 		entryNames = append(entryNames, e.Name())
 	}
-	wantEntries := []string{"SKILL.md", "html-review", "references"}
+	wantEntries := []string{"SKILL.md", "html-review", "interactive-app", "references"}
 	if strings.Join(entryNames, ",") != strings.Join(wantEntries, ",") {
 		t.Errorf("scion-artifacts entries = %v, want %v (any additional files would need their own gate)", entryNames, wantEntries)
 	}
 	htmlRef := parseSkillMarkdown("scion-artifacts/references/html-review.md", read("scion-artifacts/references/html-review.md"))
 	if htmlRef.fileGate != "hub.artifacts_html_reviews" {
 		t.Errorf("scion-artifacts/references/html-review.md frontmatter gate = %q, want %q", htmlRef.fileGate, "hub.artifacts_html_reviews")
+	}
+	appRef := parseSkillMarkdown("scion-artifacts/references/interactive-app.md", read("scion-artifacts/references/interactive-app.md"))
+	if appRef.fileGate != "hub.artifacts_apps" {
+		t.Errorf("scion-artifacts/references/interactive-app.md frontmatter gate = %q, want %q", appRef.fileGate, "hub.artifacts_apps")
 	}
 
 	content := strings.Join(strings.Fields(raw), " ")
@@ -438,6 +445,8 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	for _, want := range []string{
 		"--app",
 		"scion-app.json",
+		"interactive-app/scion-app-helper.js",
+		"references/interactive-app.md",
 		"scion artifact app get <artifact-id> <request-id>",
 		"untrusted data",
 		"scion artifact app respond <artifact-id> <request-id>",
@@ -446,6 +455,91 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	} {
 		if !strings.Contains(appSection, want) {
 			t.Errorf("hub.artifacts_apps section in scion-artifacts/SKILL.md does not contain %q", want)
+		}
+	}
+}
+
+// TestPlatformSkillsFS_ScionArtifactsInteractiveApp verifies that the
+// scion-artifacts platform skill is self-contained for Interactive Artifact
+// Apps (ptone/scion#12422): scion-app-helper.js is embedded and byte-identical
+// to pkg/artifacts/testdata/interactive-app/scion-app-helper.js, the
+// scion.app.v1 wire protocol is documented in references/interactive-app.md,
+// and no repo source-path references leak into the bundled assets or prose.
+func TestPlatformSkillsFS_ScionArtifactsInteractiveApp(t *testing.T) {
+	embeddedHelper, err := fs.ReadFile(PlatformSkillsFS(), "scion-artifacts/interactive-app/scion-app-helper.js")
+	if err != nil {
+		t.Fatalf("reading embedded scion-artifacts/interactive-app/scion-app-helper.js: %v", err)
+	}
+	if len(embeddedHelper) == 0 {
+		t.Fatal("embedded scion-artifacts/interactive-app/scion-app-helper.js is empty")
+	}
+
+	testdataPath := filepath.Join("..", "pkg", "artifacts", "testdata", "interactive-app", "scion-app-helper.js")
+	testdataHelper, err := os.ReadFile(testdataPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", testdataPath, err)
+	}
+	if !bytes.Equal(embeddedHelper, testdataHelper) {
+		t.Errorf("embedded scion-artifacts/interactive-app/scion-app-helper.js drifted from %s; keep them byte-identical", testdataPath)
+	}
+
+	refRaw, err := fs.ReadFile(PlatformSkillsFS(), "scion-artifacts/references/interactive-app.md")
+	if err != nil {
+		t.Fatalf("reading embedded scion-artifacts/references/interactive-app.md: %v", err)
+	}
+	ref := parseSkillMarkdown("scion-artifacts/references/interactive-app.md", string(refRaw))
+	if len(ref.problems) > 0 {
+		t.Errorf("scion-artifacts/references/interactive-app.md has gate problems: %v", ref.problems)
+	}
+	if ref.fileGate != "hub.artifacts_apps" {
+		t.Errorf("scion-artifacts/references/interactive-app.md frontmatter gate = %q, want %q", ref.fileGate, "hub.artifacts_apps")
+	}
+
+	refContent := strings.Join(strings.Fields(string(refRaw)), " ")
+	for _, want := range []string{
+		"interactive-app/scion-app-helper.js",
+		"scion.app.v1:bootstrap",
+		"MessagePort",
+		"5 seconds",
+		`"protocol": "scion.app.v1"`,
+		`"mountId"`,
+		`"generation"`,
+		`"type"`,
+		`"correlationId"`,
+		`"payload"`,
+		"`ready`",
+		"`propose`",
+		"`setTheme`",
+		"`accepted`",
+		"`declined`",
+		"`failed`",
+		"`completed`",
+		"**No `\"result\"` payload is sent to the iframe**",
+		"32 KiB",
+	} {
+		if !strings.Contains(refContent, want) {
+			t.Errorf("embedded scion-artifacts/references/interactive-app.md missing required protocol documentation %q", want)
+		}
+	}
+
+	skillRaw, err := fs.ReadFile(PlatformSkillsFS(), "scion-artifacts/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded scion-artifacts/SKILL.md: %v", err)
+	}
+
+	for name, text := range map[string]string{
+		"scion-artifacts/interactive-app/scion-app-helper.js": string(embeddedHelper),
+		"scion-artifacts/references/interactive-app.md":       string(refRaw),
+		"scion-artifacts/SKILL.md":                            string(skillRaw),
+	} {
+		for _, forbidden := range []string{
+			"pkg/artifacts/testdata/",
+			"resources/platform_skills/",
+			"web/src/",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("embedded %s contains repo source-path reference %q", name, forbidden)
+			}
 		}
 	}
 }
