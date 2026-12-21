@@ -117,7 +117,7 @@ func TestAgentHalted_HeartbeatPreemptedHalts(t *testing.T) {
 	id := newHaltAgent(t, ctx, s, projectID, "preempt-report", defaultHaltRow())
 
 	res := apply(t, ctx, s, id, heartbeat("stopped", "preempted", intp(143)))
-	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "stopped", PriorPhase: "running", WrittenPhase: "halted", RunID: "run-1"}, res)
+	assert.Equal(t, store.AgentStatusResult{Halted: true, HaltedFrom: "stopped", PriorPhase: "running", PriorActivity: "working", WrittenPhase: "halted", RunID: "run-1"}, res)
 	got, err := s.GetAgent(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "halted", got.Phase)
