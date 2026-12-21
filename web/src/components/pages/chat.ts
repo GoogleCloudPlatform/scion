@@ -536,21 +536,33 @@ const HEADER_MENU_MIN_PX = 120;
 export const HEADER_ACTION_PX = 36;
 /** The least width the header keeps for the conversation's title. */
 export const HEADER_TITLE_MIN_PX = 200;
+/**
+ * Minimum single-row width reserved for `.conv-agent-context` (status badge +
+ * breadcrumb icons) when the conversation has an associated agent.
+ */
+export const HEADER_AGENT_CONTEXT_MIN_PX = 180;
+/**
+ * Single-row width reserved for the 56 px DM hero avatar and gap inside
+ * `.conv-title` when deciding whether the full non-compact row fits.
+ */
+export const HEADER_DM_HERO_PX = 64;
 
 /**
  * Whether a conversation header of the given measured content width (null
  * before it has been measured) should fold its secondary actions into the
- * More menu: it does when its full row of `actionCount` buttons would
- * leave the title less than its minimum. Before the first measurement the
- * mobile layout is taken as narrow, so a phone never flashes the full row.
+ * More menu: it does when its full row of `actionCount` buttons (plus any
+ * single-row `extraWidthPx` occupied by agent context or a DM hero avatar)
+ * would leave the title less than its minimum. Before the first measurement
+ * the mobile layout is taken as narrow, so a phone never flashes the full row.
  */
 export function isCompactHeaderWidth(
   width: number | null,
   actionCount: number,
-  mobileLayout: boolean
+  mobileLayout: boolean,
+  extraWidthPx = 0
 ): boolean {
   if (width === null) return mobileLayout;
-  return width < actionCount * HEADER_ACTION_PX + HEADER_TITLE_MIN_PX;
+  return width < actionCount * HEADER_ACTION_PX + HEADER_TITLE_MIN_PX + extraWidthPx;
 }
 
 /** One action of the conversation header's More menu. */
@@ -1737,14 +1749,16 @@ export class ScionPageChat extends LitElement {
 
     /* Right-hand agent context (agent status badge + project/agent breadcrumb),
        rendered immediately left of the terminal icon for both agent DMs and
-       group conversations with a default agent. Shrinks well before the
-       conversation title so the title stays readable at narrow widths. */
+       group conversations with a default agent. A large flex-shrink ensures
+       the breadcrumb absorbs overflow without taking even a subpixel from
+       .conv-title while breadcrumb text can still shrink, while still
+       letting .conv-title ellipsize once the context reaches its minimum. */
     .conv-agent-context {
       display: flex;
       align-items: center;
       gap: 0.375rem;
       margin-left: auto;
-      flex: 0 2 auto;
+      flex: 0 99999 auto;
       min-width: 0;
       overflow: hidden;
     }
@@ -8132,11 +8146,7 @@ export class ScionPageChat extends LitElement {
    * Shared by agent DMs and group conversations with a default agent; omitted
    * for user DMs and group conversations without a default agent.
    */
-  private renderHeaderAgentContext(
-    conv: V2ConversationState,
-    contextHero: { avatar: AgentAvatarAssignment; seed: string; state: AvatarRailState } | null,
-    heroSize: number
-  ): TemplateResult | typeof nothing {
+  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
     let agentId: string;
     let agentName: string;
@@ -8201,39 +8211,11 @@ export class ScionPageChat extends LitElement {
           ${agentName
             ? agentHref
               ? html`<a class="conv-agent-crumb" href=${agentHref} title=${agentName}>
-                  ${contextHero
-                    ? html`<scion-agent-avatar
-                        class="conv-hero-avatar"
-                        family=${contextHero.avatar.family}
-                        version=${contextHero.avatar.version ?? ''}
-                        body=${contextHero.avatar.body}
-                        finish=${contextHero.avatar.finish}
-                        .manifest=${contextHero.avatar.manifest ?? null}
-                        placement="conversation"
-                        size=${heroSize}
-                        state=${contextHero.state}
-                        ?animated=${this.conversationHeaderAvatarAnimated}
-                        phase-seed=${contextHero.seed}
-                      ></scion-agent-avatar>`
-                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
+                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
                   <span class="conv-text">${agentName}</span>
                 </a>`
               : html`<span class="conv-agent-crumb" title=${agentName}>
-                  ${contextHero
-                    ? html`<scion-agent-avatar
-                        class="conv-hero-avatar"
-                        family=${contextHero.avatar.family}
-                        version=${contextHero.avatar.version ?? ''}
-                        body=${contextHero.avatar.body}
-                        finish=${contextHero.avatar.finish}
-                        .manifest=${contextHero.avatar.manifest ?? null}
-                        placement="conversation"
-                        size=${heroSize}
-                        state=${contextHero.state}
-                        ?animated=${this.conversationHeaderAvatarAnimated}
-                        phase-seed=${contextHero.seed}
-                      ></scion-agent-avatar>`
-                    : html`<sl-icon name="robot" aria-hidden="true"></sl-icon>`}
+                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
                   <span class="conv-text">${agentName}</span>
                 </span>`
             : nothing}
@@ -8246,18 +8228,17 @@ export class ScionPageChat extends LitElement {
     if (!this.v2Conversation) return nothing;
     const conv = this.v2Conversation;
     const compact = this.isHeaderCompact(conv);
-    const heroSize = compact ? 40 : 56;
-    const groupHeroSize = compact ? 24 : 28;
+    const heroSize = compact ? 44 : 56;
+    const groupHeroSize = compact ? 32 : 28;
     const hero = this.resolveConversationHero(conv);
-    // On desktop DMs, render the 56 px hero beside the DM title; in compact
-    // DM headers (mobile/narrow center), place the 40 px hero in the wrapped
-    // agent-context row so Row 1 keeps room for the title and toolbar icons.
-    // For group conversations with a dedicated agent, render a smaller static
-    // portrait immediately to the right of the `# conversation-name` title
-    // and keep the agent breadcrumb icon-only.
-    const dmTitleHero = conv.isDM && !compact ? hero : null;
+    // Keep the DM hero avatar to the left of the agent slug in `.conv-title`
+    // at both desktop (56 px) and compact/mobile (44 px) widths, and keep
+    // `.conv-agent-crumb` icon-only so the wrapped context row does not
+    // duplicate the avatar. For group conversations with a dedicated agent,
+    // render the portrait immediately to the right of `# conversation-name`
+    // (28 px desktop, 32 px compact/mobile) with the breadcrumb icon-only.
+    const dmTitleHero = conv.isDM ? hero : null;
     const groupTitleHero = !conv.isDM ? hero : null;
-    const contextHero = conv.isDM && compact ? hero : null;
 
     // The header renders for every open conversation, not only once the name
     // has resolved: on a deep link or reload the name arrives from the topic
@@ -8317,7 +8298,7 @@ export class ScionPageChat extends LitElement {
                   </div>`
                 : nothing}
             `}
-        ${this.renderHeaderAgentContext(conv, contextHero, heroSize)}
+        ${this.renderHeaderAgentContext(conv)}
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId
@@ -8583,8 +8564,24 @@ export class ScionPageChat extends LitElement {
     return isCompactHeaderWidth(
       this.headerWidth,
       this.fullHeaderActionCount(conv),
-      this.isMobileLayout
+      this.isMobileLayout,
+      this.headerExtraWidthPx(conv)
     );
+  }
+
+  /**
+   * Extra single-row width consumed by agent context (status badge +
+   * breadcrumb) and the desktop DM hero avatar before `.conv-title` text
+   * starts shrinking. Folding into compact mode when this width would crowd
+   * the title keeps agent names untruncated on landscape phones and tablets.
+   */
+  private headerExtraWidthPx(conv: V2ConversationState): number {
+    let extra = 0;
+    const hasAgentContext =
+      (conv.isDM && conv.peerKind === 'agent') || (!conv.isDM && Boolean(conv.defaultAgent));
+    if (hasAgentContext) extra += HEADER_AGENT_CONTEXT_MIN_PX;
+    if (conv.isDM && this.resolveConversationHero(conv)) extra += HEADER_DM_HERO_PX;
+    return extra;
   }
 
   /**

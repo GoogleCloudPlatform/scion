@@ -4392,13 +4392,24 @@ describe('chat page — startup after the page is removed', () => {
 
 describe('conversation header More menu', () => {
   it('folds the actions only when the full row would squeeze the title', async () => {
-    const { isCompactHeaderWidth, HEADER_ACTION_PX, HEADER_TITLE_MIN_PX } =
-      await import('./chat.js');
+    const {
+      isCompactHeaderWidth,
+      HEADER_ACTION_PX,
+      HEADER_TITLE_MIN_PX,
+      HEADER_AGENT_CONTEXT_MIN_PX,
+      HEADER_DM_HERO_PX,
+    } = await import('./chat.js');
     const fits = 9 * HEADER_ACTION_PX + HEADER_TITLE_MIN_PX;
     expect(isCompactHeaderWidth(fits, 9, true)).toBe(false);
     expect(isCompactHeaderWidth(fits - 1, 9, false)).toBe(true);
     // Fewer actions fit in the same width.
     expect(isCompactHeaderWidth(fits - 1, 5, false)).toBe(false);
+    // Single-row agent context + DM hero avatar reserve extra width so
+    // landscape phones and tablets fold into compact mode before truncating.
+    const extra = HEADER_AGENT_CONTEXT_MIN_PX + HEADER_DM_HERO_PX;
+    const fitsWithContext = 8 * HEADER_ACTION_PX + HEADER_TITLE_MIN_PX + extra;
+    expect(isCompactHeaderWidth(fitsWithContext, 8, true, extra)).toBe(false);
+    expect(isCompactHeaderWidth(fitsWithContext - 1, 8, true, extra)).toBe(true);
     // Before the header is measured, the layout decides.
     expect(isCompactHeaderWidth(null, 9, true)).toBe(true);
     expect(isCompactHeaderWidth(null, 9, false)).toBe(false);
