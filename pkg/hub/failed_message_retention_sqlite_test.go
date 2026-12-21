@@ -345,12 +345,17 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 	require.NotEmpty(t, primaryRow.ConversationID)
 	convID := primaryRow.ConversationID
 
-	// Verify raw rows before purge: 1 failed primary + 2 dispatched fan-out copies linked to primaryID.
+	// Verify raw non-system rows before purge: 1 failed primary + 2 dispatched fan-out copies linked to primaryID
+	// (plus participant-added system entries for agentB and agentC).
 	rawBefore, err := f.s.ListMessages(f.ctx, store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Equal(t, 3, rawBefore.TotalCount)
+	var nonSystemRawBefore int
 	var copyB, copyC store.Message
 	for _, m := range rawBefore.Items {
+		if m.Type == messages.TypeSystem {
+			continue
+		}
+		nonSystemRawBefore++
 		switch m.RecipientID {
 		case agentB.ID:
 			copyB = m
@@ -358,6 +363,7 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 			copyC = m
 		}
 	}
+	require.Equal(t, 3, nonSystemRawBefore)
 	require.NotEmpty(t, copyB.ID)
 	require.NotEmpty(t, copyC.ID)
 	require.True(t, copyB.FanoutCopy)
@@ -379,10 +385,19 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 		return res
 	}
 
-	listBefore := listConv(convID)
-	require.Equal(t, 1, listBefore.TotalCount)
-	require.Len(t, listBefore.Items, 1)
-	require.Equal(t, primaryID, listBefore.Items[0].ID)
+	nonSystem := func(items []store.Message) []store.Message {
+		out := make([]store.Message, 0, len(items))
+		for _, m := range items {
+			if m.Type != messages.TypeSystem {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	listBefore := nonSystem(listConv(convID).Items)
+	require.Len(t, listBefore, 1)
+	require.Equal(t, primaryID, listBefore[0].ID)
 
 	for _, filter := range []store.ConversationFeedFilter{store.ConversationFeedFilterOthers, store.ConversationFeedFilterAll} {
 		page, err := f.s.ListConversationFeed(f.ctx, store.ConversationFeedQuery{
@@ -393,8 +408,9 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 			Limit:          10,
 		})
 		require.NoError(t, err)
-		require.Len(t, page.Messages, 1, "pre-purge feed filter=%s", filter)
-		require.Equal(t, primaryID, page.Messages[0].ID, "pre-purge feed filter=%s", filter)
+		visible := nonSystem(page.Messages)
+		require.Len(t, visible, 1, "pre-purge feed filter=%s", filter)
+		require.Equal(t, primaryID, visible[0].ID, "pre-purge feed filter=%s", filter)
 	}
 
 	// Run the failed-message retention purge.
@@ -417,10 +433,9 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 	assert.Equal(t, copyB.ID, gotC.FanoutPrimaryID, "second surviving copy must be reparented to promoted copy")
 
 	// Post-purge conversation messages listing shows the message once (promoted copyB).
-	listAfter := listConv(convID)
-	assert.Equal(t, 1, listAfter.TotalCount)
-	require.Len(t, listAfter.Items, 1)
-	assert.Equal(t, copyB.ID, listAfter.Items[0].ID)
+	listAfter := nonSystem(listConv(convID).Items)
+	require.Len(t, listAfter, 1)
+	assert.Equal(t, copyB.ID, listAfter[0].ID)
 
 	// Post-purge watch feed (others and all) shows the message once (promoted copyB).
 	for _, filter := range []store.ConversationFeedFilter{store.ConversationFeedFilterOthers, store.ConversationFeedFilterAll} {
@@ -432,8 +447,9 @@ func TestFailedMessageRetention_GroupMentionFanoutPromotesSurvivingCopySQLite(t 
 			Limit:          10,
 		})
 		require.NoError(t, err)
-		require.Len(t, page.Messages, 1, "post-purge feed filter=%s", filter)
-		assert.Equal(t, copyB.ID, page.Messages[0].ID, "post-purge feed filter=%s", filter)
+		visible := nonSystem(page.Messages)
+		require.Len(t, visible, 1, "post-purge feed filter=%s", filter)
+		assert.Equal(t, copyB.ID, visible[0].ID, "post-purge feed filter=%s", filter)
 	}
 
 	// Addressed feed for agentC still delivers copyC.

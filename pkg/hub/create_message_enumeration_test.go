@@ -84,8 +84,9 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		"notifications.go:createInboxMessage": "Phase 5 dual-write: agent→user inbox notification DM conversation",
 
 		// deliverCommandRunOutcome: approved command-run outcome response to asking agent.
-		"command_run_exec.go:deliverCommandRunOutcome":               "Approved command-run outcome response stamped with request ConversationID (ptone/scion#9281)",
-		"command_requests_handlers.go:notifyCommandRequestDismissed": "Dismissed command-request notification stamped with request ConversationID (ptone/scion#9285)",
+		"command_run_exec.go:deliverCommandRunOutcome":                "Approved command-run outcome response stamped with request ConversationID (ptone/scion#9281)",
+		"command_requests_handlers.go:notifyCommandRequestDismissed":  "Dismissed command-request notification stamped with request ConversationID (ptone/scion#9285)",
+		"conversation_group_create.go:emitParticipantActivityMessage": "Group participant add/remove system entry stamped with group ConversationID",
 	}
 
 	// -------------------------------------------------------------------
@@ -265,26 +266,27 @@ func TestCreateMessageEnumeration(t *testing.T) {
 	// ("no-emit: <reason>"). Adding a new CreateMessage call site without an
 	// explicit emission classification fails this test.
 	chatTriggerEmission := map[string]string{
-		"handlers_chat_v2.go:sendAgentRouted:primary":                "emits: group and direct (opt-in) user->agent post via emitChatTriggerEvent (R4-1, #12066 P3)",
-		"handlers_chat_v2.go:sendHumanToHuman":                       "emits: group conversation human-to-human post via emitChatTriggerEvent (R4-1)",
-		"handlers_agent_messaging.go:handleAgentOutboundMessage":     "emits: agent post to group conversation via emitChatTriggerEvent after H2 message policies (R4-1)",
-		"handlers_chat_v2.go:sendAgentRouted:mention":                "emits: web-chat mention copy via emitChatTriggerEvent (FanoutCopy skipped when primary already emitted in same group; DM mentions not bindable) (R4-2)",
-		"agent_dm_operation.go:ExecuteAgentDM":                       "emits: agent mention copy (copyIntent=true, non-FanoutCopy) into bound group conversation via emitChatTriggerEvent after H2 policies; direct DMs do not emit (R4-2)",
-		"handlers_agent_messaging.go:handleAgentMessage":             "emits: direct human user->agent DM via emitChatTriggerEvent when project opted in (#12066 P3 Q1); agent/delegated senders do not emit",
-		"handlers_agent_messaging.go:handleGroupMessage:agent":       "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
-		"handlers_agent_messaging.go:handleGroupMessage:user":        "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
-		"handlers_agent_messaging.go:processMentions":                "no-emit: direct DM or no-conversation mention copy (direct conversations not bindable per R4 Amendment A1.1)",
-		"handlers_broker_inbound.go:handleBrokerInbound":             "emits: broker-inbound group conversation post via emitChatTriggerEvent with hub-verified IsBridgeSender (R4-2)",
-		"handlers_broker_inbound_routed.go:dispatchRoutedRecipient":  "emits: routed broker-inbound group post (primary; FanoutCopy skipped to avoid double-emit) via emitChatTriggerEvent with hub-verified IsBridgeSender (R4-2)",
-		"messagebroker.go:deliverToUser":                             "no-emit: broker delivery subscriber (not a primary group post)",
-		"messagebroker.go:deliverToAgent":                            "no-emit: broker delivery subscriber (not a primary group post)",
-		"notifications.go:createInboxMessage":                        "no-emit: agent->user inbox notification DM (direct, not bindable)",
-		"command_run_exec.go:deliverCommandRunOutcome":               "no-emit: system command-run outcome notification",
-		"command_requests_handlers.go:notifyCommandRequestDismissed": "no-emit: system command-request dismissed notification",
-		"message_hold.go:persistScheduledMessageEvent":               "no-emit: scheduled system message has no group conversation; deliverMessageAction routes through emitChatTriggerEvent with #9950 SelfDelivery filter (R4-2)",
-		"message_hold.go:persistTriggerMessageEvent":                 "no-emit: trigger-fired system message hold row (no group conversation)",
-		"message_hold.go:persistArtifactNoticeMessage":               "no-emit: hub-authored artifact notice hold row (no group conversation)",
-		"internal/hubstorefakes/hook_store.go:CreateMessage":         "no-emit: test-only HookStore wrapper",
+		"handlers_chat_v2.go:sendAgentRouted:primary":                 "emits: group and direct (opt-in) user->agent post via emitChatTriggerEvent (R4-1, #12066 P3)",
+		"handlers_chat_v2.go:sendHumanToHuman":                        "emits: group conversation human-to-human post via emitChatTriggerEvent (R4-1)",
+		"handlers_agent_messaging.go:handleAgentOutboundMessage":      "emits: agent post to group conversation via emitChatTriggerEvent after H2 message policies (R4-1)",
+		"handlers_chat_v2.go:sendAgentRouted:mention":                 "emits: web-chat mention copy via emitChatTriggerEvent (FanoutCopy skipped when primary already emitted in same group; DM mentions not bindable) (R4-2)",
+		"agent_dm_operation.go:ExecuteAgentDM":                        "emits: agent mention copy (copyIntent=true, non-FanoutCopy) into bound group conversation via emitChatTriggerEvent after H2 policies; direct DMs do not emit (R4-2)",
+		"handlers_agent_messaging.go:handleAgentMessage":              "emits: direct human user->agent DM via emitChatTriggerEvent when project opted in (#12066 P3 Q1); agent/delegated senders do not emit",
+		"handlers_agent_messaging.go:handleGroupMessage:agent":        "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
+		"handlers_agent_messaging.go:handleGroupMessage:user":         "no-emit: per-recipient 1:1 DM conversations (direct, not bindable per R4 Amendment A1.1)",
+		"handlers_agent_messaging.go:processMentions":                 "no-emit: direct DM or no-conversation mention copy (direct conversations not bindable per R4 Amendment A1.1)",
+		"handlers_broker_inbound.go:handleBrokerInbound":              "emits: broker-inbound group conversation post via emitChatTriggerEvent with hub-verified IsBridgeSender (R4-2)",
+		"handlers_broker_inbound_routed.go:dispatchRoutedRecipient":   "emits: routed broker-inbound group post (primary; FanoutCopy skipped to avoid double-emit) via emitChatTriggerEvent with hub-verified IsBridgeSender (R4-2)",
+		"messagebroker.go:deliverToUser":                              "no-emit: broker delivery subscriber (not a primary group post)",
+		"messagebroker.go:deliverToAgent":                             "no-emit: broker delivery subscriber (not a primary group post)",
+		"notifications.go:createInboxMessage":                         "no-emit: agent->user inbox notification DM (direct, not bindable)",
+		"command_run_exec.go:deliverCommandRunOutcome":                "no-emit: system command-run outcome notification",
+		"command_requests_handlers.go:notifyCommandRequestDismissed":  "no-emit: system command-request dismissed notification",
+		"conversation_group_create.go:emitParticipantActivityMessage": "no-emit: system participant add/remove thread entry",
+		"message_hold.go:persistScheduledMessageEvent":                "no-emit: scheduled system message has no group conversation; deliverMessageAction routes through emitChatTriggerEvent with #9950 SelfDelivery filter (R4-2)",
+		"message_hold.go:persistTriggerMessageEvent":                  "no-emit: trigger-fired system message hold row (no group conversation)",
+		"message_hold.go:persistArtifactNoticeMessage":                "no-emit: hub-authored artifact notice hold row (no group conversation)",
+		"internal/hubstorefakes/hook_store.go:CreateMessage":          "no-emit: test-only HookStore wrapper",
 	}
 	for key := range accounted {
 		reason, ok := chatTriggerEmission[key]

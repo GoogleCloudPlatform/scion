@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -332,39 +333,173 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 // so this is best-effort: a failure here is logged at warn and never fails
 // the caller's send (AC-12).
 //
-// Uses store.EnsureParticipant, the same idempotent, race-safe primitive
-// handleAgentMessage's own auto-registration already uses (existing row —
-// active or soft-removed — is left untouched; a concurrent insert loses
-// the race safely rather than erroring). This avoids the plain AddParticipant
-// duplicate-key error on every repeat message from an already-participating
-// agent.
+// Uses store.AddParticipant so newly added (and re-activated soft-removed)
+// participants are distinguished atomically from already-active participants
+// (store.ErrAlreadyExists), allowing the single winning caller to emit a
+// persisted participant-added thread entry and live SSE participant event.
 //
 // Rule: participant means woken (design §3.3 / §4). Callers must pass only
 // agents that were actually dispatched into the conversation, not every
 // agent merely named (e.g. an @-mention denied by authorization, or a
 // human-mention notification target).
 func (s *Server) ensureGroupParticipants(ctx context.Context, conversationID string, agents []*store.Agent) []string {
-	if conversationID == "" {
-		return nil
+	return ensureGroupParticipantsWithActor(ctx, s, conversationID, agents, GetIdentityFromContext(ctx), false)
+}
+
+const participantActivityRecipientPrefix = "participant:"
+
+// emitParticipantActivityMessage persists and broadcasts a group-chat system
+// entry when a participant is actually added or removed (mention-driven add,
+// explicit add, or explicit remove). Structured target metadata is encoded in
+// messages.recipient ("participant:<action>:<principalKind>:<targetRef>") with
+// messages.recipient_id holding the target principal ID, avoiding a schema
+// migration and avoiding user/agent inbox SSE fan-out.
+func emitParticipantActivityMessage(
+	ctx context.Context,
+	s *Server,
+	conv *store.Conversation,
+	actor Identity,
+	action, principalKind, principalID string,
+	knownAgent *store.Agent,
+) {
+	if s == nil || s.store == nil || conv == nil || conv.Kind != "group" {
+		return
 	}
-	var ackIDs []string
-	for _, agent := range agents {
-		if agent == nil || agent.ID == "" {
-			continue
-		}
-		if err := s.store.EnsureParticipant(ctx, &store.ConversationParticipant{
-			ConversationID: conversationID,
-			PrincipalKind:  "agent",
-			PrincipalID:    agent.ID,
-			Role:           "member",
-		}); err != nil {
-			slog.WarnContext(ctx, "ensureGroupParticipants: ensure participant failed",
-				"conversationID", conversationID, "agentID", agent.ID, "error", err)
-		} else {
-			ackIDs = append(ackIDs, agent.ID)
+	if action != ChatParticipantActionAdded && action != ChatParticipantActionRemoved {
+		return
+	}
+	if (principalKind != "agent" && principalKind != "user") || principalID == "" {
+		return
+	}
+
+	var projectID string
+	if conv.ProjectID != nil {
+		projectID = *conv.ProjectID
+	}
+	if projectID == "" {
+		if refProjectID, _, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil {
+			projectID = refProjectID
 		}
 	}
-	return ackIDs
+
+	actorID, actorName := resolveParticipantEventActor(ctx, s, actor)
+	targetName, targetRef := resolveParticipantEventTarget(ctx, s, principalKind, principalID, knownAgent)
+
+	var body string
+	switch action {
+	case ChatParticipantActionAdded:
+		body = fmt.Sprintf("%s added %s to the conversation", actorName, targetName)
+	case ChatParticipantActionRemoved:
+		body = fmt.Sprintf("%s removed %s from the conversation", actorName, targetName)
+	}
+
+	msg := &store.Message{
+		ID:                       api.NewUUID(),
+		ProjectID:                projectID,
+		Sender:                   "system",
+		SenderID:                 actorID,
+		Recipient:                participantActivityRecipientPrefix + action + ":" + principalKind + ":" + targetRef,
+		RecipientID:              principalID,
+		Msg:                      body,
+		Type:                     messages.TypeSystem,
+		Channel:                  "web",
+		ConversationID:           conv.ID,
+		DispatchState:            store.MessageDispatchNoRecipient,
+		Read:                     true,
+		CreatedAt:                time.Now().UTC(),
+		SkipConversationActivity: true,
+	}
+
+	if err := s.store.CreateMessage(ctx, msg); err != nil {
+		slog.WarnContext(ctx, "emitParticipantActivityMessage: failed to persist participant activity message",
+			"conversationID", conv.ID, "action", action, "principalKind", principalKind, "principalID", principalID, "error", err)
+		return
+	}
+
+	if s.events != nil {
+		s.events.PublishUserMessage(ctx, msg, nil, nil, WithChatConversationKind(conv.Kind))
+	}
+}
+
+func resolveParticipantEventActor(ctx context.Context, s *Server, actor Identity) (string, string) {
+	if actor == nil {
+		return "", "System"
+	}
+	actorID := actor.ID()
+	if u, ok := actor.(UserIdentity); ok {
+		if name := strings.TrimSpace(u.DisplayName()); name != "" {
+			return actorID, name
+		}
+		if email := strings.TrimSpace(u.Email()); email != "" {
+			return actorID, email
+		}
+		if actorID != "" && s != nil && s.store != nil {
+			if stored, err := s.store.GetUser(ctx, actorID); err == nil && stored != nil {
+				if name := strings.TrimSpace(stored.DisplayName); name != "" {
+					return actorID, name
+				}
+				if email := strings.TrimSpace(stored.Email); email != "" {
+					return actorID, email
+				}
+			}
+		}
+		if actorID != "" {
+			return actorID, actorID
+		}
+		return "", "System"
+	}
+	if actor.Type() == "agent" && actorID != "" {
+		if s != nil && s.store != nil {
+			if a, err := s.store.GetAgent(ctx, actorID); err == nil && a != nil {
+				if name := strings.TrimSpace(a.Name); name != "" {
+					return actorID, name
+				}
+				if slug := strings.TrimSpace(a.Slug); slug != "" {
+					return actorID, slug
+				}
+			}
+		}
+		return actorID, actorID
+	}
+	return actorID, "System"
+}
+
+func resolveParticipantEventTarget(ctx context.Context, s *Server, principalKind, principalID string, knownAgent *store.Agent) (string, string) {
+	if principalKind == "agent" {
+		agent := knownAgent
+		if agent == nil && s != nil && s.store != nil {
+			if a, err := s.store.GetAgent(ctx, principalID); err == nil && a != nil {
+				agent = a
+			}
+		}
+		if agent != nil {
+			name := strings.TrimSpace(agent.Name)
+			slug := strings.TrimSpace(agent.Slug)
+			if name == "" {
+				name = slug
+			}
+			if name == "" {
+				name = principalID
+			}
+			ref := slug
+			if ref == "" {
+				ref = name
+			}
+			return name, ref
+		}
+		return principalID, principalID
+	}
+	if principalKind == "user" && s != nil && s.store != nil {
+		if u, err := s.store.GetUser(ctx, principalID); err == nil && u != nil {
+			if name := strings.TrimSpace(u.DisplayName); name != "" {
+				return name, name
+			}
+			if email := strings.TrimSpace(u.Email); email != "" {
+				return email, email
+			}
+		}
+	}
+	return principalID, principalID
 }
 
 // ensureGroupUserParticipant records the human user who posted into a group

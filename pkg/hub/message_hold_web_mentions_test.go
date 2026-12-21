@@ -254,8 +254,14 @@ func TestHoldA2_WebMessageRedriveTranslatesMentionsOutbound(t *testing.T) {
 
 	secList, err := f.store.ListMessages(ctx, store.MessageFilter{RecipientID: secondaryAgent.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, secList.Items, 1)
-	secMsgID := secList.Items[0].ID
+	var secNonSystem []store.Message
+	for _, m := range secList.Items {
+		if m.Type != messages.TypeSystem {
+			secNonSystem = append(secNonSystem, m)
+		}
+	}
+	require.Len(t, secNonSystem, 1)
+	secMsgID := secNonSystem[0].ID
 	f.waitMessageState(t, secMsgID, store.MessageDispatchAwaitingSession)
 
 	// 3. Connect Conduit sessions on both held agents -> re-drive runs.
@@ -517,8 +523,14 @@ func TestHoldA2_WebAgentMessageEndpointRedrivesVerbatim(t *testing.T) {
 
 	secMsgs, err := f.store.ListMessages(ctx, store.MessageFilter{RecipientID: secondaryAgent.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, secMsgs.Items, 2)
+	var secNonSystemMsgs []store.Message
 	for _, smRow := range secMsgs.Items {
+		if smRow.Type != messages.TypeSystem {
+			secNonSystemMsgs = append(secNonSystemMsgs, smRow)
+		}
+	}
+	require.Len(t, secNonSystemMsgs, 2)
+	for _, smRow := range secNonSystemMsgs {
 		assert.Equal(t, "web", smRow.Channel)
 		assert.Nil(t, smRow.RecipientProjectID, "processMentions leaves RecipientProjectID nil")
 		f.waitMessageState(t, smRow.ID, store.MessageDispatchAwaitingSession)
@@ -532,7 +544,7 @@ func TestHoldA2_WebAgentMessageEndpointRedrivesVerbatim(t *testing.T) {
 	f.waitMessageState(t, heldDirect.MessageID, store.MessageDispatchDelivered)
 	f.waitMessageState(t, heldConvDirect.MessageID, store.MessageDispatchDelivered)
 	f.waitMessageState(t, chatV2Resp.ID, store.MessageDispatchDelivered)
-	for _, smRow := range secMsgs.Items {
+	for _, smRow := range secNonSystemMsgs {
 		f.waitMessageState(t, smRow.ID, store.MessageDispatchDelivered)
 	}
 
@@ -545,7 +557,7 @@ func TestHoldA2_WebAgentMessageEndpointRedrivesVerbatim(t *testing.T) {
 		"held chat-v2 topic row in the same batch must still translate @display-slug -> @email")
 
 	secondaryEnvs := collectPastedEnvelopesByID(t, heldSecondaryCA)
-	for _, smRow := range secMsgs.Items {
+	for _, smRow := range secNonSystemMsgs {
 		assert.Equal(t, smRow.Msg, secondaryEnvs[smRow.ID]["msg"],
 			"held processMentions row from POST /agents/{id}/message must re-drive verbatim")
 	}

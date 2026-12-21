@@ -908,7 +908,8 @@ func (s *Server) dispatchRoutedRecipient(
 	// into a group conversation — record it as a participant (listing
 	// index only, best-effort, never fails this response — AC-12).
 	if effectiveConv != nil && effectiveConv.Kind == "group" {
-		s.ensureGroupParticipants(ctx, effectiveConv.ConversationID, []*store.Agent{agent})
+		emitActivity := !params.isPrimary || (params.plan != nil && isMentionedAgentSlug(params.plan.MentionNames, agent.Slug))
+		ensureGroupParticipantsWithActor(ctx, s, effectiveConv.ConversationID, []*store.Agent{agent}, params.sender, emitActivity)
 		// List the posting user as a participant too, mirroring the native
 		// group path, once their message is stored in the conversation.
 		// Idempotent across the recipients of one post.

@@ -70,4 +70,65 @@ describe('scion-chat-system-line', () => {
     const el = await mount({ message: 'restarted' });
     expect(el.shadowRoot?.querySelector('.system-time')).toBeNull();
   });
+
+  it('keeps default variant centered with category icon and no avatar', async () => {
+    setPreferredTimeZone('UTC');
+    const el = await mount({
+      message: 'Agent is running',
+      timestamp: '2026-01-15T12:34:00Z',
+      category: 'lifecycle',
+    });
+    const line = el.shadowRoot?.querySelector('.system-line');
+    expect(line?.classList.contains('participant')).toBe(false);
+    expect(el.shadowRoot?.querySelector('sl-icon')?.getAttribute('name')).toBe('arrow-repeat');
+    expect(el.shadowRoot?.querySelector('.participant-avatar')).toBeNull();
+  });
+
+  it('renders participant variant left-aligned with resolved agent avatar and timestamp', async () => {
+    setPreferredTimeZone('UTC');
+    const el = await mount({
+      variant: 'participant',
+      message: 'Alice added Worker One to the conversation',
+      timestamp: '2026-01-15T12:34:00Z',
+      agentAvatar: {
+        family: 'pocket-bots',
+        version: '1',
+        body: 'crab',
+        palette: 'honey',
+      },
+      avatarName: 'worker-one',
+      avatarSeed: 'agent-1',
+    });
+    const line = el.shadowRoot?.querySelector('.system-line');
+    expect(line?.classList.contains('participant')).toBe(true);
+    expect(el.shadowRoot?.querySelector('sl-icon')).toBeNull();
+    const agentAvatar = el.shadowRoot?.querySelector('scion-agent-avatar');
+    expect(agentAvatar).not.toBeNull();
+    expect(agentAvatar?.getAttribute('family')).toBe('pocket-bots');
+    expect(agentAvatar?.getAttribute('body')).toBe('crab');
+    expect(agentAvatar?.getAttribute('finish')).toBe('honey');
+    expect(agentAvatar?.getAttribute('size')).toBe('20');
+    expect(el.shadowRoot?.querySelector('.system-text')?.textContent).toBe(
+      'Alice added Worker One to the conversation'
+    );
+    expect(el.shadowRoot?.querySelector('.system-time')?.textContent).toBe('12:34');
+  });
+
+  it('falls back to scion-chat-avatar in participant variant when agent avatar is absent', async () => {
+    setPreferredTimeZone('UTC');
+    const el = await mount({
+      variant: 'participant',
+      message: 'Alice removed Deleted Agent from the conversation',
+      timestamp: '2026-01-15T12:35:00Z',
+      avatarName: 'deleted-agent',
+      avatarSeed: 'agent-gone',
+    });
+    expect(el.shadowRoot?.querySelector('scion-agent-avatar')).toBeNull();
+    const fallback = el.shadowRoot?.querySelector('scion-chat-avatar');
+    expect(fallback).not.toBeNull();
+    expect(fallback?.getAttribute('name')).toBe('deleted-agent');
+    expect(fallback?.getAttribute('color-seed')).toBe('agent-gone');
+    expect(fallback?.getAttribute('size')).toBe('20');
+    expect(el.shadowRoot?.querySelector('.system-time')?.textContent).toBe('12:35');
+  });
 });

@@ -1395,6 +1395,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 	}
 
 	resolvedPrincipalID := rawPrincipal
+	var addedAgent *store.Agent
 
 	// For agent principals, resolve by slug, ID, or name within the
 	// conversation's project (or by ID for legacy projectless groups).
@@ -1419,6 +1420,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 			return
 		}
 		resolvedPrincipalID = agent.ID
+		addedAgent = agent
 	}
 
 	// A user added to a project group must currently be a member of the
@@ -1457,6 +1459,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 	}
 
 	publishConversationParticipantEvent(ctx, s, conv, req.PrincipalKind, resolvedPrincipalID, ChatParticipantActionAdded)
+	emitParticipantActivityMessage(ctx, s, conv, identity, ChatParticipantActionAdded, req.PrincipalKind, resolvedPrincipalID, addedAgent)
 
 	writeJSON(w, http.StatusCreated, participant)
 }
@@ -1532,6 +1535,7 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 		BadRequest(w, "principalId is required")
 		return
 	}
+	var removedAgent *store.Agent
 	if conv.ProjectID != nil && *conv.ProjectID != "" {
 		projectID := *conv.ProjectID
 		if agent, err := s.store.GetAgent(ctx, resolvedPrincipalID); err == nil && agent != nil {
@@ -1539,12 +1543,14 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 				writeError(w, http.StatusNotFound, "not_found", "participant not found", nil)
 				return
 			}
+			removedAgent = agent
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			writeErrorFromErr(w, err, "")
 			return
 		} else {
 			if bySlug, slugErr := s.store.GetAgentBySlug(ctx, projectID, resolvedPrincipalID); slugErr == nil && bySlug != nil && bySlug.ProjectID == projectID {
 				resolvedPrincipalID = bySlug.ID
+				removedAgent = bySlug
 			} else if slugErr != nil && !errors.Is(slugErr, store.ErrNotFound) {
 				writeErrorFromErr(w, slugErr, "")
 				return
@@ -1586,12 +1592,72 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 	}
 
 	publishConversationParticipantEvent(ctx, s, conv, "agent", resolvedPrincipalID, ChatParticipantActionRemoved)
+	emitParticipantActivityMessage(ctx, s, conv, user, ChatParticipantActionRemoved, "agent", resolvedPrincipalID, removedAgent)
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func isMentionedAgentSlug(mentionNames []string, slug string) bool {
+	if slug == "" {
+		return false
+	}
+	for _, m := range mentionNames {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(m), "@"), slug) {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureGroupParticipantsWithActor(ctx context.Context, s *Server, conversationID string, agents []*store.Agent, actor Identity, emitActivity bool) []string {
+	if conversationID == "" {
+		return nil
+	}
+	var ackIDs []string
+	var conv *store.Conversation
+	convLoaded := false
+	for _, agent := range agents {
+		if agent == nil || agent.ID == "" {
+			continue
+		}
+		err := s.store.AddParticipant(ctx, &store.ConversationParticipant{
+			ConversationID: conversationID,
+			PrincipalKind:  "agent",
+			PrincipalID:    agent.ID,
+			Role:           "member",
+		})
+		if err != nil {
+			if errors.Is(err, store.ErrAlreadyExists) {
+				ackIDs = append(ackIDs, agent.ID)
+				continue
+			}
+			slog.WarnContext(ctx, "ensureGroupParticipants: add participant failed",
+				"conversationID", conversationID, "agentID", agent.ID, "error", err)
+			continue
+		}
+		ackIDs = append(ackIDs, agent.ID)
+		if !convLoaded {
+			convLoaded = true
+			loaded, getErr := s.store.GetConversation(ctx, conversationID)
+			if getErr != nil {
+				slog.WarnContext(ctx, "ensureGroupParticipants: failed to load conversation for participant event",
+					"conversationID", conversationID, "error", getErr)
+			} else {
+				conv = loaded
+			}
+		}
+		if conv != nil && conv.Kind == "group" {
+			publishConversationParticipantEvent(ctx, s, conv, "agent", agent.ID, ChatParticipantActionAdded)
+			if emitActivity {
+				emitParticipantActivityMessage(ctx, s, conv, actor, ChatParticipantActionAdded, "agent", agent.ID, agent)
+			}
+		}
+	}
+	return ackIDs
+}
+
 func publishConversationParticipantEvent(ctx context.Context, s *Server, conv *store.Conversation, principalKind, principalID, action string) {
-	if conv == nil || conv.Kind != "group" {
+	if s == nil || s.events == nil || conv == nil || conv.Kind != "group" {
 		return
 	}
 	var projectID string

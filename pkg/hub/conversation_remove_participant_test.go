@@ -202,6 +202,7 @@ func TestConversationRemoveParticipant_ClearsDefaultAgent(t *testing.T) {
 
 	pub := NewChannelEventPublisher()
 	defer pub.Close()
+	pub.SetConversationResolver(f.srv.resolveConversationForEvent)
 	f.srv.events = pub
 
 	agentA2 := &store.Agent{
@@ -353,6 +354,7 @@ func TestConversationParticipantEvents_SSEAndPrivacy(t *testing.T) {
 
 	pub := NewChannelEventPublisher()
 	defer pub.Close()
+	pub.SetConversationResolver(f.srv.resolveConversationForEvent)
 	f.srv.events = pub
 
 	topic, err := f.wcs.GetTopic(ctx, f.topicA)
@@ -461,4 +463,360 @@ func TestConversationParticipantEvents_SSEAndPrivacy(t *testing.T) {
 			assert.Equal(t, tc.want, w.Code, "subject %q", tc.subject)
 		})
 	}
+}
+
+func TestConversationParticipantActivityMessages_AddRemoveAndMention(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	pub.SetConversationResolver(f.srv.resolveConversationForEvent)
+	f.srv.events = pub
+
+	topic, err := f.wcs.GetTopic(ctx, f.topicA)
+	require.NoError(t, err)
+	require.NotNil(t, topic)
+	convID := topic.ConversationID
+
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.member,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+
+	memberUser, err := f.s.GetUser(ctx, f.member)
+	require.NoError(t, err)
+	memberName := memberUser.DisplayName
+	if memberName == "" {
+		memberName = memberUser.Email
+	}
+
+	convBefore, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	activityBefore := convBefore.LastActivityAt
+
+	chatMsgCh, unsubChatMsg := pub.Subscribe("project." + f.projA + ".chat.message")
+	defer unsubChatMsg()
+	agentMsgCh, unsubAgentMsg := pub.Subscribe("agent." + f.agentA.ID + ".message")
+	defer unsubAgentMsg()
+	partCh, unsubPart := pub.Subscribe("project." + f.projA + ".chat.participant")
+	defer unsubPart()
+
+	readChatMsg := func(t *testing.T) UserMessageEvent {
+		t.Helper()
+		select {
+		case evt := <-chatMsgCh:
+			var payload UserMessageEvent
+			require.NoError(t, json.Unmarshal(evt.Data, &payload))
+			return payload
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for chat.message SSE event")
+			return UserMessageEvent{}
+		}
+	}
+
+	// 1. Explicit add participant -> persists and broadcasts system entry.
+	addRec := f.session(t, f.member, http.MethodPost, "/api/v1/conversations/"+convID+"/participants", map[string]string{
+		"principalKind": "agent",
+		"principalId":   f.agentA.ID,
+	})
+	require.Equal(t, http.StatusCreated, addRec.Code, addRec.Body.String())
+
+	addedEvt := readChatMsg(t)
+	assert.Equal(t, messages.TypeSystem, addedEvt.Type)
+	assert.Equal(t, "system", addedEvt.Sender)
+	assert.Equal(t, f.member, addedEvt.SenderID)
+	assert.Equal(t, "participant:added:agent:"+f.agentA.Slug, addedEvt.Recipient)
+	assert.Equal(t, f.agentA.ID, addedEvt.RecipientID)
+	assert.Empty(t, addedEvt.AgentID)
+	assert.Equal(t, memberName+" added "+f.agentA.Name+" to the conversation", addedEvt.Msg)
+	assert.Equal(t, store.MessageDispatchNoRecipient, addedEvt.DispatchState)
+
+	// Drain participant SSE event.
+	select {
+	case <-partCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected chat.participant event on explicit add")
+	}
+
+	// Must not fan out to agent.<id>.message.
+	select {
+	case evt := <-agentMsgCh:
+		t.Fatalf("unexpected agent.<id>.message event: %+v", evt)
+	default:
+	}
+
+	// Must not advance conversation last_activity_at.
+	convAfterAdd, err := f.s.GetConversation(ctx, convID)
+	require.NoError(t, err)
+	assert.Equal(t, activityBefore, convAfterAdd.LastActivityAt)
+
+	// 2. Duplicate explicit add (409) -> no second entry.
+	dupAddRec := f.session(t, f.member, http.MethodPost, "/api/v1/conversations/"+convID+"/participants", map[string]string{
+		"principalKind": "agent",
+		"principalId":   f.agentA.ID,
+	})
+	assert.Equal(t, http.StatusConflict, dupAddRec.Code)
+	select {
+	case evt := <-chatMsgCh:
+		t.Fatalf("unexpected chat.message event on duplicate add: %+v", evt)
+	default:
+	}
+
+	// 3. Explicit remove participant -> persists and broadcasts removed entry.
+	remRec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	require.Equal(t, http.StatusNoContent, remRec.Code, remRec.Body.String())
+
+	removedEvt := readChatMsg(t)
+	assert.Equal(t, messages.TypeSystem, removedEvt.Type)
+	assert.Equal(t, "participant:removed:agent:"+f.agentA.Slug, removedEvt.Recipient)
+	assert.Equal(t, f.agentA.ID, removedEvt.RecipientID)
+	assert.Equal(t, memberName+" removed "+f.agentA.Name+" from the conversation", removedEvt.Msg)
+	select {
+	case <-partCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected chat.participant event on explicit remove")
+	}
+
+	// Repeat remove (404) -> no second entry.
+	dupRemRec := f.session(t, f.member, http.MethodDelete, "/api/v1/conversations/"+convID+"/participants/agent/"+f.agentA.ID, nil)
+	assert.Equal(t, http.StatusNotFound, dupRemRec.Code)
+	select {
+	case evt := <-chatMsgCh:
+		t.Fatalf("unexpected chat.message event on duplicate remove: %+v", evt)
+	default:
+	}
+
+	// 4. Mention-driven re-add via ensureGroupParticipantsWithActor (human actor)
+	// re-activates the soft-removed agent and emits once.
+	actorIdent := NewAuthenticatedUser(f.member, memberUser.Email, memberName, "member", "web")
+	ack := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent, true)
+	assert.Equal(t, []string{f.agentA.ID}, ack)
+
+	reAddedEvt := readChatMsg(t)
+	assert.Equal(t, messages.TypeSystem, reAddedEvt.Type)
+	assert.Equal(t, "participant:added:agent:"+f.agentA.Slug, reAddedEvt.Recipient)
+	assert.Equal(t, f.agentA.ID, reAddedEvt.RecipientID)
+	assert.Equal(t, memberName+" added "+f.agentA.Name+" to the conversation", reAddedEvt.Msg)
+	select {
+	case <-partCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected chat.participant event on mention-driven add")
+	}
+
+	// Subsequent mention on already-active agent -> acknowledged, but NO duplicate entry.
+	ackRepeat := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{f.agentA}, actorIdent, true)
+	assert.Equal(t, []string{f.agentA.ID}, ackRepeat)
+	select {
+	case evt := <-chatMsgCh:
+		t.Fatalf("unexpected chat.message event on repeat mention of active agent: %+v", evt)
+	default:
+	}
+
+	// 5. Agent-authored mention add of a second agent -> uses agent actor name.
+	agentA2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "inbox-agent-a2-mention",
+		Name:      "Worker Two",
+		ProjectID: f.projA,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
+	agentActor := GetAgentIdentityFromContext(agentCtx(ctx, f.agentA))
+	ackAgent := ensureGroupParticipantsWithActor(ctx, f.srv, convID, []*store.Agent{agentA2}, agentActor, true)
+	assert.Equal(t, []string{agentA2.ID}, ackAgent)
+
+	agentAddedEvt := readChatMsg(t)
+	assert.Equal(t, f.agentA.Name+" added "+agentA2.Name+" to the conversation", agentAddedEvt.Msg)
+	assert.Equal(t, "participant:added:agent:"+agentA2.Slug, agentAddedEvt.Recipient)
+	assert.Equal(t, agentA2.ID, agentAddedEvt.RecipientID)
+
+	// 6. Direct conversations never emit participant activity entries.
+	dmKey, err := messages.DMConversationKey("user", f.member, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	dmConvID := seedConversation(t, f.s, "native", dmKey, "direct")
+	dmConv, err := f.s.GetConversation(ctx, dmConvID)
+	require.NoError(t, err)
+	emitParticipantActivityMessage(ctx, f.srv, dmConv, actorIdent, ChatParticipantActionAdded, "agent", f.agentA.ID, f.agentA)
+	dmMsgs, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: dmConvID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, dmMsgs.Items)
+
+	// 7. Web chat history API returns all 4 persisted entries in the group topic.
+	histRec := f.session(t, f.member, http.MethodGet, "/api/v1/chat/conversations/"+f.topicA+"/messages", nil)
+	require.Equal(t, http.StatusOK, histRec.Code, histRec.Body.String())
+	var hist chatHistoryResponse
+	require.NoError(t, json.Unmarshal(histRec.Body.Bytes(), &hist))
+	var systemMsgs []store.Message
+	for _, m := range hist.Messages {
+		if m.Type == messages.TypeSystem {
+			systemMsgs = append(systemMsgs, m)
+		}
+	}
+	require.Len(t, systemMsgs, 4)
+}
+
+type noopMessageDispatcher struct {
+	AgentDispatcher
+}
+
+func (noopMessageDispatcher) DispatchAgentMessage(_ context.Context, _ *store.Agent, _ string, _ bool, _ *messages.StructuredMessage) error {
+	return nil
+}
+
+func TestHandleAgentMessage_GroupConversationID_DeferredParticipantEntryAndOrdering(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+
+	conv := f.group(t, f.projA, f.owner)
+	convID := conv.ID
+
+	// 1. When dispatch fails (no dispatcher configured), the send is rejected
+	// and must not add the agent or emit a phantom participant-added entry.
+	failRec := f.session(t, f.owner, http.MethodPost, "/api/v1/agents/"+f.agentA.ID+"/message", map[string]any{
+		"structured_message": &messages.StructuredMessage{
+			Version:        messages.Version,
+			Msg:            "should fail before adding",
+			Type:           messages.TypeInstruction,
+			ConversationID: convID,
+		},
+	})
+	assert.GreaterOrEqual(t, failRec.Code, http.StatusBadRequest, "body: %s", failRec.Body.String())
+
+	activeAfterFail, err := isConversationParticipant(ctx, f.s, convID, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	assert.False(t, activeAfterFail, "rejected send must not register target agent as participant")
+
+	msgsAfterFail, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	for _, m := range msgsAfterFail.Items {
+		assert.NotEqual(t, messages.TypeSystem, m.Type, "rejected send must not emit a participant-added entry")
+	}
+
+	// 2. When dispatch succeeds, primary agentA is registered silently (no
+	// system entry) while an @-mentioned agentA2 emits a participant-added
+	// entry strictly after the triggering message.
+	agentA2 := &store.Agent{
+		ID:              uuid.NewString(),
+		Slug:            "group-mention-target",
+		Name:            "Group Mention Target",
+		ProjectID:       f.projA,
+		Phase:           string(state.PhaseRunning),
+		RuntimeBrokerID: "broker-test",
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
+	f.agentA.RuntimeBrokerID = "broker-test"
+	require.NoError(t, f.s.UpdateAgent(ctx, f.agentA))
+	f.srv.SetDispatcher(noopMessageDispatcher{})
+	okRec := f.session(t, f.owner, http.MethodPost, "/api/v1/agents/"+f.agentA.ID+"/message", map[string]any{
+		"structured_message": &messages.StructuredMessage{
+			Version:        messages.Version,
+			Msg:            "hello group agent @" + agentA2.Slug,
+			Type:           messages.TypeInstruction,
+			ConversationID: convID,
+		},
+		"mentions": []string{agentA2.Slug},
+	})
+	require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+
+	activeAfterOK, err := isConversationParticipant(ctx, f.s, convID, "agent", f.agentA.ID)
+	require.NoError(t, err)
+	assert.True(t, activeAfterOK)
+	activeMentionAfterOK, err := isConversationParticipant(ctx, f.s, convID, "agent", agentA2.ID)
+	require.NoError(t, err)
+	assert.True(t, activeMentionAfterOK)
+
+	msgsAfterOK, err := f.s.ListMessages(ctx, store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	var triggerMsg, systemMsg *store.Message
+	var primarySystemMsg *store.Message
+	for i := range msgsAfterOK.Items {
+		m := &msgsAfterOK.Items[i]
+		if m.Msg == "hello group agent @"+agentA2.Slug && m.Type == messages.TypeInstruction {
+			triggerMsg = m
+		}
+		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+agentA2.Slug {
+			systemMsg = m
+		}
+		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+f.agentA.Slug {
+			primarySystemMsg = m
+		}
+	}
+	require.NotNil(t, triggerMsg, "triggering message must be persisted")
+	assert.Nil(t, primarySystemMsg, "non-mentioned primary agent must register silently")
+	require.NotNil(t, systemMsg, "participant-added system entry for mentioned agent must be persisted")
+	assert.Greater(t, systemMsg.ConversationSeq, triggerMsg.ConversationSeq,
+		"participant-added entry must appear after the triggering message")
+}
+
+func TestWebChatSend_MentionAddsAgentAndEmitsOrderedEntry(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+	f.srv.SetDispatcher(noopMessageDispatcher{})
+
+	agentA2 := &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "mention-added-agent",
+		Name:      "Mention Added Agent",
+		ProjectID: f.projA,
+		Phase:     string(state.PhaseRunning),
+	}
+	require.NoError(t, f.s.CreateAgent(ctx, agentA2))
+
+	topic, err := f.wcs.GetTopic(ctx, f.topicA)
+	require.NoError(t, err)
+	require.NotNil(t, topic)
+	convID := topic.ConversationID
+
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "user",
+		PrincipalID:    f.owner,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+	require.NoError(t, f.s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID:             uuid.NewString(),
+		ConversationID: convID,
+		PrincipalKind:  "agent",
+		PrincipalID:    f.agentA.ID,
+		Role:           "member",
+		JoinedAt:       time.Now().UTC(),
+	}))
+
+	// First mention of agentA2 adds it and emits one entry after the user message.
+	sendRec := f.session(t, f.owner, http.MethodPost, "/api/v1/chat/conversations/"+f.topicA+"/messages", map[string]any{
+		"content": "please review @" + agentA2.Slug,
+	})
+	require.Equal(t, http.StatusCreated, sendRec.Code, sendRec.Body.String())
+
+	// Second mention of already-active agentA2 emits no duplicate entry.
+	sendRec2 := f.session(t, f.owner, http.MethodPost, "/api/v1/chat/conversations/"+f.topicA+"/messages", map[string]any{
+		"content": "follow up @" + agentA2.Slug,
+	})
+	require.Equal(t, http.StatusCreated, sendRec2.Code, sendRec2.Body.String())
+
+	msgs, err := f.s.ListMessages(ctx, store.MessageFilter{Channel: "web", ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	var firstUserMsg *store.Message
+	var addedEntries []store.Message
+	for i := range msgs.Items {
+		m := &msgs.Items[i]
+		if m.Msg == "please review @"+agentA2.Slug {
+			firstUserMsg = m
+		}
+		if m.Type == messages.TypeSystem && m.Recipient == "participant:added:agent:"+agentA2.Slug {
+			addedEntries = append(addedEntries, *m)
+		}
+	}
+	require.NotNil(t, firstUserMsg)
+	require.Len(t, addedEntries, 1, "subsequent mention of active agent must not emit a duplicate entry")
+	assert.Greater(t, addedEntries[0].ConversationSeq, firstUserMsg.ConversationSeq)
+	assert.Equal(t, agentA2.ID, addedEntries[0].RecipientID)
+	assert.Equal(t, f.owner, addedEntries[0].SenderID)
 }

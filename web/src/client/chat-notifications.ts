@@ -48,9 +48,11 @@ import { ATTACHMENT_ONLY_LABEL } from '../components/shared/chat/message-text.js
 export interface ChatMessagePayload {
   id?: string;
   projectId?: string;
-  /** `user:<email>` or `agent:<slug>`. */
+  /** `user:<email>`, `agent:<slug>`, or `system`. */
   sender?: string;
   senderId?: string;
+  recipient?: string;
+  type?: string;
   msg?: string;
   /** The conversation key: a thread id, or a `dm:` key. */
   threadId?: string;
@@ -79,6 +81,7 @@ export interface ChatNotificationIdentity {
 /** Reason a notification was not shown. `null` means it was shown. */
 export type SuppressionReason =
   | 'not-chat'
+  | 'system-message'
   | 'not-for-me'
   | 'own-message'
   | 'duplicate'
@@ -393,6 +396,10 @@ export class ChatNotificationDispatcher {
     const key = n.threadId?.trim() ?? '';
     // Agent-internal channels are not chat conversations.
     if (!key || key.startsWith('agent:')) return 'not-chat';
+
+    // Non-conversational system entries (such as participant add/remove lines
+    // or state-change notices) never play chimes or pop desktop notifications.
+    if (n.type === 'system' || n.type === 'state-change') return 'system-message';
 
     const me = this.identity?.id ?? '';
     if (!me) return 'not-for-me';

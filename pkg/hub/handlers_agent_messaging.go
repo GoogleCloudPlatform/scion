@@ -3437,24 +3437,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 							"error", ensureErr)
 					}
 				}
-				// Also register the recipient agent.
-				if joinOK, joinReason := s.groupAgentJoinAllowed(ctx, GetIdentityFromContext(ctx), agent); !joinOK {
-					s.messageLog.Info("recipient not registered as group participant: message mode",
-						"conversation_id", structuredMsg.ConversationID,
-						"agent_id", agent.ID,
-						"reason", joinReason)
-				} else if ensureErr := s.store.EnsureParticipant(ctx, &store.ConversationParticipant{
-					ConversationID: structuredMsg.ConversationID,
-					PrincipalKind:  "agent",
-					PrincipalID:    agent.ID,
-					Role:           "member",
-				}); ensureErr != nil {
-					s.messageLog.Warn("auto-register recipient agent as participant failed (listing gap)",
-						"conversation_id", structuredMsg.ConversationID,
-						"principal_kind", "agent",
-						"principal_id", agent.ID,
-						"error", ensureErr)
-				}
+				// The primary recipient agent is registered post-dispatch by
+				// registerGroupPrimary once policy, authz, persistence, and
+				// delivery succeed.
 				groupConvIsExistingReference = true
 			default:
 				// Unknown conversation kind — fail closed.
@@ -5235,7 +5220,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 			if groupConversationID != "" {
 				if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-					s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+					ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 				}
 			}
 			continue
@@ -5268,7 +5253,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 				results[i].Status = "held"
 				if groupConversationID != "" {
 					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+						ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 					}
 				}
 				continue
@@ -5313,7 +5298,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 				s.queueAutoWake(mentionAgent, s.chatSecondaryAutoWakeItemWithLog(storeMsg.ID, mentionAddressee, mentionMsg.Msg, mentionMsg, s.recordLog())) {
 				if groupConversationID != "" {
 					if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-						s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+						ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 					}
 				}
 				continue
@@ -5342,7 +5327,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 						results[i].Status = "held"
 						if groupConversationID != "" {
 							if joinOK, _ := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-								s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+								ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 							}
 						}
 						continue
@@ -5386,7 +5371,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// message mode (group_message_mode.go).
 		if groupConversationID != "" {
 			if joinOK, joinReason := s.groupAgentJoinAllowed(ctx, senderIdentity, mentionAgent); joinOK {
-				s.ensureGroupParticipants(ctx, groupConversationID, []*store.Agent{mentionAgent})
+				ensureGroupParticipantsWithActor(ctx, s, groupConversationID, []*store.Agent{mentionAgent}, senderIdentity, true)
 			} else {
 				s.messageLog.Info("mention target not registered as group participant: message mode",
 					"conversation_id", groupConversationID, "agent_id", mentionAgent.ID, "reason", joinReason)

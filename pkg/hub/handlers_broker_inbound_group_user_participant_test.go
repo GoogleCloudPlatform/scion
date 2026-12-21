@@ -96,6 +96,28 @@ func TestBrokerInboundRouted_GroupPost_ListsUserAsParticipant(t *testing.T) {
 
 	require.Contains(t, listConversationIDsAsUser(t, env.srv, env.user), convID,
 		"the group conversation must appear in the posting user's conversation list")
+
+	// Verify participant-added entry is emitted for the @-mentioned agent (beta)
+	// and attributed to the human sender, while the unmentioned default agent
+	// (alpha) is registered silently without a thread entry.
+	msgs, err := env.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	expectedActor := env.user.DisplayName
+	if expectedActor == "" {
+		expectedActor = env.user.Email
+	}
+	var addedByTarget = map[string]store.Message{}
+	for _, m := range msgs.Items {
+		if m.Type == messages.TypeSystem && m.Sender == "system" {
+			addedByTarget[m.RecipientID] = m
+		}
+	}
+	require.Len(t, addedByTarget, 1)
+	m, ok := addedByTarget[env.agent2.ID]
+	require.True(t, ok, "expected participant-added entry for mentioned agent %s", env.agent2.Slug)
+	require.Equal(t, env.user.ID, m.SenderID)
+	require.Equal(t, expectedActor+" added "+env.agent2.Name+" to the conversation", m.Msg)
+	require.Equal(t, "participant:added:agent:"+env.agent2.Slug, m.Recipient)
 }
 
 func TestBrokerInboundRouted_GroupRepeatPost_DoesNotDuplicateUser(t *testing.T) {
@@ -225,6 +247,39 @@ func TestBrokerInbound_GroupPost_ListsUserAndAgentAsParticipants(t *testing.T) {
 
 	require.Contains(t, listConversationIDsAsUser(t, f.srv, f.user), convID,
 		"the group conversation must appear in the posting user's conversation list")
+
+	// Plain instruction posts to the primary agent register silently (no system entry).
+	msgs, err := f.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: convID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	for _, m := range msgs.Items {
+		require.NotEqual(t, messages.TypeSystem, m.Type, "non-mention primary post must not emit participant-added entry")
+	}
+
+	// Mention-driven legacy broker-inbound post on a new thread emits once,
+	// attributed to the human sender.
+	for _, text := range []string{"ping @def135-agent", "ping again @def135-agent"} {
+		mentionMsg := legacyThreadPost(f, "legacy-group-thread-mention", text)
+		mentionMsg.Type = messages.TypeMention
+		rec := f.sendBrokerInbound(t, mentionMsg, "discord", "legacy-group-thread-mention", "")
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	}
+	mentionConvID := latestConversationID(t, f.store, f.agent.ID)
+	msgsAfter, err := f.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: mentionConvID}, store.ListOptions{Limit: 20})
+	require.NoError(t, err)
+	expectedActor := f.user.DisplayName
+	if expectedActor == "" {
+		expectedActor = f.user.Email
+	}
+	var systemEntries []store.Message
+	for _, m := range msgsAfter.Items {
+		if m.Type == messages.TypeSystem && m.Sender == "system" {
+			systemEntries = append(systemEntries, m)
+		}
+	}
+	require.Len(t, systemEntries, 1, "repeat mention posts must emit participant-added entry exactly once")
+	require.Equal(t, f.user.ID, systemEntries[0].SenderID)
+	require.Equal(t, expectedActor+" added "+f.agent.Name+" to the conversation", systemEntries[0].Msg)
+	require.Equal(t, "participant:added:agent:"+f.agent.Slug, systemEntries[0].Recipient)
 }
 
 func TestBrokerInbound_GroupPost_DeferredAgent_ListsOnlyUser(t *testing.T) {

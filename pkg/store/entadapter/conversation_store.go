@@ -687,31 +687,48 @@ func (s *ConversationStore) AddParticipant(ctx context.Context, p *store.Convers
 		return err
 	}
 
-	// Check for a soft-removed participant that can be re-joined.
+	// Check for an existing participant row (active or soft-removed).
+	// Fast path: when an active row already exists, return ErrAlreadyExists
+	// with a single read and no write. When a soft-removed row exists,
+	// re-activate it atomically with a conditional LeftAtNotNil update so
+	// concurrent callers cannot both report success.
 	existing, err := s.client.ConversationParticipant.Query().
 		Where(
 			conversationparticipant.ConversationIDEQ(convUID),
 			conversationparticipant.PrincipalKindEQ(conversationparticipant.PrincipalKind(p.PrincipalKind)),
 			conversationparticipant.PrincipalIDEQ(p.PrincipalID),
-			conversationparticipant.LeftAtNotNil(),
 		).
 		Only(ctx)
 	if err != nil && !ent.IsNotFound(err) {
-		return err
+		return mapError(err)
 	}
 
 	if existing != nil {
-		// Re-join: clear left_at and update role.
+		if existing.LeftAt == nil {
+			return store.ErrAlreadyExists
+		}
+		// Re-join: clear left_at and update role atomically.
 		role := conversationparticipant.Role(p.Role)
 		if p.Role == "" {
 			role = conversationparticipant.RoleMember
 		}
-		updated, uErr := s.client.ConversationParticipant.UpdateOneID(existing.ID).
+		n, uErr := s.client.ConversationParticipant.Update().
+			Where(
+				conversationparticipant.IDEQ(existing.ID),
+				conversationparticipant.LeftAtNotNil(),
+			).
 			ClearLeftAt().
 			SetRole(role).
 			Save(ctx)
 		if uErr != nil {
-			return uErr
+			return mapError(uErr)
+		}
+		if n == 0 {
+			return store.ErrAlreadyExists
+		}
+		updated, uErr := s.client.ConversationParticipant.Get(ctx, existing.ID)
+		if uErr != nil {
+			return mapError(uErr)
 		}
 		p.ID = updated.ID.String()
 		p.JoinedAt = updated.JoinedAt
