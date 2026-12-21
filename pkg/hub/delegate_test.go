@@ -735,7 +735,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 
 	// 1. Reversed reply with explicit valid reply_to_message_id (replying to send2 first).
 	rep2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id":     send1.ConversationID,
+		"conversation_ref":    "conv:" + send1.ConversationID,
 		"reply_to_message_id": send2.MessageID,
 		"msg":                 "answer to second",
 	})
@@ -747,8 +747,8 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 
 	// 2. Old CLI compat: reply WITHOUT reply_to_message_id accepted and stored with NULL parent.
 	repStandaloneRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id": send1.ConversationID,
-		"msg":             "old cli standalone reply",
+		"conversation_ref": "conv:" + send1.ConversationID,
+		"msg":              "old cli standalone reply",
 	})
 	require.Equal(t, http.StatusOK, repStandaloneRec.Code, repStandaloneRec.Body.String())
 	var repStandaloneResp struct {
@@ -759,7 +759,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	// 3. Invalid explicit reply_to_message_id rejections:
 	//    a) Malformed UUID -> 400
 	badUUIDRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id":     send1.ConversationID,
+		"conversation_ref":    "conv:" + send1.ConversationID,
 		"reply_to_message_id": "not-a-uuid",
 		"msg":                 "bad uuid",
 	})
@@ -767,7 +767,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 
 	//    b) Wrong direction (replying to agentA's own inbound reply) -> 403
 	wrongDirRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id":     send1.ConversationID,
+		"conversation_ref":    "conv:" + send1.ConversationID,
 		"reply_to_message_id": rep2Resp.MessageID,
 		"msg":                 "reply to self",
 	})
@@ -775,7 +775,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 
 	//    c) Cross-owner / cross-conversation / wrong agent (Bob's dispatch to agentB) -> 403
 	crossOwnerRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id":     send1.ConversationID,
+		"conversation_ref":    "conv:" + send1.ConversationID,
 		"reply_to_message_id": sendBob.MessageID,
 		"msg":                 "cross owner parent",
 	})
@@ -783,7 +783,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 
 	//    d) Non-existent parent UUID -> 403
 	missingParentRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentA.ID+"/outbound-message", agentATok, map[string]any{
-		"conversation_id":     send1.ConversationID,
+		"conversation_ref":    "conv:" + send1.ConversationID,
 		"reply_to_message_id": uuid.NewString(),
 		"msg":                 "missing parent",
 	})
