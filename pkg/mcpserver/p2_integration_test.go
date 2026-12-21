@@ -201,7 +201,11 @@ func testIntegrationP2ToolsResourcesStreamCapAndAuthz(t *testing.T, mode mcpMode
 	}
 
 	// Start MCP server in the requested mode with MaxStreamsPerPrincipal=2 to test §9 B9.
-	endpoint, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
+	watchTracker := &watchTrackerTransport{changed: make(chan struct{}, 1)}
+	endpoint, _, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, func(base http.RoundTripper) http.RoundTripper {
+		watchTracker.base = base
+		return watchTracker
+	}, func(o *mcpserver.Options) {
 		o.Version = "p2-integration"
 		o.MaxStreamsPerPrincipal = 2
 	})
@@ -425,14 +429,18 @@ func testIntegrationP2ToolsResourcesStreamCapAndAuthz(t *testing.T, mode mcpMode
 	}
 
 	// 7. §9 B9: stream cap (-32025) when > MaxStreamsPerPrincipal (2) wait_for_messages run concurrently.
+	capSessions := []*mcp.ClientSession{
+		connectClient(fullUAT.Token),
+		connectClient(fullUAT.Token),
+	}
 	capCtx, capCancel := context.WithCancel(ctx)
+	capEarlyErr := make(chan error, len(capSessions))
 	var capWG sync.WaitGroup
-	for i := 0; i < 2; i++ {
+	for _, s := range capSessions {
 		capWG.Add(1)
-		go func() {
+		go func(sess *mcp.ClientSession) {
 			defer capWG.Done()
-			s := connectClient(fullUAT.Token)
-			_, _ = s.CallTool(capCtx, &mcp.CallToolParams{
+			res, err := sess.CallTool(capCtx, &mcp.CallToolParams{
 				Name: "wait_for_messages",
 				Arguments: map[string]any{
 					"conversation_id": sendOut.ConversationID,
@@ -440,10 +448,36 @@ func testIntegrationP2ToolsResourcesStreamCapAndAuthz(t *testing.T, mode mcpMode
 					"timeout_seconds": 10,
 				},
 			})
-		}()
+			if capCtx.Err() == nil {
+				if err != nil {
+					capEarlyErr <- err
+				} else {
+					capEarlyErr <- fmt.Errorf("unexpected early return: isError=%v content=%+v", res.IsError, res.Content)
+				}
+			}
+		}(s)
 	}
-	// Give the two long-polls time to acquire their stream slots.
-	time.Sleep(250 * time.Millisecond)
+	// Wait deterministically until both long-polls have acquired their stream
+	// slots and entered the Hub /watch endpoint.
+	waitWatchTimer := time.NewTimer(10 * time.Second)
+	defer waitWatchTimer.Stop()
+	for watchTracker.active.Load() < 2 {
+		select {
+		case <-watchTracker.changed:
+		case err := <-capEarlyErr:
+			capCancel()
+			capWG.Wait()
+			t.Fatalf("background wait_for_messages returned before stream cap check: %v", err)
+		case <-waitWatchTimer.C:
+			capCancel()
+			capWG.Wait()
+			t.Fatalf("timed out waiting for 2 active /watch long-polls (got %d)", watchTracker.active.Load())
+		case <-ctx.Done():
+			capCancel()
+			capWG.Wait()
+			t.Fatalf("context cancelled waiting for 2 active /watch long-polls (got %d): %v", watchTracker.active.Load(), ctx.Err())
+		}
+	}
 
 	_, capErr := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "wait_for_messages",
@@ -517,6 +551,27 @@ func testIntegrationP2ToolsResourcesStreamCapAndAuthz(t *testing.T, mode mcpMode
 	if _, err := bobSession.ReadResource(ctx, &mcp.ReadResourceParams{URI: convURI}); err == nil {
 		t.Fatal("non-member should not be able to read alice's DM resource")
 	}
+}
+
+// watchTrackerTransport counts in-flight Hub /watch requests and signals on
+// entry so tests can wait deterministically for long-poll stream slots to be
+// acquired without fixed sleeps.
+type watchTrackerTransport struct {
+	base    http.RoundTripper
+	active  atomic.Int32
+	changed chan struct{}
+}
+
+func (w *watchTrackerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/watch") {
+		w.active.Add(1)
+		select {
+		case w.changed <- struct{}{}:
+		default:
+		}
+		defer w.active.Add(-1)
+	}
+	return w.base.RoundTrip(req)
 }
 
 func TestIntegration_P2_AuditM1_HubTrustedProxiesXFF(t *testing.T) {
