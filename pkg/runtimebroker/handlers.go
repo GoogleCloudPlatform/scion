@@ -2131,6 +2131,25 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			// "refused to run" apart from an actual provisioning error.
 			if errors.Is(err, agent.ErrReprovisionRefused) {
 				span.SetStatus(codes.Error, spanErrorText(err))
+				logAttrs := []any{
+					"agent_id", req.ID,
+					"project_id", req.ProjectID,
+					"run_id", opts.RunID,
+				}
+				var re *agent.ReprovisionRefusedError
+				if errors.As(err, &re) {
+					if re.Path != "" {
+						logAttrs = append(logAttrs, "path", sanitizeFailureCause(re.Path))
+					}
+					cause := re.Error()
+					if re.Err != nil {
+						cause = cause + ": " + re.Err.Error()
+					}
+					logAttrs = append(logAttrs, "error", sanitizeFailureCause(cause))
+				} else {
+					logAttrs = append(logAttrs, "error", sanitizeFailureCause(err.Error()))
+				}
+				s.agentLifecycleLog.Warn("Agent reprovision refused", logAttrs...)
 				Conflict(w, "Failed to provision agent: "+err.Error())
 				return
 			}
