@@ -118,6 +118,7 @@ describe('VoiceWSClient', () => {
     expect(hello.type).toBe('session.hello');
     expect(hello.client_kind).toBe('web');
     expect(hello.v).toBe(1);
+    expect(hello.requested_credit_window).toBe(24);
 
     createdSocket!.triggerMessage(
       JSON.stringify({

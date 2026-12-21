@@ -217,6 +217,7 @@ export class VoiceController {
   private supersededPlaybackIds: string[] = [];
 
   private globalListenersAttached = false;
+  private midSpeechUnderruns = 0;
 
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
@@ -255,7 +256,16 @@ export class VoiceController {
       },
       options.wsOptions
     );
+    this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.attachGlobalListeners();
+  }
+
+  /**
+   * Count of mid-speech playback underruns this session (an integer only; no audio
+   * or content). Excludes startup, normal end, interruption and flushed playback.
+   */
+  get midSpeechUnderrunCount(): number {
+    return this.midSpeechUnderruns;
   }
 
   getState(): VoiceControllerState {
@@ -1157,6 +1167,19 @@ export class VoiceController {
     }
 
     this.wsClient.ackPlayback(playbackId, generation, seq, 'progress', 1);
+  }
+
+  /**
+   * The worklet queue ran dry after audio was playing. Startup never reports (nothing
+   * rendered yet) and flushes (interruption, supersede) reset the worklet, so what is
+   * left to exclude is stale-generation signals and the normal end: end received and every sent frame rendered.
+   */
+  private handlePlaybackUnderrun(generation?: number): void {
+    if (!this.playbackActive || !this.activePlaybackId) return;
+    // A signal from an older generation can land after a newer playback.start.
+    if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
+    if (this.playbackEndReceived && this.committedSeq >= this.playbackLastSentSeq) return;
+    this.midSpeechUnderruns++;
   }
 
   private completePlayback(playbackId: string, generation: number, seq: number): void {

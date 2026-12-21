@@ -128,6 +128,11 @@ class FakeAudioEngine implements VoiceAudioEngine {
     return Promise.resolve();
   }
 
+  underrunListener: ((generation?: number) => void) | null = null;
+  setUnderrunListener(listener: ((generation?: number) => void) | null): void {
+    this.underrunListener = listener;
+  }
+
   flushPlayback(minGeneration: number): void {
     this.flushedMinGenerations.push(minGeneration);
   }
@@ -1808,5 +1813,133 @@ describe('VoiceController', () => {
     // Zero automatic reconnect or resend.
     expect(sockets).toHaveLength(1);
     resetVoiceEventsStateForTests();
+  });
+  describe('mid-speech underrun counter', () => {
+    const FRAMES = 6;
+
+    async function startReply(kind: 'reply' | 'cue' = 'reply') {
+      const h = createHarness();
+      const p = h.controller.connect();
+      await vi.waitFor(() => expect(h.sockets).toHaveLength(1));
+      h.sockets[0].completeHandshake(1, 'vs_underrun');
+      await p;
+      const send = (obj: Record<string, unknown>) =>
+        h.sockets[0].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_u',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['msg_u'],
+        kind,
+        audio: defaultAudioFormat(),
+        total_frames: FRAMES,
+        start_seq: 0,
+      });
+      for (let seq = 0; seq < FRAMES; seq++) {
+        h.sockets[0].receive(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 1,
+            epoch: 1,
+            generation: 1,
+            sequence: seq,
+            payload: new Uint8Array(960),
+          })
+        );
+      }
+      return { ...h, send };
+    }
+
+    it('counts a delayed refill that starves the queue before playback.end', async () => {
+      const { controller, audio } = await startReply();
+      for (let seq = 0; seq < 3; seq++) audio.renderedCallback?.(1, seq);
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(2);
+    });
+
+    it('does not count a normal end after every frame rendered', async () => {
+      const { controller, audio, send } = await startReply();
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: FRAMES - 1,
+      });
+      for (let seq = 0; seq < FRAMES; seq++) audio.renderedCallback?.(1, seq);
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(0);
+    });
+
+    it('counts starvation after playback.end while sent frames are still unrendered', async () => {
+      const { controller, audio, send } = await startReply();
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: FRAMES - 1,
+      });
+      audio.renderedCallback?.(1, 0);
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+    });
+
+    it('does not count after an interrupted playback.end or when nothing is playing', async () => {
+      const { controller, audio, send } = await startReply();
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'interrupted',
+        last_sent_seq: 2,
+      });
+      audio.underrunListener?.();
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+    });
+
+    it('ignores a gen1 underrun that lands after gen2 playback.start', async () => {
+      const { controller, audio, send } = await startReply('cue');
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: FRAMES - 1,
+      });
+      for (let seq = 0; seq < FRAMES; seq++) audio.renderedCallback?.(1, seq);
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_2',
+        stream_id: 1,
+        generation: 2,
+        message_ids: ['m2'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      audio.underrunListener?.(1);
+      expect(controller.midSpeechUnderrunCount).toBe(0);
+      audio.underrunListener?.(2);
+      expect(controller.midSpeechUnderrunCount).toBe(1);
+    });
+
+    it('does not count before any playback has started', async () => {
+      const h = createHarness();
+      const p = h.controller.connect();
+      await vi.waitFor(() => expect(h.sockets).toHaveLength(1));
+      h.sockets[0].completeHandshake(1, 'vs_idle');
+      await p;
+      h.audio.underrunListener?.();
+      expect(h.controller.midSpeechUnderrunCount).toBe(0);
+    });
   });
 });
