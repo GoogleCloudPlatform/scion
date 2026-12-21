@@ -128,6 +128,19 @@ describe('scion-page-admin-branding package-supplied harness defaults', () => {
       ).not.toBeNull();
     });
 
+    // Package-supplied defaults live under Custom Images inside the Agent Badges card.
+    const customImages = el.shadowRoot?.querySelector(
+      '[data-agent-badges-section] [data-custom-harness-icons-section]'
+    );
+    expect(customImages).not.toBeNull();
+    const pkgDefaultsSection = customImages?.querySelector(
+      '[data-package-harness-defaults-section]'
+    );
+    expect(pkgDefaultsSection).not.toBeNull();
+    expect(pkgDefaultsSection?.querySelector('h4')?.textContent?.trim()).toBe(
+      'Package-supplied defaults'
+    );
+
     // Shadowed key button is labelled "Reset to package default".
     const resetBtn = el.shadowRoot?.querySelector('[data-delete-harness-icon="shadowed-h"]');
     expect(resetBtn?.textContent?.trim()).toBe('Reset to package default');
