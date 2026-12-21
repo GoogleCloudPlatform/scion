@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -98,7 +99,7 @@ func TestFlatInstanceServerConfig_ContainerHubAndColocatedStorage(t *testing.T) 
 	st, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
 	require.NoError(t, err)
 	var asked []string
-	sh := flatServerShared{cfg: &config.GlobalConfig{}, mode: brokerhost.ModeColocated, colocatedStorage: st, colocatedHubID: "hub-1",
+	sh := flatServerShared{cfg: &config.GlobalConfig{}, mode: brokerhost.ModeColocated, colocatedStorage: st, colocatedHubID: "hub-1", colocatedConduitHost: "hub.example.com",
 		containerHub: func(rtName string) containerHubEndpointResult {
 			asked = append(asked, rtName)
 			return containerHubEndpointResult{Endpoint: "http://hub-for-" + rtName, ColocatedPublicHubEndpoint: "https://public", HubListenPort: 8080}
@@ -115,12 +116,60 @@ func TestFlatInstanceServerConfig_ContainerHubAndColocatedStorage(t *testing.T) 
 	assert.Equal(t, 8080, colocated.HubListenPort)
 	assert.Same(t, st, colocated.ColocatedStorage)
 	assert.Equal(t, "hub-1", colocated.ColocatedHubID)
+	assert.Equal(t, "hub.example.com", colocated.ColocatedConduitHost)
 	withDir := flatInstanceServerConfig(sh, brokerhost.InstanceContext{Instance: inst, Identity: id, Runtime: rt, StateDir: "/state/rb-a",
 		Activation: &brokerhost.Activation{InMemoryCredentials: &brokercredentials.BrokerCredentials{BrokerID: "rb-a"}}})
 	assert.Equal(t, "/state/rb-a", withDir.StateDir, "the server uses the state root the host resolved")
+
+	// Even when colocatedStorage is nil (e.g. non-local GCS backend in GKE),
+	// a co-located instance still receives ColocatedConduitHost.
+	noLocalStorage := sh
+	noLocalStorage.colocatedStorage = nil
+	colocatedGCS := flatInstanceServerConfig(noLocalStorage, brokerhost.InstanceContext{Instance: inst, Identity: id, Runtime: rt,
+		Activation: &brokerhost.Activation{InMemoryCredentials: &brokercredentials.BrokerCredentials{BrokerID: "rb-a"}}})
+	assert.Equal(t, "hub.example.com", colocatedGCS.ColocatedConduitHost)
 
 	remote := flatInstanceServerConfig(sh, brokerhost.InstanceContext{Instance: inst, Identity: id, Runtime: rt,
 		Activation: &brokerhost.Activation{RemoteCredentials: []brokercredentials.BrokerCredentials{{BrokerID: "rb-a"}}}})
 	assert.Nil(t, remote.ColocatedStorage, "a remote instance never uses the co-located Hub's storage")
 	assert.Empty(t, remote.ColocatedHubID)
+	assert.Empty(t, remote.ColocatedConduitHost, "a remote instance never inherits the co-located Hub's Conduit host")
+}
+
+func TestColocatedConduitHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		eps  hub.HubEndpoints
+		want string
+	}{
+		{
+			name: "public host preferred over operator",
+			eps:  hub.HubEndpoints{Public: "https://public.example.com", Operator: "https://operator.example.com"},
+			want: "public.example.com",
+		},
+		{
+			name: "preserves explicit port",
+			eps:  hub.HubEndpoints{Public: "https://hub.example.com:8443"},
+			want: "hub.example.com:8443",
+		},
+		{
+			name: "falls back to operator when public is empty",
+			eps:  hub.HubEndpoints{Operator: "https://operator.example.com"},
+			want: "operator.example.com",
+		},
+		{
+			name: "ipv6 host with port",
+			eps:  hub.HubEndpoints{Public: "https://[2001:db8::1]:8443"},
+			want: "[2001:db8::1]:8443",
+		},
+		{
+			name: "empty endpoints return empty string",
+			eps:  hub.HubEndpoints{},
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, colocatedConduitHost(tc.eps))
+		})
+	}
 }

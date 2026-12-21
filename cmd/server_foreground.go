@@ -3120,6 +3120,28 @@ func effectiveHubEndpoint(e hub.HubEndpoints, operatorSrc hubEndpointSource) (st
 	return ep, hubEndpointSourceConfig
 }
 
+// colocatedConduitHost returns the HTTP Host header value (host or host:port)
+// of the Hub's configured Public or Operator endpoint for a co-located broker
+// dialing the local Hub's Conduit WebSocket endpoint over loopback. In
+// external relay mode, the Hub's Conduit ingress proxy forwards Host verbatim
+// to the relay, whose admission checks req.Host against HubEndpoints().Public
+// and HubEndpoints().Operator (design §3.9). Returns "" when neither endpoint
+// has a usable host.
+func colocatedConduitHost(eps hub.HubEndpoints) string {
+	for _, ep := range []string{eps.Public, eps.Operator} {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			continue
+		}
+		u, err := url.Parse(ep)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		return u.Host
+	}
+	return ""
+}
+
 // resolveHubEndpoint determines the Hub's public endpoint URL.
 func resolveHubEndpoint(cfg *config.GlobalConfig, brokerSettings *config.Settings) string {
 	endpoint, _ := resolveHubEndpointWithSource(cfg, brokerSettings)
@@ -6025,6 +6047,7 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 	if inMemoryCreds != nil && hubSrv != nil {
 		rhCfg.ColocatedStorage = hubSrv.GetStorage()
 		rhCfg.ColocatedHubID = hubSrv.HubID()
+		rhCfg.ColocatedConduitHost = colocatedConduitHost(hubSrv.HubEndpoints())
 	}
 
 	// Built-in profile retention (ptone/scion#5113): enabled only for the

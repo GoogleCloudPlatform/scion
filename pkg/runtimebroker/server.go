@@ -316,6 +316,15 @@ type ServerConfig struct {
 	// its storage paths. It selects the template directories of
 	// ColocatedStorage that are accepted as template hydration roots.
 	ColocatedHubID string
+
+	// ColocatedConduitHost is the HTTP Host header value (host or host:port)
+	// the co-located broker presents when dialing its local Hub's Conduit
+	// WebSocket endpoint over loopback. In external relay mode, the Hub's
+	// Conduit ingress proxy forwards Host verbatim to the relay, whose
+	// admission enforces Host binding against the Hub's Public and Operator
+	// endpoints (design §3.9). Setting this keeps the TCP dial on loopback
+	// while presenting a valid Hub host. Empty uses the dial URL's host.
+	ColocatedConduitHost string
 }
 
 // DefaultWriteTimeout is the broker HTTP server's default write timeout. A

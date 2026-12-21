@@ -85,8 +85,14 @@ var conduitProcessIncarnation = uuid.NewString()
 // ConduitDialConfig configures a broker's conduit dialer.
 type ConduitDialConfig struct {
 	HubEndpoint string
-	BrokerID    string
-	SecretKey   []byte
+	// HostHeader, when non-empty, overrides the HTTP Host header sent on
+	// the WebSocket upgrade request while keeping the TCP dial target on
+	// HubEndpoint. Used by a co-located broker dialing its local Hub over
+	// loopback so the Hub's Conduit ingress proxy and external relay
+	// admission see the Hub's configured Public/Operator host (design §3.9).
+	HostHeader string
+	BrokerID   string
+	SecretKey  []byte
 	// TransportSource and TransportMode add the transport-layer OIDC
 	// credential, as on the control channel.
 	TransportSource transportauth.TokenSource
@@ -170,6 +176,7 @@ func NewConduitDialer(cfg ConduitDialConfig) (*ConduitDialer, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.HostHeader = strings.TrimSpace(cfg.HostHeader)
 	if cfg.Incarnation == "" {
 		cfg.Incarnation = conduitProcessIncarnation
 	}
@@ -265,9 +272,16 @@ func (d *ConduitDialer) hello() *conduitv1.Hello {
 }
 
 // header signs each upgrade afresh (the HMAC carries a timestamp and a
-// nonce).
+// nonce) and applies HostHeader when configured.
 func (d *ConduitDialer) header(context.Context) (http.Header, error) {
-	return brokerUpgradeHeaders(d.cfg.HubEndpoint, conduitEndpointPath, d.cfg.BrokerID, d.cfg.SecretKey, d.cfg.TransportSource, d.cfg.TransportMode)
+	h, err := brokerUpgradeHeaders(d.cfg.HubEndpoint, conduitEndpointPath, d.cfg.BrokerID, d.cfg.SecretKey, d.cfg.TransportSource, d.cfg.TransportMode)
+	if err != nil {
+		return nil, err
+	}
+	if d.cfg.HostHeader != "" {
+		h.Set("Host", d.cfg.HostHeader)
+	}
+	return h, nil
 }
 
 // decide implements Reconnector.Decide. delay is the Reconnector's choice
@@ -429,8 +443,13 @@ func (hc *HubConnection) startConduit(ctx context.Context, server *Server) {
 	if fi := server.flatInstance(); fi != nil {
 		execScope = fi.Identity.RuntimeTarget.ID
 	}
+	var hostHeader string
+	if hc.IsColocated && isLoopbackEndpointURL(hc.HubEndpoint) {
+		hostHeader = server.config.ColocatedConduitHost
+	}
 	d, err := NewConduitDialer(ConduitDialConfig{
 		HubEndpoint:     hc.HubEndpoint,
+		HostHeader:      hostHeader,
 		BrokerID:        hc.BrokerID,
 		SecretKey:       hc.SecretKey,
 		TransportSource: hc.TransportSource,
