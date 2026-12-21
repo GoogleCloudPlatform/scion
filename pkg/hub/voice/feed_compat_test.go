@@ -83,7 +83,7 @@ func TestHandler_SubprotocolFeedCorrelationNegotiationAndStrictV1Compat(t *testi
 		if err != nil {
 			t.Fatalf("dial failed: %v", err)
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		if conn.Subprotocol() != SubprotocolV1Feed {
 			t.Fatalf("subprotocol = %q, want %q", conn.Subprotocol(), SubprotocolV1Feed)
@@ -142,7 +142,7 @@ func TestHandler_SubprotocolFeedCorrelationNegotiationAndStrictV1Compat(t *testi
 		if err != nil {
 			t.Fatalf("dial failed: %v", err)
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 
 		if conn.Subprotocol() != SubprotocolV1 {
 			t.Fatalf("subprotocol = %q, want %q", conn.Subprotocol(), SubprotocolV1)
@@ -205,5 +205,3 @@ func TestHandler_SubprotocolFeedCorrelationNegotiationAndStrictV1Compat(t *testi
 		}
 	})
 }
-
-var _ = context.Background
