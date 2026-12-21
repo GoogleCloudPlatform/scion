@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	yamlv3 "gopkg.in/yaml.v3"
@@ -1507,4 +1508,248 @@ func validateFileModeMergedBranding(w http.ResponseWriter, raw map[string]interf
 		return false
 	}
 	return true
+}
+
+// serverHarnessIconsBackend implements hubbranding.HarnessIconsBackend against
+// the Server's live operational settings (DB mode) or settings.yaml (file mode).
+type serverHarnessIconsBackend struct {
+	s *Server
+}
+
+func (b serverHarnessIconsBackend) GetHarnessIconsState(_ context.Context) (*hubbranding.HarnessIconsCollectionResponse, error) {
+	b.s.mu.RLock()
+	brandingCfg := b.s.config.Branding.Clone()
+	pkgDefaults := make(map[string]packageHarnessIconDefault, len(b.s.packageHarnessIcons))
+	for k, v := range b.s.packageHarnessIcons {
+		pkgDefaults[k] = v
+	}
+	b.s.mu.RUnlock()
+
+	resolved := b.s.ResolvedBranding()
+
+	overrides := make(map[string]hubbranding.HarnessIconOverride)
+	if brandingCfg != nil {
+		for k, raw := range brandingCfg.HarnessIcons {
+			u, mt, nbytes, _, err := config.BrandHarnessDataURIInfo(raw, k)
+			if err != nil {
+				continue
+			}
+			overrides[k] = hubbranding.HarnessIconOverride{
+				DataURL:   raw,
+				MediaType: mt,
+				Bytes:     nbytes,
+				URL:       u,
+			}
+		}
+	}
+
+	defaults := make(map[string]hubbranding.PackageHarnessIconDefault, len(pkgDefaults))
+	for k, v := range pkgDefaults {
+		defaults[k] = hubbranding.PackageHarnessIconDefault{
+			URL:        v.ServingURL,
+			ConfigID:   v.ConfigID,
+			ConfigName: v.ConfigName,
+			ConfigSlug: v.ConfigSlug,
+			LogoPath:   v.LogoPath,
+		}
+	}
+
+	usedBytes := 0
+	for _, a := range resolved.Assets {
+		usedBytes += len(a.Data)
+	}
+	for _, a := range resolved.HarnessAssets {
+		usedBytes += len(a.Data)
+	}
+
+	return &hubbranding.HarnessIconsCollectionResponse{
+		Overrides:       overrides,
+		PackageDefaults: defaults,
+		Budget: hubbranding.HarnessIconsBudget{
+			UsedBytes: usedBytes,
+			MaxBytes:  config.MaxBrandTotalBytes,
+			UsedCount: len(resolved.HarnessIcons),
+			MaxCount:  config.MaxBrandHarnessIcons,
+		},
+	}, nil
+}
+
+func (b serverHarnessIconsBackend) PutHarnessIconOverride(ctx context.Context, key, dataURL, updatedBy string) (*hubbranding.HarnessIconByKeyResponse, error) {
+	if err := b.mutateBrandingHarnessIcon(ctx, key, dataURL, false, updatedBy); err != nil {
+		return nil, err
+	}
+	state, err := b.GetHarnessIconsState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return hubbranding.BuildHarnessIconByKeyResponse(key, state), nil
+}
+
+func (b serverHarnessIconsBackend) DeleteHarnessIconOverride(ctx context.Context, key, updatedBy string) (*hubbranding.HarnessIconByKeyResponse, error) {
+	if err := b.mutateBrandingHarnessIcon(ctx, key, "", true, updatedBy); err != nil {
+		return nil, err
+	}
+	state, err := b.GetHarnessIconsState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return hubbranding.BuildHarnessIconByKeyResponse(key, state), nil
+}
+
+func (b serverHarnessIconsBackend) mutateBrandingHarnessIcon(ctx context.Context, key, dataURL string, remove bool, updatedBy string) error {
+	applyMutation := func(prev *config.BrandingConfig) (*config.BrandingConfig, json.RawMessage, error) {
+		next := prev.Clone()
+		if next == nil {
+			next = &config.BrandingConfig{}
+		}
+		if remove {
+			if len(next.HarnessIcons) > 0 {
+				delete(next.HarnessIcons, key)
+				if len(next.HarnessIcons) == 0 {
+					next.HarnessIcons = nil
+				}
+			}
+		} else {
+			if next.HarnessIcons == nil {
+				next.HarnessIcons = make(map[string]string)
+			}
+			next.HarnessIcons[key] = dataURL
+		}
+
+		if normErrs := config.NormalizeBrandingAssetsWithPrev(next, prev); len(normErrs) > 0 {
+			return nil, nil, &hubbranding.ValidationError{Message: normErrs[0].Message}
+		}
+		bs := opsettings.BrandingSettings{BrandingConfig: *next}
+		doc, err := json.Marshal(bs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("encode branding settings: %w", err)
+		}
+		if valErrs := opsettings.Validate(opsettings.BrandingSectionName, doc); len(valErrs) > 0 {
+			return nil, nil, &hubbranding.ValidationError{Message: valErrs[0].Message}
+		}
+		return next, doc, nil
+	}
+
+	if ops := b.s.operationalSettings.Load(); ops != nil {
+		for attempt := 0; attempt < maxBrandingHarnessIconCASAttempts; attempt++ {
+			prev, expectedRev, readErr := readBrandingSectionForCAS(ctx, ops)
+			if readErr != nil {
+				return readErr
+			}
+			_, doc, err := applyMutation(prev)
+			if err != nil {
+				return err
+			}
+			if hook := testHookBeforeBrandingIconUpsert; hook != nil {
+				hook(attempt)
+			}
+			_, _, err = ops.updateInternalWithTxHook(ctx, opsettings.BrandingSectionName, doc, updatedBy, expectedRev, "managed", false, nil)
+			if errors.Is(err, store.ErrRevisionConflict) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			ApplySnapshot(b.s, ops.Snapshot())
+			return nil
+		}
+		return &hubbranding.ConflictError{Message: "branding settings were modified concurrently; retry the request"}
+	}
+
+	if b.s.config.ConfigPath != "" {
+		globalDir := b.s.config.ConfigPath
+		settingsPath := config.GetSettingsPath(globalDir)
+		settingsLock, err := config.LockSettingsDir(globalDir)
+		if err != nil {
+			return err
+		}
+		defer settingsLock.Unlock()
+
+		var raw map[string]interface{}
+		if data, readErr := os.ReadFile(settingsPath); readErr == nil {
+			if uErr := yamlv3.Unmarshal(data, &raw); uErr != nil {
+				return fmt.Errorf("parse settings.yaml: %w", uErr)
+			}
+		}
+		if raw == nil {
+			raw = make(map[string]interface{})
+		}
+
+		b.s.mu.RLock()
+		prev := b.s.config.Branding.Clone()
+		b.s.mu.RUnlock()
+
+		_, doc, err := applyMutation(prev)
+		if err != nil {
+			return err
+		}
+		var brandMap map[string]interface{}
+		if err := json.Unmarshal(doc, &brandMap); err != nil {
+			return err
+		}
+
+		serverMap, _ := raw["server"].(map[string]interface{})
+		if serverMap == nil {
+			serverMap = make(map[string]interface{})
+			raw["server"] = serverMap
+		}
+		hubMap, _ := serverMap["hub"].(map[string]interface{})
+		if hubMap == nil {
+			hubMap = make(map[string]interface{})
+			serverMap["hub"] = hubMap
+		}
+		hubMap["branding"] = brandMap
+
+		newData, err := yamlv3.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		if err := config.WriteSettingsFileLocked(settingsLock, settingsPath, newData); err != nil {
+			return err
+		}
+		settingsLock.Unlock()
+		b.s.reloadSettings()
+		return nil
+	}
+
+	// In-memory fallback (unit tests without OperationalSettings or ConfigPath).
+	b.s.mu.Lock()
+	defer b.s.mu.Unlock()
+	next, _, err := applyMutation(b.s.config.Branding)
+	if err != nil {
+		return err
+	}
+	b.s.applyBrandingLocked(next)
+	return nil
+}
+
+const maxBrandingHarnessIconCASAttempts = 4
+
+// testHookBeforeBrandingIconUpsert is an optional test hook invoked between
+// reading the branding section revision and calling updateInternalWithTxHook.
+var testHookBeforeBrandingIconUpsert func(attempt int)
+
+// readBrandingSectionForCAS reads the branding section and its exact DB
+// revision together so single-key harness-icon mutations use compare-and-swap
+// instead of last-writer-wins.
+func readBrandingSectionForCAS(ctx context.Context, ops *OperationalSettings) (*config.BrandingConfig, int64, error) {
+	if ops.store != nil {
+		row, err := ops.store.GetHubSetting(ctx, opsettings.BrandingSectionName)
+		if err == nil {
+			var bs opsettings.BrandingSettings
+			if len(row.Value) > 0 {
+				if uErr := json.Unmarshal(row.Value, &bs); uErr != nil {
+					return nil, 0, fmt.Errorf("decode stored branding section: %w", uErr)
+				}
+			}
+			return &bs.BrandingConfig, row.Revision, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, 0, err
+		}
+		// Section does not exist in DB yet: start from startup/bootstrap
+		// branding with expectedRevision 0 (create-only CAS).
+		return ops.Snapshot().Branding.Clone(), 0, nil
+	}
+	return ops.Snapshot().Branding.Clone(), ops.SectionRevision(opsettings.BrandingSectionName), nil
 }

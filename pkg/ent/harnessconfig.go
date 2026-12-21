@@ -68,6 +68,10 @@ type HarnessConfig struct {
 	ManagedBy *string `json:"managed_by,omitempty"`
 	// AppSlug holds the value of the "app_slug" field.
 	AppSlug *string `json:"app_slug,omitempty"`
+	// BadgeLogoPath holds the value of the "badge_logo_path" field.
+	BadgeLogoPath *string `json:"badge_logo_path,omitempty"`
+	// BadgeLogoDataURI holds the value of the "badge_logo_data_uri" field.
+	BadgeLogoDataURI *string `json:"badge_logo_data_uri,omitempty"`
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Updated holds the value of the "updated" field.
@@ -80,7 +84,7 @@ func (*HarnessConfig) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case harnessconfig.FieldName, harnessconfig.FieldSlug, harnessconfig.FieldDisplayName, harnessconfig.FieldDescription, harnessconfig.FieldHarness, harnessconfig.FieldConfig, harnessconfig.FieldContentHash, harnessconfig.FieldScope, harnessconfig.FieldScopeID, harnessconfig.FieldStorageURI, harnessconfig.FieldStorageBucket, harnessconfig.FieldStoragePath, harnessconfig.FieldLayout, harnessconfig.FieldFiles, harnessconfig.FieldStatus, harnessconfig.FieldImageStatus, harnessconfig.FieldBuiltImage, harnessconfig.FieldOwnerID, harnessconfig.FieldCreatedBy, harnessconfig.FieldUpdatedBy, harnessconfig.FieldSourceURL, harnessconfig.FieldSourceCommit, harnessconfig.FieldManagedBy, harnessconfig.FieldAppSlug:
+		case harnessconfig.FieldName, harnessconfig.FieldSlug, harnessconfig.FieldDisplayName, harnessconfig.FieldDescription, harnessconfig.FieldHarness, harnessconfig.FieldConfig, harnessconfig.FieldContentHash, harnessconfig.FieldScope, harnessconfig.FieldScopeID, harnessconfig.FieldStorageURI, harnessconfig.FieldStorageBucket, harnessconfig.FieldStoragePath, harnessconfig.FieldLayout, harnessconfig.FieldFiles, harnessconfig.FieldStatus, harnessconfig.FieldImageStatus, harnessconfig.FieldBuiltImage, harnessconfig.FieldOwnerID, harnessconfig.FieldCreatedBy, harnessconfig.FieldUpdatedBy, harnessconfig.FieldSourceURL, harnessconfig.FieldSourceCommit, harnessconfig.FieldManagedBy, harnessconfig.FieldAppSlug, harnessconfig.FieldBadgeLogoPath, harnessconfig.FieldBadgeLogoDataURI:
 			values[i] = new(sql.NullString)
 		case harnessconfig.FieldImageStatusCheckedAt, harnessconfig.FieldCreated, harnessconfig.FieldUpdated:
 			values[i] = new(sql.NullTime)
@@ -260,6 +264,20 @@ func (_m *HarnessConfig) assignValues(columns []string, values []any) error {
 				_m.AppSlug = new(string)
 				*_m.AppSlug = value.String
 			}
+		case harnessconfig.FieldBadgeLogoPath:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field badge_logo_path", values[i])
+			} else if value.Valid {
+				_m.BadgeLogoPath = new(string)
+				*_m.BadgeLogoPath = value.String
+			}
+		case harnessconfig.FieldBadgeLogoDataURI:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field badge_logo_data_uri", values[i])
+			} else if value.Valid {
+				_m.BadgeLogoDataURI = new(string)
+				*_m.BadgeLogoDataURI = value.String
+			}
 		case harnessconfig.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -386,6 +404,16 @@ func (_m *HarnessConfig) String() string {
 	builder.WriteString(", ")
 	if v := _m.AppSlug; v != nil {
 		builder.WriteString("app_slug=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.BadgeLogoPath; v != nil {
+		builder.WriteString("badge_logo_path=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.BadgeLogoDataURI; v != nil {
+		builder.WriteString("badge_logo_data_uri=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

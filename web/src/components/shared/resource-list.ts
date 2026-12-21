@@ -34,6 +34,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
 import { apiFetch, apiFetchAllPages, extractApiError } from '../../client/api.js';
+import { BRANDING_UPDATED_EVENT, getCustomHarnessIconUrl } from '../../client/branding.js';
 import { showToast } from '../../utils/toast.js';
 import { navigateTo } from '../../client/navigation.js';
 import { isTemplateSourceRefreshable } from '../../shared/source-url.js';
@@ -220,6 +221,14 @@ export class ScionResourceList extends LitElement {
       flex-shrink: 0;
     }
 
+    .resource-badge-icon {
+      width: 18px;
+      height: 18px;
+      object-fit: contain;
+      flex-shrink: 0;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+    }
+
     .resource-info {
       flex: 1;
       min-width: 0;
@@ -403,13 +412,23 @@ export class ScionResourceList extends LitElement {
     }
   `;
 
+  private readonly _onBrandingUpdated = (): void => {
+    this.requestUpdate();
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(BRANDING_UPDATED_EVENT, this._onBrandingUpdated);
+    }
     void this.load();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BRANDING_UPDATED_EVENT, this._onBrandingUpdated);
+    }
     if (this._statusClearTimer) {
       clearTimeout(this._statusClearTimer);
       this._statusClearTimer = undefined;
@@ -845,6 +864,23 @@ export class ScionResourceList extends LitElement {
     return !this.recordCapabilities || can(item._capabilities, 'delete');
   }
 
+  private renderItemIcon(item: ResourceItem) {
+    if (this.kind === 'harness-config' && this.scope === 'global' && item.harness) {
+      const customUrl = getCustomHarnessIconUrl(item.harness);
+      if (customUrl) {
+        return html`<img
+          class="resource-badge-icon"
+          src=${customUrl}
+          width="18"
+          height="18"
+          referrerpolicy="no-referrer"
+          alt=""
+        />`;
+      }
+    }
+    return html`<sl-icon name=${this.icon}></sl-icon>`;
+  }
+
   private renderItem(item: ResourceItem) {
     const canDelete = this.canDeleteItem(item);
     if (!(this.canClone || this.canRename || canDelete)) {
@@ -853,7 +889,7 @@ export class ScionResourceList extends LitElement {
           href="${this.detailBasePath}/${this.detailSegment}/${item.id}"
           class="resource-row resource-item"
         >
-          <sl-icon name=${this.icon}></sl-icon>
+          ${this.renderItemIcon(item)}
           <div class="resource-info">
             <div class="resource-name">${item.displayName || item.name}</div>
             ${item.description ? html`<div class="resource-meta">${item.description}</div>` : ''}
@@ -884,7 +920,7 @@ export class ScionResourceList extends LitElement {
     return html`
       <div class="resource-row">
         <a href="${this.detailBasePath}/${this.detailSegment}/${item.id}" class="resource-item">
-          <sl-icon name=${this.icon}></sl-icon>
+          ${this.renderItemIcon(item)}
           <div class="resource-info">
             <div class="resource-name">${item.displayName || item.name}</div>
             ${item.description ? html`<div class="resource-meta">${item.description}</div>` : ''}

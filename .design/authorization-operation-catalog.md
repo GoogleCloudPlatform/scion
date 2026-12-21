@@ -410,6 +410,8 @@
 - [hub.messaging.update](#hubmessagingupdate) — Read and update messaging configuration switches
 - [hub.profiling.update](#hubprofilingupdate) — Read and update the profiling switches (session only)
 - [hub.branding.normalizeasset](#hubbrandingnormalizeasset) — Normalise an uploaded branding logo or icon image (session only)
+- [hub.branding.harnessicons.read](#hubbrandingharnessiconsread) — Read custom harness badge overrides and global package defaults (session only)
+- [hub.branding.harnessicons.update](#hubbrandingharnessiconsupdate) — Write or remove an explicit custom harness badge override (session only)
 - [hub.chatretention.update](#hubchatretentionupdate) — Read and update the chat message retention settings (session only)
 - [hub.voice.config.read](#hubvoiceconfigread) — Read Hub Voice Mode provider configuration (non-secret metadata and credential reference name only)
 - [hub.voice.config.update](#hubvoiceconfigupdate) — Update or reset Hub Voice Mode provider configuration (interactive Hub-admin session only)
@@ -15896,6 +15898,72 @@
 ### Tests
 
 - `pkg/hub:TestBrandingNormalizeAsset_AuthzAndTokenRefused`
+
+---
+
+## hub.branding.harnessicons.read
+
+**Domain:** hub
+
+**Description:** Read custom harness badge overrides and global package defaults (session only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/branding/harness-icons` |
+| http_route | GET | `/api/v1/admin/branding/harness-icons/{key}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.config.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestHarnessIconsAdminEndpoints_AuthzAndPrecedence`
+
+---
+
+## hub.branding.harnessicons.update
+
+**Domain:** hub
+
+**Description:** Write or remove an explicit custom harness badge override (session only)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/admin/branding/harness-icons/{key}` |
+| http_route | DELETE | `/api/v1/admin/branding/harness-icons/{key}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.config.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestHarnessIconsAdminEndpoints_AuthzAndPrecedence`
 
 ---
 

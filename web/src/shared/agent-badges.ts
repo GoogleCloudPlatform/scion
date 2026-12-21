@@ -108,7 +108,7 @@ export function vendorMark(vendor: string | undefined): VendorMark {
   return VENDOR_MARKS[vendor.toLowerCase()] ?? { label: vendor, src: UNKNOWN_VENDOR_MARK.src };
 }
 
-const SAFE_HARNESS_ICON_URL_RE =
+export const SAFE_HARNESS_ICON_URL_RE =
   /^\/brand\/harness\/[a-z0-9][a-z0-9_-]{0,63}(\?v=[a-zA-Z0-9_-]+)?$/;
 
 /**

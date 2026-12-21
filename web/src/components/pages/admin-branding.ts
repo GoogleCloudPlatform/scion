@@ -31,6 +31,12 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { setCustomHarnessIcons } from '../../client/branding.js';
+import {
+  buildLiveHarnessIconsMap,
+  fetchHarnessIconsCollection,
+  isSafeHarnessIconUrl,
+  type PackageHarnessIconDefault,
+} from '../../shared/harness-icon-upload.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { getPublicSettings, invalidatePublicSettings } from '../../client/server-feature-flags.js';
 import { stateManager } from '../../client/state.js';
@@ -260,6 +266,7 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private harnessIconDialogUploading = false;
   @state() private harnessIconDialogError: string | null = null;
   @state() private availableHarnessNames: string[] = [...KNOWN_HARNESS_NAMES];
+  @state() private packageHarnessDefaults: Record<string, PackageHarnessIconDefault> = {};
   private harnessNamesLoaded = false;
   @state() private slotUploadErrors: Record<string, string> = {};
   @state() private slotUploading: Record<string, boolean> = {};
@@ -1641,6 +1648,7 @@ export class ScionPageAdminBranding extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     void this.initialize();
+    void this.loadPackageHarnessDefaults();
   }
 
   override disconnectedCallback(): void {
@@ -2263,24 +2271,62 @@ export class ScionPageAdminBranding extends LitElement {
     }
   }
 
-  private syncLiveHarnessIcons(): void {
-    const keys = Object.keys(this.baseline.harness_icons);
-    if (keys.length === 0) {
-      setCustomHarnessIcons(null);
-      return;
+  private async loadPackageHarnessDefaults(): Promise<void> {
+    try {
+      const col = await fetchHarnessIconsCollection();
+      if (col) {
+        this.packageHarnessDefaults = col.packageDefaults ?? {};
+      }
+    } catch {
+      // Keep empty package defaults on error.
     }
+  }
+
+  private syncLiveHarnessIcons(): void {
     const next: Record<string, string> = {};
-    for (const k of keys) {
+    for (const k of Object.keys(this.packageHarnessDefaults)) {
+      if (
+        isValidBrandHarnessKey(k) &&
+        Object.prototype.hasOwnProperty.call(this.packageHarnessDefaults, k)
+      ) {
+        const u = this.packageHarnessDefaults[k]?.url;
+        if (isSafeHarnessIconUrl(u)) {
+          next[k] = u;
+        }
+      }
+    }
+    for (const k of Object.keys(this.baseline.harness_icons)) {
       if (isValidBrandHarnessKey(k)) {
         next[k] = `/brand/harness/${k}`;
       }
     }
-    setCustomHarnessIcons(next);
+    setCustomHarnessIcons(Object.keys(next).length > 0 ? next : null);
+    void fetchHarnessIconsCollection()
+      .then((col) => {
+        if (!col) return;
+        this.packageHarnessDefaults = col.packageDefaults ?? {};
+        const merged = buildLiveHarnessIconsMap(col);
+        setCustomHarnessIcons(Object.keys(merged).length > 0 ? merged : null);
+      })
+      .catch(() => {
+        // Keep optimistic live map on error.
+      });
   }
 
-  private openHarnessIconDialog(): void {
-    this.harnessIconDialogSelection = '';
-    this.harnessIconDialogCustomKey = '';
+  private openHarnessIconDialog(preselectKey?: string): void {
+    const normalizedPreselect = (preselectKey ?? '').trim().toLowerCase();
+    if (normalizedPreselect && isValidBrandHarnessKey(normalizedPreselect)) {
+      if (this.availableHarnessNames.includes(normalizedPreselect)) {
+        this.harnessIconDialogSelection = normalizedPreselect;
+        this.harnessIconDialogCustomKey = '';
+      } else {
+        this.harnessIconDialogSelection = CUSTOM_FONT_SENTINEL;
+        this.harnessIconDialogCustomKey = normalizedPreselect;
+      }
+    } else {
+      this.harnessIconDialogSelection = '';
+      this.harnessIconDialogCustomKey = '';
+    }
     this.harnessIconDialogDataUrl = '';
     this.harnessIconDialogBytes = 0;
     this.harnessIconDialogUploading = false;
@@ -3939,6 +3985,10 @@ export class ScionPageAdminBranding extends LitElement {
               <div class="harness-icons-list" data-harness-icons-list>
                 ${entries.map(([key, dataUrl]) => {
                   const info = parseDataUriInfo(dataUrl);
+                  const hasPkgDefault = Object.prototype.hasOwnProperty.call(
+                    this.packageHarnessDefaults,
+                    key
+                  );
                   return html`
                     <div class="harness-icon-row" data-harness-icon-row=${key}>
                       <div class="harness-icon-row-main">
@@ -3958,6 +4008,12 @@ export class ScionPageAdminBranding extends LitElement {
                           <span class="harness-icon-label">${harnessDisplayName(key)}</span>
                           <span class="harness-icon-sub">
                             <code>${key}</code>${info ? ` · ${formatKiB(info.decodedBytes)}` : ''}
+                            ${hasPkgDefault
+                              ? html` ·
+                                  <span data-overrides-package-default=${key}
+                                    >Overrides package default</span
+                                  >`
+                              : nothing}
                           </span>
                         </div>
                       </div>
@@ -3969,13 +4025,68 @@ export class ScionPageAdminBranding extends LitElement {
                         ?disabled=${disabled}
                         @click=${() => this.removeHarnessIcon(key)}
                       >
-                        Delete
+                        ${hasPkgDefault ? 'Reset to package default' : 'Delete'}
                       </sl-button>
                     </div>
                   `;
                 })}
               </div>
             `}
+        ${(() => {
+          const nonOverridden = Object.entries(this.packageHarnessDefaults)
+            .filter(
+              ([k]) =>
+                Object.prototype.hasOwnProperty.call(this.packageHarnessDefaults, k) &&
+                !Object.prototype.hasOwnProperty.call(this.draft.harness_icons, k)
+            )
+            .sort(([a], [b]) => a.localeCompare(b));
+          if (nonOverridden.length === 0) return nothing;
+          return html`
+            <div class="harness-icons-list" data-package-harness-defaults-section>
+              <h3 class="section-subtitle">Package-supplied defaults</h3>
+              ${nonOverridden.map(([key, def]) => {
+                const safeUrl = isSafeHarnessIconUrl(def.url) ? def.url : '';
+                return html`
+                  <div class="harness-icon-row" data-package-harness-default-row=${key}>
+                    <div class="harness-icon-row-main">
+                      ${safeUrl
+                        ? html`
+                            <img
+                              class="harness-icon-preview"
+                              src=${safeUrl}
+                              width="24"
+                              height="24"
+                              referrerpolicy="no-referrer"
+                              alt=${harnessDisplayName(key)}
+                            />
+                          `
+                        : nothing}
+                      <div class="harness-icon-meta">
+                        <span class="harness-icon-label">${harnessDisplayName(key)}</span>
+                        <span class="harness-icon-sub">
+                          <code>${key}</code> · Supplied by
+                          <a href="/settings/harness-configs/${encodeURIComponent(def.configId)}"
+                            >${def.configName}</a
+                          >
+                          (${def.logoPath})
+                        </span>
+                      </div>
+                    </div>
+                    <sl-button
+                      variant="default"
+                      size="small"
+                      data-override-package-default=${key}
+                      ?disabled=${disabled || atCap}
+                      @click=${() => this.openHarnessIconDialog(key)}
+                    >
+                      Override
+                    </sl-button>
+                  </div>
+                `;
+              })}
+            </div>
+          `;
+        })()}
       </section>
     `;
   }

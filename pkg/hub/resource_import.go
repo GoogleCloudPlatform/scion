@@ -183,6 +183,7 @@ func (s *Server) templateImportKind() resourceImportKind {
 
 // harnessConfigImportKind returns the import knobs for harness-configs.
 func (s *Server) harnessConfigImportKind() resourceImportKind {
+	budget := newImportLogoBudget()
 	return resourceImportKind{
 		noun:          "harness-configs",
 		marker:        "config.yaml",
@@ -192,7 +193,7 @@ func (s *Server) harnessConfigImportKind() resourceImportKind {
 			if err != nil {
 				return nil, err
 			}
-			return s.harnessConfigStore(hcDir.Config.Harness), nil
+			return newHarnessConfigStoreWithBudget(s, hcDir.Config.Harness, budget), nil
 		},
 		checkContent: func(dirs []resourceDir, scope string) error {
 			if err := checkHarnessConfigDirsProvisioner(dirs); err != nil {

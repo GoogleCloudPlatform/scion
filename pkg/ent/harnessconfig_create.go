@@ -350,6 +350,34 @@ func (_c *HarnessConfigCreate) SetNillableAppSlug(v *string) *HarnessConfigCreat
 	return _c
 }
 
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (_c *HarnessConfigCreate) SetBadgeLogoPath(v string) *HarnessConfigCreate {
+	_c.mutation.SetBadgeLogoPath(v)
+	return _c
+}
+
+// SetNillableBadgeLogoPath sets the "badge_logo_path" field if the given value is not nil.
+func (_c *HarnessConfigCreate) SetNillableBadgeLogoPath(v *string) *HarnessConfigCreate {
+	if v != nil {
+		_c.SetBadgeLogoPath(*v)
+	}
+	return _c
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (_c *HarnessConfigCreate) SetBadgeLogoDataURI(v string) *HarnessConfigCreate {
+	_c.mutation.SetBadgeLogoDataURI(v)
+	return _c
+}
+
+// SetNillableBadgeLogoDataURI sets the "badge_logo_data_uri" field if the given value is not nil.
+func (_c *HarnessConfigCreate) SetNillableBadgeLogoDataURI(v *string) *HarnessConfigCreate {
+	if v != nil {
+		_c.SetBadgeLogoDataURI(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *HarnessConfigCreate) SetCreated(v time.Time) *HarnessConfigCreate {
 	_c.mutation.SetCreated(v)
@@ -647,6 +675,14 @@ func (_c *HarnessConfigCreate) createSpec() (*HarnessConfig, *sqlgraph.CreateSpe
 	if value, ok := _c.mutation.AppSlug(); ok {
 		_spec.SetField(harnessconfig.FieldAppSlug, field.TypeString, value)
 		_node.AppSlug = &value
+	}
+	if value, ok := _c.mutation.BadgeLogoPath(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoPath, field.TypeString, value)
+		_node.BadgeLogoPath = &value
+	}
+	if value, ok := _c.mutation.BadgeLogoDataURI(); ok {
+		_spec.SetField(harnessconfig.FieldBadgeLogoDataURI, field.TypeString, value)
+		_node.BadgeLogoDataURI = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(harnessconfig.FieldCreated, field.TypeTime, value)
@@ -1119,6 +1155,42 @@ func (u *HarnessConfigUpsert) UpdateAppSlug() *HarnessConfigUpsert {
 // ClearAppSlug clears the value of the "app_slug" field.
 func (u *HarnessConfigUpsert) ClearAppSlug() *HarnessConfigUpsert {
 	u.SetNull(harnessconfig.FieldAppSlug)
+	return u
+}
+
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (u *HarnessConfigUpsert) SetBadgeLogoPath(v string) *HarnessConfigUpsert {
+	u.Set(harnessconfig.FieldBadgeLogoPath, v)
+	return u
+}
+
+// UpdateBadgeLogoPath sets the "badge_logo_path" field to the value that was provided on create.
+func (u *HarnessConfigUpsert) UpdateBadgeLogoPath() *HarnessConfigUpsert {
+	u.SetExcluded(harnessconfig.FieldBadgeLogoPath)
+	return u
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (u *HarnessConfigUpsert) ClearBadgeLogoPath() *HarnessConfigUpsert {
+	u.SetNull(harnessconfig.FieldBadgeLogoPath)
+	return u
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsert) SetBadgeLogoDataURI(v string) *HarnessConfigUpsert {
+	u.Set(harnessconfig.FieldBadgeLogoDataURI, v)
+	return u
+}
+
+// UpdateBadgeLogoDataURI sets the "badge_logo_data_uri" field to the value that was provided on create.
+func (u *HarnessConfigUpsert) UpdateBadgeLogoDataURI() *HarnessConfigUpsert {
+	u.SetExcluded(harnessconfig.FieldBadgeLogoDataURI)
+	return u
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsert) ClearBadgeLogoDataURI() *HarnessConfigUpsert {
+	u.SetNull(harnessconfig.FieldBadgeLogoDataURI)
 	return u
 }
 
@@ -1665,6 +1737,48 @@ func (u *HarnessConfigUpsertOne) UpdateAppSlug() *HarnessConfigUpsertOne {
 func (u *HarnessConfigUpsertOne) ClearAppSlug() *HarnessConfigUpsertOne {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearAppSlug()
+	})
+}
+
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (u *HarnessConfigUpsertOne) SetBadgeLogoPath(v string) *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetBadgeLogoPath(v)
+	})
+}
+
+// UpdateBadgeLogoPath sets the "badge_logo_path" field to the value that was provided on create.
+func (u *HarnessConfigUpsertOne) UpdateBadgeLogoPath() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateBadgeLogoPath()
+	})
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (u *HarnessConfigUpsertOne) ClearBadgeLogoPath() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearBadgeLogoPath()
+	})
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsertOne) SetBadgeLogoDataURI(v string) *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetBadgeLogoDataURI(v)
+	})
+}
+
+// UpdateBadgeLogoDataURI sets the "badge_logo_data_uri" field to the value that was provided on create.
+func (u *HarnessConfigUpsertOne) UpdateBadgeLogoDataURI() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateBadgeLogoDataURI()
+	})
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsertOne) ClearBadgeLogoDataURI() *HarnessConfigUpsertOne {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearBadgeLogoDataURI()
 	})
 }
 
@@ -2380,6 +2494,48 @@ func (u *HarnessConfigUpsertBulk) UpdateAppSlug() *HarnessConfigUpsertBulk {
 func (u *HarnessConfigUpsertBulk) ClearAppSlug() *HarnessConfigUpsertBulk {
 	return u.Update(func(s *HarnessConfigUpsert) {
 		s.ClearAppSlug()
+	})
+}
+
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (u *HarnessConfigUpsertBulk) SetBadgeLogoPath(v string) *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetBadgeLogoPath(v)
+	})
+}
+
+// UpdateBadgeLogoPath sets the "badge_logo_path" field to the value that was provided on create.
+func (u *HarnessConfigUpsertBulk) UpdateBadgeLogoPath() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateBadgeLogoPath()
+	})
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (u *HarnessConfigUpsertBulk) ClearBadgeLogoPath() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearBadgeLogoPath()
+	})
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsertBulk) SetBadgeLogoDataURI(v string) *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.SetBadgeLogoDataURI(v)
+	})
+}
+
+// UpdateBadgeLogoDataURI sets the "badge_logo_data_uri" field to the value that was provided on create.
+func (u *HarnessConfigUpsertBulk) UpdateBadgeLogoDataURI() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.UpdateBadgeLogoDataURI()
+	})
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (u *HarnessConfigUpsertBulk) ClearBadgeLogoDataURI() *HarnessConfigUpsertBulk {
+	return u.Update(func(s *HarnessConfigUpsert) {
+		s.ClearBadgeLogoDataURI()
 	})
 }
 

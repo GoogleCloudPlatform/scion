@@ -1179,6 +1179,30 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 		SessionOnly: authzop.ReasonHostOperations,
 	},
+	"GET /api/v1/admin/branding/harness-icons": {
+		Pattern: "GET /api/v1/admin/branding/harness-icons", RouteID: "admin.branding.harnessIcons.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"GET /api/v1/admin/branding/harness-icons/{key}": {
+		Pattern: "GET /api/v1/admin/branding/harness-icons/{key}", RouteID: "admin.branding.harnessIcons.get",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"PUT /api/v1/admin/branding/harness-icons/{key}": {
+		Pattern: "PUT /api/v1/admin/branding/harness-icons/{key}", RouteID: "admin.branding.harnessIcons.put",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"DELETE /api/v1/admin/branding/harness-icons/{key}": {
+		Pattern: "DELETE /api/v1/admin/branding/harness-icons/{key}", RouteID: "admin.branding.harnessIcons.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
 	// Chat message retention settings (DB-only "chat_retention" section,
 	// behind hub.chat_retention). Session only: the window decides what is
 	// deleted, irreversibly, across every user's history.

@@ -69894,6 +69894,8 @@ type HarnessConfigMutation struct {
 	source_commit           *string
 	managed_by              *string
 	app_slug                *string
+	badge_logo_path         *string
+	badge_logo_data_uri     *string
 	created                 *time.Time
 	updated                 *time.Time
 	clearedFields           map[string]struct{}
@@ -71153,6 +71155,104 @@ func (m *HarnessConfigMutation) ResetAppSlug() {
 	delete(m.clearedFields, harnessconfig.FieldAppSlug)
 }
 
+// SetBadgeLogoPath sets the "badge_logo_path" field.
+func (m *HarnessConfigMutation) SetBadgeLogoPath(s string) {
+	m.badge_logo_path = &s
+}
+
+// BadgeLogoPath returns the value of the "badge_logo_path" field in the mutation.
+func (m *HarnessConfigMutation) BadgeLogoPath() (r string, exists bool) {
+	v := m.badge_logo_path
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBadgeLogoPath returns the old "badge_logo_path" field's value of the HarnessConfig entity.
+// If the HarnessConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HarnessConfigMutation) OldBadgeLogoPath(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBadgeLogoPath is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBadgeLogoPath requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBadgeLogoPath: %w", err)
+	}
+	return oldValue.BadgeLogoPath, nil
+}
+
+// ClearBadgeLogoPath clears the value of the "badge_logo_path" field.
+func (m *HarnessConfigMutation) ClearBadgeLogoPath() {
+	m.badge_logo_path = nil
+	m.clearedFields[harnessconfig.FieldBadgeLogoPath] = struct{}{}
+}
+
+// BadgeLogoPathCleared returns if the "badge_logo_path" field was cleared in this mutation.
+func (m *HarnessConfigMutation) BadgeLogoPathCleared() bool {
+	_, ok := m.clearedFields[harnessconfig.FieldBadgeLogoPath]
+	return ok
+}
+
+// ResetBadgeLogoPath resets all changes to the "badge_logo_path" field.
+func (m *HarnessConfigMutation) ResetBadgeLogoPath() {
+	m.badge_logo_path = nil
+	delete(m.clearedFields, harnessconfig.FieldBadgeLogoPath)
+}
+
+// SetBadgeLogoDataURI sets the "badge_logo_data_uri" field.
+func (m *HarnessConfigMutation) SetBadgeLogoDataURI(s string) {
+	m.badge_logo_data_uri = &s
+}
+
+// BadgeLogoDataURI returns the value of the "badge_logo_data_uri" field in the mutation.
+func (m *HarnessConfigMutation) BadgeLogoDataURI() (r string, exists bool) {
+	v := m.badge_logo_data_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBadgeLogoDataURI returns the old "badge_logo_data_uri" field's value of the HarnessConfig entity.
+// If the HarnessConfig object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *HarnessConfigMutation) OldBadgeLogoDataURI(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBadgeLogoDataURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBadgeLogoDataURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBadgeLogoDataURI: %w", err)
+	}
+	return oldValue.BadgeLogoDataURI, nil
+}
+
+// ClearBadgeLogoDataURI clears the value of the "badge_logo_data_uri" field.
+func (m *HarnessConfigMutation) ClearBadgeLogoDataURI() {
+	m.badge_logo_data_uri = nil
+	m.clearedFields[harnessconfig.FieldBadgeLogoDataURI] = struct{}{}
+}
+
+// BadgeLogoDataURICleared returns if the "badge_logo_data_uri" field was cleared in this mutation.
+func (m *HarnessConfigMutation) BadgeLogoDataURICleared() bool {
+	_, ok := m.clearedFields[harnessconfig.FieldBadgeLogoDataURI]
+	return ok
+}
+
+// ResetBadgeLogoDataURI resets all changes to the "badge_logo_data_uri" field.
+func (m *HarnessConfigMutation) ResetBadgeLogoDataURI() {
+	m.badge_logo_data_uri = nil
+	delete(m.clearedFields, harnessconfig.FieldBadgeLogoDataURI)
+}
+
 // SetCreated sets the "created" field.
 func (m *HarnessConfigMutation) SetCreated(t time.Time) {
 	m.created = &t
@@ -71259,7 +71359,7 @@ func (m *HarnessConfigMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *HarnessConfigMutation) Fields() []string {
-	fields := make([]string, 0, 27)
+	fields := make([]string, 0, 29)
 	if m.name != nil {
 		fields = append(fields, harnessconfig.FieldName)
 	}
@@ -71335,6 +71435,12 @@ func (m *HarnessConfigMutation) Fields() []string {
 	if m.app_slug != nil {
 		fields = append(fields, harnessconfig.FieldAppSlug)
 	}
+	if m.badge_logo_path != nil {
+		fields = append(fields, harnessconfig.FieldBadgeLogoPath)
+	}
+	if m.badge_logo_data_uri != nil {
+		fields = append(fields, harnessconfig.FieldBadgeLogoDataURI)
+	}
 	if m.created != nil {
 		fields = append(fields, harnessconfig.FieldCreated)
 	}
@@ -71399,6 +71505,10 @@ func (m *HarnessConfigMutation) Field(name string) (ent.Value, bool) {
 		return m.ManagedBy()
 	case harnessconfig.FieldAppSlug:
 		return m.AppSlug()
+	case harnessconfig.FieldBadgeLogoPath:
+		return m.BadgeLogoPath()
+	case harnessconfig.FieldBadgeLogoDataURI:
+		return m.BadgeLogoDataURI()
 	case harnessconfig.FieldCreated:
 		return m.Created()
 	case harnessconfig.FieldUpdated:
@@ -71462,6 +71572,10 @@ func (m *HarnessConfigMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldManagedBy(ctx)
 	case harnessconfig.FieldAppSlug:
 		return m.OldAppSlug(ctx)
+	case harnessconfig.FieldBadgeLogoPath:
+		return m.OldBadgeLogoPath(ctx)
+	case harnessconfig.FieldBadgeLogoDataURI:
+		return m.OldBadgeLogoDataURI(ctx)
 	case harnessconfig.FieldCreated:
 		return m.OldCreated(ctx)
 	case harnessconfig.FieldUpdated:
@@ -71650,6 +71764,20 @@ func (m *HarnessConfigMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetAppSlug(v)
 		return nil
+	case harnessconfig.FieldBadgeLogoPath:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBadgeLogoPath(v)
+		return nil
+	case harnessconfig.FieldBadgeLogoDataURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBadgeLogoDataURI(v)
+		return nil
 	case harnessconfig.FieldCreated:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -71751,6 +71879,12 @@ func (m *HarnessConfigMutation) ClearedFields() []string {
 	if m.FieldCleared(harnessconfig.FieldAppSlug) {
 		fields = append(fields, harnessconfig.FieldAppSlug)
 	}
+	if m.FieldCleared(harnessconfig.FieldBadgeLogoPath) {
+		fields = append(fields, harnessconfig.FieldBadgeLogoPath)
+	}
+	if m.FieldCleared(harnessconfig.FieldBadgeLogoDataURI) {
+		fields = append(fields, harnessconfig.FieldBadgeLogoDataURI)
+	}
 	return fields
 }
 
@@ -71821,6 +71955,12 @@ func (m *HarnessConfigMutation) ClearField(name string) error {
 		return nil
 	case harnessconfig.FieldAppSlug:
 		m.ClearAppSlug()
+		return nil
+	case harnessconfig.FieldBadgeLogoPath:
+		m.ClearBadgeLogoPath()
+		return nil
+	case harnessconfig.FieldBadgeLogoDataURI:
+		m.ClearBadgeLogoDataURI()
 		return nil
 	}
 	return fmt.Errorf("unknown HarnessConfig nullable field %s", name)
@@ -71904,6 +72044,12 @@ func (m *HarnessConfigMutation) ResetField(name string) error {
 		return nil
 	case harnessconfig.FieldAppSlug:
 		m.ResetAppSlug()
+		return nil
+	case harnessconfig.FieldBadgeLogoPath:
+		m.ResetBadgeLogoPath()
+		return nil
+	case harnessconfig.FieldBadgeLogoDataURI:
+		m.ResetBadgeLogoDataURI()
 		return nil
 	case harnessconfig.FieldCreated:
 		m.ResetCreated()

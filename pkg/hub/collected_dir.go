@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
 )
@@ -126,6 +127,23 @@ func (c *collectedDir) harnessConfigFile(p string) ([]byte, bool, error) {
 // as present with no content (derived as unparsable), as before.
 func (c *collectedDir) harnessConfigYAML() ([]byte, bool, error) {
 	return c.harnessConfigFile(harnessConfigYAMLPath)
+}
+
+// harnessConfigLogo returns the collected logo file at canonicalPath bounded
+// to config.MaxBrandRawUploadBytes, using confined regular-file reads.
+func (c *collectedDir) harnessConfigLogo(canonicalPath string) ([]byte, bool, error) {
+	fi, ok := c.byPath[canonicalPath]
+	if !ok {
+		return nil, false, nil
+	}
+	if fi.Size > config.MaxBrandRawUploadBytes {
+		return nil, true, fmt.Errorf("%s: %w", canonicalPath, errLocalHarnessConfigLogoTooLarge)
+	}
+	data, err := readLocalHarnessConfigRootLogo(c.root, canonicalPath)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
 }
 
 // subdirs returns the names of the immediate subdirectories of the slash

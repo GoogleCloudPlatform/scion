@@ -95,6 +95,7 @@ describe('scion-agent-badges', () => {
       expect(mark(el)?.getAttribute('alt')).toBe('Anthropic');
       expect(mark(el)?.getAttribute('width')).toBe('16');
       expect(mark(el)?.getAttribute('height')).toBe('16');
+      expect(mark(el)?.getAttribute('referrerpolicy')).toBe('no-referrer');
       expect(chip(el)?.textContent).toBe('XL');
       expect(label(el)).toBe('Harness vendor: Anthropic\nConfigured model size: Extra large');
       // One accessible name: role=img makes the img alt and chip presentational.

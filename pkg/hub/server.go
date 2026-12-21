@@ -2610,6 +2610,9 @@ type Server struct {
 	// resolvedBranding holds the validated, immutable Hub UI branding snapshot,
 	// read lock-free on web/public-settings request paths and swapped in ApplySnapshot.
 	resolvedBranding atomic.Pointer[config.ResolvedBranding]
+	// packageHarnessIcons holds the effective global package-supplied harness
+	// badge defaults indexed by normalised harness key, guarded by s.mu.
+	packageHarnessIcons map[string]packageHarnessIconDefault
 	// avatarService resolves and atomically assigns stable project-wide agent avatars.
 	avatarService *avatars.Service
 	// notificationApply serializes notification channel registry rebuilds
@@ -8920,6 +8923,8 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	s.startGitHubAppIdentityInit(ctx)
 	s.warnGitHubAppKeyOverride(ctx)
 	s.warnSharedProjectStorageNotVisible(ctx)
+	refreshPackageHarnessIcons(s, ctx)
+	go runPackageHarnessIconRefreshLoop(s, ctx)
 	go s.runMCPAuthSweepLoop(ctx)
 
 	// Flag any existing GCP service account rows matching the Hub's own
@@ -9862,6 +9867,21 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/server-config/sections/", s.guarded("/api/v1/admin/server-config/sections/", s.handleAdminServerConfigSectionReset))
 	s.mux.HandleFunc("/api/v1/admin/server-config", s.guarded("/api/v1/admin/server-config", s.handleAdminServerConfig))
 	s.mux.HandleFunc("/api/v1/admin/branding/normalize-asset", s.guarded("/api/v1/admin/branding/normalize-asset", hubbranding.HandleNormalizeAsset))
+	harnessIconsBackend := serverHarnessIconsBackend{s: s}
+	harnessIconsUpdatedBy := func(ctx context.Context) string {
+		if u := GetUserIdentityFromContext(ctx); u != nil {
+			if u.Email() != "" {
+				return u.Email()
+			}
+			return u.ID()
+		}
+		return ""
+	}
+	harnessIconByKeyHandler := hubbranding.HandleHarnessIconByKey(harnessIconsBackend, harnessIconsUpdatedBy)
+	s.mux.HandleFunc("GET /api/v1/admin/branding/harness-icons", s.guarded("GET /api/v1/admin/branding/harness-icons", hubbranding.HandleHarnessIconsCollection(harnessIconsBackend)))
+	s.mux.HandleFunc("GET /api/v1/admin/branding/harness-icons/{key}", s.guarded("GET /api/v1/admin/branding/harness-icons/{key}", harnessIconByKeyHandler))
+	s.mux.HandleFunc("PUT /api/v1/admin/branding/harness-icons/{key}", s.guarded("PUT /api/v1/admin/branding/harness-icons/{key}", harnessIconByKeyHandler))
+	s.mux.HandleFunc("DELETE /api/v1/admin/branding/harness-icons/{key}", s.guarded("DELETE /api/v1/admin/branding/harness-icons/{key}", harnessIconByKeyHandler))
 
 	// Portable avatar packs (catalog read/export and Hub admin stage/install/delete).
 	avatarsHandler := avatars.NewHandlers(avatarsDeps{s})

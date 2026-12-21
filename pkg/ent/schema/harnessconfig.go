@@ -109,6 +109,17 @@ func (HarnessConfig) Fields() []ent.Field {
 		field.String("app_slug").
 			Optional().
 			Nillable(),
+		// badge_logo_path records the canonical package-relative path of a
+		// validated package-supplied badge logo on global harness configs.
+		field.String("badge_logo_path").
+			Optional().
+			Nillable(),
+		// badge_logo_data_uri holds the normalised data: URI for a global
+		// harness config's package-supplied badge logo. Never serialised in
+		// harness-config list/detail JSON responses.
+		field.Text("badge_logo_data_uri").
+			Optional().
+			Nillable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),

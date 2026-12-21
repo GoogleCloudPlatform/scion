@@ -1680,6 +1680,8 @@ export interface HarnessConfig {
    * when set it is the image to show and check, in place of config.image.
    */
   builtImage?: string;
+  /** Canonical package-relative path of a validated global package badge logo. */
+  badgeLogoPath?: string;
   created?: string;
   updated?: string;
   _capabilities?: Capabilities;

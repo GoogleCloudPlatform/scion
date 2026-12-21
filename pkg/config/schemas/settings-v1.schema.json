@@ -937,6 +937,10 @@
           "minLength": 1,
           "description": "The harness type this config applies to."
         },
+        "logo": {
+          "type": "string",
+          "description": "Optional package-relative path to a regular badge logo image file inside the harness-config package."
+        },
         "image": {
           "type": "string",
           "description": "Container image URI."

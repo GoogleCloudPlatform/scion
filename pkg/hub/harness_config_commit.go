@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
@@ -227,6 +228,57 @@ func (e *unusableHarnessConfigError) Error() string { return e.perr.PublicMessag
 
 func (e *unusableHarnessConfigError) Unwrap() error { return e.perr }
 
+// harnessConfigLogoError reports a harness-config commit refused because its
+// badge logo path, file, or image payload failed validation.
+type harnessConfigLogoError struct {
+	msg string
+}
+
+func (e *harnessConfigLogoError) Error() string { return e.msg }
+
+const (
+	defaultMaxImportLogoNormalizations = 32
+	defaultMaxImportLogoRawBytes       = 32 << 20 // 32 MiB
+)
+
+// importLogoBudget bounds logo normalisation work across a single bulk
+// bootstrap or remote import request.
+type importLogoBudget struct {
+	mu                sync.Mutex
+	normalizations    int
+	rawBytes          int64
+	maxNormalizations int
+	maxTotalRawBytes  int64
+}
+
+func newImportLogoBudget() *importLogoBudget {
+	return &importLogoBudget{
+		maxNormalizations: defaultMaxImportLogoNormalizations,
+		maxTotalRawBytes:  defaultMaxImportLogoRawBytes,
+	}
+}
+
+func (b *importLogoBudget) reserve(rawLen int64) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.normalizations+1 > b.maxNormalizations {
+		return &harnessConfigLogoError{
+			msg: fmt.Sprintf("import exceeded maximum of %d badge logo normalisations per request", b.maxNormalizations),
+		}
+	}
+	if b.rawBytes+rawLen > b.maxTotalRawBytes {
+		return &harnessConfigLogoError{
+			msg: fmt.Sprintf("import exceeded maximum of %d MiB cumulative badge logo bytes per request", b.maxTotalRawBytes>>20),
+		}
+	}
+	b.normalizations++
+	b.rawBytes += rawLen
+	return nil
+}
+
 // harnessConfigCommitOpts selects where a commit reads file content and how
 // it persists.
 type harnessConfigCommitOpts struct {
@@ -259,6 +311,9 @@ type harnessConfigCommitOpts struct {
 	// (only applied when setSourceCommit is true).
 	sourceCommit    string
 	setSourceCommit bool
+	// logoBudget, when set, bounds cumulative logo normalisation work across
+	// a single bulk bootstrap or remote import request.
+	logoBudget *importLogoBudget
 }
 
 // blobOpts is the part of o the shared blob resolver reads.
@@ -386,6 +441,11 @@ func (s *Server) commitHarnessConfigFiles(ctx context.Context, hc *store.Harness
 		return fmt.Errorf("harness-config commit: %w", err)
 	}
 
+	badgeLogoPath, badgeLogoDataURI, err := resolveAndNormalizeHarnessConfigLogo(ctx, stor, base, hc, next, configYAML, present, opts)
+	if err != nil {
+		return err
+	}
+
 	// 3. Content hash. 4. Derived fields.
 	contentHash := s.computeContentHash(next)
 	idx := deriveHarnessConfigIndexWithSidecars(configYAML, present, sidecarYAML, sidecarPresent, usageYAML, usagePresent, aliasLevelsYAML, aliasLevelsPresent, hc.Name)
@@ -401,6 +461,8 @@ func (s *Server) commitHarnessConfigFiles(ctx context.Context, hc *store.Harness
 	hc.Files = next
 	hc.ContentHash = contentHash
 	hc.Config = idx.Config
+	hc.BadgeLogoPath = badgeLogoPath
+	hc.BadgeLogoDataURI = badgeLogoDataURI
 	if idx.Harness == "" && opts.collected != nil && (!present || configYAML != nil) {
 		// A bootstrap or import commit stores the harness its collected
 		// config.yaml gives. Every caller validated that config.yaml before
@@ -450,7 +512,141 @@ func (s *Server) commitHarnessConfigFiles(ctx context.Context, hc *store.Harness
 	if migratedFrom != "" {
 		s.removeLegacyHarnessConfigTree(ctx, stor, hc, migratedFrom)
 	}
+	if hc.Scope == store.HarnessConfigScopeGlobal {
+		refreshPackageHarnessIcons(s, ctx)
+	}
 	return nil
+}
+
+// resolveAndNormalizeHarnessConfigLogo validates config.yaml's logo: field on
+// all scopes and, for global scope only, reads and normalises any package badge
+// logo through config.NormalizeBrandAsset(config.BrandSlotHarnessIcon, ...).
+func resolveAndNormalizeHarnessConfigLogo(
+	ctx context.Context,
+	stor storage.Storage,
+	base string,
+	hc *store.HarnessConfig,
+	next []store.TemplateFile,
+	configYAML []byte,
+	present bool,
+	opts harnessConfigCommitOpts,
+) (string, string, error) {
+	var explicitLogo string
+	if present && len(configYAML) > 0 {
+		// Malformed config.yaml files are already rejected by pre-collection
+		// loaders (loadLocalHarnessConfigDir/CheckDir) or logged and derived
+		// as empty by deriveHarnessConfigIndexWithSidecars; only extract logo:
+		// when config.yaml parses cleanly.
+		if parsed, err := config.ParseHarnessConfigYAML(configYAML); err == nil {
+			explicitLogo = parsed.Logo
+		}
+	}
+
+	var canonicalPath, declaredMIME string
+	if explicitLogo != "" {
+		var err error
+		canonicalPath, declaredMIME, err = config.ValidateHarnessConfigLogoPath(explicitLogo)
+		if err != nil {
+			return "", "", &harnessConfigLogoError{msg: err.Error()}
+		}
+		if _, ok := templateFileByPath(next, canonicalPath); !ok {
+			return "", "", &harnessConfigLogoError{
+				msg: fmt.Sprintf("harness-config logo %q declared in config.yaml is missing from package", canonicalPath),
+			}
+		}
+	}
+
+	// Non-global scopes validate logo: syntax/presence above but never publish
+	// into global branding or store normalised badge data URIs.
+	if hc.Scope != store.HarnessConfigScopeGlobal {
+		return "", "", nil
+	}
+
+	if canonicalPath == "" {
+		for _, candidate := range config.ConventionalHarnessConfigLogoPaths {
+			if _, ok := templateFileByPath(next, candidate); ok {
+				var err error
+				canonicalPath, declaredMIME, err = config.ValidateHarnessConfigLogoPath(candidate)
+				if err != nil {
+					return "", "", &harnessConfigLogoError{msg: err.Error()}
+				}
+				break
+			}
+		}
+	}
+	if canonicalPath == "" {
+		return "", "", nil
+	}
+
+	// Fast path: unchanged blob hash on the same logo path reuses the
+	// previously normalised data URI without re-decoding.
+	if nextEntry, ok := templateFileByPath(next, canonicalPath); ok && nextEntry.Hash != "" {
+		if prevEntry, prevOk := templateFileByPath(hc.Files, canonicalPath); prevOk &&
+			hc.BadgeLogoPath == canonicalPath &&
+			hc.BadgeLogoDataURI != "" &&
+			prevEntry.Hash == nextEntry.Hash {
+			return hc.BadgeLogoPath, hc.BadgeLogoDataURI, nil
+		}
+	}
+
+	raw, err := readHarnessConfigLogoBytes(ctx, stor, base, next, canonicalPath, opts)
+	if err != nil {
+		return "", "", err
+	}
+	if err := opts.logoBudget.reserve(int64(len(raw))); err != nil {
+		return "", "", err
+	}
+	normalized, err := config.NormalizeBrandAsset(config.BrandSlotHarnessIcon, declaredMIME, raw)
+	if err != nil {
+		return "", "", &harnessConfigLogoError{
+			msg: fmt.Sprintf("harness-config logo %q failed normalisation: %v", canonicalPath, err),
+		}
+	}
+	return canonicalPath, normalized.DataURL, nil
+}
+
+// readHarnessConfigLogoBytes reads the raw bytes of canonicalPath bounded to
+// config.MaxBrandRawUploadBytes from opts.content, opts.collected, or storage.
+func readHarnessConfigLogoBytes(
+	ctx context.Context,
+	stor storage.Storage,
+	base string,
+	next []store.TemplateFile,
+	canonicalPath string,
+	opts harnessConfigCommitOpts,
+) ([]byte, error) {
+	if data, ok := opts.content[canonicalPath]; ok {
+		if len(data) > config.MaxBrandRawUploadBytes {
+			return nil, &harnessConfigLogoError{
+				msg: fmt.Sprintf("harness-config logo %q exceeds maximum raw size of %d MiB", canonicalPath, config.MaxBrandRawUploadBytes>>20),
+			}
+		}
+		return data, nil
+	}
+	if opts.collected != nil {
+		data, present, err := opts.collected.harnessConfigLogo(canonicalPath)
+		if err != nil {
+			if errors.Is(err, errLocalHarnessConfigLogoTooLarge) || errors.Is(err, errNotRegularLocalFile) {
+				return nil, &harnessConfigLogoError{msg: err.Error()}
+			}
+			return nil, err
+		}
+		if present {
+			return data, nil
+		}
+	}
+	data, err := readHarnessConfigBlob(ctx, stor, base, next, canonicalPath, config.MaxBrandRawUploadBytes)
+	switch {
+	case errors.Is(err, errTemplateObjectTooLarge):
+		return nil, &harnessConfigLogoError{
+			msg: fmt.Sprintf("harness-config logo %q exceeds maximum raw size of %d MiB", canonicalPath, config.MaxBrandRawUploadBytes>>20),
+		}
+	case errors.Is(err, storage.ErrNotFound):
+		return nil, &fileNotFoundError{path: canonicalPath}
+	case err != nil:
+		return nil, err
+	}
+	return data, nil
 }
 
 // readHarnessConfigYAML returns the bytes of the config.yaml the manifest
@@ -513,6 +709,11 @@ func writeHarnessConfigCommitError(w http.ResponseWriter, err error) {
 	var unusable *unusableHarnessConfigError
 	if errors.As(err, &unusable) {
 		writeUnusableProvisioner(w, unusable.perr)
+		return
+	}
+	var logoErr *harnessConfigLogoError
+	if errors.As(err, &logoErr) {
+		ValidationError(w, logoErr.msg, nil)
 		return
 	}
 	if writeHostedHarnessConfigRefusal(w, err) {

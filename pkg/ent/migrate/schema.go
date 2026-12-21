@@ -2470,6 +2470,8 @@ var (
 		{Name: "source_commit", Type: field.TypeString, Nullable: true},
 		{Name: "managed_by", Type: field.TypeString, Nullable: true},
 		{Name: "app_slug", Type: field.TypeString, Nullable: true},
+		{Name: "badge_logo_path", Type: field.TypeString, Nullable: true},
+		{Name: "badge_logo_data_uri", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "updated", Type: field.TypeTime},
 	}

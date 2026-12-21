@@ -604,6 +604,12 @@ func entHarnessConfigToStore(e *ent.HarnessConfig) *store.HarnessConfig {
 	if e.AppSlug != nil {
 		hc.AppSlug = *e.AppSlug
 	}
+	if e.BadgeLogoPath != nil {
+		hc.BadgeLogoPath = *e.BadgeLogoPath
+	}
+	if e.BadgeLogoDataURI != nil {
+		hc.BadgeLogoDataURI = *e.BadgeLogoDataURI
+	}
 	return hc
 }
 
@@ -659,6 +665,12 @@ func (s *TemplateStore) CreateHarnessConfig(ctx context.Context, hc *store.Harne
 	}
 	if hc.AppSlug != "" {
 		create.SetAppSlug(hc.AppSlug)
+	}
+	if hc.BadgeLogoPath != "" {
+		create.SetBadgeLogoPath(hc.BadgeLogoPath)
+	}
+	if hc.BadgeLogoDataURI != "" {
+		create.SetBadgeLogoDataURI(hc.BadgeLogoDataURI)
 	}
 
 	if _, err := create.Save(ctx); err != nil {
@@ -766,7 +778,7 @@ func (s *TemplateStore) UpdateHarnessConfigContent(ctx context.Context, hc *stor
 	// scope, owner, image status) belongs to UpdateHarnessConfig and
 	// built_image to UpdateHarnessConfigBuiltImage, so a commit computed
 	// from an older read cannot revert either.
-	n, err := s.client.HarnessConfig.Update().
+	update := s.client.HarnessConfig.Update().
 		Where(entharnessconfig.IDEQ(uid), hashMatches, layoutMatches, pathMatches).
 		SetHarness(hc.Harness).
 		SetConfig(marshalJSONString(hc.Config)).
@@ -780,8 +792,18 @@ func (s *TemplateStore) UpdateHarnessConfigContent(ctx context.Context, hc *stor
 		SetSourceCommit(hc.SourceCommit).
 		SetStatus(entharnessconfig.Status(hc.Status)).
 		SetUpdatedBy(hc.UpdatedBy).
-		SetUpdated(updated).
-		Save(ctx)
+		SetUpdated(updated)
+	if hc.BadgeLogoPath != "" {
+		update.SetBadgeLogoPath(hc.BadgeLogoPath)
+	} else {
+		update.ClearBadgeLogoPath()
+	}
+	if hc.BadgeLogoDataURI != "" {
+		update.SetBadgeLogoDataURI(hc.BadgeLogoDataURI)
+	} else {
+		update.ClearBadgeLogoDataURI()
+	}
+	n, err := update.Save(ctx)
 	if err != nil {
 		return mapError(err)
 	}

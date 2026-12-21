@@ -65,6 +65,10 @@ const (
 	FieldManagedBy = "managed_by"
 	// FieldAppSlug holds the string denoting the app_slug field in the database.
 	FieldAppSlug = "app_slug"
+	// FieldBadgeLogoPath holds the string denoting the badge_logo_path field in the database.
+	FieldBadgeLogoPath = "badge_logo_path"
+	// FieldBadgeLogoDataURI holds the string denoting the badge_logo_data_uri field in the database.
+	FieldBadgeLogoDataURI = "badge_logo_data_uri"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// FieldUpdated holds the string denoting the updated field in the database.
@@ -101,6 +105,8 @@ var Columns = []string{
 	FieldSourceCommit,
 	FieldManagedBy,
 	FieldAppSlug,
+	FieldBadgeLogoPath,
+	FieldBadgeLogoDataURI,
 	FieldCreated,
 	FieldUpdated,
 }
@@ -324,6 +330,16 @@ func ByManagedBy(opts ...sql.OrderTermOption) OrderOption {
 // ByAppSlug orders the results by the app_slug field.
 func ByAppSlug(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAppSlug, opts...).ToFunc()
+}
+
+// ByBadgeLogoPath orders the results by the badge_logo_path field.
+func ByBadgeLogoPath(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBadgeLogoPath, opts...).ToFunc()
+}
+
+// ByBadgeLogoDataURI orders the results by the badge_logo_data_uri field.
+func ByBadgeLogoDataURI(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBadgeLogoDataURI, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.
