@@ -107,6 +107,7 @@ import {
 import {
   ADMIN_MANAGED_BROKERS_FLAG,
   AGENT_LIMIT_CEILINGS_FLAG,
+  AUTO_SHUTOFF_FLAG,
   TELEMETRY_ENFORCEMENT_FLAG,
   TOKENOMICS_TRAJECTORY_CAPTURE_FLAG,
   agentLimitCeilingsEnabled,
@@ -2025,6 +2026,9 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
           payloadKeys: LIFECYCLE_PAYLOAD_KEYS,
           blockers: [(host): ServerConfigBlocker[] => host.getAutoShutoffBlockers()],
           loads: [(host): Promise<void> => host.loadHubProjects()],
+          onFlagsChanged: (host): void => {
+            host.handleAutoShutoffFlagChanged();
+          },
         },
         {
           id: 'hub.chat_retention',
@@ -2345,6 +2349,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private eligibleDefaultRoles: EligibleDefaultRole[] = [];
   @state() private ineligibleDefaultRoles: IneligibleDefaultRole[] = [];
   private customDefaultRoleFlagEnabled = false;
+  private autoShutoffFlagEnabled = false;
 
   // Storage
   @state() private storageProvider = '';
@@ -3441,10 +3446,21 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
   };
 
+  /** @internal */
+  handleAutoShutoffFlagChanged(): void {
+    const nowEnabled = isFeatureEnabled(AUTO_SHUTOFF_FLAG);
+    const turnedOn = !this.autoShutoffFlagEnabled && nowEnabled;
+    this.autoShutoffFlagEnabled = nowEnabled;
+    if (turnedOn) {
+      void this.loadHubProjects();
+    }
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     this.activeTab = this.visibleTabs[0]?.id ?? 'general';
     this.customDefaultRoleFlagEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
+    this.autoShutoffFlagEnabled = isFeatureEnabled(AUTO_SHUTOFF_FLAG);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
     void this.loadConfig();
     this.runScopedLoads();
@@ -4075,6 +4091,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   /** @internal */
   async loadHubProjects(): Promise<void> {
+    if (!isFeatureEnabled(AUTO_SHUTOFF_FLAG)) return;
     const collected: HubProjectSummary[] = [];
     const seenIds = new Set<string>();
     const seenCursors = new Set<string>();
@@ -6208,6 +6225,7 @@ export class ScionPageAdminServerConfig extends LitElement {
 
   /** @internal */
   getAutoShutoffBlockers(): ServerConfigBlocker[] {
+    if (!isFeatureEnabled(AUTO_SHUTOFF_FLAG)) return [];
     if (!this.autoShutoffDirty) return [];
     if (this.autoShutoffTimeError === null && this.autoShutoffTimezoneError === null) return [];
     return [
@@ -8271,7 +8289,22 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
-  private renderAutoShutoff(): ReturnType<typeof html> {
+  private renderAutoShutoff(): ReturnType<typeof html> | typeof nothing {
+    if (!isFeatureEnabled(AUTO_SHUTOFF_FLAG)) {
+      if (this.hubAutoShutoffEnabled !== true) {
+        return nothing;
+      }
+      return html`<div class="auto-shutoff" data-testid="auto-shutoff-mismatch">
+        <label class="subsection-label">Automatic End-of-Day Shut-off</label>
+        <sl-alert variant="warning" open data-auto-shutoff-mismatch>
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          <code>server.hub.auto_shutoff_enabled</code> is stored as <strong>true</strong>, but
+          experiment <code>${AUTO_SHUTOFF_FLAG}</code> is off. Automatic end-of-day agent shut-off
+          is not currently active. Enable the experiment on
+          <a href="/admin/experiments">Admin &gt; Experiments</a> to activate daily shut-off.
+        </sl-alert>
+      </div>`;
+    }
     const projectById = new Map<string, HubProjectSummary>(
       this.availableProjects.map((p) => [p.id, p])
     );
