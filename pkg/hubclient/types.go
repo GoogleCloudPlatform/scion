@@ -751,6 +751,8 @@ type UserPreferences struct {
 	VoiceMode string `json:"voiceMode,omitempty"`
 	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases.
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
+	// VoicePresets maps voice provider IDs to the user's preferred preset voice ID.
+	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 }
 
 // EnvVar represents an environment variable from the Hub API.

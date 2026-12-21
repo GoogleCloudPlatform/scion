@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -545,6 +546,42 @@ type userPreferencesPatch struct {
 	PreselectRecommendedChoices *bool
 	VoiceMode                   *string
 	VoiceHotwordPhrases         *[]string
+	VoicePresetsSet             bool
+	VoicePresetsClear           bool
+	VoicePresets                map[string]*string
+}
+
+func decodeVoicePresetsPref(rv json.RawMessage) (map[string]*string, bool, error) {
+	trimmed := strings.TrimSpace(string(rv))
+	if trimmed == "null" {
+		return nil, true, nil
+	}
+	var raw map[string]*string
+	if err := json.Unmarshal(rv, &raw); err != nil {
+		return nil, false, fmt.Errorf("invalid preferences.voicePresets: %w", err)
+	}
+	if len(raw) > store.VoiceMaxPresetProviders {
+		return nil, false, fmt.Errorf("invalid preferences.voicePresets: at most %d provider entries are allowed", store.VoiceMaxPresetProviders)
+	}
+	out := make(map[string]*string, len(raw))
+	for provider, valPtr := range raw {
+		switch provider {
+		case opsettings.VoiceProviderGemini:
+			// closed allowlist of supported voice providers
+		default:
+			return nil, false, fmt.Errorf("invalid preferences.voicePresets: unsupported provider %q", provider)
+		}
+		if valPtr == nil || *valPtr == "" {
+			out[provider] = nil
+			continue
+		}
+		v := *valPtr
+		if !opsettings.IsValidVoiceID(v) {
+			return nil, false, fmt.Errorf("invalid preferences.voicePresets[%q]: voice ID must be 1-%d ASCII identifier characters [A-Za-z0-9._-]", provider, opsettings.VoiceMaxVoiceIDLength)
+		}
+		out[provider] = &v
+	}
+	return out, false, nil
 }
 
 func decodeVoiceModePref(rv json.RawMessage) (string, error) {
@@ -788,6 +825,20 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					patch.VoiceHotwordPhrases = &v
 					hasFields = true
+				case "voicePresets":
+					if !s.experimentEnabled(experiments.VoiceMode) {
+						writeError(w, http.StatusNotFound, "experiment_disabled", "voice mode is not enabled", nil)
+						return
+					}
+					presets, clear, err := decodeVoicePresetsPref(rv)
+					if err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					patch.VoicePresetsSet = true
+					patch.VoicePresetsClear = clear
+					patch.VoicePresets = presets
+					hasFields = true
 				default:
 					// Unknown preferences keys are silently ignored (200, no
 					// change). This keeps older hubs and newer clients
@@ -805,13 +856,17 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	// Voice preferences are strictly per-user self-service for authenticated
 	// human users (never cross-user, never non-human accounts).
-	if prefsPatch != nil && (prefsPatch.VoiceMode != nil || prefsPatch.VoiceHotwordPhrases != nil) {
+	if prefsPatch != nil && (prefsPatch.VoiceMode != nil || prefsPatch.VoiceHotwordPhrases != nil || prefsPatch.VoicePresetsSet) {
 		if !isSelf {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences can only be updated by the owning user", nil)
 			return
 		}
-		if !user.IsHumanKind() {
+		if !user.IsHumanKind() || s.isTransportIdentity(user.Email) {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences are only available to human users", nil)
+			return
+		}
+		if prefsPatch.VoicePresetsSet && user.Status != store.UserStatusActive {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences require an active user account", nil)
 			return
 		}
 	}
@@ -1074,6 +1129,26 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			if prefsPatch.VoiceHotwordPhrases != nil {
 				txUser.Preferences.VoiceHotwordPhrases = append([]string(nil), (*prefsPatch.VoiceHotwordPhrases)...)
+			}
+			if prefsPatch.VoicePresetsClear {
+				txUser.Preferences.VoicePresets = nil
+			} else if prefsPatch.VoicePresetsSet {
+				merged := make(map[string]string, len(txUser.Preferences.VoicePresets)+len(prefsPatch.VoicePresets))
+				for k, v := range txUser.Preferences.VoicePresets {
+					merged[k] = v
+				}
+				for provider, valPtr := range prefsPatch.VoicePresets {
+					if valPtr == nil || *valPtr == "" {
+						delete(merged, provider)
+					} else {
+						merged[provider] = *valPtr
+					}
+				}
+				if len(merged) == 0 {
+					txUser.Preferences.VoicePresets = nil
+				} else {
+					txUser.Preferences.VoicePresets = merged
+				}
 			}
 		}
 
