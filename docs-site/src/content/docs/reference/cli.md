@@ -1460,6 +1460,17 @@ View and modify configuration settings.
 - `validate`: Validate settings files against the schema.
 - `migrate`: Migrate configuration to the latest versioned format.
 - `dir`: Print the path to the active configuration directory.
+- `hub`: Manage Hub-level configuration settings documents (human-mode only on all platforms; requires a Hub admin login session; supports `--format json|yaml`):
+    - `maintenance`: View and update Hub maintenance (admin) mode state and banner message:
+        - `get` (alias `status`): Show current Hub maintenance mode state and banner message.
+        - `on [--message <text> | --clear-message]`: Enable Hub maintenance mode.
+        - `off [--message <text> | --clear-message]`: Disable Hub maintenance mode.
+        - `set [--enabled[=true|false]] [--message <text> | --clear-message]`: Update maintenance mode state and/or banner message (at least one flag required; `--message` and `--clear-message` are mutually exclusive; omitted fields keep their current Hub values).
+    - `skills`: Manage Hub-level injected skills (`system` read-only platform skills and `user_defined` admin-managed skills; Hub-scope skills have lowest precedence: `template > project > user > hub`):
+        - `list` (alias `ls`): List `system` and `user_defined` Hub injected skills.
+        - `add <uri> [--as <alias>] [--optional]`: Add a skill to the `user_defined` list (`--optional` prevents provisioning failure if the skill cannot be resolved).
+        - `remove <uri>` (aliases `rm`, `delete`): Remove a skill from the `user_defined` list (cannot remove read-only `system` skills).
+        - `set [uri ...] | --file <path|-> | --clear`: Replace the entire `user_defined` list atomically while preserving `system` skills (`--file` accepts a YAML/JSON list of skill references or an object with a `user_defined` key, or `-` for stdin; `--clear` empties the list).
 
 `config list` shows every key `config set` accepts, the hub transport settings
 (`hub.transport.mode`, `hub.transport.audience`) and each hub connection's endpoint
@@ -2036,11 +2047,11 @@ Manage one-shot scheduled events and recurring cron schedules on the Hub for the
     - Flags:
         - `--agent <name>`: Filter one-shot events and recurring schedules by target agent name (or slug) or ID.
         - `--show <all|events|recurring>`: Filter by resource type (default: `all`).
-        - `--status <status>`: Filter by status (`pending`, `firing`, `fired`, `skipped`, `cancelled`, `expired`, `failed`, `active`, `paused`).
+        - `--status <status>`: Filter by status (`pending`, `waiting`, `firing`, `fired`, `skipped`, `cancelled`, `expired`, `failed`, `active`, `paused`).
         - `--type <message|dispatch_agent|exec>`: Filter one-shot scheduled events by event type.
         - `--limit <int>`: Maximum number of events and schedules to show per section (default `50`). Must be a positive integer; cannot be combined with `--all`.
         - `--all`: Return all events and schedules without a limit. Cannot be combined with `--limit`.
-- `scion schedule get <id>`: Inspect a one-shot event or recurring schedule by full UUID or unique UUID prefix. For `exec` events and schedules, displays `Command` (or `<redacted, N args, sha256:...>` when redacted), `Timeout`, `Capture` (when set), and `execSummary` fields (`Outcome`, `Exit Code`, `Duration`, `Output`, `Capture`, `Out Status` on events; `Last Outcome` and `Last Exit Code` from the latest history entry on recurring schedules).
+- `scion schedule get <id>`: Inspect a one-shot event or recurring schedule by full UUID or unique UUID prefix. For `exec` events and schedules, displays `Command` (or `<redacted, N args, sha256:...>` when redacted), `Timeout`, `Capture` (when set), and `execSummary` fields (`Outcome`, `Exit Code`, `Duration`, `Output`, `Capture`, `Out Status` on events; `Last Outcome` and `Last Exit Code` from the latest history entry on recurring schedules). For capacity-blocked wakes (`waiting` or terminal capacity failures), displays retry count, next retry (while waiting), retry-until deadline, and failure reason (such as `broker_capacity`); `list` and `history` also annotate `waiting`, `failed`, and `expired` statuses with structured failure reasons and retry counts.
 - `scion schedule events output <event-id>`: Fetch the captured output of an `exec` scheduled event (requires live `agent.attach` on the target agent; available in both human and agent mode). Prints pretty-printed JSON for `json` mode or raw text for `tail` mode; pass `--json` for the full response envelope.
 - `scion schedule cancel <id-or-name>`: Cancel a `pending` one-shot event (accepts full UUID, unique UUID prefix, or unique event name among the caller's visible pending events; lists candidates when ambiguous).
 - `scion schedule pause <id>`, `scion schedule resume <id>`, `scion schedule delete <id>`: Pause, resume, or delete a recurring schedule by full UUID or unique UUID prefix. Resuming a schedule records the caller's authority (and for `exec` schedules, requires live `agent.attach` on the stored target).

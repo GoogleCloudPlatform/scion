@@ -249,6 +249,7 @@ Scion ships a built-in **`team-creation`** skill for generating coordinated mult
 ## Built-in vs custom templates
 
 - **`default`** — the built-in template shipped inside the Scion binary. It seeds common `home/` dotfiles and the baseline `agents.md` status-signaling instructions, and it is the base layer every other template inherits. Your local copy is protected: `scion templates delete` refuses to delete the local `default`, and `scion templates update-default` refreshes it from the binary (`--force` to overwrite an existing copy). The Hub copy can be deleted, and a deleted Hub copy is not re-created when the Hub restarts; see [Recovering a deleted built-in](/scion/reference/harness-settings/#recovering-a-deleted-built-in) to bring it back.
+- **`scion-tutor`** — a built-in read-only documentation and onboarding template embedded in the Scion binary (`resources/templates/scion-tutor/`). Start an agent with `--template scion-tutor` to ask questions about using, configuring, or operating Scion. On startup, the tutor maintains a shallow clone of `GoogleCloudPlatform/scion` in `~/.cache/scion-tutor/src` matching the Hub's `/healthz` `scionVersion` release tag (falling back to `main`), never touches `/workspace`, tailors guidance to end-user or administrator journeys in plain user language, and includes relative links into the Hub Web UI.
 - **Custom templates** — anything you create, clone, or import. They live in one of two scopes.
 
 ### Template locations & resolution order

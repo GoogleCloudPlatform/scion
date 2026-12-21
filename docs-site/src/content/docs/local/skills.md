@@ -472,6 +472,7 @@ Beyond skills you publish, **platform skills** are embedded in the Scion binary 
 | :--- | :--- | :--- |
 | `git-operations` | Always | Git safety rules, shallow-clone diagnostics and deepening, working-tree resets, and non-interactive git operations. |
 | `git-sandbox` | `inject_when: git_workspace` | Git workflow protocol for sandbox and worktree workspaces. |
+| `scion-access-token-link` | `inject_when: hub_enabled` *(with gated section)* | Interviews users, recommends least-privilege scopes, and builds prefilled `/profile/tokens?...` review links for [user access tokens](/scion/hosted/user/personal-access-tokens/#prefilled-token-creation-links). Gates user-mediated agent deputization guidance on `hub.agent_secrets`. |
 | `scion-agent-manage` | Always | Managing concurrent agents (`scion start`, `look`, `reincarnate`), lifecycle rules (`references/agent-lifecycle.md`), and recovery (`references/troubleshooting.md`). |
 | `scion-artifacts` | Always | Publishing, versioning, fetching, listing, and reviewing [artifacts](/scion/hosted/user/artifacts/) with CriticMarkup (`scion artifact`), sending references with `scion message --artifact`, and agent-mode limits. |
 | `scion-cli-operations` | Always | Container sandbox operational constraints and Hub-only CLI/API access rules. |

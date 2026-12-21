@@ -397,6 +397,31 @@ or one that does not exist, gets the same `403` with no details. Run
 `scion hub token scopes --project <project>` (or `--boundary hub`) to see the full picture before
 retrying.
 
+### Prefilled token creation links
+
+You can share a URL to `/profile/tokens` with query parameters to open the **Create Token** dialog
+prefilled for review. Opening the link never creates a token automatically: the dialog displays a
+review summary and lets the user inspect or edit every field before clicking **Create Token**.
+Malformed, unknown, reserved, oversized, or secret-like parameters are dropped client-side with a
+notice and without echoing rejected values.
+
+| Parameter | Format | Rules |
+| :--- | :--- | :--- |
+| `create` | `1` or `true` | Optional trigger to open the create dialog when no other prefill parameter is set. |
+| `boundary` | `project` or `hub` | Defaults to `project`. |
+| `project` | Project UUID or slug | Ignored when `boundary=hub`. |
+| `scopes` | Comma-separated scope/alias IDs | Deduplicated, up to 64 entries (e.g. `agent:list,agent:read`). |
+| `name` | String | Optional; up to 128 UTF-8 bytes, single-line, no secrets. |
+| `expiry` | `10m`, `1h`, `1d`, `7`, `30`, `90`, `180`, or `365` | Allow-listed presets only (10 minutes to 365 days); defaults to `1d`. |
+| `purpose` | String | Optional; up to 128 UTF-8 bytes, single-line, no secrets. |
+| `label` | Repeatable `key=value` | Optional; up to 8 labels, non-reserved key matching `^[a-z][a-z0-9_.-]{0,31}$`, value up to 64 bytes. |
+
+Because agents cannot mint user access tokens directly, Hub-enabled agents receive the bundled
+`scion-access-token-link` [platform skill](/scion/local/skills/#platform-skills), which guides an
+agent through interviewing the user, recommending least-privilege scopes and short expiry presets,
+and generating a prefilled `/profile/tokens?...` review link (and, when `hub.agent_secrets` is
+enabled, pairing it with an `on_demand` secret request for user-mediated task deputization).
+
 ### Hub-bound tokens
 
 A token can instead carry a **hub boundary**, which lets one token work across every project you
