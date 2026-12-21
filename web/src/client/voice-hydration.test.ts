@@ -74,6 +74,10 @@ class MockSocket {
       }),
     } as MessageEvent);
   }
+  drop(code = 1006, reason = 'network_drop'): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason } as CloseEvent);
+  }
   receive(msg: object): void {
     this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
   }
@@ -286,5 +290,29 @@ describe('VoiceController pending-reply hydration', () => {
     await p;
     expect(controller.getState().replyCards).toHaveLength(0);
     expect(controller.getState().hydration).toBe('idle');
+  });
+
+  it('transport loss interrupts live playing cards but keeps hydrated cards and hydration state', async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({ replies: [reply('m1'), reply('m2', 'presented', '2026-01-02T00:00:00Z')] })
+      )
+    );
+    const { controller, sockets } = harness();
+    await controller.hydratePendingReplies();
+    await controller.connect();
+    sockets[0].receive(card('m3', { arrival_seq: 5, playback_state: 'playing' }));
+    sockets[0].drop();
+
+    const s = controller.getState();
+    expect(s.hydration).toBe('ready');
+    expect(s.replyCards.map((c) => [c.message_id, c.playback_state])).toEqual([
+      ['m1', 'pending'],
+      ['m2', 'interrupted'],
+      ['m3', 'interrupted'],
+    ]);
+    // Disconnected card actions are not accepted, so nothing is removed or marked displayed.
+    controller.dismissCard('m1');
+    expect(controller.getState().replyCards).toHaveLength(3);
   });
 });
