@@ -888,7 +888,7 @@ func resolveBrandingInternal(cfg *BrandingConfig) (*ResolvedBranding, []Validati
 					continue
 				}
 				raw := cfg.HarnessIcons[k]
-				if raw == "" || hasControlOrSpace(raw) || !strings.HasPrefix(strings.ToLower(raw), "data:") {
+				if len(raw) < 5 || !strings.EqualFold(raw[:5], "data:") || hasControlOrSpace(raw) {
 					errs = append(errs, ValidationError{
 						Path:    BrandingSectionKey + ".harness_icons." + k,
 						Message: "custom harness icon must be a base64 data:image URI without whitespace or control characters",

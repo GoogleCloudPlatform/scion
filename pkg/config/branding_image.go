@@ -315,7 +315,7 @@ func NormalizeBrandingAssetsWithPrev(cfg, prev *BrandingConfig) []ValidationErro
 				continue
 			}
 			val := cfg.HarnessIcons[k]
-			if val == "" || !strings.HasPrefix(strings.ToLower(val), "data:") {
+			if len(val) < 5 || !strings.EqualFold(val[:5], "data:") {
 				errs = append(errs, ValidationError{
 					Path:    BrandingSectionKey + ".harness_icons." + k,
 					Message: "custom harness icon must be a base64 data:image URI",
