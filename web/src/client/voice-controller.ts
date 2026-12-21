@@ -154,6 +154,10 @@ export class VoiceController {
   private settledDuringHydration = new Set<string>();
   private displayedCardIds = new Set<string>();
   private receipts: ToolResultMessage[] = [];
+  // Committed utterances still awaiting a tool.result receipt (delivery unknown).
+  private uncertainUtteranceIds: string[] = [];
+  private newestCommittedUtteranceId: string | null = null;
+  private lastTurnAccepted = false;
   private captions: VoiceCaptionEntry[] = [];
 
   // Capture tracking
@@ -200,6 +204,11 @@ export class VoiceController {
           this.error = null;
           this.notify();
         },
+        getTurnState: () => ({
+          uncertainCommit: this.uncertainUtteranceIds.length > 0,
+          unsentCapture: this.inputStartSent && this.activeUtteranceId !== null,
+          acceptedReceipt: this.lastTurnAccepted,
+        }),
         onControlMessage: (msg) => this.handleControlMessage(msg),
         onPlaybackFrame: (frame) => this.handlePlaybackFrame(frame),
         onClose: (info) => this.handleTransportClose(info),
@@ -601,7 +610,14 @@ export class VoiceController {
     // Send input.end + activity.update when the transport is still open.
     if (inputStarted && utteranceId && streamId >= 1 && reason !== 'transport_lost') {
       const effectiveDisposition: InputDisposition = reason === 'cancel' ? 'discard' : disposition;
-      this.wsClient.sendInputEnd(utteranceId, streamId, effectiveDisposition, reason);
+      const sent = this.wsClient.sendInputEnd(utteranceId, streamId, effectiveDisposition, reason);
+      if (sent && effectiveDisposition === 'commit') {
+        this.uncertainUtteranceIds = [...this.uncertainUtteranceIds, utteranceId].slice(
+          -MAX_RECEIPTS
+        );
+        this.newestCommittedUtteranceId = utteranceId;
+        this.lastTurnAccepted = false;
+      }
       this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
     }
 
@@ -656,6 +672,9 @@ export class VoiceController {
       this.replyCards = [];
       this.displayedCardIds.clear();
       this.receipts = [];
+      this.uncertainUtteranceIds = [];
+      this.newestCommittedUtteranceId = null;
+      this.lastTurnAccepted = false;
       this.captions = [];
       this.error = null;
       this.lastReadySessionId = null;
@@ -678,6 +697,18 @@ export class VoiceController {
       return window.location.pathname;
     }
     return '/voice';
+  }
+
+  /** Settles the committed turn a receipt belongs to; the oldest pending turn when it names none. */
+  private resolveCommittedTurn(msg: ToolResultMessage): void {
+    const idx = msg.utterance_id ? this.uncertainUtteranceIds.indexOf(msg.utterance_id) : 0;
+    if (idx < 0 || this.uncertainUtteranceIds.length === 0) return;
+    const settledId = this.uncertainUtteranceIds[idx];
+    this.uncertainUtteranceIds = this.uncertainUtteranceIds.filter((_, i) => i !== idx);
+    // Only a receipt for the newest committed turn can speak for "the last message".
+    if (settledId === this.newestCommittedUtteranceId) {
+      this.lastTurnAccepted = hasMatchingCommittedReceipt(msg.request_id, [msg]);
+    }
   }
 
   private interruptPlayback(reason: string): void {
@@ -703,6 +734,7 @@ export class VoiceController {
     switch (msg.type) {
       case 'tool.result':
         this.receipts = [msg, ...this.receipts].slice(0, MAX_RECEIPTS);
+        this.resolveCommittedTurn(msg);
         this.notify();
         break;
 

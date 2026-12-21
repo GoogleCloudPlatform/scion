@@ -331,6 +331,49 @@ describe('VoiceWSClient', () => {
     expect(client.connectionState).toBe('disconnected');
   });
 
+  describe('default close copy by turn state', () => {
+    const idle = { uncertainCommit: false, unsentCapture: false, acceptedReceipt: false };
+    const msg = (turn?: Parameters<typeof classifyVoiceClose>[5]) =>
+      classifyVoiceClose(1006, '', undefined, undefined, undefined, turn).userMessage;
+
+    it('preserves an accepted receipt without suggesting a resend', () => {
+      const m = msg({ ...idle, acceptedReceipt: true });
+      expect(m).toContain('already sent');
+      expect(m).not.toMatch(/discarded|try again|resend\.$/i);
+      expect(m).toContain('no need to resend');
+    });
+
+    it('asks to check delivery for a committed turn without a receipt', () => {
+      const m = msg({ ...idle, uncertainCommit: true });
+      expect(m).toContain('Check the receipt panel to confirm delivery before trying again');
+      expect(m).not.toMatch(/discarded|already sent|was sent/i);
+    });
+
+    it('says discarded only for known unsent capture', () => {
+      expect(msg({ ...idle, unsentCapture: true })).toContain('was discarded');
+      expect(msg(idle)).not.toMatch(/discarded/i);
+      expect(msg({ ...idle, acceptedReceipt: true })).not.toMatch(/discarded/i);
+      expect(msg({ ...idle, uncertainCommit: true })).not.toMatch(/discarded/i);
+    });
+
+    it('shows a neutral message when idle or when no turn state is known', () => {
+      const neutral = 'Voice connection lost. Use the toolbar microphone to talk again.';
+      expect(msg(idle)).toBe(neutral);
+      expect(msg(undefined)).toBe(neutral);
+    });
+
+    it('does not let a prior accepted turn mask a newer uncertain turn', () => {
+      const m = msg({ uncertainCommit: true, unsentCapture: false, acceptedReceipt: true });
+      expect(m).toContain('confirm delivery');
+      expect(m).not.toContain('already sent');
+    });
+
+    it('keeps the idle_timeout_in_flight_turn reason message', () => {
+      const info = classifyVoiceClose(1000, 'idle_timeout_in_flight_turn', 'idle_timeout');
+      expect(info.userMessage).toContain('Check the receipt before retrying');
+    });
+  });
+
   it('parameterizes sendInputStart trigger and omits manual Reconnect copy from close messages', async () => {
     expect(classifyVoiceClose(1000, '', 'idle_timeout').userMessage).not.toMatch(/reconnect/i);
     expect(classifyVoiceClose(1000, '').userMessage).not.toMatch(/reconnect/i);

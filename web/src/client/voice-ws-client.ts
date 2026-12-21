@@ -69,7 +69,21 @@ export interface VoiceCloseInfo {
   readonly userMessage: string;
 }
 
+/**
+ * Outbound turn state at the moment the transport closed. Precedence when
+ * several apply: uncertain, then unsent, then accepted, then idle.
+ */
+export interface VoiceTurnState {
+  /** A committed turn has no tool.result receipt yet; delivery is unknown. */
+  readonly uncertainCommit: boolean;
+  /** Active, uncommitted outbound capture that never reached the server. */
+  readonly unsentCapture: boolean;
+  /** The most recent committed turn has an accepted receipt. */
+  readonly acceptedReceipt: boolean;
+}
+
 export interface VoiceWSClientCallbacks {
+  getTurnState?: () => VoiceTurnState;
   onStateChange?: (state: VoiceConnectionState) => void;
   onReady?: (ready: SessionReadyMessage) => void;
   onControlMessage?: (msg: ServerVoiceMessage) => void;
@@ -106,6 +120,22 @@ const SESSION_NOT_FOUND_MESSAGE =
 export const IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON = 'idle_timeout_in_flight_turn';
 const IDLE_TIMEOUT_IN_FLIGHT_TURN_MESSAGE =
   'Voice session timed out while a request was still in progress. Check the receipt before retrying; use the toolbar microphone to start again.';
+
+const CONNECTION_LOST_UNCERTAIN_MESSAGE =
+  'Voice connection lost while a message was being sent. Check the receipt panel to confirm delivery before trying again.';
+const CONNECTION_LOST_UNSENT_MESSAGE =
+  'Voice connection lost. Pending outbound audio was discarded. Use the toolbar microphone to try again.';
+const CONNECTION_LOST_ACCEPTED_MESSAGE =
+  'Voice connection lost. Your last message was already sent and its receipt is kept; there is no need to resend. Use the toolbar microphone to talk again.';
+const CONNECTION_LOST_IDLE_MESSAGE =
+  'Voice connection lost. Use the toolbar microphone to talk again.';
+
+function formatConnectionLostMessage(turn: VoiceTurnState | undefined): string {
+  if (turn?.uncertainCommit) return CONNECTION_LOST_UNCERTAIN_MESSAGE;
+  if (turn?.unsentCapture) return CONNECTION_LOST_UNSENT_MESSAGE;
+  if (turn?.acceptedReceipt) return CONNECTION_LOST_ACCEPTED_MESSAGE;
+  return CONNECTION_LOST_IDLE_MESSAGE;
+}
 
 export interface FormatSessionErrorOptions {
   readonly preReady?: boolean;
@@ -210,7 +240,8 @@ export function classifyVoiceClose(
   reason: string,
   protocolCode?: SessionCloseCode,
   errorContext?: VoiceCloseErrorContext,
-  protocolReason?: string
+  protocolReason?: string,
+  turnState?: VoiceTurnState
 ): VoiceCloseInfo {
   switch (code) {
     case 4401:
@@ -330,8 +361,7 @@ export function classifyVoiceClose(
         reason,
         protocolCode,
         terminal: false,
-        userMessage:
-          'Voice connection lost. Pending outbound audio was discarded. Use the toolbar microphone to try again.',
+        userMessage: formatConnectionLostMessage(turnState),
       };
   }
 }
@@ -470,7 +500,8 @@ export class VoiceWSClient {
         event.reason ?? '',
         this.lastCloseProtocolCode,
         this.lastFatalError,
-        this.lastCloseProtocolReason
+        this.lastCloseProtocolReason,
+        this.callbacks.getTurnState?.()
       );
       this.lastCloseProtocolCode = undefined;
       this.lastCloseProtocolReason = undefined;
