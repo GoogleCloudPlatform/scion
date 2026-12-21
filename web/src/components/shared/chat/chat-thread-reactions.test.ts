@@ -870,7 +870,105 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
         '.reaction-chip[data-emoji="👍"]'
       );
       expect(chip).not.toBeNull();
-      expect(chip?.getAttribute('aria-label')).toBe('👍 1 reaction');
+      expect(chip?.getAttribute('aria-label')).toBe('👍 1 reaction, automated');
+      expect(chip?.getAttribute('title')).toBe('Helper (auto)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('holds live SSE trigger reaction behind web-delay timer and shows provenance marker after fake-timer flush', async () => {
+    const triggerUuid = '550e8400-e29b-41d4-a716-446655440000';
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm-trig-flush',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'hello',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-20T12:00:00Z',
+        },
+      ],
+    };
+
+    const thread = await open('topic-trig-flush');
+    vi.useFakeTimers();
+    try {
+      const internals = thread as unknown as {
+        handleV2MessageReactions(e: Event): void;
+        reactionsStore: { get(id: string): { items: unknown[] } | undefined };
+      };
+      internals.handleV2MessageReactions(
+        new CustomEvent('chat-message-reactions', {
+          detail: {
+            conversationKey: 'topic-trig-flush',
+            conversationId: 'conv-uuid-1',
+            messageId: 'm-trig-flush',
+            rev: 1,
+            op: 'add',
+            emoji: '👍',
+            actor: {
+              kind: 'agent',
+              id: 'agent-1',
+              name: 'agent-alpha',
+              source: `trigger:${triggerUuid}`,
+            },
+            reactions: {
+              rev: 1,
+              items: [
+                {
+                  emoji: '👍',
+                  name: '+1',
+                  count: 1,
+                  actors: [
+                    {
+                      kind: 'agent',
+                      id: 'agent-1',
+                      name: 'agent-alpha',
+                      reactedAt: '2026-12-20T12:00:01Z',
+                      source: `trigger:${triggerUuid}`,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        })
+      );
+
+      // Held back behind the display-delay timer before flush.
+      await thread.updateComplete;
+      const [msg] = messageEls(thread);
+      await msg.updateComplete;
+      expect(internals.reactionsStore.get('m-trig-flush')?.items).toEqual([]);
+      expect(msg.shadowRoot?.querySelector('.reaction-chip[data-emoji="👍"]')).toBeNull();
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      // Flush the fake timer and confirm the chip renders with the subtle provenance marker.
+      vi.advanceTimersByTime(1500);
+      await thread.updateComplete;
+      await msg.updateComplete;
+
+      expect(vi.getTimerCount()).toBe(0);
+      const chip = msg.shadowRoot?.querySelector<HTMLButtonElement>(
+        '.reaction-chip[data-emoji="👍"]'
+      );
+      expect(chip).not.toBeNull();
+      const title = chip?.getAttribute('title') ?? '';
+      const aria = chip?.getAttribute('aria-label') ?? '';
+      expect(title).toBe('agent-alpha (auto)');
+      expect(aria).toBe('👍 1 reaction, automated');
+      expect(title).not.toContain('trigger:');
+      expect(title).not.toContain(triggerUuid);
+      expect(aria).not.toContain('trigger:');
+      expect(aria).not.toContain(triggerUuid);
     } finally {
       vi.useRealTimers();
     }

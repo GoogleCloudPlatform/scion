@@ -141,6 +141,171 @@ describe('formatReactionAriaLabel and formatReactionTooltip', () => {
       })
     ).toBe('User1, User2, User3, User4, User5, User6, User7, User8, User9, User10, and 2 others');
   });
+
+  it('marks trigger-only reactions with "(auto)" tooltip and ", automated" aria without leaking raw trigger IDs', () => {
+    const triggerUuid = '550e8400-e29b-41d4-a716-446655440000';
+    const singleTrigger = {
+      emoji: '👍',
+      name: '+1',
+      count: 1,
+      mine: false,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+          source: `trigger:${triggerUuid}`,
+        },
+      ],
+    };
+
+    const tooltip = formatReactionTooltip(singleTrigger);
+    const aria = formatReactionAriaLabel(singleTrigger);
+    expect(tooltip).toBe('agent-alpha (auto)');
+    expect(aria).toBe('👍 1 reaction, automated');
+    expect(tooltip).not.toContain('trigger:');
+    expect(tooltip).not.toContain(triggerUuid);
+    expect(aria).not.toContain('trigger:');
+    expect(aria).not.toContain(triggerUuid);
+
+    const twoTriggers = {
+      emoji: '🎉',
+      name: 'tada',
+      count: 2,
+      mine: false,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+          source: `trigger:${triggerUuid}`,
+        },
+        {
+          kind: 'agent',
+          id: 'a2',
+          name: 'agent-beta',
+          reactedAt: '2026-12-01T00:00:01Z',
+          source: 'trigger:trig-2',
+        },
+      ],
+    };
+    expect(formatReactionTooltip(twoTriggers)).toBe('agent-alpha (auto), agent-beta (auto)');
+    expect(formatReactionAriaLabel(twoTriggers)).toBe('🎉 2 reactions, automated');
+
+    // When count exceeds shown actors, unshown actors may be non-automated -> ", includes automated".
+    const overflowTrigger = {
+      emoji: '👍',
+      name: '+1',
+      count: 3,
+      mine: false,
+      actors: singleTrigger.actors,
+    };
+    expect(formatReactionTooltip(overflowTrigger)).toBe('agent-alpha (auto), and 2 others');
+    expect(formatReactionAriaLabel(overflowTrigger)).toBe('👍 3 reactions, includes automated');
+  });
+
+  it('marks mixed human and trigger reactions with "(auto)" per trigger actor and ", includes automated" aria', () => {
+    const triggerUuid = '9f8c7b6a-1234-4567-89ab-cdef01234567';
+    const mixed = {
+      emoji: '👍',
+      name: '+1',
+      count: 2,
+      mine: false,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+          source: `trigger:${triggerUuid}`,
+        },
+        {
+          kind: 'user',
+          id: 'u1',
+          name: 'Alice',
+          reactedAt: '2026-12-01T00:00:01Z',
+        },
+      ],
+    };
+
+    const tooltip = formatReactionTooltip(mixed);
+    const aria = formatReactionAriaLabel(mixed);
+    expect(tooltip).toBe('agent-alpha (auto), Alice');
+    expect(aria).toBe('👍 2 reactions, includes automated');
+    expect(tooltip).not.toContain('trigger:');
+    expect(tooltip).not.toContain(triggerUuid);
+    expect(aria).not.toContain('trigger:');
+    expect(aria).not.toContain(triggerUuid);
+  });
+
+  it('preserves mine phrasing when a trigger actor is also present', () => {
+    const triggerUuid = '11111111-2222-3333-4444-555555555555';
+    const mixedMine = {
+      emoji: '👍',
+      name: '+1',
+      count: 2,
+      mine: true,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+          source: `trigger:${triggerUuid}`,
+        },
+        {
+          kind: 'user',
+          id: 'u1',
+          name: 'Alice',
+          reactedAt: '2026-12-01T00:00:01Z',
+        },
+      ],
+    };
+
+    expect(formatReactionTooltip(mixedMine)).toBe('agent-alpha (auto), Alice');
+    expect(formatReactionAriaLabel(mixedMine)).toBe(
+      '👍 2 reactions, including you, includes automated'
+    );
+  });
+
+  it('leaves agent self-placed reactions (empty or absent source) unchanged', () => {
+    const emptySource = {
+      emoji: '👀',
+      name: 'eyes',
+      count: 1,
+      mine: false,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+          source: '',
+        },
+      ],
+    };
+    const absentSource = {
+      emoji: '👀',
+      name: 'eyes',
+      count: 1,
+      mine: false,
+      actors: [
+        {
+          kind: 'agent',
+          id: 'a1',
+          name: 'agent-alpha',
+          reactedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+    };
+
+    expect(formatReactionTooltip(emptySource)).toBe('agent-alpha');
+    expect(formatReactionAriaLabel(emptySource)).toBe('👀 1 reaction');
+    expect(formatReactionTooltip(absentSource)).toBe('agent-alpha');
+    expect(formatReactionAriaLabel(absentSource)).toBe('👀 1 reaction');
+  });
 });
 
 describe('ChatReactionsStore', () => {
