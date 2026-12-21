@@ -4117,6 +4117,7 @@ export class ScionPageAdminBranding extends LitElement {
             label="Harness"
             placeholder="Select a harness"
             data-harness-icon-select
+            hoist
             .value=${this.harnessIconDialogSelection}
             @sl-change=${(e: Event) => {
               this.harnessIconDialogSelection = (e.target as HTMLInputElement).value;

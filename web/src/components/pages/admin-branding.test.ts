@@ -1521,8 +1521,10 @@ describe('scion-page-admin-branding', () => {
     const dialog = query<HTMLElement>(element, '[data-harness-icon-dialog]')!;
     expect(dialog.hasAttribute('open')).toBe(true);
 
-    // Pick a harness ("claude").
+    // Pick a harness ("claude"). Verify the selector hoists its dropdown out of
+    // the <sl-dialog> body so options are not clipped.
     const select = query<HTMLInputElement>(element, '[data-harness-icon-select]')!;
+    expect(select.hasAttribute('hoist')).toBe(true);
     select.value = 'claude';
     select.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await element.updateComplete;
