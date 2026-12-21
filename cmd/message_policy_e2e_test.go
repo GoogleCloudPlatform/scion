@@ -324,7 +324,7 @@ func TestMessagePolicy_EndToEnd_EnforceRejectThenShadowDeliver(t *testing.T) {
 	assert.Contains(t, dryRunOut, "Action:          rejected")
 	assert.NotContains(t, dryRunOut, dryRunMarker, "dry-run output must never echo sample body")
 
-	// 2. Agent-mode read-only inspection (`list` and `get` allowed; mutating subcommands blocked).
+	// 2. Agent-mode read-only inspection and dry-run testing (`list`, `get`, and `test` allowed; mutating subcommands blocked).
 	setAgentE2EEnv(t, env)
 	agentListOut, err := executeMessagePolicyE2ECLI(t, ModeAgent, "list")
 	require.NoError(t, err, "agent list output: %s", agentListOut)
@@ -336,7 +336,17 @@ func TestMessagePolicy_EndToEnd_EnforceRejectThenShadowDeliver(t *testing.T) {
 	assert.Contains(t, agentGetOut, "Name:               no-prose-choices")
 	assert.Contains(t, agentGetOut, "Mode:               enforce")
 
-	for _, blocked := range []string{"create", "delete", "test", "decisions"} {
+	agentTestOut, err := executeMessagePolicyE2ECLI(t, ModeAgent,
+		"test", "no-prose-choices",
+		"--surface", "agent_to_user",
+		"--body", dryRunMarker+": Please choose Option A or Option B.",
+	)
+	require.NoError(t, err, "agent test output: %s", agentTestOut)
+	assert.Contains(t, agentTestOut, "Class:           violation")
+	assert.Contains(t, agentTestOut, "Action:          rejected")
+	assert.NotContains(t, agentTestOut, dryRunMarker, "agent dry-run output must never echo sample body")
+
+	for _, blocked := range []string{"create", "update", "delete", "decisions"} {
 		_, blockedErr := executeMessagePolicyE2ECLI(t, ModeAgent, blocked)
 		require.Error(t, blockedErr, "agent mode must block message-policy %s", blocked)
 		assert.Contains(t, blockedErr.Error(), fmt.Sprintf(`command "scion message-policy %s" is not available in agent mode`, blocked))

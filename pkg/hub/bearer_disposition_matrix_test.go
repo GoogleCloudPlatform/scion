@@ -461,11 +461,11 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestSharedDirUploads_OwnerScopeBindingAndAgentRefused",
 	},
 	{OperationID: "project.messagepolicy.test", Method: "POST", Pattern: "/api/v1/projects/{id}/message-policies/test"}: {
-		Reason: "404 while hub.message_policies is off in this fixture, and management also requires active project owner/admin or unscoped local hub admin on the underlying user; the dedicated test enables the experiment and drives the full §4 credential matrix",
+		Reason: "404 while hub.message_policies is off in this fixture; the dedicated test enables the experiment and drives the full credential matrix for project.test_message_policies, project.manage_message_policies, and same-project agent JWTs",
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
 	},
 	{OperationID: "project.messagepolicy.test", Method: "POST", Pattern: "/api/v1/projects/{id}/message-policies/{policyId}/test"}: {
-		Reason: "404 while hub.message_policies is off in this fixture, and management also requires active project owner/admin or unscoped local hub admin on the underlying user; the dedicated test enables the experiment and drives the full §4 credential matrix",
+		Reason: "404 while hub.message_policies is off in this fixture; the dedicated test enables the experiment and drives the full credential matrix for project.test_message_policies, project.manage_message_policies, and same-project agent JWTs",
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
 	},
 	{OperationID: "project.messagepolicy.decisions", Method: "GET", Pattern: "/api/v1/projects/{id}/message-policies/decisions"}: {

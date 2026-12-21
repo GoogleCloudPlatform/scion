@@ -62,13 +62,18 @@ const (
 	// ActionSetMessagingPolicy covers changing a project's cross-project
 	// inbound messaging policy (project.set_messaging_policy).
 	ActionSetMessagingPolicy Action = "set_messaging_policy"
-	// ActionManageMessagePolicies covers creating, editing, deleting, dry-run
-	// testing, and listing content-free decisions for a project's message
-	// policies (project.manage_message_policies).
+	// ActionManageMessagePolicies covers creating, editing, deleting, and
+	// listing content-free decisions for a project's message policies
+	// (project.manage_message_policies); it also implies dry-run testing and
+	// reading for active project owners/admins and local Hub admins.
 	ActionManageMessagePolicies Action = "manage_message_policies"
 	// ActionReadMessagePolicies covers listing and reading a project's message
 	// policies and surface coverage (project.read_message_policies).
 	ActionReadMessagePolicies Action = "read_message_policies"
+	// ActionTestMessagePolicies covers dry-run evaluation of stored or inline
+	// project message policies against synthetic samples without storing
+	// results (project.test_message_policies).
+	ActionTestMessagePolicies Action = "test_message_policies"
 	// ActionManageSystemOneInstances covers adding, removing, and setting a
 	// project's System One hub instance allowlist
 	// (project.manage_system_one_instances; ptone/scion#8045 D1).

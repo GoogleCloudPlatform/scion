@@ -940,6 +940,14 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'project:test_message_policies',
+    label: 'project:test_message_policies',
+    description:
+      'Evaluate stored or inline project message policies against synthetic samples without storing results',
+    resource: 'project',
+    isAlias: false,
+  },
+  {
     value: 'project:manage_system_one_instances',
     label: 'project:manage_system_one_instances',
     description:

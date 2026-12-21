@@ -388,7 +388,7 @@ func (s *Server) handleProjectMessagePolicies(w http.ResponseWriter, r *http.Req
 		}
 		s.handleCreateMessagePolicy(w, r, project, actorID)
 	case sub == "test":
-		if _, ok := s.authorizeMessagePolicyManage(w, r, project); !ok {
+		if !authorizeMessagePolicyTest(s, w, r, project) {
 			return
 		}
 		s.handleTestMessagePolicy(w, r, project, "")
@@ -420,13 +420,16 @@ func (s *Server) handleProjectMessagePolicies(w http.ResponseWriter, r *http.Req
 			}
 			return
 		}
-		if _, ok := s.authorizeMessagePolicyManage(w, r, project); !ok {
-			return
-		}
 		switch action {
 		case "test":
+			if !authorizeMessagePolicyTest(s, w, r, project) {
+				return
+			}
 			s.handleTestMessagePolicy(w, r, project, policyRef)
 		case "decisions":
+			if _, ok := s.authorizeMessagePolicyManage(w, r, project); !ok {
+				return
+			}
 			s.handleListMessagePolicyDecisions(w, r, project, policyRef)
 		}
 	}
@@ -439,7 +442,7 @@ const messagePolicyManageRuleMessage = "Only active project owners, project admi
 
 // messagePolicyManageCredentialAllowed reports whether the request's identity
 // and credential kind may attempt message policy management (create, patch,
-// delete, test, decisions):
+// delete, decisions):
 //   - a local user or dev identity with an interactive session or dev credential;
 //   - a scoped user identity with a user access token (UAT).
 //
@@ -471,10 +474,11 @@ func messagePolicyManageCredentialAllowed(ctx context.Context, identity Identity
 }
 
 // messagePolicyReadCredentialAllowed reports whether the request's identity and
-// credential kind may attempt message policy reads (list, get): every
-// credential admitted by messagePolicyManageCredentialAllowed, plus an agent of
-// projectID presenting its own agent JWT (never an agent-delegated credential
-// or a cross-project agent).
+// credential kind may attempt message policy reads (list, get) or dry-run
+// testing (test): every credential admitted by
+// messagePolicyManageCredentialAllowed, plus an agent of projectID presenting
+// its own agent JWT (never an agent-delegated credential or a cross-project
+// agent).
 func messagePolicyReadCredentialAllowed(ctx context.Context, identity Identity, projectID string) bool {
 	if messagePolicyManageCredentialAllowed(ctx, identity) {
 		return true
@@ -570,8 +574,87 @@ func (s *Server) authorizeMessagePolicyRead(w http.ResponseWriter, r *http.Reque
 	return false
 }
 
+// authorizeMessagePolicyTest enforces dry-run test admission on POST .../test
+// and POST .../{policyId}/test (ptone/scion#12076):
+//   - user/dev sessions and scoped UATs holding project.test_message_policies
+//     on project (project-owner, project-admin, project-member, hub-admin,
+//     super-admin; not project-viewer);
+//   - user/dev sessions and scoped UATs holding project.manage_message_policies
+//     on project when the underlying user also satisfies
+//     messagePolicyOwnerOrAdminRule (so manage_message_policies implies test);
+//   - an agent of project presenting its own hub-signed agent JWT carrying
+//     project:read (and passing its delegation ceiling), never a cross-project
+//     agent or agent-delegated credential.
+func authorizeMessagePolicyTest(s *Server, w http.ResponseWriter, r *http.Request, project *store.Project) bool {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if isNilIdentity(identity) {
+		Unauthorized(w)
+		return false
+	}
+	res := projectResource(project)
+	if !messagePolicyReadCredentialAllowed(ctx, identity, project.ID) {
+		logAuthzDenial(r, identity, res, ActionTestMessagePolicies, "credential or principal kind cannot test message policies")
+		writeForbiddenStructured(w, "", res.Type, ActionTestMessagePolicies)
+		return false
+	}
+	if identity.Type() == "agent" {
+		decision := s.authzService.CheckAccess(ctx, identity, res, ActionRead)
+		if decision.Allowed {
+			return true
+		}
+		logAuthzDenial(r, identity, res, ActionTestMessagePolicies, decision.Reason)
+		writeForbiddenStructuredDenialCause(w, "", res.Type, ActionTestMessagePolicies, decision.DeniedBy, decision.AdoptionDetailsCause())
+		return false
+	}
+	decision := s.authzService.CheckAccess(ctx, identity, res, ActionTestMessagePolicies)
+	if decision.Allowed {
+		return true
+	}
+	// project.manage_message_policies implies test for active project owners,
+	// project admins, and local unscoped Hub admins (preserving backward
+	// compatibility for UATs minted with only project:manage_message_policies).
+	manageDec := s.authzService.CheckAccess(ctx, identity, res, ActionManageMessagePolicies)
+	if manageDec.Allowed && s.messagePolicyOwnerOrAdminRule(ctx, identity, project.ID) {
+		return true
+	}
+	logAuthzDenial(r, identity, res, ActionTestMessagePolicies, decision.Reason)
+	writeForbiddenStructuredDenialCause(w, "", res.Type, ActionTestMessagePolicies, decision.DeniedBy, decision.AdoptionDetailsCause())
+	return false
+}
+
+// authorizeMessagePolicyLiveJudgmentTest enforces the management boundary
+// before /test executes live System One provider evaluations (un-mocked
+// judgment steps). Callers with only project.test_message_policies or a
+// same-project agent JWT must supply synthetic sample.step_judgments for
+// pure dry-run testing.
+func authorizeMessagePolicyLiveJudgmentTest(s *Server, w http.ResponseWriter, r *http.Request, project *store.Project) bool {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if isNilIdentity(identity) {
+		Unauthorized(w)
+		return false
+	}
+	res := projectResource(project)
+	const msg = "Live System One evaluation on /test requires project.manage_message_policies (active project owner, project admin, or local Hub admin); supply synthetic sample.step_judgments for dry-run testing"
+	if !messagePolicyManageCredentialAllowed(ctx, identity) {
+		logAuthzDenial(r, identity, res, ActionManageMessagePolicies, "credential or principal kind cannot run live System One evaluation on /test")
+		writeForbiddenStructured(w, msg, res.Type, ActionManageMessagePolicies)
+		return false
+	}
+	if !s.authorizeMsg(w, r, res, ActionManageMessagePolicies, msg) {
+		return false
+	}
+	if !s.messagePolicyOwnerOrAdminRule(ctx, identity, project.ID) {
+		logAuthzDenial(r, identity, res, ActionManageMessagePolicies, "caller is not an active project owner, project admin, or local hub admin for live System One /test")
+		writeForbiddenStructured(w, msg, res.Type, ActionManageMessagePolicies)
+		return false
+	}
+	return true
+}
+
 // authorizeMessagePolicyManage enforces management admission on create, patch,
-// delete, test, and decisions per the M1 §4 credential matrix:
+// delete, and decisions per the M1 §4 credential matrix:
 // project.manage_message_policies on the project followed by
 // messagePolicyOwnerOrAdminRule on the underlying user across every credential.
 func (s *Server) authorizeMessagePolicyManage(w http.ResponseWriter, r *http.Request, project *store.Project) (string, bool) {
@@ -1787,6 +1870,11 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if len(liveJudgmentSteps) > 0 {
+		// Live System One provider calls require the management boundary
+		// before any secret lookup, rate-limit charge, or provider call.
+		if !authorizeMessagePolicyLiveJudgmentTest(s, w, r, project) {
+			return
+		}
 		// Check authz for every live judgment step before any evaluation
 		// (reached or not) and atomically charge n_live tokens up front (§1.5).
 		for _, st := range liveJudgmentSteps {

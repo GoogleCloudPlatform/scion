@@ -192,7 +192,7 @@
 - [project.messagepolicy.create](#projectmessagepolicycreate) — Create a message policy on covered outbound surfaces in a project. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
 - [project.messagepolicy.update](#projectmessagepolicyupdate) — Update a project message policy, bump its revision, and invalidate its compiled rule cache entry. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
 - [project.messagepolicy.delete](#projectmessagepolicydelete) — Delete a project message policy and invalidate its compiled rule cache entry. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
-- [project.messagepolicy.test](#projectmessagepolicytest) — Evaluate an inline or stored project message policy against sample send facts without persisting decisions or echoing message content. When any step uses the system_one dialect and no synthetic judgments are supplied, performs a live System One provider call (sending selected fields, potentially incurring provider cost, with no automatic replay or retry; requires project.secret_read for project-scoped secrets; rate-limited to 30/min per caller per project per replica, returning 429 rate_limited with Retry-After). CEL-only and synthetic-judgment tests are not rate-limited. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047, ptone/scion#8048; 404 while hub.message_policies is off)
+- [project.messagepolicy.test](#projectmessagepolicytest) — Evaluate an inline or stored project message policy against sample send facts without persisting decisions or echoing message content. Accepts project.test_message_policies (or project.manage_message_policies for an active project owner, project admin, or local unscoped hub admin), or a same-project agent's own agent JWT carrying project:read. When any step uses the system_one dialect and no synthetic judgments are supplied, live System One evaluation additionally requires project.manage_message_policies held by an active project owner, project admin, or local unscoped hub admin (otherwise 403; callers without manage permission supply synthetic sample.step_judgments for dry-run testing), performs a live provider call (sending selected fields, potentially incurring provider cost, with no automatic replay or retry; requires project.secret_read for project-scoped secrets; rate-limited to 30/min per caller per project per replica, returning 429 rate_limited with Retry-After). CEL-only and synthetic-judgment tests are not rate-limited (ptone/scion#8047, ptone/scion#8048, ptone/scion#12076; 404 while hub.message_policies is off)
 - [project.messagepolicy.decisions](#projectmessagepolicydecisions) — List content-free message policy evaluation decisions for a project or a single policy. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047; 404 while hub.message_policies is off)
 - [project.template.set](#projecttemplateset) — Mark or unmark a project as a template. The caller needs project.update and project.clone on the project
 - [template.project.import](#templateprojectimport) — Discover or import templates into a project
@@ -7928,7 +7928,7 @@
 
 **Domain:** project
 
-**Description:** Evaluate an inline or stored project message policy against sample send facts without persisting decisions or echoing message content. When any step uses the system_one dialect and no synthetic judgments are supplied, performs a live System One provider call (sending selected fields, potentially incurring provider cost, with no automatic replay or retry; requires project.secret_read for project-scoped secrets; rate-limited to 30/min per caller per project per replica, returning 429 rate_limited with Retry-After). CEL-only and synthetic-judgment tests are not rate-limited. The caller must also be an active project owner, project admin, or local unscoped hub admin (ptone/scion#8047, ptone/scion#8048; 404 while hub.message_policies is off)
+**Description:** Evaluate an inline or stored project message policy against sample send facts without persisting decisions or echoing message content. Accepts project.test_message_policies (or project.manage_message_policies for an active project owner, project admin, or local unscoped hub admin), or a same-project agent's own agent JWT carrying project:read. When any step uses the system_one dialect and no synthetic judgments are supplied, live System One evaluation additionally requires project.manage_message_policies held by an active project owner, project admin, or local unscoped hub admin (otherwise 403; callers without manage permission supply synthetic sample.step_judgments for dry-run testing), performs a live provider call (sending selected fields, potentially incurring provider cost, with no automatic replay or retry; requires project.secret_read for project-scoped secrets; rate-limited to 30/min per caller per project per replica, returning 429 rate_limited with Retry-After). CEL-only and synthetic-judgment tests are not rate-limited (ptone/scion#8047, ptone/scion#8048, ptone/scion#12076; 404 while hub.message_policies is off)
 
 ### Entry Points
 
@@ -7937,13 +7937,13 @@
 | http_route | POST | `/api/v1/projects/{id}/message-policies/test` |
 | http_route | POST | `/api/v1/projects/{id}/message-policies/{policyId}/test` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestMessagePolicyAuthz_Target7_CredentialMatrix`)
 
-**Base Permission:** `project.manage_message_policies`
+**Base Permission:** `project.test_message_policies`
 
 **Resource Resolver:** project-from-url
 

@@ -154,6 +154,7 @@ var expectedSelectorRegistry = map[string][]string{
 	// Project message policies (owner/admin rule applies on top of manage selector).
 	"project:manage_message_policies": {"project.manage_message_policies"},
 	"project:read_message_policies":   {"project.read_message_policies"},
+	"project:test_message_policies":   {"project.test_message_policies"},
 
 	// Project System One instance allowlist (owner/admin rule applies on top).
 	"project:manage_system_one_instances": {"project.manage_system_one_instances"},

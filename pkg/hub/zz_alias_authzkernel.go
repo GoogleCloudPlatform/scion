@@ -83,6 +83,7 @@ const (
 	ActionStop                     = authzkernel.ActionStop
 	ActionStopAll                  = authzkernel.ActionStopAll
 	ActionSuspend                  = authzkernel.ActionSuspend
+	ActionTestMessagePolicies      = authzkernel.ActionTestMessagePolicies
 	ActionTrajectoryForceDelete    = authzkernel.ActionTrajectoryForceDelete
 	ActionTrajectoryRead           = authzkernel.ActionTrajectoryRead
 	ActionTunnel                   = authzkernel.ActionTunnel

@@ -78,6 +78,7 @@ var TestAdminPermissionPolicy = map[string]TestAdminPolicy{
 	"project.set_messaging_policy":    TestAdminPolicyAllow,
 	"project.manage_message_policies": TestAdminPolicyAllow,
 	"project.read_message_policies":   TestAdminPolicyAllow,
+	"project.test_message_policies":   TestAdminPolicyAllow,
 	// System One allowlist mutation controls external model egress consent
 	// (ptone/scion#8045 D1): deny, consistent with system_one_instance.* and
 	// the hub.system_one experiment. Still grantable at project scope
