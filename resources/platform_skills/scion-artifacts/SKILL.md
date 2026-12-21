@@ -288,6 +288,15 @@ publish, or attachment references.
   - `schemaVersion`: integer `1`.
   - `entry`: nonempty string matching the uploaded HTML entry path (for example
     `"index.html"`).
+  - `state` (optional): Hub-managed on-load state hydration schema with exact
+    members:
+    - `scope`: `"shared"` (one snapshot per artifact, readable by all authorized
+      viewers) or `"viewer"` (one snapshot per `(artifact, viewer)` isolated per
+      viewer; `viewer_id` is never exposed to the owning agent).
+    - `fields`: flat map of `1`–`64` required scalar fields (`boolean`,
+      `integer`, `enum`, or short `string` with `maxLength` in `1..120`;
+      control/format characters `\p{Cc}`/`\p{Cf}` are rejected; encoded snapshot
+      `<= 16 KiB`).
   - `actions`: array of `1`–`16` actions.
 - **Action fields (exact):**
   - `name`: unique ASCII identifier matching `^[A-Za-z][A-Za-z0-9_]{0,63}$`.
@@ -352,7 +361,9 @@ When a viewer invokes an action, the Hub delivers a request reference naming an
    (`scion artifact get scion://artifact/<artifact-id>@<seq>`) to compute your
    answer from the actual published content.
 4. **Respond ONLY through `scion artifact app respond`** with typed JSON on
-   stdin matching the action's declared output schema, or
+   stdin matching the action's declared output schema (plus an optional
+   `"state": {...}` object matching `state.fields` when updating Hub-managed
+   state atomically; `"state"` cannot be combined with `"error"`), or
    `{"error":"cannot_answer"}` (or `--error cannot_answer`) if you cannot answer
    safely:
 
@@ -361,6 +372,19 @@ scion artifact app respond <artifact-id> <request-id> <<'EOF'
 {"result":{"explanation":"Q4 actual (120 seats) exceeded plan (100 seats) by 20 seats."}}
 EOF
 ```
+
+For apps with `state.scope: "shared"`, you can also read or update shared state
+directly outside an action request:
+
+```bash
+scion artifact app state get <artifact-id> --format json
+printf '{"item_1_done":true,"filter":"all"}\n' | scion artifact app state set <artifact-id>
+```
+
+For `state.scope: "viewer"`, state can only be written atomically via
+`scion artifact app respond` with `"state"` alongside `"result"`. In the iframe,
+use `window.scionApp.onState(fn)` and `window.scionApp.getState()` to hydrate
+the UI on load and after updates.
 
 - **Do NOT** send app answers via `scion message` / chat replies, attachments,
   or shell interpolation. App requests and answers are private to the invoking

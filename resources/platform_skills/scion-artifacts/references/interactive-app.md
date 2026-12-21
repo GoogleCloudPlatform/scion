@@ -37,6 +37,12 @@ The bundled helper:
   - `window.scionApp.isReviewArmed()` — returns `true` while Review mode is
     armed for element selection (guard action click handlers with
     `window.scionApp.isReady() && !window.scionApp.isReviewArmed()`).
+  - `window.scionApp.getState()` — returns a shallow copy of the latest
+    Hub-managed state snapshot received from Scion chrome, or `null` before
+    state has arrived.
+  - `window.scionApp.onState(fn)` — subscribes `fn(state, revision)` to
+    Hub-managed state updates (invokes immediately if state has already arrived
+    and on every subsequent `state` message; returns an unsubscribe function).
   - `window.scionApp.propose(action, input)` — sends a `propose` message and
     returns a `Promise` resolving to
     `{ status: "accepted" | "declined" | "failed" | "completed", reason?: string }`
@@ -135,11 +141,12 @@ Only two message `type` values are accepted from the Frame:
 
 ### 5. Shell → Frame messages
 
-The Shell sends five `scion.app.v1` message `type` values:
+The Shell sends six `scion.app.v1` message `type` values:
 
 | `type` | `correlationId` | `payload` | Meaning |
 |---|---|---|---|
 | `setTheme` | `"shell:theme"` | `{"theme": "light" \| "dark", "tokens": { ... }}` | Sent whenever the host light/dark theme changes. |
+| `state` | `"shell:state"` | `{"revision": 3, "state": { ... }}` | Opt-in Hub-managed, schema-validated state snapshot pushed after `ready` + `/load` and whenever a newer `stateRevision` is loaded after action completion. Never carries private `result_json` prose. |
 | `accepted` | Matches `propose` | `{}` | Viewer confirmed the action in trusted Scion chrome. Contains no binding, request ID, or credentials. |
 | `declined` | Matches `propose` | `{"reason": "user_declined"}` | Viewer cancelled/declined the confirmation dialog (or another safe reason code). |
 | `failed` | Matches `propose` | `{"reason": "<stable_code>"}` | Validation, rate-limit, availability, or execution failure. Contains only a safe stable reason code — never raw agent errors or secrets. |

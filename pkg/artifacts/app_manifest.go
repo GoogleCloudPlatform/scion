@@ -32,19 +32,27 @@ import (
 
 // Interactive artifact app manifest and payload limits (ptone/scion#12159).
 const (
-	AppManifestFilename  = "scion-app.json"
-	AppSchemaVersionV1   = 1
-	AppActionModeTyped   = "typed"
-	MaxAppManifestBytes  = 64 * 1024
-	MaxAppPayloadBytes   = 16 * 1024
-	MaxAppActions        = 16
-	MaxAppFields         = 16
-	MaxAppLabelRunes     = 80
-	MaxAppStringLength   = 2000
-	MaxAppEnumValues     = 32
-	MaxAppEnumValueRunes = 80
-	MinAppIntValue       = -2147483647
-	MaxAppIntValue       = 2147483647
+	AppManifestFilename     = "scion-app.json"
+	AppSchemaVersionV1      = 1
+	AppActionModeTyped      = "typed"
+	MaxAppManifestBytes     = 64 * 1024
+	MaxAppPayloadBytes      = 16 * 1024
+	MaxAppActions           = 16
+	MaxAppFields            = 16
+	MaxAppStateFields       = 64
+	MaxAppLabelRunes        = 80
+	MaxAppStringLength      = 2000
+	MaxAppStateStringLength = 120
+	MaxAppEnumValues        = 32
+	MaxAppEnumValueRunes    = 80
+	MinAppIntValue          = -2147483647
+	MaxAppIntValue          = 2147483647
+)
+
+// App state scopes declared in scion-app.json state.scope (ptone/scion#12473).
+const (
+	AppStateScopeShared = "shared"
+	AppStateScopeViewer = "viewer"
 )
 
 var appIdentifierPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
@@ -78,11 +86,19 @@ type AppActionContract struct {
 	Output map[string]AppFieldSchema `json:"output"`
 }
 
+// AppStateContract describes an optional Hub-managed state snapshot schema
+// declared in scion-app.json (ptone/scion#12473).
+type AppStateContract struct {
+	Scope  string                    `json:"scope"`
+	Fields map[string]AppFieldSchema `json:"fields"`
+}
+
 // AppManifestContract is the normalized, validated v1 manifest stored on
 // artifact_app_versions.contract_json.
 type AppManifestContract struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Entry         string              `json:"entry"`
+	State         *AppStateContract   `json:"state,omitempty"`
 	Actions       []AppActionContract `json:"actions"`
 }
 
@@ -133,7 +149,7 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 	// Reject unknown root members.
 	for k := range root {
 		switch k {
-		case "schemaVersion", "entry", "actions":
+		case "schemaVersion", "entry", "state", "actions":
 		default:
 			return nil, "", "", fmt.Errorf("%w: unknown root member %q", ErrInvalidAppManifest, k)
 		}
@@ -190,9 +206,23 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 		actions = append(actions, act)
 	}
 
+	var stateContract *AppStateContract
+	if stateRaw, hasState := root["state"]; hasState {
+		stateObj, ok := stateRaw.(map[string]any)
+		if !ok {
+			return nil, "", "", fmt.Errorf("%w: state must be an object", ErrInvalidAppManifest)
+		}
+		sc, err := validateManifestState(stateObj)
+		if err != nil {
+			return nil, "", "", err
+		}
+		stateContract = sc
+	}
+
 	contract := &AppManifestContract{
 		SchemaVersion: AppSchemaVersionV1,
 		Entry:         entry,
+		State:         stateContract,
 		Actions:       actions,
 	}
 	contractBytes, err := json.Marshal(contract)
@@ -248,9 +278,39 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 	}, nil
 }
 
+func validateManifestState(obj map[string]any) (*AppStateContract, error) {
+	for k := range obj {
+		switch k {
+		case "scope", "fields":
+		default:
+			return nil, fmt.Errorf("%w: state has unknown member %q", ErrInvalidAppManifest, k)
+		}
+	}
+	scope, ok := obj["scope"].(string)
+	if !ok || (scope != AppStateScopeShared && scope != AppStateScopeViewer) {
+		return nil, fmt.Errorf("%w: state.scope must be %q or %q", ErrInvalidAppManifest, AppStateScopeShared, AppStateScopeViewer)
+	}
+	fieldsObj, ok := obj["fields"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: state.fields must be an object", ErrInvalidAppManifest)
+	}
+	fields, err := validateManifestFieldMapWithLimits(fieldsObj, "state.fields", 1, MaxAppStateFields, MaxAppStateStringLength)
+	if err != nil {
+		return nil, err
+	}
+	return &AppStateContract{
+		Scope:  scope,
+		Fields: fields,
+	}, nil
+}
+
 func validateManifestFieldMap(obj map[string]any, loc string, minFields int) (map[string]AppFieldSchema, error) {
-	if len(obj) < minFields || len(obj) > MaxAppFields {
-		return nil, fmt.Errorf("%w: %s must contain between %d and %d fields", ErrInvalidAppManifest, loc, minFields, MaxAppFields)
+	return validateManifestFieldMapWithLimits(obj, loc, minFields, MaxAppFields, MaxAppStringLength)
+}
+
+func validateManifestFieldMapWithLimits(obj map[string]any, loc string, minFields, maxFields, maxStringLen int) (map[string]AppFieldSchema, error) {
+	if len(obj) < minFields || len(obj) > maxFields {
+		return nil, fmt.Errorf("%w: %s must contain between %d and %d fields", ErrInvalidAppManifest, loc, minFields, maxFields)
 	}
 	out := make(map[string]AppFieldSchema, len(obj))
 	for k, v := range obj {
@@ -261,7 +321,7 @@ func validateManifestFieldMap(obj map[string]any, loc string, minFields int) (ma
 		if !ok {
 			return nil, fmt.Errorf("%w: %s.%s must be an object", ErrInvalidAppManifest, loc, k)
 		}
-		schema, err := validateManifestFieldSchema(fieldObj, fmt.Sprintf("%s.%s", loc, k))
+		schema, err := validateManifestFieldSchemaWithMaxString(fieldObj, fmt.Sprintf("%s.%s", loc, k), maxStringLen)
 		if err != nil {
 			return nil, err
 		}
@@ -270,7 +330,7 @@ func validateManifestFieldMap(obj map[string]any, loc string, minFields int) (ma
 	return out, nil
 }
 
-func validateManifestFieldSchema(obj map[string]any, loc string) (AppFieldSchema, error) {
+func validateManifestFieldSchemaWithMaxString(obj map[string]any, loc string, maxStringLen int) (AppFieldSchema, error) {
 	_, hasType := obj["type"]
 	_, hasEnum := obj["enum"]
 	if hasType && hasEnum {
@@ -322,8 +382,8 @@ func validateManifestFieldSchema(obj map[string]any, loc string) (AppFieldSchema
 			return AppFieldSchema{}, fmt.Errorf("%w: %s.maxLength is required for string fields", ErrInvalidAppManifest, loc)
 		}
 		ml, err := strictJSONInt64(mlRaw)
-		if err != nil || ml < 1 || ml > MaxAppStringLength {
-			return AppFieldSchema{}, fmt.Errorf("%w: %s.maxLength must be an integer in 1..%d", ErrInvalidAppManifest, loc, MaxAppStringLength)
+		if err != nil || ml < 1 || ml > int64(maxStringLen) {
+			return AppFieldSchema{}, fmt.Errorf("%w: %s.maxLength must be an integer in 1..%d", ErrInvalidAppManifest, loc, maxStringLen)
 		}
 		return AppFieldSchema{Kind: AppFieldKindString, Type: "string", MaxLength: int(ml)}, nil
 
@@ -479,6 +539,130 @@ func ValidateAppPayloadMap(obj map[string]any, schema map[string]AppFieldSchema)
 	return canonical, validated, nil
 }
 
+// ValidateAppStatePayload validates raw JSON state snapshot bytes against a
+// declared state.fields schema. In addition to ValidateAppPayload rules, it
+// enforces SEC-12473-1: string values must be <= field.MaxLength (capped at
+// MaxAppStateStringLength = 120) and must contain no Unicode control (\p{Cc})
+// or format/BiDi (\p{Cf}) runes.
+func ValidateAppStatePayload(raw []byte, schema map[string]AppFieldSchema) (string, map[string]any, error) {
+	if len(raw) == 0 {
+		return "", nil, fmt.Errorf("%w: state payload is empty", ErrInvalidAppPayload)
+	}
+	if len(raw) > MaxAppPayloadBytes {
+		return "", nil, fmt.Errorf("%w: state payload exceeds %d bytes", ErrAppPayloadTooLarge, MaxAppPayloadBytes)
+	}
+	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+		return "", nil, fmt.Errorf("%w: state payload must be valid UTF-8 without NUL bytes", ErrInvalidAppPayload)
+	}
+	obj, err := decodeStrictJSONObject(raw)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrInvalidAppPayload, err)
+	}
+	return ValidateAppStatePayloadMap(obj, schema)
+}
+
+// ValidateAppStatePayloadMap validates an already-parsed flat state map
+// against a declared state.fields schema, enforcing SEC-12473-1 control/format
+// rune rejection on string fields and returning canonical sorted-key JSON.
+func ValidateAppStatePayloadMap(obj map[string]any, schema map[string]AppFieldSchema) (string, map[string]any, error) {
+	if len(schema) == 0 {
+		return "", nil, fmt.Errorf("%w: state schema has no fields", ErrInvalidAppPayload)
+	}
+	for k := range obj {
+		if _, ok := schema[k]; !ok {
+			return "", nil, fmt.Errorf("%w: unknown state field %q", ErrInvalidAppPayload, k)
+		}
+	}
+	validated := make(map[string]any, len(schema))
+	for k, field := range schema {
+		v, ok := obj[k]
+		if !ok || v == nil {
+			return "", nil, fmt.Errorf("%w: missing required state field %q", ErrInvalidAppPayload, k)
+		}
+		switch field.Kind {
+		case AppFieldKindString:
+			s, ok := v.(string)
+			if !ok {
+				return "", nil, fmt.Errorf("%w: state field %q must be a string", ErrInvalidAppPayload, k)
+			}
+			maxLen := field.MaxLength
+			if maxLen <= 0 || maxLen > MaxAppStateStringLength {
+				maxLen = MaxAppStateStringLength
+			}
+			if !isValidStateString(s, maxLen) {
+				return "", nil, fmt.Errorf("%w: state field %q must be valid plain UTF-8 of at most %d scalars with no control or format characters", ErrInvalidAppPayload, k, maxLen)
+			}
+			validated[k] = s
+
+		case AppFieldKindBoolean:
+			b, ok := v.(bool)
+			if !ok {
+				return "", nil, fmt.Errorf("%w: state field %q must be a boolean", ErrInvalidAppPayload, k)
+			}
+			validated[k] = b
+
+		case AppFieldKindInteger:
+			n, err := strictJSONInt64(v)
+			if err != nil {
+				return "", nil, fmt.Errorf("%w: state field %q must be an integer", ErrInvalidAppPayload, k)
+			}
+			if field.Minimum != nil && n < *field.Minimum {
+				return "", nil, fmt.Errorf("%w: state field %q is below minimum %d", ErrInvalidAppPayload, k, *field.Minimum)
+			}
+			if field.Maximum != nil && n > *field.Maximum {
+				return "", nil, fmt.Errorf("%w: state field %q exceeds maximum %d", ErrInvalidAppPayload, k, *field.Maximum)
+			}
+			validated[k] = n
+
+		case AppFieldKindEnum:
+			s, ok := v.(string)
+			if !ok {
+				return "", nil, fmt.Errorf("%w: state field %q must be a string", ErrInvalidAppPayload, k)
+			}
+			matched := false
+			for _, allowed := range field.Enum {
+				if s == allowed {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return "", nil, fmt.Errorf("%w: state field %q value %q is not in enum", ErrInvalidAppPayload, k, s)
+			}
+			validated[k] = s
+
+		default:
+			return "", nil, fmt.Errorf("%w: unsupported schema kind %q for state field %q", ErrInvalidAppPayload, field.Kind, k)
+		}
+	}
+
+	canonical, err := marshalCanonicalFlatMap(validated)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode canonical state payload: %w", err)
+	}
+	if len(canonical) > MaxAppPayloadBytes {
+		return "", nil, fmt.Errorf("%w: canonical state payload exceeds %d bytes", ErrAppPayloadTooLarge, MaxAppPayloadBytes)
+	}
+	return canonical, validated, nil
+}
+
+func isValidStateString(s string, maxRunes int) bool {
+	if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
+		return false
+	}
+	count := 0
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+		count++
+		if count > maxRunes {
+			return false
+		}
+	}
+	return true
+}
+
 // ComputeAppIntentDigest computes the deterministic SHA-256 hex digest of an
 // invocation intent covering versionID, targetAgentID, manifestDigest, action,
 // and canonicalInputJSON (excluding binding and mountId).
@@ -502,15 +686,20 @@ func ComputeAppIntentDigest(versionID, targetAgentID, manifestDigest, action, ca
 }
 
 // ComputeAppResponseDigest computes a deterministic SHA-256 hex digest of a
-// terminal agent response (either canonicalResultJSON or errorCode).
-func ComputeAppResponseDigest(canonicalResultJSON, errorCode string) string {
+// terminal agent response (canonicalResultJSON or errorCode, plus optional
+// canonicalStateJSON per SEC-12473-3).
+func ComputeAppResponseDigest(canonicalResultJSON, errorCode, canonicalStateJSON string) string {
 	type responsePayload struct {
 		Error  string          `json:"error,omitempty"`
 		Result json.RawMessage `json:"result,omitempty"`
+		State  json.RawMessage `json:"state,omitempty"`
 	}
 	p := responsePayload{Error: errorCode}
 	if canonicalResultJSON != "" {
 		p.Result = json.RawMessage(canonicalResultJSON)
+	}
+	if canonicalStateJSON != "" {
+		p.State = json.RawMessage(canonicalStateJSON)
 	}
 	b, _ := json.Marshal(p)
 	sum := sha256.Sum256(b)

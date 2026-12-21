@@ -257,6 +257,9 @@ var agentAllowed = map[string]bool{
 	"artifact.app.handler.set":   true,
 	"artifact.app.handler.list":  true,
 	"artifact.app.handler.clear": true,
+	"artifact.app.state":         true,
+	"artifact.app.state.get":     true,
+	"artifact.app.state.set":     true,
 	// artifact share, artifact grants, artifact transfer and artifact delete
 	// are human-only and deliberately absent (ptone/scion#4529, ptone/scion#4579,
 	// ptone/scion#9337): agents may not share, transfer or delete artifacts, or

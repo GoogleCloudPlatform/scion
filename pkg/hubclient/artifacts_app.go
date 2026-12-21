@@ -42,10 +42,21 @@ type ArtifactAppRequest struct {
 
 // ArtifactAppRespondRequest is the JSON body of
 // POST /api/v1/artifacts/{id}/app/requests/{requestId}/response.
-// Exactly one of Result or Error must be set.
+// Exactly one of Result or Error must be set; State is optional alongside Result.
 type ArtifactAppRespondRequest struct {
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	State  json.RawMessage `json:"state,omitempty"`
+}
+
+// ArtifactAppState mirrors GET/PUT /api/v1/artifacts/{id}/app/state
+// (ptone/scion#12473).
+type ArtifactAppState struct {
+	Seq       int             `json:"seq"`
+	Scope     string          `json:"scope"`
+	State     json.RawMessage `json:"state,omitempty"`
+	Revision  int             `json:"revision"`
+	UpdatedAt string          `json:"updatedAt,omitempty"`
 }
 
 // ArtifactAppRespondReceipt mirrors the Hub's response to RespondAppRequest.
@@ -150,4 +161,26 @@ func (s *artifactService) DeleteAppHandler(ctx context.Context, id, action strin
 		return nil, err
 	}
 	return apiclient.DecodeRequired[DeleteAppHandlerResponse](resp)
+}
+
+// GetAppState implements ArtifactService: reads the current shared app state
+// snapshot via GET /api/v1/artifacts/{id}/app/state.
+func (s *artifactService) GetAppState(ctx context.Context, id string) (*ArtifactAppState, error) {
+	p := artifactPath(id) + "/app/state"
+	resp, err := s.c.get(ctx, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ArtifactAppState](resp)
+}
+
+// PutAppState implements ArtifactService: writes the shared app state snapshot
+// via PUT /api/v1/artifacts/{id}/app/state.
+func (s *artifactService) PutAppState(ctx context.Context, id string, stateJSON json.RawMessage) (*ArtifactAppState, error) {
+	p := artifactPath(id) + "/app/state"
+	resp, err := s.c.put(ctx, p, stateJSON, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ArtifactAppState](resp)
 }

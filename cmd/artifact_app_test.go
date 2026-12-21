@@ -54,11 +54,14 @@ type stubAppArtifactService struct {
 	listHandlersErr   error
 	deleteHandlerResp *hubclient.DeleteAppHandlerResponse
 	deleteHandlerErr  error
+	stateResp         *hubclient.ArtifactAppState
+	stateErr          error
 	gotArtifactID     string
 	gotRequestID      string
 	gotRespondReq     *hubclient.ArtifactAppRespondRequest
 	gotSetHandlerReq  *hubclient.SetAppHandlerRequest
 	gotDeleteAction   string
+	gotPutState       json.RawMessage
 }
 
 func (s *stubAppArtifactService) GetAppRequest(_ context.Context, id, requestID string) (*hubclient.ArtifactAppRequest, error) {
@@ -89,6 +92,17 @@ func (s *stubAppArtifactService) DeleteAppHandler(_ context.Context, id, action 
 	s.gotArtifactID = id
 	s.gotDeleteAction = action
 	return s.deleteHandlerResp, s.deleteHandlerErr
+}
+
+func (s *stubAppArtifactService) GetAppState(_ context.Context, id string) (*hubclient.ArtifactAppState, error) {
+	s.gotArtifactID = id
+	return s.stateResp, s.stateErr
+}
+
+func (s *stubAppArtifactService) PutAppState(_ context.Context, id string, stateJSON json.RawMessage) (*hubclient.ArtifactAppState, error) {
+	s.gotArtifactID = id
+	s.gotPutState = stateJSON
+	return s.stateResp, s.stateErr
 }
 
 func writeTestAppBundle(t *testing.T) string {
@@ -622,6 +636,9 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	assert.True(t, agentAllowed["artifact.app.handler.set"])
 	assert.True(t, agentAllowed["artifact.app.handler.list"])
 	assert.True(t, agentAllowed["artifact.app.handler.clear"])
+	assert.True(t, agentAllowed["artifact.app.state"])
+	assert.True(t, agentAllowed["artifact.app.state.get"])
+	assert.True(t, agentAllowed["artifact.app.state.set"])
 
 	// Approved windowsAllowed omission (container-only agent commands).
 	assert.False(t, windowsAllowed["artifact.app"])
@@ -631,6 +648,9 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	assert.False(t, windowsAllowed["artifact.app.handler.set"])
 	assert.False(t, windowsAllowed["artifact.app.handler.list"])
 	assert.False(t, windowsAllowed["artifact.app.handler.clear"])
+	assert.False(t, windowsAllowed["artifact.app.state"])
+	assert.False(t, windowsAllowed["artifact.app.state.get"])
+	assert.False(t, windowsAllowed["artifact.app.state.set"])
 
 	// Registered on rootCmd.
 	for _, path := range [][]string{
@@ -641,6 +661,9 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 		{"artifact", "app", "handler", "set"},
 		{"artifact", "app", "handler", "list"},
 		{"artifact", "app", "handler", "clear"},
+		{"artifact", "app", "state"},
+		{"artifact", "app", "state", "get"},
+		{"artifact", "app", "state", "set"},
 	} {
 		cmd, _, err := rootCmd.Find(path)
 		require.NoError(t, err, "path %v should be registered", path)
@@ -681,4 +704,43 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	assert.True(t, app.Hidden)
 	assert.True(t, appGet.Hidden)
 	assert.True(t, appRespond.Hidden)
+}
+
+func TestArtifactAppStateCLI(t *testing.T) {
+	t.Run("respond accepts optional state with result and rejects state with error", func(t *testing.T) {
+		body, err := parseAppRespondBody(strings.NewReader(`{"result":{"ok":true},"state":{"done":true,"title":"Ship"}}`), "")
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"ok":true}`, string(body.Result))
+		assert.JSONEq(t, `{"done":true,"title":"Ship"}`, string(body.State))
+
+		_, err = parseAppRespondBody(strings.NewReader(`{"error":"cannot_answer","state":{"done":true}}`), "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `"state" cannot be combined with "error"`)
+	})
+
+	t.Run("state get and set", func(t *testing.T) {
+		svc := &stubAppArtifactService{
+			stateResp: &hubclient.ArtifactAppState{
+				Seq:       1,
+				Scope:     "shared",
+				State:     json.RawMessage(`{"done":true}`),
+				Revision:  2,
+				UpdatedAt: "2026-12-21T23:00:00Z",
+			},
+		}
+		var out bytes.Buffer
+		require.NoError(t, getArtifactAppState(context.Background(), svc, &out, testAppArtifactID, true))
+		assert.Equal(t, testAppArtifactID, svc.gotArtifactID)
+		assert.Contains(t, out.String(), `"revision": 2`)
+
+		out.Reset()
+		require.NoError(t, setArtifactAppState(context.Background(), svc, strings.NewReader(`{"done":false}`), &out, testAppArtifactID, false))
+		assert.JSONEq(t, `{"done":false}`, string(svc.gotPutState))
+		assert.Contains(t, out.String(), "Scope:     shared")
+		assert.Contains(t, out.String(), "Revision:  2")
+
+		// Reject non-object state stdin.
+		err := setArtifactAppState(context.Background(), svc, strings.NewReader(`["not-an-object"]`), &out, testAppArtifactID, false)
+		require.Error(t, err)
+	})
 }

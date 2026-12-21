@@ -222,7 +222,7 @@ func TestDispatcher_RacingFetchResponseAndPolicyDenial(t *testing.T) {
 			if _, err := st.FetchAppRequestForOwner(ctx, ref.ArtifactID, ref.RequestID, ref.AgentID, now); err != nil {
 				t.Errorf("racing fetch: %v", err)
 			}
-			digest := artifacts.ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "")
+			digest := artifacts.ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "", "")
 			if _, _, err := st.RespondAppRequest(ctx, ref.ArtifactID, ref.RequestID, ref.AgentID, `{"explanation":"20 seats"}`, "", digest, now); err != nil {
 				t.Errorf("racing respond: %v", err)
 			}

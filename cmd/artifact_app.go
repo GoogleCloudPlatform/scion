@@ -30,7 +30,10 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const maxAppRespondStdinBytes = artifacts.MaxAppPayloadBytes + 4*1024
+const (
+	maxAppRespondStdinBytes = 2*artifacts.MaxAppPayloadBytes + 4*1024
+	maxAppStateStdinBytes   = artifacts.MaxAppPayloadBytes + 4*1024
+)
 
 var (
 	artifactAppRespondError   string
@@ -50,7 +53,9 @@ Commands:
   scion artifact app respond <artifact-id> <request-id> [--error cannot_answer]
   scion artifact app handler set <artifact-id> [--action <name>|*] [--timeout 30] [--workdir ~] -- <cmd> [args...]
   scion artifact app handler list <artifact-id>
-  scion artifact app handler clear <artifact-id> [--action <name>|*]`,
+  scion artifact app handler clear <artifact-id> [--action <name>|*]
+  scion artifact app state get <artifact-id>
+  scion artifact app state set <artifact-id>`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 || args[0] == "help" {
 			return pflag.ErrHelp
@@ -91,14 +96,16 @@ var artifactAppRespondCmd = &cobra.Command{
 	Short: "Respond to an interactive artifact app request",
 	Long: `Submit a typed response or bounded error for an active interactive artifact app request.
 
-Reads a JSON object from stdin containing either {"result": {...}} matching the
-action's declared output schema or {"error": "cannot_answer"}, and posts it to
-POST /api/v1/artifacts/<artifact-id>/app/requests/<request-id>/response.
+Reads a JSON object from stdin containing either {"result": {...}} (with optional
+"state": {...} matching the app's declared state schema) or {"error": "cannot_answer"},
+and posts it to POST /api/v1/artifacts/<artifact-id>/app/requests/<request-id>/response.
 
 Pass --error cannot_answer to submit the bounded error without providing stdin.
 
 Examples:
   printf '{"result":{"explanation":"Q4 actual (120 seats) exceeded plan (100 seats) by 20 seats."}}\n' | \
+    scion artifact app respond 5f1c2d3e-... 9a8b7c6d-...
+  printf '{"result":{"summary":"Marked item 1 done."},"state":{"item_1_done":true}}\n' | \
     scion artifact app respond 5f1c2d3e-... 9a8b7c6d-...
   scion artifact app respond 5f1c2d3e-... 9a8b7c6d-... --error cannot_answer`,
 	Args: cobra.ExactArgs(2),
@@ -213,6 +220,69 @@ Removing a handler returns routing for that action to normal LLM delivery.`,
 	},
 }
 
+var artifactAppStateCmd = &cobra.Command{
+	Use:   "state",
+	Short: "Read or update shared interactive artifact app state",
+	Long: `Read or update the Hub-managed shared state snapshot for an interactive artifact app.
+
+Commands:
+  scion artifact app state get <artifact-id>
+  scion artifact app state set <artifact-id>`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 || args[0] == "help" {
+			return pflag.ErrHelp
+		}
+		return cobra.NoArgs(cmd, args)
+	},
+	Run: func(cmd *cobra.Command, args []string) {},
+}
+
+var artifactAppStateGetCmd = &cobra.Command{
+	Use:   "get <artifact-id>",
+	Short: "Read the current shared app state snapshot",
+	Long: `Read the current shared state snapshot for an opted-in interactive artifact app.
+
+Calls GET /api/v1/artifacts/<artifact-id>/app/state.
+Only the owning agent may read shared state; viewer-scoped apps return 409.
+
+Example:
+  scion artifact app state get 5f1c2d3e-... --format json`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		_, client, _, err := requireArtifactHubClient()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+		defer cancel()
+		return getArtifactAppState(ctx, client.Artifacts(), cmd.OutOrStdout(), args[0], isJSONOutput())
+	},
+}
+
+var artifactAppStateSetCmd = &cobra.Command{
+	Use:   "set <artifact-id>",
+	Short: "Write the shared app state snapshot from stdin",
+	Long: `Write the shared state snapshot for an opted-in interactive artifact app.
+
+Reads a flat JSON object matching the app's declared state.fields schema from
+stdin and posts it to PUT /api/v1/artifacts/<artifact-id>/app/state.
+Only the owning agent may write shared state; viewer-scoped apps must update
+state atomically via "scion artifact app respond".
+
+Example:
+  printf '{"item_1_done":true,"filter":"all"}\n' | scion artifact app state set 5f1c2d3e-...`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		_, client, _, err := requireArtifactHubClient()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+		defer cancel()
+		return setArtifactAppState(ctx, client.Artifacts(), cmd.InOrStdin(), cmd.OutOrStdout(), args[0], isJSONOutput())
+	},
+}
+
 func init() {
 	artifactAppRespondCmd.Flags().StringVar(&artifactAppRespondError, "error", "", `Submit a bounded error code without stdin (only "cannot_answer" is valid)`)
 	artifactAppHandlerSetCmd.Flags().StringVar(&artifactAppHandlerAction, "action", artifacts.AppHandlerWildcardAction, `Declared action name to handle, or "*" for default handler`)
@@ -220,7 +290,8 @@ func init() {
 	artifactAppHandlerSetCmd.Flags().IntVar(&artifactAppHandlerTimeout, "timeout", artifacts.DefaultAppHandlerTimeoutS, `Handler execution timeout in seconds (1-60)`)
 	artifactAppHandlerClearCmd.Flags().StringVar(&artifactAppHandlerAction, "action", artifacts.AppHandlerWildcardAction, `Action handler to clear, or "*"`)
 	artifactAppHandlerCmd.AddCommand(artifactAppHandlerSetCmd, artifactAppHandlerListCmd, artifactAppHandlerClearCmd)
-	artifactAppCmd.AddCommand(artifactAppGetCmd, artifactAppRespondCmd, artifactAppHandlerCmd)
+	artifactAppStateCmd.AddCommand(artifactAppStateGetCmd, artifactAppStateSetCmd)
+	artifactAppCmd.AddCommand(artifactAppGetCmd, artifactAppRespondCmd, artifactAppHandlerCmd, artifactAppStateCmd)
 	artifactCmd.AddCommand(artifactAppCmd)
 }
 
@@ -440,6 +511,7 @@ func parseAppRespondBody(in io.Reader, errFlag string) (*hubclient.ArtifactAppRe
 	var parsed struct {
 		Result json.RawMessage `json:"result"`
 		Error  *string         `json:"error"`
+		State  json.RawMessage `json:"state"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
@@ -451,21 +523,112 @@ func parseAppRespondBody(in io.Reader, errFlag string) (*hubclient.ArtifactAppRe
 	}
 
 	resultBytes := bytes.TrimSpace(parsed.Result)
+	stateBytes := bytes.TrimSpace(parsed.State)
 	hasResult := len(resultBytes) > 0
 	hasError := parsed.Error != nil
+	hasState := len(stateBytes) > 0
 	if hasResult == hasError {
 		return nil, errors.New(`response JSON must provide exactly one of "result" or "error"`)
+	}
+	if hasState && hasError {
+		return nil, errors.New(`"state" cannot be combined with "error"`)
 	}
 	if hasResult {
 		if resultBytes[0] != '{' {
 			return nil, errors.New(`"result" must be a JSON object`)
 		}
-		return &hubclient.ArtifactAppRespondRequest{Result: resultBytes}, nil
+		req := &hubclient.ArtifactAppRespondRequest{Result: resultBytes}
+		if hasState {
+			if stateBytes[0] != '{' {
+				return nil, errors.New(`"state" must be a JSON object`)
+			}
+			req.State = stateBytes
+		}
+		return req, nil
 	}
 	if *parsed.Error != artifacts.AppErrorCannotAnswer {
 		return nil, fmt.Errorf(`"error" must be %q`, artifacts.AppErrorCannotAnswer)
 	}
 	return &hubclient.ArtifactAppRespondRequest{Error: *parsed.Error}, nil
+}
+
+func getArtifactAppState(ctx context.Context, svc hubclient.ArtifactService, out io.Writer, artifactArg string, asJSON bool) error {
+	artifactID, err := parseArtifactAppArtifactID(artifactArg)
+	if err != nil {
+		return err
+	}
+	st, err := svc.GetAppState(ctx, artifactID)
+	if err != nil {
+		return fmt.Errorf("get app state: %w%s", err, artifactErrorHint(err, false))
+	}
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(st)
+	}
+	_, _ = fmt.Fprintf(out, "Artifact:  %s\n", artifacts.FormatRef(artifactID, st.Seq))
+	_, _ = fmt.Fprintf(out, "Scope:     %s\n", st.Scope)
+	_, _ = fmt.Fprintf(out, "Revision:  %d\n", st.Revision)
+	if st.UpdatedAt != "" {
+		_, _ = fmt.Fprintf(out, "Updated:   %s\n", st.UpdatedAt)
+	}
+	if len(bytes.TrimSpace(st.State)) > 0 {
+		_, _ = fmt.Fprintf(out, "State:     %s\n", compactAppJSON(st.State))
+	}
+	return nil
+}
+
+func setArtifactAppState(ctx context.Context, svc hubclient.ArtifactService, in io.Reader, out io.Writer, artifactArg string, asJSON bool) error {
+	artifactID, err := parseArtifactAppArtifactID(artifactArg)
+	if err != nil {
+		return err
+	}
+	stateBytes, err := parseAppStateBody(in)
+	if err != nil {
+		return err
+	}
+	st, err := svc.PutAppState(ctx, artifactID, stateBytes)
+	if err != nil {
+		return fmt.Errorf("set app state: %w%s", err, artifactErrorHint(err, false))
+	}
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(st)
+	}
+	_, _ = fmt.Fprintf(out, "Artifact:  %s\n", artifacts.FormatRef(artifactID, st.Seq))
+	_, _ = fmt.Fprintf(out, "Scope:     %s\n", st.Scope)
+	_, _ = fmt.Fprintf(out, "Revision:  %d\n", st.Revision)
+	if st.UpdatedAt != "" {
+		_, _ = fmt.Fprintf(out, "Updated:   %s\n", st.UpdatedAt)
+	}
+	if len(bytes.TrimSpace(st.State)) > 0 {
+		_, _ = fmt.Fprintf(out, "State:     %s\n", compactAppJSON(st.State))
+	}
+	return nil
+}
+
+func parseAppStateBody(in io.Reader) (json.RawMessage, error) {
+	if in == nil {
+		return nil, errors.New(`state JSON object required on stdin (e.g. '{"item_1_done":true}')`)
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, maxAppStateStdinBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read state JSON from stdin: %w", err)
+	}
+	if len(raw) > maxAppStateStdinBytes {
+		return nil, fmt.Errorf("state JSON exceeds maximum size of %d bytes", maxAppStateStdinBytes)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, errors.New(`state JSON object required on stdin (e.g. '{"item_1_done":true}')`)
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errors.New("state JSON must be a valid JSON object")
+	}
+	return json.RawMessage(trimmed), nil
 }
 
 func compactAppJSON(raw json.RawMessage) string {

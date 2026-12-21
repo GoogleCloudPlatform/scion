@@ -215,9 +215,42 @@
     }
   }
 
+  function cloneShallowState(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    var copy = {};
+    var keys = Object.keys(obj);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      copy[k] = obj[k];
+    }
+    return copy;
+  }
+
+  var latestState = null;
+  var latestStateRevision = 0;
+  var stateListeners = [];
+
   function handleAppMessage(msg) {
     if (msg.type === "setTheme" && msg.payload && typeof msg.payload === "object") {
       applyTheme(msg.payload.theme, msg.payload.tokens);
+      return;
+    }
+    if (msg.type === "state" && msg.payload && typeof msg.payload === "object") {
+      var st = cloneShallowState(msg.payload.state);
+      var rev = typeof msg.payload.revision === "number" ? msg.payload.revision : 0;
+      if (st !== null) {
+        latestState = st;
+        latestStateRevision = rev;
+        var listeners = stateListeners.slice();
+        for (var i = 0; i < listeners.length; i++) {
+          try {
+            listeners[i](cloneShallowState(latestState), latestStateRevision);
+          } catch (_err) {
+            // ignore listener errors
+          }
+        }
+      }
       return;
     }
     var corr = typeof msg.correlationId === "string" ? msg.correlationId : "";
@@ -385,6 +418,8 @@
     reviewEnabled = false;
     reviewArmed = false;
     pendingProposals = {};
+    latestState = null;
+    latestStateRevision = 0;
 
     applyTheme(data.theme, data.tokens);
 
@@ -431,6 +466,26 @@
     },
     isReviewArmed: function () {
       return Boolean(reviewEnabled && reviewArmed);
+    },
+    getState: function () {
+      return cloneShallowState(latestState);
+    },
+    onState: function (fn) {
+      if (typeof fn !== "function") {
+        return function () {};
+      }
+      stateListeners.push(fn);
+      if (latestState !== null) {
+        try {
+          fn(cloneShallowState(latestState), latestStateRevision);
+        } catch (_err) {
+          // ignore listener errors
+        }
+      }
+      return function () {
+        var idx = stateListeners.indexOf(fn);
+        if (idx !== -1) stateListeners.splice(idx, 1);
+      };
     },
     propose: function (action, input) {
       if (!activePort || !readySent) {

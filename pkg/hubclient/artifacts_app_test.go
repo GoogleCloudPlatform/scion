@@ -148,6 +148,48 @@ func TestArtifactService_RespondAppRequest(t *testing.T) {
 	require.True(t, errors.As(err, &apiErr))
 	assert.Equal(t, http.StatusConflict, apiErr.StatusCode)
 	assert.Equal(t, "conflict", apiErr.Code)
+
+	_, err = c.Artifacts().RespondAppRequest(context.Background(), "art-1", "req-1", &ArtifactAppRespondRequest{
+		Result: json.RawMessage(`{"explanation":"20 seats"}`),
+		State:  json.RawMessage(`{"done":true}`),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"result":{"explanation":"20 seats"},"state":{"done":true}}`, gotBody)
+}
+
+func TestArtifactService_AppState(t *testing.T) {
+	var gotMethod, gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"seq":1,"scope":"shared","state":{"done":true},"revision":2,"updatedAt":"2026-12-21T23:00:00Z"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"seq":1,"scope":"shared","state":{"done":false},"revision":3,"updatedAt":"2026-12-21T23:01:00Z"}`)
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	st, err := c.Artifacts().GetAppState(context.Background(), "art-1")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodGet, gotMethod)
+	assert.Equal(t, "/api/v1/artifacts/art-1/app/state", gotPath)
+	assert.Equal(t, "shared", st.Scope)
+	assert.Equal(t, 2, st.Revision)
+	assert.JSONEq(t, `{"done":true}`, string(st.State))
+
+	st, err = c.Artifacts().PutAppState(context.Background(), "art-1", json.RawMessage(`{"done":false}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, gotMethod)
+	assert.Equal(t, "/api/v1/artifacts/art-1/app/state", gotPath)
+	assert.JSONEq(t, `{"done":false}`, gotBody)
+	assert.Equal(t, 3, st.Revision)
 }
 
 func TestArtifactService_AppHandlers(t *testing.T) {
