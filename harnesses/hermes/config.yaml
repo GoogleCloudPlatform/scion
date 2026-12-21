@@ -46,6 +46,7 @@ delivery:
 instructions_file: AGENTS.md
 system_prompt_mode: prepend_to_instructions
 
+model: auto
 model_aliases:
   small: google/gemini-3.5-flash
   medium: anthropic/claude-sonnet-4

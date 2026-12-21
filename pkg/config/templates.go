@@ -1294,8 +1294,9 @@ func ValidateTemplatePreflightBytes(name string, data []byte) ([]ValidationError
 	return ValidateTemplateConfigPreflight(cfg), nil
 }
 
-// KnownModelAliases is the canonical set of recognized model size aliases.
+// KnownModelAliases is the canonical set of recognized model aliases.
 var KnownModelAliases = map[string]bool{
+	"auto":        true,
 	"small":       true,
 	"medium":      true,
 	"large":       true,
@@ -1317,7 +1318,7 @@ func WarnDeprecatedTemplateFields(cfg *api.ScionConfig) []string {
 		warnings = append(warnings, "template sets 'auth_selectedType' which is harness-specific; move it to your harness-config's config.yaml instead")
 	}
 	if cfg.Model != "" && !KnownModelAliases[NormalizeModelAlias(cfg.Model)] {
-		warnings = append(warnings, fmt.Sprintf("template sets 'model' to a concrete model name %q; consider using a size alias (small, medium, large, extra-large) for portability across harnesses", cfg.Model))
+		warnings = append(warnings, fmt.Sprintf("template sets 'model' to a concrete model name %q; consider using a model alias (auto, small, medium, large, extra-large) for portability across harnesses", cfg.Model))
 	}
 	return warnings
 }
@@ -1340,8 +1341,8 @@ func NormalizeModelAlias(model string) string {
 	return model
 }
 
-// ModelSizeAlias returns the canonical size alias (small, medium, large or
-// extra-large) that model names, accepting the short forms s, m, l and xl
+// ModelSizeAlias returns the canonical model alias (auto, small, medium, large
+// or extra-large) that model names, accepting the short forms s, m, l and xl
 // in any case. It returns "" for an empty model or a concrete model ID.
 // It recognizes exactly the values ResolveModelAlias treats as aliases.
 func ModelSizeAlias(model string) string {
@@ -1358,11 +1359,74 @@ type ResolvedModelAlias struct {
 	ThinkingLevel *int   // nil when the alias declares no level or input is concrete
 }
 
-// ResolveModelAlias resolves a model size alias to a concrete model name
+// ModelAliasTable pairs a model_aliases map with its matching
+// model_alias_thinking_levels map from the same source tier (e.g. a stored or
+// on-disk harness config, or the harness's built-in defaults).
+type ModelAliasTable struct {
+	Aliases map[string]string
+	Levels  map[string]int
+}
+
+// ResolveModelAliasWithLevelFromTables resolves model across ordered candidate
+// alias tables (highest precedence first). For "auto", explicit "auto" keys
+// are checked across every candidate table before falling back to "medium"
+// (again in table precedence order), so a stale or partial override table that
+// lacks an "auto" entry does not pre-empt a built-in native "auto" mapping.
+// Each resolved model's thinking level is always drawn from the same table
+// that resolved the model.
+func ResolveModelAliasWithLevelFromTables(model string, tables ...ModelAliasTable) ResolvedModelAlias {
+	if model == "" {
+		return ResolvedModelAlias{Model: model}
+	}
+	normalized := NormalizeModelAlias(model)
+	if !KnownModelAliases[normalized] {
+		return ResolvedModelAlias{Model: model}
+	}
+	// Pass 1: explicit key match across all tables in precedence order.
+	for _, tbl := range tables {
+		if concrete, ok := tbl.Aliases[normalized]; ok {
+			res := ResolvedModelAlias{Model: concrete}
+			if lvl, ok := tbl.Levels[normalized]; ok {
+				v := lvl
+				res.ThinkingLevel = &v
+			}
+			return res
+		}
+	}
+	// Pass 2: last-resort auto -> medium fallback across tables in precedence order.
+	if normalized == "auto" {
+		for _, tbl := range tables {
+			if concrete, ok := tbl.Aliases["medium"]; ok {
+				res := ResolvedModelAlias{Model: concrete}
+				if lvl, ok := tbl.Levels["auto"]; ok {
+					v := lvl
+					res.ThinkingLevel = &v
+				} else if lvl, ok := tbl.Levels["medium"]; ok {
+					v := lvl
+					res.ThinkingLevel = &v
+				}
+				return res
+			}
+		}
+	}
+	res := ResolvedModelAlias{Model: normalized}
+	for _, tbl := range tables {
+		if lvl, ok := tbl.Levels[normalized]; ok {
+			v := lvl
+			res.ThinkingLevel = &v
+			break
+		}
+	}
+	return res
+}
+
+// ResolveModelAlias resolves a model alias to a concrete model name
 // using the given alias map. Alias lookup is case-insensitive (and accepts
 // short forms s, m, l, xl). If the model is not a known alias, it is returned
-// unchanged (preserving its exact casing). If the alias map does not contain
-// a mapping for a known alias, the normalized alias name is returned.
+// unchanged (preserving its exact casing). When the alias is "auto" and the
+// alias map has no "auto" entry, it falls back to aliases["medium"] if present.
+// If the alias map still does not contain a mapping, the normalized alias name
+// is returned.
 func ResolveModelAlias(model string, aliases map[string]string) string {
 	if model == "" || aliases == nil {
 		return model
@@ -1374,14 +1438,19 @@ func ResolveModelAlias(model string, aliases map[string]string) string {
 	if concrete, ok := aliases[normalized]; ok {
 		return concrete
 	}
+	if normalized == "auto" {
+		if concrete, ok := aliases["medium"]; ok {
+			return concrete
+		}
+	}
 	return normalized // alias not mapped, pass through normalized
 }
 
-// ResolveModelAliasWithLevel resolves a model size alias to a concrete model
+// ResolveModelAliasWithLevel resolves a model alias to a concrete model
 // name and optional canonical thinking level (0-100). Concrete model names
-// pass through unchanged with a nil ThinkingLevel. When aliases does not map
-// a known alias, the model follows ResolveModelAlias and any declared level
-// for that alias still applies.
+// pass through unchanged with a nil ThinkingLevel. When "auto" falls back to
+// aliases["medium"] (because aliases has no "auto" entry) and levels has no
+// "auto" entry, levels["medium"] applies if present.
 func ResolveModelAliasWithLevel(model string, aliases map[string]string, levels map[string]int) ResolvedModelAlias {
 	res := ResolvedModelAlias{
 		Model: ResolveModelAlias(model, aliases),
@@ -1396,6 +1465,17 @@ func ResolveModelAliasWithLevel(model string, aliases map[string]string, levels 
 	if lvl, ok := levels[normalized]; ok {
 		v := lvl
 		res.ThinkingLevel = &v
+		return res
+	}
+	if normalized == "auto" {
+		_, hasAuto := aliases["auto"]
+		_, hasMedium := aliases["medium"]
+		if !hasAuto && hasMedium {
+			if lvl, ok := levels["medium"]; ok {
+				v := lvl
+				res.ThinkingLevel = &v
+			}
+		}
 	}
 	return res
 }
@@ -1417,7 +1497,7 @@ func ValidateModelAliasThinkingLevels(levels map[string]int, aliases map[string]
 	var warnings []string
 	for _, k := range keys {
 		if !KnownModelAliases[k] {
-			return nil, fmt.Errorf("model_alias_thinking_levels: unknown size alias %q (must be one of small, medium, large, extra-large)", k)
+			return nil, fmt.Errorf("model_alias_thinking_levels: unknown size alias %q (must be one of auto, small, medium, large, extra-large)", k)
 		}
 		v := levels[k]
 		if v < 0 || v > 100 {

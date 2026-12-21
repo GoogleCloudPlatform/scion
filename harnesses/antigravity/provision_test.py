@@ -1081,8 +1081,8 @@ class ProvisionModelWiringTest(unittest.TestCase):
         shipped = _load_shipped_config()
         self.assertEqual(
             shipped.get("model"),
-            "medium",
-            "shipped harnesses/antigravity/config.yaml must declare model: medium",
+            "auto",
+            "shipped harnesses/antigravity/config.yaml must declare model: auto",
         )
         expected_default = shipped["model_aliases"]["medium"]
         expected_template = shipped["model_aliases"]["large"]

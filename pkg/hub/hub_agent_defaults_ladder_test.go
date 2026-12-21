@@ -1168,6 +1168,20 @@ func TestDispatchAgentEventHandler_HubDefaultTemplate_LosesToPayloadAndAnnotatio
 func newResolvingHarnessConfigStore(ms *mockScheduledEventStore) store.Store {
 	hs := &hubstorefakes.HookStore{
 		Store: ms.asStore(),
+		OnGetHarnessConfig: func(_ context.Context, id string) (*store.HarnessConfig, error) {
+			if id == "hc-resolvable" {
+				return &store.HarnessConfig{
+					ID:          "hc-resolvable",
+					Name:        "hc-resolvable",
+					Slug:        "hc-resolvable",
+					Harness:     "claude",
+					ContentHash: "cafebabe",
+					Scope:       store.HarnessConfigScopeGlobal,
+					Status:      store.HarnessConfigStatusActive,
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
 		OnGetHarnessConfigBySlug: func(_ context.Context, slug, _, _ string) (*store.HarnessConfig, error) {
 			return &store.HarnessConfig{
 				ID:          "hc-resolvable",

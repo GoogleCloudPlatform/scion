@@ -327,7 +327,7 @@
     "default_model": {
       "type": "string",
       "minLength": 1,
-      "description": "Default LLM model alias or ID for new agents (e.g. 'small', 'large', 'claude-opus-4-8').",
+      "description": "Default LLM model alias or ID for new agents (e.g. 'auto', 'small', 'large', 'claude-opus-4-8').",
       "x-scope": "any",
       "x-since": "1"
     },
@@ -984,7 +984,7 @@
         "model_aliases": {
           "type": "object",
           "additionalProperties": { "type": "string" },
-          "description": "Maps abstract model size aliases (e.g. small, medium, large) to concrete harness-specific model names. Templates use the alias; it is resolved at provision time."
+          "description": "Maps abstract model aliases (e.g. auto, small, medium, large, extra-large) to concrete harness-specific model names. Templates use the alias; it is resolved at provision time (auto falls back to medium when unmapped)."
         },
         "provisioner": {
           "$ref": "#/$defs/harnessProvisioner",

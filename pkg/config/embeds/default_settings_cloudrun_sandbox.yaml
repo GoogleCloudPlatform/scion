@@ -35,6 +35,9 @@ default_template: default
 # Env: SCION_DEFAULT_HARNESS_CONFIG
 default_harness_config: antigravity
 
+# Default model alias or ID for new agents
+default_model: auto
+
 # Container image registry path (REQUIRED)
 # SCION_IMAGE_REGISTRY in the environment is a node override: it beats this
 # value and any value saved in the hub (it is not written to this file).

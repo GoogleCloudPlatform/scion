@@ -2357,7 +2357,7 @@ func TestWarnDeprecatedTemplateFields(t *testing.T) {
 }
 
 func TestKnownModelAliases(t *testing.T) {
-	expected := []string{"small", "medium", "large", "extra-large"}
+	expected := []string{"auto", "small", "medium", "large", "extra-large"}
 	for _, alias := range expected {
 		if !KnownModelAliases[alias] {
 			t.Errorf("expected %q to be a known model alias", alias)
@@ -2370,6 +2370,100 @@ func TestKnownModelAliases(t *testing.T) {
 			t.Errorf("expected %q to NOT be a known model alias", name)
 		}
 	}
+}
+
+func TestResolveModelAlias_Auto(t *testing.T) {
+	t.Run("explicit auto mapping wins", func(t *testing.T) {
+		aliases := map[string]string{"auto": "auto", "medium": "gemini-3.6-flash"}
+		if got := ResolveModelAlias("auto", aliases); got != "auto" {
+			t.Errorf("ResolveModelAlias(auto) = %q, want %q", got, "auto")
+		}
+		if got := ResolveModelAlias("AUTO", aliases); got != "auto" {
+			t.Errorf("ResolveModelAlias(AUTO) = %q, want %q", got, "auto")
+		}
+	})
+
+	t.Run("falls back to medium when auto is unmapped", func(t *testing.T) {
+		aliases := map[string]string{"medium": "claude-sonnet-5-5"}
+		if got := ResolveModelAlias("auto", aliases); got != "claude-sonnet-5-5" {
+			t.Errorf("ResolveModelAlias(auto) = %q, want %q", got, "claude-sonnet-5-5")
+		}
+		if got := ResolveModelAlias("AUTO", aliases); got != "claude-sonnet-5-5" {
+			t.Errorf("ResolveModelAlias(AUTO) = %q, want %q", got, "claude-sonnet-5-5")
+		}
+	})
+
+	t.Run("passes through normalized auto when neither auto nor medium mapped", func(t *testing.T) {
+		aliases := map[string]string{"small": "haiku"}
+		if got := ResolveModelAlias("AUTO", aliases); got != "auto" {
+			t.Errorf("ResolveModelAlias(AUTO) = %q, want %q", got, "auto")
+		}
+	})
+
+	t.Run("ResolveModelAliasWithLevel inherits medium level on auto fallback only", func(t *testing.T) {
+		levels := map[string]int{"medium": 50}
+
+		// Fallback to medium inherits medium thinking level.
+		fallbackAliases := map[string]string{"medium": "gemini-helium"}
+		res := ResolveModelAliasWithLevel("auto", fallbackAliases, levels)
+		if res.Model != "gemini-helium" || res.ThinkingLevel == nil || *res.ThinkingLevel != 50 {
+			t.Errorf("fallback got %+v, want Model=gemini-helium ThinkingLevel=50", res)
+		}
+
+		// Explicit auto mapping does NOT inherit medium thinking level.
+		nativeAliases := map[string]string{"auto": "auto", "medium": "gemini-3.6-flash"}
+		resNative := ResolveModelAliasWithLevel("auto", nativeAliases, levels)
+		if resNative.Model != "auto" || resNative.ThinkingLevel != nil {
+			t.Errorf("native got %+v, want Model=auto ThinkingLevel=nil", resNative)
+		}
+
+		// Explicit auto thinking level applies when declared.
+		levelsWithAuto := map[string]int{"auto": 30, "medium": 50}
+		resExplicit := ResolveModelAliasWithLevel("auto", nativeAliases, levelsWithAuto)
+		if resExplicit.Model != "auto" || resExplicit.ThinkingLevel == nil || *resExplicit.ThinkingLevel != 30 {
+			t.Errorf("explicit auto level got %+v, want Model=auto ThinkingLevel=30", resExplicit)
+		}
+	})
+
+	t.Run("ModelSizeAlias recognizes auto case-insensitively", func(t *testing.T) {
+		if got := ModelSizeAlias("auto"); got != "auto" {
+			t.Errorf("ModelSizeAlias(auto) = %q, want auto", got)
+		}
+		if got := ModelSizeAlias("AUTO"); got != "auto" {
+			t.Errorf("ModelSizeAlias(AUTO) = %q, want auto", got)
+		}
+	})
+
+	t.Run("ResolveModelAliasWithLevelFromTables prefers explicit auto over stale medium", func(t *testing.T) {
+		stale := ModelAliasTable{
+			Aliases: map[string]string{"medium": "stale-medium"},
+			Levels:  map[string]int{"medium": 40},
+		}
+		builtinNative := ModelAliasTable{
+			Aliases: map[string]string{"auto": "auto", "medium": "builtin-medium"},
+		}
+		res := ResolveModelAliasWithLevelFromTables("auto", stale, builtinNative)
+		if res.Model != "auto" || res.ThinkingLevel != nil {
+			t.Errorf("stale + builtinNative got %+v, want Model=auto ThinkingLevel=nil", res)
+		}
+
+		builtinNoAuto := ModelAliasTable{
+			Aliases: map[string]string{"medium": "builtin-medium"},
+			Levels:  map[string]int{"medium": 50},
+		}
+		resFallback := ResolveModelAliasWithLevelFromTables("auto", stale, builtinNoAuto)
+		if resFallback.Model != "stale-medium" || resFallback.ThinkingLevel == nil || *resFallback.ThinkingLevel != 40 {
+			t.Errorf("stale + builtinNoAuto got %+v, want Model=stale-medium ThinkingLevel=40", resFallback)
+		}
+
+		explicitOverride := ModelAliasTable{
+			Aliases: map[string]string{"auto": "custom-router", "medium": "stale-medium"},
+		}
+		resOverride := ResolveModelAliasWithLevelFromTables("auto", explicitOverride, builtinNative)
+		if resOverride.Model != "custom-router" || resOverride.ThinkingLevel != nil {
+			t.Errorf("explicitOverride + builtinNative got %+v, want Model=custom-router ThinkingLevel=nil", resOverride)
+		}
+	})
 }
 
 func TestResolveContentInChain(t *testing.T) {

@@ -400,8 +400,9 @@ export type AgentConfigFieldDef = AgentConfigFieldBase &
       }
   );
 
-/** Model size aliases the harnesses resolve. */
+/** Model aliases the harnesses resolve. */
 export const MODEL_ALIASES: ReadonlyArray<AgentConfigOption> = [
+  { value: 'auto', label: 'Auto' },
   { value: 'small', label: 'Small' },
   { value: 'medium', label: 'Medium' },
   { value: 'large', label: 'Large' },

@@ -43,6 +43,7 @@ instructions_file: .grok/AGENTS.md
 system_prompt_file: .grok/system-prompt.md
 system_prompt_mode: native
 
+model: auto
 model_aliases:
   small: grok-3-mini
   medium: grok-4.5

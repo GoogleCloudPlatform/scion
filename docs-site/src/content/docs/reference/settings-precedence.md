@@ -869,9 +869,10 @@ When a template declares both `harness_config` and `default_harness_config`,
 For `model`, the harness-config sits below everything on the broker. `ProvisionAgent`
 (`pkg/agent/provision.go`) uses the harness-config's own `model` field (`config.yaml`) as the base
 layer, so it fills in only when nothing above it sets a model. The broker then resolves that value
-through the harness-config's `model_aliases` and injects the result as `SCION_MODEL`. The codex and
-gemini-cli harness-configs both declare `model: medium` this way. The hub does not apply this
-default itself: it resolves only an explicit tier.
+through the harness-config's `model_aliases` and injects the result as `SCION_MODEL`. Bundled
+harness-configs declare `model: auto` this way (using native automatic routing where supported, and
+falling back to `medium` otherwise). The hub does not apply this default itself: it resolves only an
+explicit tier.
 
 The model reaches the harness through one channel. When the hub resolved a model (any tier from
 the request down to the hub default), it sends it as `SCION_MODEL`, and the broker uses that value
@@ -881,8 +882,8 @@ could not resolve is resolved on the broker through the harness-config's `model_
 harness's built-in table), never replaced by the broker's own model. An explicit `SCION_MODEL` in
 the request env (`--env`) also wins and reaches the command line.
 
-Because the hub `agent_defaults.default_model` now reaches the harness command line, it must be a
-model every harness that can use it accepts. A size alias (`small`, `medium`, `large`,
+Because the hub `agent_defaults.default_model` (default: `auto`) now reaches the harness command line, it must be a
+model every harness that can use it accepts. A model alias (`auto`, `small`, `medium`, `large`,
 `extra-large`) is portable; a concrete model ID of one vendor (for example a Claude model on a
 gemini-cli agent) makes that agent fail at launch.
 

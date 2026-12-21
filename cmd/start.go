@@ -102,7 +102,7 @@ func init() {
 	startCmd.Flags().StringVar(&secretsFilePath, secretsFileFlagName, "", secretsFileFlagUsage)
 
 	// Model flag
-	startCmd.Flags().StringVar(&modelFlag, "model", "", "Model to use: alias (small, medium, large, extra-large/xl) or explicit model ID")
+	startCmd.Flags().StringVar(&modelFlag, "model", "", "Model to use: alias (auto, small, medium, large, extra-large/xl) or explicit model ID")
 
 	// Thinking level flag
 	startCmd.Flags().StringVar(&thinkingLevelFlag, "thinking-level", "", thinkingLevelFlagUsage)

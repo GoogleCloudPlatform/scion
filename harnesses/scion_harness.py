@@ -951,9 +951,9 @@ class ProvisionContext:
 # make a provisioner's defense-in-depth resolution disagree with the broker.
 _MODEL_ALIAS_SHORTHAND = {"s": "small", "m": "medium", "l": "large", "xl": "extra-large"}
 
-# The canonical set of recognized model size aliases. Mirrors
+# The canonical set of recognized model aliases. Mirrors
 # config.KnownModelAliases (pkg/config/templates.go).
-_KNOWN_MODEL_ALIASES = frozenset({"small", "medium", "large", "extra-large"})
+_KNOWN_MODEL_ALIASES = frozenset({"auto", "small", "medium", "large", "extra-large"})
 
 
 def normalize_model_alias(value: str, harness_config: dict[str, Any] | None) -> str:
@@ -964,6 +964,10 @@ def normalize_model_alias(value: str, harness_config: dict[str, Any] | None) -> 
     harness_config.model) can be resolved through the exact same alias
     lookup, rather than reimplementing it or passed through unresolved. See
     resolve_model() for the precise normalization rules this applies.
+
+    When *value* normalizes to ``"auto"`` and ``model_aliases`` has no
+    ``"auto"`` entry, falls back to ``model_aliases["medium"]`` if present
+    (mirroring Go's ``config.ResolveModelAlias``).
 
     Empty/unset *value* returns "" so callers can apply their own default or
     pin.
@@ -978,7 +982,11 @@ def normalize_model_alias(value: str, harness_config: dict[str, Any] | None) -> 
     aliases = harness_config.get("model_aliases") if isinstance(harness_config, dict) else None
     if not isinstance(aliases, dict):
         aliases = {}
-    return aliases.get(normalized, normalized)
+    if normalized in aliases:
+        return aliases[normalized]
+    if normalized == "auto" and "medium" in aliases:
+        return aliases["medium"]
+    return normalized
 
 
 def resolve_model(ctx: "ProvisionContext") -> str:

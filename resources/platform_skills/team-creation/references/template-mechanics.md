@@ -39,7 +39,7 @@ agent_instructions: agents.md
 Optional fields you may include when the role requires them:
 
 ```yaml
-model: extra-large         # Default model: alias (small|medium|large|extra-large) or explicit ID.
+model: extra-large         # Default model: alias (auto|small|medium|large|extra-large) or explicit ID.
                            # Lowest priority; `scion start --model` overrides it.
 default_harness_config: claude   # A preference only; `scion start --harness-config` overrides it.
 max_turns: 50              # Maximum conversation turns

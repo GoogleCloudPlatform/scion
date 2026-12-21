@@ -2683,12 +2683,23 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	finalScionCfg.Harness = hcDir.Config.Harness
 	finalScionCfg.HarnessConfig = harnessConfigName
 
-	// Resolve model size aliases (small/medium/large → concrete model name)
-	if finalScionCfg.Model != "" && hcDir.Config.ModelAliases != nil {
-		resolved := config.ResolveModelAlias(finalScionCfg.Model, hcDir.Config.ModelAliases)
-		if resolved != finalScionCfg.Model {
-			util.Debugf("ProvisionAgent: resolved model alias %q → %q", finalScionCfg.Model, resolved)
-			finalScionCfg.Model = resolved
+	// Resolve model aliases (auto/small/medium/large/extra-large → concrete model name)
+	if finalScionCfg.Model != "" {
+		var tables []config.ModelAliasTable
+		if len(hcDir.Config.ModelAliases) > 0 {
+			tables = append(tables, config.ModelAliasTable{Aliases: hcDir.Config.ModelAliases})
+		}
+		if hcDir.Config.Harness != "" {
+			if builtin := harness.DefaultModelAliases(hcDir.Config.Harness); len(builtin) > 0 {
+				tables = append(tables, config.ModelAliasTable{Aliases: builtin})
+			}
+		}
+		if len(tables) > 0 {
+			resolved := config.ResolveModelAliasWithLevelFromTables(finalScionCfg.Model, tables...).Model
+			if resolved != finalScionCfg.Model {
+				util.Debugf("ProvisionAgent: resolved model alias %q → %q", finalScionCfg.Model, resolved)
+				finalScionCfg.Model = resolved
+			}
 		}
 	}
 
@@ -5242,7 +5253,7 @@ func resolveModelAliasForExistingAgent(ctx context.Context, cfg *api.ScionConfig
 		return
 	}
 
-	aliases := map[string]string{}
+	var tables []config.ModelAliasTable
 	hcName := cfg.HarnessConfig
 	if hcName == "" {
 		hcName = cfg.DefaultHarnessConfig
@@ -5253,18 +5264,20 @@ func resolveModelAliasForExistingAgent(ctx context.Context, cfg *api.ScionConfig
 			// pointer), so it can never itself be nil here; only its
 			// ModelAliases map can be nil/empty, which len() handles safely.
 			if len(hcDir.Config.ModelAliases) > 0 {
-				aliases = hcDir.Config.ModelAliases
+				tables = append(tables, config.ModelAliasTable{Aliases: hcDir.Config.ModelAliases})
 			}
 		}
 	}
-	if len(aliases) == 0 && cfg.Harness != "" {
-		aliases = harness.DefaultModelAliases(cfg.Harness)
+	if cfg.Harness != "" {
+		if builtin := harness.DefaultModelAliases(cfg.Harness); len(builtin) > 0 {
+			tables = append(tables, config.ModelAliasTable{Aliases: builtin})
+		}
 	}
-	if len(aliases) == 0 {
+	if len(tables) == 0 {
 		return
 	}
 
-	resolved := config.ResolveModelAlias(cfg.Model, aliases)
+	resolved := config.ResolveModelAliasWithLevelFromTables(cfg.Model, tables...).Model
 	if resolved != cfg.Model {
 		util.Debugf("resolveModelAliasForExistingAgent: resolved model alias %q → %q", cfg.Model, resolved)
 		cfg.Model = resolved

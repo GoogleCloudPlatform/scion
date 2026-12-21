@@ -1233,8 +1233,8 @@ export interface AgentUpdateDisposition {
   heldForReincarnate: string[];
 }
 
-/** A model size alias (pkg/config KnownModelAliases). */
-export type AgentModelSize = 'small' | 'medium' | 'large' | 'extra-large';
+/** A model alias (pkg/config KnownModelAliases). */
+export type AgentModelSize = 'auto' | 'small' | 'medium' | 'large' | 'extra-large';
 
 /** The principal an {@link AgentAuthority} cause names. */
 export interface AgentAuthorityPrincipal {

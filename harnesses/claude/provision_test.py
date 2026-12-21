@@ -208,6 +208,16 @@ class ModelResolutionTest(unittest.TestCase):
         self.assertEqual(model, "Claude-Sonnet-4-5")
         self.assertEqual(env["ANTHROPIC_MODEL"], "Claude-Sonnet-4-5")
 
+    def test_auto_alias_falls_back_to_medium(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            ctx = make_ctx(tmp)
+            with env_vars(SCION_MODEL="auto", ANTHROPIC_MODEL=None):
+                env: dict[str, str] = {}
+                model = provision._apply_model(ctx, env)
+
+        self.assertEqual(model, "sonnet")
+        self.assertEqual(env["ANTHROPIC_MODEL"], "sonnet")
+
     def test_no_requested_model_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
             ctx = make_ctx(tmp)
@@ -289,7 +299,7 @@ class ModelResolutionTest(unittest.TestCase):
 
     def test_opus_5_5_falls_back_to_opus_4_8_on_old_claude_code(self) -> None:
         """Claude Code < 2.1.280 rejects claude-opus-5-5* and opus with 400."""
-        for requested in ("claude-opus-5-5", "claude-opus-5-5@default", "opus", None):
+        for requested in ("claude-opus-5-5", "claude-opus-5-5@default", "opus"):
             with self.subTest(requested=requested):
                 warnings: list[str] = []
                 with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):

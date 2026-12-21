@@ -7,7 +7,7 @@ The Cursor column is proven by the pstack port. The Claude Code column is inferr
 | Concept | Cursor | Claude Code plugin (unverified) | Scion | Lifecycle / gotchas |
 |---|---|---|---|---|
 | Spawn a helper | `Task` with `subagent_type` | `Task`/Agent tool with `subagent_type` | Tier 1: the in-harness subagent tool, for read-only, same-vendor, one-turn work. Tier 2: `scion start <name> --type <tpl> --harness-config <h> [--model <alias>] "<pointer task>"`, for a different vendor, a branch, or work that outlives the turn | Tier 2 is always background, in its own container and clone. Use unique names and a fresh agent per unit. Delete it when done. |
-| Per-call model | `model:` slug on Task | `model:` in agent frontmatter | A role in a models file resolved to `--harness-config` + `--model` alias (`small`…`extra-large`) | Listed does not mean runnable. Preflight each harness-config. "Different family" means a different harness-config vendor. |
+| Per-call model | `model:` slug on Task | `model:` in agent frontmatter | A role in a models file resolved to `--harness-config` + `--model` alias (`auto`, `small`…`extra-large`) | Listed does not mean runnable. Preflight each harness-config. "Different family" means a different harness-config vendor. |
 | Background | `run_in_background: true` | `run_in_background` | Implicit for Tier 2 | |
 | Completion | Task notification | Task result | State-change event, REPORT message, and an inbox file in the store (the file is primary) | Messages can be lost. Recover with `scion look <n> --full --plain`. |
 | Readonly | `readonly: true` (also drops MCPs) | tool allowlist | A brief clause plus a template rule. Carve out the agent's own inbox file | No enforcement. Keep the intent, not the flag. |

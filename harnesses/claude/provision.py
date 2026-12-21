@@ -79,13 +79,12 @@ assert scion_harness.INTERFACE_VERSION >= 3, (  # 3: resolve_thinking
 CLAUDE_JSON_FILE = "~/.claude.json"
 CLAUDE_AUTH_FILE = "~/.claude/.credentials.json"
 
-# Model used when the agent config does not request one. This preserves the
-# historical default that used to live in config.yaml's env block
-# (ANTHROPIC_MODEL: "opus"); it now lives here because a static env entry in
-# config.yaml lands in the container environment, and the container
-# environment always wins over the provisioner's env overlay — which made the
-# requested model impossible to apply.
-DEFAULT_MODEL = "opus"
+# Model used when the agent config does not request one. Mirrors the default
+# "auto" alias falling back to "medium" (claude-sonnet-5-5). Lives here rather
+# than in config.yaml's env block because a static env entry in config.yaml
+# lands in the container environment and would always override the requested
+# SCION_MODEL.
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 # Claude Code < 2.1.280 rejects claude-opus-5-5* (and the "opus" alias, which
 # maps to Opus 5 in 2.1.270) with HTTP 400 `claude_code_version_too_old`.

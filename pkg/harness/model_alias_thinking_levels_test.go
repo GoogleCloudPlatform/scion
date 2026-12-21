@@ -63,8 +63,8 @@ func TestDefaultModelAliasThinkingLevels(t *testing.T) {
 }
 
 func TestDefaultModel(t *testing.T) {
-	if got := DefaultModel("antigravity"); got != "medium" {
-		t.Fatalf("DefaultModel(antigravity) = %q, want %q", got, "medium")
+	if got := DefaultModel("antigravity"); got != "auto" {
+		t.Fatalf("DefaultModel(antigravity) = %q, want %q", got, "auto")
 	}
 	if got := DefaultModel("nonexistent"); got != "" {
 		t.Fatalf("DefaultModel(nonexistent) = %q, want empty", got)

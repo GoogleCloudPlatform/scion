@@ -55,12 +55,13 @@ CONFIG_YAML = os.path.join(HERE, "config.yaml")
 # Mirrors harnesses/gemini-cli/config.yaml exactly; test_config_yaml_* below
 # fails if the real file drifts from these values.
 GEMINI_MODEL_ALIASES = {
+    "auto": "auto",
     "small": "gemini-3.5-flash-lite",
     "medium": "gemini-3.6-flash",
     "large": "gemini-3.1-pro-preview",
     "extra-large": "gemini-3.1-pro-preview",
 }
-DEFAULT_TIER = "medium"
+DEFAULT_TIER = "auto"
 
 
 def _clean_env(home: str) -> dict[str, str]:
@@ -141,17 +142,17 @@ class GeminiModelTest(unittest.TestCase):
 
     def test_unset_scion_model_uses_harness_config_default_tier(self) -> None:
         settings = self._apply(None, _harness_config())
-        self.assertEqual(settings["model"]["name"], "gemini-3.6-flash")
+        self.assertEqual(settings["model"]["name"], "auto")
         self.assertIs(settings["model"]["skipNextSpeakerCheck"], True)
 
     def test_empty_scion_model_uses_harness_config_default_tier(self) -> None:
         for value in ("", "   "):
             with self.subTest(value=value):
                 settings = self._apply(value, _harness_config())
-                self.assertEqual(settings["model"]["name"], "gemini-3.6-flash")
+                self.assertEqual(settings["model"]["name"], "auto")
 
     def test_scion_model_alias_resolves_through_model_aliases(self) -> None:
-        for value, want in (("large", "gemini-3.1-pro-preview"), ("S", "gemini-3.5-flash-lite"),
+        for value, want in (("auto", "auto"), ("AUTO", "auto"), ("large", "gemini-3.1-pro-preview"), ("S", "gemini-3.5-flash-lite"),
                             ("xl", "gemini-3.1-pro-preview")):
             with self.subTest(value=value):
                 settings = self._apply(value, _harness_config())
@@ -178,7 +179,7 @@ class GeminiModelTest(unittest.TestCase):
         settings["model"]["name"] = "gemini-3.5-flash"
         scion_harness.atomic_write_json(self.settings_path, settings)
         settings = self._apply(None, _harness_config())
-        self.assertEqual(settings["model"]["name"], "gemini-3.6-flash")
+        self.assertEqual(settings["model"]["name"], "auto")
 
     # --- end to end through provision() --------------------------------
 
@@ -189,7 +190,7 @@ class GeminiModelTest(unittest.TestCase):
         ctx.select_auth = lambda _spec: scion_harness.ResolvedAuth("none")
         provision.provision(ctx)
         settings = self._settings()
-        self.assertEqual(settings["model"]["name"], "gemini-3.6-flash")
+        self.assertEqual(settings["model"]["name"], "auto")
         self.assertIs(settings["model"]["skipNextSpeakerCheck"], True)
 
 
@@ -740,7 +741,7 @@ class GeminiMCPProvisionTest(unittest.TestCase):
         self.assertEqual(settings["security"]["auth"]["selectedType"], "gemini-api-key")
         self.assertIn("telemetry", settings)
         self.assertEqual(settings["telemetry"]["target"], "local")
-        self.assertEqual(settings["model"]["name"], "gemini-3.6-flash")
+        self.assertEqual(settings["model"]["name"], "auto")
         self.assertIs(settings["model"]["skipNextSpeakerCheck"], True)
         self.assertEqual(
             settings["mcpServers"],

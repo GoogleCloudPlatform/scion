@@ -358,6 +358,114 @@ func TestResolveModelAliasWithLevelForAgent_PairingRule(t *testing.T) {
 		require.NotNil(t, res.ThinkingLevel)
 		assert.Equal(t, 75, *res.ThinkingLevel)
 	})
+
+	t.Run("stale_stored_table_without_auto_preserves_builtin_native_auto", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		for _, tc := range []struct {
+			harness string
+			medium  string
+		}{
+			{harness: "gemini-cli", medium: "gemini-3.6-flash"},
+			{harness: "copilot", medium: "claude-sonnet-5.5"},
+		} {
+			hc := &store.HarnessConfig{
+				ID:          api.NewUUID(),
+				Slug:        tc.harness + "-stale",
+				Name:        tc.harness + "-stale",
+				Harness:     tc.harness,
+				Scope:       store.HarnessConfigScopeGlobal,
+				Status:      store.HarnessConfigStatusActive,
+				ContentHash: "stale-hash-" + tc.harness,
+				Config: &store.HarnessConfigData{
+					Harness: tc.harness,
+					ModelAliases: map[string]string{
+						"small":  "s-model",
+						"medium": tc.medium,
+						"large":  "l-model",
+					},
+				},
+			}
+			require.NoError(t, s.CreateHarnessConfig(ctx, hc))
+
+			agent := seedCreatedAgentForHarnessTest(t, s, tc.harness+"-stale-agent", hc.Slug)
+			agent.AppliedConfig.HarnessConfigID = hc.ID
+			agent.AppliedConfig.Harness = tc.harness
+			require.NoError(t, s.UpdateAgent(ctx, agent))
+
+			res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "auto")
+			assert.Equal(t, "auto", res.Model, "%s stale stored table must not pre-empt built-in native auto", tc.harness)
+			assert.Nil(t, res.ThinkingLevel)
+		}
+	})
+
+	t.Run("stale_stored_table_without_auto_falls_back_to_stored_medium_on_non_native_harnesses", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		hc := &store.HarnessConfig{
+			ID:          api.NewUUID(),
+			Slug:        "antigravity-stale",
+			Name:        "antigravity-stale",
+			Harness:     "antigravity",
+			Scope:       store.HarnessConfigScopeGlobal,
+			Status:      store.HarnessConfigStatusActive,
+			ContentHash: "stale-agy-hash",
+			Config: &store.HarnessConfigData{
+				Harness: "antigravity",
+				ModelAliases: map[string]string{
+					"medium": "custom-agy-medium",
+				},
+				ModelAliasThinkingLevels: map[string]int{
+					"medium": 45,
+				},
+			},
+		}
+		require.NoError(t, s.CreateHarnessConfig(ctx, hc))
+
+		agent := seedCreatedAgentForHarnessTest(t, s, "agy-stale-agent", hc.Slug)
+		agent.AppliedConfig.HarnessConfigID = hc.ID
+		agent.AppliedConfig.Harness = "antigravity"
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "auto")
+		assert.Equal(t, "custom-agy-medium", res.Model)
+		require.NotNil(t, res.ThinkingLevel)
+		assert.Equal(t, 45, *res.ThinkingLevel)
+	})
+
+	t.Run("explicit_stored_auto_override_wins_over_builtin", func(t *testing.T) {
+		srv, s, _ := testTemplateBootstrapServer(t)
+		ctx := context.Background()
+
+		hc := &store.HarnessConfig{
+			ID:          api.NewUUID(),
+			Slug:        "gemini-custom-auto",
+			Name:        "gemini-custom-auto",
+			Harness:     "gemini-cli",
+			Scope:       store.HarnessConfigScopeGlobal,
+			Status:      store.HarnessConfigStatusActive,
+			ContentHash: "custom-auto-hash",
+			Config: &store.HarnessConfigData{
+				Harness: "gemini-cli",
+				ModelAliases: map[string]string{
+					"auto":   "custom-router",
+					"medium": "gemini-3.6-flash",
+				},
+			},
+		}
+		require.NoError(t, s.CreateHarnessConfig(ctx, hc))
+
+		agent := seedCreatedAgentForHarnessTest(t, s, "gemini-custom-auto-agent", hc.Slug)
+		agent.AppliedConfig.HarnessConfigID = hc.ID
+		agent.AppliedConfig.Harness = "gemini-cli"
+		require.NoError(t, s.UpdateAgent(ctx, agent))
+
+		res := srv.resolveModelAliasWithLevelForAgent(ctx, agent, "auto")
+		assert.Equal(t, "custom-router", res.Model)
+		assert.Nil(t, res.ThinkingLevel)
+	})
 }
 
 func TestUpdateAgent_AllowsConfigUpdateWhenStoppedAndRejectsWhenRunning(t *testing.T) {

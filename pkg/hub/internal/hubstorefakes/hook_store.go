@@ -241,6 +241,7 @@ type HookStore struct {
 	OnGetActiveHubPreStartHook                         func(ctx context.Context) (*store.ProjectPreStartHook, error)
 	OnGetActiveProjectPreStartHook                     func(ctx context.Context, projectID string) (*store.ProjectPreStartHook, error)
 	OnGetActiveProjectWorkspaceMigration               func(ctx context.Context, projectID string) (*store.ProjectWorkspaceMigration, error)
+	OnGetHarnessConfig                                 func(ctx context.Context, id string) (*store.HarnessConfig, error)
 	OnGetHarnessConfigBySlug                           func(ctx context.Context, slug, scope, scopeID string) (*store.HarnessConfig, error)
 	OnGetProjectForUpdate                              func(ctx context.Context, id string) (*store.Project, error)
 	OnGetProjectMembership                             func(ctx context.Context, projectID, userID string) (*store.ProjectMembership, error)
@@ -1687,6 +1688,13 @@ func (h *HookStore) GetActiveProjectWorkspaceMigration(ctx context.Context, proj
 		return h.OnGetActiveProjectWorkspaceMigration(ctx, projectID)
 	}
 	return h.Store.GetActiveProjectWorkspaceMigration(ctx, projectID)
+}
+
+func (h *HookStore) GetHarnessConfig(ctx context.Context, id string) (*store.HarnessConfig, error) {
+	if h.OnGetHarnessConfig != nil && h.Fault.Active() {
+		return h.OnGetHarnessConfig(ctx, id)
+	}
+	return h.Store.GetHarnessConfig(ctx, id)
 }
 
 func (h *HookStore) GetHarnessConfigBySlug(ctx context.Context, slug, scope, scopeID string) (*store.HarnessConfig, error) {
