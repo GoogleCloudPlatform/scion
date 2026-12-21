@@ -211,15 +211,19 @@ type Session struct {
 	maxRetainedReplies int
 	maxUtteranceBytes  int64
 
-	epoch          uint64
-	generation     uint64
-	turnSeq        uint64
-	inFlightTurnID uint64
-	inFlightCancel context.CancelFunc
-	nextStreamID   uint32
-	nextPlaybackID uint64
-	nextArrivalSeq uint64
-	nextCaptionSeq uint64
+	epoch               uint64
+	generation          uint64
+	outputFence         uint64
+	turnSeq             uint64
+	inFlightTurnID      uint64
+	inFlightCancel      context.CancelFunc
+	nextSynthID         uint64
+	activeSynthID       uint64
+	inFlightSynthCancel context.CancelFunc
+	nextStreamID        uint32
+	nextPlaybackID      uint64
+	nextArrivalSeq      uint64
+	nextCaptionSeq      uint64
 
 	// Transport state.
 	connected  bool
@@ -406,6 +410,7 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_closed")
@@ -475,6 +480,7 @@ func (s *Session) Disconnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "transport_disconnect")
@@ -508,6 +514,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		s.activePlayback = nil
 	}
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.talking = false
 
@@ -659,6 +666,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		s.userPresent = false
 		s.talking = false
 		s.cancelInFlightTurnLocked()
+		s.cancelInFlightSynthLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     true,
 			cancelMessage:  "stopped because client presence became away",
@@ -730,6 +738,7 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 	// Route barge-in through the single stop operation before capturing or planning.
 	// If session.cancel already stopped the stream, this is a no-op.
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     true,
@@ -1024,6 +1033,10 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		s.inFlightReceiptRequest = reqID
 		if s.canEmitAudioLocked() {
 			if err := s.startPlaybackLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount); err != nil {
+				if errors.Is(err, errPlaybackSuperseded) {
+					s.mu.Unlock()
+					return nil
+				}
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 				s.mu.Unlock()
 				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
@@ -1036,6 +1049,10 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	if strings.TrimSpace(plan.DirectReply) != "" {
 		if s.canEmitAudioLocked() {
 			if err := s.startPlaybackLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4); err != nil {
+				if errors.Is(err, errPlaybackSuperseded) {
+					s.mu.Unlock()
+					return nil
+				}
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 				s.mu.Unlock()
 				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
@@ -1170,8 +1187,8 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		return nil
 	}
 
-	// Case 3: Another playback stream or committed user turn is active -> emit queued card, queue in arrival order.
-	if s.activePlayback != nil || s.inFlightTurnID != 0 {
+	// Case 3: Another playback stream, in-flight synthesis, or committed user turn is active -> emit queued card, queue in arrival order.
+	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 {
 		rec.PlaybackState = CardPlaybackQueued
 		s.emitReplyCardLocked(rec)
 		return nil
@@ -1180,8 +1197,7 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	// Case 1: Present + quiet + connected (foreground or background) -> 1 card,
 	// 1 cue, 1 attributed summary without requiring a new user turn or tool call.
 	s.emitReplyCardLocked(rec)
-	_ = s.emitCueLocked(ctx, "arrival_cue_"+reply.MessageID)
-	s.playReplyLocked(ctx, rec)
+	s.playReplyWithCueLocked(ctx, rec, "arrival_cue_"+reply.MessageID)
 	return nil
 }
 
@@ -1230,6 +1246,7 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 		}
 
 		// Route interruption of any live playback through the single stop helper.
+		s.cancelInFlightSynthLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:        true,
 			cancelMessage:     "superseded by user card selection",
@@ -1430,6 +1447,7 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 	interruptedInFlightTurn := s.inFlightTurnID != 0 || s.inFlightCancel != nil
 
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
@@ -1482,6 +1500,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 		return fmt.Errorf("stale close epoch %d (active %d)", msg.Epoch, s.epoch)
 	}
 	s.cancelInFlightTurnLocked()
+	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
@@ -1518,6 +1537,15 @@ func (s *Session) cancelInFlightTurnLocked() {
 		s.inFlightCancel = nil
 	}
 	s.inFlightTurnID = 0
+}
+
+func (s *Session) cancelInFlightSynthLocked() {
+	s.outputFence++
+	s.activeSynthID = 0
+	if s.inFlightSynthCancel != nil {
+		s.inFlightSynthCancel()
+		s.inFlightSynthCancel = nil
+	}
 }
 
 func (s *Session) isTurnCurrentLocked(turnEpoch, turnID uint64, turnCtx context.Context) bool {
@@ -1614,29 +1642,53 @@ func validateSynthesizedFrames(frames [][]byte) error {
 	return nil
 }
 
-func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
+func (s *Session) synthesizeLocked(ctx context.Context, refID, text string, frameCount int) ([][]byte, error) {
 	if !s.canEmitAudioLocked() {
-		return errors.New("session not eligible for audio output")
+		return nil, errPlaybackSuperseded
 	}
 	if s.provider == nil {
-		return errors.New("voice provider is not configured")
+		return nil, errors.New("voice provider is not configured")
 	}
 	provider := s.provider
 	format := s.audioFormat
 	startEpoch := s.epoch
+	startFence := s.outputFence
+	s.nextSynthID++
+	mySynthID := s.nextSynthID
+	synthCtx, cancelSynth := context.WithCancel(ctx)
+	s.activeSynthID = mySynthID
+	s.inFlightSynthCancel = cancelSynth
 	s.mu.Unlock()
-	frames, err := provider.SynthesizeSpeech(ctx, refID, "cue", format, 1)
+
+	frames, err := provider.SynthesizeSpeech(synthCtx, refID, text, format, frameCount)
+
 	s.mu.Lock()
+	cancelSynth()
+	if s.activeSynthID == mySynthID {
+		s.activeSynthID = 0
+		s.inFlightSynthCancel = nil
+	}
+	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+		return nil, errPlaybackSuperseded
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := validateSynthesizedFrames(frames); err != nil {
+		return nil, err
+	}
+	return frames, nil
+}
+
+func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
+	frames, err := s.synthesizeLocked(ctx, refID, "cue", 1)
 	if err != nil {
 		return err
 	}
-	if !s.canEmitAudioLocked() || s.epoch != startEpoch {
-		return errors.New("session no longer eligible for audio output")
-	}
-	if err := validateSynthesizedFrames(frames); err != nil {
-		return err
-	}
+	return s.emitCueFramesLocked(refID, frames)
+}
 
+func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 	s.generation++
 	s.nextStreamID++
 	s.nextPlaybackID++
@@ -1683,19 +1735,35 @@ func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
 	return nil
 }
 
-func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
-	if !s.canEmitAudioLocked() {
+func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string) {
+	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		return
+	}
+	var cueFrames [][]byte
+	if cueRefID != "" {
+		cf, cerr := s.synthesizeLocked(ctx, cueRefID, "cue", 1)
+		if cerr != nil {
+			if errors.Is(cerr, errPlaybackSuperseded) {
+				rec.PlaybackState = CardPlaybackQueued
+				return
+			}
+		} else {
+			cueFrames = cf
+		}
 	}
 	summaryText := fmt.Sprintf("Reply from %s in project %s: %s", rec.Sender, rec.Project, rec.Summary)
 	frameCount := rec.FrameCount
 	if frameCount <= 0 {
 		frameCount = 16
 	}
-	if err := s.startPlaybackLocked(ctx, PlaybackKindReply, []string{rec.MessageID}, rec.MessageID, summaryText, frameCount); err != nil {
+	replyFrames, err := s.synthesizeLocked(ctx, rec.MessageID, summaryText, frameCount)
+	if err != nil {
 		if errors.Is(err, errPlaybackSuperseded) {
 			rec.PlaybackState = CardPlaybackQueued
 			return
+		}
+		if len(cueFrames) > 0 {
+			_ = s.emitCueFramesLocked(cueRefID, cueFrames)
 		}
 		// Card MUST be preserved if speech synthesis fails.
 		rec.PlaybackState = CardPlaybackSpeechFailed
@@ -1705,8 +1773,23 @@ func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
 		return
 	}
+	if len(cueFrames) > 0 {
+		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
+	}
+	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames); err != nil {
+		rec.PlaybackState = CardPlaybackSpeechFailed
+		rec.CardPreserved = true
+		s.emitErrorLocked(ErrCodeSpeechFailed, "speech synthesis failed", true, "")
+		s.emitReplyCardLocked(rec)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
+		return
+	}
 	rec.PlaybackState = CardPlaybackPlaying
 	s.emitReplyCardLocked(rec)
+}
+
+func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
+	s.playReplyWithCueLocked(ctx, rec, "")
 }
 
 func (s *Session) startCatchupOfferLocked(ctx context.Context) {
@@ -1734,7 +1817,7 @@ func (s *Session) startCatchupOfferLocked(ctx context.Context) {
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil {
+	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		return
 	}
 	if s.returnCuePending {
@@ -1746,8 +1829,7 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		if !ok || rec.Completed || rec.Dismissed || rec.AwaitExplicitSelection || rec.PlaybackState == CardPlaybackSpeechFailed {
 			continue
 		}
-		_ = s.emitCueLocked(ctx, "queued_cue_"+rec.MessageID)
-		s.playReplyLocked(ctx, rec)
+		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID)
 		return
 	}
 }
@@ -1767,21 +1849,14 @@ func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, me
 	if strings.TrimSpace(text) == "" {
 		return errors.New("playback caption text is required")
 	}
-	provider := s.provider
-	format := s.audioFormat
-	startEpoch := s.epoch
-	s.mu.Unlock()
-	frames, err := provider.SynthesizeSpeech(ctx, refID, text, format, frameCount)
-	s.mu.Lock()
+	frames, err := s.synthesizeLocked(ctx, refID, text, frameCount)
 	if err != nil {
 		return err
 	}
-	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.activePlayback != nil {
-		return errPlaybackSuperseded
-	}
-	if err := validateSynthesizedFrames(frames); err != nil {
-		return err
-	}
+	return s.beginPlaybackWithFramesLocked(kind, messageIDs, text, frames)
+}
+
+func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte) error {
 
 	s.generation++
 	s.nextStreamID++
