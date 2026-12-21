@@ -342,7 +342,9 @@ export class AgentListControls implements ReactiveController {
         : nothing}
       ${layout === 'card'
         ? this.inlineActions(agent, secondary, busy)
-        : this.more(agent, secondary, busy)}
+        : this.compact
+          ? this.more(agent, secondary, busy)
+          : html`${this.inlineActions(agent, secondary, busy)}${this.more(agent, secondary, busy)}`}
     `;
   }
 
@@ -389,6 +391,7 @@ export class AgentListControls implements ReactiveController {
           if (option !== 'compact' && option !== 'colors') return;
           const key = option === 'compact' ? 'compact' : 'colored';
           this[key] = !this[key];
+          if (option === 'compact') this.dismiss();
           try {
             localStorage.setItem(`scion-agent-${option}`, String(this[key]));
           } catch {
@@ -540,6 +543,21 @@ export const agentListStyles = css`
   }
   .agent-list {
     container: agent-list / inline-size;
+  }
+  /* In non-compact list mode, show secondary actions inline when the list
+     container has enough width, and fall back to the overflow menu below the
+     breakpoint so rows never wrap or trigger horizontal overflow. Compact mode
+     always uses the overflow menu. */
+  .agent-list:not(.compact) .agent-more {
+    display: none;
+  }
+  @container agent-list (max-width: 960px) {
+    .agent-list:not(.compact) .agent-action {
+      display: none;
+    }
+    .agent-list:not(.compact) .agent-more {
+      display: inline-flex;
+    }
   }
   @media (max-width: 768px) {
     .display-label {
