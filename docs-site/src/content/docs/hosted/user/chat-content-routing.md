@@ -79,30 +79,38 @@ scion trigger create \
 
 ### Auto-react with the `chat.auto_react` preset
 
-Instead of installing separate binary rules per reaction type, use the `chat.auto_react` preset to classify each addressed user message once into `ack` (`👍`), `agree` (`❤️`), `humor` (`😄`), or `none` (abstain with no reaction). Pass your project's configured System One `instance` or `pool`:
+Instead of installing separate binary rules per reaction type, use the `chat.auto_react` preset to classify each addressed user message once into `ack` (`👍`), `agree` (`❤️`), `humor` (`😄`), or `none` (abstain with no reaction). Pass your project's configured System One `instance` or `pool` (list available instances with `scion system-one instances` or `scion admin system-one instance list`).
+
+`scion trigger preset apply chat.auto_react` automatically derives the fail-closed `react` action and `by_answer` map from the preset's `reactions` set—no `--action react` or `--by-answer` boilerplate is needed unless you want to override the defaults:
 
 ```bash
-# Preview the compiled [CEL prefilter, System One choice] rule chain
+# Preview the compiled [CEL prefilter, System One choice] rule chain and derived by_answer map
 scion trigger preset apply chat.auto_react \
   --field instance=<instance-name> \
   --dry-run
 
-# Apply the preset with a fail-closed by-answer reaction map (no fallback emoji)
+# Apply the preset for group conversations (derives by_answer automatically)
+scion trigger preset apply chat.auto_react \
+  --name auto-react-group \
+  --field instance=<instance-name> \
+  --field conversation_kind=group
+
+# One-step setup (human-only): create the trigger and enable the matching project chat source
 scion trigger preset apply chat.auto_react \
   --name auto-react-group \
   --field instance=<instance-name> \
   --field conversation_kind=group \
-  --action react \
-  --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+  --enable-chat-source
 
-# Or scope auto-reactions specifically to direct (1:1 DM) conversations
+# Or scope auto-reactions specifically to direct (1:1 DM) conversations (requires hub.chat_triggers_direct)
 scion trigger preset apply chat.auto_react \
   --name auto-react-dm \
   --field instance=<instance-name> \
   --field conversation_kind=direct \
-  --action react \
-  --by-answer ack=👍 --by-answer agree=❤️ --by-answer humor=😄
+  --enable-chat-source
 ```
+
+- **One-step `--enable-chat-source` (human-only):** opt-in flag on `scion trigger preset apply` for `chat.*` presets (default `false`; omitting it never enables any chat source). Refused in agent mode before any network call—same human-only policy as `scion trigger chat enable` (agents author or propose the trigger and ask a project administrator to run `scion trigger chat enable`). When set, the CLI creates the trigger first and then enables the matching project chat source (`group` for `conversation_kind=group`, `direct` for `conversation_kind=direct`, or `group` plus a `--direct` hint for `conversation_kind=any`/omitted so `direct` is never enabled implicitly). If enabling fails after trigger creation, the CLI exits non-zero and prints the `scion trigger chat enable` command to finish manually.
 
 Optional preset fields include:
 

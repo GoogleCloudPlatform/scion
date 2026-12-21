@@ -44,25 +44,26 @@ const (
 var (
 	triggerPresetListSource string
 
-	triggerPresetApplyName          string
-	triggerPresetApplyDescription   string
-	triggerPresetApplyFields        []string
-	triggerPresetApplyPR            string
-	triggerPresetApplyAction        string
-	triggerPresetApplyAgent         string
-	triggerPresetApplyMessageSelf   bool
-	triggerPresetApplyMessage       string
-	triggerPresetApplyInterrupt     bool
-	triggerPresetApplyWake          bool
-	triggerPresetApplyPlain         bool
-	triggerPresetApplyDispatch      bool
-	triggerPresetApplyDispatchFlags dispatchAgentFlagValues
-	triggerPresetApplyComment       string
-	triggerPresetApplyReplyInThread bool
-	triggerPresetApplyEmoji         string
-	triggerPresetApplyByAnswer      []string
-	triggerPresetApplyDryRun        bool
-	triggerPresetApplyStrict        bool
+	triggerPresetApplyName             string
+	triggerPresetApplyDescription      string
+	triggerPresetApplyFields           []string
+	triggerPresetApplyPR               string
+	triggerPresetApplyAction           string
+	triggerPresetApplyAgent            string
+	triggerPresetApplyMessageSelf      bool
+	triggerPresetApplyMessage          string
+	triggerPresetApplyInterrupt        bool
+	triggerPresetApplyWake             bool
+	triggerPresetApplyPlain            bool
+	triggerPresetApplyDispatch         bool
+	triggerPresetApplyDispatchFlags    dispatchAgentFlagValues
+	triggerPresetApplyComment          string
+	triggerPresetApplyReplyInThread    bool
+	triggerPresetApplyEmoji            string
+	triggerPresetApplyByAnswer         []string
+	triggerPresetApplyDryRun           bool
+	triggerPresetApplyStrict           bool
+	triggerPresetApplyEnableChatSource bool
 )
 
 var triggerPresetCmd = &cobra.Command{
@@ -109,7 +110,12 @@ Examples:
   # Notify lead when a labeled agent stalls (agent_lifecycle preset)
   scion trigger preset apply agent_lifecycle.agent_stalled --name worker-stalled \
     --field label=team=triggers \
-    --agent lead --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' --wake`,
+    --agent lead --message 'Agent ${event.attributes.agent_slug?} (${event.attributes.agent_id}) stalled' --wake
+
+  # Auto-react to addressed user messages in group chats and enable the group chat source (human-only)
+  scion trigger preset apply chat.auto_react --name auto-react-group \
+    --field instance=<instance-name> --field conversation_kind=group \
+    --enable-chat-source`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTriggerPresetApply,
 }
@@ -856,10 +862,87 @@ func presetFormPositiveInt(fields map[string]any, key string) (int, bool, error)
 	return 0, false, fmt.Errorf("compiled preset field %q must be a positive integer <= %d (got %T: %v)", key, math.MaxInt32, raw, raw)
 }
 
+const (
+	chatAutoReactDiscoveryHint = "Discover available instances with 'scion system-one instances' (project) or 'scion admin system-one instance list' (hub admin)."
+	chatEnableAnyDirectHint    = "Hint: direct messages (DMs) were not enabled; enable them separately with 'scion trigger chat enable --direct' once hub.chat_triggers_direct is enabled."
+)
+
+type chatSourceEnablePlan struct {
+	req       hubclient.PutChatTriggerSourcesRequest
+	warning   string
+	hint      string
+	manualCmd string
+}
+
+func isChatPresetID(presetID string) bool {
+	dot := strings.IndexByte(presetID, '.')
+	return dot > 0 && presetID[:dot] == "chat"
+}
+
+func resolveChatSourceEnablePlan(compiled *hubclient.CompiledTriggerPreset, fields map[string]any) chatSourceEnablePlan {
+	convKind := ""
+	if compiled != nil && compiled.Form.Fields != nil {
+		if v, ok := compiled.Form.Fields["conversation_kind"].(string); ok {
+			convKind = strings.TrimSpace(strings.ToLower(v))
+		}
+	}
+	if convKind == "" && fields != nil {
+		if v, ok := fields["conversation_kind"].(string); ok {
+			convKind = strings.TrimSpace(strings.ToLower(v))
+		}
+	}
+	switch convKind {
+	case "group":
+		return chatSourceEnablePlan{
+			req:       hubclient.PutChatTriggerSourcesRequest{Group: chatBoolPtr(true)},
+			warning:   chatEnableGroupWarning,
+			manualCmd: "scion trigger chat enable --group",
+		}
+	case "direct":
+		return chatSourceEnablePlan{
+			req:       hubclient.PutChatTriggerSourcesRequest{Direct: chatBoolPtr(true)},
+			warning:   chatEnableDirectWarning,
+			manualCmd: "scion trigger chat enable --direct",
+		}
+	default:
+		return chatSourceEnablePlan{
+			req:       hubclient.PutChatTriggerSourcesRequest{Group: chatBoolPtr(true)},
+			warning:   chatEnableGroupWarning,
+			hint:      chatEnableAnyDirectHint,
+			manualCmd: "scion trigger chat enable --group",
+		}
+	}
+}
+
+func maybeAddAutoReactInstanceHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "scion system-one instances") {
+		return err
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "instance") || strings.Contains(lower, "pool") ||
+		strings.Contains(lower, "binding_required") || strings.Contains(lower, "no_usable_instance") {
+		return fmt.Errorf("%w\n%s", err, chatAutoReactDiscoveryHint)
+	}
+	return err
+}
+
 func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	presetID := strings.TrimSpace(args[0])
 	if presetID == "" {
 		return newUsageError("preset ID is required")
+	}
+
+	if triggerPresetApplyEnableChatSource {
+		if resolveMode() == ModeAgent {
+			return newUsageError("--enable-chat-source is not available in agent mode; ask a project administrator to run 'scion trigger chat enable'")
+		}
+		if !isChatPresetID(presetID) {
+			return newUsageError("--enable-chat-source is only valid for chat presets (got %q)", triggerTerminalText(presetID, false))
+		}
 	}
 
 	action, _, err := validateTriggerPresetApplyAction(cmd, triggerPresetApplyDryRun)
@@ -920,7 +1003,11 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		ProjectID: projectID,
 	})
 	if err != nil {
-		return wrapHubError(fmt.Errorf("failed to compile trigger preset: %w", formatTriggerPresetCompileError(err)))
+		formatted := formatTriggerPresetCompileError(err)
+		if presetID == "chat.auto_react" {
+			formatted = maybeAddAutoReactInstanceHint(formatted)
+		}
+		return wrapHubError(fmt.Errorf("failed to compile trigger preset: %w", formatted))
 	}
 
 	action, err = resolveTriggerPresetPostCompileAction(cmd, compiled, action, triggerPresetApplyDryRun)
@@ -953,6 +1040,9 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 			sourceKind = presetID[:dot]
 		}
 	}
+	if triggerPresetApplyEnableChatSource && sourceKind != "chat" {
+		return newUsageError("--enable-chat-source is only valid for chat presets (got source %q)", triggerTerminalText(sourceKind, false))
+	}
 	if action.Type == "github.comment" && sourceKind != "github" {
 		return newUsageError("--comment requires a github preset (got source %q)", triggerTerminalText(sourceKind, false))
 	}
@@ -976,7 +1066,29 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
 			return hErr
 		}
-		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to create trigger from preset: %w", formatTriggerAPIError(err)))
+		formatted := formatTriggerAPIError(err)
+		if presetID == "chat.auto_react" {
+			formatted = maybeAddAutoReactInstanceHint(formatted)
+		}
+		return wrapTriggerHubError(hubCtx, fmt.Errorf("failed to create trigger from preset: %w", formatted))
+	}
+
+	var enabledPlan *chatSourceEnablePlan
+	var updatedSources *hubclient.ChatTriggerSources
+	if triggerPresetApplyEnableChatSource {
+		plan := resolveChatSourceEnablePlan(compiled, fields)
+		updated, putErr := hubCtx.Client.Triggers(projectID).PutChatSources(ctx, plan.req)
+		if putErr != nil {
+			return fmt.Errorf(
+				"trigger %q (%s) was created, but the chat trigger source was not enabled: %w\nRun '%s' to enable it",
+				triggerTerminalText(created.Name, false),
+				triggerTerminalText(created.ID, false),
+				putErr,
+				plan.manualCmd,
+			)
+		}
+		enabledPlan = &plan
+		updatedSources = updated
 	}
 
 	if isTriggerJSONOutput() {
@@ -985,6 +1097,15 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 
 	printCreatedPresetTrigger(created)
 	printTriggerAuthoringWarnings(created.Warnings)
+	if enabledPlan != nil {
+		fmt.Println(enabledPlan.warning)
+		if updatedSources != nil {
+			fmt.Printf("Chat trigger sources updated: group=%t direct=%t (direct active: %s)\n", updatedSources.Group, updatedSources.Direct, yesNo(updatedSources.DirectActive))
+		}
+		if enabledPlan.hint != "" {
+			fmt.Println(enabledPlan.hint)
+		}
+	}
 	return nil
 }
 
@@ -1215,4 +1336,5 @@ func init() {
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyReplyInThread, "reply-in-thread", false, "Reply under the review comment thread instead of the PR/issue conversation (requires --comment)")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyDryRun, "dry-run", false, "Compile and print the rule without creating a trigger")
 	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyStrict, "strict", false, "Fail if the preset widens eligibility (untrusted author associations, or forks/bots with dispatch-agent)")
+	triggerPresetApplyCmd.Flags().BoolVar(&triggerPresetApplyEnableChatSource, "enable-chat-source", false, "After creating a chat trigger, enable the project's matching chat trigger source (human-only; same policy as 'scion trigger chat enable')")
 }
