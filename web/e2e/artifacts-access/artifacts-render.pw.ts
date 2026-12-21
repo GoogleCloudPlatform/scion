@@ -783,18 +783,19 @@ function nextAnimationFrame(): Promise<void> {
 /**
  * Before the first click into a frame the page has just attached or shown
  * again (e.g. initial load, tab switch, or dialog open), waits until a person
- * could click it: the frame element visible, its box non-zero and the same
- * across two consecutive animation frames in the parent, its document loaded
- * at the frame's src (naming this bundle, the expected version and the
- * expected entry), and two consecutive animation frames run inside the child
- * OOPIF renderer so Chromium has committed a live Viz compositor/hit-test
- * surface for it. One deadline (budgetMs, the action budget): every read is
- * bounded by the time left, and held is true only if the conditions held
- * before the deadline. There is no fixed sleep: each round waits two animation
- * frames (one when the box read fails). It never clicks; the result says
- * whether the conditions held, how long that took and the last check seen.
- * sel picks the frame element: the artifact page's by default, or the chat
- * preview's (a dialog that has just opened).
+ * could click it: the frame element visible and scrolled into view before
+ * stability checks, its box non-zero and the same across two consecutive
+ * animation frames in the parent, its document loaded at the frame's src
+ * (naming this bundle, the expected version and the expected entry), and two
+ * consecutive animation frames run inside the child OOPIF renderer so Chromium
+ * has committed a live Viz compositor/hit-test surface at its settled viewport
+ * position. One deadline (budgetMs, the action budget): every read is bounded
+ * by the time left, and held is true only if the conditions held before the
+ * deadline. There is no fixed sleep: each round waits two animation frames
+ * (one when the box read fails). It never clicks; the result says whether the
+ * conditions held, how long that took and the last check seen. sel picks the
+ * frame element: the artifact page's by default, or the chat preview's (a
+ * dialog that has just opened).
  */
 async function waitFrameReadyToClick(
   page: Page,
@@ -812,8 +813,13 @@ async function waitFrameReadyToClick(
   let last: Record<string, boolean> = {};
   while (left() > 0) {
     const visible = await frameEl.isVisible().catch(() => false);
-    let boxes: number[][] | null = null;
     let t = left();
+    if (visible && t > 0) {
+      const scrolled = frameEl.scrollIntoViewIfNeeded({ timeout: t }).catch(() => undefined);
+      await withTimeout(scrolled, t, undefined);
+    }
+    let boxes: number[][] | null = null;
+    t = left();
     if (t > 0) {
       const boxRead = frameEl.evaluate(twoFrameBoxes, undefined, { timeout: t });
       const boxSafe = boxRead.catch(() => null);
@@ -1786,7 +1792,6 @@ async function runMain(browser: Browser): Promise<void> {
         ready.held,
         'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
-      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expect(htmlFrame(page).locator('#page2')).toHaveText('R2 page two v1');
       const frame2 = await bundleFrame(page);
@@ -2342,6 +2347,7 @@ async function runMain(browser: Browser): Promise<void> {
       const mintsBeforeV1 = r2.mints.length;
       await historyViewButton(page, 1).click();
       await expect(page).toHaveURL(new RegExp(`/artifacts/${bundleId()}/v/1$`));
+      await expect(page.locator(SELECTORS.versionMenu)).toContainText('Version v1');
       await tab(page, 'preview').click();
       await expectFrameText(page, r, 'v1 heading', '#ver', 'R2 bundle v1', 1);
       const v1Label = await textOf(page.locator(SELECTORS.versionMenu));
@@ -2353,7 +2359,6 @@ async function runMain(browser: Browser): Promise<void> {
       r.ui.v1ReadyToClick = v1Ready;
       const readyMsg = 'v1 frame ready to click (visible, stable box, loaded at its src)';
       expect(v1Ready.held, readyMsg).toBe(true);
-      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v1 page2', '#page2', 'R2 page two v1', 1);
       const v1Frame = await bundleFrame(page);
@@ -2389,6 +2394,7 @@ async function runMain(browser: Browser): Promise<void> {
       await page.locator(SELECTORS.versionMenu).click();
       await versionMenuItem(page, 3).click();
       await expect(page).toHaveURL(new RegExp(`/artifacts/${bundleId()}$`));
+      await expect(page.locator(SELECTORS.versionMenu)).toContainText('Version v3');
       await expectFrameText(page, r, 'v3 heading', '#ver', 'R2 bundle v3', 3);
       const v3Ready = await waitFrameReadyToClick(page, 3, 'index.html');
       r.ui.v3ReadyToClick = v3Ready;
@@ -2396,7 +2402,6 @@ async function runMain(browser: Browser): Promise<void> {
         v3Ready.held,
         'v3 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
-      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v3 page2', '#page2', 'R2 page two v3', 3);
       const v3Files = await filesRows(page);
@@ -2508,7 +2513,6 @@ async function runMain(browser: Browser): Promise<void> {
           () => (document.getElementById('chart') as HTMLImageElement | null)?.naturalWidth ?? -1
         );
         const ready = await waitFrameReadyToClick(page, 3, 'index.html');
-        await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
         await htmlFrame(page).locator('#to-page2').click();
         const page2 = await textIs(htmlFrame(page).locator('#page2'), 'R2 page two v3');
         await settle(page);
@@ -2603,7 +2607,6 @@ async function runMain(browser: Browser): Promise<void> {
         v1Ready.held,
         'v1 frame ready to click (visible, stable box, loaded at its src, painted)'
       ).toBe(true);
-      await page.locator(RENDER_SELECTORS.htmlFrame).scrollIntoViewIfNeeded();
       await htmlFrame(page).locator('#to-page2').click();
       await expectFrameText(page, r, 'v1 page2', '#page2', 'R2 page two v1', 1);
       r.ui.v1Page2 = 'R2 page two v1';
