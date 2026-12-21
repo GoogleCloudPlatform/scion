@@ -17,11 +17,14 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/chat"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
@@ -1529,7 +1532,7 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 			assert.Contains(t, err.Error(), "scion admin system-one instance list")
 		})
 
-		t.Run("create_unknown_instance_includes_discovery_hint", func(t *testing.T) {
+		t.Run("create_invalid_rule_system_one_binding_includes_discovery_hint", func(t *testing.T) {
 			resetTriggerPresetFlags(t)
 			t.Setenv("SCION_CLI_MODE", "human")
 
@@ -1552,7 +1555,23 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"error": map[string]any{
 							"code":    "invalid_rule",
-							"message": "unknown System One instance \"nope\"",
+							"message": "invalid system_one rule [element 1]: instance \"nope\" is not found or disabled",
+							"details": map[string]any{
+								"field":    "match",
+								"element":  1,
+								"kind":     "system_one",
+								"category": "binding",
+								"dialect":  "system_one",
+								"message":  "instance \"nope\" is not found or disabled",
+								"elements": []map[string]any{
+									{
+										"element":  1,
+										"category": "binding",
+										"dialect":  "system_one",
+										"message":  "instance \"nope\" is not found or disabled",
+									},
+								},
+							},
 						},
 					})
 				default:
@@ -1566,6 +1585,45 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "scion system-one instances")
 			assert.Contains(t, err.Error(), "scion admin system-one instance list")
+		})
+
+		t.Run("non_matching_code_with_instance_text_does_not_fire_hint", func(t *testing.T) {
+			resetTriggerPresetFlags(t)
+			t.Setenv("SCION_CLI_MODE", "human")
+
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+					_ = json.NewEncoder(w).Encode(chatSchemas)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+					var req hubclient.CompileTriggerPresetRequest
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+						Preset: req.Preset,
+						Fields: req.Fields,
+					})
+					require.NoError(t, err)
+					_ = json.NewEncoder(w).Encode(compiled)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "invalid_rule",
+							"message": "unknown System One instance \"nope\" (pool / no_usable_instance / binding_required)",
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			triggerPresetApplyName = "unknown-inst-invalid-rule"
+			triggerPresetApplyFields = []string{"instance=nope"}
+			err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact})
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "scion system-one instances")
+			assert.NotContains(t, err.Error(), "scion admin system-one instance list")
 		})
 
 		t.Run("experiment_off_surfaces_exact_experiment_name", func(t *testing.T) {
@@ -1789,6 +1847,534 @@ func TestTriggerPresetCLI_ActionDerivationGuards(t *testing.T) {
 				require.Error(t, err)
 				assert.Equal(t, tc.wantErr, err.Error())
 				assert.False(t, createCalled)
+			})
+		}
+	})
+}
+
+func TestMaybeAddAutoReactInstanceHint_CodeKeyed(t *testing.T) {
+	for _, code := range []string{"binding_required", "binding_conflict"} {
+		t.Run("compile_field_detail_code_"+code, func(t *testing.T) {
+			apiErr := &apiclient.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       "validation_error",
+				Message:    "preset field validation failed",
+				Details: map[string]any{
+					"fields": []any{
+						map[string]any{
+							"field":   "x",
+							"code":    code,
+							"message": "opaque field failure",
+						},
+					},
+				},
+			}
+			got := maybeAddAutoReactInstanceHint(fmt.Errorf("wrapped: %w", apiErr))
+			require.Error(t, got)
+			assert.Contains(t, got.Error(), chatAutoReactDiscoveryHint)
+		})
+	}
+
+	t.Run("create_invalid_rule_binding_system_one_fires", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "opaque create failure",
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		got := maybeAddAutoReactInstanceHint(fmt.Errorf("wrapped: %w", apiErr))
+		require.Error(t, got)
+		assert.Contains(t, got.Error(), chatAutoReactDiscoveryHint)
+	})
+
+	t.Run("idempotent_when_hint_already_present", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "opaque create failure",
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		first := maybeAddAutoReactInstanceHint(apiErr)
+		require.Error(t, first)
+		assert.Equal(t, 1, strings.Count(first.Error(), chatAutoReactDiscoveryHint))
+
+		second := maybeAddAutoReactInstanceHint(first)
+		assert.Equal(t, first, second)
+		assert.Equal(t, 1, strings.Count(second.Error(), chatAutoReactDiscoveryHint))
+
+		preHinted := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "failure\n" + chatAutoReactDiscoveryHint,
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		gotPre := maybeAddAutoReactInstanceHint(preHinted)
+		assert.Equal(t, preHinted, gotPre)
+		assert.Equal(t, 1, strings.Count(gotPre.Error(), chatAutoReactDiscoveryHint))
+	})
+
+	t.Run("nil_returns_nil", func(t *testing.T) {
+		assert.NoError(t, maybeAddAutoReactInstanceHint(nil))
+	})
+
+	t.Run("non_api_error_with_instance_text_does_not_fire", func(t *testing.T) {
+		err := fmt.Errorf("unknown instance or pool (binding_required / no_usable_instance)")
+		got := maybeAddAutoReactInstanceHint(err)
+		assert.Equal(t, err, got)
+		assert.NotContains(t, got.Error(), chatAutoReactDiscoveryHint)
+	})
+
+	t.Run("non_matching_api_code_or_details_does_not_fire", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  *apiclient.APIError
+		}{
+			{
+				name: "unknown_instance_top_level_code_removed",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusUnprocessableEntity,
+					Code:       "unknown_instance",
+					Message:    "System One instance \"nope\" does not exist",
+				},
+			},
+			{
+				name: "unknown_instance_field_detail_code_removed",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "validation_error",
+					Message:    "preset field validation failed",
+					Details: map[string]any{
+						"fields": []any{
+							map[string]any{
+								"field":   "instance",
+								"code":    "unknown_instance",
+								"message": "unknown instance",
+							},
+						},
+					},
+				},
+			},
+			{
+				name: "invalid_rule_with_instance_text_and_no_details",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "unknown System One instance \"nope\" in pool",
+				},
+			},
+			{
+				name: "invalid_rule_different_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "syntax error",
+					Details: map[string]any{
+						"category": "syntax",
+						"dialect":  "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_missing_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "missing category",
+					Details: map[string]any{
+						"dialect": "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_different_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "cel binding failure",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  "cel",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_missing_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "binding failure without dialect",
+					Details: map[string]any{
+						"category": "binding",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_non_string_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "non-string category",
+					Details: map[string]any{
+						"category": 42,
+						"dialect":  "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_non_string_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "non-string dialect",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  []string{"system_one"},
+					},
+				},
+			},
+			{
+				name: "different_code_with_binding_and_system_one_details",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "validation_error",
+					Message:    "wrong top-level code",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  "system_one",
+					},
+				},
+			},
+			{
+				name: "no_usable_instance_not_in_allowed_set",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "no_usable_instance",
+					Message:    "no usable instance",
+				},
+			},
+			{
+				name: "validation_error_with_non_matching_field_code_and_instance_text",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "validation_error",
+					Message:    "preset field validation failed",
+					Details: map[string]any{
+						"fields": []any{
+							map[string]any{
+								"field":   "instance",
+								"code":    "invalid_value",
+								"message": "instance name contains invalid characters",
+							},
+						},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := maybeAddAutoReactInstanceHint(tc.err)
+				assert.Equal(t, tc.err, got)
+				assert.NotContains(t, got.Error(), chatAutoReactDiscoveryHint)
+			})
+		}
+	})
+}
+
+func TestTriggerPresetCLI_AutoReactHintNonAutoReactPresetSkipped(t *testing.T) {
+	chatSchemas := make([]hubclient.TriggerPreset, 0, len(chat.Presets()))
+	for _, p := range chat.Presets() {
+		fields := make([]hubclient.TriggerPresetField, len(p.Fields))
+		for i, f := range p.Fields {
+			fields[i] = hubclient.TriggerPresetField{
+				Name:     f.Name,
+				Type:     f.Type,
+				Enum:     f.Enum,
+				Default:  f.Default,
+				Required: f.Required,
+				Help:     f.Help,
+			}
+		}
+		chatSchemas = append(chatSchemas, hubclient.TriggerPreset{
+			ID:          p.ID,
+			Source:      p.Source,
+			Version:     p.Version,
+			Title:       p.Title,
+			Description: p.Description,
+			Fields:      fields,
+			ActionKinds: p.ActionKinds,
+		})
+	}
+
+	t.Run("compile_path_non_auto_react_no_hint", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode(chatSchemas)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{
+						"code":    "validation_error",
+						"message": "preset field validation failed",
+						"details": map[string]any{
+							"fields": []map[string]any{
+								{"field": "instance", "code": "binding_required", "message": "instance or pool is required"},
+							},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "router-compile-err"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "route"
+		triggerPresetApplyFields = []string{"pattern=deploy"}
+
+		err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetContentRouter})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), chatAutoReactDiscoveryHint)
+	})
+
+	t.Run("create_path_non_auto_react_no_hint", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode(chatSchemas)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				var req hubclient.CompileTriggerPresetRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+					Preset: req.Preset,
+					Fields: req.Fields,
+				})
+				require.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(compiled)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{
+						"code":    "invalid_rule",
+						"message": "invalid system_one rule [element 1]: instance \"nope\" is not found or disabled",
+						"details": map[string]any{
+							"field":    "match",
+							"element":  1,
+							"kind":     "system_one",
+							"category": "binding",
+							"dialect":  "system_one",
+							"message":  "instance \"nope\" is not found or disabled",
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "router-create-err"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "route"
+		triggerPresetApplyFields = []string{"pattern=deploy"}
+
+		err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetContentRouter})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), chatAutoReactDiscoveryHint)
+	})
+}
+
+func TestTriggerPresetCLI_EnableChatSourceNotEnabledNotice(t *testing.T) {
+	chatSchemas := make([]hubclient.TriggerPreset, 0, len(chat.Presets()))
+	for _, p := range chat.Presets() {
+		fields := make([]hubclient.TriggerPresetField, len(p.Fields))
+		for i, f := range p.Fields {
+			fields[i] = hubclient.TriggerPresetField{
+				Name:     f.Name,
+				Type:     f.Type,
+				Enum:     f.Enum,
+				Default:  f.Default,
+				Required: f.Required,
+				Help:     f.Help,
+			}
+		}
+		chatSchemas = append(chatSchemas, hubclient.TriggerPreset{
+			ID:          p.ID,
+			Source:      p.Source,
+			Version:     p.Version,
+			Title:       p.Title,
+			Description: p.Description,
+			Fields:      fields,
+			ActionKinds: p.ActionKinds,
+		})
+	}
+
+	convCases := []struct {
+		name      string
+		convKind  string
+		manualCmd string
+	}{
+		{name: "group", convKind: "group", manualCmd: "scion trigger chat enable --group"},
+		{name: "direct", convKind: "direct", manualCmd: "scion trigger chat enable --direct"},
+		{name: "any", convKind: "any", manualCmd: "scion trigger chat enable --group"},
+	}
+
+	t.Run("dry_run", func(t *testing.T) {
+		for _, tc := range convCases {
+			t.Run(tc.name, func(t *testing.T) {
+				runOnce := func(enableFlag, jsonOut bool) (string, int) {
+					resetTriggerPresetFlags(t)
+					t.Setenv("SCION_CLI_MODE", "human")
+
+					var putCount int
+					withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						switch {
+						case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+							_ = json.NewEncoder(w).Encode(chatSchemas)
+						case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+							var req hubclient.CompileTriggerPresetRequest
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+							compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+								Preset: req.Preset,
+								Fields: req.Fields,
+							})
+							require.NoError(t, err)
+							_ = json.NewEncoder(w).Encode(compiled)
+						case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+							putCount++
+							w.WriteHeader(http.StatusOK)
+						default:
+							http.NotFound(w, r)
+						}
+					}, hubsync.CredentialKindOAuth)
+
+					triggerPresetApplyName = "dry-run-" + tc.name
+					triggerPresetApplyFields = []string{"instance=fast-s1", "conversation_kind=" + tc.convKind}
+					triggerPresetApplyDryRun = true
+					triggerPresetApplyEnableChatSource = enableFlag
+					outputJSONFlag = jsonOut
+
+					out := captureStdout(t, func() {
+						require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+					})
+					return out, putCount
+				}
+
+				withoutFlag, putWithout := runOnce(false, false)
+				withFlag, putWith := runOnce(true, false)
+
+				assert.Equal(t, 0, putWithout)
+				assert.Equal(t, 0, putWith)
+				assert.NotContains(t, withoutFlag, "not enabled")
+				assert.NotContains(t, withoutFlag, "scion trigger chat enable")
+
+				require.True(t, strings.HasPrefix(withFlag, withoutFlag), "dry-run with flag must only append the notice line")
+				extra := strings.TrimPrefix(withFlag, withoutFlag)
+				extraLines := strings.Split(strings.TrimSuffix(extra, "\n"), "\n")
+				require.Len(t, extraLines, 1, "expected exactly one notice line, got: %q", extra)
+				assert.Contains(t, extraLines[0], "not enabled")
+				assert.Contains(t, extraLines[0], tc.manualCmd)
+
+				jsonWithout, putJSONWithout := runOnce(false, true)
+				jsonWith, putJSONWith := runOnce(true, true)
+				assert.Equal(t, 0, putJSONWithout)
+				assert.Equal(t, 0, putJSONWith)
+				assert.Equal(t, jsonWithout, jsonWith, "--json dry-run output must be byte-identical with and without --enable-chat-source")
+			})
+		}
+	})
+
+	t.Run("proposal_submitted", func(t *testing.T) {
+		for _, tc := range convCases {
+			t.Run(tc.name, func(t *testing.T) {
+				runOnce := func(enableFlag, jsonOut bool) (string, int) {
+					resetTriggerPresetFlags(t)
+					t.Setenv("SCION_CLI_MODE", "human")
+
+					var putCount int
+					withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						switch {
+						case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+							_ = json.NewEncoder(w).Encode(chatSchemas)
+						case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+							var req hubclient.CompileTriggerPresetRequest
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+							compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+								Preset: req.Preset,
+								Fields: req.Fields,
+							})
+							require.NoError(t, err)
+							_ = json.NewEncoder(w).Encode(compiled)
+						case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+							w.WriteHeader(http.StatusAccepted)
+							_ = json.NewEncoder(w).Encode(hubclient.RuleProposalSubmitResponse{
+								Proposed: true,
+								Proposal: hubclient.RuleProposalView{
+									ID:     "prop-12456",
+									Verb:   "trigger.create",
+									Status: "pending",
+								},
+								DecisionRef: "dec-12456",
+							})
+						case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/chat":
+							putCount++
+							w.WriteHeader(http.StatusOK)
+						default:
+							http.NotFound(w, r)
+						}
+					}, hubsync.CredentialKindOAuth)
+
+					triggerPresetApplyName = "proposal-" + tc.name
+					triggerPresetApplyFields = []string{"instance=fast-s1", "conversation_kind=" + tc.convKind}
+					triggerPresetApplyEnableChatSource = enableFlag
+					outputJSONFlag = jsonOut
+
+					out := captureStdout(t, func() {
+						require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+					})
+					return out, putCount
+				}
+
+				withoutFlag, putWithout := runOnce(false, false)
+				withFlag, putWith := runOnce(true, false)
+
+				assert.Equal(t, 0, putWithout)
+				assert.Equal(t, 0, putWith)
+				assert.Contains(t, withoutFlag, "submitted for approval (proposal prop-12456, decision dec-12456)")
+				assert.Contains(t, withoutFlag, "Check status: scion rule proposals show prop-12456")
+				assert.NotContains(t, withoutFlag, "not enabled")
+				assert.NotContains(t, withoutFlag, "scion trigger chat enable")
+
+				require.True(t, strings.HasPrefix(withFlag, withoutFlag), "proposal path with flag must append the notice after existing submitted-for-approval output")
+				extra := strings.TrimPrefix(withFlag, withoutFlag)
+				extraLines := strings.Split(strings.TrimSuffix(extra, "\n"), "\n")
+				require.Len(t, extraLines, 1, "expected exactly one notice line, got: %q", extra)
+				assert.Contains(t, extraLines[0], "not enabled")
+				assert.Contains(t, extraLines[0], tc.manualCmd)
+
+				jsonWithout, putJSONWithout := runOnce(false, true)
+				jsonWith, putJSONWith := runOnce(true, true)
+				assert.Equal(t, 0, putJSONWithout)
+				assert.Equal(t, 0, putJSONWith)
+				assert.Equal(t, jsonWithout, jsonWith, "--json proposal output must be byte-identical with and without --enable-chat-source")
 			})
 		}
 	})

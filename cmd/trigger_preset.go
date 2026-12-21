@@ -914,20 +914,58 @@ func resolveChatSourceEnablePlan(compiled *hubclient.CompiledTriggerPreset, fiel
 	}
 }
 
+func isAutoReactCompileFieldHintCode(code string) bool {
+	switch code {
+	case "binding_required", "binding_conflict":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAutoReactCreateBindingHintError(apiErr *apiclient.APIError) bool {
+	if apiErr == nil || apiErr.Code != "invalid_rule" || len(apiErr.Details) == 0 {
+		return false
+	}
+	return triggerDetailString(apiErr.Details, "category") == "binding" &&
+		triggerDetailString(apiErr.Details, "dialect") == triggerDialectSystemOne
+}
+
 func maybeAddAutoReactInstanceHint(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "scion system-one instances") {
+	if strings.Contains(err.Error(), chatAutoReactDiscoveryHint) {
 		return err
 	}
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "instance") || strings.Contains(lower, "pool") ||
-		strings.Contains(lower, "binding_required") || strings.Contains(lower, "no_usable_instance") {
-		return fmt.Errorf("%w\n%s", err, chatAutoReactDiscoveryHint)
+	var apiErr *apiclient.APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return err
 	}
-	return err
+	matched := isAutoReactCreateBindingHintError(apiErr)
+	if !matched && len(apiErr.Details) > 0 {
+		if rawFields, ok := apiErr.Details["fields"].([]any); ok {
+			for _, raw := range rawFields {
+				m, isMap := raw.(map[string]any)
+				if !isMap {
+					continue
+				}
+				if isAutoReactCompileFieldHintCode(triggerDetailString(m, "code")) {
+					matched = true
+					break
+				}
+			}
+		}
+	}
+	if !matched {
+		return err
+	}
+	return fmt.Errorf("%w\n%s", err, chatAutoReactDiscoveryHint)
+}
+
+func printChatSourceNotEnabledNotice(compiled *hubclient.CompiledTriggerPreset, fields map[string]any, reason string) {
+	plan := resolveChatSourceEnablePlan(compiled, fields)
+	fmt.Printf("Chat trigger source was not enabled (%s); run '%s' to enable it.\n", reason, plan.manualCmd)
 }
 
 func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
@@ -1028,6 +1066,9 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 			return outputTriggerJSON(compiled)
 		}
 		printCompiledTriggerPreset(compiled, action)
+		if triggerPresetApplyEnableChatSource {
+			printChatSourceNotEnabledNotice(compiled, fields, "dry-run")
+		}
 		return nil
 	}
 
@@ -1064,6 +1105,9 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	created, err := hubCtx.Client.Triggers(projectID).Create(ctx, createReq)
 	if err != nil {
 		if handled, hErr := handleTriggerProposalSubmitted(err); handled {
+			if hErr == nil && triggerPresetApplyEnableChatSource && !isTriggerJSONOutput() {
+				printChatSourceNotEnabledNotice(compiled, fields, "submitted for approval")
+			}
 			return hErr
 		}
 		formatted := formatTriggerAPIError(err)
