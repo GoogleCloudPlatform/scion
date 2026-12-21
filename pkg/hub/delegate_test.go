@@ -671,13 +671,11 @@ func TestDelegate_ExplicitRecipientGuardsSessionOnlyDispatchAndLifecycle(t *test
 }
 
 func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
-	srv, s := testServerWithExperiments(t, map[string]bool{
-		experiments.VoiceMode: true,
-	})
-	defer srv.Close()
+	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 
 	spy := &spyDelegateDispatcher{}
-	srv.SetDispatcher(spy)
+	srv.dispatcher = spy
 
 	ctx := context.Background()
 	alice := &store.User{ID: uuid.NewString(), Email: "corr-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
@@ -732,7 +730,7 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	var sendBob hubdelegate.SendMessageResponse
 	require.NoError(t, json.Unmarshal(sendBobRec.Body.Bytes(), &sendBob))
 
-	agentATok, err := srv.agentTokenService.GenerateAgentToken(agentA.ID, projA.ID, []AgentTokenScope{ScopeAgentMessage}, nil)
+	agentATok, err := srv.GenerateAgentToken(agentA.ID, projA.ID, nil, AgentRoleFull, nil)
 	require.NoError(t, err)
 
 	// 1. Reversed reply with explicit valid reply_to_message_id (replying to send2 first).
