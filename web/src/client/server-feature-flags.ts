@@ -103,7 +103,7 @@ export function getPublicSettings(): Promise<Readonly<PublicSettings> | null> {
           : null;
       if (settings && generation === publicSettingsGeneration) {
         publicSettings = settings;
-        applyBranding(settings.branding ?? null);
+        applyBranding(settings.branding ?? null, { preserveHarnessIcons: true });
       }
       return settings;
     } catch {

@@ -2219,6 +2219,7 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 	// Populate user from session context, preferring the live users row for
 	// Name and AvatarURL so profile updates take effect without re-login.
 	if u := getWebSessionUser(r.Context()); u != nil {
+		envelope.Branding = resolvedBranding.PublicAuthenticated()
 		liveName := u.Name
 		var rowAvatar string
 		dbRow, hasDBRow := r.Context().Value(dbUserContextKey{}).(*store.User)
@@ -3674,7 +3675,7 @@ func isPublicRoute(path string) bool {
 		return true
 	case isStaticAssetPath(raw) && isStaticAssetPath(decoded):
 		return true
-	case strings.HasPrefix(raw, "/brand/"):
+	case strings.HasPrefix(raw, "/brand/") && !strings.Contains(raw, "%"):
 		return true
 	case strings.HasPrefix(raw, "/auth/"):
 		return true

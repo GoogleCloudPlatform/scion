@@ -1937,3 +1937,160 @@ func TestBrandingAgentBadges_DefaultsValidationAndPublic(t *testing.T) {
 		t.Errorf("expected malformed fallback for invalid agent_badges, got errs=%v malformed=%v", errs, fallback.Malformed)
 	}
 }
+
+func TestIsValidBrandHarnessKey(t *testing.T) {
+	valid := []string{
+		"a",
+		"0",
+		"claude",
+		"gemini-cli",
+		"my_custom_harness-1",
+		strings.Repeat("a", 64),
+	}
+	for _, k := range valid {
+		if !IsValidBrandHarnessKey(k) {
+			t.Errorf("IsValidBrandHarnessKey(%q) = false, want true", k)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"Claude",
+		"-claude",
+		"_claude",
+		"a/b",
+		"..",
+		"../etc",
+		"a..b",
+		"a.b",
+		"a%2fb",
+		"a b",
+		"a\nb",
+		strings.Repeat("a", 65),
+	}
+	for _, k := range invalid {
+		if IsValidBrandHarnessKey(k) {
+			t.Errorf("IsValidBrandHarnessKey(%q) = true, want false", k)
+		}
+	}
+}
+
+func TestResolveBranding_HarnessIcons(t *testing.T) {
+	svgData := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>`)
+	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svgData)
+	pngURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngMagic)
+
+	t.Run("valid custom icons resolve and stay off pre-auth Public()", func(t *testing.T) {
+		cfg := &BrandingConfig{
+			HarnessIcons: map[string]string{
+				"claude":         svgURI,
+				"my_custom-icon": pngURI,
+			},
+		}
+		resolved, errs := ResolveBranding(cfg)
+		if len(errs) != 0 {
+			t.Fatalf("ResolveBranding errors: %v", errs)
+		}
+		if !resolved.IsCustomized() {
+			t.Fatal("expected IsCustomized() true when HarnessIcons is non-empty")
+		}
+		if len(resolved.HarnessIcons) != 2 || len(resolved.HarnessAssets) != 2 {
+			t.Fatalf("unexpected HarnessIcons/HarnessAssets counts: %d / %d", len(resolved.HarnessIcons), len(resolved.HarnessAssets))
+		}
+		if !strings.HasPrefix(resolved.HarnessIcons["claude"], "/brand/harness/claude?v=") {
+			t.Errorf("unexpected claude URL: %q", resolved.HarnessIcons["claude"])
+		}
+		if resolved.HarnessAssets["claude"].MediaType != "image/svg+xml" {
+			t.Errorf("unexpected claude MediaType: %q", resolved.HarnessAssets["claude"].MediaType)
+		}
+		if !strings.HasPrefix(resolved.HarnessIcons["my_custom-icon"], "/brand/harness/my_custom-icon?v=") {
+			t.Errorf("unexpected custom URL: %q", resolved.HarnessIcons["my_custom-icon"])
+		}
+
+		// Pre-auth Public() must not expose harness icons (and returns nil when nothing else is customized).
+		if pub := resolved.Public(); pub != nil {
+			t.Errorf("expected nil Public() when only HarnessIcons is set, got %+v", pub)
+		}
+
+		// Authenticated PublicAuthenticated() includes a deep copy of HarnessIcons.
+		authPub := resolved.PublicAuthenticated()
+		if authPub == nil || len(authPub.HarnessIcons) != 2 {
+			t.Fatalf("expected PublicAuthenticated().HarnessIcons to have 2 entries, got %+v", authPub)
+		}
+		if authPub.HarnessIcons["claude"] != resolved.HarnessIcons["claude"] {
+			t.Errorf("authPub claude URL mismatch: %q vs %q", authPub.HarnessIcons["claude"], resolved.HarnessIcons["claude"])
+		}
+
+		// Even when other public fields are customized, Public() still omits HarnessIcons.
+		cfg.AgentBadges = AgentBadgesOn
+		resolved2, errs := ResolveBranding(cfg)
+		if len(errs) != 0 {
+			t.Fatalf("ResolveBranding errors: %v", errs)
+		}
+		pub2 := resolved2.Public()
+		if pub2 == nil || pub2.AgentBadges != AgentBadgesOn {
+			t.Fatalf("expected Public() with agentBadges=on, got %+v", pub2)
+		}
+		if len(pub2.HarnessIcons) != 0 {
+			t.Errorf("expected Public() to omit HarnessIcons, got %+v", pub2.HarnessIcons)
+		}
+	})
+
+	t.Run("entry count cap enforced at MaxBrandHarnessIcons", func(t *testing.T) {
+		atCap := make(map[string]string, MaxBrandHarnessIcons)
+		for i := 0; i < MaxBrandHarnessIcons; i++ {
+			atCap[fmt.Sprintf("harness-%02d", i)] = pngURI
+		}
+		if _, errs := ResolveBranding(&BrandingConfig{HarnessIcons: atCap}); len(errs) != 0 {
+			t.Fatalf("expected %d entries to succeed, got errs: %v", MaxBrandHarnessIcons, errs)
+		}
+		overCap := make(map[string]string, MaxBrandHarnessIcons+1)
+		for k, v := range atCap {
+			overCap[k] = v
+		}
+		overCap["harness-overflow"] = pngURI
+		if _, errs := ResolveBranding(&BrandingConfig{HarnessIcons: overCap}); len(errs) == 0 {
+			t.Fatalf("expected %d entries to fail entry-count cap", MaxBrandHarnessIcons+1)
+		}
+	})
+
+	t.Run("total decoded bytes cap includes harness icons", func(t *testing.T) {
+		// 100 KiB PNG payload (padded after PNG magic); 6 entries = 600 KiB > 512 KiB cap.
+		bigPNG := make([]byte, 100<<10)
+		copy(bigPNG, pngMagic)
+		bigURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(bigPNG)
+		icons := map[string]string{
+			"h1": bigURI,
+			"h2": bigURI,
+			"h3": bigURI,
+			"h4": bigURI,
+			"h5": bigURI,
+			"h6": bigURI,
+		}
+		if _, errs := ResolveBranding(&BrandingConfig{HarnessIcons: icons}); len(errs) == 0 {
+			t.Fatal("expected total decoded bytes cap failure across harness icons")
+		}
+	})
+
+	t.Run("invalid keys and non-data URIs rejected", func(t *testing.T) {
+		badCases := []struct {
+			name  string
+			icons map[string]string
+		}{
+			{"traversal key", map[string]string{"../etc": svgURI}},
+			{"uppercase key", map[string]string{"Claude": svgURI}},
+			{"percent key", map[string]string{"a%2fb": svgURI}},
+			{"https URL", map[string]string{"claude": "https://cdn.example.com/claude.png"}},
+			{"same-origin path", map[string]string{"claude": "/claude.png"}},
+			{"empty value", map[string]string{"claude": ""}},
+			{"unsafe SVG", map[string]string{"claude": "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))}},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, errs := ResolveBranding(&BrandingConfig{HarnessIcons: tc.icons}); len(errs) == 0 {
+					t.Errorf("expected validation error for %s", tc.name)
+				}
+			})
+		}
+	})
+}

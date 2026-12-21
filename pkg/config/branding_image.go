@@ -25,6 +25,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"sort"
 	"strings"
 
 	"golang.org/x/image/draw"
@@ -66,6 +67,7 @@ var brandSlotImageSpecs = map[string]BrandSlotImageSpec{
 	BrandSlotIcon192:         {Slot: BrandSlotIcon192, MaxWidth: 192, MaxHeight: 192, AllowSVG: false},
 	BrandSlotIcon512:         {Slot: BrandSlotIcon512, MaxWidth: 512, MaxHeight: 512, AllowSVG: false},
 	BrandSlotIconMaskable512: {Slot: BrandSlotIconMaskable512, MaxWidth: 512, MaxHeight: 512, AllowSVG: false},
+	BrandSlotHarnessIcon:     {Slot: BrandSlotHarnessIcon, MaxWidth: 64, MaxHeight: 64, AllowSVG: true},
 }
 
 // BrandSlotSpec returns the normalisation spec for a canonical branding slot.
@@ -285,6 +287,56 @@ func NormalizeBrandingAssetsWithPrev(cfg, prev *BrandingConfig) []ValidationErro
 		normSlot(&cfg.Icons.Icon192, prevIcon192, "icons.icon_192", BrandSlotIcon192, true)
 		normSlot(&cfg.Icons.Icon512, prevIcon512, "icons.icon_512", BrandSlotIcon512, true)
 		normSlot(&cfg.Icons.IconMaskable512, prevIconMaskable512, "icons.icon_maskable_512", BrandSlotIconMaskable512, true)
+	}
+
+	if len(cfg.HarnessIcons) > 0 {
+		if len(cfg.HarnessIcons) > MaxBrandHarnessIcons {
+			errs = append(errs, ValidationError{
+				Path:    BrandingSectionKey + ".harness_icons",
+				Message: fmt.Sprintf("cannot exceed %d custom harness icons (got %d)", MaxBrandHarnessIcons, len(cfg.HarnessIcons)),
+			})
+			return errs
+		}
+		var prevHarness map[string]string
+		if prev != nil {
+			prevHarness = prev.HarnessIcons
+		}
+		keys := make([]string, 0, len(cfg.HarnessIcons))
+		for k := range cfg.HarnessIcons {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if !IsValidBrandHarnessKey(k) {
+				errs = append(errs, ValidationError{
+					Path:    BrandingSectionKey + ".harness_icons",
+					Message: fmt.Sprintf("invalid harness icon key %q (must match ^[a-z0-9][a-z0-9_-]{0,63}$)", k),
+				})
+				continue
+			}
+			val := cfg.HarnessIcons[k]
+			if len(val) < 5 || !strings.EqualFold(val[:5], "data:") {
+				errs = append(errs, ValidationError{
+					Path:    BrandingSectionKey + ".harness_icons." + k,
+					Message: "custom harness icon must be a base64 data:image URI",
+				})
+				continue
+			}
+			if prevHarness != nil && prevHarness[k] == val {
+				if _, _, _, err := parseBrandHarnessDataURI(val, k); err == nil {
+					continue
+				}
+			}
+			out, err := NormalizeBrandDataURI(val, BrandSlotHarnessIcon)
+			if err != nil {
+				errs = append(errs, ValidationError{
+					Path:    BrandingSectionKey + ".harness_icons." + k,
+					Message: err.Error(),
+				})
+				continue
+			}
+			cfg.HarnessIcons[k] = out
+		}
 	}
 	return errs
 }

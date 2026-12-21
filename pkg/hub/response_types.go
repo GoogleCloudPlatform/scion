@@ -55,6 +55,9 @@ type AgentWithCapabilities struct {
 	ResolvedHarness     string                           `json:"resolvedHarness,omitempty"`
 	HarnessCapabilities *api.HarnessAdvancedCapabilities `json:"harnessCapabilities,omitempty"`
 	CloudLogging        bool                             `json:"cloudLogging,omitempty"`
+	// Harness is the resolved harness identifier (e.g. "claude", "gemini-cli",
+	// or a custom harness name), used for custom harness badge lookup.
+	Harness string `json:"harness,omitempty"`
 	// HarnessVendor is the vendor of the agent's harness (harness.Vendor):
 	// the model vendor for a single-vendor harness, the harness name for a
 	// multi-vendor one, and omitted for a custom or unresolved harness.
@@ -122,6 +125,7 @@ func (a AgentWithCapabilities) MarshalJSON() ([]byte, error) {
 		ResolvedHarness     string                                           `json:"resolvedHarness,omitempty"`
 		HarnessCapabilities *api.HarnessAdvancedCapabilities                 `json:"harnessCapabilities,omitempty"`
 		CloudLogging        bool                                             `json:"cloudLogging,omitempty"`
+		Harness             string                                           `json:"harness,omitempty"`
 		HarnessVendor       string                                           `json:"harnessVendor,omitempty"`
 		ModelSize           string                                           `json:"modelSize,omitempty"`
 		Editability         *AgentEditability                                `json:"editability,omitempty"`
@@ -144,6 +148,7 @@ func (a AgentWithCapabilities) MarshalJSON() ([]byte, error) {
 		ResolvedHarness:     a.ResolvedHarness,
 		HarnessCapabilities: a.HarnessCapabilities,
 		CloudLogging:        a.CloudLogging,
+		Harness:             a.Harness,
 		HarnessVendor:       a.HarnessVendor,
 		ModelSize:           a.ModelSize,
 		Editability:         a.Editability,
@@ -173,6 +178,7 @@ func (a *AgentWithCapabilities) UnmarshalJSON(data []byte) error {
 		ResolvedHarness     string                                           `json:"resolvedHarness,omitempty"`
 		HarnessCapabilities *api.HarnessAdvancedCapabilities                 `json:"harnessCapabilities,omitempty"`
 		CloudLogging        bool                                             `json:"cloudLogging,omitempty"`
+		Harness             string                                           `json:"harness,omitempty"`
 		HarnessVendor       string                                           `json:"harnessVendor,omitempty"`
 		ModelSize           string                                           `json:"modelSize,omitempty"`
 		Editability         *AgentEditability                                `json:"editability,omitempty"`
@@ -198,6 +204,7 @@ func (a *AgentWithCapabilities) UnmarshalJSON(data []byte) error {
 	a.ResolvedHarness = wrapper.ResolvedHarness
 	a.HarnessCapabilities = wrapper.HarnessCapabilities
 	a.CloudLogging = wrapper.CloudLogging
+	a.Harness = wrapper.Harness
 	a.HarnessVendor = wrapper.HarnessVendor
 	a.ModelSize = wrapper.ModelSize
 	a.Editability = wrapper.Editability

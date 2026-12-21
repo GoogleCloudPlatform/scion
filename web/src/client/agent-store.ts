@@ -430,7 +430,8 @@ export const PROJECT_COMPACT_KEYS: ReadonlySet<string> = new Set([
   'updated',
   'lastActivityEvent',
   '_capabilities',
-  // Agent badge fields (ptone/scion#5502), omitted when empty.
+  // Agent badge fields (ptone/scion#5502, ptone/scion#12258), omitted when empty.
+  'harness',
   'harnessVendor',
   'modelSize',
   'avatar',

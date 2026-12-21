@@ -147,6 +147,7 @@ var layer1RoundTripSamples = map[string]string{
 	"server.hub.branding.icons.icon_192":               `"https://cdn.example.com/192.png"`,
 	"server.hub.branding.icons.icon_512":               `"https://cdn.example.com/512.png"`,
 	"server.hub.branding.icons.icon_maskable_512":      `"https://cdn.example.com/maskable.png"`,
+	"server.hub.branding.harness_icons":                `{"claude":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjYiLz48L3N2Zz4="}`,
 	"server.hub.branding.accent_color":                 `"#0d9488"`,
 	"server.hub.branding.palette_mode":                 `"derived"`,
 	"server.hub.branding.palette":                      `{"primary":{"600":"#0f766e"}}`,

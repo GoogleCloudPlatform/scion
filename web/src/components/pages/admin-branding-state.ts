@@ -46,6 +46,29 @@ export const MAX_BRAND_ASSET_BYTES = 128 * 1024;
 export const MAX_BRAND_TOTAL_BYTES = 512 * 1024;
 /** Maximum raw file upload size sent to the hub for normalisation (4 MiB). */
 export const MAX_BRAND_RAW_UPLOAD_BYTES = 4 * 1024 * 1024;
+/** Maximum number of custom harness badge image entries. */
+export const MAX_BRAND_HARNESS_ICONS = 64;
+
+/** Strict identifier pattern for custom harness badge keys. */
+export const BRAND_HARNESS_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export function isValidBrandHarnessKey(name: string): boolean {
+  return BRAND_HARNESS_KEY_RE.test(name);
+}
+
+/** Normalisation slot definition for custom harness badge image uploads. */
+export const HARNESS_ICON_SLOT_DEF: AssetSlotDef = {
+  key: 'icons.favicon',
+  slotName: 'harness-icon',
+  group: 'icons',
+  field: 'favicon',
+  label: 'Custom harness icon',
+  hint: 'Replaces the default vendor mark on agent cards, table rows, and graph nodes (SVG, PNG, JPEG, WebP, or GIF; raster uploads are resized to 64×64 PNG).',
+  accept: '.svg,.png,.jpg,.jpeg,.webp,.gif,image/svg+xml,image/png,image/jpeg,image/webp,image/gif',
+  allowedMimes: ['image/svg+xml', 'image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+  allowedExtensions: ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'],
+  pngOnly: false,
+};
 
 /** Stock Scion primary fallback when --scion-primary is unavailable. */
 export const DEFAULT_ACCENT_PICKER_COLOR = `#${'3b82f6'}`;
@@ -352,6 +375,7 @@ export interface RawBrandingConfig {
     icon_512?: string;
     icon_maskable_512?: string;
   };
+  harness_icons?: Record<string, string>;
   palette?: Record<string, unknown>;
 }
 
@@ -382,6 +406,7 @@ export interface BrandingFormState {
   palette_mode: BrandPaletteMode;
   logo: Record<LogoSlotKey, string>;
   icons: Record<IconSlotKey, string>;
+  harness_icons: Record<string, string>;
   palette: PaletteFormState;
 }
 
@@ -559,6 +584,7 @@ export function defaultBrandingFormState(): BrandingFormState {
       icon_512: '',
       icon_maskable_512: '',
     },
+    harness_icons: {},
     palette: defaultPaletteFormState(),
   };
 }
@@ -568,6 +594,7 @@ export function cloneBrandingFormState(s: BrandingFormState): BrandingFormState 
     ...s,
     logo: { ...s.logo },
     icons: { ...s.icons },
+    harness_icons: { ...s.harness_icons },
     palette: clonePaletteFormState(s.palette),
   };
 }
@@ -575,6 +602,14 @@ export function cloneBrandingFormState(s: BrandingFormState): BrandingFormState 
 export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): BrandingFormState {
   const base = defaultBrandingFormState();
   if (!raw) return base;
+  const harnessIcons: Record<string, string> = {};
+  if (raw.harness_icons && typeof raw.harness_icons === 'object') {
+    for (const [k, v] of Object.entries(raw.harness_icons)) {
+      if (typeof v === 'string' && v !== '') {
+        harnessIcons[k] = v;
+      }
+    }
+  }
   return {
     name: raw.name ?? '',
     short_name: raw.short_name ?? '',
@@ -601,6 +636,7 @@ export function brandingFromConfig(raw: RawBrandingConfig | null | undefined): B
       icon_512: raw.icons?.icon_512 ?? '',
       icon_maskable_512: raw.icons?.icon_maskable_512 ?? '',
     },
+    harness_icons: harnessIcons,
     palette: paletteFromConfig(raw.palette),
   };
 }
@@ -643,7 +679,8 @@ export function hasAnyConfiguredBranding(state: BrandingFormState, hasPalette: b
     state.accent_color !== '' ||
     state.palette_mode !== '' ||
     Object.values(state.logo).some((v) => v !== '') ||
-    Object.values(state.icons).some((v) => v !== '')
+    Object.values(state.icons).some((v) => v !== '') ||
+    Object.keys(state.harness_icons).length > 0
   );
 }
 
@@ -760,6 +797,19 @@ export function buildBrandingDiff(
     diff.icons = iconsDiff;
   }
 
+  if (!isLocked('harness_icons')) {
+    const draftKeys = Object.keys(draft.harness_icons).sort();
+    const baseKeys = Object.keys(baseline.harness_icons).sort();
+    const changed =
+      draftKeys.length !== baseKeys.length ||
+      draftKeys.some(
+        (k, i) => k !== baseKeys[i] || draft.harness_icons[k] !== baseline.harness_icons[k]
+      );
+    if (changed) {
+      diff.harness_icons = { ...draft.harness_icons };
+    }
+  }
+
   // Palette diff:
   // - palette.light / palette.dark are deep-merged key-by-key on PUT (emit '' to clear a key).
   // - palette.{primary,neutral,success,warning,danger} are maps replaced whole on PUT:
@@ -874,6 +924,10 @@ export function buildFileModeResetPayload(
   }
   if (Object.keys(icons).length > 0) payload.icons = icons;
 
+  if (!isLocked('harness_icons')) {
+    payload.harness_icons = {};
+  }
+
   const anyPaletteLocked = Array.from(envLockedKeys).some(
     (k) =>
       k === `${BRANDING_KOANF_PREFIX}.palette` || k.startsWith(`${BRANDING_KOANF_PREFIX}.palette.`)
@@ -943,6 +997,10 @@ export function totalDataUriBytes(state: BrandingFormState): number {
   let total = 0;
   for (const slot of ASSET_SLOTS) {
     const info = parseDataUriInfo(getSlotValue(state, slot));
+    if (info) total += info.decodedBytes;
+  }
+  for (const val of Object.values(state.harness_icons)) {
+    const info = parseDataUriInfo(val);
     if (info) total += info.decodedBytes;
   }
   return total;

@@ -30,9 +30,11 @@ import { customElement, state } from 'lit/decorators.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { setCustomHarnessIcons } from '../../client/branding.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { getPublicSettings, invalidatePublicSettings } from '../../client/server-feature-flags.js';
 import { stateManager } from '../../client/state.js';
+import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-utils.js';
 import { hasAnyPermission } from '../../lib/admin-permissions.js';
 import {
   classifySettingsError,
@@ -59,7 +61,9 @@ import {
   buildAgentAvatarOptions,
   isValidAgentAvatarSelection,
   FONT_SANS_OPTIONS,
+  HARNESS_ICON_SLOT_DEF,
   HEX_COLOR_RE,
+  MAX_BRAND_HARNESS_ICONS,
   MAX_BRAND_NAME_RUNES,
   MAX_BRAND_SHORT_NAME_RUNES,
   MAX_BRAND_SUBTITLE_RUNES,
@@ -80,6 +84,7 @@ import {
   isBrandingDirty,
   isCuratedOrBuiltinFont,
   isPaletteRelPathLocked,
+  isValidBrandHarnessKey,
   matchBrandingPreset,
   resolveUploadMime,
   paletteFormToRawConfig,
@@ -247,6 +252,15 @@ export class ScionPageAdminBranding extends LitElement {
 
   @state() private resetDialogOpen = false;
   @state() private resetError: string | null = null;
+  @state() private harnessIconDialogOpen = false;
+  @state() private harnessIconDialogSelection = '';
+  @state() private harnessIconDialogCustomKey = '';
+  @state() private harnessIconDialogDataUrl = '';
+  @state() private harnessIconDialogBytes = 0;
+  @state() private harnessIconDialogUploading = false;
+  @state() private harnessIconDialogError: string | null = null;
+  @state() private availableHarnessNames: string[] = [...KNOWN_HARNESS_NAMES];
+  private harnessNamesLoaded = false;
   @state() private slotUploadErrors: Record<string, string> = {};
   @state() private slotUploading: Record<string, boolean> = {};
   @state() private presetMenuOpen = false;
@@ -1019,6 +1033,83 @@ export class ScionPageAdminBranding extends LitElement {
       justify-content: flex-end;
       gap: 0.5rem;
       margin-top: 1rem;
+    }
+
+    .harness-icons-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .harness-icon-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.625rem 0.75rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+    }
+
+    .harness-icon-row-main {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-width: 0;
+    }
+
+    .harness-icon-preview {
+      display: block;
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      flex: none;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      padding: 2px;
+    }
+
+    .harness-icon-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      min-width: 0;
+    }
+
+    .harness-icon-label {
+      font-weight: 500;
+      color: var(--scion-text);
+    }
+
+    .harness-icon-sub {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .harness-icon-dialog-body {
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+    }
+
+    .harness-icon-upload-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .harness-icon-dialog-preview {
+      display: block;
+      width: 32px;
+      height: 32px;
+      object-fit: contain;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      padding: 2px;
     }
 
     .reset-btn::part(base) {
@@ -1980,6 +2071,7 @@ export class ScionPageAdminBranding extends LitElement {
       invalidatePublicSettings();
       await getPublicSettings();
       await this.loadData(false);
+      this.syncLiveHarnessIcons();
       this.showSuccess('Branding settings saved and applied live');
     } catch {
       this.error = 'Failed to connect to server';
@@ -2054,6 +2146,7 @@ export class ScionPageAdminBranding extends LitElement {
       invalidatePublicSettings();
       await getPublicSettings();
       await this.loadData(false);
+      this.syncLiveHarnessIcons();
       this.showSuccess('Appearance reset to defaults');
     } catch {
       this.resetError = 'Failed to connect to server';
@@ -2168,6 +2261,183 @@ export class ScionPageAdminBranding extends LitElement {
       delete nextUploading[slot.key];
       this.slotUploading = nextUploading;
     }
+  }
+
+  private syncLiveHarnessIcons(): void {
+    const keys = Object.keys(this.baseline.harness_icons);
+    if (keys.length === 0) {
+      setCustomHarnessIcons(null);
+      return;
+    }
+    const next: Record<string, string> = {};
+    for (const k of keys) {
+      if (isValidBrandHarnessKey(k)) {
+        next[k] = `/brand/harness/${k}`;
+      }
+    }
+    setCustomHarnessIcons(next);
+  }
+
+  private openHarnessIconDialog(): void {
+    this.harnessIconDialogSelection = '';
+    this.harnessIconDialogCustomKey = '';
+    this.harnessIconDialogDataUrl = '';
+    this.harnessIconDialogBytes = 0;
+    this.harnessIconDialogUploading = false;
+    this.harnessIconDialogError = null;
+    this.harnessIconDialogOpen = true;
+    if (!this.harnessNamesLoaded) {
+      this.harnessNamesLoaded = true;
+      void this.loadAvailableHarnessNames();
+    }
+  }
+
+  private closeHarnessIconDialog(): void {
+    this.harnessIconDialogOpen = false;
+    this.harnessIconDialogError = null;
+  }
+
+  private async loadAvailableHarnessNames(): Promise<void> {
+    try {
+      const res = await apiFetch('/api/v1/harness-configs', { authErrors: 'caller' });
+      if (!res.ok) return;
+      const body = (await res.json().catch(() => null)) as {
+        harnessConfigs?: Array<{ harness?: string; name?: string }>;
+      } | null;
+      const items = body?.harnessConfigs;
+      if (!Array.isArray(items) || items.length === 0) return;
+      const seen = new Set<string>(KNOWN_HARNESS_NAMES);
+      const merged: string[] = [...KNOWN_HARNESS_NAMES];
+      for (const item of items) {
+        const candidate = (item.harness || '').trim().toLowerCase();
+        if (candidate && isValidBrandHarnessKey(candidate) && !seen.has(candidate)) {
+          seen.add(candidate);
+          merged.push(candidate);
+        }
+      }
+      this.availableHarnessNames = merged;
+    } catch {
+      // Keep fallback KNOWN_HARNESS_NAMES on error.
+    }
+  }
+
+  private effectiveHarnessIconKey(): string {
+    if (this.harnessIconDialogSelection === CUSTOM_FONT_SENTINEL) {
+      return this.harnessIconDialogCustomKey.trim().toLowerCase();
+    }
+    return this.harnessIconDialogSelection.trim().toLowerCase();
+  }
+
+  private async handleHarnessIconFileSelected(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    const validationErr = validateAssetFile(file, HARNESS_ICON_SLOT_DEF);
+    if (validationErr) {
+      this.harnessIconDialogError = validationErr;
+      return;
+    }
+
+    this.harnessIconDialogError = null;
+    this.harnessIconDialogUploading = true;
+
+    try {
+      const formData = new FormData();
+      formData.append('slot', HARNESS_ICON_SLOT_DEF.slotName);
+      const declaredMime = resolveUploadMime(file.name, file.type, HARNESS_ICON_SLOT_DEF);
+      if (declaredMime) {
+        formData.append('declared_mime', declaredMime);
+      }
+      formData.append('file', file, file.name);
+
+      const res = await apiFetch('/api/v1/admin/branding/normalize-asset', {
+        method: 'POST',
+        body: formData,
+      });
+      const payload = (await res.json().catch(() => ({}))) as NormalizeAssetApiResponse;
+      if (!res.ok) {
+        this.harnessIconDialogError =
+          payload.error?.message || `Failed to normalise uploaded image (HTTP ${res.status}).`;
+        return;
+      }
+      const dataUrl = payload.dataUrl ?? '';
+      const storedBytes = payload.bytes ?? parseDataUriInfo(dataUrl)?.decodedBytes ?? 0;
+      if (!dataUrl) {
+        this.harnessIconDialogError = 'Hub returned an empty normalised image.';
+        return;
+      }
+      const key = this.effectiveHarnessIconKey();
+      const existingDataUrl =
+        key && Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key)
+          ? this.draft.harness_icons[key]
+          : undefined;
+      const existingBytes = existingDataUrl
+        ? (parseDataUriInfo(existingDataUrl)?.decodedBytes ?? 0)
+        : 0;
+      const otherBytes = totalDataUriBytes(this.draft) - existingBytes;
+      if (otherBytes + storedBytes > MAX_BRAND_TOTAL_BYTES) {
+        const remaining = Math.max(0, MAX_BRAND_TOTAL_BYTES - otherBytes);
+        this.harnessIconDialogError = `Normalised asset (${formatKiB(storedBytes)}) exceeds the 512 KiB total embedded asset budget (${formatKiB(remaining)} remaining).`;
+        return;
+      }
+      this.harnessIconDialogDataUrl = dataUrl;
+      this.harnessIconDialogBytes = storedBytes;
+    } catch {
+      this.harnessIconDialogError = 'Failed to upload image for normalisation.';
+    } finally {
+      this.harnessIconDialogUploading = false;
+      input.value = '';
+    }
+  }
+
+  private handleConfirmAddHarnessIcon(): void {
+    const key = this.effectiveHarnessIconKey();
+    if (!isValidBrandHarnessKey(key)) {
+      this.harnessIconDialogError =
+        'Harness identifier must be 1–64 lowercase letters, digits, hyphens, or underscores starting with a letter or digit.';
+      return;
+    }
+    if (!this.harnessIconDialogDataUrl) {
+      this.harnessIconDialogError = 'Upload an image before adding.';
+      return;
+    }
+    const existingKeys = Object.keys(this.draft.harness_icons);
+    const hasExisting = Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key);
+    if (!hasExisting && existingKeys.length >= MAX_BRAND_HARNESS_ICONS) {
+      this.harnessIconDialogError = `Cannot exceed ${MAX_BRAND_HARNESS_ICONS} custom harness icons.`;
+      return;
+    }
+    const existingBytes = hasExisting
+      ? (parseDataUriInfo(this.draft.harness_icons[key])?.decodedBytes ?? 0)
+      : 0;
+    const newBytes =
+      this.harnessIconDialogBytes ||
+      (parseDataUriInfo(this.harnessIconDialogDataUrl)?.decodedBytes ?? 0);
+    const otherBytes = totalDataUriBytes(this.draft) - existingBytes;
+    if (otherBytes + newBytes > MAX_BRAND_TOTAL_BYTES) {
+      const remaining = Math.max(0, MAX_BRAND_TOTAL_BYTES - otherBytes);
+      this.harnessIconDialogError = `Adding this icon (${formatKiB(newBytes)}) exceeds the 512 KiB total embedded asset budget (${formatKiB(remaining)} remaining).`;
+      return;
+    }
+
+    this.draft = {
+      ...this.draft,
+      harness_icons: {
+        ...this.draft.harness_icons,
+        [key]: this.harnessIconDialogDataUrl,
+      },
+    };
+    this.saveError = null;
+    this.closeHarnessIconDialog();
+  }
+
+  private removeHarnessIcon(key: string): void {
+    if (!Object.prototype.hasOwnProperty.call(this.draft.harness_icons, key)) return;
+    const next = { ...this.draft.harness_icons };
+    delete next[key];
+    this.draft = { ...this.draft, harness_icons: next };
+    this.saveError = null;
   }
 
   private async handleSwitchToUrl(slot: AssetSlotDef): Promise<void> {
@@ -3342,6 +3612,9 @@ export class ScionPageAdminBranding extends LitElement {
         </div>
       </section>
 
+      <!-- Custom harness badge images -->
+      ${this.renderCustomHarnessIconsSection()}
+
       <!-- Group 4: Colors -->
       <section class="section" aria-labelledby="branding-colors-heading">
         <div class="section-header">
@@ -3500,6 +3773,9 @@ export class ScionPageAdminBranding extends LitElement {
       </sl-dialog>
 
       ${this.renderAvatarPackPreviewDialog()}
+
+      <!-- Add Custom Harness Icon Dialog -->
+      ${this.renderAddHarnessIconDialog()}
     `;
   }
 
@@ -3620,6 +3896,214 @@ export class ScionPageAdminBranding extends LitElement {
               Close
             </sl-button>
           </div>
+        </div>
+      </sl-dialog>
+    `;
+  }
+
+  private renderCustomHarnessIconsSection(): TemplateResult {
+    const entries = Object.entries(this.draft.harness_icons).sort(([a], [b]) => a.localeCompare(b));
+    const disabled = !this.canEdit || this.saving;
+    const atCap = entries.length >= MAX_BRAND_HARNESS_ICONS;
+
+    return html`
+      <section
+        class="section"
+        aria-labelledby="branding-harness-icons-heading"
+        data-custom-harness-icons-section
+      >
+        <div class="section-header">
+          <h2 id="branding-harness-icons-heading" class="section-title">
+            Custom harness badge images
+          </h2>
+          <sl-button
+            variant="default"
+            size="small"
+            data-add-harness-icon-btn
+            ?disabled=${disabled || atCap}
+            @click=${() => this.openHarnessIconDialog()}
+          >
+            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+            Add custom harness icon
+          </sl-button>
+        </div>
+        <span class="hint">
+          Upload custom badge icons for built-in or custom harnesses (up to
+          ${MAX_BRAND_HARNESS_ICONS} entries, counted toward the 512 KiB embedded asset budget).
+          Custom icons replace the default single-letter vendor mark wherever agent badges appear.
+        </span>
+        ${renderFieldErrorMessages(this.fieldErrors('harness_icons'), 'harness_icons')}
+        ${entries.length === 0
+          ? html`<p class="hint" data-harness-icons-empty>No custom harness icons configured.</p>`
+          : html`
+              <div class="harness-icons-list" data-harness-icons-list>
+                ${entries.map(([key, dataUrl]) => {
+                  const info = parseDataUriInfo(dataUrl);
+                  return html`
+                    <div class="harness-icon-row" data-harness-icon-row=${key}>
+                      <div class="harness-icon-row-main">
+                        ${info
+                          ? html`
+                              <img
+                                class="harness-icon-preview"
+                                src=${dataUrl}
+                                width="24"
+                                height="24"
+                                referrerpolicy="no-referrer"
+                                alt=${harnessDisplayName(key)}
+                              />
+                            `
+                          : nothing}
+                        <div class="harness-icon-meta">
+                          <span class="harness-icon-label">${harnessDisplayName(key)}</span>
+                          <span class="harness-icon-sub">
+                            <code>${key}</code>${info ? ` · ${formatKiB(info.decodedBytes)}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                      <sl-button
+                        variant="danger"
+                        outline
+                        size="small"
+                        data-delete-harness-icon=${key}
+                        ?disabled=${disabled}
+                        @click=${() => this.removeHarnessIcon(key)}
+                      >
+                        Delete
+                      </sl-button>
+                    </div>
+                  `;
+                })}
+              </div>
+            `}
+      </section>
+    `;
+  }
+
+  private renderAddHarnessIconDialog(): TemplateResult {
+    const isCustom = this.harnessIconDialogSelection === CUSTOM_FONT_SENTINEL;
+    const effectiveKey = this.effectiveHarnessIconKey();
+    const keyValid = isValidBrandHarnessKey(effectiveKey);
+    const canSubmit =
+      keyValid && Boolean(this.harnessIconDialogDataUrl) && !this.harnessIconDialogUploading;
+
+    return html`
+      <sl-dialog
+        label="Add custom harness icon"
+        data-harness-icon-dialog
+        ?open=${this.harnessIconDialogOpen}
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          if (this.harnessIconDialogUploading) {
+            e.preventDefault();
+            return;
+          }
+          this.closeHarnessIconDialog();
+        }}
+      >
+        <div class="harness-icon-dialog-body">
+          <sl-select
+            label="Harness"
+            placeholder="Select a harness"
+            data-harness-icon-select
+            .value=${this.harnessIconDialogSelection}
+            @sl-change=${(e: Event) => {
+              this.harnessIconDialogSelection = (e.target as HTMLInputElement).value;
+              this.harnessIconDialogError = null;
+            }}
+          >
+            ${this.availableHarnessNames.map(
+              (name) =>
+                html`<sl-option value=${name}>${harnessDisplayName(name)} (${name})</sl-option>`
+            )}
+            <sl-option value=${CUSTOM_FONT_SENTINEL}>Custom harness name…</sl-option>
+          </sl-select>
+
+          ${isCustom
+            ? html`
+                <sl-input
+                  label="Custom harness identifier"
+                  placeholder="e.g. my-harness"
+                  help-text="Lowercase letters, digits, hyphens, or underscores (1–64 chars)."
+                  data-harness-icon-custom-input
+                  .value=${this.harnessIconDialogCustomKey}
+                  @sl-input=${(e: Event) => {
+                    this.harnessIconDialogCustomKey = (e.target as HTMLInputElement).value;
+                    this.harnessIconDialogError = null;
+                  }}
+                ></sl-input>
+              `
+            : nothing}
+
+          <div class="harness-icon-upload-row">
+            <input
+              type="file"
+              hidden
+              data-harness-icon-file-input
+              accept=${HARNESS_ICON_SLOT_DEF.accept}
+              @change=${(e: Event) => void this.handleHarnessIconFileSelected(e)}
+            />
+            <sl-button
+              variant="default"
+              size="small"
+              data-harness-icon-upload-btn
+              ?loading=${this.harnessIconDialogUploading}
+              ?disabled=${this.harnessIconDialogUploading}
+              @click=${() => {
+                const input = this.shadowRoot?.querySelector<HTMLInputElement>(
+                  'input[data-harness-icon-file-input]'
+                );
+                input?.click();
+              }}
+            >
+              <sl-icon slot="prefix" name="upload"></sl-icon>
+              Upload image
+            </sl-button>
+            ${this.harnessIconDialogDataUrl && parseDataUriInfo(this.harnessIconDialogDataUrl)
+              ? html`
+                  <img
+                    class="harness-icon-dialog-preview"
+                    src=${this.harnessIconDialogDataUrl}
+                    width="32"
+                    height="32"
+                    referrerpolicy="no-referrer"
+                    alt="Uploaded harness icon preview"
+                  />
+                  <span class="hint">
+                    ${formatKiB(
+                      this.harnessIconDialogBytes ||
+                        (parseDataUriInfo(this.harnessIconDialogDataUrl)?.decodedBytes ?? 0)
+                    )}
+                  </span>
+                `
+              : html`<span class="hint"
+                  >SVG, PNG, JPEG, WebP, or GIF (resized to 64×64 PNG).</span
+                >`}
+          </div>
+
+          ${this.harnessIconDialogError
+            ? html`<div class="status-message error" role="alert" data-harness-icon-error>
+                ${this.harnessIconDialogError}
+              </div>`
+            : nothing}
+        </div>
+
+        <div class="dialog-footer" slot="footer">
+          <sl-button
+            variant="default"
+            ?disabled=${this.harnessIconDialogUploading}
+            @click=${() => this.closeHarnessIconDialog()}
+          >
+            Cancel
+          </sl-button>
+          <sl-button
+            variant="primary"
+            data-confirm-harness-icon-btn
+            ?disabled=${!canSubmit}
+            @click=${() => this.handleConfirmAddHarnessIcon()}
+          >
+            Add icon
+          </sl-button>
         </div>
       </sl-dialog>
     `;

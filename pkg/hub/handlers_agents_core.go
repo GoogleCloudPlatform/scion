@@ -5713,6 +5713,7 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 		Agent:               *agent,
 		ResolvedHarness:     resolvedHarness,
 		HarnessCapabilities: &harnessCaps,
+		Harness:             agentBadgeHarness(agent, resolvedHarness),
 		HarnessVendor:       harness.Vendor(resolvedHarness),
 		ModelSize:           agentModelSize(agent),
 		EffectiveConfig:     agentEffectiveConfigView(agent, canViewClusterIdentity),

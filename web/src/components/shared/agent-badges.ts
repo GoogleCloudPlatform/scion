@@ -32,7 +32,11 @@ import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { Agent } from '../../shared/types.js';
 import { agentBadgeView, agentHarnessName } from '../../shared/agent-badges.js';
-import { agentBadgesEnabled, BRANDING_UPDATED_EVENT } from '../../client/branding.js';
+import {
+  agentBadgesEnabled,
+  BRANDING_UPDATED_EVENT,
+  getCustomHarnessIconUrl,
+} from '../../client/branding.js';
 
 @customElement('scion-agent-badges')
 export class ScionAgentBadges extends LitElement {
@@ -62,11 +66,12 @@ export class ScionAgentBadges extends LitElement {
       line-height: 1;
     }
 
-    /* 16 CSS px; the image is 32x32 for HiDPI screens. */
+    /* 16 CSS px; the image is 32x32 or 64x64 for HiDPI screens. */
     .mark {
       display: block;
       width: 16px;
       height: 16px;
+      object-fit: contain;
       flex: none;
     }
 
@@ -106,7 +111,8 @@ export class ScionAgentBadges extends LitElement {
 
   override render(): TemplateResult | typeof nothing {
     if (!agentBadgesEnabled()) return nothing;
-    const view = agentBadgeView(this.vendor, this.size, this.harness);
+    const customIconUrl = getCustomHarnessIconUrl(this.harness);
+    const view = agentBadgeView(this.vendor, this.size, this.harness, customIconUrl);
     const { mark } = view;
     // role="img" with the full label: assistive tech reads it once and treats
     // the children (the mark's alt text, the chip text) as presentational.

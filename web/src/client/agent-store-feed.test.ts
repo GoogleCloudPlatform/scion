@@ -1081,6 +1081,7 @@ describe('AgentStore compact rows clear the compact keys they omit', () => {
       lastActivityEvent: '2026-01-01T00:00:02Z',
       _capabilities: { actions: ['read'] },
       _messageability: { canMessage: true },
+      harness: 'claude',
       harnessVendor: 'anthropic',
       modelSize: 'large',
       avatar: { family: 'pocket-bots', version: '1', body: 'pip', palette: 'jade' },

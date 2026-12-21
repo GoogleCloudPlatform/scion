@@ -170,5 +170,36 @@ describe('scion-agent-badges', () => {
       expect(el.harness).toBe('');
       expect(markFile(el)).toBe('unknown');
     });
+
+    it('renders custom harness icon strictly via <img> and supports compact rows carrying harness', async () => {
+      applyBranding({
+        name: 'Scion',
+        shortName: 'Scion',
+        attribution: 'shown',
+        themeColor: '#1e293b',
+        agentBadges: 'on',
+        harnessIcons: {
+          'my-harness': '/brand/harness/my-harness?v=abcd1234',
+        },
+      });
+      const host = document.createElement('div');
+      host.dataset.host = '';
+      document.body.appendChild(host);
+      // Compact row: carries top-level `harness` with no `appliedConfig` and no `harnessVendor`.
+      const compactCustom = {
+        id: 'a3',
+        harness: 'my-harness',
+        modelSize: 'small',
+      } as unknown as Agent;
+      render(agentBadges(compactCustom), host);
+      const el = host.querySelector('scion-agent-badges')!;
+      await el.updateComplete;
+
+      const img = mark(el);
+      expect(img?.tagName.toLowerCase()).toBe('img');
+      expect(img?.getAttribute('src')).toBe('/brand/harness/my-harness?v=abcd1234');
+      expect(el.shadowRoot!.querySelector('svg')).toBeNull();
+      expect(chip(el)?.textContent).toBe('S');
+    });
   });
 });
