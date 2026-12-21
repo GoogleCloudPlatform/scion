@@ -117,6 +117,11 @@ interface PendingReplyWire {
   createdAt?: string;
 }
 
+function createdAtMs(r: PendingReplyWire): number {
+  const ms = Date.parse(r.createdAt ?? '');
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export type VoiceControllerListener = (state: VoiceControllerState) => void;
 
 export interface VoiceControllerOptions {
@@ -253,8 +258,8 @@ export class VoiceController {
     }
     let replies: PendingReplyWire[] | null = null;
     try {
+      // Default auth handling stays on: a 401 redirects to login and a suspended 403 reloads.
       const res = await apiFetch('/api/v1/delegate/replies', {
-        authErrors: 'caller',
         suppressAccessDeniedToast: true,
       });
       if (res.ok) {
@@ -274,8 +279,8 @@ export class VoiceController {
     const known = new Set(this.replyCards.map((c) => c.message_id));
     const hydrated: ReplyCardMessage[] = replies
       .filter((r) => r?.messageId && !known.has(r.messageId) && !settled.has(r.messageId))
-      .sort((a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? '') || 0)
-      .map((r, i) => ({
+      .sort((a, b) => createdAtMs(a) - createdAtMs(b))
+      .map((r, i, all) => ({
         v: 1,
         type: 'reply.card',
         epoch: 0,
@@ -283,7 +288,8 @@ export class VoiceController {
         sender: r.senderAgentSlug || r.senderAgentId || 'agent',
         project: r.projectId ?? '',
         summary: r.body ?? '',
-        arrival_seq: i,
+        // Negative so the older backlog always sorts before live cards (server seqs are >= 1).
+        arrival_seq: i - all.length,
         // A presented-but-unacknowledged reply was interrupted before completion.
         playback_state: r.state === 'presented' ? 'interrupted' : 'pending',
       }));

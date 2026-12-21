@@ -15,10 +15,14 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadPage } from './navigation.js';
+import { _resetSuspendedState } from './api.js';
 import { defaultAudioFormat } from './voice-protocol.js';
 import type { VoiceAudioEngine } from './voice-audio.js';
 import { VoiceController } from './voice-controller.js';
 import { publishVoiceExperimentChanged, resetVoiceEventsStateForTests } from './voice-events.js';
+
+vi.mock('./navigation.js', () => ({ loadPage: vi.fn() }));
 
 const reply = (messageId: string, state = 'pending', createdAt = '2026-01-01T00:00:00Z') => ({
   id: `r_${messageId}`,
@@ -134,6 +138,8 @@ describe('VoiceController pending-reply hydration', () => {
     while (controllers.length) controllers.pop()!.destroyForTests();
     vi.unstubAllGlobals();
     resetVoiceEventsStateForTests();
+    _resetSuspendedState();
+    vi.mocked(loadPage).mockClear();
   });
 
   it('hydrates silently: no mic, no WebSocket, no playback, no acks', async () => {
@@ -314,5 +320,47 @@ describe('VoiceController pending-reply hydration', () => {
     // Disconnected card actions are not accepted, so nothing is removed or marked displayed.
     controller.dismissCard('m1');
     expect(controller.getState().replyCards).toHaveLength(3);
+  });
+
+  it('keeps global auth handling: a 401 redirects to login instead of a silent error', async () => {
+    stubFetch(() => Promise.resolve(jsonResponse({ error: 'unauthorized' }, 401)));
+    const { controller } = harness();
+    await controller.hydratePendingReplies();
+    expect(loadPage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(loadPage).mock.calls[0][0]).toContain('/login?error=session_expired');
+    expect(controller.getState().hydration).toBe('error');
+  });
+
+  it('does not toast on an ordinary 403', async () => {
+    const toast = vi.fn();
+    window.addEventListener('scion:access-denied', toast);
+    stubFetch(() => Promise.resolve(jsonResponse({ error: { code: 'forbidden' } }, 403)));
+    const { controller } = harness();
+    await controller.hydratePendingReplies();
+    window.removeEventListener('scion:access-denied', toast);
+    expect(toast).not.toHaveBeenCalled();
+    expect(controller.getState().hydration).toBe('error');
+  });
+
+  it('orders hydrated backlog before live cards and tolerates a bad createdAt', async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({
+          replies: [
+            reply('m2', 'pending', '2026-01-02T00:00:00Z'),
+            reply('bad', 'pending', 'not-a-date'),
+            reply('m1', 'pending', '2026-01-01T00:00:00Z'),
+          ],
+        })
+      )
+    );
+    const { controller, sockets } = harness();
+    await controller.connect();
+    sockets[0].receive(card('live1', { arrival_seq: 1 }));
+    await controller.hydratePendingReplies();
+    const ids = controller.getState().replyCards.map((c) => c.message_id);
+    expect(ids).toHaveLength(4);
+    expect(ids[3]).toBe('live1');
+    expect(ids.indexOf('m1')).toBeLessThan(ids.indexOf('m2'));
   });
 });
