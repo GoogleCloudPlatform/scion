@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +76,7 @@ func TestPutServerConfigDB_AutoShutoffValidationAndLiveApply(t *testing.T) {
 		t.Run("refused/"+tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			srv, fakeStore, ops := newTestDBServer(t)
+			setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 
 			rr := httptest.NewRecorder()
 			srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", tc.body), ops)
@@ -98,6 +100,7 @@ func TestPutServerConfigDB_AutoShutoffValidationAndLiveApply(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		srv, fakeStore, ops := newTestDBServer(t)
 		ops.server = srv
+		setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 
 		// Save valid config with duplicate exempt projects -> accepted, deduplicated, applied live.
 		rr := httptest.NewRecorder()
@@ -189,6 +192,7 @@ func TestPutServerConfigFile_AutoShutoffValidation(t *testing.T) {
 	}
 	for _, tc := range refused {
 		srv := &Server{maintenance: NewMaintenanceState(false, "")}
+		setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 		rr, settingsPath := fileModePutServerConfig(t, srv, tc.body)
 		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "body=%s resp=%s", tc.body, rr.Body.String())
 		entries := settingsErrorEntries(t, rr)
@@ -200,6 +204,7 @@ func TestPutServerConfigFile_AutoShutoffValidation(t *testing.T) {
 	}
 
 	srv := &Server{maintenance: NewMaintenanceState(false, "")}
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 	rr, settingsPath := fileModePutServerConfig(t, srv, `{
 		"server":{"hub":{
 			"auto_shutoff_enabled": true,
@@ -219,6 +224,7 @@ func TestPutServerConfigFile_AutoShutoffValidation(t *testing.T) {
 
 	// Mixed-case valid payload must also normalize/deduplicate exempt projects.
 	srvMixed := &Server{maintenance: NewMaintenanceState(false, "")}
+	setServerExperimentDefault(t, srvMixed, experiments.AutoShutoff, true)
 	rrMixed, settingsPathMixed := fileModePutServerConfig(t, srvMixed, `{
 		"SERVER":{"HUB":{
 			"Auto_Shutoff_Enabled": true,
@@ -268,12 +274,139 @@ func TestPutServerConfigDB_AutoShutoffCarriedForwardDoesNotBlockUnrelatedLifecyc
 	assert.False(t, srv.config.AutoShutoffEnabled, "ApplySnapshot must keep auto_shutoff disabled when stored fields are invalid")
 	srv.mu.RUnlock()
 
-	// Touching any auto_shutoff_* field while the merged row remains invalid
-	// must still be rejected with HTTP 422.
+	// Touching any auto_shutoff_* field while hub.auto_shutoff is enabled and
+	// the merged row remains invalid must still be rejected with HTTP 422.
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 	rrTouched := httptest.NewRecorder()
 	srv.handlePutServerConfigDB(rrTouched, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
 		`{"server":{"hub":{"auto_shutoff_exempt_projects":["proj-1"]}}}`), ops)
 	assert.Equal(t, http.StatusUnprocessableEntity, rrTouched.Code, rrTouched.Body.String())
+}
+
+func TestPutServerConfig_AutoShutoffExperimentGating(t *testing.T) {
+	assertExperimentDisabled := func(t *testing.T, rr *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusPreconditionFailed, rr.Code, rr.Body.String())
+		var resp struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		assert.Equal(t, ErrCodeExperimentDisabled, resp.Error.Code)
+		assert.Contains(t, resp.Error.Message, experiments.AutoShutoff)
+		assert.Equal(t, experiments.AutoShutoff, resp.Error.Details["experiment"])
+	}
+
+	t.Run("db_mode_gates_mutations_allows_echo_clear_and_unrelated", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		srv, fakeStore, ops := newTestDBServer(t)
+		ops.server = srv
+
+		// Default: hub.auto_shutoff is off.
+		require.False(t, srv.experimentEnabled(experiments.AutoShutoff))
+
+		for _, body := range []string{
+			`{"server":{"hub":{"auto_shutoff_enabled":true,"auto_shutoff_time":"17:00","auto_shutoff_timezone":"UTC"}}}`,
+			`{"server":{"hub":{"auto_shutoff_time":"17:00"}}}`,
+			`{"server":{"hub":{"auto_shutoff_timezone":"America/Edmonton"}}}`,
+			`{"server":{"hub":{"auto_shutoff_exempt_projects":["proj-1"]}}}`,
+		} {
+			rr := httptest.NewRecorder()
+			srv.handlePutServerConfigDB(rr, adminRequest(http.MethodPut, "/api/v1/admin/server-config", body), ops)
+			assertExperimentDisabled(t, rr)
+			assert.Nil(t, storedRow(fakeStore, "lifecycle"), "refused save must not persist lifecycle row for %s", body)
+		}
+
+		// Enable experiment, save a valid schedule, then disable experiment again.
+		setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
+		saveRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(saveRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{
+			"server":{"hub":{
+				"auto_shutoff_enabled": true,
+				"auto_shutoff_time": "17:00",
+				"auto_shutoff_timezone": "America/Edmonton",
+				"auto_shutoff_exempt_projects": ["proj-a"]
+			}}
+		}`), ops)
+		require.Equal(t, http.StatusOK, saveRR.Code, saveRR.Body.String())
+
+		setServerExperimentDefault(t, srv, experiments.AutoShutoff, false)
+
+		// Unrelated lifecycle save succeeds while experiment is off.
+		unrelatedRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(unrelatedRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"server":{"hub":{"stalled_threshold":"15m"}}}`), ops)
+		require.Equal(t, http.StatusOK, unrelatedRR.Code, unrelatedRR.Body.String())
+
+		// Echoing stored auto_shutoff_* values alongside another save succeeds.
+		echoRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(echoRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{
+			"server":{"hub":{
+				"stalled_threshold": "12m",
+				"auto_shutoff_enabled": true,
+				"auto_shutoff_time": "17:00",
+				"auto_shutoff_timezone": "America/Edmonton",
+				"auto_shutoff_exempt_projects": ["proj-a"]
+			}}
+		}`), ops)
+		require.Equal(t, http.StatusOK, echoRR.Code, echoRR.Body.String())
+
+		// Changing a stored auto_shutoff_* value while experiment is off returns 412.
+		changeRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(changeRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config",
+			`{"server":{"hub":{"auto_shutoff_time":"18:00"}}}`), ops)
+		assertExperimentDisabled(t, changeRR)
+
+		// Disabling and clearing stored values while experiment is off succeeds.
+		clearRR := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(clearRR, adminRequest(http.MethodPut, "/api/v1/admin/server-config", `{
+			"server":{"hub":{
+				"auto_shutoff_enabled": false,
+				"auto_shutoff_time": "",
+				"auto_shutoff_timezone": "",
+				"auto_shutoff_exempt_projects": []
+			}}
+		}`), ops)
+		require.Equal(t, http.StatusOK, clearRR.Code, clearRR.Body.String())
+
+		lc := lifecycleRow(t, fakeStore)
+		require.NotNil(t, lc.AutoShutoffEnabled)
+		assert.False(t, *lc.AutoShutoffEnabled)
+		assert.Empty(t, lc.AutoShutoffTime)
+		assert.Empty(t, lc.AutoShutoffTimezone)
+		assert.Empty(t, lc.AutoShutoffExemptProjects)
+	})
+
+	t.Run("file_mode_gates_mutations_allows_clear", func(t *testing.T) {
+		srv := &Server{maintenance: NewMaintenanceState(false, "")}
+		require.False(t, srv.experimentEnabled(experiments.AutoShutoff))
+
+		rr, settingsPath := fileModePutServerConfig(t, srv, `{
+			"server":{"hub":{
+				"auto_shutoff_enabled": true,
+				"auto_shutoff_time": "17:00",
+				"auto_shutoff_timezone": "UTC"
+			}}
+		}`)
+		assertExperimentDisabled(t, rr)
+		_, statErr := os.Stat(settingsPath)
+		assert.True(t, os.IsNotExist(statErr), "refused file-mode PUT must not write settings.yaml")
+
+		// Explicitly disabling/clearing when experiment is off passes cleanly.
+		srvClear := &Server{maintenance: NewMaintenanceState(false, "")}
+		rrClear, _ := fileModePutServerConfig(t, srvClear, `{
+			"server":{"hub":{
+				"auto_shutoff_enabled": false,
+				"auto_shutoff_time": "",
+				"auto_shutoff_timezone": "",
+				"auto_shutoff_exempt_projects": []
+			}}
+		}`)
+		require.Equal(t, http.StatusOK, rrClear.Code, rrClear.Body.String())
+	})
 }
 
 func TestApplySnapshot_AutoShutoffFailSafeOnInvalidOrIncomplete(t *testing.T) {

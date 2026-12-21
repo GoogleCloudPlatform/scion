@@ -47,9 +47,10 @@ const (
 // SweepRequest carries the targets and metadata handed off by a scheduler tick
 // to the asynchronous EOD shut-off worker.
 type SweepRequest struct {
-	State   State
-	Summary SweepSummary
-	Targets []store.Agent
+	State      State
+	PriorState *State
+	Summary    SweepSummary
+	Targets    []store.Agent
 }
 
 // Worker owns the asynchronous background execution of EOD shut-off sweeps so
@@ -77,6 +78,11 @@ type Worker struct {
 	stopped bool
 	haltCh  chan struct{}
 	wg      sync.WaitGroup
+
+	// Unexported deterministic synchronization hooks used by package tests to
+	// exercise post-Enqueue/pre-pop and pre-dispatch shutdown races.
+	beforePopHook       func()
+	beforeBatchLoopHook func()
 }
 
 // NewWorker returns an idle Worker ready to accept EOD shut-off sweeps. No
@@ -119,6 +125,13 @@ func (w *Worker) lifetimeCtx() context.Context {
 		}
 	}
 	return context.Background()
+}
+
+func (w *Worker) isLifetimeCancelled() bool {
+	if w == nil {
+		return false
+	}
+	return w.lifetimeCtx().Err() != nil
 }
 
 func (w *Worker) maxConcurrency() int {
@@ -268,16 +281,21 @@ func (w *Worker) run() {
 	baseCtx := w.lifetimeCtx()
 
 	for {
+		if w.beforePopHook != nil {
+			w.beforePopHook()
+		}
 		w.mu.Lock()
 		if len(w.pending) == 0 || w.stopped || baseCtx.Err() != nil {
-			for i := range w.pending {
-				for j := range w.pending[i].Targets {
-					delete(w.queued, w.pending[i].Targets[j].ID)
+			dropped := w.pending
+			for i := range dropped {
+				for j := range dropped[i].Targets {
+					delete(w.queued, dropped[i].Targets[j].ID)
 				}
 			}
 			w.pending = nil
 			w.running = false
 			w.mu.Unlock()
+			w.revertDroppedOnShutdown(baseCtx, dropped)
 			return
 		}
 		req := w.pending[0]
@@ -285,6 +303,35 @@ func (w *Worker) run() {
 		w.mu.Unlock()
 
 		w.runBatch(baseCtx, req)
+	}
+}
+
+func (w *Worker) revertDroppedOnShutdown(baseCtx context.Context, dropped []SweepRequest) {
+	if len(dropped) == 0 || w.deps == nil {
+		return
+	}
+	var (
+		prior    *State
+		localDay string
+	)
+	for i := range dropped {
+		if dropped[i].PriorState != nil {
+			prior = dropped[i].PriorState
+			localDay = dropped[i].Summary.LocalDay
+			break
+		}
+	}
+	if prior == nil {
+		return
+	}
+	log := logging.Subsystem("hub.lifecycle.eod-shutoff")
+	log.Warn("EOD auto-shutoff: worker halted before starting pending sweep; reverting daily watermark for HA failover",
+		"local_day", localDay, "prior_date", prior.LastFiredDate, "dropped_batches", len(dropped))
+	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), w.postSweepTimeout())
+	defer cancel()
+	if err := w.deps.WriteState(revertCtx, *prior); err != nil {
+		log.Warn("EOD auto-shutoff: failed to revert daily watermark after dropping pending sweep on shutdown",
+			"local_day", localDay, "error", err)
 	}
 }
 
@@ -311,41 +358,54 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 		"skipped_exempt", req.Summary.SkippedExempt)
 
 	var (
-		mu           sync.Mutex
-		wg           sync.WaitGroup
-		sem          = make(chan struct{}, w.maxConcurrency())
-		stopped      int
-		stopRecorded int
-		failed       int
-		runChanged   int
+		mu                sync.Mutex
+		wg                sync.WaitGroup
+		sem               = make(chan struct{}, w.maxConcurrency())
+		stopped           int
+		stopRecorded      int
+		shutdownAborted   int
+		nonShutdownFailed int
+		runChanged        int
 	)
+
+	recordShutdownAbort := func(a *store.Agent, reason string, err error) {
+		log.Warn("EOD auto-shutoff: aborted agent stop for shutdown",
+			"agent_id", a.ID, "project_id", a.ProjectID, "reason", reason, "error", err)
+		mu.Lock()
+		shutdownAborted++
+		mu.Unlock()
+	}
 
 	recordFailed := func(a *store.Agent, reason string, err error) {
 		log.Warn("EOD auto-shutoff: failed to stop agent",
 			"agent_id", a.ID, "project_id", a.ProjectID, "reason", reason, "error", err)
 		mu.Lock()
-		failed++
+		nonShutdownFailed++
 		mu.Unlock()
+	}
+
+	if w.beforeBatchLoopHook != nil {
+		w.beforeBatchLoopHook()
 	}
 
 	haltCh := w.haltedChannel()
 	for i := range req.Targets {
 		agent := &req.Targets[i]
 		if w.IsStopped() {
-			recordFailed(agent, "shutdown_halted", errWorkerHalted)
+			recordShutdownAbort(agent, "shutdown_halted", errWorkerHalted)
 			continue
 		}
 		if baseCtx.Err() != nil {
-			recordFailed(agent, "shutdown_cancelled", baseCtx.Err())
+			recordShutdownAbort(agent, "shutdown_cancelled", baseCtx.Err())
 			continue
 		}
 		select {
 		case sem <- struct{}{}:
 		case <-haltCh:
-			recordFailed(agent, "shutdown_halted", errWorkerHalted)
+			recordShutdownAbort(agent, "shutdown_halted", errWorkerHalted)
 			continue
 		case <-baseCtx.Done():
-			recordFailed(agent, "shutdown_cancelled", baseCtx.Err())
+			recordShutdownAbort(agent, "shutdown_cancelled", baseCtx.Err())
 			continue
 		}
 		wg.Add(1)
@@ -357,16 +417,16 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 					log.Error("EOD auto-shutoff: recovered panic stopping agent",
 						"agent_id", a.ID, "project_id", a.ProjectID, "panic_type", fmt.Sprintf("%T", rec))
 					mu.Lock()
-					failed++
+					nonShutdownFailed++
 					mu.Unlock()
 				}
 			}()
 			if w.IsStopped() {
-				recordFailed(a, "shutdown_halted", errWorkerHalted)
+				recordShutdownAbort(a, "shutdown_halted", errWorkerHalted)
 				return
 			}
 			if baseCtx.Err() != nil {
-				recordFailed(a, "shutdown_cancelled", baseCtx.Err())
+				recordShutdownAbort(a, "shutdown_cancelled", baseCtx.Err())
 				return
 			}
 			agentCtx, cancel := context.WithTimeout(baseCtx, w.agentStopTimeout())
@@ -387,7 +447,9 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 				runChanged++
 				mu.Unlock()
 			case StopOutcomeSkipped:
-				// Agent deleted concurrently; nothing to count.
+				// Agent already stopped/deleted concurrently; nothing to count.
+			case StopOutcomeShutdown:
+				recordShutdownAbort(a, "shutdown_aborted", serr)
 			default:
 				recordFailed(a, "stop_failed", serr)
 			}
@@ -396,6 +458,29 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 
 	wg.Wait()
 
+	// Derive a fresh bounded persistence context decoupled from baseCtx
+	// cancellation and per-agent timeouts so watermark rollbacks, final sweep
+	// counts, and audit records persist reliably during shutdown.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(baseCtx), w.postSweepTimeout())
+	defer cancelPersist()
+
+	// If shutdown halted or cancelled every target before any stop dispatched
+	// or recorded intent, restore the prior watermark so a healthy HA replica
+	// can still run the day's sweep within the remaining fire window.
+	if req.PriorState != nil &&
+		stopped == 0 && stopRecorded == 0 && runChanged == 0 &&
+		nonShutdownFailed == 0 && shutdownAborted > 0 {
+		log.Warn("EOD auto-shutoff: sweep aborted by shutdown before dispatching any stops; reverting daily watermark for HA failover",
+			"local_day", req.Summary.LocalDay, "prior_date", req.PriorState.LastFiredDate,
+			"shutdown_aborted", shutdownAborted)
+		if err := w.deps.WriteState(persistCtx, *req.PriorState); err != nil {
+			log.Warn("EOD auto-shutoff: failed to revert daily watermark after zero-dispatch shutdown abort",
+				"local_day", req.Summary.LocalDay, "error", err)
+		}
+		return
+	}
+
+	failed := shutdownAborted + nonShutdownFailed
 	summary := req.Summary
 	summary.Stopped = stopped
 	summary.StopRecorded = stopRecorded
@@ -406,12 +491,6 @@ func (w *Worker) runBatch(baseCtx context.Context, req SweepRequest) {
 	finalState.LastStoppedCount = stopped + stopRecorded
 	finalState.LastFailedCount = failed
 	finalState.LastSkippedCount = summary.SkippedExempt
-
-	// Derive a fresh bounded persistence context decoupled from baseCtx
-	// cancellation and per-agent timeouts so final sweep counts and audit
-	// records are still persisted reliably after slow teardowns or shutdown.
-	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(baseCtx), w.postSweepTimeout())
-	defer cancelPersist()
 
 	if err := w.deps.WriteState(persistCtx, finalState); err != nil {
 		log.Warn("EOD auto-shutoff: failed to persist final sweep counts",

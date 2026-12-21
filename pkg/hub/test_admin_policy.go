@@ -505,6 +505,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ImageDigestPinning:                   testAdminPolicyDeny,
 	experiments.IdleSuspend:                          testAdminPolicyDeny,
 	experiments.SessionStartStallDetection:           testAdminPolicyDeny,
+	experiments.AutoShutoff:                          testAdminPolicyDeny,
 	experiments.NativeSuspend:                        testAdminPolicyDeny,
 	experiments.SubstrateSnapshots:                   testAdminPolicyDeny,
 	experiments.ReincarnateHarnessSwitch:             testAdminPolicyDeny,

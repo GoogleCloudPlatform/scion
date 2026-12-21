@@ -28,6 +28,7 @@ import (
 
 type fakeDeps struct {
 	mu            sync.Mutex
+	expDisabled   bool
 	settings      Settings
 	idleExp       bool
 	agents        []store.Agent
@@ -48,6 +49,12 @@ type fakeDeps struct {
 	maxInFlight   atomic.Int32
 	curInFlight   atomic.Int32
 	stopLatency   time.Duration
+}
+
+func (f *fakeDeps) ExperimentEnabled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.expDisabled
 }
 
 func (f *fakeDeps) Settings() Settings {
@@ -729,5 +736,256 @@ func TestWorker_HaltMidBatchStopsLaunchingRemainingTargetsWithoutCtxCancel(t *te
 	}
 	if deps.state.LastStoppedCount != 1 || deps.state.LastFailedCount != 2 {
 		t.Fatalf("expected 1 stopped and 2 halted-failed counts, got %+v", deps.state)
+	}
+	if deps.state.LastFiredDate != "2026-12-15" {
+		t.Fatalf("partial sweep must keep LastFiredDate=2026-12-15, got %q", deps.state.LastFiredDate)
+	}
+}
+
+func TestRunner_ExperimentDisabledIsNoOp(t *testing.T) {
+	deps := &fakeDeps{
+		expDisabled: true,
+		settings:    Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+		agents:      []store.Agent{{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)}},
+	}
+	r := NewRunner(deps, nil)
+	r.Now = func() time.Time { return time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC) }
+	r.RunTick(context.Background())
+
+	if deps.listCalls != 0 || len(deps.stoppedIDs) != 0 || len(deps.writeStates) != 0 || len(deps.audits) != 0 {
+		t.Fatalf("experiment-disabled runner must be a complete no-op: listCalls=%d stopped=%v writes=%+v audits=%+v",
+			deps.listCalls, deps.stoppedIDs, deps.writeStates, deps.audits)
+	}
+}
+
+func TestWorker_PostEnqueuePrePopShutdownRevertsWatermarkForHAFailover(t *testing.T) {
+	now := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name      string
+		triggerFn func(w *Worker, cancelLife context.CancelFunc)
+	}{
+		{
+			name: "halt_before_pop",
+			triggerFn: func(w *Worker, _ context.CancelFunc) {
+				w.Halt()
+			},
+		},
+		{
+			name: "lifetime_ctx_cancelled_before_pop",
+			triggerFn: func(_ *Worker, cancelLife context.CancelFunc) {
+				cancelLife()
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lifeCtx, cancelLife := context.WithCancel(context.Background())
+			defer cancelLife()
+
+			deps := &fakeDeps{
+				settings: Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+				state:    State{LastFiredDate: "2026-12-14", LastStoppedCount: 4},
+				agents: []store.Agent{
+					{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)},
+					{ID: "a2", ProjectID: "p1", Phase: string(state.PhaseRunning)},
+				},
+			}
+
+			enteredRun := make(chan struct{})
+			proceedPop := make(chan struct{})
+			var once sync.Once
+
+			racingWorker := NewWorker(deps, func() context.Context { return lifeCtx })
+			racingWorker.beforePopHook = func() {
+				once.Do(func() {
+					close(enteredRun)
+					<-proceedPop
+				})
+			}
+
+			r := NewRunner(deps, racingWorker)
+			r.Now = func() time.Time { return now }
+			r.RunTick(context.Background())
+
+			select {
+			case <-enteredRun:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for worker goroutine to reach pre-pop point")
+			}
+
+			// Watermark was persisted before Enqueue; trigger shutdown BEFORE
+			// worker pops w.pending[0].
+			deps.mu.Lock()
+			if deps.state.LastFiredDate != "2026-12-15" {
+				deps.mu.Unlock()
+				t.Fatalf("expected watermark 2026-12-15 before shutdown, got %q", deps.state.LastFiredDate)
+			}
+			deps.mu.Unlock()
+
+			tc.triggerFn(racingWorker, cancelLife)
+			close(proceedPop)
+
+			waitCtx, cancelWait := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancelWait()
+			if err := racingWorker.Wait(waitCtx); err != nil {
+				t.Fatalf("racingWorker.Wait: %v", err)
+			}
+
+			deps.mu.Lock()
+			gotState := deps.state
+			gotStopped := append([]string(nil), deps.stoppedIDs...)
+			gotAudits := len(deps.audits)
+			lastWriteCtxErr := deps.writeCtxErrs[len(deps.writeCtxErrs)-1]
+			deps.mu.Unlock()
+
+			if gotState.LastFiredDate != "2026-12-14" || gotState.LastStoppedCount != 4 {
+				t.Fatalf("watermark must revert to prior 2026-12-14 (count 4), got %+v", gotState)
+			}
+			if len(gotStopped) != 0 {
+				t.Fatalf("dropped pending sweep must stop zero agents, got %v", gotStopped)
+			}
+			if gotAudits != 0 {
+				t.Fatalf("dropped pending sweep must emit zero sweep audits, got %d", gotAudits)
+			}
+			if lastWriteCtxErr != nil {
+				t.Fatalf("watermark rollback WriteState received cancelled context: %v", lastWriteCtxErr)
+			}
+
+			// Healthy HA replica fires cleanly on the next minute inside the window.
+			healthyWorker := NewWorker(deps, context.Background)
+			healthyRunner := NewRunner(deps, healthyWorker)
+			healthyRunner.Now = func() time.Time { return now.Add(time.Minute) }
+			healthyRunner.RunTick(context.Background())
+			if err := healthyWorker.Wait(waitCtx); err != nil {
+				t.Fatalf("healthyWorker.Wait: %v", err)
+			}
+
+			deps.mu.Lock()
+			defer deps.mu.Unlock()
+			if len(deps.stoppedIDs) != 2 || deps.state.LastFiredDate != "2026-12-15" || deps.state.LastStoppedCount != 2 {
+				t.Fatalf("healthy replica did not complete sweep after rollback: stopped=%v state=%+v", deps.stoppedIDs, deps.state)
+			}
+		})
+	}
+}
+
+func TestWorker_RunBatchZeroDispatchShutdownRevertsWatermarkForHAFailover(t *testing.T) {
+	now := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name      string
+		stopFn    func(ctx context.Context, a *store.Agent) (StopOutcome, error)
+		triggerFn func(w *Worker, cancelLife context.CancelFunc)
+	}{
+		{
+			name: "halt_inside_runBatch_before_first_dispatch",
+			triggerFn: func(w *Worker, _ context.CancelFunc) {
+				w.Halt()
+			},
+		},
+		{
+			name: "lifetime_ctx_cancelled_inside_runBatch_before_first_dispatch",
+			triggerFn: func(_ *Worker, cancelLife context.CancelFunc) {
+				cancelLife()
+			},
+		},
+		{
+			name: "stopAgent_returns_shutdown_before_mutation",
+			stopFn: func(_ context.Context, _ *store.Agent) (StopOutcome, error) {
+				return StopOutcomeShutdown, errors.New("hub shutting down")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lifeCtx, cancelLife := context.WithCancel(context.Background())
+			defer cancelLife()
+
+			deps := &fakeDeps{
+				settings: Settings{Enabled: true, Time: "17:00", Timezone: "UTC"},
+				state:    State{LastFiredDate: "2026-12-14", LastStoppedCount: 3},
+				agents: []store.Agent{
+					{ID: "a1", ProjectID: "p1", Phase: string(state.PhaseRunning)},
+					{ID: "a2", ProjectID: "p1", Phase: string(state.PhaseRunning)},
+				},
+				stopFn: tc.stopFn,
+			}
+
+			racingWorker := NewWorker(deps, func() context.Context { return lifeCtx })
+			if tc.triggerFn != nil {
+				enteredBatch := make(chan struct{})
+				proceedBatch := make(chan struct{})
+				var once sync.Once
+				racingWorker.beforeBatchLoopHook = func() {
+					once.Do(func() {
+						close(enteredBatch)
+						<-proceedBatch
+					})
+				}
+
+				r := NewRunner(deps, racingWorker)
+				r.Now = func() time.Time { return now }
+				r.RunTick(context.Background())
+
+				select {
+				case <-enteredBatch:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for worker to enter runBatch")
+				}
+				tc.triggerFn(racingWorker, cancelLife)
+				close(proceedBatch)
+			} else {
+				r := NewRunner(deps, racingWorker)
+				r.Now = func() time.Time { return now }
+				r.RunTick(context.Background())
+			}
+
+			waitCtx, cancelWait := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancelWait()
+			if err := racingWorker.Wait(waitCtx); err != nil {
+				t.Fatalf("racingWorker.Wait: %v", err)
+			}
+
+			deps.mu.Lock()
+			gotState := deps.state
+			gotStopped := append([]string(nil), deps.stoppedIDs...)
+			gotAudits := len(deps.audits)
+			lastWriteCtxErr := deps.writeCtxErrs[len(deps.writeCtxErrs)-1]
+			deps.mu.Unlock()
+
+			if gotState.LastFiredDate != "2026-12-14" || gotState.LastStoppedCount != 3 {
+				t.Fatalf("zero-dispatch shutdown abort must revert watermark to 2026-12-14 (count 3), got %+v", gotState)
+			}
+			if len(gotStopped) != 0 {
+				t.Fatalf("zero-dispatch shutdown abort must stop zero agents, got %v", gotStopped)
+			}
+			if gotAudits != 0 {
+				t.Fatalf("zero-dispatch shutdown abort must emit zero sweep audits, got %d", gotAudits)
+			}
+			if lastWriteCtxErr != nil {
+				t.Fatalf("watermark rollback WriteState received cancelled context: %v", lastWriteCtxErr)
+			}
+
+			// Healthy HA replica fires cleanly on the next minute inside the window.
+			deps.mu.Lock()
+			deps.stopFn = nil
+			deps.mu.Unlock()
+			healthyWorker := NewWorker(deps, context.Background)
+			healthyRunner := NewRunner(deps, healthyWorker)
+			healthyRunner.Now = func() time.Time { return now.Add(time.Minute) }
+			healthyRunner.RunTick(context.Background())
+			if err := healthyWorker.Wait(waitCtx); err != nil {
+				t.Fatalf("healthyWorker.Wait: %v", err)
+			}
+
+			deps.mu.Lock()
+			defer deps.mu.Unlock()
+			if len(deps.stoppedIDs) != 2 || deps.state.LastFiredDate != "2026-12-15" || deps.state.LastStoppedCount != 2 {
+				t.Fatalf("healthy replica did not complete sweep after zero-dispatch rollback: stopped=%v state=%+v", deps.stoppedIDs, deps.state)
+			}
+		})
 	}
 }
