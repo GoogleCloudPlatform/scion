@@ -227,7 +227,7 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 	if !ok {
 		return AppActionContract{}, fmt.Errorf("%w: actions[%d].input must be an object", ErrInvalidAppManifest, idx)
 	}
-	inputFields, err := validateManifestFieldMap(inputObj, fmt.Sprintf("actions[%d].input", idx))
+	inputFields, err := validateManifestFieldMap(inputObj, fmt.Sprintf("actions[%d].input", idx), 0)
 	if err != nil {
 		return AppActionContract{}, err
 	}
@@ -235,7 +235,7 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 	if !ok {
 		return AppActionContract{}, fmt.Errorf("%w: actions[%d].output must be an object", ErrInvalidAppManifest, idx)
 	}
-	outputFields, err := validateManifestFieldMap(outputObj, fmt.Sprintf("actions[%d].output", idx))
+	outputFields, err := validateManifestFieldMap(outputObj, fmt.Sprintf("actions[%d].output", idx), 1)
 	if err != nil {
 		return AppActionContract{}, err
 	}
@@ -248,9 +248,9 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 	}, nil
 }
 
-func validateManifestFieldMap(obj map[string]any, loc string) (map[string]AppFieldSchema, error) {
-	if len(obj) < 1 || len(obj) > MaxAppFields {
-		return nil, fmt.Errorf("%w: %s must contain between 1 and %d fields", ErrInvalidAppManifest, loc, MaxAppFields)
+func validateManifestFieldMap(obj map[string]any, loc string, minFields int) (map[string]AppFieldSchema, error) {
+	if len(obj) < minFields || len(obj) > MaxAppFields {
+		return nil, fmt.Errorf("%w: %s must contain between %d and %d fields", ErrInvalidAppManifest, loc, minFields, MaxAppFields)
 	}
 	out := make(map[string]AppFieldSchema, len(obj))
 	for k, v := range obj {
@@ -396,8 +396,11 @@ func ValidateAppPayload(raw []byte, schema map[string]AppFieldSchema) (string, m
 // ValidateAppPayloadMap validates an already-parsed flat map (from a strict
 // decoder) against schema and returns its deterministic sorted-key JSON.
 func ValidateAppPayloadMap(obj map[string]any, schema map[string]AppFieldSchema) (string, map[string]any, error) {
-	if len(schema) == 0 {
-		return "", nil, fmt.Errorf("%w: schema has no fields", ErrInvalidAppPayload)
+	if obj == nil {
+		return "", nil, fmt.Errorf("%w: payload must be an object", ErrInvalidAppPayload)
+	}
+	if schema == nil {
+		return "", nil, fmt.Errorf("%w: schema is missing", ErrInvalidAppPayload)
 	}
 	for k := range obj {
 		if _, ok := schema[k]; !ok {

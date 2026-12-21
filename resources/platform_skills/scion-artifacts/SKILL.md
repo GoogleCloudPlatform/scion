@@ -248,7 +248,9 @@ network calls or storage access):
    tokens (`--scion-surface`, `--scion-surface-subtle`, `--scion-text`,
    `--scion-text-secondary`, `--scion-divider`, `--scion-accent`,
    `--scion-selection-fill`, each with a CSS fallback). Load
-   `./scion-app-helper.js` as a classic local script and call
+   `./scion-app-helper.js` as a classic local script, subscribe to
+   `window.scionApp.onReady(fn)` (or the `scion:app-ready` `CustomEvent` on
+   `window`) instead of polling `isReady()`, and call
    `window.scionApp.propose("<action>", { ... })` on explicit user clicks (guard
    with `window.scionApp.isReady()` and `!window.scionApp.isReviewArmed()`).
 2. **App helper (`scion-app-helper.js`):** Copy
@@ -292,7 +294,9 @@ publish, or attachment references.
   - `label`: nonempty plain text `<= 80` Unicode scalars (no control/format
     characters).
   - `mode`: `"typed"`.
-  - `input` and `output`: flat maps of `1`–`16` required fields whose keys match
+  - `input`: flat map of `0`–`16` required fields (use `{}` for zero-input /
+    read-only actions such as `get_state`); `output`: flat map of `1`–`16`
+    required fields. Keys in both maps must match
     `^[A-Za-z][A-Za-z0-9_]{0,63}$`.
 - **Allowed field schemas (exactly one kind per field, no nested objects or
   external references):**

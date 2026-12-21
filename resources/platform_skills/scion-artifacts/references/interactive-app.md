@@ -31,6 +31,9 @@ The bundled helper:
 - Exposes `window.scionApp`:
   - `window.scionApp.isReady()` — returns `true` once bootstrap and `ready`
     have completed.
+  - `window.scionApp.onReady(fn)` — registers a one-shot callback invoked with
+    `{ channels, file }` once bootstrap and `ready` complete (if already ready,
+    invokes `fn` immediately). Returns an unsubscribe function.
   - `window.scionApp.isReviewArmed()` — returns `true` while Review mode is
     armed for element selection (guard action click handlers with
     `window.scionApp.isReady() && !window.scionApp.isReviewArmed()`).
@@ -38,6 +41,11 @@ The bundled helper:
     returns a `Promise` resolving to
     `{ status: "accepted" | "declined" | "failed" | "completed", reason?: string }`
     (returns `{ status: "failed", reason: "not_ready" }` before `ready`).
+    For zero-input actions (declared with `"input": {}`), pass `{}` or omit
+    `input`.
+- Dispatches a standard `CustomEvent("scion:app-ready", { detail: { channels, file } })`
+  on `window` whenever bootstrap and `ready` complete, so apps can enable
+  controls without polling `isReady()`.
 
 ## `scion.app.v1` wire protocol
 
@@ -123,7 +131,7 @@ Only two message `type` values are accepted from the Frame:
 | `type` | `correlationId` | `payload` | Notes |
 |---|---|---|---|
 | `ready` | Non-empty string (helper sends `"frame:ready"`) | `{"channels": ["app"], "file": "index.html"}` | Sent once within 5 seconds of bootstrap. `channels` must be a subset of the offered channels (`"app"`, `"review"`). `file` is optional and, when set, must match a file in the bundle (no control/format chars). |
-| `propose` | Unique non-empty string (helper sends `"req-1"`, `"req-2"`, ...) | `{"action": "<name>", "input": { ... }}` | Exact 2 payload keys (`action`, `input`). `action` matches `^[A-Za-z][A-Za-z0-9_]{0,63}$`. `input` is a plain object validated against the action's manifest schema (`<= 16 KiB` encoded). Accepted only when the `"app"` channel is active. |
+| `propose` | Unique non-empty string (helper sends `"req-1"`, `"req-2"`, ...) | `{"action": "<name>", "input": { ... }}` | Exact 2 payload keys (`action`, `input`). `action` matches `^[A-Za-z][A-Za-z0-9_]{0,63}$`. `input` is a plain object validated against the action's manifest schema (`0`–`16` fields; `{}` for zero-input actions; `<= 16 KiB` encoded). Accepted only when the `"app"` channel is active. |
 
 ### 5. Shell → Frame messages
 
@@ -148,3 +156,30 @@ enabled:
   `correlationId` wrapper.
 - When Review is disabled, the Shell ignores `scion.review.v1` messages while
   `scion.app.v1` remains active.
+
+## Responding to app requests (`scion artifact app respond`)
+
+When a viewer invokes an action, fetch the request with
+`scion artifact app get <artifact-id> <request-id> --format json`, compute the
+answer from the pinned artifact version, and submit the response via
+`scion artifact app respond <artifact-id> <request-id>`.
+
+Stdin must be a JSON object containing **either** `{"result": {...}}` (wrapping
+fields that match the action's declared `output` schema) **or**
+`{"error": "cannot_answer"}`:
+
+```bash
+# Submit a typed result (note the required {"result": {...}} wrapper)
+printf '{"result":{"explanation":"Q4 actual (120 seats) exceeded plan (100 seats) by 20 seats."}}\n' | \
+  scion artifact app respond <artifact-id> <request-id>
+
+# Submit the bounded cannot_answer error via stdin
+printf '{"error":"cannot_answer"}\n' | \
+  scion artifact app respond <artifact-id> <request-id>
+
+# Equivalent bounded error without stdin
+scion artifact app respond <artifact-id> <request-id> --error cannot_answer
+```
+
+Do not send bare output fields without the `{"result": {...}}` wrapper, and do
+not send app answers through `scion message` or chat replies.

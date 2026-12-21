@@ -99,6 +99,7 @@ func TestAppManifestV1_ValidAndRejections(t *testing.T) {
 		{"duplicate enum values", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"enum":["Q1","Q1"]}},"output":{"y":{"type":"boolean"}}}]}`},
 		{"both type and enum", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"string","enum":["Q1"]}},"output":{"y":{"type":"boolean"}}}]}`},
 		{"string maxLength > 2000", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"string","maxLength":2001}},"output":{"y":{"type":"boolean"}}}]}`},
+		{"empty output object", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","input":{},"output":{}}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,6 +121,69 @@ func TestAppManifestV1_ValidAndRejections(t *testing.T) {
 	huge := `{"explanation":"` + strings.Repeat("a", MaxAppPayloadBytes+10) + `"}`
 	if _, _, err := ValidateAppPayload([]byte(huge), contract.Actions[0].Output); !errors.Is(err, ErrAppPayloadTooLarge) {
 		t.Fatalf("expected ErrAppPayloadTooLarge, got %v", err)
+	}
+}
+
+func TestAppManifestV1_ZeroInputAction(t *testing.T) {
+	raw := `{
+		"schemaVersion": 1,
+		"entry": "index.html",
+		"actions": [{
+			"name": "get_state",
+			"label": "Get state",
+			"mode": "typed",
+			"input": {},
+			"output": {
+				"status": {"type": "string", "maxLength": 200}
+			}
+		}]
+	}`
+	contract, digest, contractJSON, err := ParseAndValidateAppManifest([]byte(raw), "index.html")
+	if err != nil {
+		t.Fatalf("expected zero-input manifest to be valid, got error: %v", err)
+	}
+	if len(contract.Actions) != 1 || contract.Actions[0].Name != "get_state" {
+		t.Fatalf("unexpected actions: %+v", contract.Actions)
+	}
+	if contract.Actions[0].Input == nil || len(contract.Actions[0].Input) != 0 {
+		t.Fatalf("expected non-nil empty input schema, got %#v", contract.Actions[0].Input)
+	}
+
+	// Stored contract JSON must round-trip with a non-nil empty input map.
+	var roundTrip AppManifestContract
+	if err := json.Unmarshal([]byte(contractJSON), &roundTrip); err != nil {
+		t.Fatalf("unmarshal contractJSON: %v", err)
+	}
+	if roundTrip.Actions[0].Input == nil || len(roundTrip.Actions[0].Input) != 0 {
+		t.Fatalf("expected round-tripped empty input schema, got %#v", roundTrip.Actions[0].Input)
+	}
+
+	// Empty object payload validates to canonical "{}".
+	canonical, validated, err := ValidateAppPayload([]byte(`{}`), roundTrip.Actions[0].Input)
+	if err != nil {
+		t.Fatalf("ValidateAppPayload empty object: %v", err)
+	}
+	if canonical != "{}" || len(validated) != 0 {
+		t.Fatalf("unexpected canonical/validated: %q / %#v", canonical, validated)
+	}
+
+	// Deterministic intent digest for zero-input action.
+	d1 := ComputeAppIntentDigest("ver-1", "agent-1", digest, "get_state", canonical)
+	d2 := ComputeAppIntentDigest("ver-1", "agent-1", digest, "get_state", "{}")
+	if d1 == "" || d1 != d2 {
+		t.Fatalf("intent digest mismatch: %q vs %q", d1, d2)
+	}
+
+	// Extra fields must still be rejected on a zero-input action.
+	if _, _, err := ValidateAppPayload([]byte(`{"extra":true}`), roundTrip.Actions[0].Input); !errors.Is(err, ErrInvalidAppPayload) {
+		t.Fatalf("expected ErrInvalidAppPayload for extra field, got %v", err)
+	}
+	// Nil payload or nil schema must still be rejected.
+	if _, _, err := ValidateAppPayloadMap(nil, roundTrip.Actions[0].Input); !errors.Is(err, ErrInvalidAppPayload) {
+		t.Fatalf("expected ErrInvalidAppPayload for nil payload, got %v", err)
+	}
+	if _, _, err := ValidateAppPayloadMap(map[string]any{}, nil); !errors.Is(err, ErrInvalidAppPayload) {
+		t.Fatalf("expected ErrInvalidAppPayload for nil schema, got %v", err)
 	}
 }
 
