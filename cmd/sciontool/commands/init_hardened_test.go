@@ -7,10 +7,14 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 )
 
 func TestApplyHardenedContainerSudoHardening(t *testing.T) {
@@ -68,7 +72,7 @@ func TestApplyHardenedContainerSudoHardening(t *testing.T) {
 		}
 	})
 
-	t.Run("SCION_HARDENED=1 as non-root unsets env and skips rootfs mutation", func(t *testing.T) {
+	t.Run("SCION_HARDENED=1 as non-root preserves marker for re-exec and skips rootfs mutation", func(t *testing.T) {
 		origRun := runHardenSudoInRoot
 		origEUID := runInitGeteuid
 		t.Cleanup(func() {
@@ -84,17 +88,19 @@ func TestApplyHardenedContainerSudoHardening(t *testing.T) {
 		runInitGeteuid = func() int { return 1000 }
 		t.Setenv(envpolicy.HardenedEnvVar, "1")
 
-		applyHardenedContainerSudoHardening()
+		if !applyHardenedContainerSudoHardening() {
+			t.Fatal("applyHardenedContainerSudoHardening() = false when SCION_HARDENED=1")
+		}
 
 		if called {
 			t.Fatal("hardenSudoInRoot was called for non-root euid")
 		}
-		if _, present := os.LookupEnv(envpolicy.HardenedEnvVar); present {
-			t.Errorf("%s should be unset after applyHardenedContainerSudoHardening", envpolicy.HardenedEnvVar)
+		if got := os.Getenv(envpolicy.HardenedEnvVar); got != "1" {
+			t.Errorf("%s = %q, want \"1\" preserved until after RunInit re-exec", envpolicy.HardenedEnvVar, got)
 		}
 	})
 
-	t.Run("SCION_HARDENED=1 as root invokes setuid strip, removes sudoers grants, and unsets env", func(t *testing.T) {
+	t.Run("SCION_HARDENED=1 as root invokes setuid strip, removes sudoers grants, is idempotent, and preserves marker for re-exec", func(t *testing.T) {
 		origRoot := hardenedSudoRoot
 		origEUID := runInitGeteuid
 		origStrip := runStripSudoSetuidBits
@@ -120,21 +126,31 @@ func TestApplyHardenedContainerSudoHardening(t *testing.T) {
 		}
 
 		strippedRoot := ""
+		stripCalls := 0
 		runStripSudoSetuidBits = func(r string) bool {
 			strippedRoot = r
-			return true
+			stripCalls++
+			return stripCalls == 1
 		}
 		hardenedSudoRoot = root
 		runInitGeteuid = func() int { return 0 }
 		t.Setenv(envpolicy.HardenedEnvVar, "1")
 
-		applyHardenedContainerSudoHardening()
-
-		if _, present := os.LookupEnv(envpolicy.HardenedEnvVar); present {
-			t.Errorf("%s should be unset after applyHardenedContainerSudoHardening", envpolicy.HardenedEnvVar)
+		if !applyHardenedContainerSudoHardening() {
+			t.Fatal("Pass 1 applyHardenedContainerSudoHardening() = false, want true")
+		}
+		if got := os.Getenv(envpolicy.HardenedEnvVar); got != "1" {
+			t.Errorf("%s = %q after Pass 1, want \"1\" preserved until after RunInit re-exec", envpolicy.HardenedEnvVar, got)
+		}
+		// Pass 2 (post-re-exec) is idempotent.
+		if !applyHardenedContainerSudoHardening() {
+			t.Fatal("Pass 2 applyHardenedContainerSudoHardening() = false, want true")
 		}
 		if strippedRoot != root {
 			t.Errorf("runStripSudoSetuidBits called with %q, want %q", strippedRoot, root)
+		}
+		if stripCalls != 2 {
+			t.Errorf("runStripSudoSetuidBits calls = %d, want 2", stripCalls)
 		}
 		for _, name := range sudoersGrantNames {
 			if _, err := os.Stat(filepath.Join(sudoersDir, name)); !os.IsNotExist(err) {
@@ -313,6 +329,151 @@ func TestRunInit_HardenedProfileNeutralizesSudoBeforeChild(t *testing.T) {
 		}
 		if called {
 			t.Fatal("runHardenSudoInRoot must not run when SCION_HARDENED is unset")
+		}
+	})
+
+	t.Run("SCION_HARDENED=1 survives environ-purge re-exec, enforces RequirePrivilegeDrop on LifecycleManager, and is unset before child and scion-env", func(t *testing.T) {
+		home := t.TempDir()
+		setupRunInitAsRootlessScion(t, home)
+		stubRunInitSideEffects(t)
+		setTransportTokenEnv(t)
+		t.Cleanup(func() { hub.EnforceTokenFileOwnerChecks(false) })
+
+		// Simulate rootful PID 1 dropping to non-zero workload UID/GID.
+		stubUID, stubGID := nonRootTestUIDGID()
+		runInitGeteuid = func() int { return 0 }
+		runInitGetegid = func() int { return 0 }
+		var setupRequireDrops []bool
+		runSetupHostUser = func(requireDrop bool) (int, int, bool) {
+			setupRequireDrops = append(setupRequireDrops, requireDrop)
+			return stubUID, stubGID, true
+		}
+		var hardenCalls atomic.Int32
+		runHardenSudoInRoot = func(string) (bool, bool) {
+			n := hardenCalls.Add(1)
+			// Pass 1 strips; Pass 2 is an idempotent no-op.
+			return n == 1, n == 1
+		}
+
+		var reExecCalls atomic.Int32
+		var hardenedAtReExec string
+		var pass2SawHardened bool
+		var pass2LM *hooks.LifecycleManager
+		var pass2LMSawRequireDrop bool
+		var pass2TokenOwnerEnforced bool
+		inPass2 := false
+
+		origNewLM := runNewLifecycleManager
+		runNewLifecycleManager = func(agentHome string, targetUID, targetGID int, requirePrivilegeDrop bool) (*hooks.LifecycleManager, bool) {
+			lm, enforce := origNewLM(agentHome, targetUID, targetGID, requirePrivilegeDrop)
+			if inPass2 {
+				pass2LM = lm
+				pass2LMSawRequireDrop = requirePrivilegeDrop
+				pass2TokenOwnerEnforced = enforce
+			}
+			return lm, enforce
+		}
+		t.Cleanup(func() { runNewLifecycleManager = origNewLM })
+
+		childEnvMarker := filepath.Join(t.TempDir(), "child-env.txt")
+		origReExec := reExecWithCleanEnv
+		reExecWithCleanEnv = func() error {
+			reExecCalls.Add(1)
+			hardenedAtReExec = os.Getenv(envpolicy.HardenedEnvVar)
+			pass2SawHardened = hardenedAtReExec == "1"
+			// Simulate kernel execve replacing Pass 1 with Pass 2 using the
+			// exact post-staging environment (transport token cleared,
+			// SCION_HARDENED preserved across re-exec).
+			inPass2 = true
+			_ = RunInit([]string{"/bin/sh", "-c", `printf '%s' "${SCION_HARDENED:-unset}" > "$1"`, "sh", childEnvMarker}, InitRunOptions{
+				DisableTermSignalForwarding: true,
+			})
+			inPass2 = false
+			return nil
+		}
+		t.Cleanup(func() { reExecWithCleanEnv = origReExec })
+
+		t.Setenv(envpolicy.HardenedEnvVar, "1")
+		// RunInit's supervisor attempts credential drop for stubUID > 0 which
+		// returns EPERM in unprivileged unit tests; ignore exit code here and
+		// assert the exact Pass 1 -> Pass 2 security wiring directly.
+		_ = RunInit([]string{"/bin/true"}, InitRunOptions{
+			DisableTermSignalForwarding: true,
+		})
+		if reExecCalls.Load() != 1 {
+			t.Fatalf("reExecWithCleanEnv calls = %d, want 1", reExecCalls.Load())
+		}
+		if hardenedAtReExec != "1" {
+			t.Errorf("%s at reExecWithCleanEnv = %q, want \"1\" (must survive environ-purge re-exec)", envpolicy.HardenedEnvVar, hardenedAtReExec)
+		}
+		if !pass2SawHardened {
+			t.Error("Pass 2 did not observe SCION_HARDENED=1 across re-exec")
+		}
+		if hardenCalls.Load() != 2 {
+			t.Errorf("runHardenSudoInRoot calls = %d, want 2 (Pass 1 + idempotent Pass 2)", hardenCalls.Load())
+		}
+		if len(setupRequireDrops) != 2 || !setupRequireDrops[0] || !setupRequireDrops[1] {
+			t.Errorf("runSetupHostUser requireDrop across passes = %v, want [true true]", setupRequireDrops)
+		}
+		if !pass2LMSawRequireDrop {
+			t.Error("Pass 2 runNewLifecycleManager received requirePrivilegeDrop=false, want true under SCION_HARDENED=1 with euid=0")
+		}
+		if pass2LM == nil || !pass2LM.EnforcePrivilegeDrop {
+			t.Errorf("Pass 2 LifecycleManager.EnforcePrivilegeDrop = %v (pass2LM=%v), want true so $HOME/.scion/hooks cannot execute as UID 0", pass2LM != nil && pass2LM.EnforcePrivilegeDrop, pass2LM != nil)
+		}
+		if !pass2TokenOwnerEnforced {
+			t.Error("Pass 2 expected EnforceTokenFileOwnerChecks=true under hardened root-drop mode")
+		}
+		if _, present := os.LookupEnv(envpolicy.HardenedEnvVar); present {
+			t.Errorf("%s must be unset after Pass 2 RunInit completes", envpolicy.HardenedEnvVar)
+		}
+		if scionEnvRaw, err := os.ReadFile(filepath.Join(home, ".scion", "scion-env")); err == nil {
+			if strings.Contains(string(scionEnvRaw), envpolicy.HardenedEnvVar) {
+				t.Errorf("scion-env leaked %s: %s", envpolicy.HardenedEnvVar, string(scionEnvRaw))
+			}
+		}
+
+		// Also run a rootless Pass 1 -> Pass 2 where the child /bin/sh actually
+		// executes and writes its observed SCION_HARDENED value to childEnvMarker.
+		homeRootless := t.TempDir()
+		setupRunInitAsRootlessScion(t, homeRootless)
+		stubRunInitSideEffects(t)
+		setTransportTokenEnv(t)
+		runInitGeteuid = func() int { return 1000 }
+		runInitGetegid = func() int { return 1000 }
+		runSetupHostUser = func(bool) (int, int, bool) { return 0, 0, true }
+		reExecRootless := false
+		reExecWithCleanEnv = func() error {
+			reExecRootless = true
+			if got := os.Getenv(envpolicy.HardenedEnvVar); got != "1" {
+				t.Errorf("rootless Pass 1 reExecWithCleanEnv saw %s=%q, want \"1\"", envpolicy.HardenedEnvVar, got)
+			}
+			rc2 := RunInit([]string{"/bin/sh", "-c", `printf '%s' "${SCION_HARDENED:-unset}" > "$1"`, "sh", childEnvMarker}, InitRunOptions{
+				DisableTermSignalForwarding: true,
+			})
+			if rc2 != 0 {
+				t.Errorf("rootless Pass 2 RunInit exit code = %d, want 0", rc2)
+			}
+			return nil
+		}
+		t.Setenv(envpolicy.HardenedEnvVar, "1")
+		if rc := RunInit([]string{"/bin/true"}, InitRunOptions{DisableTermSignalForwarding: true}); rc != 0 {
+			t.Fatalf("rootless Pass 1 RunInit exit code = %d, want 0", rc)
+		}
+		if !reExecRootless {
+			t.Fatal("expected rootless Pass 1 to invoke reExecWithCleanEnv")
+		}
+		got, err := os.ReadFile(childEnvMarker)
+		if err != nil {
+			t.Fatalf("read child env marker: %v", err)
+		}
+		if string(got) != "unset" {
+			t.Errorf("child saw SCION_HARDENED=%q, want unset", string(got))
+		}
+		if scionEnvRaw, err := os.ReadFile(filepath.Join(homeRootless, ".scion", "scion-env")); err == nil {
+			if strings.Contains(string(scionEnvRaw), envpolicy.HardenedEnvVar) {
+				t.Errorf("rootless scion-env leaked %s: %s", envpolicy.HardenedEnvVar, string(scionEnvRaw))
+			}
 		}
 	})
 }

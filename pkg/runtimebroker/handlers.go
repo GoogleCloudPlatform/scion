@@ -9266,6 +9266,9 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 		if mode == profileCreate && opts.Profile != "" {
 			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), s.missingSettingsProfileError(opts, projectDir, err)
 		}
+		if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
+		}
 		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
 	}
 
@@ -9299,7 +9302,11 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 			return s.savedProfileUnresolved(opts, projectDir, mode, err,
 				fmt.Errorf("%w: agent %q: %w", errSavedProfileUnresolved, opts.Name, err))
 		}
-		// Profile or its runtime not found in settings; use default
+		// Profile or its runtime not found in settings; use default unless
+		// falling back would bypass operator-enforced Docker hardening.
+		if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
+		}
 		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
 	}
 
@@ -9339,7 +9346,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	// default runtime's profile identity, so it cannot tell whether the
 	// requested profile is the one the default runtime was built from; it
 	// relies on the capability instead.
-	if s.defaultRuntimeMatchesProfile(runtimeType, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
+	if s.defaultRuntimeMatchesProfile(runtimeType, selEntry, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
 		return fromProfile(defaultResolution(defMgr, defRT, defRec, selHow)), nil
 	}
 
@@ -9458,6 +9465,9 @@ func (s *Server) resolveForcedManagerForOpts(
 	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
 	vs, _, err := s.loadRuntimeSettings(projectDir)
 	if err != nil || vs == nil {
+		if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
+		}
 		return forcedFallback, nil
 	}
 
@@ -9481,11 +9491,11 @@ func (s *Server) resolveForcedManagerForOpts(
 		return forcedFallback, nil
 	}
 
-	if s.config.ForceRuntime == defRT.Name() && runtimeMatchesProfile(defRT, runtimeType, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
+	selEntry := vs.Profiles[opts.Profile].Runtime
+	if s.config.ForceRuntime == defRT.Name() && runtimeMatchesProfile(defRT, runtimeType, selEntry, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
 		return forcedFallback, nil
 	}
 
-	selEntry := vs.Profiles[opts.Profile].Runtime
 	resolver := s.resolveAuxiliaryRuntime
 	if resolver == nil {
 		resolver = agent.ResolveRuntimeWithRecord
@@ -9533,6 +9543,36 @@ func (s *Server) resolveForcedManagerForOpts(
 		Profile:       opts.Profile,
 		DispatchEntry: selEntry,
 	}, nil
+}
+
+// staleUnhardenedDockerFallbackErr refuses falling back to a broker's
+// unhardened default DockerRuntime when operator settings require hardened
+// Docker (or cannot be loaded to prove otherwise). Prevents a malformed or
+// unresolvable project .scion/settings.yaml from downgrading onto a stale
+// unhardened default runtime.
+func staleUnhardenedDockerFallbackErr(defRT scionrt.Runtime) error {
+	defaultDocker, ok := defRT.(*scionrt.DockerRuntime)
+	if !ok || defaultDocker.Hardened {
+		return nil
+	}
+	opHardened, err := scionrt.ResolveOperatorHardened("")
+	if err != nil {
+		return fmt.Errorf("cannot verify operator hardened Docker policy on fallback: %w", err)
+	}
+	if opHardened {
+		return errors.New("refusing fallback to unhardened default Docker runtime while operator hardened Docker policy is enabled")
+	}
+	return nil
+}
+
+func errorRuntimeResolution(err error) runtimeResolution {
+	er := &scionrt.ErrorRuntime{Err: err}
+	return runtimeResolution{
+		Manager:     agent.NewManager(er),
+		Runtime:     er,
+		RuntimeType: er.Name(),
+		How:         resolutionErrorRuntime,
+	}
 }
 
 // savedProfileUnresolved handles a strict resolution failure: it logs

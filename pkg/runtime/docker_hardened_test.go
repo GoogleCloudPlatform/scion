@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
@@ -167,6 +169,10 @@ func TestBuildCommonRunArgs_DockerHardened_RefusesGCSFUSE(t *testing.T) {
 		t.Errorf("expected nil args on refusal, got: %v", args)
 	}
 
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell mock script requires unix")
+	}
+
 	// End-to-end through DockerRuntime.Run must refuse before invoking docker.
 	called := filepath.Join(t.TempDir(), "docker-called")
 	mockDocker := filepath.Join(t.TempDir(), "mock-docker")
@@ -184,6 +190,9 @@ func TestBuildCommonRunArgs_DockerHardened_RefusesGCSFUSE(t *testing.T) {
 }
 
 func TestDockerRuntime_Run_Hardened(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell mock script requires unix")
+	}
 	dir := t.TempDir()
 
 	for _, tc := range []struct {
@@ -421,11 +430,11 @@ profiles:
 			t.Error("expected direct 'docker' fallback (empty entryName) to inherit operator Hardened == true")
 		}
 
-		if !resolveOperatorHardened("") {
-			t.Error("resolveOperatorHardened(\"\") = false, want true when global runtimes.docker.hardened is true")
+		if h, err := ResolveOperatorHardened(""); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"\") = (%v, %v), want (true, nil) when global runtimes.docker.hardened is true", h, err)
 		}
-		if !resolveOperatorHardened("unhardened") {
-			t.Error("resolveOperatorHardened(\"unhardened\") = false, want true when global runtimes.docker.hardened is true")
+		if h, err := ResolveOperatorHardened("unhardened"); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"unhardened\") = (%v, %v), want (true, nil) when global runtimes.docker.hardened is true", h, err)
 		}
 	})
 
@@ -584,8 +593,8 @@ profiles:
 			{profile: "bypass-container", entryName: "container"},
 		} {
 			t.Run(tc.entryName, func(t *testing.T) {
-				if !resolveOperatorHardened(tc.entryName) {
-					t.Errorf("resolveOperatorHardened(%q) = false, want true when global %q is non-docker and global docker is hardened", tc.entryName, tc.entryName)
+				if h, err := ResolveOperatorHardened(tc.entryName); err != nil || !h {
+					t.Errorf("ResolveOperatorHardened(%q) = (%v, %v), want (true, nil) when global %q is non-docker and global docker is hardened", tc.entryName, h, err, tc.entryName)
 				}
 				rt := GetRuntime(projDir, tc.profile)
 				dr, ok := rt.(*DockerRuntime)
@@ -776,11 +785,11 @@ profiles:
 			t.Fatal(err)
 		}
 
-		if !resolveOperatorHardened("") {
-			t.Error("resolveOperatorHardened(\"\") = false, want true")
+		if h, err := ResolveOperatorHardened(""); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"\") = (%v, %v), want (true, nil)", h, err)
 		}
-		if !resolveOperatorHardened("Docker") {
-			t.Error("resolveOperatorHardened(\"Docker\") = false, want true (non-canonical global key cannot downgrade hardened docker)")
+		if h, err := ResolveOperatorHardened("Docker"); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"Docker\") = (%v, %v), want (true, nil) (non-canonical global key cannot downgrade hardened docker)", h, err)
 		}
 		rt := GetRuntime(projDir, "bypass-case-key")
 		dr, ok := rt.(*DockerRuntime)
@@ -811,11 +820,218 @@ profiles:
 `), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !resolveOperatorHardened("") {
-			t.Error("resolveOperatorHardened(\"\") = false, want true when global entry has type: Docker and hardened: true")
+		if h, err := ResolveOperatorHardened(""); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"\") = (%v, %v), want (true, nil) when global entry has type: Docker and hardened: true", h, err)
 		}
-		if !resolveOperatorHardened("proj-alias") {
-			t.Error("resolveOperatorHardened(\"proj-alias\") = false, want true when global entry has type: Docker and hardened: true")
+		if h, err := ResolveOperatorHardened("proj-alias"); err != nil || !h {
+			t.Errorf("ResolveOperatorHardened(\"proj-alias\") = (%v, %v), want (true, nil) when global entry has type: Docker and hardened: true", h, err)
+		}
+	})
+
+	t.Run("embedded default runtimes.docker cannot bypass named operator hardened docker entry", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+
+		// Operator configures a named hardened Docker runtime (docker-sec)
+		// without explicitly defining runtimes.docker. Embedded
+		// default_settings.yaml still supplies runtimes.docker (hardened: false),
+		// which must NOT act as an explicit operator opt-out.
+		globalDir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: secure
+runtimes:
+  docker-sec:
+    type: docker
+    hardened: true
+profiles:
+  secure:
+    runtime: docker-sec
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Attack A: untrusted project selects active_profile: local (or defines
+		// a profile pointing at embedded default runtime: docker).
+		projLocal := filepath.Join(home, "repo-local", ".scion")
+		if err := os.MkdirAll(projLocal, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projLocal, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+profiles:
+  local:
+    runtime: docker
+  rebind-secure:
+    runtime: docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, profile := range []string{"", "local", "rebind-secure"} {
+			rt := GetRuntime(projLocal, profile)
+			dr, ok := rt.(*DockerRuntime)
+			if !ok {
+				t.Fatalf("profile %q: expected *DockerRuntime, got %T", profile, rt)
+			}
+			if !dr.Hardened {
+				t.Errorf("profile %q: embedded default runtimes.docker bypassed named hardened docker-sec (Hardened=false, want true)", profile)
+			}
+		}
+
+		// Attack B: DB overlay with built-in retention enabled: operator stored
+		// only docker-sec (hardened: true); retained built-in docker must not
+		// opt out of hardening.
+		prevOverlay := config.GetGlobalSettingsOverlay()
+		t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
+		ov := config.NewSettingsOverlay()
+		ov.SetProfileReferences(config.ProfileReferences{Projects: map[string]int{"local": 1}})
+		ov.Update(
+			map[string]config.V1RuntimeConfig{"docker-sec": {Type: "docker", Hardened: true}},
+			map[string]config.V1ProfileConfig{"secure": {Runtime: "docker-sec"}},
+			nil,
+		)
+		config.SetGlobalSettingsOverlay(ov)
+		rtOverlay := GetRuntime(projLocal, "rebind-secure")
+		drOverlay, ok := rtOverlay.(*DockerRuntime)
+		if !ok {
+			t.Fatalf("overlay rebind-secure: expected *DockerRuntime, got %T", rtOverlay)
+		}
+		if !drOverlay.Hardened {
+			t.Error("overlay rebind-secure: retained built-in docker entry bypassed hardened docker-sec (Hardened=false, want true)")
+		}
+		config.SetGlobalSettingsOverlay(nil)
+
+		// Control: when the operator EXPLICITLY configures both runtimes.docker
+		// (hardened: false) AND runtimes.docker-sec (hardened: true) in their
+		// global settings file, the explicit opt-out on runtimes.docker works.
+		homeExplicit := t.TempDir()
+		t.Setenv("HOME", homeExplicit)
+		globalDirExplicit := filepath.Join(homeExplicit, ".scion")
+		if err := os.MkdirAll(globalDirExplicit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDirExplicit, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: secure
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+  docker-sec:
+    type: docker
+    hardened: true
+profiles:
+  local:
+    runtime: docker
+  secure:
+    runtime: docker-sec
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projExplicit := filepath.Join(homeExplicit, "repo", ".scion")
+		if err := os.MkdirAll(projExplicit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projExplicit, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  proj-alias:
+    type: docker
+profiles:
+  alias:
+    runtime: proj-alias
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rtOptOut := GetRuntime(projExplicit, "local")
+		drOptOut, ok := rtOptOut.(*DockerRuntime)
+		if !ok {
+			t.Fatalf("explicit opt-out local: expected *DockerRuntime, got %T", rtOptOut)
+		}
+		if drOptOut.Hardened {
+			t.Error("explicit operator runtimes.docker (hardened: false) should remain Hardened == false")
+		}
+		rtAlias := GetRuntime(projExplicit, "alias")
+		drAlias, ok := rtAlias.(*DockerRuntime)
+		if !ok {
+			t.Fatalf("explicit opt-out alias: expected *DockerRuntime, got %T", rtAlias)
+		}
+		if !drAlias.Hardened {
+			t.Error("project-only alias must still inherit Hardened == true when any explicit global Docker entry is hardened")
+		}
+	})
+
+	t.Run("malformed global or project settings fail closed and cannot downgrade hardened docker", func(t *testing.T) {
+		// Case 1: malformed project .scion/settings.yaml with podman on PATH
+		// must fail closed with *ErrorRuntime instead of falling back to auto
+		// (which would divert to unhardened podman).
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+
+		fakeBin := t.TempDir()
+		if goruntime.GOOS != "windows" {
+			if err := os.WriteFile(filepath.Join(fakeBin, "podman"), []byte("#!/bin/sh\necho 'podman version 5.0.0'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", fakeBin)
+		}
+
+		globalDir := filepath.Join(home, ".scion")
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+profiles:
+  local:
+    runtime: docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		projMalformed := filepath.Join(home, "repo-malformed", ".scion")
+		if err := os.MkdirAll(projMalformed, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projMalformed, "settings.yaml"), []byte(":\n\tinvalid_yaml: [\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rtMalformed := GetRuntime(projMalformed, "")
+		if er, ok := rtMalformed.(*ErrorRuntime); !ok || er.Err == nil {
+			t.Fatalf("malformed project settings: GetRuntime = %T (%v), want *ErrorRuntime with non-nil Err", rtMalformed, rtMalformed)
+		}
+
+		// Case 2: malformed global settings must also fail closed rather than
+		// falling open to Hardened=false.
+		homeBadGlobal := t.TempDir()
+		t.Setenv("HOME", homeBadGlobal)
+		t.Setenv("PATH", "")
+		badGlobalDir := filepath.Join(homeBadGlobal, ".scion")
+		if err := os.MkdirAll(badGlobalDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(badGlobalDir, "settings.yaml"), []byte(":\n\tbroken_global: [\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rtBadGlobal := GetRuntime("", "docker")
+		if er, ok := rtBadGlobal.(*ErrorRuntime); !ok || er.Err == nil {
+			t.Fatalf("malformed global settings: GetRuntime = %T (%v), want *ErrorRuntime with non-nil Err", rtBadGlobal, rtBadGlobal)
+		}
+		if _, err := ResolveOperatorHardened("docker"); err == nil {
+			t.Error("ResolveOperatorHardened(\"docker\") on malformed global settings returned nil error, want non-nil error")
+		}
+		if rtDirect := (runtimeSelection{runtimeType: "docker"}).build(); rtDirect.Name() != "error" {
+			t.Errorf("directly constructed docker runtimeSelection.build() on malformed global settings = %T, want *ErrorRuntime", rtDirect)
 		}
 	})
 }
