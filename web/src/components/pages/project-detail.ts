@@ -1177,9 +1177,8 @@ export class ScionPageProjectDetail extends LitElement {
         color: inherit;
       }
 
-      .agent-card-body {
-        flex: 1 1 auto;
-        min-width: 0;
+      .agent-card > :nth-last-child(2) {
+        margin-bottom: 1rem;
       }
 
       .agent-card:hover {
@@ -1279,7 +1278,7 @@ export class ScionPageProjectDetail extends LitElement {
       }
 
       .agent-actions {
-        margin-top: 1rem;
+        margin-top: auto;
         padding-top: 1rem;
         border-top: 1px solid var(--scion-border, #e2e8f0);
       }
@@ -5370,66 +5369,61 @@ export class ScionPageProjectDetail extends LitElement {
 
     return html`
       <div class="agent-card">
-        <div class="agent-card-body">
-          <div class="agent-header">
-            <div>
-              <h3 class="agent-name">
-                ${resolvedAvatar
-                  ? html`<scion-agent-avatar
-                      family=${resolvedAvatar.family}
-                      version=${resolvedAvatar.version ?? ''}
-                      body=${resolvedAvatar.body}
-                      finish=${resolvedAvatar.finish}
-                      .manifest=${resolvedAvatar.manifest ?? null}
-                      placement="list"
-                      size="24"
-                      state="static"
-                      phase-seed=${agent.id}
-                    ></scion-agent-avatar>`
-                  : nothing}
-                ${badgesOn
-                  ? agentBadges(agent)
-                  : resolvedAvatar
-                    ? nothing
-                    : html`<sl-icon name="cpu"></sl-icon>`}
-                <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
-                  ${agent.name}
-                </a>
-              </h3>
-            </div>
-            ${agentStatusBadge(agent, { size: 'small' })}
-            ${neverSuspendBadge(agent, { compact: true })}
-            <scion-deletion-badge
-              .deletion=${this.deletingView(agent)}
-              size="small"
-            ></scion-deletion-badge>
-            <scion-authority-badge
-              .authority=${agent.authority}
-              size="small"
-            ></scion-authority-badge>
+        <div class="agent-header">
+          <div>
+            <h3 class="agent-name">
+              ${resolvedAvatar
+                ? html`<scion-agent-avatar
+                    family=${resolvedAvatar.family}
+                    version=${resolvedAvatar.version ?? ''}
+                    body=${resolvedAvatar.body}
+                    finish=${resolvedAvatar.finish}
+                    .manifest=${resolvedAvatar.manifest ?? null}
+                    placement="list"
+                    size="24"
+                    state="static"
+                    phase-seed=${agent.id}
+                  ></scion-agent-avatar>`
+                : nothing}
+              ${badgesOn
+                ? agentBadges(agent)
+                : resolvedAvatar
+                  ? nothing
+                  : html`<sl-icon name="cpu"></sl-icon>`}
+              <a href="/agents/${agent.id}" style="color: inherit; text-decoration: none;">
+                ${agent.name}
+              </a>
+            </h3>
           </div>
-
-          <div class="agent-meta">
-            <div><sl-icon name="code-square"></sl-icon> ${agent.template}</div>
-            ${agent.runtimeBrokerId
-              ? html`<div>
-                  <a href="/brokers/${agent.runtimeBrokerId}" class="broker-link">
-                    <sl-icon name="hdd-rack"></sl-icon>
-                    ${agent.runtimeBrokerName || agent.runtimeBrokerId}
-                  </a>
-                </div>`
-              : ''}
-            ${agent.lastReincarnatedAt && !agent.lastReincarnatedAt.startsWith('0001')
-              ? html`<div data-testid="agent-card-reincarnated">
-                  <sl-icon name="arrow-repeat"></sl-icon>
-                  Reincarnated ${this.formatRelativeTime(agent.lastReincarnatedAt)}
-                </div>`
-              : nothing}
-          </div>
-
-          ${this.renderDeletionBanner(agent, false)}
-          ${agent.taskSummary ? html`<div class="agent-task">${agent.taskSummary}</div>` : ''}
+          ${agentStatusBadge(agent, { size: 'small' })}
+          ${neverSuspendBadge(agent, { compact: true })}
+          <scion-deletion-badge
+            .deletion=${this.deletingView(agent)}
+            size="small"
+          ></scion-deletion-badge>
+          <scion-authority-badge .authority=${agent.authority} size="small"></scion-authority-badge>
         </div>
+
+        <div class="agent-meta">
+          <div><sl-icon name="code-square"></sl-icon> ${agent.template}</div>
+          ${agent.runtimeBrokerId
+            ? html`<div>
+                <a href="/brokers/${agent.runtimeBrokerId}" class="broker-link">
+                  <sl-icon name="hdd-rack"></sl-icon>
+                  ${agent.runtimeBrokerName || agent.runtimeBrokerId}
+                </a>
+              </div>`
+            : ''}
+          ${agent.lastReincarnatedAt && !agent.lastReincarnatedAt.startsWith('0001')
+            ? html`<div data-testid="agent-card-reincarnated">
+                <sl-icon name="arrow-repeat"></sl-icon>
+                Reincarnated ${this.formatRelativeTime(agent.lastReincarnatedAt)}
+              </div>`
+            : nothing}
+        </div>
+
+        ${this.renderDeletionBanner(agent, false)}
+        ${agent.taskSummary ? html`<div class="agent-task">${agent.taskSummary}</div>` : ''}
 
         <div class="agent-actions ${this.controls.actionClass}">
           ${this.controls.renderActions(agent, isLoading, deleting, 'card')}

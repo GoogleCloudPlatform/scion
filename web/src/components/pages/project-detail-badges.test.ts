@@ -218,29 +218,30 @@ describe('scion-page-project-detail agent badges', () => {
     expect(meta.closest('.agent-header')).toBeNull();
   });
 
-  it('grid: wraps card body above .agent-actions in a flex-column .agent-card (ptone/scion#12430)', async () => {
+  it('grid: bottom-aligns .agent-actions in a flex-column .agent-card without extra wrapper DOM (ptone/scion#12430)', async () => {
     localStorage.setItem('scion-view-project-agents', 'grid');
     element = await createComponent();
 
     const card = element.shadowRoot!.querySelector('.agent-card')!;
     expect(card).not.toBeNull();
     const directChildren = Array.from(card.children);
-    expect(directChildren.map((c) => c.classList[0])).toEqual(['agent-card-body', 'agent-actions']);
-
-    const body = directChildren[0]!;
-    const actions = directChildren[1]!;
-    expect(body.querySelector('.agent-header')).not.toBeNull();
-    expect(body.querySelector('.agent-meta')).not.toBeNull();
-    expect(actions.closest('.agent-card-body')).toBeNull();
+    expect(directChildren.map((c) => c.classList[0])).toEqual([
+      'agent-header',
+      'agent-meta',
+      'agent-actions',
+    ]);
+    expect(card.querySelector('.agent-card-body')).toBeNull();
 
     const ctor = element.constructor as unknown as { styles: Array<{ cssText?: string }> };
     const cssText = ctor.styles.map((s) => s.cssText ?? '').join('\n');
     expect(cssText).toMatch(
-      /\.agent-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s
+      /\.agent-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*min-width:\s*0;/s
     );
-    expect(cssText).toMatch(/\.agent-card-body\s*\{[^}]*flex:\s*1 1 auto;/s);
     expect(cssText).toMatch(
-      /\.agent-actions\s*\{[^}]*margin-top:\s*1rem;[^}]*border-top:\s*1px solid/s
+      /\.agent-card\s*>\s*:nth-last-child\(2\)\s*\{[^}]*margin-bottom:\s*1rem;/s
+    );
+    expect(cssText).toMatch(
+      /\.agent-actions\s*\{[^}]*margin-top:\s*auto;[^}]*border-top:\s*1px solid/s
     );
   });
 });
