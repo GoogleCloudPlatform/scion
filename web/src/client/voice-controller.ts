@@ -24,6 +24,7 @@
  * mode-change/permission-loss/Hub-disable/account-teardown trigger.
  */
 
+import { apiFetch } from './api.js';
 import {
   VOICE_CAPABILITIES_CHANGED_EVENT,
   VOICE_EXPERIMENT_CHANGED_EVENT,
@@ -97,8 +98,23 @@ export interface VoiceControllerState {
   readonly playbackActive: boolean;
   readonly error: VoiceErrorBanner | null;
   readonly replyCards: readonly ReplyCardMessage[];
+  /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
+  readonly hydration: VoiceHydrationState;
   readonly receipts: readonly ToolResultMessage[];
   readonly captions: readonly VoiceCaptionEntry[];
+}
+
+export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
+
+/** One element of GET /api/v1/delegate/replies (pkg/hub/delegate PendingReplyView). */
+interface PendingReplyWire {
+  messageId: string;
+  senderAgentSlug?: string;
+  senderAgentId?: string;
+  projectId?: string;
+  body?: string;
+  state?: string;
+  createdAt?: string;
 }
 
 export type VoiceControllerListener = (state: VoiceControllerState) => void;
@@ -126,6 +142,11 @@ export class VoiceController {
   private error: VoiceErrorBanner | null = null;
 
   private replyCards: ReplyCardMessage[] = [];
+  private hydration: VoiceHydrationState = 'idle';
+  /** Invalidates in-flight hydration on account change or experiment disable. */
+  private hydrationToken = 0;
+  /** Message ids completed or dismissed since the in-flight hydration began. */
+  private settledDuringHydration = new Set<string>();
   private displayedCardIds = new Set<string>();
   private receipts: ToolResultMessage[] = [];
   private captions: VoiceCaptionEntry[] = [];
@@ -202,6 +223,7 @@ export class VoiceController {
       playbackActive: this.playbackActive,
       error: this.error,
       replyCards: this.replyCards,
+      hydration: this.hydration,
       receipts: this.receipts,
       captions: this.captions,
     };
@@ -213,6 +235,63 @@ export class VoiceController {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /**
+   * Silently loads the caller's pending reply backlog from the Hub. Never
+   * touches the microphone, WebSocket, playback, or completion acks. Cards
+   * merge by message id; live WS cards win over hydrated ones.
+   */
+  async hydratePendingReplies(): Promise<void> {
+    if (this.hydration === 'loading') return;
+    const token = ++this.hydrationToken;
+    this.settledDuringHydration = new Set();
+    // Re-entry with an already-loaded list refreshes without flashing "loading".
+    if (this.hydration !== 'ready') {
+      this.hydration = 'loading';
+      this.notify();
+    }
+    let replies: PendingReplyWire[] | null = null;
+    try {
+      const res = await apiFetch('/api/v1/delegate/replies', {
+        authErrors: 'caller',
+        suppressAccessDeniedToast: true,
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { replies?: PendingReplyWire[] | null };
+        replies = Array.isArray(body?.replies) ? body.replies : [];
+      }
+    } catch {
+      replies = null;
+    }
+    if (token !== this.hydrationToken) return;
+    if (replies === null) {
+      this.hydration = this.hydration === 'ready' ? 'ready' : 'error';
+      this.notify();
+      return;
+    }
+    const settled = this.settledDuringHydration;
+    const known = new Set(this.replyCards.map((c) => c.message_id));
+    const hydrated: ReplyCardMessage[] = replies
+      .filter((r) => r?.messageId && !known.has(r.messageId) && !settled.has(r.messageId))
+      .sort((a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? '') || 0)
+      .map((r, i) => ({
+        v: 1,
+        type: 'reply.card',
+        epoch: 0,
+        message_id: r.messageId,
+        sender: r.senderAgentSlug || r.senderAgentId || 'agent',
+        project: r.projectId ?? '',
+        summary: r.body ?? '',
+        arrival_seq: i,
+        // A presented-but-unacknowledged reply was interrupted before completion.
+        playback_state: r.state === 'presented' ? 'interrupted' : 'pending',
+      }));
+    this.replyCards = [...this.replyCards, ...hydrated].sort(
+      (a, b) => a.arrival_seq - b.arrival_seq
+    );
+    this.hydration = 'ready';
+    this.notify();
   }
 
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */
@@ -528,8 +607,10 @@ export class VoiceController {
   /** Marks a reply card as displayed once when rendered by <scion-page-voice>. */
   markCardDisplayed(messageId: string): void {
     if (this.displayedCardIds.has(messageId)) return;
-    this.displayedCardIds.add(messageId);
-    this.wsClient.sendCardAction(messageId, 'displayed');
+    // Only remember the card once the Hub accepted it; a disconnected page retries on connect.
+    if (this.wsClient.sendCardAction(messageId, 'displayed')) {
+      this.displayedCardIds.add(messageId);
+    }
   }
 
   /**
@@ -548,6 +629,7 @@ export class VoiceController {
     if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
       return;
     }
+    this.settledDuringHydration.add(messageId);
     this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
     this.notify();
   }
@@ -560,6 +642,9 @@ export class VoiceController {
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
+      this.hydrationToken++;
+      this.hydration = 'idle';
+      this.settledDuringHydration.clear();
       this.wsClient.resetSession();
       this.audioEngine.dispose();
       this.replyCards = [];
@@ -616,6 +701,7 @@ export class VoiceController {
         break;
 
       case 'reply.card': {
+        if (msg.playback_state === 'completed') this.settledDuringHydration.add(msg.message_id);
         const existingIdx = this.replyCards.findIndex((c) => c.message_id === msg.message_id);
         const next = [...this.replyCards];
         if (existingIdx >= 0) {
@@ -891,6 +977,11 @@ export class VoiceController {
   private readonly handleExperimentChanged = (event: Event): void => {
     const enabled = (event as CustomEvent<VoiceExperimentChangedDetail>).detail?.enabled;
     if (enabled === false) {
+      this.hydrationToken++;
+      if (this.hydration === 'loading') {
+        this.hydration = 'idle';
+        this.notify();
+      }
       const hadLocal = this.localListening;
       const hadPlayback = this.playbackActive;
       this.localListening = false;

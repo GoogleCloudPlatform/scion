@@ -56,6 +56,7 @@ export class ScionPageVoice extends LitElement {
     playbackActive: false,
     error: null,
     replyCards: [],
+    hydration: 'idle',
     receipts: [],
     captions: [],
   };
@@ -251,6 +252,7 @@ export class ScionPageVoice extends LitElement {
         ctrl.markCardDisplayed(card.message_id);
       }
     });
+    void ctrl.hydratePendingReplies();
   }
 
   override disconnectedCallback(): void {
@@ -361,6 +363,38 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private renderPendingReplies(replyCards: readonly ReplyCardMessage[]): TemplateResult {
+    const { hydration, connectionState } = this.voiceState;
+    if (replyCards.length === 0) {
+      if (hydration === 'loading') {
+        return html`<p class="empty-note" data-pending-state="loading" role="status">
+          Loading replies…
+        </p>`;
+      }
+      if (hydration === 'error') {
+        return html`<p class="empty-note" data-pending-state="error" role="alert">
+          Couldn't load replies.
+          <button
+            type="button"
+            class="secondary-button"
+            @click=${(): void => void this.activeController().hydratePendingReplies()}
+          >
+            Retry
+          </button>
+        </p>`;
+      }
+      return html`<p class="empty-note" data-pending-state="empty">No agent replies.</p>`;
+    }
+    return html`${connectionState !== 'connected'
+        ? html`<p class="hint-text" data-pending-hint="offline">
+            Activate the microphone to connect before selecting or dismissing replies.
+          </p>`
+        : nothing}
+      <ul class="item-list">
+        ${replyCards.map((c) => this.renderReplyCard(c))}
+      </ul>`;
+  }
+
   override render(): TemplateResult {
     const { micState, connectionState, localListening, error, replyCards, receipts, captions } =
       this.voiceState;
@@ -398,11 +432,7 @@ export class ScionPageVoice extends LitElement {
 
         <section class="voice-card" aria-label="Replies">
           <h2 class="section-heading">Replies</h2>
-          ${replyCards.length === 0
-            ? html`<p class="empty-note">No agent replies.</p>`
-            : html`<ul class="item-list">
-                ${replyCards.map((c) => this.renderReplyCard(c))}
-              </ul>`}
+          ${this.renderPendingReplies(replyCards)}
         </section>
 
         <div class="two-col">
