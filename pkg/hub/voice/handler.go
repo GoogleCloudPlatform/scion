@@ -337,6 +337,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 			}
 		}
+		if rec.Session.HasActiveInput() {
+			return nil
+		}
 		for _, f := range frames {
 			if err := writeBinary(f); err != nil {
 				return err
@@ -480,13 +483,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		_ = flushOutbound(rec)
 	}
 
-	// Initial catch-up of any already-pending replies (deduped by MessageID).
-	if initialReplies, listErr := h.deps.ListPendingReplies(connCtx, snap); listErr == nil {
-		for _, r := range initialReplies {
-			deliverResolvedReply(r)
-		}
-	}
-
 	h.logger().Info("voice session ready",
 		"session_id", rec.SessionID,
 		"user_id", snap.UserID,
@@ -541,6 +537,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				_ = flushOutbound(rec)
 			}
+		}
+	}()
+
+	// Step 2c: Asynchronous initial catch-up of any already-pending replies
+	// (deduped by MessageID) so the main read loop starts immediately after
+	// session.ready and never buffers paced client frames behind synthesis.
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		initialReplies, listErr := h.deps.ListPendingReplies(connCtx, snap)
+		if listErr != nil {
+			return
+		}
+		for _, r := range initialReplies {
+			if connCtx.Err() != nil {
+				return
+			}
+			deliverResolvedReply(r)
 		}
 	}()
 

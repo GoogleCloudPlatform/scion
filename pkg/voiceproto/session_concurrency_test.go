@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -864,5 +865,179 @@ func TestSession_UnmatchedInputEnd_SentinelAndPreservesActiveInput(t *testing.T)
 	}
 	if sess.HasActiveInput() {
 		t.Fatal("expected u_active to be consumed on matching commit")
+	}
+}
+
+type slowSynthProvider struct {
+	blockingProvider
+	blockRef     string
+	blockOnce    atomic.Bool
+	synthEntered chan struct{}
+	synthRelease chan struct{}
+}
+
+func (p *slowSynthProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format AudioFormat, frameCount int) ([][]byte, error) {
+	if refID == p.blockRef && p.blockOnce.CompareAndSwap(false, true) {
+		if p.synthEntered != nil {
+			close(p.synthEntered)
+		}
+		if p.synthRelease != nil {
+			// Intentionally ignore ctx.Done() to verify outputFence protects
+			// against providers that return late after barge-in and turn completion.
+			<-p.synthRelease
+		}
+	}
+	return p.blockingProvider.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+}
+
+func TestSession_SlowSynthesisSupersededByInputStart(t *testing.T) {
+	ctx := context.Background()
+	prov := &slowSynthProvider{
+		blockingProvider: blockingProvider{
+			planResult: ProviderPlan{DirectReply: "Turn completed."},
+		},
+		blockRef:     "msg_slow_reply",
+		synthEntered: make(chan struct{}),
+		synthRelease: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(prov.synthRelease) })
+	}
+	defer release()
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_slow_synth"})
+	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	deliverDone := make(chan error, 1)
+	go func() {
+		deliverDone <- sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID:  "msg_slow_reply",
+			Sender:     "qa-green",
+			Project:    "green",
+			Summary:    "Tests passed.",
+			FrameCount: 2,
+		})
+	}()
+
+	select {
+	case <-prov.synthEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow reply synthesis to enter")
+	}
+
+	// Input start and frame ingestion must not block behind in-flight synthesis,
+	// and must emit zero stale audio frames (including any pre-synthesized cue).
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+		UtteranceID: "u_barge", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_barge", "status"); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if err := sess.HandleInputFrame(AudioFrame{
+		Version: ProtocolVersion, Kind: FrameKindInput, StreamID: 1, Epoch: ready.Epoch, Sequence: 0,
+		Payload: []byte{0x01, 0x02, 0x03, 0x04},
+	}); err != nil {
+		t.Fatalf("HandleInputFrame: %v", err)
+	}
+	msgs, frames := sess.DrainOutbound()
+	if len(frames) != 0 {
+		t.Fatalf("expected 0 audio frames during active capture, got %d", len(frames))
+	}
+	for _, m := range msgs {
+		if m.MessageType() == TypePlaybackStart {
+			t.Fatalf("unexpected playback.start during active capture: %+v", m)
+		}
+	}
+
+	// Commit the user turn and complete its receipt playback while the old
+	// synthesis is still blocked, then ack the recovered pending reply.
+	if err := sess.HandleInputEnd(ctx, InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+		UtteranceID: "u_barge", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+	}); err != nil {
+		t.Fatalf("HandleInputEnd: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	var receiptStart PlaybackStartMessage
+	var receiptEnd PlaybackEndMessage
+	for _, m := range msgs {
+		switch tm := m.(type) {
+		case PlaybackStartMessage:
+			if tm.Kind == PlaybackKindReceipt {
+				receiptStart = tm
+			}
+		case PlaybackEndMessage:
+			if tm.PlaybackID == receiptStart.PlaybackID && tm.Reason == PlaybackEndGenerated {
+				receiptEnd = tm
+			}
+		}
+	}
+	if receiptStart.PlaybackID == "" || receiptEnd.PlaybackID == "" {
+		t.Fatalf("expected receipt playback start and end, got msgs=%+v", msgs)
+	}
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+		PlaybackID: receiptStart.PlaybackID, Generation: receiptStart.Generation,
+		Seq: receiptEnd.LastSentSeq, Status: PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("HandlePlaybackAck(receipt): %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	var replyStart PlaybackStartMessage
+	var replyEnd PlaybackEndMessage
+	for _, m := range msgs {
+		switch tm := m.(type) {
+		case PlaybackStartMessage:
+			if tm.Kind == PlaybackKindReply {
+				replyStart = tm
+			}
+		case PlaybackEndMessage:
+			if tm.PlaybackID == replyStart.PlaybackID && tm.Reason == PlaybackEndGenerated {
+				replyEnd = tm
+			}
+		}
+	}
+	if replyStart.PlaybackID == "" || replyEnd.PlaybackID == "" {
+		t.Fatalf("expected recovered pending reply playback after turn completion, got msgs=%+v", msgs)
+	}
+	if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+		PlaybackID: replyStart.PlaybackID, Generation: replyStart.Generation,
+		Seq: replyEnd.LastSentSeq, Status: PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("HandlePlaybackAck(reply): %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	// Release the stale synthesis AFTER the reply was already played and completed.
+	release()
+	select {
+	case err := <-deliverDone:
+		if err != nil {
+			t.Fatalf("DeliverDelayedReply returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeliverDelayedReply did not return after release")
+	}
+
+	staleMsgs, staleFrames := sess.DrainOutbound()
+	if len(staleFrames) != 0 {
+		t.Fatalf("stale synthesis emitted %d frames after completion", len(staleFrames))
+	}
+	for _, m := range staleMsgs {
+		if m.MessageType() == TypePlaybackStart || m.MessageType() == TypeSessionError {
+			t.Fatalf("stale synthesis emitted unexpected message: %+v", m)
+		}
+	}
+	rec, ok := sess.Reply("msg_slow_reply")
+	if !ok || !rec.Completed {
+		t.Fatalf("expected msg_slow_reply to remain completed, got ok=%v rec=%+v", ok, rec)
 	}
 }
