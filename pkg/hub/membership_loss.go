@@ -750,11 +750,13 @@ func (s *Server) stopHeldAgent(ctx context.Context, agentID string, attempt int)
 	}
 	// No SuspendReason: a hold suspension is neither the user's nor the idle
 	// policy's, and leaving it NULL means it never auto-wakes.
+	var stopResult store.AgentStatusResult
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "hold", store.AgentStatusUpdate{
 		Phase:               newPhase,
 		ContainerStatus:     "stopped",
 		Activity:            "",
 		IfNoActiveIdleClaim: true,
+		Result:              &stopResult,
 	})
 	if err != nil {
 		return err
@@ -771,7 +773,7 @@ func (s *Server) stopHeldAgent(ctx context.Context, agentID string, attempt int)
 	_, _ = s.releaseBrokerQuotaIf(ctx, agent, cond)
 	_, _ = s.releaseProjectQuotaIf(ctx, agent, cond)
 	if s.events != nil {
-		s.events.PublishAgentStatus(ctx, agent)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, stopResult.PriorActivity), agent)
 	}
 	return nil
 }

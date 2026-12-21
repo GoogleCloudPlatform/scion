@@ -2238,9 +2238,14 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			if sa.IdleSuspendClaimActive {
 				claimReason = sa.EffectiveAutoSuspendClaimReason()
 			}
+			var priorAgent *store.Agent
+			if su.CapturePriorAgent {
+				priorAgent = sa
+			}
 			*su.Result = store.AgentStatusResult{
 				PriorPhase:             current.Phase,
 				PriorActivity:          current.Activity,
+				PriorAgent:             priorAgent,
 				RunID:                  current.RunID,
 				IdleSuspendClaimActive: sa.IdleSuspendClaimActive,
 				AutoSuspendClaimReason: claimReason,
@@ -2830,12 +2835,17 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if claimActive {
 			claimReason = sa.EffectiveAutoSuspendClaimReason()
 		}
+		var priorAgent *store.Agent
+		if su.CapturePriorAgent {
+			priorAgent = sa
+		}
 		*su.Result = store.AgentStatusResult{
 			Halted:                 halting,
 			HaltedFrom:             haltedFrom,
 			Unstalled:              unstalled,
 			PriorPhase:             current.Phase,
 			PriorActivity:          current.Activity,
+			PriorAgent:             priorAgent,
 			WrittenPhase:           su.Phase,
 			RunID:                  current.RunID,
 			IdleSuspendClaimActive: claimActive,
@@ -3428,6 +3438,7 @@ func (s *AgentStore) MarkStaleAgentsOffline(ctx context.Context, threshold time.
 
 	updated := make([]store.Agent, 0, len(candidates))
 	for _, a := range candidates {
+		priorActivity := a.Activity
 		upd := tx.Agent.UpdateOneID(a.ID).
 			SetActivity("offline").
 			SetUpdated(now)
@@ -3438,7 +3449,9 @@ func (s *AgentStore) MarkStaleAgentsOffline(ctx context.Context, threshold time.
 		a.Activity = "offline"
 		a.ActivitySince = &now
 		a.Updated = now
-		updated = append(updated, *entAgentToStore(a))
+		sa := entAgentToStore(a)
+		sa.PriorActivity = priorActivity
+		updated = append(updated, *sa)
 	}
 
 	if err := tx.Commit(); err != nil {

@@ -586,6 +586,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 		resumedFromRunID = agent.RunID
 	}
 	canRebindHeld := !opts.NewGeneration && opts.Kind != store.StartClaimRestart
+	preActionActivity := agent.Activity
 	hasPriorStatus := dispatchPriorStatus(agent) != nil
 	hasDeliveryHold := false
 	// Taken before the dispatch, which may record a new placement: a start
@@ -813,7 +814,7 @@ func (s *Server) startAgentCore(ctx context.Context, agent *store.Agent, opts St
 	if err == nil && accepted {
 		// Watchers see the launching agent (phase starting, its launch)
 		// now, not at the launch's first report (ptone/scion#4669).
-		s.publishAgentStatusByID(ctx, agent.ID)
+		s.publishAgentStatusByID(ctx, agent.ID, preActionActivity)
 	}
 	if err != nil && provisioned && startDidNotHappen(err) && agent.RunIntentAt != nil {
 		s.settleFailedProvisionedStart(ctx, agent.ID, *agent.RunIntentAt, "Start failed: "+err.Error()+". "+provisionedRestingNote)
@@ -973,10 +974,10 @@ func (s *Server) replaceQueuedStop(ctx context.Context, agent *store.Agent, cont
 // publishAgentStatusByID is publishAgentRow on a context detached from the
 // caller's cancellation and bounded to 5 seconds (the start's claim context
 // may already be done).
-func (s *Server) publishAgentStatusByID(ctx context.Context, agentID string) {
+func (s *Server) publishAgentStatusByID(ctx context.Context, agentID, priorActivity string) {
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	s.publishAgentRow(pctx, agentID)
+	s.publishAgentRow(pctx, agentID, priorActivity)
 }
 
 // startDidNotHappen reports whether err is a start that definitely never
@@ -1055,7 +1056,7 @@ func (s *Server) settleFailedProvisionedStart(ctx context.Context, agentID strin
 	if err := s.store.UpdateAgentStatus(sctx, agentID, store.AgentStatusUpdate{Message: message, PreserveLastSeen: true}); err != nil {
 		slog.Warn("Refused start: message write failed", "agent_id", agentID, "error", err)
 	}
-	s.publishAgentRow(sctx, agentID)
+	s.publishAgentRow(sctx, agentID, "")
 	return true
 }
 
@@ -1158,8 +1159,10 @@ func (s *Server) reapplyStartLaunchFailureMessage(ctx context.Context, a *store.
 
 // publishAgentRow publishes agentID's stored row as a status event, unless
 // the row is gone, soft-deleted or held by a delete (the delete engine owns
-// its status), or there is no publisher. Best-effort.
-func (s *Server) publishAgentRow(ctx context.Context, agentID string) {
+// its status), or there is no publisher. Best-effort. priorActivity is the
+// agent's activity before the caller's transition so cross-replica
+// leave-waiting inbox hints fire reliably.
+func (s *Server) publishAgentRow(ctx context.Context, agentID, priorActivity string) {
 	if s.events == nil {
 		return
 	}
@@ -1167,7 +1170,7 @@ func (s *Server) publishAgentRow(ctx context.Context, agentID string) {
 	if err != nil || deletedOrDeleteHeld(cur) {
 		return
 	}
-	s.events.PublishAgentStatus(ctx, cur)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), cur)
 }
 
 // writeStartedStatus is startAgentCore's default post-start write: the

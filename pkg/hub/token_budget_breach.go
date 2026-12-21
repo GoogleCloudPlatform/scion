@@ -1329,6 +1329,7 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 		}
 	}
 
+	var stopResult store.AgentStatusResult
 	statusUpdate := store.AgentStatusUpdate{
 		Phase:               string(state.PhaseSuspended),
 		ContainerStatus:     "stopped",
@@ -1337,6 +1338,7 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 		RetainedMessage:     preStopMessage,
 		SuspendReason:       string(reason),
 		IfNoActiveIdleClaim: true,
+		Result:              &stopResult,
 	}
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "budget-suspend", statusUpdate)
 	endLifecycleOp()
@@ -1359,7 +1361,7 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 	// Non-blocking in-memory publish; final step of budget suspend so live UIs
 	// and NotificationDispatcher watchers receive SUSPENDED with budget_exhausted.
 	if s.events != nil {
-		s.events.PublishAgentStatus(ctx, agent)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, stopResult.PriorActivity), agent)
 	}
 	return nil
 }

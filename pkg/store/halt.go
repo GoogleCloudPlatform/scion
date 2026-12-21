@@ -51,6 +51,10 @@ type AgentStatusResult struct {
 	PriorPhase string
 	// PriorActivity is the activity the locked row had before this write.
 	PriorActivity string
+	// PriorAgent is the locked row's pre-write snapshot, populated alongside
+	// PriorPhase/PriorActivity with zero extra store reads so callers can
+	// compare visible event changes even when no pre-write GetAgent ran.
+	PriorAgent *Agent
 	// WrittenPhase is the phase this write actually persisted to the row
 	// after all store-level guards (delete hold, reincarnation in flight,
 	// run check, restart window, sticky suspended/halted, halt upgrade,

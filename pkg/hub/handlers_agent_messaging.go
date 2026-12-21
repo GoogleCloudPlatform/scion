@@ -3983,15 +3983,22 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				return
 			}
 
+			preDeliveryActivity := agent.Activity
 			agent.Phase = string(state.PhaseRunning)
 			agent.Activity = "working"
+			var statusResult store.AgentStatusResult
 			_ = s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 				Phase:    agent.Phase,
 				Activity: agent.Activity,
+				Result:   &statusResult,
 			})
+			priorActivity := statusResult.PriorActivity
+			if priorActivity == "" {
+				priorActivity = preDeliveryActivity
+			}
 			// Publish from a re-read: a delete that claimed the row meanwhile
 			// must not be painted over (design ptone/scion#2483 note F).
-			s.publishAgentStatusFresh(ctx, agent)
+			s.publishAgentStatusFresh(ctx, agent, priorActivity)
 
 			// B11/B13: reflect persistence failure in the response status.
 			// The request still succeeds (dispatch worked), but the caller

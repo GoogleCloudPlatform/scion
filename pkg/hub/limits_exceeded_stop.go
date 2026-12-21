@@ -158,12 +158,14 @@ func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action stri
 		(!state.Phase(cur.Phase).IsActivePhase() && cur.Phase != string(state.PhaseStopping)) {
 		return true
 	}
+	var stopResult store.AgentStatusResult
 	err = s.store.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
 		Phase:               string(state.PhaseStopped),
 		ContainerStatus:     "stopped",
 		IfPhase:             cur.Phase,
 		IfRunID:             runID,
 		IfNoActiveIdleClaim: true,
+		Result:              &stopResult,
 	})
 	// The op covers the dispatch and the status write only, as for
 	// auto-suspend: it ends here, before the releases and the publish. The
@@ -186,7 +188,7 @@ func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action stri
 	_, _ = s.releaseBrokerQuotaIf(ctx, cur, cond)
 	_, _ = s.releaseProjectQuotaIf(ctx, cur, cond)
 	if updated, err := s.store.GetAgent(ctx, agentID); err == nil && updated.DeletedAt.IsZero() {
-		s.events.PublishAgentStatus(ctx, updated)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, stopResult.PriorActivity), updated)
 	}
 	return true
 }

@@ -7253,7 +7253,7 @@ func (s *Server) agentHeartbeatTimeoutHandler() func(ctx context.Context) {
 		}
 
 		for i := range agents {
-			s.events.PublishAgentStatus(ctx, &agents[i])
+			s.events.PublishAgentStatus(withPriorAgentActivity(ctx, agents[i].PriorActivity), &agents[i])
 		}
 
 		if len(agents) > 0 {
@@ -7311,7 +7311,7 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 		}
 
 		for i := range agents {
-			s.events.PublishAgentStatus(tickCtx, &agents[i])
+			s.events.PublishAgentStatus(withPriorAgentActivity(tickCtx, agents[i].StalledFromActivity), &agents[i])
 		}
 
 		if len(agents) > 0 {
@@ -7842,6 +7842,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		return false
 	}
 
+	preActionActivity := agent.Activity
 	s.completeAutoSuspendRecord(ctx, agent, stopRunID, reason)
 	s.persistSuspendScreen(ctx, agent.ID, captured)
 	releaseClaim()
@@ -7851,7 +7852,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 	stalledClaimCleanupOnPanic = false
 	endAutoSuspend()
 	// Non-blocking in-memory publish; final step of auto-suspend.
-	s.events.PublishAgentStatus(ctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 	return true
 }
 

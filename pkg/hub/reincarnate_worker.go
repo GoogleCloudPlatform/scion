@@ -434,6 +434,7 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		}
 		return nil, err
 	}
+	priorActivity := agent.Activity
 	if upd.fence != nil {
 		if err := upd.fence.check(ctx, st, agent); err != nil {
 			return nil, err
@@ -512,10 +513,12 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		return nil, err
 	}
 	if upd.hasStatusFields() {
+		var statusResult store.AgentStatusResult
 		su := store.AgentStatusUpdate{
 			Phase:          upd.phase,
 			ClearExit:      upd.clearExit,
 			ClearMessageIf: upd.clearMessageIfEquals,
+			Result:         &statusResult,
 		}
 		if upd.activity != nil {
 			if *upd.activity != "" {
@@ -542,6 +545,7 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 		if err := st.UpdateAgentStatus(wctx, agent.ID, su); err != nil {
 			return nil, err
 		}
+		priorActivity = statusResult.PriorActivity
 		refreshed, err := st.GetAgent(ctx, agentID)
 		if err != nil {
 			return nil, err
@@ -576,6 +580,7 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 			agent = unpinned
 		}
 	}
+	agent.PriorActivity = priorActivity
 	return agent, nil
 }
 
@@ -619,7 +624,7 @@ func (s *Server) publishReincarnationStepStatus(ctx context.Context, agent *stor
 		return
 	}
 	pub := *agent
-	s.publishAgentStatusFresh(ctx, &pub)
+	s.publishAgentStatusFresh(ctx, &pub, agent.PriorActivity)
 }
 
 // cleanUpMoveSourceOnYield removes the source broker's local state (and any
@@ -2199,7 +2204,7 @@ func (s *Server) writeFailedAgentWithMoveRestore(ctx context.Context, agentID, r
 		// the agent still points at the target broker.
 		return moveRestore == nil
 	} else if s.events != nil {
-		s.events.PublishAgentStatus(ctx, agent)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, agent.PriorActivity), agent)
 	}
 	return true
 }

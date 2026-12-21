@@ -404,8 +404,8 @@ func TestPublishAgentRow_SkipsDeleteHeldRow(t *testing.T) {
 	live := f.addAgent("publish-live", "stopped", "")
 	seedAgentDeletion(t, f.s, a.ID, deleteSeed{state: store.DeletionStateDeleting, leaseIn: time.Hour})
 
-	f.srv.publishAgentRow(context.Background(), a.ID)
-	f.srv.publishAgentRow(context.Background(), live.ID)
+	f.srv.publishAgentRow(context.Background(), a.ID, "")
+	f.srv.publishAgentRow(context.Background(), live.ID, "")
 
 	var held, published int
 	for _, p := range ev.publishedAgents() {

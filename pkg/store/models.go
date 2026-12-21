@@ -74,6 +74,12 @@ type Agent struct {
 	// Stalled detection
 	StalledFromActivity string `json:"stalledFromActivity,omitempty"` // Activity before stalled; empty when not stalled
 
+	// PriorActivity is a transient, non-persisted carrier populated by bulk
+	// status-transition store methods (such as MarkStaleAgentsOffline) with the
+	// row's pre-transition activity so callers can pass it to event publishers
+	// without extra reads or changing Store method signatures.
+	PriorActivity string `json:"-"`
+
 	// ActivitySince is when Activity last changed value; nil when phase is
 	// not running. The store manages it: UpdateAgent and CreateAgent ignore
 	// the caller's value. It is internal (the idle-suspend grace reads it)
