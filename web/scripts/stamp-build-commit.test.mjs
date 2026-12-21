@@ -82,6 +82,28 @@ test('falls back to GIT_COMMIT env var when git is unavailable', () => {
   assert.equal(commit, '0123456789abcdef0123456789abcdef01234567');
 });
 
+test('rejects invalid GIT_COMMIT values and falls back to unknown', () => {
+  const noGit = () => {
+    throw new Error('git not found');
+  };
+  for (const bad of [
+    '0123456789abcdef\nmalicious',
+    '0123456789abcdef\x1b[31m',
+    'a'.repeat(5000),
+    'not-a-hex-commit-sha',
+  ]) {
+    assert.equal(resolveBuildCommit({ env: { GIT_COMMIT: bad }, execGit: noGit }), 'unknown');
+  }
+});
+
+test('rejects invalid git HEAD output and falls back to unknown', () => {
+  const commit = resolveBuildCommit({
+    env: {},
+    execGit: () => 'not-a-commit\n',
+  });
+  assert.equal(commit, 'unknown');
+});
+
 test('falls back to unknown when git is unavailable and GIT_COMMIT is unset', () => {
   const commit = resolveBuildCommit({
     env: {},

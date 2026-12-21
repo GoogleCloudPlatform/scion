@@ -96,4 +96,38 @@ run_case "unknown stamp file" "${STAMP}" "${SHA_A}" "WARNING:.*empty or unknown"
 printf '%s\n' "${SHA_A}" > "${STAMP}"
 run_case "unknown go commit" "${STAMP}" "unknown" "WARNING:.*Go build commit is unknown"
 
+# 9. Stamp containing escape sequence -> treated as unknown, raw content not echoed
+printf '01234567\033[31mMARKER_ESC\n' > "${STAMP}"
+err_esc="$(mktemp "${TMPDIR_TEST}/err.XXXXXX")"
+rc_esc=0
+"${CHECK}" "${STAMP}" "${SHA_A}" 2>"${err_esc}" || rc_esc=$?
+err_esc_text="$(cat "${err_esc}")"
+if [ "${rc_esc}" -ne 0 ]; then
+    fail "escape sequence stamp: expected exit 0, got ${rc_esc}"
+fi
+if ! printf '%s' "${err_esc_text}" | grep -qE "WARNING:.*empty or unknown"; then
+    fail "escape sequence stamp: expected empty or unknown warning, got: ${err_esc_text}"
+fi
+if printf '%s' "${err_esc_text}" | grep -q "MARKER_ESC"; then
+    fail "escape sequence stamp: raw content echoed to stderr: ${err_esc_text}"
+fi
+printf 'PASS: escape sequence stamp\n'
+
+# 10. Non-hex stamp -> treated as unknown, raw content not echoed
+printf 'not-a-hex-commit-MARKER_NONHEX\n' > "${STAMP}"
+err_nonhex="$(mktemp "${TMPDIR_TEST}/err.XXXXXX")"
+rc_nonhex=0
+"${CHECK}" "${STAMP}" "${SHA_A}" 2>"${err_nonhex}" || rc_nonhex=$?
+err_nonhex_text="$(cat "${err_nonhex}")"
+if [ "${rc_nonhex}" -ne 0 ]; then
+    fail "non-hex stamp: expected exit 0, got ${rc_nonhex}"
+fi
+if ! printf '%s' "${err_nonhex_text}" | grep -qE "WARNING:.*empty or unknown"; then
+    fail "non-hex stamp: expected empty or unknown warning, got: ${err_nonhex_text}"
+fi
+if printf '%s' "${err_nonhex_text}" | grep -q "MARKER_NONHEX"; then
+    fail "non-hex stamp: raw content echoed to stderr: ${err_nonhex_text}"
+fi
+printf 'PASS: non-hex stamp\n'
+
 printf 'All check-web-assets-commit tests passed.\n'

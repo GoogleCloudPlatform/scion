@@ -29,6 +29,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const BUILD_COMMIT_FILENAME = '.build-commit';
+const VALID_COMMIT_RE = /^[0-9a-f]{7,64}(-dirty)?$/;
 
 function defaultExecGit(args, cwd) {
   return execFileSync('git', args, {
@@ -45,6 +46,8 @@ function defaultExecGit(args, cwd) {
  * 2. `env.GIT_COMMIT` when git is unavailable (for example, Docker builds
  *    without `.git`).
  * 3. `'unknown'` as a final fallback.
+ *
+ * The returned string always matches /^([0-9a-f]{7,64}(-dirty)?|unknown)$/.
  */
 export function resolveBuildCommit({
   cwd = process.cwd(),
@@ -53,21 +56,24 @@ export function resolveBuildCommit({
 } = {}) {
   try {
     const head = execGit(['rev-parse', 'HEAD'], cwd).trim();
-    if (head) {
+    if (VALID_COMMIT_RE.test(head)) {
       let dirty = false;
       try {
         dirty = execGit(['status', '--porcelain'], cwd).trim().length > 0;
       } catch {
         // Ignore dirty-check failures if HEAD resolved cleanly.
       }
-      return dirty ? `${head}-dirty` : head;
+      const candidate = dirty ? `${head}-dirty` : head;
+      if (VALID_COMMIT_RE.test(candidate)) {
+        return candidate;
+      }
     }
   } catch {
     // Git unavailable or not inside a git worktree; fall through.
   }
 
   const fromEnv = typeof env?.GIT_COMMIT === 'string' ? env.GIT_COMMIT.trim() : '';
-  if (fromEnv) {
+  if (VALID_COMMIT_RE.test(fromEnv)) {
     return fromEnv;
   }
   return 'unknown';

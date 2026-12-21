@@ -1178,7 +1178,7 @@ func TestWebHealthz_WebAssetsCommit(t *testing.T) {
 		assert.False(t, present, "webAssetsCommit should be omitted when no assets are embedded")
 	})
 
-	t.Run("omits webAssetsCommit when stamp file is absent or blank", func(t *testing.T) {
+	t.Run("omits webAssetsCommit when stamp file is absent, blank, oversized, or invalid", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			fsys fstest.MapFS
@@ -1193,6 +1193,30 @@ func TestWebHealthz_WebAssetsCommit(t *testing.T) {
 				name: "blank",
 				fsys: fstest.MapFS{
 					".build-commit": &fstest.MapFile{Data: []byte("   \n")},
+				},
+			},
+			{
+				name: "unknown",
+				fsys: fstest.MapFS{
+					".build-commit": &fstest.MapFile{Data: []byte("unknown\n")},
+				},
+			},
+			{
+				name: "control characters",
+				fsys: fstest.MapFS{
+					".build-commit": &fstest.MapFile{Data: []byte("0123456789abcdef\x1b[31m\n")},
+				},
+			},
+			{
+				name: "over 128 bytes",
+				fsys: fstest.MapFS{
+					".build-commit": &fstest.MapFile{Data: []byte(strings.Repeat("a", 129))},
+				},
+			},
+			{
+				name: "non-hex value",
+				fsys: fstest.MapFS{
+					".build-commit": &fstest.MapFile{Data: []byte("not-a-hex-commit-sha\n")},
 				},
 			},
 		} {
@@ -1213,6 +1237,62 @@ func TestWebHealthz_WebAssetsCommit(t *testing.T) {
 				assert.False(t, present, "webAssetsCommit should be omitted when stamp is %s", tc.name)
 			})
 		}
+	})
+}
+
+func TestWebServer_BuildCommitNotServedOverHTTP(t *testing.T) {
+	const stamp = "0123456789abcdef0123456789abcdef01234567"
+	assets := fstest.MapFS{
+		".build-commit":  &fstest.MapFile{Data: []byte(stamp + "\n")},
+		"assets/main.js": &fstest.MapFile{Data: []byte("console.log('ok');\n")},
+	}
+
+	t.Run("mux static handler returns 404 and unauthenticated handler rejects with 401", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.assets = assets
+		ws.assetsDisk = ""
+		ws.hasAssets = true
+
+		// Unauthenticated request through full middleware stack is rejected (401)
+		// because /.build-commit is not a public route.
+		unauthRec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(unauthRec, httptest.NewRequest("GET", "/.build-commit", nil))
+		assert.Equal(t, http.StatusUnauthorized, unauthRec.Code)
+		assert.NotContains(t, unauthRec.Body.String(), stamp)
+
+		// Even bypassing auth middleware (directly hitting ws.mux), the
+		// dot-segment guard returns 404 and never serves the stamp.
+		muxRec := httptest.NewRecorder()
+		ws.mux.ServeHTTP(muxRec, httptest.NewRequest("GET", "/.build-commit", nil))
+		assert.Equal(t, http.StatusNotFound, muxRec.Code)
+		assert.NotContains(t, muxRec.Body.String(), stamp)
+
+		assetRec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(assetRec, httptest.NewRequest("GET", "/assets/main.js", nil))
+		assert.Equal(t, http.StatusOK, assetRec.Code)
+		assert.Contains(t, assetRec.Body.String(), "console.log('ok');")
+	})
+
+	t.Run("dev-auth session returns 404 and unauthenticated does not leak stamp", func(t *testing.T) {
+		ws := newDevAuthWebServer(t)
+		ws.assets = assets
+		ws.assetsDisk = ""
+		ws.hasAssets = true
+
+		unauthRec := httptest.NewRecorder()
+		ws.Handler().ServeHTTP(unauthRec, httptest.NewRequest("GET", "/.build-commit", nil))
+		assert.NotEqual(t, http.StatusOK, unauthRec.Code)
+		assert.NotContains(t, unauthRec.Body.String(), stamp)
+
+		authRec := httptest.NewRecorder()
+		devSignedIn(t, ws).ServeHTTP(authRec, httptest.NewRequest("GET", "/.build-commit", nil))
+		assert.Equal(t, http.StatusNotFound, authRec.Code)
+		assert.NotContains(t, authRec.Body.String(), stamp)
+
+		assetRec := httptest.NewRecorder()
+		devSignedIn(t, ws).ServeHTTP(assetRec, httptest.NewRequest("GET", "/assets/main.js", nil))
+		assert.Equal(t, http.StatusOK, assetRec.Code)
+		assert.Contains(t, assetRec.Body.String(), "console.log('ok');")
 	})
 }
 

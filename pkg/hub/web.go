@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"log/slog"
@@ -1815,20 +1816,35 @@ func (ws *WebServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 // webBuildCommitPath is the build commit stamp written into web/dist/client
 // by web/scripts/stamp-build-commit.mjs during `npm run build`.
-const webBuildCommitPath = ".build-commit"
+const (
+	webBuildCommitPath     = ".build-commit"
+	maxWebBuildCommitBytes = 128
+)
 
-// readWebAssetsCommit returns the trimmed commit stamp from an embedded web
-// asset filesystem, or "" when no assets are embedded or the stamp is absent
-// or blank.
+var validWebBuildCommit = regexp.MustCompile(`^[0-9a-f]{7,64}(-dirty)?$`)
+
+// readWebAssetsCommit returns the validated commit stamp from an embedded web
+// asset filesystem, or "" when no assets are embedded or the stamp is absent,
+// oversized, blank, or not a valid hex commit with optional -dirty suffix.
 func readWebAssetsCommit(fsys fs.FS) string {
 	if fsys == nil {
 		return ""
 	}
-	raw, err := fs.ReadFile(fsys, webBuildCommitPath)
+	f, err := fsys.Open(webBuildCommitPath)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(raw))
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxWebBuildCommitBytes+1))
+	if err != nil || len(raw) > maxWebBuildCommitBytes {
+		return ""
+	}
+	commit := strings.TrimSpace(string(raw))
+	if !validWebBuildCommit.MatchString(commit) {
+		return ""
+	}
+	return commit
 }
 
 // staticHandler returns an http.Handler that serves static assets.

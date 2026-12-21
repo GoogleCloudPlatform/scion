@@ -35,9 +35,9 @@ if [ ! -f "${STAMP_FILE}" ]; then
     exit 0
 fi
 
-WEB_COMMIT="$(tr -d '\r\n' < "${STAMP_FILE}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+WEB_COMMIT="$(head -c 129 "${STAMP_FILE}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 
-if [ -z "${WEB_COMMIT}" ] || [ "${WEB_COMMIT}" = "unknown" ]; then
+if [ -z "${WEB_COMMIT}" ] || [ "${WEB_COMMIT}" = "unknown" ] || ! printf '%s' "${WEB_COMMIT}" | grep -qE '^[0-9a-f]{7,64}(-dirty)?$'; then
     printf 'WARNING: web assets commit stamp at %s is empty or unknown; cannot verify embedded web assets match Go build commit (%s).\n' \
         "${STAMP_FILE}" "${GO_COMMIT:-unknown}" >&2
     exit 0
