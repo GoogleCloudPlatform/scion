@@ -218,6 +218,13 @@ type TrajectorySegmentStore interface {
 	// AND <content fields equal expect>. Returns true if the CAS succeeded, or
 	// false if a concurrent refresh or commit modified the row first.
 	ReconcileTrajectorySegmentToManifest(ctx context.Context, segmentID string, expect TrajectorySegmentCommitExpectation, reconcile TrajectorySegmentManifestReconcile) (bool, error)
+
+	// SweepTrajectorySegmentsBatch deletes at most batchSize trajectory_segments
+	// rows whose upload to object storage is confirmed (status='committed',
+	// manifest_state='written', committed_at IS NOT NULL) and whose
+	// committed_at is strictly before cutoff. Unconfirmed, pending, unverified,
+	// or unrecoverable rows are never deleted regardless of age.
+	SweepTrajectorySegmentsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 }
 
 // TrajectoryRunAggregate holds per-run summary aggregates over committed raw

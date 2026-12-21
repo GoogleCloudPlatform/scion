@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/trajectoryharvest"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
 // TrajectoryHarvestStore implements store.TrajectoryHarvestStore using Ent.
@@ -220,4 +221,66 @@ func (s *TrajectoryHarvestStore) LatestTrajectoryHarvest(ctx context.Context, ag
 		return nil, mapError(err)
 	}
 	return entTrajectoryHarvestToStore(row), nil
+}
+
+// SweepTrajectoryHarvestsBatch implements store.TrajectoryHarvestStore.
+// Deletes up to batchSize confirmed trajectory_harvests rows
+// (outcome IN ('complete', 'nothing_pending'), pending_bytes=0,
+// usage_events_pending=0) with created_at < cutoff that have no remaining
+// trajectory_segments rows for their (agent_id, run_id) when run_id is set.
+func (s *TrajectoryHarvestStore) SweepTrajectoryHarvestsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		return 0, fmt.Errorf("%w: batch_size must be positive, got %d", store.ErrInvalidInput, batchSize)
+	}
+	const query = `
+DELETE FROM trajectory_harvests
+WHERE id IN (
+	SELECT th.id FROM trajectory_harvests th
+	WHERE th.outcome IN (?, ?)
+	  AND th.pending_bytes = 0
+	  AND th.usage_events_pending = 0
+	  AND th.created_at < ?
+	  AND (th.run_id = '' OR NOT EXISTS (
+		SELECT 1 FROM trajectory_segments ts
+		WHERE ts.agent_id = th.agent_id
+		  AND ts.run_id = th.run_id
+	  ))
+	ORDER BY th.created_at ASC, th.id ASC
+	LIMIT ?
+)`
+	args := []any{
+		telemetrycontract.TrajectoryHarvestOutcomeComplete,
+		telemetrycontract.TrajectoryHarvestOutcomeNothingPending,
+		cutoff.UTC(),
+		batchSize,
+	}
+	run := func(client *ent.Client) (int64, error) {
+		drv := client.Driver()
+		rebound := usageRebindSQL(drv.Dialect(), query)
+		var res sql.Result
+		if err := drv.Exec(ctx, rebound, args, &res); err != nil {
+			return 0, mapError(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, mapError(err)
+		}
+		return n, nil
+	}
+	if s.inTx {
+		return run(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	n, err := run(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
 }

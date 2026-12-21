@@ -22,11 +22,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryretention"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -124,5 +126,94 @@ func TestTrajectoryManifestRepair_SingletonOneReplicaPerTick(t *testing.T) {
 	require.NotEmpty(t, keys)
 	for _, k := range keys {
 		assert.Equal(t, store.LockTrajectoryManifestRepair, k)
+	}
+}
+
+type trajRetentionSweepFake struct {
+	onSweepSegments func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+	onSweepHarvests func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+}
+
+func (s *trajRetentionSweepFake) SweepTrajectorySegmentsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if s.onSweepSegments != nil {
+		return s.onSweepSegments(ctx, cutoff, batchSize)
+	}
+	return 0, nil
+}
+
+func (s *trajRetentionSweepFake) SweepTrajectoryHarvestsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if s.onSweepHarvests != nil {
+		return s.onSweepHarvests(ctx, cutoff, batchSize)
+	}
+	return 0, nil
+}
+
+func TestTrajectoryRetention_SingletonOneReplicaPerTick(t *testing.T) {
+	lock := &trajRepairSharedLock{held: map[store.AdvisoryLockKey]bool{}}
+	var runs atomic.Int32
+	entered := make(chan struct{}, 1)
+	block := make(chan struct{})
+
+	lockStoreA := &hubstorefakes.HookStore{
+		OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+			ok, release := lock.try(key)
+			return ok, release, nil
+		},
+	}
+	lockStoreB := &hubstorefakes.HookStore{
+		OnTryAdvisoryLock: func(_ context.Context, key store.AdvisoryLockKey) (bool, func() error, error) {
+			ok, release := lock.try(key)
+			return ok, release, nil
+		},
+	}
+	sweepA := &trajRetentionSweepFake{
+		onSweepSegments: func(_ context.Context, _ time.Time, _ int) (int64, error) {
+			runs.Add(1)
+			entered <- struct{}{}
+			<-block
+			return 0, nil
+		},
+	}
+	sweepB := &trajRetentionSweepFake{
+		onSweepSegments: func(_ context.Context, _ time.Time, _ int) (int64, error) {
+			runs.Add(1)
+			return 0, nil
+		},
+	}
+
+	schedA := NewScheduler(lockStoreA, slog.New(slog.DiscardHandler))
+	schedB := NewScheduler(lockStoreB, slog.New(slog.DiscardHandler))
+	registerTrajectoryRetention(schedA, sweepA, time.Now)
+	registerTrajectoryRetention(schedB, sweepB, time.Now)
+
+	require.Len(t, schedA.recurring, 1)
+	require.Len(t, schedB.recurring, 1)
+	assert.Equal(t, trajectoryRetentionJobName, schedA.recurring[0].Name)
+	assert.True(t, schedA.recurring[0].Singleton, "trajectory-retention must be registered via RegisterRecurringSingleton")
+	assert.Equal(t, trajectoryretention.DefaultIntervalMinutes, schedA.recurring[0].Interval)
+
+	ctx := context.Background()
+	aDone := make(chan struct{})
+	go func() {
+		defer close(aDone)
+		schedA.recurring[0].Fn(ctx)
+	}()
+
+	<-entered
+	schedB.recurring[0].Fn(ctx)
+	assert.Equal(t, int32(1), runs.Load(), "second scheduler must skip while first holds lock")
+
+	close(block)
+	<-aDone
+
+	schedB.recurring[0].Fn(ctx)
+	assert.Equal(t, int32(2), runs.Load(), "second scheduler should run once lock is released")
+
+	lock.mu.Lock()
+	keys := append([]store.AdvisoryLockKey(nil), lock.keys...)
+	lock.mu.Unlock()
+	require.NotEmpty(t, keys)
+	for _, k := range keys {
+		assert.Equal(t, store.LockTrajectoryRetention, k)
 	}
 }

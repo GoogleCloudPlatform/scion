@@ -16,14 +16,19 @@ package hub
 
 import (
 	"context"
+	"time"
 
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryretention"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-const trajectoryManifestRepairJobName = "trajectory-manifest-repair"
+const (
+	trajectoryManifestRepairJobName = "trajectory-manifest-repair"
+	trajectoryRetentionJobName      = "trajectory-retention"
+)
 
 // MetricTrajectoryManifestRepair is the OTel counter name for trajectory
 // segment manifest repair outcomes.
@@ -68,6 +73,26 @@ func (s *Server) registerTrajectoryManifestRepair(sched *Scheduler) {
 		store.LockTrajectoryManifestRepair,
 		func(ctx context.Context) {
 			ctx, cancel := context.WithTimeout(ctx, trajectoryrepair.DefaultTickTimeout)
+			defer cancel()
+			sweeper.RunTick(ctx)
+		},
+	)
+}
+
+// registerTrajectoryRetention registers the "trajectory-retention" recurring
+// singleton job. Runs regardless of whether tokenomics.trajectory_capture is
+// currently enabled so previously captured rows do not grow without bound.
+func registerTrajectoryRetention(sched *Scheduler, st trajectoryretention.Store, nowFn func() time.Time) {
+	sweeper := trajectoryretention.NewSweeper(
+		st,
+		trajectoryretention.WithNow(nowFn),
+	)
+	sched.RegisterRecurringSingleton(
+		trajectoryRetentionJobName,
+		trajectoryretention.DefaultIntervalMinutes,
+		store.LockTrajectoryRetention,
+		func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(ctx, trajectoryretention.DefaultTickTimeout)
 			defer cancel()
 			sweeper.RunTick(ctx)
 		},
