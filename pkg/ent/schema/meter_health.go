@@ -80,16 +80,14 @@ func (MeterHealth) Fields() []ent.Field {
 }
 
 // Indexes of the MeterHealth.
+// Only immutable columns are indexed so per-heartbeat updates to
+// last_receipt_at and updated_at remain eligible for PostgreSQL HOT updates.
 func (MeterHealth) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("agent_id", "run_id", "producer_epoch").
 			Unique().
 			StorageKey("meter_health_agent_run_epoch"),
 		index.Fields("run_id"),
-		index.Fields("final_state", "updated_at"),
-		index.Fields("updated_at"),
-		// Covering index for global GetUsageScopeCoverage window-activity scan.
-		index.Fields("last_receipt_at", "agent_id"),
 	}
 }
 

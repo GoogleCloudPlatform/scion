@@ -3537,21 +3537,6 @@ var (
 				Unique:  false,
 				Columns: []*schema.Column{MeterHealthColumns[2]},
 			},
-			{
-				Name:    "meterhealth_final_state_updated_at",
-				Unique:  false,
-				Columns: []*schema.Column{MeterHealthColumns[16], MeterHealthColumns[17]},
-			},
-			{
-				Name:    "meterhealth_updated_at",
-				Unique:  false,
-				Columns: []*schema.Column{MeterHealthColumns[17]},
-			},
-			{
-				Name:    "meterhealth_last_receipt_at_agent_id",
-				Unique:  false,
-				Columns: []*schema.Column{MeterHealthColumns[4], MeterHealthColumns[1]},
-			},
 		},
 	}
 	// MutationAuditsColumns holds the columns for the "mutation_audits" table.

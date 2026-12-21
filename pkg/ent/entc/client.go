@@ -824,6 +824,9 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 	if err := dropLegacyTriggerUniqueIndexes(ctx, client); err != nil {
 		return err
 	}
+	if err := dropLegacyMeterHealthTimestampIndexes(ctx, client); err != nil {
+		return err
+	}
 	if err := MigrateSkillCoreScope(ctx, client); err != nil {
 		return err
 	}
