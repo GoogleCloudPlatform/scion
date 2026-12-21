@@ -135,12 +135,32 @@ func (h *Handler) logProviderStageError(sessionID, userID string, epoch uint64, 
 		msg = "voice provider error handled with fallback"
 	}
 	stage, err := e.Stage, e.Err
-	h.logger().Warn(msg,
+	attrs := []any{
 		"session_id", sessionID,
 		"user_id", userID,
 		"epoch", epoch,
 		"error_code", string(voiceproto.ErrCodeProviderError),
 		"stage", sanitizeProviderStage(stage),
 		"cause", string(classifyProviderErrorCause(err)),
-	)
+	}
+	var invErr *gemini.ReceiptInvariantError
+	if errors.As(err, &invErr) {
+		attrs = append(attrs, "invariant_reason", sanitizeInvariantReason(invErr.Reason))
+	}
+	h.logger().Warn(msg, attrs...)
+}
+
+// sanitizeInvariantReason maps a receipt-invariant reason onto the closed
+// allowlist; anything else is logged as "unknown".
+func sanitizeInvariantReason(r gemini.InvariantReason) string {
+	switch r {
+	case gemini.InvariantReasonEmptyTranscript,
+		gemini.InvariantReasonRecipientMismatch,
+		gemini.InvariantReasonProjectMismatch,
+		gemini.InvariantReasonLabelSeparatorMismatch,
+		gemini.InvariantReasonNonCanonicalText,
+		gemini.InvariantReasonUnsupportedOutcome:
+		return string(r)
+	}
+	return "unknown"
 }

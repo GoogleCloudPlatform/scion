@@ -394,40 +394,130 @@ func isKnownOrSimpleRole(word string, roleWords map[string]bool) bool {
 // (canonicalReceiptText(receipt), true) so callers discard non-compliant
 // provider audio.
 func EnforceReceiptInvariant(receipt voiceproto.ToolResultMessage, providerText string) (text string, overridden bool) {
+	text, reason := EnforceReceiptInvariantReason(receipt, providerText)
+	return text, reason != ""
+}
+
+// EnforceReceiptInvariantReason behaves like EnforceReceiptInvariant but
+// reports a closed, content-free InvariantReason instead of a boolean. The
+// reason is empty when providerText is accepted.
+func EnforceReceiptInvariantReason(receipt voiceproto.ToolResultMessage, providerText string) (text string, reason InvariantReason) {
 	trimmed := strings.TrimSpace(providerText)
 	canonical := canonicalReceiptText(receipt)
 	if trimmed == "" {
-		return canonical, true
+		return canonical, InvariantReasonEmptyTranscript
 	}
 
 	switch receipt.Outcome {
 	case voiceproto.ToolOutcomeAccepted:
 		if matchesAcceptedCanonical(receipt, trimmed) {
-			return trimmed, false
+			return trimmed, ""
 		}
-		return canonical, true
+		return canonical, acceptedMismatchReason(receipt, trimmed)
 
 	case voiceproto.ToolOutcomeDenied:
 		if matchesDeniedCanonical(receipt, trimmed) {
-			return trimmed, false
+			return trimmed, ""
 		}
-		return canonical, true
+		return canonical, InvariantReasonNonCanonicalText
 
 	case voiceproto.ToolOutcomeUnknown:
 		if matchesUnknownCanonical(receipt, trimmed) {
-			return trimmed, false
+			return trimmed, ""
 		}
-		return canonical, true
+		return canonical, InvariantReasonNonCanonicalText
 
 	case voiceproto.ToolOutcomeAmbiguous:
 		if matchesAmbiguousCanonical(receipt, trimmed) {
-			return trimmed, false
+			return trimmed, ""
 		}
-		return canonical, true
+		return canonical, InvariantReasonNonCanonicalText
 
 	default:
-		return canonical, true
+		return canonical, InvariantReasonUnsupportedOutcome
 	}
+}
+
+// InvariantReason is a closed, content-free category describing why
+// EnforceReceiptInvariantReason rejected provider text. Values never carry
+// transcript text, labels or identifiers and are safe to log.
+type InvariantReason string
+
+const (
+	// InvariantReasonEmptyTranscript: the provider transcript was empty.
+	InvariantReasonEmptyTranscript InvariantReason = "empty_transcript"
+	// InvariantReasonRecipientMismatch: an accepted-receipt sentence named a
+	// recipient other than the receipt recipient.
+	InvariantReasonRecipientMismatch InvariantReason = "recipient_mismatch"
+	// InvariantReasonProjectMismatch: the recipient matched but the project
+	// clause was wrong, missing or unexpected.
+	InvariantReasonProjectMismatch InvariantReason = "project_mismatch"
+	// InvariantReasonLabelSeparatorMismatch: the transcript matches an
+	// accepted template only when hyphen/underscore separators in the labels
+	// are read as spaces. It is rejected (strict matching) because the
+	// receipt does not carry the roster needed to prove the spaced form is
+	// unambiguous.
+	InvariantReasonLabelSeparatorMismatch InvariantReason = "label_separator_mismatch"
+	// InvariantReasonNonCanonicalText: the text is not one of the allowed
+	// sentences (preamble, extra claims, paraphrase, other outcomes).
+	InvariantReasonNonCanonicalText InvariantReason = "non_canonical_text"
+	// InvariantReasonUnsupportedOutcome: the receipt outcome has no
+	// allowlist.
+	InvariantReasonUnsupportedOutcome InvariantReason = "unsupported_outcome"
+)
+
+var acceptedLeads = []string{
+	"sent to ",
+	"message sent to ",
+	"your message was sent to ",
+	"i sent your message to ",
+}
+
+// foldLabelSeparators maps label separators to spaces. It is used only to
+// classify rejections, never to accept text.
+func foldLabelSeparators(s string) string {
+	s = strings.NewReplacer("-", " ", "_", " ").Replace(s)
+	return multiSpaceRe.ReplaceAllString(strings.TrimSpace(s), " ")
+}
+
+// acceptedMismatchReason classifies why norm-able text failed the accepted
+// canonical allowlist. It returns only closed enum values.
+func acceptedMismatchReason(receipt voiceproto.ToolResultMessage, providerText string) InvariantReason {
+	norm := normalizeSentence(providerText)
+	recip := strings.ToLower(strings.TrimSpace(receipt.Recipient))
+	proj := strings.ToLower(strings.TrimSpace(receipt.Project))
+	if recip == "" {
+		return InvariantReasonNonCanonicalText
+	}
+	// Separator-only difference (only meaningful when a label has one).
+	if foldLabelSeparators(recip) != recip || foldLabelSeparators(proj) != proj {
+		probe := receipt
+		probe.Recipient = foldLabelSeparators(recip)
+		probe.Project = foldLabelSeparators(proj)
+		if matchesAcceptedCanonical(probe, foldLabelSeparators(norm)) {
+			return InvariantReasonLabelSeparatorMismatch
+		}
+	}
+	for _, lead := range acceptedLeads {
+		if !strings.HasPrefix(norm, lead) {
+			continue
+		}
+		rest := strings.TrimPrefix(norm, lead)
+		if !strings.HasPrefix(rest, recip) {
+			return InvariantReasonRecipientMismatch
+		}
+		tail := strings.TrimPrefix(rest, recip)
+		if proj != "" && (strings.HasPrefix(tail, " in project "+proj) || strings.HasPrefix(tail, " in "+proj)) {
+			// Recipient and project are right; something else was added.
+			return InvariantReasonNonCanonicalText
+		}
+		if tail == "" || strings.HasPrefix(tail, " in ") {
+			// Recipient is right; the project clause is missing, extra or wrong.
+			return InvariantReasonProjectMismatch
+		}
+		return InvariantReasonNonCanonicalText
+	}
+	return InvariantReasonNonCanonicalText
 }
 
 func normalizeSentence(s string) string {
