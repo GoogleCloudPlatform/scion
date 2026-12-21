@@ -120,10 +120,19 @@ describe('parseExecPayload', () => {
       command: ['python3', '-c', 'print(1)'],
       timeoutSeconds: 180,
       captureOutput: '',
+      wake: false,
       commandRedacted: false,
       argc: undefined,
       commandSha256: undefined,
     });
+  });
+
+  it('parses wake on both revealed and redacted exec payloads', () => {
+    expect(parseExecPayload(JSON.stringify({ wake: true })).wake).toBe(true);
+    expect(parseExecPayload(JSON.stringify({ wake: false })).wake).toBe(false);
+    expect(
+      parseExecPayload(JSON.stringify({ commandRedacted: true, wake: true, argc: 2 })).wake
+    ).toBe(true);
   });
 
   it('parses captureOutput for json and tail and ignores none/unknown', () => {
@@ -159,6 +168,7 @@ describe('parseExecPayload', () => {
       command: [],
       timeoutSeconds: 0,
       captureOutput: '',
+      wake: false,
       commandRedacted: false,
       argc: undefined,
       commandSha256: undefined,

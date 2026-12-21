@@ -116,6 +116,7 @@ export interface ParsedExecPayload {
   command: string[];
   timeoutSeconds: number;
   captureOutput: string;
+  wake: boolean;
   commandRedacted: boolean;
   argc: number | undefined;
   commandSha256: string | undefined;
@@ -214,6 +215,7 @@ export function parseExecPayload(raw: string): ParsedExecPayload {
         command: [],
         timeoutSeconds: 0,
         captureOutput: '',
+        wake: false,
         commandRedacted: false,
         argc: undefined,
         commandSha256: undefined,
@@ -236,6 +238,7 @@ export function parseExecPayload(raw: string): ParsedExecPayload {
           ? obj.timeoutSeconds
           : 0,
       captureOutput,
+      wake: obj.wake === true,
       commandRedacted,
       argc: typeof obj.argc === 'number' ? obj.argc : undefined,
       commandSha256:
@@ -248,6 +251,7 @@ export function parseExecPayload(raw: string): ParsedExecPayload {
       command: [],
       timeoutSeconds: 0,
       captureOutput: '',
+      wake: false,
       commandRedacted: false,
       argc: undefined,
       commandSha256: undefined,
@@ -700,6 +704,7 @@ export function renderExecDetailPayload(parsed: ParsedExecPayload): TemplateResu
 
   return html`
     <div class="detail-row"><strong>Timeout:</strong> ${effectiveTimeout}s</div>
+    <div class="detail-row"><strong>Wake:</strong> ${parsed.wake ? 'Yes' : 'No'}</div>
     ${parsed.captureOutput
       ? html`<div class="detail-row exec-capture-mode">
           <strong>Capture Output:</strong> <code>${parsed.captureOutput}</code>

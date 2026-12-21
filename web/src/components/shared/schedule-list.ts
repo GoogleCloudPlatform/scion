@@ -133,6 +133,7 @@ export interface ScheduleEditExecFields {
   agentPickedById?: boolean | undefined;
   command: readonly string[];
   timeoutInput: string;
+  wake?: boolean | undefined;
 }
 
 /** The edit dialog's fields. */
@@ -201,6 +202,9 @@ export function buildScheduleEdit(
       if (timeoutRes.value > 0) {
         patch.timeoutSeconds = timeoutRes.value;
       }
+      if (fields.exec.wake !== undefined && fields.exec.wake !== orig.wake) {
+        patch.wake = fields.exec.wake;
+      }
     } else {
       if (pickedById) {
         if (nextTarget !== orig.agentId) patch.agentId = nextTarget;
@@ -213,6 +217,9 @@ export function buildScheduleEdit(
       const origTimeout = orig.timeoutSeconds > 0 ? orig.timeoutSeconds : 0;
       if (timeoutRes.value !== origTimeout) {
         patch.timeoutSeconds = timeoutRes.value;
+      }
+      if (fields.exec.wake !== undefined && fields.exec.wake !== orig.wake) {
+        patch.wake = fields.exec.wake;
       }
     }
   }
@@ -249,11 +256,11 @@ export function scheduleCreatorDisplay(
 
 /**
  * Extracts whether wake is enabled for a schedule.
- * Returns true/false for `message` schedules, and null for other types
- * (`dispatch_agent`, `exec`) where wake does not apply.
+ * Returns true/false for `message` and `exec` schedules, and null for other types
+ * (`dispatch_agent`) where wake does not apply.
  */
 export function parseScheduleWake(sched: Pick<Schedule, 'eventType' | 'payload'>): boolean | null {
-  if (sched.eventType !== 'message') {
+  if (sched.eventType !== 'message' && sched.eventType !== 'exec') {
     return null;
   }
   try {
@@ -262,7 +269,7 @@ export function parseScheduleWake(sched: Pick<Schedule, 'eventType' | 'payload'>
       return (parsed as Record<string, unknown>).wake === true;
     }
   } catch {
-    // Malformed payload: fall back to false for message schedules
+    // Malformed payload: fall back to false for wake-capable schedules
   }
   return false;
 }
@@ -311,6 +318,7 @@ export class ScionScheduleList extends LitElement {
   @state() private editExecAgentId = '';
   @state() private editExecCommand: string[] = [''];
   @state() private editExecTimeout = '';
+  @state() private editExecWake = false;
   @state() private editReplaceExec = false;
   @state() private editLoading = false;
   @state() private editError: string | null = null;
@@ -608,6 +616,9 @@ export class ScionScheduleList extends LitElement {
         if (timeoutRes.value > 0) {
           body.timeoutSeconds = timeoutRes.value;
         }
+        if (this.dialogWake) {
+          body.wake = true;
+        }
       } else {
         body.agentName = this.dialogAgent;
         if (this.dialogEventType === 'message') {
@@ -656,6 +667,7 @@ export class ScionScheduleList extends LitElement {
     if (sched.eventType === 'exec') {
       const parsed = parseExecPayload(sched.payload);
       this.editReplaceExec = false;
+      this.editExecWake = parsed.wake;
       if (!execSchedulesEnabled() || parsed.commandRedacted) {
         this.editExecAgentId = '';
         this.editExecCommand = [''];
@@ -671,6 +683,7 @@ export class ScionScheduleList extends LitElement {
       this.editExecAgentId = '';
       this.editExecCommand = [''];
       this.editExecTimeout = '';
+      this.editExecWake = false;
     }
   }
 
@@ -703,6 +716,7 @@ export class ScionScheduleList extends LitElement {
           agentPickedById: pickedById,
           command: this.editExecCommand,
           timeoutInput: this.editExecTimeout,
+          wake: this.editExecWake,
         };
       }
     }
@@ -1387,6 +1401,22 @@ export class ScionScheduleList extends LitElement {
                 ${renderExecTimeoutInput(this.dialogExecTimeout, (v) => {
                   this.dialogExecTimeout = v;
                 })}
+                <label class="checkbox-label">
+                  <input
+                    type="checkbox"
+                    class="exec-wake-checkbox"
+                    .checked=${this.dialogWake}
+                    @change=${(e: Event) =>
+                      (this.dialogWake = (e.target as HTMLInputElement).checked)}
+                  />
+                  <span class="checkbox-text">
+                    <span>Wake agent</span>
+                    <span class="checkbox-description"
+                      >Resume the agent if it is suspended when the command fires. Requires
+                      permission to start the agent.</span
+                    >
+                  </span>
+                </label>
               `
             : html`
                 <sl-input
@@ -1553,6 +1583,23 @@ export class ScionScheduleList extends LitElement {
                     ${renderExecTimeoutInput(this.editExecTimeout, (v) => {
                       this.editExecTimeout = v;
                     })}
+                    <label class="checkbox-label">
+                      <input
+                        type="checkbox"
+                        class="edit-exec-wake"
+                        .checked=${this.editExecWake}
+                        @change=${(e: Event): void => {
+                          this.editExecWake = (e.target as HTMLInputElement).checked;
+                        }}
+                      />
+                      <span class="checkbox-text">
+                        <span>Wake agent</span>
+                        <span class="checkbox-description"
+                          >Resume the agent if it is suspended when the command fires. Requires
+                          permission to start the agent.</span
+                        >
+                      </span>
+                    </label>
                   `
                 : nothing}
             `
@@ -1579,6 +1626,23 @@ export class ScionScheduleList extends LitElement {
       ${renderExecTimeoutInput(this.editExecTimeout, (v) => {
         this.editExecTimeout = v;
       })}
+      <label class="checkbox-label">
+        <input
+          type="checkbox"
+          class="edit-exec-wake"
+          .checked=${this.editExecWake}
+          @change=${(e: Event): void => {
+            this.editExecWake = (e.target as HTMLInputElement).checked;
+          }}
+        />
+        <span class="checkbox-text">
+          <span>Wake agent</span>
+          <span class="checkbox-description"
+            >Resume the agent if it is suspended when the command fires. Requires permission to
+            start the agent.</span
+          >
+        </span>
+      </label>
     `;
   }
 
