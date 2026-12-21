@@ -100,7 +100,7 @@ func TestAskUser_StopWithEmptyBackgroundTasksArmsAndThenClears(t *testing.T) {
 // Stop(turn 1). Turn 1 must end in waiting_for_input (askUserTurnEnded: true)
 // with zero Hub status updates after ask_user.
 // Turn 2: PreInvocation(0) clears to thinking locally and reports thinking to
-// the Hub; PostInvocation(0) and Stop(turn 2) report working.
+// the Hub; PostInvocation(0) keeps thinking and Stop(turn 2) reports working.
 func TestAskUser_AntigravityFixture(t *testing.T) {
 	_, events := loadAntigravityFixture(t)
 	sh, hh, sent := claudeHubSetup(t)
@@ -136,10 +136,11 @@ func TestAskUser_AntigravityFixture(t *testing.T) {
 	assert.NotContains(t, info, askUserTurnEndedKey)
 	assert.Equal(t, []string{parentHeldThinking}, got)
 
-	// events[8]: PostInvocation (turn 2) -> working, events[9]: Stop (turn 2) -> working.
+	// events[8]: PostInvocation (turn 2) keeps thinking with no Hub update (no
+	// mid-turn "Ready" flash), events[9]: Stop (turn 2) -> working.
 	got, info = parentHeldStep(t, sh, hh, sent, events[8])
-	assert.Equal(t, "working", info["activity"])
-	assert.Equal(t, []string{parentHeldWorking}, got)
+	assert.Equal(t, "thinking", info["activity"])
+	assert.Empty(t, got)
 
 	got, info = parentHeldStep(t, sh, hh, sent, events[9])
 	assert.Equal(t, "working", info["activity"])

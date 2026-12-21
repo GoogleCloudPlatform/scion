@@ -282,6 +282,17 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		// replaced locally on tool-end/agent-end; this mirrors that result.
 		activity := state.ActivityWorking
 		message := "Ready"
+		// An Antigravity PostInvocation mid-turn leaves thinking/executing
+		// in place locally; the Hub follows rather than flashing working.
+		// The turn's Stop reports the end-of-turn working.
+		if event.Name == hooks.EventModelEnd && event.Dialect == "antigravity" &&
+			isMidTurnActivity(readLocalActivity()) {
+			log.Debug("Hub: Skipping working (model-end mid-turn)")
+			return nil
+		}
+		if m := antigravityStopMessage(event); m != "" {
+			message = m
+		}
 		if event.Name == hooks.EventToolEnd && !isSubagentEvent(event) {
 			activity = state.ActivityThinking
 			message = "Processing"

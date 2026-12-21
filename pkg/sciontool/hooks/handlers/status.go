@@ -527,6 +527,13 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	// is intentionally excluded because minimal-hook harnesses such as pi
 	// do not pin its ordering against agent-end.
 	if isHarnessProgressEvent(event) {
+		// An Antigravity PostInvocation fires after every step of a turn,
+		// just before the next PreInvocation. It still clears a failure, but
+		// leaves a mid-turn thinking/executing in place so the status does
+		// not flash working; the turn's Stop owns that transition.
+		if event.Name == hooks.EventModelEnd && event.Dialect == "antigravity" {
+			return h.updateActivityKeepingMidTurn(result.activity, clearHarnessError, workSessionID)
+		}
 		clearRule := clearHarnessError
 		if event.Name == hooks.EventModelStart {
 			clearRule = clearModelStart
@@ -1418,6 +1425,30 @@ func (h *StatusHandler) updateActivityIfNotSticky(activity state.Activity, toolN
 		}
 		// activity is never empty here, so applyActivity always sets it.
 		applyActivity(info, activity, toolName)
+		return true
+	})
+}
+
+// isMidTurnActivity reports whether activity is a non-sticky in-turn status
+// (thinking or executing).
+func isMidTurnActivity(activity string) bool {
+	return activity == string(state.ActivityThinking) || activity == string(state.ActivityExecuting)
+}
+
+// updateActivityKeepingMidTurn is updateActivityIfNotSticky for a parent
+// event that must not replace an in-turn thinking or executing status. The
+// sticky/clear rule still applies first, so a failure the rule clears
+// becomes activity.
+func (h *StatusHandler) updateActivityKeepingMidTurn(activity state.Activity, clear waitingClear, sessionID string) error {
+	return h.update(func(info map[string]interface{}) bool {
+		if current, _ := info["activity"].(string); isMidTurnActivity(current) {
+			return false
+		}
+		if blocks, released := stickyBlocksUpdate(info, clear, ""); blocks {
+			return released
+		}
+		recordPrimarySessionID(info, sessionID, false)
+		applyActivity(info, activity, "")
 		return true
 	})
 }
