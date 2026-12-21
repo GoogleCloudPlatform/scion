@@ -588,39 +588,34 @@ func (c *VoiceCatalog) fetchOrServe(
 		}
 	}
 
-	// Enforce Hub-wide upstream fetch token bucket (only when a dynamic fetch is needed).
-	if provider != ProviderModeSimulator && !c.hubFetchBucket.Allow(now) {
-		if !forceRefresh && entry != nil && entry.voices != nil {
-			entry.lastAccessed = now
-			voices := FilterVoices(entry.voices, query)
-			total := len(entry.voices)
-			fetchedAt := entry.fetchedAt
-			c.mu.Unlock()
-			base.Status = CatalogStatusStaleCached
-			base.Stale = true
-			base.ErrorCode = CatalogErrRateLimited
-			base.ErrorMessage = "Voice list refresh is temporarily rate limited; showing cached options."
-			base.FetchedAt = fetchedAt
-			base.Voices = voices
-			base.TotalCount = total
-			return base, nil
-		}
-		c.mu.Unlock()
-		base.Status = CatalogStatusFetchFailed
-		base.ErrorCode = CatalogErrRateLimited
-		base.ErrorMessage = "Voice list refresh is temporarily rate limited."
-		base.RetryAfter = c.minRefreshInterval
-		return base, ErrCatalogRateLimited
-	}
-
 	startGen := c.generation
 	c.mu.Unlock()
 
 	// Coalesce concurrent upstream fetches with singleflight.DoChan and a
 	// detached timeout context so one cancelled caller cannot abort other
 	// waiters while each waiter still honors its own ctx.Done().
+	// Charge the Hub-wide upstream fetch bucket inside the singleflight leader
+	// so coalesced followers share the single in-flight fetch without consuming
+	// extra tokens.
 	sfKey := key.String()
 	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		c.mu.Lock()
+		fetchNow := c.clock()
+		if !forceRefresh {
+			if e := c.entries[key]; e != nil && e.voices != nil && fetchNow.Before(e.expiresAt) {
+				e.lastAccessed = fetchNow
+				cachedVoices := cloneVoices(e.voices)
+				fetchedAt := e.fetchedAt
+				c.mu.Unlock()
+				return fetchOutcome{voices: cachedVoices, fetchedAt: fetchedAt}, nil
+			}
+		}
+		if provider != ProviderModeSimulator && !c.hubFetchBucket.Allow(fetchNow) {
+			c.mu.Unlock()
+			return fetchOutcome{err: ErrCatalogRateLimited}, nil
+		}
+		c.mu.Unlock()
+
 		fetchCtx, cancel := context.WithTimeout(context.Background(), c.fetchTimeout)
 		defer cancel()
 
@@ -659,6 +654,40 @@ func (c *VoiceCatalog) fetchOrServe(
 	case res := <-ch:
 		outcome, _ := res.Val.(fetchOutcome)
 		if outcome.err != nil {
+			if errors.Is(outcome.err, ErrCatalogRateLimited) {
+				if !forceRefresh {
+					c.mu.Lock()
+					var cached []PresetVoice
+					var total int
+					var fetchedAt time.Time
+					hasCached := false
+					if c.generation == startGen {
+						if e := c.entries[key]; e != nil && e.voices != nil {
+							e.lastAccessed = c.clock()
+							cached = FilterVoices(e.voices, query)
+							total = len(e.voices)
+							fetchedAt = e.fetchedAt
+							hasCached = true
+						}
+					}
+					c.mu.Unlock()
+					if hasCached {
+						base.Status = CatalogStatusStaleCached
+						base.Stale = true
+						base.ErrorCode = CatalogErrRateLimited
+						base.ErrorMessage = "Voice list refresh is temporarily rate limited; showing cached options."
+						base.FetchedAt = fetchedAt
+						base.Voices = cached
+						base.TotalCount = total
+						return base, nil
+					}
+				}
+				base.Status = CatalogStatusFetchFailed
+				base.ErrorCode = CatalogErrRateLimited
+				base.ErrorMessage = "Voice list refresh is temporarily rate limited."
+				base.RetryAfter = c.minRefreshInterval
+				return base, ErrCatalogRateLimited
+			}
 			if errors.Is(outcome.err, gemini.ErrMissingCredentials) {
 				base.Status = CatalogStatusMissingCredentials
 				base.ErrorCode = CatalogErrMissingCredentials

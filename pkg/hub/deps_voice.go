@@ -1260,9 +1260,10 @@ func (s *Server) voiceCatalogArea() *hubvoice.VoiceCatalog {
 }
 
 func (s *Server) invalidateVoiceCatalog() {
-	if s != nil && s.voiceCatalog != nil {
-		s.voiceCatalog.InvalidateAll()
+	if s == nil {
+		return
 	}
+	s.voiceCatalogArea().InvalidateAll()
 }
 
 func (s *Server) onVoiceConfigChanged(wsCode int, errCode, errMsg string) {

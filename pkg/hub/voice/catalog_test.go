@@ -175,6 +175,132 @@ func TestVoiceCatalog_SingleflightCoalescingAndDetachedCancel(t *testing.T) {
 	}
 }
 
+func TestVoiceCatalog_ConcurrentColdGetCoalescesSingleHubFetchToken(t *testing.T) {
+	const numCallers = 6
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	voices := []PresetVoice{
+		{ID: "Aoede", DisplayName: "Aoede", Locale: "en-US", Gender: "FEMALE"},
+		{ID: "Puck", DisplayName: "Puck", Locale: "en-GB", Gender: "MALE"},
+	}
+	fetcher := &fakeCatalogFetcher{
+		fn: func(ctx context.Context, _ ProviderMode, _ string) ([]PresetVoice, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-release:
+				return voices, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+
+	cat := NewVoiceCatalog(VoiceCatalogConfig{
+		Fetchers:           map[ProviderMode]CatalogFetcher{ProviderModeGemini: fetcher},
+		FetchTimeout:       5 * time.Second,
+		HubFetchRatePerMin: DefaultCatalogHubFetchRatePerMin,
+		HubFetchBurst:      DefaultCatalogHubFetchBurst,
+	})
+
+	meta := testCredMeta(1, 1)
+
+	type callResult struct {
+		res CatalogResult
+		err error
+	}
+	results := make([]callResult, numCallers)
+	var wg sync.WaitGroup
+	wg.Add(numCallers)
+	for i := 0; i < numCallers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			res, err := cat.Get(context.Background(), ProviderModeGemini, "gemini-4-live", meta, "")
+			results[idx] = callResult{res: res, err: err}
+		}(i)
+	}
+
+	<-started
+	// Give coalesced followers time to reach singleflight before releasing the upstream fetch.
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1", got)
+	}
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("caller %d err = %v, want nil (res=%+v)", i, r.err, r.res)
+		}
+		if r.res.Status != CatalogStatusReady {
+			t.Fatalf("caller %d status = %q, want %q (res=%+v)", i, r.res.Status, CatalogStatusReady, r.res)
+		}
+		if r.res.TotalCount != len(voices) || len(r.res.Voices) != len(voices) {
+			t.Fatalf("caller %d voices = %d (total=%d), want %d", i, len(r.res.Voices), r.res.TotalCount, len(voices))
+		}
+	}
+}
+
+func TestVoiceCatalog_SequentialDistinctKeyColdGetsHitHubFetchRateLimit(t *testing.T) {
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	fetcher := &fakeCatalogFetcher{
+		fn: func(_ context.Context, _ ProviderMode, model string) ([]PresetVoice, error) {
+			return []PresetVoice{{ID: "V_" + model, DisplayName: model}}, nil
+		},
+	}
+
+	cat := NewVoiceCatalog(VoiceCatalogConfig{
+		Fetchers:           map[ProviderMode]CatalogFetcher{ProviderModeGemini: fetcher},
+		CacheTTL:           5 * time.Second,
+		HubFetchRatePerMin: 2,
+		HubFetchBurst:      2,
+		Clock:              func() time.Time { return now },
+	})
+
+	meta := testCredMeta(1, 1)
+
+	for i := 1; i <= 2; i++ {
+		model := fmt.Sprintf("gemini-model-%d", i)
+		res, err := cat.Get(context.Background(), ProviderModeGemini, model, meta, "")
+		if err != nil {
+			t.Fatalf("Get(%s) err = %v, want nil", model, err)
+		}
+		if res.Status != CatalogStatusReady || len(res.Voices) != 1 {
+			t.Fatalf("Get(%s) = %+v, want ready with 1 voice", model, res)
+		}
+	}
+
+	// 3rd distinct cold key exhausts the Hub-wide burst=2 bucket.
+	res, err := cat.Get(context.Background(), ProviderModeGemini, "gemini-model-3", meta, "")
+	if !errors.Is(err, ErrCatalogRateLimited) {
+		t.Fatalf("3rd distinct cold Get err = %v, want ErrCatalogRateLimited", err)
+	}
+	if res.Status != CatalogStatusFetchFailed || res.ErrorCode != CatalogErrRateLimited || res.RetryAfter <= 0 {
+		t.Fatalf("3rd distinct cold Get res = %+v, want fetch_failed/rate_limited", res)
+	}
+	if fetcher.CallCount() != 2 {
+		t.Fatalf("upstream calls = %d, want 2", fetcher.CallCount())
+	}
+
+	// When an existing entry expires while the Hub-wide bucket is still depleted,
+	// Get falls back to stale_cached rather than failing with ErrCatalogRateLimited.
+	now = now.Add(6 * time.Second)
+	res, err = cat.Get(context.Background(), ProviderModeGemini, "gemini-model-1", meta, "")
+	if err != nil {
+		t.Fatalf("stale fallback Get err = %v, want nil", err)
+	}
+	if res.Status != CatalogStatusStaleCached || !res.Stale || res.ErrorCode != CatalogErrRateLimited || len(res.Voices) != 1 {
+		t.Fatalf("stale fallback Get res = %+v, want stale_cached/rate_limited with 1 voice", res)
+	}
+	if fetcher.CallCount() != 2 {
+		t.Fatalf("upstream calls after stale fallback = %d, want 2", fetcher.CallCount())
+	}
+}
+
 func TestVoiceCatalog_NegativeCacheBackoffAndStaleRetention(t *testing.T) {
 	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
 	failUpstream := false
