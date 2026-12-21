@@ -459,11 +459,36 @@ func resolveTriggerPresetApplyName(prRef string) string {
 	return ""
 }
 
+func isTriggerPresetActionOmitted(cmd *cobra.Command) bool {
+	if cmd != nil && cmd.Flags().Changed("action") {
+		return false
+	}
+	commentSet := (cmd != nil && cmd.Flags().Changed("comment")) || triggerPresetApplyComment != ""
+	if commentSet || triggerPresetApplyDispatch || triggerPresetApplyMessageSelf {
+		return false
+	}
+	rawAction := strings.TrimSpace(triggerPresetApplyAction)
+	if rawAction != "" && rawAction != "message" {
+		return false
+	}
+	if _, ok := hasMessageFlagValues(triggerPresetApplyAgent, triggerPresetApplyMessage, triggerPresetApplyInterrupt, triggerPresetApplyWake, triggerPresetApplyPlain); ok {
+		return false
+	}
+	if _, ok := hasDispatchAgentFlagValues(&triggerPresetApplyDispatchFlags); ok {
+		return false
+	}
+	if cmd != nil && (cmd.Flags().Changed("ack-comment") || cmd.Flags().Changed("allow")) {
+		return false
+	}
+	return true
+}
+
 func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclient.TriggerActionSpec, []string, error) {
 	actionExplicit := cmd != nil && cmd.Flags().Changed("action")
 	commentExplicit := cmd != nil && cmd.Flags().Changed("comment")
 	ackCommentExplicit := cmd != nil && cmd.Flags().Changed("ack-comment")
 	commentSet := commentExplicit || triggerPresetApplyComment != ""
+	actionOmitted := isTriggerPresetActionOmitted(cmd)
 
 	if triggerPresetApplyReplyInThread && !commentSet {
 		return hubclient.TriggerActionSpec{}, nil, newUsageError("--reply-in-thread requires --comment")
@@ -504,6 +529,22 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		return hubclient.TriggerActionSpec{}, nil, err
 	}
 	if dryRun {
+		if actionKind == "react" || actionOmitted {
+			emoji := strings.TrimSpace(triggerPresetApplyEmoji)
+			byAnswer, baErr := parseTriggerByAnswerFlags(triggerPresetApplyByAnswer)
+			if baErr != nil {
+				return hubclient.TriggerActionSpec{}, nil, baErr
+			}
+			t := actionKind
+			if actionOmitted {
+				t = ""
+			}
+			return hubclient.TriggerActionSpec{
+				Type:     t,
+				Emoji:    emoji,
+				ByAnswer: byAnswer,
+			}, nil, nil
+		}
 		return hubclient.TriggerActionSpec{Type: actionKind}, nil, nil
 	}
 
@@ -569,9 +610,6 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		if baErr != nil {
 			return hubclient.TriggerActionSpec{}, nil, baErr
 		}
-		if emoji == "" && len(byAnswer) == 0 {
-			return hubclient.TriggerActionSpec{}, nil, newUsageError("--emoji or --by-answer is required for --action react")
-		}
 		return hubclient.TriggerActionSpec{
 			Type:     "react",
 			Emoji:    emoji,
@@ -579,6 +617,18 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}, nil, nil
 
 	default:
+		if actionOmitted {
+			emoji := strings.TrimSpace(triggerPresetApplyEmoji)
+			byAnswer, baErr := parseTriggerByAnswerFlags(triggerPresetApplyByAnswer)
+			if baErr != nil {
+				return hubclient.TriggerActionSpec{}, nil, baErr
+			}
+			return hubclient.TriggerActionSpec{
+				Type:     "",
+				Emoji:    emoji,
+				ByAnswer: byAnswer,
+			}, nil, nil
+		}
 		if badFlag, ok := hasDispatchAgentFlagValues(&triggerPresetApplyDispatchFlags); ok {
 			return hubclient.TriggerActionSpec{}, nil, newUsageError("%s cannot be used with --action message", badFlag)
 		}
@@ -641,6 +691,49 @@ func validateTriggerPresetApplyAction(cmd *cobra.Command, dryRun bool) (hubclien
 		}
 		return action, nil, nil
 	}
+}
+
+func resolveTriggerPresetPostCompileAction(
+	cmd *cobra.Command,
+	compiled *hubclient.CompiledTriggerPreset,
+	action hubclient.TriggerActionSpec,
+	dryRun bool,
+) (hubclient.TriggerActionSpec, error) {
+	if action.Type == "" {
+		if compiled != nil && compiled.SuggestedAction != nil && compiled.SuggestedAction.Type == "react" {
+			action.Type = "react"
+		} else if dryRun {
+			action.Type = "message"
+		} else {
+			if (cmd != nil && cmd.Flags().Changed("emoji")) || action.Emoji != "" {
+				return hubclient.TriggerActionSpec{}, newUsageError("--emoji cannot be used with --action message")
+			}
+			if (cmd != nil && cmd.Flags().Changed("by-answer")) || len(action.ByAnswer) > 0 {
+				return hubclient.TriggerActionSpec{}, newUsageError("--by-answer cannot be used with --action message")
+			}
+			return hubclient.TriggerActionSpec{}, newUsageError("--agent is required")
+		}
+	}
+	if action.Type != "react" {
+		return action, nil
+	}
+	if action.Emoji == "" && len(action.ByAnswer) == 0 &&
+		compiled != nil && compiled.SuggestedAction != nil && compiled.SuggestedAction.Type == "react" {
+		if emoji := strings.TrimSpace(compiled.SuggestedAction.Emoji); emoji != "" {
+			action.Emoji = emoji
+		}
+		if len(compiled.SuggestedAction.ByAnswer) > 0 {
+			byAnswer := make(map[string]string, len(compiled.SuggestedAction.ByAnswer))
+			for k, v := range compiled.SuggestedAction.ByAnswer {
+				byAnswer[k] = v
+			}
+			action.ByAnswer = byAnswer
+		}
+	}
+	if !dryRun && action.Emoji == "" && len(action.ByAnswer) == 0 {
+		return hubclient.TriggerActionSpec{}, newUsageError("--emoji or --by-answer is required for --action react")
+	}
+	return action, nil
 }
 
 func formatTriggerPresetCompileError(err error) error {
@@ -830,6 +923,11 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		return wrapHubError(fmt.Errorf("failed to compile trigger preset: %w", formatTriggerPresetCompileError(err)))
 	}
 
+	action, err = resolveTriggerPresetPostCompileAction(cmd, compiled, action, triggerPresetApplyDryRun)
+	if err != nil {
+		return err
+	}
+
 	if reasons := triggerPresetWideningReasons(compiled, action); len(reasons) > 0 {
 		warning := formatTriggerPresetWideningWarning(reasons)
 		_, _ = fmt.Fprintln(os.Stderr, warning)
@@ -842,7 +940,7 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 		if isTriggerJSONOutput() {
 			return outputTriggerJSON(compiled)
 		}
-		printCompiledTriggerPreset(compiled)
+		printCompiledTriggerPreset(compiled, action)
 		return nil
 	}
 
@@ -890,7 +988,7 @@ func runTriggerPresetApply(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func printCompiledTriggerPreset(c *hubclient.CompiledTriggerPreset) {
+func printCompiledTriggerPreset(c *hubclient.CompiledTriggerPreset, action hubclient.TriggerActionSpec) {
 	fmt.Printf("Compiled preset: %s (v%d)\n", triggerTerminalText(c.Form.Preset, false), c.Form.Version)
 	types := make([]string, len(c.Match.Types))
 	for i, t := range c.Match.Types {
@@ -924,6 +1022,24 @@ func printCompiledTriggerPreset(c *hubclient.CompiledTriggerPreset) {
 		fmt.Println("  Form:")
 		for _, k := range keys {
 			fmt.Printf("    %s = %s\n", triggerTerminalText(k, false), triggerTerminalText(formatPresetFieldValue(c.Form.Fields[k]), false))
+		}
+	}
+	if action.Type == "react" && (len(action.ByAnswer) > 0 || action.Emoji != "") {
+		fmt.Printf("  Action:  react\n")
+		if len(action.ByAnswer) > 0 {
+			keys := make([]string, 0, len(action.ByAnswer))
+			for k := range action.ByAnswer {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s=%s", triggerTerminalText(k, false), triggerTerminalText(action.ByAnswer[k], false)))
+			}
+			fmt.Printf("  Map:     %s\n", strings.Join(parts, ", "))
+		}
+		if action.Emoji != "" {
+			fmt.Printf("  Emoji:   %s\n", triggerTerminalText(action.Emoji, false))
 		}
 	}
 }

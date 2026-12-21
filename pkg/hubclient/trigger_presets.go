@@ -119,7 +119,7 @@ type SuggestedTriggerAckComment struct {
 }
 
 // SuggestedTriggerAction holds the suggested action emitted by a preset
-// (dispatch_agent or message).
+// (dispatch_agent, message, or react).
 type SuggestedTriggerAction struct {
 	Type          string                      `json:"type"`
 	AgentName     string                      `json:"agentName,omitempty"`
@@ -134,6 +134,8 @@ type SuggestedTriggerAction struct {
 	Message       string                      `json:"message,omitempty"`
 	Wake          bool                        `json:"wake,omitempty"`
 	UntrustedVars []string                    `json:"untrustedVars,omitempty"`
+	Emoji         string                      `json:"emoji,omitempty"`
+	ByAnswer      map[string]string           `json:"by_answer,omitempty"`
 }
 
 func (s *triggerPresetService) List(ctx context.Context, source string) ([]TriggerPreset, error) {
