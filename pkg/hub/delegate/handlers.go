@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +33,20 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-const maxDelegateBodyBytes = 64 * 1024
+const (
+	maxDelegateBodyBytes = 64 * 1024
+
+	// DefaultMaxDelegateHistoryItems is both the default and hard maximum
+	// number of recent dispatches and completed replies returned independently
+	// by GET /api/v1/delegate/interactions.
+	DefaultMaxDelegateHistoryItems = 30
+
+	// maxDelegateHistoryDispatchScanPages bounds pagination over messages when
+	// skipping unaccepted or unauthorized dispatches.
+	maxDelegateHistoryDispatchScanPages = 5
+	delegateHistoryDispatchPageSize     = 60
+	delegateHistoryReplyScanLimit       = 120
+)
 
 // DelegateResponse is returned by GET /api/v1/delegate.
 type DelegateResponse struct {
@@ -94,9 +108,38 @@ type ListRepliesResponse struct {
 	Replies    []PendingReplyView `json:"replies"`
 }
 
+// CompletedReplyView is one authorized completed reply returned by
+// GET /api/v1/delegate/interactions.
+type CompletedReplyView struct {
+	ID               string                  `json:"id"`
+	DelegateID       string                  `json:"delegateId"`
+	ConversationID   string                  `json:"conversationId"`
+	MessageID        string                  `json:"messageId"`
+	SenderAgentID    string                  `json:"senderAgentId"`
+	SenderAgentSlug  string                  `json:"senderAgentSlug"`
+	ProjectID        string                  `json:"projectId,omitempty"`
+	ProjectSlug      string                  `json:"projectSlug,omitempty"`
+	Body             string                  `json:"body"`
+	State            string                  `json:"state"`
+	AckReason        string                  `json:"ackReason"`
+	CreatedAt        time.Time               `json:"createdAt"`
+	AcknowledgedAt   *time.Time              `json:"acknowledgedAt,omitempty"`
+	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
+	Parent           *PendingReplyParentView `json:"parent,omitempty"`
+}
+
+// ListInteractionsResponse is returned by GET /api/v1/delegate/interactions.
+// Dispatches carry minimal metadata only (outbound message bodies are omitted).
+type ListInteractionsResponse struct {
+	DelegateID       string                   `json:"delegateId,omitempty"`
+	Dispatches       []PendingReplyParentView `json:"dispatches"`
+	CompletedReplies []CompletedReplyView     `json:"completedReplies"`
+}
+
 // AckReplyRequest is the payload for POST /api/v1/delegate/replies/{id}/ack.
 type AckReplyRequest struct {
 	Action string `json:"action,omitempty"` // "presented" | "acknowledged" (default)
+	Reason string `json:"reason,omitempty"` // optional: "completed" | "dismissed"
 }
 
 // AckReplyResponse is returned by POST /api/v1/delegate/replies/{id}/ack.
@@ -392,6 +435,226 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// HandleListInteractions handles GET /api/v1/delegate/interactions.
+// It returns bounded, read-only reload history within the 7-day lookback
+// window: up to 30 recent accepted dispatches (minimal metadata only, omitting
+// outbound message body) and up to 30 explicitly completed replies
+// (ack_reason = 'completed'), newest first with stable ID tie-break. Every item
+// is live-rechecked for agent existence and caller authorization (including
+// view_as_member).
+func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		apierr.MethodNotAllowed(w, r.Method, http.MethodGet)
+		return
+	}
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
+		return
+	}
+	callerIdent, user, ok := h.requireActiveUser(w, r)
+	if !ok {
+		return
+	}
+
+	limit := DefaultMaxDelegateHistoryItems
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			apierr.ValidationError(w, "limit must be a positive integer", map[string]any{"field": "limit"})
+			return
+		}
+		if parsed < limit {
+			limit = parsed
+		}
+	}
+
+	ctx := r.Context()
+	st := h.deps.Store()
+
+	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, ListInteractionsResponse{
+				Dispatches:       []PendingReplyParentView{},
+				CompletedReplies: []CompletedReplyView{},
+			})
+			return
+		}
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to look up personal delegate", nil)
+		return
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-store.DefaultDelegateSettledReplyRetention)
+
+	projSlugCache := make(map[string]string)
+	lookupProjectSlug := func(projectID string) string {
+		if projectID == "" {
+			return ""
+		}
+		if slug, cached := projSlugCache[projectID]; cached {
+			return slug
+		}
+		slug := ""
+		if p, pErr := st.GetProject(ctx, projectID); pErr == nil && p != nil {
+			slug = p.Slug
+		}
+		projSlugCache[projectID] = slug
+		return slug
+	}
+
+	type cachedAgentAuth struct {
+		agent   *store.Agent
+		allowed bool
+	}
+	agentAuthCache := make(map[string]cachedAgentAuth)
+	lookupAuthorizedAgent := func(agentID string) (*store.Agent, bool) {
+		if agentID == "" {
+			return nil, false
+		}
+		if c, cached := agentAuthCache[agentID]; cached {
+			return c.agent, c.allowed
+		}
+		ag, agErr := st.GetAgent(ctx, agentID)
+		if agErr != nil || ag == nil || !ag.DeletedAt.IsZero() {
+			agentAuthCache[agentID] = cachedAgentAuth{agent: nil, allowed: false}
+			return nil, false
+		}
+		allowed, _ := h.deps.AuthorizeCallerToAgent(ctx, callerIdent, ag)
+		agentAuthCache[agentID] = cachedAgentAuth{agent: ag, allowed: allowed}
+		return ag, allowed
+	}
+
+	// 1. Bounded recent accepted dispatches (minimal metadata, no outbound body).
+	senderPrincipal := PrincipalKind + ":" + del.ID
+	dispatches := make([]PendingReplyParentView, 0, limit)
+	cursor := ""
+	for page := 0; page < maxDelegateHistoryDispatchScanPages && len(dispatches) < limit; page++ {
+		res, listErr := st.ListMessages(ctx, store.MessageFilter{
+			SenderID: del.ID,
+			Sender:   senderPrincipal,
+			After:    cutoff,
+		}, store.ListOptions{
+			Limit:          delegateHistoryDispatchPageSize,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if listErr != nil {
+			apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+				"Failed to list delegate dispatches", nil)
+			return
+		}
+		for _, msg := range res.Items {
+			if len(dispatches) >= limit {
+				break
+			}
+			if msg.SenderID != del.ID || msg.Sender != senderPrincipal {
+				continue
+			}
+			if msg.CreatedAt.Before(cutoff) {
+				continue
+			}
+			if statusFromDispatchState(msg.DispatchState) != "sent" {
+				continue
+			}
+			targetAgent, allowed := lookupAuthorizedAgent(msg.RecipientID)
+			if !allowed || targetAgent == nil {
+				continue
+			}
+			if msg.ProjectID != targetAgent.ProjectID {
+				continue
+			}
+			dispatchedAt := msg.CreatedAt.UTC()
+			if msg.DispatchedAt != nil && !msg.DispatchedAt.IsZero() {
+				dispatchedAt = msg.DispatchedAt.UTC()
+			}
+			recipientSlug := targetAgent.Slug
+			if recipientSlug == "" {
+				recipientSlug = strings.TrimPrefix(msg.Recipient, "agent:")
+			}
+			dispatches = append(dispatches, PendingReplyParentView{
+				MessageID:     msg.ID,
+				DispatchedAt:  dispatchedAt,
+				RecipientSlug: recipientSlug,
+				ProjectID:     msg.ProjectID,
+				ProjectSlug:   lookupProjectSlug(msg.ProjectID),
+				Accepted:      true,
+			})
+		}
+		if res.NextCursor == "" || len(res.Items) == 0 {
+			break
+		}
+		cursor = res.NextCursor
+	}
+
+	// 2. Bounded completed replies (explicit ack_reason = 'completed' only).
+	settled, err := st.ListDelegateCompletedReplies(ctx, del.ID, cutoff, delegateHistoryReplyScanLimit)
+	if err != nil {
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to list completed delegate replies", nil)
+		return
+	}
+	completedReplies := make([]CompletedReplyView, 0, limit)
+	for _, rep := range settled {
+		if len(completedReplies) >= limit {
+			break
+		}
+		if rep.OwnerUserID != user.ID || rep.DelegateID != del.ID {
+			continue
+		}
+		if rep.State != store.DelegateReplyStateAcknowledged || rep.AckReason != store.DelegateReplyAckReasonCompleted {
+			continue
+		}
+		senderAgent, allowed := lookupAuthorizedAgent(rep.SenderAgentID)
+		if !allowed || senderAgent == nil {
+			continue
+		}
+		msg, msgErr := st.GetMessage(ctx, rep.MessageID)
+		if msgErr != nil || msg == nil {
+			continue
+		}
+		projectID := rep.ProjectID
+		if projectID == "" {
+			projectID = senderAgent.ProjectID
+		}
+		senderSlug := rep.SenderAgentSlug
+		if senderSlug == "" {
+			senderSlug = senderAgent.Slug
+		}
+		view := CompletedReplyView{
+			ID:              rep.ID,
+			DelegateID:      rep.DelegateID,
+			ConversationID:  rep.ConversationID,
+			MessageID:       rep.MessageID,
+			SenderAgentID:   rep.SenderAgentID,
+			SenderAgentSlug: senderSlug,
+			ProjectID:       projectID,
+			ProjectSlug:     lookupProjectSlug(projectID),
+			Body:            msg.Msg,
+			State:           rep.State,
+			AckReason:       rep.AckReason,
+			CreatedAt:       rep.CreatedAt,
+			AcknowledgedAt:  rep.AcknowledgedAt,
+		}
+		if parentView, parentOK := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); parentOK {
+			view.ReplyToMessageID = parentView.MessageID
+			view.Parent = parentView
+		}
+		completedReplies = append(completedReplies, view)
+	}
+
+	writeJSON(w, http.StatusOK, ListInteractionsResponse{
+		DelegateID:       del.ID,
+		Dispatches:       dispatches,
+		CompletedReplies: completedReplies,
+	})
+}
+
 // HandleReplySubroute handles POST /api/v1/delegate/replies/{id}/ack.
 func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 	const prefix = "/api/v1/delegate/replies/"
@@ -439,6 +702,10 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 		apierr.ValidationError(w, "action must be presented or acknowledged", map[string]any{"field": "action"})
 		return
 	}
+	if req.Reason != "" && req.Reason != store.DelegateReplyAckReasonCompleted && req.Reason != store.DelegateReplyAckReasonDismissed {
+		apierr.ValidationError(w, "reason must be completed or dismissed", map[string]any{"field": "reason"})
+		return
+	}
 
 	ctx := r.Context()
 	st := h.deps.Store()
@@ -478,14 +745,18 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := st.AckDelegateReply(ctx, rep.ID, now); err != nil {
+	if err := st.AckDelegateReply(ctx, rep.ID, now, req.Reason); err != nil {
 		apierr.NotFound(w, "DelegateReply")
 		return
 	}
-	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
+	auditDetails := map[string]any{
 		"state":      store.DelegateReplyStateAcknowledged,
 		"message_id": rep.MessageID,
-	})
+	}
+	if req.Reason != "" {
+		auditDetails["reason"] = req.Reason
+	}
+	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, auditDetails)
 	writeJSON(w, http.StatusOK, AckReplyResponse{ID: rep.ID, State: store.DelegateReplyStateAcknowledged})
 }
 

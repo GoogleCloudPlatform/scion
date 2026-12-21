@@ -255,6 +255,7 @@
 - [delegate.message.send](#delegatemessagesend) — Send an outbound message from the caller's personal live-agent delegate to an authorized project agent via live AuthorizeUserToAgent (behind hub.voice_mode)
 - [delegate.replies.list](#delegatereplieslist) — List pending containerless replies for the caller's personal delegate, rechecking live owner standing and target access per reply (behind hub.voice_mode)
 - [delegate.replies.ack](#delegaterepliesack) — Mark a pending containerless delegate reply as presented or acknowledged after rechecking ownership and live target access (behind hub.voice_mode)
+- [delegate.interactions.list](#delegateinteractionslist) — List bounded 7-day read-only reload history (accepted dispatches without outbound body and explicitly completed replies) for the caller's personal delegate, rechecking live owner standing and target access per item (behind hub.voice_mode)
 - [chat.prefs.read](#chatprefsread) — Read the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:read for the agent's project
 - [chat.prefs.update](#chatprefsupdate) — Write the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:write for the agent's project
 - [chat.space.list](#chatspacelist) — List the chat spaces: the projects the caller can read. A project token lists only its boundary project; the caller's rail preferences need inbox:read on a hub boundary
@@ -10178,6 +10179,40 @@
 ### Exemptions
 
 - **authentication_only:** The path names only the caller's own pending reply; cross-user IDs return 404 and live target access is rechecked (scope: caller's pending delegate reply state) — waives: `base_permission`
+
+---
+
+## delegate.interactions.list
+
+**Domain:** delegate
+
+**Description:** List bounded 7-day read-only reload history (accepted dispatches without outbound body and explicitly completed replies) for the caller's personal delegate, rechecking live owner standing and target access per item (behind hub.voice_mode)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate/interactions` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegate_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; each returned dispatch and completed reply is live-rechecked against AuthorizeUserToAgent for its target/replying agent (scope: caller's bounded delegate interaction history) — waives: `base_permission`
 
 ---
 

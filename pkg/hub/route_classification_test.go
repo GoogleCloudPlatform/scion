@@ -116,6 +116,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/delegate/messages":                             "authenticated:personal-delegate",
 	"/api/v1/delegate/replies":                              "authenticated:personal-delegate",
 	"/api/v1/delegate/replies/":                             "authenticated:personal-delegate",
+	"/api/v1/delegate/interactions":                         "authenticated:personal-delegate",
 	"/api/v1/users/me/decisions":                            "authenticated:user-decisions",
 	"/api/v1/users/me/decisions/suggestions":                "authenticated:user-decisions",
 	"/api/v1/users/me/secret-requests":                      "authenticated:user-secret-requests",

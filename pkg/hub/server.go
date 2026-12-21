@@ -9957,6 +9957,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/delegate/messages", s.guarded("/api/v1/delegate/messages", s.handleDelegateMessages))
 	s.mux.HandleFunc("/api/v1/delegate/replies", s.guarded("/api/v1/delegate/replies", s.handleDelegateReplies))
 	s.mux.HandleFunc("/api/v1/delegate/replies/", s.guarded("/api/v1/delegate/replies/", s.handleDelegateReplySubroute))
+	s.mux.HandleFunc("/api/v1/delegate/interactions", s.guarded("/api/v1/delegate/interactions", s.handleDelegateInteractions))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))

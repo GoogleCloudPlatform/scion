@@ -192,6 +192,7 @@ func TestDelegate_EndToEndAndSecurityInvariants(t *testing.T) {
 		"message": "ping",
 	}).Code)
 	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil).Code)
+	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", alice, nil).Code)
 
 	// Enable hub.voice_mode.
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
@@ -496,6 +497,7 @@ func TestDelegate_ExplicitRecipientGuardsSessionOnlyDispatchAndLifecycle(t *test
 	// Scoped UATs must be refused on session-only routes (GET /delegate, GET /replies, POST /replies/{id}/ack).
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate", uatProjAReadOnly, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", uatProjAMsg, nil).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", uatProjAMsg, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+uuid.NewString()+"/ack", uatProjAMsg, map[string]any{"action": "acknowledged"}).Code)
 
 	// On POST /api/v1/delegate/messages, UAT without agent:message or scoped to another project is denied;
@@ -814,11 +816,50 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	assert.Empty(t, standaloneView.ReplyToMessageID)
 	assert.Nil(t, standaloneView.Parent)
 
-	// 5. Revoked project access never exposes replies or parent metadata on GET /api/v1/delegate/replies.
+	// 5. Revoked project access never exposes replies or parent metadata on GET /api/v1/delegate/replies
+	//    or GET /api/v1/delegate/interactions.
+	// First verify Alice sees her accepted dispatches on GET /api/v1/delegate/interactions,
+	// and completed reply once acknowledged with reason "completed" (and hidden once dismissed).
+	ackCompRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+corrView.ID+"/ack", alice, map[string]any{
+		"action": "acknowledged",
+		"reason": "completed",
+	})
+	require.Equal(t, http.StatusOK, ackCompRec.Code)
+
+	interRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", alice, nil)
+	require.Equal(t, http.StatusOK, interRec.Code)
+	var interResp hubdelegate.ListInteractionsResponse
+	require.NoError(t, json.Unmarshal(interRec.Body.Bytes(), &interResp))
+	assert.GreaterOrEqual(t, len(interResp.Dispatches), 2)
+	require.Len(t, interResp.CompletedReplies, 1)
+	assert.Equal(t, corrView.ID, interResp.CompletedReplies[0].ID)
+	assert.Equal(t, send2.MessageID, interResp.CompletedReplies[0].ReplyToMessageID)
+
+	// Dismissing after completion hides it from GET /api/v1/delegate/interactions.
+	ackDismissRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+corrView.ID+"/ack", alice, map[string]any{
+		"action": "acknowledged",
+		"reason": "dismissed",
+	})
+	require.Equal(t, http.StatusOK, ackDismissRec.Code)
+	interAfterDismissRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", alice, nil)
+	require.Equal(t, http.StatusOK, interAfterDismissRec.Code)
+	var interAfterDismiss hubdelegate.ListInteractionsResponse
+	require.NoError(t, json.Unmarshal(interAfterDismissRec.Body.Bytes(), &interAfterDismiss))
+	assert.Empty(t, interAfterDismiss.CompletedReplies, "dismissed reply must stay hidden even after prior completion")
+
+	// Admin in view_as_member mode without project membership sees empty interactions.
+	viewAsMemberAdmin := NewAuthenticatedUserWithMode(alice.ID(), alice.Email(), alice.DisplayName(), "admin", "", SessionModeViewAsMember)
 	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBinding))
 	revokedListRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil)
 	require.Equal(t, http.StatusOK, revokedListRec.Code)
 	var revokedResp hubdelegate.ListRepliesResponse
 	require.NoError(t, json.Unmarshal(revokedListRec.Body.Bytes(), &revokedResp))
 	assert.Empty(t, revokedResp.Replies)
+
+	revokedInterRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", viewAsMemberAdmin, nil)
+	require.Equal(t, http.StatusOK, revokedInterRec.Code)
+	var revokedInterResp hubdelegate.ListInteractionsResponse
+	require.NoError(t, json.Unmarshal(revokedInterRec.Body.Bytes(), &revokedInterResp))
+	assert.Empty(t, revokedInterResp.Dispatches)
+	assert.Empty(t, revokedInterResp.CompletedReplies)
 }
