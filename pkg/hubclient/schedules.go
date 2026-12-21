@@ -96,6 +96,7 @@ type UpdateScheduleRequest struct {
 	Command        []string `json:"command,omitempty"`
 	TimeoutSeconds *int     `json:"timeoutSeconds,omitempty"`
 	CaptureOutput  *string  `json:"captureOutput,omitempty"`
+	Wake           *bool    `json:"wake,omitempty"`
 }
 
 // Schedule represents a recurring schedule returned by the Hub API.

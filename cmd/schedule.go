@@ -128,7 +128,7 @@ var scheduleCreateCmd = &cobra.Command{
 Pass --name to attach an optional label that appears in 'scion schedule list' and can be used with 'scion schedule cancel <name>'.
 
 For message events (default --type message), pass --message (and optionally --interrupt or --wake).
-For exec events (--type exec), pass the command argv after '--' (and optionally --timeout, default 60s, max 60m).
+For exec events (--type exec), pass the command argv after '--' (and optionally --timeout, default 60s, max 60m, or --wake).
 
 Examples:
   # Send a message in 15 minutes
@@ -147,7 +147,7 @@ var scheduleCreateRecurringCmd = &cobra.Command{
 	Long: `Create a recurring schedule with a cron expression. Requires --name, --cron, and --agent.
 
 For message schedules (default --type message), pass --message (and optionally --interrupt or --wake).
-For exec schedules (--type exec), pass the command argv after '--' (and optionally --timeout, default 60s, max 60m).
+For exec schedules (--type exec), pass the command argv after '--' (and optionally --timeout, default 60s, max 60m, or --wake).
 
 The cron expression is evaluated in the zone given by --time-zone, an IANA
 name such as America/Los_Angeles; without it the expression is evaluated in
@@ -835,6 +835,7 @@ type execPayloadView struct {
 	Command         []string `json:"command"`
 	TimeoutSeconds  int      `json:"timeoutSeconds"`
 	CaptureOutput   string   `json:"captureOutput"`
+	Wake            bool     `json:"wake"`
 	CommandRedacted bool     `json:"commandRedacted"`
 	Argc            int      `json:"argc"`
 	CommandSHA256   string   `json:"commandSha256"`
@@ -875,7 +876,7 @@ func printSchedulePayloadDetail(eventType, rawPayload string) {
 		} else if len(p.Command) > 0 {
 			fmt.Printf("  Command:    %s\n", formatExecArgv(p.Command))
 		}
-		isCorruptRedacted := p.CommandRedacted && p.CommandSHA256 == "" && p.AgentID == "" && p.AgentName == "" && p.TimeoutSeconds == 0
+		isCorruptRedacted := p.CommandRedacted && p.CommandSHA256 == "" && p.AgentID == "" && p.AgentName == "" && p.TimeoutSeconds == 0 && !p.Wake
 		if !isCorruptRedacted && rawPayload != "" {
 			timeoutSec := p.TimeoutSeconds
 			if timeoutSec <= 0 {
@@ -885,6 +886,7 @@ func printSchedulePayloadDetail(eventType, rawPayload string) {
 			if p.CaptureOutput != "" {
 				fmt.Printf("  Capture:    %s\n", p.CaptureOutput)
 			}
+			fmt.Printf("  Wake:       %t\n", p.Wake)
 		}
 		return
 	}
@@ -1264,9 +1266,6 @@ func validateScheduleTypeFlags(cmd *cobra.Command, args []string, resourcePlural
 		if scheduleInterrupt {
 			return fmt.Errorf("--interrupt cannot be used with --type exec")
 		}
-		if scheduleWake {
-			return fmt.Errorf("--wake is not supported with --type exec")
-		}
 		if _, err := parseExecTimeoutSeconds(scheduleTimeout); err != nil {
 			return err
 		}
@@ -1423,6 +1422,7 @@ func buildCreateEventRequestForCmd(cmd *cobra.Command, args []string) (*hubclien
 		Name:           strings.TrimSpace(scheduleName),
 		EventType:      scheduleType,
 		AgentName:      resolveScheduleCreateAgent(scheduleAgent),
+		Wake:           scheduleWake,
 		Command:        argv,
 		TimeoutSeconds: timeoutSecs,
 		CaptureOutput:  captureOutput,
@@ -1472,6 +1472,7 @@ func buildCreateRecurringRequestForCmd(cmd *cobra.Command, args []string) (*hubc
 		TimeZone:       scheduleTimeZone,
 		EventType:      scheduleType,
 		AgentName:      scheduleAgent,
+		Wake:           scheduleWake,
 		Command:        argv,
 		TimeoutSeconds: timeoutSecs,
 		CaptureOutput:  captureOutput,
@@ -1934,7 +1935,7 @@ func registerScheduleCreateFlags(c *cobra.Command) {
 	c.Flags().StringVar(&scheduleAgent, "agent", "", "Target agent name (defaults to the calling agent when run inside an agent)")
 	c.Flags().StringVar(&scheduleMessage, "message", "", "Message body (message events)")
 	c.Flags().BoolVar(&scheduleInterrupt, "interrupt", false, "Message events only: interrupt the agent")
-	c.Flags().BoolVar(&scheduleWake, "wake", false, "Message events only: resume the target agent if it is suspended when the message fires (requires permission to start it)")
+	c.Flags().BoolVar(&scheduleWake, "wake", false, "Resume the target agent if it is suspended when the event fires (message and exec; requires permission to start it)")
 	c.Flags().StringVar(&scheduleTimeout, "timeout", "", "Exec events only: command timeout as a whole-second duration from 1s to 60m (default 60s)")
 	c.Flags().StringVar(&scheduleCaptureOutput, "capture-output", "", "Exec events only: opt-in output capture mode (none, json, or tail; default none)")
 }
@@ -1947,7 +1948,7 @@ func registerScheduleCreateRecurringFlags(c *cobra.Command) {
 	c.Flags().StringVar(&scheduleAgent, "agent", "", "Target agent name")
 	c.Flags().StringVar(&scheduleMessage, "message", "", "Message body (message schedules)")
 	c.Flags().BoolVar(&scheduleInterrupt, "interrupt", false, "Message schedules only: interrupt the agent")
-	c.Flags().BoolVar(&scheduleWake, "wake", false, "Message schedules only: resume the target agent if it is suspended when the message fires (requires permission to start it)")
+	c.Flags().BoolVar(&scheduleWake, "wake", false, "Resume the target agent if it is suspended when the schedule fires (message and exec; requires permission to start it)")
 	c.Flags().StringVar(&scheduleTimeout, "timeout", "", "Exec schedules only: command timeout as a whole-second duration from 1s to 60m (default 60s)")
 	c.Flags().StringVar(&scheduleCaptureOutput, "capture-output", "", "Exec schedules only: opt-in output capture mode (none, json, or tail; default none)")
 }

@@ -237,3 +237,59 @@ func TestScheduleService_Run(t *testing.T) {
 		}
 	})
 }
+
+func TestScheduleService_UpdateWake(t *testing.T) {
+	var bodies []map[string]any
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/projects/proj-1/schedules/sch-1" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode patch body: %v", err)
+		}
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Schedule{
+			ID:        "sch-1",
+			ProjectID: "proj-1",
+			EventType: "exec",
+			Status:    "active",
+		})
+	}))
+	defer server.Close()
+
+	c, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	svc := c.Schedules("proj-1")
+
+	wakeTrue := true
+	if _, err := svc.Update(context.Background(), "sch-1", &UpdateScheduleRequest{Wake: &wakeTrue}); err != nil {
+		t.Fatalf("Update(wake=true) failed: %v", err)
+	}
+
+	wakeFalse := false
+	if _, err := svc.Update(context.Background(), "sch-1", &UpdateScheduleRequest{Wake: &wakeFalse}); err != nil {
+		t.Fatalf("Update(wake=false) failed: %v", err)
+	}
+
+	if _, err := svc.Update(context.Background(), "sch-1", &UpdateScheduleRequest{Name: "renamed"}); err != nil {
+		t.Fatalf("Update(wake=nil) failed: %v", err)
+	}
+
+	if len(bodies) != 3 {
+		t.Fatalf("got %d PATCH requests, want 3", len(bodies))
+	}
+	if bodies[0]["wake"] != true {
+		t.Errorf("patch[0] wake = %v, want true", bodies[0]["wake"])
+	}
+	if v, ok := bodies[1]["wake"]; !ok || v != false {
+		t.Errorf("patch[1] wake = %v (present=%v), want explicit false", v, ok)
+	}
+	if _, ok := bodies[2]["wake"]; ok {
+		t.Errorf("patch[2] wake unexpectedly present when nil: %v", bodies[2])
+	}
+}

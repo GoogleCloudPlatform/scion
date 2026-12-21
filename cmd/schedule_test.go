@@ -782,11 +782,6 @@ func TestScheduleCreateExecValidation_CobraParsing(t *testing.T) {
 			wantErr: "--interrupt",
 		},
 		{
-			name:    "exec rejects --wake",
-			cliArgs: []string{"--type", "exec", "--agent", "worker", "--in", "5m", "--wake", "--", "/bin/true"},
-			wantErr: "--wake",
-		},
-		{
 			name:    "exec timeout invalid syntax",
 			cliArgs: []string{"--type", "exec", "--agent", "worker", "--in", "5m", "--timeout", "60", "--", "/bin/true"},
 			wantErr: "--timeout",
@@ -938,6 +933,31 @@ func TestScheduleCreateAndRecurringExec_ViaHub(t *testing.T) {
 	assert.Equal(t, "worker", gotRecurring["agentName"])
 	assert.Equal(t, []any{"/usr/local/bin/probe"}, gotRecurring["command"])
 	assert.NotContains(t, gotRecurring, "timeoutSeconds", "unset --timeout is omitted so Hub applies 60s default")
+	assert.NotContains(t, gotRecurring, "wake")
+
+	// Exec one-shot and recurring with --wake set wake: true on the wire.
+	gotOneShot = nil
+	resetScheduleFlagSet(t, scheduleCreateCmd, registerScheduleCreateFlags)
+	require.NoError(t, scheduleCreateCmd.ParseFlags([]string{
+		"--type", "exec", "--agent", "worker", "--in", "15m", "--wake",
+		"--", "/usr/local/bin/probe",
+	}))
+	posArgs = scheduleCreateCmd.Flags().Args()
+	require.NoError(t, scheduleCreateArgs(scheduleCreateCmd, posArgs))
+	require.NoError(t, scheduleCreateViaHub(context.Background(), hubCtx, "proj-1", scheduleCreateCmd, posArgs))
+	assert.Equal(t, true, gotOneShot["wake"])
+
+	gotRecurring = nil
+	resetScheduleFlagSet(t, scheduleCreateRecurringCmd, registerScheduleCreateRecurringFlags)
+	require.NoError(t, scheduleCreateRecurringCmd.ParseFlags([]string{
+		"--type", "exec", "--name", "hourly-probe", "--cron", "0 * * * *",
+		"--agent", "worker", "--wake",
+		"--", "/usr/local/bin/probe",
+	}))
+	recArgs = scheduleCreateRecurringCmd.Flags().Args()
+	require.NoError(t, validateScheduleCreateRecurring(scheduleCreateRecurringCmd, recArgs))
+	require.NoError(t, scheduleCreateRecurringViaHub(context.Background(), hubCtx, "proj-1", scheduleCreateRecurringCmd, recArgs))
+	assert.Equal(t, true, gotRecurring["wake"])
 }
 
 func TestPrintDetail_ExecPayloadAndRedaction(t *testing.T) {
@@ -953,7 +973,20 @@ func TestPrintDetail_ExecPayloadAndRedaction(t *testing.T) {
 		assert.Contains(t, out, "  Agent:      worker\n")
 		assert.Contains(t, out, `  Command:    ["/bin/sh", "-c", "echo hello world"]`+"\n")
 		assert.Contains(t, out, "  Timeout:    60s\n")
-		assert.NotContains(t, out, "Wake:")
+		assert.Contains(t, out, "  Wake:       false\n")
+		assert.NotContains(t, out, "Interrupt:")
+	})
+
+	t.Run("revealed exec event payload with wake true", func(t *testing.T) {
+		evt := &hubclient.ScheduledEvent{
+			ID:        "evt-exec-wake",
+			EventType: "exec",
+			Status:    "pending",
+			ProjectID: "proj-1",
+			Payload:   `{"agentId":"a-1","agentName":"worker","command":["/bin/true"],"timeoutSeconds":30,"wake":true}`,
+		}
+		out := captureStdout(t, func() { printEventDetail(evt) })
+		assert.Contains(t, out, "  Wake:       true\n")
 		assert.NotContains(t, out, "Interrupt:")
 	})
 
@@ -971,7 +1004,22 @@ func TestPrintDetail_ExecPayloadAndRedaction(t *testing.T) {
 		assert.Contains(t, out, "  Agent:      worker\n")
 		assert.Contains(t, out, "  Command:    <redacted, 3 args, sha256:deadbeefcafebabe>\n")
 		assert.Contains(t, out, "  Timeout:    300s\n")
-		assert.NotContains(t, out, "Wake:")
+		assert.Contains(t, out, "  Wake:       false\n")
+		assert.NotContains(t, out, "Interrupt:")
+	})
+
+	t.Run("redacted exec schedule payload with wake true", func(t *testing.T) {
+		sched := &hubclient.Schedule{
+			ID:        "sch-exec-red-wake",
+			Name:      "secret-wake-job",
+			CronExpr:  "*/10 * * * *",
+			EventType: "exec",
+			Status:    "active",
+			ProjectID: "proj-1",
+			Payload:   `{"agentId":"a-1","agentName":"worker","timeoutSeconds":300,"wake":true,"commandRedacted":true,"argc":3,"commandSha256":"deadbeefcafebabe"}`,
+		}
+		out := captureStdout(t, func() { printScheduleDetail(sched, nil) })
+		assert.Contains(t, out, "  Wake:       true\n")
 		assert.NotContains(t, out, "Interrupt:")
 	})
 
