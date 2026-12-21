@@ -150,3 +150,37 @@ func TestTriggerPresetService_ListAndCompile(t *testing.T) {
 	assert.Equal(t, apiclient.ErrCodeValidationError, apiErr.Code)
 	require.Contains(t, apiErr.Details, "fields")
 }
+
+func TestSuggestedTriggerAction_ReactFieldsJSONRoundTrip(t *testing.T) {
+	orig := SuggestedTriggerAction{
+		Type:  "react",
+		Emoji: "👀",
+		ByAnswer: map[string]string{
+			"ack":   "👍",
+			"agree": "❤️",
+			"humor": "😄",
+		},
+	}
+
+	raw, err := json.Marshal(orig)
+	require.NoError(t, err)
+
+	var asMap map[string]any
+	require.NoError(t, json.Unmarshal(raw, &asMap))
+	assert.Equal(t, "👀", asMap["emoji"])
+	assert.Equal(t, map[string]any{
+		"ack":   "👍",
+		"agree": "❤️",
+		"humor": "😄",
+	}, asMap["by_answer"])
+
+	var decoded SuggestedTriggerAction
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	assert.Equal(t, orig, decoded)
+
+	// Empty emoji and by_answer are omitted on the wire.
+	minimal, err := json.Marshal(SuggestedTriggerAction{Type: "message", Message: "hi"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(minimal), `"emoji"`)
+	assert.NotContains(t, string(minimal), `"by_answer"`)
+}
