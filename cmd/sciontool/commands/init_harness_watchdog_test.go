@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -945,4 +946,82 @@ func TestAPIErrorWatchdog_QuotaExhausted(t *testing.T) {
 		assert.Equal(t, state.ActivityQuotaExhausted, act)
 		assert.Contains(t, reason, "(retry after 30s)")
 	})
+}
+
+func TestHarnessWatchdog_CancelsPendingStatusRelay(t *testing.T) {
+	received := make(chan hub.StatusUpdate, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var u hub.StatusUpdate
+		if err := json.NewDecoder(r.Body).Decode(&u); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		received <- u
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client := hub.NewClientWithConfig(server.URL, "test-token", "test-agent-id")
+	relay, err := statusrelay.New(statusrelay.Config{
+		DisableSocket: true,
+		Debounce:      60 * time.Millisecond,
+		Sender:        client.UpdateStatus,
+	})
+	require.NoError(t, err)
+	require.NoError(t, relay.Start(context.Background()))
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	cfg := newHarnessWatchdogConfig(harnessWatchdogDeps{
+		HubClient:   client,
+		StatusRelay: relay,
+		Getenv:      func(string) string { return "" },
+	})
+
+	cases := []struct {
+		name string
+		call func(context.Context) error
+		want state.Activity
+	}{
+		{
+			name: "Report",
+			call: func(ctx context.Context) error { return cfg.Report(ctx, "model API 400") },
+			want: state.ActivityHarnessError,
+		},
+		{
+			name: "ReportFailure",
+			call: func(ctx context.Context) error {
+				return cfg.ReportFailure(ctx, state.ActivityQuotaExhausted, "quota exceeded")
+			},
+			want: state.ActivityQuotaExhausted,
+		},
+		{
+			name: "ReportActivity",
+			call: func(ctx context.Context) error {
+				return cfg.ReportActivity(ctx, state.ActivityWorking, "Ready")
+			},
+			want: state.ActivityWorking,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "Bash"})
+			require.NoError(t, tc.call(context.Background()))
+
+			select {
+			case u := <-received:
+				assert.Equal(t, tc.want, u.Activity)
+			default:
+				t.Fatalf("expected %s to POST synchronously", tc.name)
+			}
+
+			// Pending executing must not fire after the watchdog report.
+			select {
+			case u := <-received:
+				t.Fatalf("pending debounced update fired after %s: %+v", tc.name, u)
+			case <-time.After(120 * time.Millisecond):
+			}
+		})
+	}
 }

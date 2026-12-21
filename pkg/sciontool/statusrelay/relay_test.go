@@ -24,6 +24,7 @@ import (
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/wakesock"
 )
 
 func TestIsDebouncedUpdate(t *testing.T) {
@@ -340,5 +341,236 @@ func TestRelay_UnixSocketRoundTripAndFallbackError(t *testing.T) {
 	}
 	if filepath.Base(sockPath) != SocketName {
 		t.Fatalf("SocketPath base = %q, want %q", filepath.Base(sockPath), SocketName)
+	}
+}
+
+func TestRelay_ToolNameTransitions(t *testing.T) {
+	emittedCh := make(chan hub.StatusUpdate, 8)
+
+	relay, err := New(Config{
+		DisableSocket: true,
+		Debounce:      40 * time.Millisecond,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			emittedCh <- u
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	// 1. Establish settled executing(toolA).
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "toolA"})
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityExecuting || u.ToolName != "toolA" {
+			t.Fatalf("first emit = %+v, want executing/toolA", u)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for executing/toolA")
+	}
+
+	// 2. executing(toolA) -> thinking -> executing(toolB) within dwell:
+	// must emit executing/toolB (not suppress because ToolName changed).
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	time.Sleep(10 * time.Millisecond)
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "toolB"})
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityExecuting || u.ToolName != "toolB" {
+			t.Fatalf("tool switch emit = %+v, want executing/toolB", u)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for executing/toolB after thinking blip")
+	}
+
+	// 3. Back-to-back executing(toolB) -> executing(toolC) must emit executing/toolC.
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "toolC"})
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityExecuting || u.ToolName != "toolC" {
+			t.Fatalf("back-to-back tool switch emit = %+v, want executing/toolC", u)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for executing/toolC")
+	}
+
+	// 4. executing(toolC) -> thinking -> executing(toolC) within dwell must
+	// still collapse and emit nothing.
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	time.Sleep(10 * time.Millisecond)
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "toolC"})
+	select {
+	case u := <-emittedCh:
+		t.Fatalf("expected return-to-same-tool cancellation, got %+v", u)
+	case <-time.After(120 * time.Millisecond):
+	}
+}
+
+func TestRelay_InFlightDebouncedEmitDoesNotOverwriteUrgent(t *testing.T) {
+	var mu sync.Mutex
+	var hubStates []hub.StatusUpdate
+
+	inFlightStarted := make(chan struct{})
+	unblockInFlight := make(chan struct{})
+	reasserted := make(chan hub.StatusUpdate, 4)
+
+	relay, err := New(Config{
+		DisableSocket: true,
+		Debounce:      20 * time.Millisecond,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			if u.Activity == state.ActivityThinking {
+				close(inFlightStarted)
+				<-unblockInFlight
+			}
+			mu.Lock()
+			hubStates = append(hubStates, u)
+			mu.Unlock()
+			if u.Activity == state.ActivityCompleted {
+				reasserted <- u
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	// Trigger a debounced thinking emit and wait until Sender is blocked mid-flight.
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	select {
+	case <-inFlightStarted:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for in-flight thinking emit to start")
+	}
+
+	// While thinking is in flight, an urgent completed update cancels the relay
+	// and POSTs synchronously to the Hub (arriving before thinking finishes).
+	urgent := hub.StatusUpdate{
+		Activity:    state.ActivityCompleted,
+		Status:      "completed",
+		TaskSummary: "done",
+	}
+	relay.CancelUpdate(urgent)
+	mu.Lock()
+	hubStates = append(hubStates, urgent)
+	mu.Unlock()
+
+	// Unblock the stale in-flight thinking POST so it lands after the hook's
+	// synchronous completed POST.
+	close(unblockInFlight)
+
+	// Relay must detect the overlap and re-assert completed so the final Hub
+	// state is completed.
+	select {
+	case u := <-reasserted:
+		if u.Activity != state.ActivityCompleted || u.TaskSummary != "done" {
+			t.Fatalf("reasserted update = %+v, want completed/done", u)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for relay to re-assert urgent update after overlapping emit")
+	}
+
+	mu.Lock()
+	final := hubStates[len(hubStates)-1]
+	mu.Unlock()
+	if final.Activity != state.ActivityCompleted {
+		t.Fatalf("final Hub state = %q, want completed (history=%+v)", final.Activity, hubStates)
+	}
+}
+
+func TestRelay_QueueOverflowKeepsLatest(t *testing.T) {
+	emittedCh := make(chan hub.StatusUpdate, 4)
+
+	relay, err := New(Config{
+		DisableSocket: true,
+		Debounce:      30 * time.Millisecond,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			emittedCh <- u
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Enqueue well past msgQueueDepth before Start so the drop-oldest path runs.
+	for i := 0; i < msgQueueDepth*2; i++ {
+		relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	}
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "final_tool"})
+
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityExecuting || u.ToolName != "final_tool" {
+			t.Fatalf("emitted after overflow = %+v, want executing/final_tool", u)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for latest update after queue overflow")
+	}
+}
+
+func TestRelay_MalformedDatagramIgnored(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd unavailable on this host")
+	}
+	dir, err := os.MkdirTemp("", "srm-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	sockPath := SocketPath(dir)
+	emittedCh := make(chan hub.StatusUpdate, 4)
+	relay, err := New(Config{
+		SocketPath: sockPath,
+		Debounce:   30 * time.Millisecond,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			emittedCh <- u
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	// Send malformed JSON; relay must ignore it without crashing or emitting.
+	if err := wakesock.SendDatagram(sockPath, []byte(`{not-valid-json`)); err != nil {
+		t.Fatalf("SendDatagram malformed: %v", err)
+	}
+	select {
+	case u := <-emittedCh:
+		t.Fatalf("unexpected emit from malformed datagram: %+v", u)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Follow with a valid update; relay must still process it cleanly.
+	if err := SendUpdate(sockPath, hub.StatusUpdate{Activity: state.ActivityWorking}); err != nil {
+		t.Fatalf("SendUpdate valid: %v", err)
+	}
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityWorking {
+			t.Fatalf("got %q after malformed datagram, want working", u.Activity)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for valid update after malformed datagram")
 	}
 }

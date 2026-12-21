@@ -1792,6 +1792,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 			AgentHome:           agentHome,
 			StatusHandler:       statusHandler,
 			HubClient:           hubClient,
+			StatusRelay:         statusRelay,
 			Pipeline:            telemetryPipeline,
 			TargetUID:           targetUID,
 			TargetGID:           targetGID,

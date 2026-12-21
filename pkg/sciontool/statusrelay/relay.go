@@ -86,6 +86,10 @@ type Message struct {
 	Kind     MessageKind       `json:"kind"`
 	Update   *hub.StatusUpdate `json:"update,omitempty"`
 	Activity state.Activity    `json:"activity,omitempty"`
+	// SentAtUnixNano records when a cancel was sent (Unix nanoseconds) so the
+	// relay can detect when an in-flight debounced POST overlapped an urgent
+	// direct POST and re-assert Update after the in-flight emit finishes.
+	SentAtUnixNano int64 `json:"sentAtUnixNano,omitempty"`
 }
 
 // IsDebouncedUpdate reports whether u is a routine active-work activity
@@ -140,10 +144,37 @@ func SendCancel(sockPath string, activity state.Activity) {
 		return
 	}
 	data, err := json.Marshal(Message{
-		Kind:     KindCancel,
-		Activity: activity,
+		Kind:           KindCancel,
+		Activity:       activity,
+		SentAtUnixNano: time.Now().UnixNano(),
 	})
 	if err != nil {
+		return
+	}
+	_ = wakesock.SendDatagram(sockPath, data)
+}
+
+// SendCancelUpdate sends a best-effort cancel datagram carrying the urgent
+// status update and send timestamp. If a debounced POST was already in flight
+// when the caller initiated the urgent POST, the relay re-asserts update after
+// the in-flight emit completes so the stale debounced state cannot overwrite
+// the urgent state on the Hub.
+func SendCancelUpdate(sockPath string, update hub.StatusUpdate) {
+	if sockPath == "" {
+		return
+	}
+	u := update
+	data, err := json.Marshal(Message{
+		Kind:           KindCancel,
+		Update:         &u,
+		Activity:       update.Activity,
+		SentAtUnixNano: time.Now().UnixNano(),
+	})
+	if err != nil {
+		return
+	}
+	if len(data) > maxDatagramBytes {
+		SendCancel(sockPath, update.Activity)
 		return
 	}
 	_ = wakesock.SendDatagram(sockPath, data)
@@ -288,7 +319,27 @@ func (r *Relay) Cancel(activity state.Activity) {
 	if r == nil {
 		return
 	}
-	r.enqueue(Message{Kind: KindCancel, Activity: activity})
+	r.enqueue(Message{
+		Kind:           KindCancel,
+		Activity:       activity,
+		SentAtUnixNano: time.Now().UnixNano(),
+	})
+}
+
+// CancelUpdate enqueues a cancel signal carrying the urgent status update and
+// send timestamp directly into the relay (used by in-process init writers such
+// as watchdogs and by unit tests).
+func (r *Relay) CancelUpdate(update hub.StatusUpdate) {
+	if r == nil {
+		return
+	}
+	u := update
+	r.enqueue(Message{
+		Kind:           KindCancel,
+		Update:         &u,
+		Activity:       update.Activity,
+		SentAtUnixNano: time.Now().UnixNano(),
+	})
 }
 
 func (r *Relay) handleDatagram(payload []byte) {
@@ -317,14 +368,20 @@ func (r *Relay) enqueue(msg Message) {
 	}
 }
 
+type emittedKey struct {
+	activity state.Activity
+	toolName string
+}
+
 func (r *Relay) loop(ctx context.Context) {
 	defer close(r.doneCh)
 
 	var (
-		lastEmitted state.Activity
-		pending     *hub.StatusUpdate
-		timer       *time.Timer
-		timerC      <-chan time.Time
+		lastEmitted          emittedKey
+		lastDebouncedEmitEnd time.Time
+		pending              *hub.StatusUpdate
+		timer                *time.Timer
+		timerC               <-chan time.Time
 	)
 
 	stopTimer := func() {
@@ -356,17 +413,21 @@ func (r *Relay) loop(ctx context.Context) {
 		timerC = timer.C
 	}
 
-	emit := func(parent context.Context, timeout time.Duration, u hub.StatusUpdate) {
+	emit := func(parent context.Context, timeout time.Duration, u hub.StatusUpdate, debounced bool) {
 		if parent == nil {
 			parent = context.Background()
 		}
 		postCtx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
-		if err := r.cfg.Sender(postCtx, u); err != nil {
+		err := r.cfg.Sender(postCtx, u)
+		if debounced {
+			lastDebouncedEmitEnd = time.Now()
+		}
+		if err != nil {
 			log.Debug("Status relay failed to emit %s: %v", u.Activity, err)
 			return
 		}
-		lastEmitted = u.Activity
+		lastEmitted = emittedKey{activity: u.Activity, toolName: u.ToolName}
 	}
 
 	apply := func(msg Message) {
@@ -374,7 +435,17 @@ func (r *Relay) loop(ctx context.Context) {
 		case KindCancel:
 			stopTimer()
 			pending = nil
-			lastEmitted = msg.Activity
+			lastEmitted = emittedKey{activity: msg.Activity}
+			// If a debounced POST finished at or after this urgent cancel was
+			// initiated, it may have landed at the Hub after the caller's
+			// synchronous urgent POST. Re-assert the urgent update so the
+			// stale debounced state cannot persist on the Hub.
+			if msg.Update != nil && msg.SentAtUnixNano > 0 &&
+				!lastDebouncedEmitEnd.IsZero() && lastDebouncedEmitEnd.UnixNano() >= msg.SentAtUnixNano {
+				u := *msg.Update
+				emit(ctx, r.cfg.PostTimeout, u, false)
+				lastEmitted = emittedKey{activity: msg.Activity}
+			}
 		case KindUpdate:
 			if msg.Update == nil {
 				return
@@ -383,13 +454,14 @@ func (r *Relay) loop(ctx context.Context) {
 			if !IsDebouncedUpdate(u) {
 				stopTimer()
 				pending = nil
-				emit(ctx, r.cfg.PostTimeout, u)
+				emit(ctx, r.cfg.PostTimeout, u, false)
 				return
 			}
-			// Return-to-current cancellation: if the new active-work activity
-			// matches what the Hub already holds, cancel any pending transition
-			// and emit nothing.
-			if u.Activity == lastEmitted {
+			// Return-to-current cancellation: suppress only when both activity
+			// and toolName match what the Hub already holds so switching tools
+			// within executing (e.g. executing(A) -> thinking -> executing(B))
+			// still updates ToolName on the Hub.
+			if (emittedKey{activity: u.Activity, toolName: u.ToolName}) == lastEmitted {
 				stopTimer()
 				pending = nil
 				return
@@ -421,7 +493,7 @@ func (r *Relay) loop(ctx context.Context) {
 		r.mu.Lock()
 		stopCtx := r.stopCtx
 		r.mu.Unlock()
-		emit(stopCtx, r.cfg.FlushTimeout, u)
+		emit(stopCtx, r.cfg.FlushTimeout, u, true)
 	}
 
 	for {
@@ -442,7 +514,7 @@ func (r *Relay) loop(ctx context.Context) {
 			if pending != nil {
 				u := *pending
 				pending = nil
-				emit(ctx, r.cfg.PostTimeout, u)
+				emit(ctx, r.cfg.PostTimeout, u, true)
 			}
 		}
 	}

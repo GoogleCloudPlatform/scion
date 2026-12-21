@@ -103,7 +103,7 @@ func (h *HubHandler) sendStatus(ctx context.Context, update hub.StatusUpdate) er
 		return h.client.UpdateStatus(ctx, update)
 	}
 	if sockPath != "" {
-		statusrelay.SendCancel(sockPath, update.Activity)
+		statusrelay.SendCancelUpdate(sockPath, update)
 	}
 	return h.client.UpdateStatus(ctx, update)
 }

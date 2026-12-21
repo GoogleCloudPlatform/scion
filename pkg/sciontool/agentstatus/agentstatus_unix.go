@@ -44,16 +44,17 @@ func Run(definition Definition, message string) {
 		log.Error("Failed to log event: %v", err)
 	}
 
+	update := definition.HubUpdate(message)
 	home := os.Getenv("HOME")
 	if home == "" {
 		home = "/home/scion"
 	}
-	statusrelay.SendCancel(statusrelay.SocketPath(home), definition.Activity)
+	statusrelay.SendCancelUpdate(statusrelay.SocketPath(home), update)
 
 	if hubClient := hub.NewClient(); hubClient != nil && hubClient.IsConfigured() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := hubClient.UpdateStatus(ctx, definition.HubUpdate(message)); err != nil {
+		if err := hubClient.UpdateStatus(ctx, update); err != nil {
 			log.Error("Failed to report to Hub: %v", err)
 		}
 	}
