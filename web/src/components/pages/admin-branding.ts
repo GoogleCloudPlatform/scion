@@ -115,8 +115,13 @@ import './admin-branding-preview.js';
 import './admin-branding-palette.js';
 import '../shared/avatars/agent-avatar.js';
 import {
+  compileAvatarPackManifest,
+  ensureAvatarCatalogLoaded,
+  getCompiledAvatarPack,
   refreshAvatarCatalog,
+  type AvatarPackManifest,
   type AvatarPackStageResult,
+  type CompiledAvatarPack,
   type InstalledAvatarPack,
 } from '../shared/avatars/manifest.js';
 import type {
@@ -168,6 +173,56 @@ interface NormalizeAssetApiResponse {
   error?: { message?: string };
 }
 
+/**
+ * Assigns a varied, shuffled palette ID from `paletteIds` to each body in
+ * `bodyIds`. Repeats shuffled rounds so every palette is evenly represented and
+ * adjacent bodies never share the same palette when `paletteIds.length > 1`.
+ */
+export function assignVariedPackPalettes(
+  bodyIds: readonly string[],
+  paletteIds: readonly string[],
+  random: () => number = Math.random
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (bodyIds.length === 0 || paletteIds.length === 0) {
+    return result;
+  }
+  if (paletteIds.length === 1) {
+    const only = paletteIds[0];
+    for (const bodyId of bodyIds) {
+      result[bodyId] = only;
+    }
+    return result;
+  }
+
+  let round: string[] = [];
+  let roundIdx = 0;
+  let lastPalette = '';
+
+  const nextRound = (): string[] => {
+    const copy = [...paletteIds];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    if (lastPalette && copy[0] === lastPalette && copy.length > 1) {
+      [copy[0], copy[1]] = [copy[1], copy[0]];
+    }
+    return copy;
+  };
+
+  for (const bodyId of bodyIds) {
+    if (roundIdx >= round.length) {
+      round = nextRound();
+      roundIdx = 0;
+    }
+    const chosen = round[roundIdx++];
+    result[bodyId] = chosen;
+    lastPalette = chosen;
+  }
+  return result;
+}
+
 @customElement('scion-page-admin-branding')
 export class ScionPageAdminBranding extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
@@ -203,6 +258,15 @@ export class ScionPageAdminBranding extends LitElement {
   @state() private packBusy = false;
   @state() private packError: string | null = null;
   @state() private packMessage: string | null = null;
+
+  @state() private previewPack: InstalledAvatarPack | null = null;
+  @state() private previewPackCompiled: CompiledAvatarPack | null = null;
+  @state() private previewPackManifest: AvatarPackManifest | null = null;
+  @state() private previewPackLoading = false;
+  @state() private previewPackError: string | null = null;
+  @state() private previewPackFinishes: Record<string, string> = {};
+
+  private previewPackRequestSeq = 0;
 
   private brandingRevision: number | null = null;
   private sectionKoanfPathsPromise: Promise<Record<string, string[]> | undefined> | null = null;
@@ -1388,6 +1452,97 @@ export class ScionPageAdminBranding extends LitElement {
       font-size: 0.75rem;
       color: var(--scion-text-secondary);
     }
+
+    .avatar-pack-preview-dialog {
+      --width: min(46rem, 92vw);
+    }
+
+    .avatar-pack-sheet-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin-bottom: 0.75rem;
+    }
+
+    .avatar-pack-sheet-description {
+      margin: 0 0 0.875rem 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-secondary);
+    }
+
+    .avatar-pack-sheet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+      gap: 0.75rem;
+      max-height: 60vh;
+      overflow-y: auto;
+      padding: 0.25rem;
+    }
+
+    .avatar-pack-sheet-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.625rem 0.5rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      text-align: center;
+    }
+
+    .avatar-pack-sheet-name {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      line-height: 1.25;
+      word-break: break-word;
+    }
+
+    .avatar-pack-sheet-palette {
+      font-size: 0.6875rem;
+      color: var(--scion-text-muted);
+      line-height: 1.2;
+    }
+
+    .avatar-pack-sheet-status {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.625rem;
+      padding: 2.5rem 1rem;
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+    }
+
+    .avatar-pack-sheet-empty {
+      padding: 2rem 1rem;
+      text-align: center;
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+    }
+
+    .avatar-pack-sheet-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      width: 100%;
+      flex-wrap: wrap;
+    }
+
+    .avatar-pack-sheet-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-left: auto;
+    }
   `;
 
   // --- Lifecycle ---
@@ -1511,6 +1666,100 @@ export class ScionPageAdminBranding extends LitElement {
     this.packImportJson = await file.text();
     input.value = '';
     await this.handleStageAvatarPack();
+  }
+
+  private async handleOpenPackPreview(pack: InstalledAvatarPack): Promise<void> {
+    const seq = ++this.previewPackRequestSeq;
+    this.previewPack = pack;
+    this.previewPackCompiled = null;
+    this.previewPackManifest = null;
+    this.previewPackError = null;
+    this.previewPackFinishes = {};
+
+    if (!pack.manifest && pack.bodies.length === 0) {
+      this.previewPackLoading = false;
+      return;
+    }
+
+    if (pack.manifest) {
+      const compiled = compileAvatarPackManifest(pack.manifest, pack.builtin);
+      if (compiled) {
+        this.previewPackCompiled = compiled;
+        this.previewPackManifest = pack.manifest;
+        this.previewPackFinishes = assignVariedPackPalettes(compiled.bodyIds, compiled.paletteIds);
+        this.previewPackLoading = false;
+        return;
+      }
+    }
+
+    const cached = getCompiledAvatarPack(pack.packId, pack.contentVersion);
+    if (cached && cached.contentVersion === pack.contentVersion) {
+      this.previewPackCompiled = cached;
+      this.previewPackFinishes = assignVariedPackPalettes(cached.bodyIds, cached.paletteIds);
+      this.previewPackLoading = false;
+      return;
+    }
+
+    this.previewPackLoading = true;
+    try {
+      await ensureAvatarCatalogLoaded();
+      if (seq !== this.previewPackRequestSeq) return;
+
+      const hydrated = getCompiledAvatarPack(pack.packId, pack.contentVersion);
+      if (hydrated && hydrated.contentVersion === pack.contentVersion) {
+        this.previewPackCompiled = hydrated;
+        this.previewPackFinishes = assignVariedPackPalettes(hydrated.bodyIds, hydrated.paletteIds);
+        return;
+      }
+
+      const res = await apiFetch(
+        `/api/v1/avatars/packs/${encodeURIComponent(pack.packId)}/export?version=${encodeURIComponent(pack.contentVersion)}`
+      );
+      if (seq !== this.previewPackRequestSeq) return;
+      if (!res.ok) {
+        this.previewPackError = await extractApiError(res, 'Failed to load avatar pack preview');
+        return;
+      }
+      const manifest = (await res.json()) as AvatarPackManifest;
+      if (seq !== this.previewPackRequestSeq) return;
+      if (!Array.isArray(manifest.bodies) || manifest.bodies.length === 0) {
+        return;
+      }
+      const compiled = compileAvatarPackManifest(manifest, pack.builtin);
+      if (!compiled) {
+        this.previewPackError = 'Avatar pack manifest could not be rendered.';
+        return;
+      }
+      this.previewPackCompiled = compiled;
+      this.previewPackManifest = manifest;
+      this.previewPackFinishes = assignVariedPackPalettes(compiled.bodyIds, compiled.paletteIds);
+    } catch {
+      if (seq === this.previewPackRequestSeq) {
+        this.previewPackError = 'Failed to load avatar pack preview.';
+      }
+    } finally {
+      if (seq === this.previewPackRequestSeq) {
+        this.previewPackLoading = false;
+      }
+    }
+  }
+
+  private handleShufflePackPreviewColors(): void {
+    const compiled = this.previewPackCompiled;
+    if (!compiled || compiled.bodyIds.length === 0 || compiled.paletteIds.length <= 1) {
+      return;
+    }
+    this.previewPackFinishes = assignVariedPackPalettes(compiled.bodyIds, compiled.paletteIds);
+  }
+
+  private handleClosePackPreview(): void {
+    this.previewPackRequestSeq++;
+    this.previewPack = null;
+    this.previewPackCompiled = null;
+    this.previewPackManifest = null;
+    this.previewPackLoading = false;
+    this.previewPackError = null;
+    this.previewPackFinishes = {};
   }
 
   private async loadPermissions(): Promise<void> {
@@ -3249,6 +3498,130 @@ export class ScionPageAdminBranding extends LitElement {
           </sl-button>
         </div>
       </sl-dialog>
+
+      ${this.renderAvatarPackPreviewDialog()}
+    `;
+  }
+
+  private renderAvatarPackPreviewDialog(): TemplateResult {
+    const pack = this.previewPack;
+    const compiled = this.previewPackCompiled;
+    const bodyIds = compiled?.bodyIds ?? [];
+    const paletteIds = compiled?.paletteIds ?? [];
+    const canShuffle = !this.previewPackLoading && bodyIds.length > 0 && paletteIds.length > 1;
+
+    return html`
+      <sl-dialog
+        class="avatar-pack-preview-dialog"
+        data-avatar-pack-preview-dialog
+        label=${pack ? `${pack.displayName} — Avatar Pack Preview` : 'Avatar Pack Preview'}
+        ?open=${pack !== null}
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.handleClosePackPreview();
+        }}
+        @sl-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.handleClosePackPreview();
+        }}
+      >
+        ${pack
+          ? html`
+              <div class="avatar-pack-sheet-meta">
+                <span class="mode-pill">${pack.packId}@${pack.contentVersion}</span>
+                ${pack.builtin
+                  ? html`<span class="mode-pill">Built-in</span>`
+                  : html`<span class="mode-pill">${pack.kind}</span>`}
+                <span>
+                  ${compiled ? bodyIds.length : pack.bodies.length} bodies ×
+                  ${compiled ? paletteIds.length : pack.palettes.length} palettes
+                  ${pack.author ? ` · ${pack.author}` : ''}
+                  ${pack.license ? ` · ${pack.license}` : ''}
+                </span>
+              </div>
+              ${pack.description
+                ? html`<p class="avatar-pack-sheet-description">${pack.description}</p>`
+                : nothing}
+              ${this.previewPackLoading
+                ? html`
+                    <div class="avatar-pack-sheet-status" data-preview-pack-loading>
+                      <sl-spinner></sl-spinner>
+                      <span>Loading pack preview…</span>
+                    </div>
+                  `
+                : this.previewPackError
+                  ? html`
+                      <div class="status-message error" role="alert" data-preview-pack-error>
+                        ${this.previewPackError}
+                      </div>
+                    `
+                  : bodyIds.length === 0
+                    ? html`
+                        <div class="avatar-pack-sheet-empty" data-preview-pack-empty>
+                          This pack does not define any avatar bodies to preview.
+                        </div>
+                      `
+                    : html`
+                        <div class="avatar-pack-sheet-grid" data-testid="avatar-pack-sheet-grid">
+                          ${bodyIds.map((bodyId) => {
+                            const bodyDef = compiled!.bodies[bodyId];
+                            const finishId =
+                              this.previewPackFinishes[bodyId] || bodyDef?.defaultFinish || '';
+                            const paletteLabel = compiled!.palettes[finishId]?.label || finishId;
+                            return html`
+                              <div class="avatar-pack-sheet-card" data-preview-body=${bodyId}>
+                                <scion-agent-avatar
+                                  family=${compiled!.packId}
+                                  version=${compiled!.contentVersion}
+                                  body=${bodyId}
+                                  finish=${finishId}
+                                  .manifest=${this.previewPackManifest}
+                                  placement="hero"
+                                  variant="shaded"
+                                  size="68"
+                                  state="static"
+                                ></scion-agent-avatar>
+                                <span class="avatar-pack-sheet-name">
+                                  ${bodyDef?.name || bodyId}
+                                </span>
+                                ${paletteLabel
+                                  ? html`<span class="avatar-pack-sheet-palette">
+                                      ${paletteLabel}
+                                    </span>`
+                                  : nothing}
+                              </div>
+                            `;
+                          })}
+                        </div>
+                      `}
+            `
+          : nothing}
+        <div class="avatar-pack-sheet-footer" slot="footer">
+          ${canShuffle
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="default"
+                  data-shuffle-pack-preview-btn
+                  @click=${() => this.handleShufflePackPreviewColors()}
+                >
+                  <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
+                  Shuffle colors
+                </sl-button>
+              `
+            : nothing}
+          <div class="avatar-pack-sheet-footer-actions">
+            <sl-button
+              size="small"
+              variant="primary"
+              data-close-pack-preview-btn
+              @click=${() => this.handleClosePackPreview()}
+            >
+              Close
+            </sl-button>
+          </div>
+        </div>
+      </sl-dialog>
     `;
   }
 
@@ -3258,7 +3631,7 @@ export class ScionPageAdminBranding extends LitElement {
 
     return html`
       <div class="avatar-packs-panel" data-testid="portable-avatar-packs">
-        <h3 class="avatar-packs-heading">Installed Portable Avatar Packs</h3>
+        <h3 class="avatar-packs-heading">Installed Avatar Packs</h3>
 
         ${this.packMessage
           ? html`<div class="status-message success" role="status">${this.packMessage}</div>`
@@ -3286,6 +3659,15 @@ export class ScionPageAdminBranding extends LitElement {
                   </span>
                 </div>
                 <div class="avatar-pack-actions">
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    data-preview-pack-btn
+                    @click=${() => void this.handleOpenPackPreview(pack)}
+                  >
+                    <sl-icon slot="prefix" name="eye"></sl-icon>
+                    Preview
+                  </sl-button>
                   <sl-button
                     size="small"
                     variant="default"
@@ -3321,7 +3703,7 @@ export class ScionPageAdminBranding extends LitElement {
               <div class="avatar-pack-import" data-testid="avatar-pack-import">
                 <div class="field-label-row">
                   <span class="field-label-text"
-                    >Import Portable Pack (Stage → Preview → Install)</span
+                    >Import Avatar Pack (Stage → Preview → Install)</span
                   >
                   <label>
                     <input
