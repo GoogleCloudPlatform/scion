@@ -280,6 +280,9 @@ type Session struct {
 
 	outboundMessages []Message
 	outboundFrames   []AudioFrame
+	// outboundOrder records the emit order of outboundMessages and
+	// outboundFrames: true marks a binary frame, false a control message.
+	outboundOrder    []bool
 	pendingReplyAcks []ReplyAckEvent
 	timeline         []TimelineEvent
 	outboundHookID   uint64
@@ -398,7 +401,8 @@ func (s *Session) OutboundFrames() []AudioFrame {
 }
 
 // DrainOutbound atomically removes and returns all queued outbound control
-// messages and binary audio frames.
+// messages and binary audio frames. It discards their relative emit order; use
+// DrainOutboundOrdered for wire writes.
 func (s *Session) DrainOutbound() ([]Message, []AudioFrame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -406,7 +410,39 @@ func (s *Session) DrainOutbound() ([]Message, []AudioFrame) {
 	frames := s.outboundFrames
 	s.outboundMessages = nil
 	s.outboundFrames = nil
+	s.outboundOrder = nil
 	return msgs, frames
+}
+
+// OutboundItem is one queued outbound wire item: a control message (Frame is
+// nil) or a binary audio frame (Frame is non-nil).
+type OutboundItem struct {
+	Message Message
+	Frame   *AudioFrame
+}
+
+// DrainOutboundOrdered atomically removes all queued outbound items and
+// returns them in the order the session emitted them, so control messages and
+// binary frames stay interleaved exactly as produced.
+func (s *Session) DrainOutboundOrdered() []OutboundItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := make([]OutboundItem, 0, len(s.outboundOrder))
+	mi, fi := 0, 0
+	for _, isFrame := range s.outboundOrder {
+		if isFrame {
+			f := s.outboundFrames[fi]
+			fi++
+			items = append(items, OutboundItem{Frame: &f})
+		} else {
+			items = append(items, OutboundItem{Message: s.outboundMessages[mi]})
+			mi++
+		}
+	}
+	s.outboundMessages = nil
+	s.outboundFrames = nil
+	s.outboundOrder = nil
+	return items
 }
 
 // SetOnOutboundReady registers an optional callback invoked with s.mu released
@@ -2218,6 +2254,7 @@ func (s *Session) emitMessageLocked(msg Message) error {
 		return fmt.Errorf("invalid %s message: %w", msg.MessageType(), err)
 	}
 	s.outboundMessages = append(s.outboundMessages, msg)
+	s.outboundOrder = append(s.outboundOrder, false)
 	return nil
 }
 
@@ -2226,6 +2263,7 @@ func (s *Session) emitFrameLocked(frame AudioFrame) error {
 		return fmt.Errorf("invalid binary frame: %w", err)
 	}
 	s.outboundFrames = append(s.outboundFrames, frame)
+	s.outboundOrder = append(s.outboundOrder, true)
 	return nil
 }
 

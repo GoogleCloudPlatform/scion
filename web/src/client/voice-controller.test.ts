@@ -1941,5 +1941,133 @@ describe('VoiceController', () => {
       h.audio.underrunListener?.();
       expect(h.controller.midSpeechUnderrunCount).toBe(0);
     });
+
+    describe('cue followed by reply (generation transition)', () => {
+      async function connectCueHarness() {
+        const h = createHarness();
+        const p = h.controller.connect();
+        await vi.waitFor(() => expect(h.sockets).toHaveLength(1));
+        h.sockets[0].completeHandshake(1, 'vs_cue');
+        await p;
+        const send = (obj: Record<string, unknown>) =>
+          h.sockets[0].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+        const start = (id: string, generation: number, kind: string) =>
+          send({
+            type: 'playback.start',
+            playback_id: id,
+            stream_id: 1,
+            generation,
+            message_ids: ['m_' + id],
+            kind,
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          });
+        const frame = (generation: number, sequence: number) =>
+          h.sockets[0].receive(
+            encodeAudioFrame({
+              version: 1,
+              kind: FrameKind.Playback,
+              flags: 0,
+              streamId: 1,
+              epoch: 1,
+              generation,
+              sequence,
+              payload: new Uint8Array(960),
+            })
+          );
+        const end = (id: string, generation: number, reason = 'generated') =>
+          send({
+            type: 'playback.end',
+            playback_id: id,
+            generation,
+            reason,
+            last_sent_seq: 0,
+          });
+        return { ...h, start, frame, end };
+      }
+
+      it('keeps an ended cue draining when the reply playback.start lands before the worklet consumed it', async () => {
+        const { audio, start, frame, end } = await connectCueHarness();
+        start('pb_cue', 1, 'cue');
+        frame(1, 0);
+        end('pb_cue', 1);
+        start('pb_reply', 2, 'reply');
+        frame(2, 0);
+        expect(audio.enqueuedFrames).toEqual([
+          { generation: 1, seq: 0 },
+          { generation: 2, seq: 0 },
+        ]);
+        expect(audio.flushedMinGenerations).toEqual([1]);
+      });
+
+      it('still flushes when a non-cue playback is superseded by a higher generation', async () => {
+        const { audio, start, frame } = await connectCueHarness();
+        start('pb_a', 1, 'reply');
+        frame(1, 0);
+        start('pb_b', 2, 'reply');
+        expect(audio.flushedMinGenerations).toEqual([1, 2]);
+      });
+
+      it('still flushes when a cue was interrupted instead of ending normally', async () => {
+        const { audio, start, end } = await connectCueHarness();
+        start('pb_cue', 1, 'cue');
+        end('pb_cue', 1, 'interrupted');
+        const afterEnd = audio.flushedMinGenerations.length;
+        start('pb_reply', 2, 'reply');
+        expect(audio.flushedMinGenerations.length).toBeGreaterThan(afterEnd);
+      });
+
+      it('drops a genuinely stale frame after the reply start', async () => {
+        const { audio, start, frame, end } = await connectCueHarness();
+        start('pb_cue', 1, 'cue');
+        end('pb_cue', 1);
+        start('pb_reply', 2, 'reply');
+        frame(1, 0);
+        expect(audio.enqueuedFrames).toEqual([]);
+      });
+
+      it('does not count the cue-to-reply transition as a mid-speech underrun', async () => {
+        const { controller, audio, start, frame, end } = await connectCueHarness();
+        start('pb_cue', 1, 'cue');
+        frame(1, 0);
+        end('pb_cue', 1);
+        audio.renderedCallback?.(1, 0);
+        start('pb_reply', 2, 'reply');
+        audio.underrunListener?.(1);
+        expect(controller.midSpeechUnderrunCount).toBe(0);
+        expect(controller.getState().midSpeechUnderruns).toBe(0);
+      });
+
+      it('delayed audio init: cue frame enqueued before init completes is not flushed by the reply start', async () => {
+        const { audio, start, frame, end } = await connectCueHarness();
+        // Engine whose context is still initialising: frames resolve later.
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((r) => (release = r));
+        const orig = audio.enqueuePlaybackFrame.bind(audio);
+        audio.enqueuePlaybackFrame = async (...args: Parameters<typeof orig>) => {
+          await gate;
+          return orig(...args);
+        };
+        start('pb_cue', 1, 'cue');
+        frame(1, 0);
+        end('pb_cue', 1);
+        start('pb_reply', 2, 'reply');
+        frame(2, 0);
+        expect(audio.flushedMinGenerations).toEqual([1]);
+        release();
+        await vi.waitFor(() => expect(audio.enqueuedFrames).toHaveLength(2));
+        expect(audio.enqueuedFrames.map((f) => f.generation)).toEqual([1, 2]);
+      });
+
+      it('immediate interruption still flushes after a cue', async () => {
+        const { audio, start, end } = await connectCueHarness();
+        start('pb_cue', 1, 'cue');
+        end('pb_cue', 1);
+        start('pb_reply', 2, 'reply');
+        end('pb_reply', 2, 'interrupted');
+        expect(audio.flushedMinGenerations).toEqual([1, 3]);
+      });
+    });
   });
 });

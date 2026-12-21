@@ -56,6 +56,11 @@ class StubAudioEngine implements VoiceAudioEngine {
   ): Promise<VoiceAudioCaptureSession> {
     return Promise.resolve({ stop: () => this.stopMediaStream(stream) });
   }
+  underrunListener: ((generation?: number) => void) | null = null;
+  setUnderrunListener(listener: ((generation?: number) => void) | null): void {
+    this.underrunListener = listener;
+  }
+
   enqueuePlaybackFrame(): Promise<void> {
     return Promise.resolve();
   }
@@ -239,6 +244,39 @@ describe('<scion-page-voice>', () => {
     expect(banner).not.toBeNull();
     expect(banner!.querySelector('button')).toBeNull();
     expect(banner!.textContent).not.toMatch(/press reconnect/i);
+  });
+
+  it('exposes a content-free mid-speech underrun readback on the page root and window', async () => {
+    const { el, controller, audio, sockets } = await mountPage();
+    const root = () => el.shadowRoot!.querySelector('.voice-layout')!;
+    expect(root().getAttribute('data-mid-speech-underruns')).toBe('0');
+    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 0 });
+
+    void controller.connect();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    await vi.waitFor(() => expect(controller.getState().connectionState).toBe('connected'));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_stat',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      })
+    );
+    audio.underrunListener?.(1);
+    await el.updateComplete;
+    expect(root().getAttribute('data-mid-speech-underruns')).toBe('1');
+    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 1 });
+
+    el.remove();
+    expect(window.__scionVoiceStats).toBeUndefined();
   });
 
   it('unmounting <scion-page-voice> preserves active toggle-talk capture and pending reply cards', async () => {
