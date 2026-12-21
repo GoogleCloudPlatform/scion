@@ -1015,12 +1015,18 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			return nil
 		}
 		if err != nil {
+			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrUnexpectedToolCall) {
+				return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageReceiptResponse, err)
+			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider failed to generate receipt response", true, reqID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err}
 		}
 		if strings.TrimSpace(spoken.Text) == "" {
-			err := fmt.Errorf("%w: provider returned empty spoken receipt text", ErrInvalidProviderResponse)
+			err := fmt.Errorf("%w: %w: provider returned empty spoken receipt text", ErrInvalidProviderResponse, ErrEmptyReceiptResponse)
+			if rec.Outcome == ToolOutcomeAccepted {
+				return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageReceiptResponse, err)
+			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider returned an empty receipt response", true, reqID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err}
@@ -1036,6 +1042,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 				if errors.Is(err, errPlaybackSuperseded) {
 					s.mu.Unlock()
 					return nil
+				}
+				if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
+					return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageSpeechSynthesis, err)
 				}
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 				s.mu.Unlock()
@@ -2042,6 +2051,38 @@ func (s *Session) emitPendingCardsLocked() {
 			s.emitReplyCardLocked(rec)
 		}
 	}
+}
+
+// ReceiptFallbackCaption is the fixed, Hub-authored caption shown when an
+// accepted receipt cannot be spoken. It never contains provider text.
+const ReceiptFallbackCaption = "Message sent. Spoken confirmation unavailable."
+
+// finishReceiptFallbackLocked recovers an accepted receipt whose spoken
+// confirmation is unavailable: it emits the authoritative caption and, only
+// when output is idle, one local success cue. It emits no provider_error frame
+// and never retries dispatch. The returned error is marked Handled so the Hub
+// can still log the sanitized trigger. s.mu is held on entry and released
+// before return.
+func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID string, stage ErrorStage, cause error) error {
+	if s.inFlightReceiptRequest == reqID {
+		s.inFlightReceiptRequest = ""
+	}
+	s.nextCaptionSeq++
+	_ = s.emitMessageLocked(CaptionUpdateMessage{
+		V:       ProtocolVersion,
+		Type:    TypeCaptionUpdate,
+		Epoch:   s.epoch,
+		Speaker: CaptionSpeakerAssistant,
+		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
+		Seq:     s.nextCaptionSeq,
+		Text:    ReceiptFallbackCaption,
+		Final:   true,
+	})
+	if s.canEmitAudioLocked() && s.activePlayback == nil {
+		_ = s.emitCueLocked(ctx, "receipt_cue_"+reqID)
+	}
+	s.mu.Unlock()
+	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }
 
 func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {

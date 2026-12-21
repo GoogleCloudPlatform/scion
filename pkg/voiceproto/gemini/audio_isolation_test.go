@@ -349,8 +349,8 @@ func TestConfig_TLSEnforcementAndBounds(t *testing.T) {
 		if _, ok := a.takeCachedAudio(key); !ok {
 			t.Fatalf("expected cached audio for %s", key)
 		}
-		a.markMissingAudio(key)
-		if !a.takeMissingAudio(key) {
+		a.markMissingAudio(key, ErrReceiptAudioMissing)
+		if _, ok := a.takeMissingAudio(key); !ok {
 			t.Fatalf("expected missing audio marker for %s", key)
 		}
 	}

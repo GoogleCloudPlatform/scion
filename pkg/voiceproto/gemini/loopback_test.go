@@ -1584,30 +1584,56 @@ func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) 
 		})
 
 		err = runCommittedTurnErr(t, sess, epoch, "utt_to", "req_to", "Ask build-agent status", 1)
-		if !errors.Is(err, ErrSpeechUnavailable) {
-			t.Fatalf("expected ErrSpeechUnavailable on text-only receipt, got %v", err)
-		}
+		assertHandledReceiptFallback(t, sess, err, ErrReceiptAudioMissing, ErrReceiptInvariantSuppressed)
 		if len(disp.SentDMs()) != 1 {
 			t.Fatalf("expected 1 persisted DM, got %d", len(disp.SentDMs()))
 		}
-		if len(sess.OutboundFrames()) != 0 {
-			t.Fatalf("must not emit synthetic counter frames when provider audio missing, got %d", len(sess.OutboundFrames()))
-		}
-		var sawAcceptedTool, sawRecoverableErr bool
-		for _, m := range sess.OutboundMessages() {
-			switch msg := m.(type) {
-			case voiceproto.ToolResultMessage:
-				if msg.Outcome == voiceproto.ToolOutcomeAccepted && msg.MessageID != "" {
-					sawAcceptedTool = true
-				}
-			case voiceproto.SessionErrorMessage:
-				if msg.Recoverable {
-					sawRecoverableErr = true
-				}
+	})
+
+	t.Run("invariant_suppressed_accepted_receipt_falls_back", func(t *testing.T) {
+		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+			if _, ok := raw["clientContent"]; ok {
+				_ = conn.WriteJSON(map[string]any{
+					"toolCall": map[string]any{
+						"functionCalls": []map[string]any{
+							{
+								"id":   "gem_call_supp_01",
+								"name": sendAgentMessageToolName,
+								"args": map[string]any{
+									"target_hint":  "build-agent",
+									"project_hint": "red",
+									"body":         "Status?",
+								},
+							},
+						},
+					},
+				})
+				return
 			}
+			if _, ok := raw["toolResponse"]; ok {
+				// Paraphrased text with PCM: provider audio must be discarded.
+				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xBAD00003, voiceproto.DefaultAudioFormat(), 2), "Okay, I told them.", true))
+			}
+		})
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      ms.wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
 		}
-		if !sawAcceptedTool || !sawRecoverableErr {
-			t.Fatalf("expected visible accepted tool.result (%v) and recoverable error (%v)", sawAcceptedTool, sawRecoverableErr)
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		sess, disp, epoch := newTestSession(t, adapter, []voiceproto.DirectoryAgent{
+			{AgentID: "build-agent", Project: "red", Role: "build", Allowed: true},
+		})
+		err = runCommittedTurnErr(t, sess, epoch, "utt_sp", "req_sp", "Ask build-agent status", 1)
+		assertHandledReceiptFallback(t, sess, err, ErrReceiptInvariantSuppressed, ErrReceiptAudioMissing)
+		if len(disp.SentDMs()) != 1 {
+			t.Fatalf("expected 1 persisted DM, got %d", len(disp.SentDMs()))
+		}
+		if got := adapter.Stats().InvariantOverrides; got != 1 {
+			t.Fatalf("InvariantOverrides = %d, want 1", got)
 		}
 	})
 
@@ -1833,5 +1859,37 @@ func TestAdapter_TurnBoundary_MissedReceiptResetsBeforeNextPlan(t *testing.T) {
 	}
 	if plan2.ToolCall == nil || plan2.ToolCall.ProviderToolCallID != "gem_call_missed_2" || plan2.ToolCall.TargetHint != "build-blue" {
 		t.Fatalf("expected second turn tool call after missed receipt, got %+v", plan2)
+	}
+}
+
+// assertHandledReceiptFallback checks an accepted receipt whose speech was
+// unavailable: handled stage error carrying want (and not other), the fixed
+// caption, exactly one local cue frame, no provider_error, no provider PCM.
+func assertHandledReceiptFallback(t *testing.T, sess *voiceproto.Session, err, want, other error) {
+	t.Helper()
+	var stageErr *voiceproto.ProviderStageError
+	if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != voiceproto.ErrorStageSpeechSynthesis {
+		t.Fatalf("err = %v, want handled speech_synthesis stage error", err)
+	}
+	if !errors.Is(err, want) || errors.Is(err, other) || !errors.Is(err, ErrSpeechUnavailable) {
+		t.Fatalf("err = %v, want chain with %v (and ErrSpeechUnavailable) but not %v", err, want, other)
+	}
+	frames := sess.OutboundFrames()
+	if len(frames) != 1 || frames[0].Flags&voiceproto.FrameFlagCue == 0 {
+		t.Fatalf("frames = %d, want exactly one local cue frame", len(frames))
+	}
+	var sawAccepted, sawCaption bool
+	for _, m := range sess.OutboundMessages() {
+		switch msg := m.(type) {
+		case voiceproto.ToolResultMessage:
+			sawAccepted = sawAccepted || (msg.Outcome == voiceproto.ToolOutcomeAccepted && msg.MessageID != "")
+		case voiceproto.CaptionUpdateMessage:
+			sawCaption = sawCaption || msg.Text == voiceproto.ReceiptFallbackCaption
+		case voiceproto.SessionErrorMessage:
+			t.Fatalf("unexpected session.error %+v for handled fallback", msg)
+		}
+	}
+	if !sawAccepted || !sawCaption {
+		t.Fatalf("accepted tool.result=%v fallback caption=%v, want both", sawAccepted, sawCaption)
 	}
 }
