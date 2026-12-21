@@ -914,24 +914,35 @@ func resolveChatSourceEnablePlan(compiled *hubclient.CompiledTriggerPreset, fiel
 	}
 }
 
-func isAutoReactInstanceHintCode(code string) bool {
+func isAutoReactCompileFieldHintCode(code string) bool {
 	switch code {
-	case "binding_required", "binding_conflict", "unknown_instance":
+	case "binding_required", "binding_conflict":
 		return true
 	default:
 		return false
 	}
 }
 
+func isAutoReactCreateBindingHintError(apiErr *apiclient.APIError) bool {
+	if apiErr == nil || apiErr.Code != "invalid_rule" || len(apiErr.Details) == 0 {
+		return false
+	}
+	return triggerDetailString(apiErr.Details, "category") == "binding" &&
+		triggerDetailString(apiErr.Details, "dialect") == triggerDialectSystemOne
+}
+
 func maybeAddAutoReactInstanceHint(err error) error {
 	if err == nil {
 		return nil
+	}
+	if strings.Contains(err.Error(), chatAutoReactDiscoveryHint) {
+		return err
 	}
 	var apiErr *apiclient.APIError
 	if !errors.As(err, &apiErr) || apiErr == nil {
 		return err
 	}
-	matched := isAutoReactInstanceHintCode(apiErr.Code)
+	matched := isAutoReactCreateBindingHintError(apiErr)
 	if !matched && len(apiErr.Details) > 0 {
 		if rawFields, ok := apiErr.Details["fields"].([]any); ok {
 			for _, raw := range rawFields {
@@ -939,7 +950,7 @@ func maybeAddAutoReactInstanceHint(err error) error {
 				if !isMap {
 					continue
 				}
-				if isAutoReactInstanceHintCode(triggerDetailString(m, "code")) {
+				if isAutoReactCompileFieldHintCode(triggerDetailString(m, "code")) {
 					matched = true
 					break
 				}

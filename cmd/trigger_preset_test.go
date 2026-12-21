@@ -1532,7 +1532,7 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 			assert.Contains(t, err.Error(), "scion admin system-one instance list")
 		})
 
-		t.Run("create_unknown_instance_code_includes_discovery_hint", func(t *testing.T) {
+		t.Run("create_invalid_rule_system_one_binding_includes_discovery_hint", func(t *testing.T) {
 			resetTriggerPresetFlags(t)
 			t.Setenv("SCION_CLI_MODE", "human")
 
@@ -1551,11 +1551,27 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 					require.NoError(t, err)
 					_ = json.NewEncoder(w).Encode(compiled)
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
-					w.WriteHeader(http.StatusUnprocessableEntity)
+					w.WriteHeader(http.StatusBadRequest)
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"error": map[string]any{
-							"code":    "unknown_instance",
-							"message": "System One instance \"nope\" does not exist",
+							"code":    "invalid_rule",
+							"message": "invalid system_one rule [element 1]: instance \"nope\" is not found or disabled",
+							"details": map[string]any{
+								"field":    "match",
+								"element":  1,
+								"kind":     "system_one",
+								"category": "binding",
+								"dialect":  "system_one",
+								"message":  "instance \"nope\" is not found or disabled",
+								"elements": []map[string]any{
+									{
+										"element":  1,
+										"category": "binding",
+										"dialect":  "system_one",
+										"message":  "instance \"nope\" is not found or disabled",
+									},
+								},
+							},
 						},
 					})
 				default:
@@ -1837,21 +1853,8 @@ func TestTriggerPresetCLI_ActionDerivationGuards(t *testing.T) {
 }
 
 func TestMaybeAddAutoReactInstanceHint_CodeKeyed(t *testing.T) {
-	allowedCodes := []string{"binding_required", "binding_conflict", "unknown_instance"}
-
-	for _, code := range allowedCodes {
-		t.Run("top_level_code_"+code, func(t *testing.T) {
-			apiErr := &apiclient.APIError{
-				StatusCode: http.StatusUnprocessableEntity,
-				Code:       code,
-				Message:    "opaque failure",
-			}
-			got := maybeAddAutoReactInstanceHint(fmt.Errorf("wrapped: %w", apiErr))
-			require.Error(t, got)
-			assert.Contains(t, got.Error(), chatAutoReactDiscoveryHint)
-		})
-
-		t.Run("field_detail_code_"+code, func(t *testing.T) {
+	for _, code := range []string{"binding_required", "binding_conflict"} {
+		t.Run("compile_field_detail_code_"+code, func(t *testing.T) {
 			apiErr := &apiclient.APIError{
 				StatusCode: http.StatusBadRequest,
 				Code:       "validation_error",
@@ -1872,6 +1875,53 @@ func TestMaybeAddAutoReactInstanceHint_CodeKeyed(t *testing.T) {
 		})
 	}
 
+	t.Run("create_invalid_rule_binding_system_one_fires", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "opaque create failure",
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		got := maybeAddAutoReactInstanceHint(fmt.Errorf("wrapped: %w", apiErr))
+		require.Error(t, got)
+		assert.Contains(t, got.Error(), chatAutoReactDiscoveryHint)
+	})
+
+	t.Run("idempotent_when_hint_already_present", func(t *testing.T) {
+		apiErr := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "opaque create failure",
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		first := maybeAddAutoReactInstanceHint(apiErr)
+		require.Error(t, first)
+		assert.Equal(t, 1, strings.Count(first.Error(), chatAutoReactDiscoveryHint))
+
+		second := maybeAddAutoReactInstanceHint(first)
+		assert.Equal(t, first, second)
+		assert.Equal(t, 1, strings.Count(second.Error(), chatAutoReactDiscoveryHint))
+
+		preHinted := &apiclient.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_rule",
+			Message:    "failure\n" + chatAutoReactDiscoveryHint,
+			Details: map[string]any{
+				"category": "binding",
+				"dialect":  "system_one",
+			},
+		}
+		gotPre := maybeAddAutoReactInstanceHint(preHinted)
+		assert.Equal(t, preHinted, gotPre)
+		assert.Equal(t, 1, strings.Count(gotPre.Error(), chatAutoReactDiscoveryHint))
+	})
+
 	t.Run("nil_returns_nil", func(t *testing.T) {
 		assert.NoError(t, maybeAddAutoReactInstanceHint(nil))
 	})
@@ -1883,17 +1933,124 @@ func TestMaybeAddAutoReactInstanceHint_CodeKeyed(t *testing.T) {
 		assert.NotContains(t, got.Error(), chatAutoReactDiscoveryHint)
 	})
 
-	t.Run("non_matching_api_code_with_instance_text_does_not_fire", func(t *testing.T) {
+	t.Run("non_matching_api_code_or_details_does_not_fire", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			err  *apiclient.APIError
 		}{
 			{
-				name: "invalid_rule_with_instance_text",
+				name: "unknown_instance_top_level_code_removed",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusUnprocessableEntity,
+					Code:       "unknown_instance",
+					Message:    "System One instance \"nope\" does not exist",
+				},
+			},
+			{
+				name: "unknown_instance_field_detail_code_removed",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "validation_error",
+					Message:    "preset field validation failed",
+					Details: map[string]any{
+						"fields": []any{
+							map[string]any{
+								"field":   "instance",
+								"code":    "unknown_instance",
+								"message": "unknown instance",
+							},
+						},
+					},
+				},
+			},
+			{
+				name: "invalid_rule_with_instance_text_and_no_details",
 				err: &apiclient.APIError{
 					StatusCode: http.StatusBadRequest,
 					Code:       "invalid_rule",
 					Message:    "unknown System One instance \"nope\" in pool",
+				},
+			},
+			{
+				name: "invalid_rule_different_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "syntax error",
+					Details: map[string]any{
+						"category": "syntax",
+						"dialect":  "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_missing_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "missing category",
+					Details: map[string]any{
+						"dialect": "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_different_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "cel binding failure",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  "cel",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_missing_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "binding failure without dialect",
+					Details: map[string]any{
+						"category": "binding",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_non_string_category",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "non-string category",
+					Details: map[string]any{
+						"category": 42,
+						"dialect":  "system_one",
+					},
+				},
+			},
+			{
+				name: "invalid_rule_non_string_dialect",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "invalid_rule",
+					Message:    "non-string dialect",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  []string{"system_one"},
+					},
+				},
+			},
+			{
+				name: "different_code_with_binding_and_system_one_details",
+				err: &apiclient.APIError{
+					StatusCode: http.StatusBadRequest,
+					Code:       "validation_error",
+					Message:    "wrong top-level code",
+					Details: map[string]any{
+						"category": "binding",
+						"dialect":  "system_one",
+					},
 				},
 			},
 			{
@@ -2012,11 +2169,19 @@ func TestTriggerPresetCLI_AutoReactHintNonAutoReactPresetSkipped(t *testing.T) {
 				require.NoError(t, err)
 				_ = json.NewEncoder(w).Encode(compiled)
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
-				w.WriteHeader(http.StatusUnprocessableEntity)
+				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"error": map[string]any{
-						"code":    "unknown_instance",
-						"message": "System One instance \"nope\" does not exist",
+						"code":    "invalid_rule",
+						"message": "invalid system_one rule [element 1]: instance \"nope\" is not found or disabled",
+						"details": map[string]any{
+							"field":    "match",
+							"element":  1,
+							"kind":     "system_one",
+							"category": "binding",
+							"dialect":  "system_one",
+							"message":  "instance \"nope\" is not found or disabled",
+						},
 					},
 				})
 			default:
