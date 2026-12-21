@@ -3437,13 +3437,27 @@ export class ScionPageAdminServerConfig extends LitElement {
     }
   };
 
+  private selectMainTab(tabId: string): void {
+    this.activeTab = tabId;
+    const group = this.shadowRoot?.querySelector('sl-tab-group[data-main-tabs]') as
+      | (HTMLElement & { show?: (panel: string) => void })
+      | null;
+    group?.show?.(tabId);
+  }
+
   /** @internal */
   handleAutoShutoffFlagChanged(): void {
     const nowEnabled = isFeatureEnabled(AUTO_SHUTOFF_FLAG);
     const turnedOn = !this.autoShutoffFlagEnabled && nowEnabled;
+    const turnedOff = this.autoShutoffFlagEnabled && !nowEnabled;
     this.autoShutoffFlagEnabled = nowEnabled;
     if (turnedOn) {
       void this.loadHubProjects();
+    } else if (turnedOff) {
+      this.hubAutoShutoffEnabled = this.loadedHubAutoShutoffEnabled;
+      this.hubAutoShutoffTime = this.loadedHubAutoShutoffTime;
+      this.hubAutoShutoffTimezone = this.loadedHubAutoShutoffTimezone;
+      this.hubAutoShutoffExemptProjects = [...this.loadedHubAutoShutoffExemptProjects];
     }
   }
 
@@ -4840,6 +4854,16 @@ export class ScionPageAdminServerConfig extends LitElement {
    * revalidate carried-forward values.
    */
   private addHubAutoShutoff(hub: Record<string, unknown>, ok: (key: string) => boolean): void {
+    if (!isFeatureEnabled(AUTO_SHUTOFF_FLAG)) {
+      if (
+        ok('server.hub.auto_shutoff_enabled') &&
+        this.loadedHubAutoShutoffEnabled &&
+        !this.hubAutoShutoffEnabled
+      ) {
+        hub.auto_shutoff_enabled = false;
+      }
+      return;
+    }
     if (
       ok('server.hub.auto_shutoff_enabled') &&
       this.hubAutoShutoffEnabled !== this.loadedHubAutoShutoffEnabled
@@ -6249,6 +6273,7 @@ export class ScionPageAdminServerConfig extends LitElement {
       ${meta.showMovedNotice ? this.renderMovedNotice() : nothing}
 
       <sl-tab-group
+        data-main-tabs
         @sl-tab-show=${(e: CustomEvent) => {
           // The nested Agent Defaults tab group's sl-tab-show bubbles here;
           // only this group's own events select a top-level tab
@@ -8259,11 +8284,55 @@ export class ScionPageAdminServerConfig extends LitElement {
     `;
   }
 
+  private async handleDisableStoredAutoShutoff(): Promise<void> {
+    if (this.saving || !this.loadedHubAutoShutoffEnabled) return;
+    this.saving = true;
+    this.clearSaveErrors();
+    try {
+      const payload: Record<string, unknown> = {
+        server: { hub: { auto_shutoff_enabled: false } },
+      };
+      if (this.settingsTier === 'db' && this.loadedRevisions['lifecycle'] !== undefined) {
+        payload.expected_revisions = { lifecycle: this.loadedRevisions['lifecycle'] };
+      }
+      const res = await apiFetch('/api/v1/admin/server-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        await this.handleSaveError(res);
+        return;
+      }
+      invalidatePublicSettings();
+      void getPublicSettings();
+      const result = (await res.json()) as {
+        reload?: ReloadResult;
+        ignored_keys?: string[];
+        warnings?: string[];
+      };
+      this.reloadResult = result.reload ?? null;
+      const ignoredKeys =
+        result.ignored_keys && result.ignored_keys.length > 0 ? result.ignored_keys : null;
+      await this.loadConfig();
+      this.successMessage = 'Settings saved successfully';
+      this.ignoredKeysNotice = ignoredKeys;
+      this.saveWarningsNotice =
+        result.warnings && result.warnings.length > 0 ? result.warnings : null;
+    } catch {
+      this.error = 'Failed to save settings';
+    } finally {
+      this.saving = false;
+    }
+  }
+
   private renderAutoShutoff(): ReturnType<typeof html> | typeof nothing {
     if (!isFeatureEnabled(AUTO_SHUTOFF_FLAG)) {
-      if (this.hubAutoShutoffEnabled !== true) {
+      if (this.loadedHubAutoShutoffEnabled !== true) {
         return nothing;
       }
+      const canOpenExperimentsTab = this.visibleTabs.some((t) => t.id === 'experiments');
+      const canDisable = this.readOnlyReason('server.hub.auto_shutoff_enabled') === null;
       return html`<div class="auto-shutoff" data-testid="auto-shutoff-mismatch">
         <label class="subsection-label">Automatic End-of-Day Shut-off</label>
         <sl-alert variant="warning" open data-auto-shutoff-mismatch>
@@ -8271,7 +8340,38 @@ export class ScionPageAdminServerConfig extends LitElement {
           <code>server.hub.auto_shutoff_enabled</code> is stored as <strong>true</strong>, but
           experiment <code>${AUTO_SHUTOFF_FLAG}</code> is off. Automatic end-of-day agent shut-off
           is not currently active. Enable the experiment on
-          <a href="/admin/experiments">Admin &gt; Experiments</a> to activate daily shut-off.
+          <strong>Admin &gt; Operations Settings &gt; Experiments</strong> to activate daily
+          shut-off, or disable the stored setting below.
+          ${canOpenExperimentsTab || canDisable
+            ? html`<div
+                class="auto-shutoff-mismatch-actions"
+                style="display:flex;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;"
+              >
+                ${canOpenExperimentsTab
+                  ? html`<sl-button
+                      size="small"
+                      variant="default"
+                      data-open-experiments-tab
+                      @click=${(): void => {
+                        this.selectMainTab('experiments');
+                      }}
+                      >Open Experiments tab</sl-button
+                    >`
+                  : nothing}
+                ${canDisable
+                  ? html`<sl-button
+                      size="small"
+                      variant="warning"
+                      data-disable-auto-shutoff
+                      ?loading=${this.saving}
+                      @click=${(): void => {
+                        void this.handleDisableStoredAutoShutoff();
+                      }}
+                      >Disable automatic shut-off</sl-button
+                    >`
+                  : nothing}
+              </div>`
+            : nothing}
         </sl-alert>
       </div>`;
     }
