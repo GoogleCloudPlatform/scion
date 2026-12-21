@@ -25,12 +25,14 @@ import (
 )
 
 type blockingProvider struct {
-	mu           sync.Mutex
-	planEntered  chan struct{}
-	planRelease  chan struct{}
-	planErr      error
-	planResult   ProviderPlan
-	capturedReqs []UtteranceRequest
+	mu             sync.Mutex
+	planEntered    chan struct{}
+	planRelease    chan struct{}
+	planErr        error
+	planResult     ProviderPlan
+	capturedReqs   []UtteranceRequest
+	receiptEntered chan struct{}
+	receiptRelease chan struct{}
 }
 
 func (p *blockingProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
@@ -61,7 +63,20 @@ func (p *blockingProvider) PlanUtterance(ctx context.Context, req UtteranceReque
 	return p.planResult, nil
 }
 
-func (p *blockingProvider) RespondToReceipt(_ context.Context, _ string, receipt ToolResultMessage) (SpokenResponse, error) {
+func (p *blockingProvider) RespondToReceipt(ctx context.Context, _ string, receipt ToolResultMessage) (SpokenResponse, error) {
+	if p.receiptEntered != nil {
+		select {
+		case p.receiptEntered <- struct{}{}:
+		default:
+		}
+	}
+	if p.receiptRelease != nil {
+		select {
+		case <-p.receiptRelease:
+		case <-ctx.Done():
+			return SpokenResponse{}, ctx.Err()
+		}
+	}
 	return SpokenResponse{Text: "Sent to " + receipt.Recipient + ".", FrameCount: 2}, nil
 }
 
@@ -341,5 +356,139 @@ func TestSession_UnlockedProviderIOAllowsConcurrentReplyAndCancel(t *testing.T) 
 		if m.MessageType() == TypePlaybackStart {
 			t.Fatalf("stale provider result unexpectedly emitted playback.start: %+v", m)
 		}
+	}
+}
+
+func TestSession_OnOutboundReadyFlushesToolResultBeforeRespondToReceipt(t *testing.T) {
+	ctx := context.Background()
+	prov := &blockingProvider{
+		planResult: ProviderPlan{
+			ToolCall: &ProviderToolCall{
+				ProviderToolCallID: "ptc_1",
+				RequestID:          "req_hook_1",
+				TargetHint:         "build-red",
+				ProjectHint:        "red",
+				Body:               "ping",
+			},
+		},
+		receiptEntered: make(chan struct{}, 1),
+		receiptRelease: make(chan struct{}),
+	}
+	disp := NewSimDispatcher(nil)
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:   "vs_outbound_hook",
+		IdleTimeout: 30 * time.Second,
+	})
+	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	var (
+		flushedMu     sync.Mutex
+		flushed       []Message
+		hook1Called   bool
+		hook2Notified = make(chan struct{}, 4)
+	)
+	unregister1 := sess.SetOnOutboundReady(func() {
+		flushedMu.Lock()
+		hook1Called = true
+		flushedMu.Unlock()
+	})
+	unregister2 := sess.SetOnOutboundReady(func() {
+		// Calling DrainOutbound inside the hook verifies s.mu is NOT held.
+		msgs, _ := sess.DrainOutbound()
+		flushedMu.Lock()
+		flushed = append(flushed, msgs...)
+		flushedMu.Unlock()
+		select {
+		case hook2Notified <- struct{}{}:
+		default:
+		}
+	})
+	defer unregister2()
+
+	// Unregistering the superseded hook must not clear the active hook.
+	unregister1()
+
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+		UtteranceID: "u_hook", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_hook_1", "tell build-red ping"); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- sess.HandleInputEnd(ctx, InputEndMessage{
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_hook", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+		})
+	}()
+
+	select {
+	case <-hook2Notified:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SetOnOutboundReady callback")
+	}
+	select {
+	case <-prov.receiptEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RespondToReceipt to start")
+	}
+
+	flushedMu.Lock()
+	if hook1Called {
+		flushedMu.Unlock()
+		t.Fatal("superseded hook1 should not have been called")
+	}
+	if len(flushed) != 1 || flushed[0].MessageType() != TypeToolResult {
+		flushedMu.Unlock()
+		t.Fatalf("expected exactly 1 tool.result drained before RespondToReceipt, got %+v", flushed)
+	}
+	flushedMu.Unlock()
+
+	close(prov.receiptRelease)
+	if err := <-doneCh; err != nil {
+		t.Fatalf("HandleInputEnd: %v", err)
+	}
+
+	// Remaining outbound after RespondToReceipt must contain playback messages
+	// and must NOT duplicate tool.result.
+	rest, _ := sess.DrainOutbound()
+	for _, m := range rest {
+		if m.MessageType() == TypeToolResult {
+			t.Fatalf("unexpected duplicate tool.result after RespondToReceipt: %+v", m)
+		}
+	}
+
+	// ReconcileUnknown also triggers the hook when connected and reconciled.
+	disp.ForceUnknown("req_reconcile_hook", &DispatchReceipt{
+		RequestID: "req_reconcile_hook",
+		Outcome:   ToolOutcomeAccepted,
+		MessageID: "msg_reconcile_hook",
+		Recipient: "build-red",
+		Project:   "red",
+	})
+	if _, err := disp.Dispatch(ctx, DispatchRequest{
+		RequestID: "req_reconcile_hook", TargetHint: "build-red", ProjectHint: "red", Body: "ping",
+	}); err != nil {
+		t.Fatalf("Dispatch(unknown): %v", err)
+	}
+	if _, err := sess.ReconcileUnknown(ctx, "req_reconcile_hook"); err != nil {
+		t.Fatalf("ReconcileUnknown: %v", err)
+	}
+	select {
+	case <-hook2Notified:
+	case <-time.After(time.Second):
+		t.Fatal("expected SetOnOutboundReady callback on ReconcileUnknown")
+	}
+	flushedMu.Lock()
+	defer flushedMu.Unlock()
+	if len(flushed) != 2 || flushed[1].MessageType() != TypeToolResult {
+		t.Fatalf("expected reconciled tool.result to be flushed by hook, got %+v", flushed)
 	}
 }
