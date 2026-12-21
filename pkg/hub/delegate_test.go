@@ -848,7 +848,6 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	assert.Empty(t, interAfterDismiss.CompletedReplies, "dismissed reply must stay hidden even after prior completion")
 
 	// Admin in view_as_member mode without project membership sees empty interactions.
-	viewAsMemberAdmin := NewAuthenticatedUserWithMode(alice.ID(), alice.Email(), alice.DisplayName(), "admin", "", SessionModeViewAsMember)
 	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBinding))
 	revokedListRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil)
 	require.Equal(t, http.StatusOK, revokedListRec.Code)
@@ -856,7 +855,14 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	require.NoError(t, json.Unmarshal(revokedListRec.Body.Bytes(), &revokedResp))
 	assert.Empty(t, revokedResp.Replies)
 
-	revokedInterRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", viewAsMemberAdmin, nil)
+	vamIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, store.UserRoleAdmin, string(ClientTypeWeb)).WithViewAsMember()
+	vamReq := httptest.NewRequest(http.MethodGet, "/api/v1/delegate/interactions", nil)
+	vamCtx := contextWithIdentity(vamReq.Context(), vamIdent)
+	vamCtx = contextWithCredentialContext(vamCtx, credentialContextForIdentity(vamIdent))
+	vamCtx = contextWithViewAsMember(vamCtx, alice.ID)
+	vamReq = vamReq.WithContext(vamCtx)
+	revokedInterRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(revokedInterRec, vamReq)
 	require.Equal(t, http.StatusOK, revokedInterRec.Code)
 	var revokedInterResp hubdelegate.ListInteractionsResponse
 	require.NoError(t, json.Unmarshal(revokedInterRec.Body.Bytes(), &revokedInterResp))
