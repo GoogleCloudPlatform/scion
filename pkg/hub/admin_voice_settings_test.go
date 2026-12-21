@@ -771,6 +771,7 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	for _, key := range []string{voiceGeminiAPIKeySecret, "VOICE.PROVIDER.GEMINI.API_KEY", "voice-provider-gemini-api-key"} {
 		rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+key+"?scope=hub", map[string]any{
+			"scope": "hub",
 			"value": b64("squat-attempt"),
 			"type":  "environment",
 		})
@@ -786,6 +787,7 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 
 	// 3. Ordinary legacy secret VOICE_GEMINI_API_KEY remains writable/readable via generic secrets API.
 	rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/VOICE_GEMINI_API_KEY?scope=hub", map[string]any{
+		"scope": "hub",
 		"value": b64("ordinary-legacy-secret"),
 		"type":  "environment",
 	})
@@ -812,6 +814,7 @@ func TestAdminVoiceSettings_ReservedSecretIsolation(t *testing.T) {
 
 	// Put / Patch / Delete on existing SecretTypeInternal row must be refused (409 internal_secret or 400/404, never 2xx).
 	putRec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+voiceGeminiAPIKeySecret+"?scope=hub", map[string]any{
+		"scope": "hub",
 		"value": b64("overwrite-attempt"),
 		"type":  "environment",
 	})
