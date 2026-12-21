@@ -1395,6 +1395,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 	}
 
 	resolvedPrincipalID := rawPrincipal
+	var addedAgent *store.Agent
 
 	// For agent principals, resolve by slug, ID, or name within the
 	// conversation's project (or by ID for legacy projectless groups).
@@ -1419,6 +1420,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 			return
 		}
 		resolvedPrincipalID = agent.ID
+		addedAgent = agent
 	}
 
 	// A user added to a project group must currently be a member of the
@@ -1457,6 +1459,7 @@ func (s *Server) handleAddParticipant(w http.ResponseWriter, r *http.Request, id
 	}
 
 	publishConversationParticipantEvent(ctx, s, conv, req.PrincipalKind, resolvedPrincipalID, ChatParticipantActionAdded)
+	emitParticipantActivityMessage(ctx, s, conv, identity, ChatParticipantActionAdded, req.PrincipalKind, resolvedPrincipalID, addedAgent)
 
 	writeJSON(w, http.StatusCreated, participant)
 }
@@ -1532,6 +1535,7 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 		BadRequest(w, "principalId is required")
 		return
 	}
+	var removedAgent *store.Agent
 	if conv.ProjectID != nil && *conv.ProjectID != "" {
 		projectID := *conv.ProjectID
 		if agent, err := s.store.GetAgent(ctx, resolvedPrincipalID); err == nil && agent != nil {
@@ -1539,12 +1543,14 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 				writeError(w, http.StatusNotFound, "not_found", "participant not found", nil)
 				return
 			}
+			removedAgent = agent
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			writeErrorFromErr(w, err, "")
 			return
 		} else {
 			if bySlug, slugErr := s.store.GetAgentBySlug(ctx, projectID, resolvedPrincipalID); slugErr == nil && bySlug != nil && bySlug.ProjectID == projectID {
 				resolvedPrincipalID = bySlug.ID
+				removedAgent = bySlug
 			} else if slugErr != nil && !errors.Is(slugErr, store.ErrNotFound) {
 				writeErrorFromErr(w, slugErr, "")
 				return
@@ -1586,8 +1592,165 @@ func handleRemoveParticipant(s *Server, w http.ResponseWriter, r *http.Request, 
 	}
 
 	publishConversationParticipantEvent(ctx, s, conv, "agent", resolvedPrincipalID, ChatParticipantActionRemoved)
+	emitParticipantActivityMessage(ctx, s, conv, user, ChatParticipantActionRemoved, "agent", resolvedPrincipalID, removedAgent)
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const participantActivityRecipientPrefix = "participant:"
+
+// emitParticipantActivityMessage persists and broadcasts a group-chat system
+// entry when a participant is actually added or removed (mention-driven add,
+// explicit add, or explicit remove). Structured target metadata is encoded in
+// messages.recipient ("participant:<action>:<principalKind>:<targetRef>") with
+// messages.recipient_id holding the target principal ID, avoiding a schema
+// migration and avoiding user/agent inbox SSE fan-out.
+func emitParticipantActivityMessage(
+	ctx context.Context,
+	s *Server,
+	conv *store.Conversation,
+	actor Identity,
+	action, principalKind, principalID string,
+	knownAgent *store.Agent,
+) {
+	if s == nil || s.store == nil || conv == nil || conv.Kind != "group" {
+		return
+	}
+	if action != ChatParticipantActionAdded && action != ChatParticipantActionRemoved {
+		return
+	}
+	if (principalKind != "agent" && principalKind != "user") || principalID == "" {
+		return
+	}
+
+	var projectID string
+	if conv.ProjectID != nil {
+		projectID = *conv.ProjectID
+	}
+	if projectID == "" {
+		if refProjectID, _, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil {
+			projectID = refProjectID
+		}
+	}
+
+	actorID, actorName := resolveParticipantEventActor(ctx, s, actor)
+	targetName, targetRef := resolveParticipantEventTarget(ctx, s, principalKind, principalID, knownAgent)
+
+	var body string
+	switch action {
+	case ChatParticipantActionAdded:
+		body = fmt.Sprintf("%s added %s to the conversation", actorName, targetName)
+	case ChatParticipantActionRemoved:
+		body = fmt.Sprintf("%s removed %s from the conversation", actorName, targetName)
+	}
+
+	msg := &store.Message{
+		ID:                       api.NewUUID(),
+		ProjectID:                projectID,
+		Sender:                   "system",
+		SenderID:                 actorID,
+		Recipient:                participantActivityRecipientPrefix + action + ":" + principalKind + ":" + targetRef,
+		RecipientID:              principalID,
+		Msg:                      body,
+		Type:                     messages.TypeSystem,
+		Channel:                  "web",
+		ConversationID:           conv.ID,
+		DispatchState:            store.MessageDispatchNoRecipient,
+		Read:                     true,
+		CreatedAt:                time.Now().UTC(),
+		SkipConversationActivity: true,
+	}
+
+	if err := s.store.CreateMessage(ctx, msg); err != nil {
+		slog.WarnContext(ctx, "emitParticipantActivityMessage: failed to persist participant activity message",
+			"conversationID", conv.ID, "action", action, "principalKind", principalKind, "principalID", principalID, "error", err)
+		return
+	}
+
+	if s.events != nil {
+		s.events.PublishUserMessage(ctx, msg, nil, nil, WithChatConversationKind(conv.Kind))
+	}
+}
+
+func resolveParticipantEventActor(ctx context.Context, s *Server, actor Identity) (string, string) {
+	if actor == nil {
+		return "", "System"
+	}
+	actorID := actor.ID()
+	if u, ok := actor.(UserIdentity); ok {
+		if name := strings.TrimSpace(u.DisplayName()); name != "" {
+			return actorID, name
+		}
+		if email := strings.TrimSpace(u.Email()); email != "" {
+			return actorID, email
+		}
+		if actorID != "" && s != nil && s.store != nil {
+			if stored, err := s.store.GetUser(ctx, actorID); err == nil && stored != nil {
+				if name := strings.TrimSpace(stored.DisplayName); name != "" {
+					return actorID, name
+				}
+				if email := strings.TrimSpace(stored.Email); email != "" {
+					return actorID, email
+				}
+			}
+		}
+		if actorID != "" {
+			return actorID, actorID
+		}
+		return "", "System"
+	}
+	if actor.Type() == "agent" && actorID != "" {
+		if s != nil && s.store != nil {
+			if a, err := s.store.GetAgent(ctx, actorID); err == nil && a != nil {
+				if name := strings.TrimSpace(a.Name); name != "" {
+					return actorID, name
+				}
+				if slug := strings.TrimSpace(a.Slug); slug != "" {
+					return actorID, slug
+				}
+			}
+		}
+		return actorID, actorID
+	}
+	return actorID, "System"
+}
+
+func resolveParticipantEventTarget(ctx context.Context, s *Server, principalKind, principalID string, knownAgent *store.Agent) (string, string) {
+	if principalKind == "agent" {
+		agent := knownAgent
+		if agent == nil && s != nil && s.store != nil {
+			if a, err := s.store.GetAgent(ctx, principalID); err == nil && a != nil {
+				agent = a
+			}
+		}
+		if agent != nil {
+			name := strings.TrimSpace(agent.Name)
+			slug := strings.TrimSpace(agent.Slug)
+			if name == "" {
+				name = slug
+			}
+			if name == "" {
+				name = principalID
+			}
+			ref := slug
+			if ref == "" {
+				ref = name
+			}
+			return name, ref
+		}
+		return principalID, principalID
+	}
+	if principalKind == "user" && s != nil && s.store != nil {
+		if u, err := s.store.GetUser(ctx, principalID); err == nil && u != nil {
+			if name := strings.TrimSpace(u.DisplayName); name != "" {
+				return name, name
+			}
+			if email := strings.TrimSpace(u.Email); email != "" {
+				return email, email
+			}
+		}
+	}
+	return principalID, principalID
 }
 
 func publishConversationParticipantEvent(ctx context.Context, s *Server, conv *store.Conversation, principalKind, principalID, action string) {

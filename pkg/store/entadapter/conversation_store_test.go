@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -2059,6 +2060,125 @@ func TestEnsureParticipant_ExistingRowIsReadOnly(t *testing.T) {
 	for _, q := range rec.queries {
 		assert.NotContains(t, strings.ToUpper(q.sql), "INSERT", "existing participant must not be written: %s", q.sql)
 	}
+}
+
+func TestAddParticipant_ActiveRowIsReadOnly(t *testing.T) {
+	ctx := context.Background()
+	base := enttest.NewClient(t)
+	rec := &planRecordingDriver{Driver: base.Driver()}
+	s := NewConversationStore(ent.NewClient(ent.Driver(rec)))
+
+	conv := newTestConversation()
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	first := &store.ConversationParticipant{ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: uuid.NewString()}
+	require.NoError(t, s.AddParticipant(ctx, first))
+
+	rec.mu.Lock()
+	rec.queries = nil
+	rec.mu.Unlock()
+
+	again := &store.ConversationParticipant{ConversationID: conv.ID, PrincipalKind: "agent", PrincipalID: first.PrincipalID}
+	err := s.AddParticipant(ctx, again)
+	require.ErrorIs(t, err, store.ErrAlreadyExists)
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.NotEmpty(t, rec.queries)
+	for _, q := range rec.queries {
+		upper := strings.ToUpper(q.sql)
+		assert.NotContains(t, upper, "INSERT", "already-active AddParticipant must not write: %s", q.sql)
+		assert.NotContains(t, upper, "UPDATE", "already-active AddParticipant must not write: %s", q.sql)
+	}
+}
+
+func TestAddParticipant_ConcurrentInsertExactlyOneWins(t *testing.T) {
+	s := newTestConversationStore(t)
+	ctx := context.Background()
+
+	conv := newTestConversation()
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	principal := uuid.NewString()
+
+	const goroutines = 8
+	errs := make([]error, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = s.AddParticipant(ctx, &store.ConversationParticipant{
+				ConversationID: conv.ID,
+				PrincipalKind:  "agent",
+				PrincipalID:    principal,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	var wins, alreadyExists int
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			wins++
+		case errors.Is(err, store.ErrAlreadyExists):
+			alreadyExists++
+		default:
+			t.Fatalf("goroutine %d unexpected error: %v", i, err)
+		}
+	}
+	assert.Equal(t, 1, wins, "exactly one concurrent AddParticipant insert must succeed")
+	assert.Equal(t, goroutines-1, alreadyExists)
+}
+
+func TestAddParticipant_ConcurrentReAddExactlyOneWins(t *testing.T) {
+	s := newTestConversationStore(t)
+	ctx := context.Background()
+
+	conv := newTestConversation()
+	require.NoError(t, s.CreateConversation(ctx, conv))
+	principal := uuid.NewString()
+
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ConversationID: conv.ID,
+		PrincipalKind:  "agent",
+		PrincipalID:    principal,
+	}))
+	require.NoError(t, s.RemoveParticipant(ctx, conv.ID, "agent", principal))
+
+	const goroutines = 8
+	errs := make([]error, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = s.AddParticipant(ctx, &store.ConversationParticipant{
+				ConversationID: conv.ID,
+				PrincipalKind:  "agent",
+				PrincipalID:    principal,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	var wins, alreadyExists int
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			wins++
+		case errors.Is(err, store.ErrAlreadyExists):
+			alreadyExists++
+		default:
+			t.Fatalf("goroutine %d unexpected error: %v", i, err)
+		}
+	}
+	assert.Equal(t, 1, wins, "exactly one concurrent AddParticipant re-activation must succeed")
+	assert.Equal(t, goroutines-1, alreadyExists)
+
+	participants, err := s.ListParticipants(ctx, conv.ID)
+	require.NoError(t, err)
+	require.Len(t, participants, 1)
+	assert.Equal(t, principal, participants[0].PrincipalID)
 }
 
 // TestUpsertConversationByExternalRef_PrimaryKeyClashFails pins that a

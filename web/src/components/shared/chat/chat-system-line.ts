@@ -25,6 +25,10 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { formatInstant, formatInstantWithZone } from '../../../utils/time.js';
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
+import { resolveRenderableAvatar } from '../avatars/resolve.js';
+import type { ResolvedAgentAvatar } from '../../../shared/types.js';
+import '../avatars/agent-avatar.js';
+import './chat-avatar.js';
 
 @customElement('scion-chat-system-line')
 export class ScionChatSystemLine extends LitElement {
@@ -46,6 +50,22 @@ export class ScionChatSystemLine extends LitElement {
   @property()
   category = '';
 
+  /** Layout variant: centered default system line or left-aligned participant event. */
+  @property({ reflect: true })
+  variant: 'default' | 'participant' = 'default';
+
+  /** Optional resolved avatar for participant-variant agent entries. */
+  @property({ attribute: false })
+  agentAvatar?: ResolvedAgentAvatar;
+
+  /** Display name / slug for fallback avatar initials in participant variant. */
+  @property({ attribute: 'avatar-name' })
+  avatarName = '';
+
+  /** Deterministic color seed (principal ID) for fallback avatar in participant variant. */
+  @property({ attribute: 'avatar-seed' })
+  avatarSeed = '';
+
   static override styles = css`
     :host {
       display: block;
@@ -61,6 +81,20 @@ export class ScionChatSystemLine extends LitElement {
       font-size: var(--chat-fs-base);
       color: var(--scion-text-muted, #64748b);
       text-align: center;
+    }
+
+    .system-line.participant {
+      justify-content: flex-start;
+      text-align: left;
+      font-size: var(--chat-fs-sm);
+      padding: 0.25rem 0.25rem;
+    }
+
+    .participant-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
 
     .system-line sl-icon {
@@ -80,8 +114,42 @@ export class ScionChatSystemLine extends LitElement {
   `;
 
   override render() {
-    const iconName = this.getCategoryIcon();
     const timeStr = this.formatTime();
+
+    if (this.variant === 'participant') {
+      const resolved = resolveRenderableAvatar(this.agentAvatar);
+      const fallbackName = this.avatarName || '?';
+      const seed = this.avatarSeed || fallbackName;
+      return html`
+        <div class="system-line participant">
+          <span class="participant-avatar" aria-hidden="true">
+            ${resolved
+              ? html`<scion-agent-avatar
+                  family=${resolved.family}
+                  version=${resolved.version ?? ''}
+                  body=${resolved.body}
+                  finish=${resolved.finish}
+                  .manifest=${resolved.manifest ?? null}
+                  placement="message"
+                  size="20"
+                  state="static"
+                  phase-seed=${seed}
+                ></scion-agent-avatar>`
+              : html`<scion-chat-avatar
+                  name=${fallbackName}
+                  color-seed=${seed}
+                  size="20"
+                ></scion-chat-avatar>`}
+          </span>
+          <span class="system-text">${this.message}</span>
+          ${timeStr
+            ? html`<span class="system-time" title=${this.formatTimeTitle()}>${timeStr}</span>`
+            : null}
+        </div>
+      `;
+    }
+
+    const iconName = this.getCategoryIcon();
 
     return html`
       <div class="system-line">

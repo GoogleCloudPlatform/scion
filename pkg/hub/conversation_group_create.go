@@ -332,36 +332,55 @@ func (s *Server) setGroupDefaultAgent(ctx context.Context, conv *store.Conversat
 // so this is best-effort: a failure here is logged at warn and never fails
 // the caller's send (AC-12).
 //
-// Uses store.EnsureParticipant, the same idempotent, race-safe primitive
-// handleAgentMessage's own auto-registration already uses (existing row —
-// active or soft-removed — is left untouched; a concurrent insert loses
-// the race safely rather than erroring). This avoids the plain AddParticipant
-// duplicate-key error on every repeat message from an already-participating
-// agent.
+// Uses store.AddParticipant so newly added (and re-activated soft-removed)
+// participants are distinguished atomically from already-active participants
+// (store.ErrAlreadyExists), allowing the single winning caller to emit a
+// persisted participant-added thread entry and live SSE participant event.
 //
 // Rule: participant means woken (design §3.3 / §4). Callers must pass only
 // agents that were actually dispatched into the conversation, not every
 // agent merely named (e.g. an @-mention denied by authorization, or a
 // human-mention notification target).
 func (s *Server) ensureGroupParticipants(ctx context.Context, conversationID string, agents []*store.Agent) []string {
+	return ensureGroupParticipantsWithActor(ctx, s, conversationID, agents, GetIdentityFromContext(ctx))
+}
+
+func ensureGroupParticipantsWithActor(ctx context.Context, s *Server, conversationID string, agents []*store.Agent, actor Identity) []string {
 	if conversationID == "" {
 		return nil
 	}
 	var ackIDs []string
+	var conv *store.Conversation
+	convLoaded := false
 	for _, agent := range agents {
 		if agent == nil || agent.ID == "" {
 			continue
 		}
-		if err := s.store.EnsureParticipant(ctx, &store.ConversationParticipant{
+		err := s.store.AddParticipant(ctx, &store.ConversationParticipant{
 			ConversationID: conversationID,
 			PrincipalKind:  "agent",
 			PrincipalID:    agent.ID,
 			Role:           "member",
-		}); err != nil {
-			slog.WarnContext(ctx, "ensureGroupParticipants: ensure participant failed",
+		})
+		if err != nil {
+			if errors.Is(err, store.ErrAlreadyExists) {
+				ackIDs = append(ackIDs, agent.ID)
+				continue
+			}
+			slog.WarnContext(ctx, "ensureGroupParticipants: add participant failed",
 				"conversationID", conversationID, "agentID", agent.ID, "error", err)
-		} else {
-			ackIDs = append(ackIDs, agent.ID)
+			continue
+		}
+		ackIDs = append(ackIDs, agent.ID)
+		if !convLoaded {
+			convLoaded = true
+			if loaded, getErr := s.store.GetConversation(ctx, conversationID); getErr == nil {
+				conv = loaded
+			}
+		}
+		if conv != nil && conv.Kind == "group" {
+			publishConversationParticipantEvent(ctx, s, conv, "agent", agent.ID, ChatParticipantActionAdded)
+			emitParticipantActivityMessage(ctx, s, conv, actor, ChatParticipantActionAdded, "agent", agent.ID, agent)
 		}
 	}
 	return ackIDs

@@ -3765,12 +3765,15 @@ export class ScionPageChat extends LitElement {
     // `mention` fan-out copies) are never rendered in web chat and must not
     // unarchive an archived conversation until a visible message arrives.
     const msgType = typeof eventData?.type === 'string' ? eventData.type : undefined;
+    const msgRecipient = typeof eventData?.recipient === 'string' ? eventData.recipient : '';
+    const isParticipantSystemEntry =
+      msgType === 'system' && msgRecipient.startsWith('participant:');
     const msgKey =
       (typeof eventData?.conversationKey === 'string' && eventData.conversationKey) ||
       (typeof eventData?.threadId === 'string' && eventData.threadId) ||
       (typeof eventData?.topicId === 'string' && eventData.topicId) ||
       '';
-    if (msgKey && !isHiddenMessageType(msgType)) {
+    if (msgKey && !isHiddenMessageType(msgType) && !isParticipantSystemEntry) {
       if (this.v2Conversation?.conversationKey === msgKey && this.v2Conversation.archivedAt) {
         const { archivedAt: _dropped, ...rest } = this.v2Conversation;
         this.v2Conversation = rest;

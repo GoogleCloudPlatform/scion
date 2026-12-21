@@ -149,6 +149,10 @@ func TestPersistedRowEffectEnumeration(t *testing.T) {
 		"message_delivery_failures.go:notifyStoredMessageSenderPartial":     "Acts only on already-persisted rows after MarkMessageUnconfirmed has committed dispatch_state=partial; publish mirrors the committed write",
 		"message_delivery_failures.go:notifyStoredMessageSenderFailed":      "Acts only on already-persisted rows after FailUndeliveredMessage / ExpireHeldMessages has committed dispatch_state=failed; publish mirrors the committed write",
 		"message_delivery_failures.go:notifyStoredMessageSenderUnconfirmed": "Acts only on already-persisted rows after ExpireAndListStuckPendingMessages / FailUndeliveredMessage has committed dispatch_state=failed; publish mirrors the committed write",
+
+		// emitParticipantActivityMessage: CreateMessage error triggers early
+		// return before publish.
+		"handlers_conversations.go:emitParticipantActivityMessage": "CreateMessage error triggers early return before publish",
 	}
 
 	// -------------------------------------------------------------------

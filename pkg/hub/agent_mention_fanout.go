@@ -630,7 +630,7 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		// write matters even if it is. Same pattern as the dispatch
 		// side's own post-dispatch state transitions.
 		registerCtx, registerCancel := finalizationContext(ctx)
-		ackIDs := s.ensureGroupParticipants(registerCtx, convID, []*store.Agent{target})
+		ackIDs := ensureGroupParticipantsWithActor(registerCtx, s, convID, []*store.Agent{target}, in.SenderIdent)
 		registerCancel()
 		for _, id := range ackIDs {
 			in.CopyAdmission.RecordAcknowledgedRegistration(id)

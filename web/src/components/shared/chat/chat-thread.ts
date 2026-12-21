@@ -582,6 +582,32 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
 /** System/state-change message types. */
 const SYSTEM_MESSAGE_TYPES = new Set(['state-change', 'system']);
 
+interface ParsedParticipantActivity {
+  action: 'added' | 'removed';
+  principalKind: 'agent' | 'user';
+  targetRef: string;
+}
+
+/**
+ * Parses the structured recipient field emitted by Hub participant add/remove
+ * system entries: "participant:<added|removed>:<agent|user>:<targetRef>".
+ */
+function parseParticipantActivityRecipient(recipient?: string): ParsedParticipantActivity | null {
+  if (!recipient || !recipient.startsWith('participant:')) return null;
+  const rest = recipient.slice('participant:'.length);
+  const firstColon = rest.indexOf(':');
+  if (firstColon <= 0) return null;
+  const action = rest.slice(0, firstColon);
+  if (action !== 'added' && action !== 'removed') return null;
+  const afterAction = rest.slice(firstColon + 1);
+  const secondColon = afterAction.indexOf(':');
+  if (secondColon <= 0) return null;
+  const principalKind = afterAction.slice(0, secondColon);
+  if (principalKind !== 'agent' && principalKind !== 'user') return null;
+  const targetRef = afterAction.slice(secondColon + 1);
+  return { action, principalKind, targetRef };
+}
+
 /** Typing indicator expiry in ms. */
 const TYPING_EXPIRY_MS = 6000;
 
@@ -7685,7 +7711,10 @@ export class ScionChatThread extends LitElement {
    * and fills the members sidebar from it when it had no row for the agent
    * of its own when the DM opened (a DM opened by URL).
    */
-  private resolveSenderAvatar(msg: Message): ResolvedAgentAvatar | undefined {
+  private resolveAgentAvatarByIdOrSlug(
+    agentId?: string,
+    slug?: string
+  ): ResolvedAgentAvatar | undefined {
     if (!this._agentAvatarIndex) {
       const byId = new Map<string, ResolvedAgentAvatar>();
       const bySlug = new Map<string, ResolvedAgentAvatar>();
@@ -7696,18 +7725,22 @@ export class ScionChatThread extends LitElement {
       }
       this._agentAvatarIndex = { byId, bySlug };
     }
-    if (msg.senderId) {
-      const byId = this._agentAvatarIndex.byId.get(msg.senderId);
+    if (agentId) {
+      const byId = this._agentAvatarIndex.byId.get(agentId);
       if (byId) return byId;
-      const fromState = stateManager.getAgent?.(msg.senderId)?.avatar;
+      const fromState = stateManager.getAgent?.(agentId)?.avatar;
       if (fromState) return fromState;
     }
-    if (msg.sender?.startsWith('agent:')) {
-      const slug = msg.sender.slice(6).toLowerCase();
-      const bySlug = this._agentAvatarIndex.bySlug.get(slug);
+    if (slug) {
+      const bySlug = this._agentAvatarIndex.bySlug.get(slug.toLowerCase());
       if (bySlug) return bySlug;
     }
     return undefined;
+  }
+
+  private resolveSenderAvatar(msg: Message): ResolvedAgentAvatar | undefined {
+    const slug = msg.sender?.startsWith('agent:') ? msg.sender.slice(6) : undefined;
+    return this.resolveAgentAvatarByIdOrSlug(msg.senderId, slug);
   }
 
   private reportPeerAgent(
@@ -8585,6 +8618,29 @@ export class ScionChatThread extends LitElement {
         prevSender = '';
         prevRoutedTo = '';
         prevTimestamp = 0;
+        const participantEvent = parseParticipantActivityRecipient(msg.recipient);
+        if (participantEvent) {
+          const agentAvatar =
+            participantEvent.principalKind === 'agent'
+              ? this.resolveAgentAvatarByIdOrSlug(msg.recipientId, participantEvent.targetRef)
+              : undefined;
+          const avatarName = participantEvent.targetRef || msg.recipientId || '';
+          const avatarSeed = msg.recipientId || participantEvent.targetRef || '';
+          rows.push({
+            key: `msg:${msg.id}`,
+            tpl: html`
+              <scion-chat-system-line
+                variant="participant"
+                message=${msg.msg}
+                timestamp=${msg.createdAt}
+                .agentAvatar=${agentAvatar}
+                avatar-name=${avatarName}
+                avatar-seed=${avatarSeed}
+              ></scion-chat-system-line>
+            `,
+          });
+          continue;
+        }
         rows.push({
           key: `msg:${msg.id}`,
           tpl: html`

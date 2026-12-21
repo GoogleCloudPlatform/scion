@@ -11226,4 +11226,124 @@ describe('scion-chat-thread human sender avatar plumbing (ptone/scion#12218)', (
     const msgEl = el.shadowRoot!.querySelector<MsgEl>('#msg-m-empty-sender')!;
     expect(msgEl.senderAvatarUrl).toBe('');
   });
+
+  it('renders participant add/remove system entries left-aligned with avatar and keeps other system lines default', async () => {
+    apiFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          items: [
+            {
+              id: 'm-sys-default',
+              msg: 'Agent is running',
+              sender: 'system',
+              senderId: '',
+              recipient: 'user:u-viewer',
+              recipientId: 'u-viewer',
+              type: 'state-change',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'm-part-add',
+              msg: 'Alice added Worker One to the conversation',
+              sender: 'system',
+              senderId: 'u-alice',
+              recipient: 'participant:added:agent:worker-1',
+              recipientId: 'a-worker-1',
+              type: 'system',
+              createdAt: '2026-01-01T00:01:00Z',
+            },
+            {
+              id: 'm-part-rem-deleted',
+              msg: 'Alice removed Deleted Bot from the conversation',
+              sender: 'system',
+              senderId: 'u-alice',
+              recipient: 'participant:removed:agent:deleted-bot',
+              recipientId: 'a-deleted',
+              type: 'system',
+              createdAt: '2026-01-01T00:02:00Z',
+            },
+          ],
+        }),
+    } as unknown as Response);
+
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.conversationKey = 'group:test-participant-events';
+    el.projectId = 'proj-1';
+    el.currentUserId = 'u-viewer';
+    el.agentMembers = [
+      {
+        id: 'a-worker-1',
+        slug: 'worker-1',
+        displayName: 'Worker One',
+        phase: 'running',
+        avatar: {
+          family: 'pocket-bots',
+          version: '1',
+          body: 'crab',
+          palette: 'honey',
+        },
+      },
+    ];
+    document.body.appendChild(el);
+
+    type SysLineEl = HTMLElement & {
+      variant: string;
+      message: string;
+      timestamp: string;
+      agentAvatar?: { family: string };
+      avatarName: string;
+      avatarSeed: string;
+    };
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(3);
+    });
+
+    const lines = Array.from(el.shadowRoot!.querySelectorAll<SysLineEl>('scion-chat-system-line'));
+    expect(lines[0].variant).toBe('default');
+    expect(lines[0].message).toBe('Agent is running');
+
+    expect(lines[1].variant).toBe('participant');
+    expect(lines[1].message).toBe('Alice added Worker One to the conversation');
+    expect(lines[1].agentAvatar?.family).toBe('pocket-bots');
+    expect(lines[1].avatarName).toBe('worker-1');
+    expect(lines[1].avatarSeed).toBe('a-worker-1');
+
+    expect(lines[2].variant).toBe('participant');
+    expect(lines[2].message).toBe('Alice removed Deleted Bot from the conversation');
+    expect(lines[2].agentAvatar).toBeUndefined();
+    expect(lines[2].avatarName).toBe('deleted-bot');
+    expect(lines[2].avatarSeed).toBe('a-deleted');
+
+    // Live SSE event appends a new participant entry immediately.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-received', {
+        detail: {
+          data: {
+            id: 'm-part-live',
+            projectId: 'proj-1',
+            threadId: 'group:test-participant-events',
+            sender: 'system',
+            senderId: 'u-alice',
+            recipient: 'participant:added:agent:worker-1',
+            recipientId: 'a-worker-1',
+            msg: 'Alice added Worker One to the conversation',
+            type: 'system',
+            createdAt: '2026-01-01T00:03:00Z',
+          },
+        },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('scion-chat-system-line').length).toBe(4);
+    });
+    const liveLines = Array.from(
+      el.shadowRoot!.querySelectorAll<SysLineEl>('scion-chat-system-line')
+    );
+    expect(liveLines[3].variant).toBe('participant');
+    expect(liveLines[3].agentAvatar?.family).toBe('pocket-bots');
+  });
 });

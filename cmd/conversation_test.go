@@ -1652,3 +1652,45 @@ func TestRunConversationCreate_HubRejectsUnknownParticipant(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to create conversation")
 	assert.Contains(t, err.Error(), "agent not found")
 }
+
+func TestWriteConversationMessages_ParticipantActivitySystemEntry(t *testing.T) {
+	items := []store.Message{
+		{
+			ID:            "msg-part-add",
+			Sender:        "system",
+			Recipient:     "participant:added:agent:worker-1",
+			RecipientID:   "agent-uuid-1",
+			Msg:           "Alice added Worker One to the conversation",
+			Type:          "system",
+			DispatchState: store.MessageDispatchNoRecipient,
+			CreatedAt:     time.Date(2026, 12, 20, 15, 4, 0, 0, time.UTC),
+		},
+		{
+			ID:            "msg-part-rem",
+			Sender:        "system",
+			Recipient:     "participant:removed:agent:worker-1",
+			RecipientID:   "agent-uuid-1",
+			Msg:           "Alice removed Worker One from the conversation",
+			Type:          "system",
+			DispatchState: store.MessageDispatchNoRecipient,
+			CreatedAt:     time.Date(2026, 12, 20, 15, 5, 0, 0, time.UTC),
+		},
+	}
+
+	var tableBuf bytes.Buffer
+	require.NoError(t, writeConversationMessagesTable(&tableBuf, items, nil, false))
+	tableOut := tableBuf.String()
+	assert.Contains(t, tableOut, "system")
+	assert.Contains(t, tableOut, "Alice added Worker One to the conversation")
+	assert.Contains(t, tableOut, "Alice removed Worker One from the conversation")
+	assert.NotContains(t, tableOut, "pending delivery")
+
+	var fullBuf bytes.Buffer
+	require.NoError(t, writeConversationMessagesFull(&fullBuf, items, nil))
+	fullOut := fullBuf.String()
+	assert.Contains(t, fullOut, "system (id: msg-part-add)")
+	assert.Contains(t, fullOut, "Alice added Worker One to the conversation")
+	assert.Contains(t, fullOut, "system (id: msg-part-rem)")
+	assert.Contains(t, fullOut, "Alice removed Worker One from the conversation")
+	assert.NotContains(t, fullOut, "pending delivery")
+}

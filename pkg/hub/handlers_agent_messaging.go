@@ -3443,17 +3443,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 						"conversation_id", structuredMsg.ConversationID,
 						"agent_id", agent.ID,
 						"reason", joinReason)
-				} else if ensureErr := s.store.EnsureParticipant(ctx, &store.ConversationParticipant{
-					ConversationID: structuredMsg.ConversationID,
-					PrincipalKind:  "agent",
-					PrincipalID:    agent.ID,
-					Role:           "member",
-				}); ensureErr != nil {
-					s.messageLog.Warn("auto-register recipient agent as participant failed (listing gap)",
-						"conversation_id", structuredMsg.ConversationID,
-						"principal_kind", "agent",
-						"principal_id", agent.ID,
-						"error", ensureErr)
+				} else {
+					s.ensureGroupParticipants(ctx, structuredMsg.ConversationID, []*store.Agent{agent})
 				}
 				groupConvIsExistingReference = true
 			default:
