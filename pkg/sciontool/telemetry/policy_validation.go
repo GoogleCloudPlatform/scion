@@ -20,6 +20,13 @@ func validateName(name string) error {
 	return nil
 }
 
+func validateSpanName(name string) error {
+	if len(name) > maxSpanNameBytes || !safeSpanName.MatchString(name) {
+		return fmt.Errorf("unsafe signal name")
+	}
+	return nil
+}
+
 func validateSpans(input []*tracepb.ResourceSpans) error {
 	v := newAnyValueValidator()
 	for _, rs := range input {
@@ -40,7 +47,7 @@ func validateSpans(input []*tracepb.ResourceSpans) error {
 				if span == nil {
 					continue
 				}
-				if err := validateName(span.Name); err != nil {
+				if err := validateSpanName(span.Name); err != nil {
 					return err
 				}
 				if err := v.ValidateAttributes(span.Attributes); err != nil {
