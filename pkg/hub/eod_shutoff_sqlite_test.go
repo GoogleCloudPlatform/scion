@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eodshutoff"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -77,8 +78,10 @@ func TestEODShutoff_StopOnlyNoAutoWakeExemptAndWatermark(t *testing.T) {
 	disp := &eodRecordingDispatcher{}
 	srv.SetDispatcher(disp)
 
-	// Enable idle-suspend experiment so OrActiveIdleClaim is exercised.
-	setIdleSuspendExperiment(t, srv, true)
+	// Enable hub.auto_shutoff and idle-suspend experiments so EOD sweep and
+	// OrActiveIdleClaim are both exercised.
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
+	setServerExperimentDefault(t, srv, experiments.IdleSuspend, true)
 
 	brokerID := uuid.NewString()
 	projNormalID := uuid.NewString()
@@ -327,6 +330,7 @@ func (d *eodBlockingDispatcher) DispatchAgentStop(ctx context.Context, agent *st
 func TestEODShutoff_AsyncWorkerAndShutdownDrain(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
 	disp := &eodBlockingDispatcher{
 		started: make(chan string, 4),
 		release: make(chan struct{}),
@@ -469,15 +473,272 @@ func TestEODShutoff_DispatcherNilAndCancelledContextLeaveAgentIntact(t *testing.
 	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "cancelled ctx must not strand RunIntentStopped")
 
 	// 3. After BeginShutdown() (while ctx is NOT cancelled yet, simulating the
-	//    HTTP drain window): must return ErrHubShuttingDown before calling
-	//    recordRunIntent and leave agent intact with RunIntentRunning.
+	//    HTTP drain window): must return ErrHubShuttingDown with
+	//    StopOutcomeShutdown before calling recordRunIntent and leave agent
+	//    intact with RunIntentRunning.
 	srv.BeginShutdown()
 	outcome, stopErr = deps.StopAgent(ctx, agent)
 	require.ErrorIs(t, stopErr, ErrHubShuttingDown)
-	assert.Equal(t, eodshutoff.StopOutcomeError, outcome)
+	assert.Equal(t, eodshutoff.StopOutcomeShutdown, outcome)
 
 	got, err = s.GetAgent(ctx, agentID)
 	require.NoError(t, err)
 	assert.Equal(t, string(state.PhaseRunning), got.Phase)
 	assert.Equal(t, store.RunIntentRunning, got.RunIntent, "BeginShutdown must not stamp RunIntentStopped on untouched agents")
+}
+
+func TestEODShutoff_ExperimentDisabledSkipsTick(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	disp := &eodRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	// Confirm hub.auto_shutoff is off by default.
+	require.False(t, srv.experimentEnabled(experiments.AutoShutoff))
+
+	brokerID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Name:   "eod-exp-broker",
+		Slug:   "eod-exp-broker",
+		Status: store.BrokerStatusOnline,
+	}))
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "EOD Exp Project",
+		Slug: "eod-exp-project",
+	}))
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:              agentID,
+		Slug:            "agent-exp-gated",
+		Name:            "agent-exp-gated",
+		ProjectID:       projID,
+		RuntimeBrokerID: brokerID,
+		RunID:           "run-exp-1",
+		Phase:           string(state.PhaseRunning),
+	}))
+	_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+	require.NoError(t, err)
+
+	ApplySnapshot(srv, Layer1Snapshot{
+		AutoShutoffEnabled:  true,
+		AutoShutoffTime:     "17:00",
+		AutoShutoffTimezone: "UTC",
+	})
+
+	runner := eodshutoff.NewRunner(eodShutoffDeps{s: srv}, srv.eodShutoffWorker())
+	runner.Now = func() time.Time { return time.Date(2026, 12, 15, 17, 2, 0, 0, time.UTC) }
+	runner.RunTick(ctx)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	require.NoError(t, srv.eodShutoffWorker().Wait(waitCtx))
+
+	// Agent stays running, no broker stop dispatched, no watermark written, no audit recorded.
+	got, err := s.GetAgent(ctx, agentID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), got.Phase)
+	assert.Equal(t, store.RunIntentRunning, got.RunIntent)
+	assert.Empty(t, disp.StoppedIDs())
+	_, err = s.GetHubSetting(ctx, eodshutoff.HubSettingSectionState)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: mutationTypeAgentEODShutoff,
+		TargetType:   "hub",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, audits)
+
+	// Enabling hub.auto_shutoff dynamically allows the very next tick to fire without restart.
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
+	runner.RunTick(ctx)
+	require.NoError(t, srv.eodShutoffWorker().Wait(waitCtx))
+
+	got, err = s.GetAgent(ctx, agentID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), got.Phase)
+	assert.Equal(t, store.RunIntentStopped, got.RunIntent)
+	assert.Equal(t, []string{agentID}, disp.StoppedIDs())
+}
+
+func TestEODShutoff_StopAgentGuards_RunChangedAlreadyStoppedAndSuspended(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.AutoShutoff, true)
+	setServerExperimentDefault(t, srv, experiments.IdleSuspend, true)
+
+	disp := &eodRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	brokerID := uuid.NewString()
+	projID := uuid.NewString()
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Name:   "eod-guards-broker",
+		Slug:   "eod-guards-broker",
+		Status: store.BrokerStatusOnline,
+	}))
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "EOD Guards Project",
+		Slug: "eod-guards-project",
+	}))
+
+	db := s.(*entadapter.CompositeStore).DB()
+	deps := eodShutoffDeps{s: srv}
+
+	t.Run("run_id_changed_before_stop_never_stops_new_run", func(t *testing.T) {
+		agentID := uuid.NewString()
+		require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+			ID:              agentID,
+			Slug:            "agent-restarted",
+			Name:            "agent-restarted",
+			ProjectID:       projID,
+			RuntimeBrokerID: brokerID,
+			RunID:           "run-old",
+			Phase:           string(state.PhaseRunning),
+		}))
+		_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-old", agentID)
+		require.NoError(t, err)
+
+		// Snapshot taken by ListTargetAgents holds RunID="run-old".
+		snapshot, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+		require.Equal(t, "run-old", snapshot.RunID)
+
+		// User manually restarts the agent into a brand-new run before the
+		// worker reaches StopAgent.
+		_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-new", agentID)
+		require.NoError(t, err)
+
+		outcome, stopErr := deps.StopAgent(ctx, snapshot)
+		require.NoError(t, stopErr)
+		assert.Equal(t, eodshutoff.StopOutcomeRunChanged, outcome)
+
+		// Newer run must remain running with RunIntentRunning and zero broker dispatches.
+		got, err := s.GetAgent(ctx, agentID)
+		require.NoError(t, err)
+		assert.Equal(t, "run-new", got.RunID)
+		assert.Equal(t, string(state.PhaseRunning), got.Phase)
+		assert.Equal(t, store.RunIntentRunning, got.RunIntent)
+		assert.NotContains(t, disp.StoppedIDs(), agentID)
+	})
+
+	t.Run("already_stopped_error_created_return_skipped_without_inflating_count", func(t *testing.T) {
+		phases := []state.Phase{state.PhaseStopped, state.PhaseError, state.PhaseCreated}
+		var snapshots []store.Agent
+		for _, ph := range phases {
+			id := uuid.NewString()
+			require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+				ID:              id,
+				Slug:            "agent-inactive-" + string(ph),
+				Name:            "agent-inactive-" + string(ph),
+				ProjectID:       projID,
+				RuntimeBrokerID: brokerID,
+				RunID:           "run-inactive-" + string(ph),
+				Phase:           string(ph),
+			}))
+			_, err := s.SetRunIntent(ctx, id, store.RunIntentStopped)
+			require.NoError(t, err)
+
+			a, err := s.GetAgent(ctx, id)
+			require.NoError(t, err)
+			outcome, stopErr := deps.StopAgent(ctx, a)
+			require.NoError(t, stopErr)
+			assert.Equal(t, eodshutoff.StopOutcomeSkipped, outcome, "phase=%s must return StopOutcomeSkipped", ph)
+			assert.NotContains(t, disp.StoppedIDs(), id)
+			snapshots = append(snapshots, *a)
+		}
+
+		// Execute a worker batch over these already-inactive snapshots and confirm
+		// LastStoppedCount stays 0 (not inflated).
+		w := eodshutoff.NewWorker(deps, context.Background)
+		req := eodshutoff.SweepRequest{
+			State: eodshutoff.State{
+				LastFiredDate:     "2026-12-15",
+				LastFiredTimezone: "UTC",
+				LastFiredTime:     "17:00",
+			},
+			Summary: eodshutoff.SweepSummary{
+				LocalDay:      "2026-12-15",
+				ScheduledTime: "17:00",
+				Timezone:      "UTC",
+			},
+			Targets: snapshots,
+		}
+		require.True(t, w.Enqueue(req))
+		waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelWait()
+		require.NoError(t, w.Wait(waitCtx))
+
+		st, err := deps.ReadState(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 0, st.LastStoppedCount, "already-inactive agents must not inflate LastStoppedCount")
+		assert.Equal(t, 0, st.LastFailedCount)
+	})
+
+	t.Run("phase_suspended_idle_transitions_to_phase_stopped_and_clears_suspend_reason", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			runtime string
+		}{
+			{name: "broker_backed", runtime: "docker"},
+			{name: "managed_runtime", runtime: ManagedRuntimePrefix + "test"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				agentID := uuid.NewString()
+				require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+					ID:              agentID,
+					Slug:            "agent-susp-idle-" + tc.name,
+					Name:            "agent-susp-idle-" + tc.name,
+					ProjectID:       projID,
+					RuntimeBrokerID: brokerID,
+					Runtime:         tc.runtime,
+					RunID:           "run-susp-" + tc.name,
+					Phase:           string(state.PhaseRunning),
+				}))
+				_, err := s.SetRunIntent(ctx, agentID, store.RunIntentRunning)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, "UPDATE agents SET run_id = ? WHERE id = ?", "run-susp-"+tc.name, agentID)
+				require.NoError(t, err)
+
+				// Snapshot captured while running (before idle-suspend finishes).
+				snapshot, err := s.GetAgent(ctx, agentID)
+				require.NoError(t, err)
+				require.Equal(t, "run-susp-"+tc.name, snapshot.RunID)
+
+				// Idle-suspend commits PhaseSuspended + SuspendReason="idle" before StopAgent runs.
+				require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
+					Phase:           string(state.PhaseSuspended),
+					ContainerStatus: "stopped",
+					SuspendReason:   string(state.SuspendReasonIdle),
+				}))
+				_, err = s.SetRunIntent(ctx, agentID, store.RunIntentStopped)
+				require.NoError(t, err)
+
+				before, err := s.GetAgent(ctx, agentID)
+				require.NoError(t, err)
+				require.Equal(t, string(state.PhaseSuspended), before.Phase)
+				require.Equal(t, string(state.SuspendReasonIdle), before.SuspendReason)
+				require.True(t, srv.shouldAutoWake(before), "precondition: idle-suspended agent would auto-wake before EOD stop")
+
+				outcome, stopErr := deps.StopAgent(ctx, snapshot)
+				require.NoError(t, stopErr)
+				assert.Equal(t, eodshutoff.StopOutcomeStopped, outcome)
+				assert.NotContains(t, disp.StoppedIDs(), agentID, "already-suspended container must not trigger redundant broker stop dispatch")
+
+				after, err := s.GetAgent(ctx, agentID)
+				require.NoError(t, err)
+				assert.Equal(t, string(state.PhaseStopped), after.Phase, "EOD stop must transition PhaseSuspended to PhaseStopped")
+				assert.Empty(t, after.SuspendReason, "EOD stop must clear SuspendReason so agent cannot auto-wake")
+				assert.Equal(t, store.RunIntentStopped, after.RunIntent)
+				assert.False(t, state.SuspendReason(after.SuspendReason).AutoWakes())
+				assert.False(t, srv.shouldAutoWake(after), "EOD-stopped agent must NOT auto-wake on incoming messages")
+			})
+		}
+	})
 }

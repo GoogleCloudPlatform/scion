@@ -1789,6 +1789,39 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
+	// server.hub.auto_shutoff_* settings changes are refused while experiment
+	// hub.auto_shutoff is off (412 experiment_disabled; GoogleCloudPlatform/scion#4789).
+	// Echoing already-stored values or disabling/clearing passes so other
+	// lifecycle settings can still be saved.
+	autoShutoffTouched := autoShutoffKeysSent(rawBody)
+	if doc, ok := sectionDocs["lifecycle"]; ok && autoShutoffTouched && !s.experimentEnabled(experiments.AutoShutoff) {
+		var candidate opsettings.LifecycleSettings
+		if json.Unmarshal(doc, &candidate) == nil {
+			snap := ops.Snapshot()
+			storedEnabled := snap.AutoShutoffEnabled
+			stored := opsettings.LifecycleSettings{
+				AutoShutoffEnabled:        &storedEnabled,
+				AutoShutoffTime:           snap.AutoShutoffTime,
+				AutoShutoffTimezone:       snap.AutoShutoffTimezone,
+				AutoShutoffExemptProjects: snap.AutoShutoffExemptProjects,
+			}
+			if row, err := ops.store.GetHubSetting(r.Context(), "lifecycle"); err == nil && len(bytes.TrimSpace(row.Value)) > 0 {
+				var existing opsettings.LifecycleSettings
+				if json.Unmarshal(row.Value, &existing) == nil {
+					stored = existing
+				}
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Error("PUT server-config: failed to read lifecycle section", "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+				return
+			}
+			if autoShutoffSaveSetsValue(candidate, stored) {
+				writeAutoShutoffExperimentDisabled(w)
+				return
+			}
+		}
+	}
+
 	// runtimes: the body's map decides which entries exist, and each sent
 	// entry is merged key by key on the stored one, so a stored key the
 	// body leaves out, including one V1RuntimeConfig does not model, is
@@ -2229,7 +2262,6 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// (telemetryTLSSaveErrors).
 	allValidationErrors := make(map[string][]config.ValidationError)
 	tlsTouched := telemetryTLSTouched(rawBody)
-	autoShutoffTouched := autoShutoffKeysSent(rawBody)
 	for secName, doc := range sectionDocs {
 		var errs []config.ValidationError
 		if secName == opsettings.BrandingSectionName {

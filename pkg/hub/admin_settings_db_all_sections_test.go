@@ -282,6 +282,10 @@ var layer1RoundTripNoCompanion = map[string]bool{
 	"default_gcp_identity_mode":               true, // checked together with a stored service account
 	"default_runtime_broker":                  true, // must name a stored runtime broker
 	"server.hub.hub_name":                     true, // a sent value equal to the effective name is an echo
+	"server.hub.auto_shutoff_enabled":         true, // gated by hub.auto_shutoff experiment (default off)
+	"server.hub.auto_shutoff_time":            true, // gated by hub.auto_shutoff experiment (default off)
+	"server.hub.auto_shutoff_timezone":        true, // gated by hub.auto_shutoff experiment (default off)
+	"server.hub.auto_shutoff_exempt_projects": true, // gated by hub.auto_shutoff experiment (default off)
 }
 
 // layer1RoundTripPairs lists sample keys that are stored and cleared together

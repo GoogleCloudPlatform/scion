@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -43,6 +44,10 @@ type eodShutoffDeps struct {
 }
 
 var _ eodshutoff.Deps = eodShutoffDeps{}
+
+func (d eodShutoffDeps) ExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.AutoShutoff)
+}
 
 func (d eodShutoffDeps) Settings() eodshutoff.Settings {
 	d.s.mu.RLock()
@@ -130,9 +135,13 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 		return eodshutoff.StopOutcomeError, err
 	}
 	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeError, ErrHubShuttingDown
+		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 
+	// Capture the target's RunID from the tick's list snapshot BEFORE
+	// re-reading the row so an agent that was manually restarted into a new
+	// run between ListTargetAgents and StopAgent is never stopped.
+	expectedRunID := agent.RunID
 	fresh, err := d.s.store.GetAgent(ctx, agent.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -142,6 +151,18 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 	}
 	if deleteStopNoop(fresh) || !fresh.DeletedAt.IsZero() {
 		return eodshutoff.StopOutcomeSkipped, nil
+	}
+	if expectedRunID != "" && fresh.RunID != expectedRunID {
+		return eodshutoff.StopOutcomeRunChanged, nil
+	}
+	// If the agent is already stopped or inactive with no active idle-suspend
+	// claim and no running intent, skip it without touching state or inflating
+	// LastStoppedCount.
+	if !fresh.IdleSuspendClaimActive && fresh.RunIntent != store.RunIntentRunning {
+		switch state.Phase(fresh.Phase) {
+		case state.PhaseStopped, state.PhaseError, state.PhaseCreated, state.PhaseHalted, state.PhaseStopping:
+			return eodshutoff.StopOutcomeSkipped, nil
+		}
 	}
 	agent = fresh
 
@@ -164,7 +185,7 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 		return eodshutoff.StopOutcomeError, err
 	}
 	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeError, ErrHubShuttingDown
+		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 
 	dispatcher := d.s.GetDispatcher()
@@ -184,10 +205,19 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 		return eodshutoff.StopOutcomeError, err
 	}
 	if !needsDispatch {
-		if startInFlightPhase(agent.Phase) {
-			return eodshutoff.StopOutcomeStopRecorded, nil
+		// Transition suspended rows (especially hub auto-suspended rows with
+		// SuspendReason "idle"/"stalled") through finishStoppedStatus so Phase
+		// becomes PhaseStopped and SuspendReason is cleared, preventing
+		// auto-wake on incoming messages.
+		if agent.Phase == string(state.PhaseSuspended) {
+			writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
+			defer cancelWrite()
+			if agent.RuntimeBrokerID != "" {
+				defer d.s.releaseSupersededClaim(writeCtx, agent.ID, supersedes, intentAt)
+			}
+			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
 		}
-		return eodshutoff.StopOutcomeStopped, nil
+		return eodshutoff.StopOutcomeStopRecorded, nil
 	}
 
 	if agent.RuntimeBrokerID != "" {
@@ -232,7 +262,7 @@ func (d eodShutoffDeps) stopManagedAgent(
 		return eodshutoff.StopOutcomeError, err
 	}
 	if d.s.ShuttingDown() {
-		return eodshutoff.StopOutcomeError, ErrHubShuttingDown
+		return eodshutoff.StopOutcomeShutdown, ErrHubShuttingDown
 	}
 	defer d.s.beginLifecycleOp(agent.ID)()
 
@@ -240,10 +270,12 @@ func (d eodShutoffDeps) stopManagedAgent(
 		return eodshutoff.StopOutcomeError, err
 	}
 	if !needsDispatch {
-		if startInFlightPhase(agent.Phase) {
-			return eodshutoff.StopOutcomeStopRecorded, nil
+		if agent.Phase == string(state.PhaseSuspended) {
+			writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
+			defer cancelWrite()
+			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
 		}
-		return eodshutoff.StopOutcomeStopped, nil
+		return eodshutoff.StopOutcomeStopRecorded, nil
 	}
 
 	d.s.clearExposedPortsForAgent(ctx, agent.ID)
@@ -338,6 +370,34 @@ var autoShutoffSettingKeys = []string{
 	"auto_shutoff_time",
 	"auto_shutoff_timezone",
 	"auto_shutoff_exempt_projects",
+}
+
+func writeAutoShutoffExperimentDisabled(w http.ResponseWriter) {
+	writeError(w, http.StatusPreconditionFailed, ErrCodeExperimentDisabled,
+		"auto_shutoff settings are not enabled on this Hub (experiment "+experiments.AutoShutoff+" is off)",
+		map[string]interface{}{"experiment": experiments.AutoShutoff})
+}
+
+// autoShutoffSaveSetsValue reports whether candidate enables or sets/changes
+// any non-empty auto_shutoff_* field relative to stored. Echoing stored values
+// or disabling/clearing returns false so unrelated saves and cleanup remain
+// allowed while experiment hub.auto_shutoff is off.
+func autoShutoffSaveSetsValue(candidate, stored opsettings.LifecycleSettings) bool {
+	candEnabled := candidate.AutoShutoffEnabled != nil && *candidate.AutoShutoffEnabled
+	storedEnabled := stored.AutoShutoffEnabled != nil && *stored.AutoShutoffEnabled
+	if candEnabled && !storedEnabled {
+		return true
+	}
+	if candidate.AutoShutoffTime != "" && candidate.AutoShutoffTime != stored.AutoShutoffTime {
+		return true
+	}
+	if candidate.AutoShutoffTimezone != "" && candidate.AutoShutoffTimezone != stored.AutoShutoffTimezone {
+		return true
+	}
+	if len(candidate.AutoShutoffExemptProjects) > 0 && !slices.Equal(candidate.AutoShutoffExemptProjects, stored.AutoShutoffExemptProjects) {
+		return true
+	}
+	return false
 }
 
 // autoShutoffKeysSent reports whether rawBody sends any auto_shutoff_* field

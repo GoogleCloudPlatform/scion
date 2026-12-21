@@ -93,6 +93,7 @@ const (
 	StopOutcomeStopRecorded StopOutcome = "stop_recorded"
 	StopOutcomeRunChanged   StopOutcome = "run_changed"
 	StopOutcomeSkipped      StopOutcome = "skipped"
+	StopOutcomeShutdown     StopOutcome = "shutdown"
 	StopOutcomeError        StopOutcome = "error"
 )
 
@@ -110,6 +111,7 @@ type SweepSummary struct {
 
 // Deps abstracts the Hub server dependencies needed by Runner and Worker.
 type Deps interface {
+	ExperimentEnabled() bool
 	Settings() Settings
 	IdleSuspendExperimentEnabled() bool
 	ListTargetAgents(ctx context.Context, filter store.AgentFilter) ([]store.Agent, error)
@@ -306,6 +308,9 @@ func (r *Runner) RunTick(ctx context.Context) {
 	if r == nil || r.deps == nil {
 		return
 	}
+	if !r.deps.ExperimentEnabled() {
+		return
+	}
 	log := logging.Subsystem("hub.lifecycle.eod-shutoff")
 
 	cfg := r.deps.Settings()
@@ -383,7 +388,7 @@ func (r *Runner) RunTick(ctx context.Context) {
 	// Do not burn the cluster-wide daily watermark if this replica has already
 	// begun shutting down (BeginShutdown halts the worker before cancelling
 	// the server-lifetime context).
-	if r.Worker != nil && r.Worker.IsStopped() {
+	if ctx.Err() != nil || (r.Worker != nil && (r.Worker.IsStopped() || r.Worker.isLifetimeCancelled())) {
 		log.Info("EOD auto-shutoff: worker halted before watermark write; skipping tick for HA failover",
 			"local_day", localDay)
 		return
@@ -423,10 +428,12 @@ func (r *Runner) RunTick(ctx context.Context) {
 		return
 	}
 
+	priorState := st
 	req := SweepRequest{
-		State:   nextState,
-		Summary: summary,
-		Targets: targets,
+		State:      nextState,
+		PriorState: &priorState,
+		Summary:    summary,
+		Targets:    targets,
 	}
 	if r.Worker != nil {
 		if !r.Worker.Enqueue(req) && r.Worker.IsStopped() {

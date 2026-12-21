@@ -495,6 +495,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ImageTagVersionDefault:               testAdminPolicyDeny,
 	experiments.ImageDigestPinning:                   testAdminPolicyDeny,
 	experiments.IdleSuspend:                          testAdminPolicyDeny,
+	experiments.AutoShutoff:                          testAdminPolicyDeny,
 	experiments.NativeSuspend:                        testAdminPolicyDeny,
 	experiments.SubstrateSnapshots:                   testAdminPolicyDeny,
 	experiments.ReincarnateHarnessSwitch:             testAdminPolicyDeny,

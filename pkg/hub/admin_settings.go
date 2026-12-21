@@ -784,6 +784,12 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 			Auth *struct {
 				DefaultUserRole string `yaml:"default_user_role"`
 			} `yaml:"auth"`
+			Hub *struct {
+				AutoShutoffEnabled        *bool    `yaml:"auto_shutoff_enabled"`
+				AutoShutoffTime           string   `yaml:"auto_shutoff_time"`
+				AutoShutoffTimezone       string   `yaml:"auto_shutoff_timezone"`
+				AutoShutoffExemptProjects []string `yaml:"auto_shutoff_exempt_projects"`
+			} `yaml:"hub"`
 		} `yaml:"server"`
 		BrokerPolicy *config.BrokerPolicySettings `yaml:"broker_policy"`
 	}
@@ -984,6 +990,19 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if autoShutoffKeysSent(rawBody) {
+		if !s.experimentEnabled(experiments.AutoShutoff) {
+			var storedLC opsettings.LifecycleSettings
+			if stored.Server != nil && stored.Server.Hub != nil {
+				storedLC.AutoShutoffEnabled = stored.Server.Hub.AutoShutoffEnabled
+				storedLC.AutoShutoffTime = stored.Server.Hub.AutoShutoffTime
+				storedLC.AutoShutoffTimezone = stored.Server.Hub.AutoShutoffTimezone
+				storedLC.AutoShutoffExemptProjects = stored.Server.Hub.AutoShutoffExemptProjects
+			}
+			if autoShutoffSaveSetsValue(fileAutoShutoffLifecycle(raw), storedLC) {
+				writeAutoShutoffExperimentDisabled(w)
+				return
+			}
+		}
 		if errs := fileAutoShutoffLifecycle(raw).ValidateAutoShutoff(); len(errs) > 0 {
 			writeSettingsValidation(w, "", sectionValidationEntries("lifecycle", errs), nil)
 			return
