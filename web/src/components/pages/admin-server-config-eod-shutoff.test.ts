@@ -18,9 +18,14 @@
  * Automatic End-of-Day Agent Shut-off controls on `/admin/operations-settings`
  * (`server.hub.auto_shutoff_*`, lifecycle section).
  */
-import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { registrySchemaResponse } from './__fixtures__/settings-registry.js';
 import type { TimezoneChangeDetail } from '../shared/timezone-picker.js';
+import {
+  AUTO_SHUTOFF_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 import './admin-operations-settings.js';
 
 interface ProjectFixture {
@@ -40,6 +45,7 @@ interface FetchMockOptions {
   projectsStatus?: number;
   onProjectsRequest?: (url: string, callIndex: number) => ProjectsPageFixture | null;
   onPut?: (body: Record<string, unknown>) => { status: number; body: Record<string, unknown> };
+  waitForProjects?: boolean;
 }
 
 function makeConfig(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -211,9 +217,11 @@ async function createPage(
   await vi.waitFor(() => {
     expect(el.loading).toBe(false);
   });
-  await vi.waitFor(() => {
-    expect(el.availableProjectsLoaded).toBe(true);
-  });
+  if (opts.waitForProjects !== false) {
+    await vi.waitFor(() => {
+      expect(el.availableProjectsLoaded).toBe(true);
+    });
+  }
   await el.updateComplete;
   return { el, projectUrls: mock.projectUrls, putBodies: mock.putBodies };
 }
@@ -279,9 +287,15 @@ describe('Admin Operations Settings — Automatic End-of-Day Agent Shut-off', ()
     await import('./admin-operations-settings.js');
   });
 
+  beforeEach(() => {
+    resetServerFlagStateForTests();
+    setFeatureFlag(AUTO_SHUTOFF_FLAG, true);
+  });
+
   afterEach(() => {
     element?.remove();
     element = null;
+    resetServerFlagStateForTests();
     vi.restoreAllMocks();
   });
 
@@ -950,5 +964,71 @@ describe('Admin Operations Settings — Automatic End-of-Day Agent Shut-off', ()
     expect(norm(exemptServerErr?.textContent)).toContain(
       'auto_shutoff_exempt_projects entries must not contain leading or trailing whitespace'
     );
+  });
+
+  describe('experiment gating (hub.auto_shutoff)', () => {
+    it('hides controls and skips paginated project loading when hub.auto_shutoff is off and setting is disabled', async () => {
+      setFeatureFlag(AUTO_SHUTOFF_FLAG, false);
+      const { el, projectUrls } = await createPage(makeConfig({ settings_tier: 'db' }), {
+        waitForProjects: false,
+      });
+
+      expect(el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')).toBeNull();
+      expect(el.shadowRoot!.querySelector('[data-auto-shutoff-mismatch]')).toBeNull();
+      expect(projectUrls.filter((u) => u.includes('limit=200'))).toEqual([]);
+      expect(el.availableProjectsLoaded).toBe(false);
+    });
+
+    it('shows mismatch warning banner without edit controls when hub.auto_shutoff is off and stored auto_shutoff_enabled is true', async () => {
+      setFeatureFlag(AUTO_SHUTOFF_FLAG, false);
+      const { el, projectUrls } = await createPage(
+        makeConfig({
+          settings_tier: 'db',
+          server: {
+            hub: {
+              port: 9810,
+              auto_shutoff_enabled: true,
+              auto_shutoff_time: '17:00',
+              auto_shutoff_timezone: 'America/Edmonton',
+              auto_shutoff_exempt_projects: ['proj-alpha'],
+            },
+          },
+        }),
+        { waitForProjects: false }
+      );
+
+      expect(el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')).toBeNull();
+      const banner = el.shadowRoot!.querySelector('[data-auto-shutoff-mismatch]');
+      expect(banner).not.toBeNull();
+      expect(norm(banner?.textContent)).toContain('server.hub.auto_shutoff_enabled');
+      expect(norm(banner?.textContent)).toContain(AUTO_SHUTOFF_FLAG);
+      const link = banner!.querySelector('a[href="/admin/experiments"]');
+      expect(link).not.toBeNull();
+      expect(projectUrls.filter((u) => u.includes('limit=200'))).toEqual([]);
+      expect(el.availableProjectsLoaded).toBe(false);
+    });
+
+    it('reveals controls and loads /api/v1/projects when hub.auto_shutoff toggles on dynamically', async () => {
+      setFeatureFlag(AUTO_SHUTOFF_FLAG, false);
+      const { el, projectUrls } = await createPage(makeConfig({ settings_tier: 'db' }), {
+        waitForProjects: false,
+      });
+
+      expect(el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')).toBeNull();
+      expect(projectUrls.filter((u) => u.includes('limit=200'))).toEqual([]);
+
+      setFeatureFlag(AUTO_SHUTOFF_FLAG, true);
+      await vi.waitFor(() => {
+        expect(el.availableProjectsLoaded).toBe(true);
+      });
+      await el.updateComplete;
+
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="auto-shutoff-subsection"]')
+      ).not.toBeNull();
+      expect(projectUrls.filter((u) => u.includes('limit=200'))).toEqual([
+        '/api/v1/projects?limit=200',
+      ]);
+    });
   });
 });
