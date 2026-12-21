@@ -426,11 +426,23 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		replyWakeUnsub = func() {}
 	}
 
+	unregisterOutbound := rec.Session.SetOnOutboundReady(func() {
+		select {
+		case <-connCtx.Done():
+			return
+		case <-handle.supersedeCh:
+			return
+		default:
+		}
+		_ = flushOutbound(rec)
+	})
+
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	commitCh := make(chan voiceproto.InputEndMessage, 1)
 	cleanClose := false
 	defer func() {
+		unregisterOutbound()
 		cancelConn()
 		replyWakeUnsub()
 		monitorWG.Wait()

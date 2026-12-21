@@ -232,6 +232,8 @@ type Session struct {
 	outboundFrames   []AudioFrame
 	pendingReplyAcks []ReplyAckEvent
 	timeline         []TimelineEvent
+	outboundHookID   uint64
+	onOutboundReady  func()
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -340,6 +342,26 @@ func (s *Session) DrainOutbound() ([]Message, []AudioFrame) {
 	return msgs, frames
 }
 
+// SetOnOutboundReady registers an optional callback invoked with s.mu released
+// whenever a mid-turn authoritative message (such as tool.result) is queued and
+// should be flushed promptly to the transport without waiting for downstream
+// provider speech synthesis. It returns an unregister function that clears only
+// this registration, making it safe across reconnects and supersession.
+func (s *Session) SetOnOutboundReady(fn func()) func() {
+	s.mu.Lock()
+	s.outboundHookID++
+	id := s.outboundHookID
+	s.onOutboundReady = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		if s.outboundHookID == id {
+			s.onOutboundReady = nil
+		}
+		s.mu.Unlock()
+	}
+}
+
 // DrainReplyAcks atomically removes and returns all validated terminal reply
 // completion or dismissal events accumulated since the last drain.
 func (s *Session) DrainReplyAcks() []ReplyAckEvent {
@@ -363,6 +385,7 @@ func (s *Session) Close() {
 		s.activePlayback = nil
 	}
 	s.unackedPlayback = nil
+	s.onOutboundReady = nil
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
@@ -933,11 +956,18 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
 
+		notify := s.onOutboundReady
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
 			return nil
 		}
 		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 
 		spoken, err := provider.RespondToReceipt(turnCtx, tc.ProviderToolCallID, toolMsg)
 
@@ -1028,8 +1058,8 @@ func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolR
 		rec.RequestID = requestID
 	}
 
+	var notify func()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	toolMsg := ToolResultMessage{
 		V:          ProtocolVersion,
 		Type:       TypeToolResult,
@@ -1046,12 +1076,19 @@ func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolR
 		if err := toolMsg.Validate(); err != nil {
 			wrapped := fmt.Errorf("%w: invalid reconciled receipt: %w", ErrInvalidProviderResponse, err)
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher returned an invalid reconciled receipt", true, requestID)
+			s.mu.Unlock()
 			return ToolResultMessage{}, &ProviderStageError{Stage: ErrorStageDispatch, Err: wrapped}
 		}
 		if err := s.emitMessageLocked(toolMsg); err != nil {
+			s.mu.Unlock()
 			return ToolResultMessage{}, err
 		}
 		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", "reconciled:"+string(rec.Outcome))
+		notify = s.onOutboundReady
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
 	}
 	return toolMsg, nil
 }
