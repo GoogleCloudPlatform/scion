@@ -792,9 +792,10 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	}
 
 	if s.provider == nil {
-		s.emitErrorLocked(ErrCodeProviderError, "voice provider is not configured", true, in.RequestID)
+		err := fmt.Errorf("%w: voice provider is not configured", ErrProviderUnavailable)
+		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider is not configured", true, in.RequestID)
 		s.mu.Unlock()
-		return errors.New("voice provider is not configured")
+		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
 	}
 
 	// Reserve a cancellable turn and snapshot state before releasing s.mu.
@@ -841,9 +842,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		return nil
 	}
 	if err != nil {
-		s.emitErrorLocked(ErrCodeProviderError, "voice provider failed to plan utterance", true, in.RequestID)
+		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider failed to plan utterance", true, in.RequestID)
 		s.mu.Unlock()
-		return err
+		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
 	}
 
 	if plan.ToolCall != nil {
@@ -853,16 +854,16 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			reqID = in.RequestID
 		}
 		if reqID == "" {
-			err := errors.New("provider tool call missing request_id")
-			s.emitErrorLocked(ErrCodeProviderError, "voice provider returned an invalid tool request", true, "")
+			err := fmt.Errorf("%w: provider tool call missing request_id", ErrInvalidProviderResponse)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider returned an invalid tool request", true, "")
 			s.mu.Unlock()
-			return err
+			return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
 		}
 		if dispatcher == nil {
-			err := errors.New("voice dispatcher is not configured")
-			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher is not configured", true, reqID)
+			err := fmt.Errorf("%w: voice dispatcher is not configured", ErrProviderUnavailable)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher is not configured", true, reqID)
 			s.mu.Unlock()
-			return err
+			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
 		}
 		s.mu.Unlock()
 
@@ -910,18 +911,18 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			Reason:      rec.Reason,
 		}
 		if err := toolMsg.Validate(); err != nil {
-			wrapped := fmt.Errorf("invalid dispatcher receipt: %w", err)
-			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher returned an invalid receipt", true, reqID)
+			wrapped := fmt.Errorf("%w: invalid dispatcher receipt: %w", ErrInvalidProviderResponse, err)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher returned an invalid receipt", true, reqID)
 			s.mu.Unlock()
-			return wrapped
+			return &ProviderStageError{Stage: ErrorStageDispatch, Err: wrapped}
 		}
 
 		// Emit authoritative Hub tool.result BEFORE any spoken confirmation or caption.
 		// ProviderToolCallID is intentionally kept internal to the Hub boundary.
 		if err := s.emitMessageLocked(toolMsg); err != nil {
-			s.emitErrorLocked(ErrCodeProviderError, "failed to emit tool receipt", true, reqID)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to emit tool receipt", true, reqID)
 			s.mu.Unlock()
-			return err
+			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
 		}
 		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
 
@@ -940,15 +941,15 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			return nil
 		}
 		if err != nil {
-			s.emitErrorLocked(ErrCodeProviderError, "voice provider failed to generate receipt response", true, reqID)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider failed to generate receipt response", true, reqID)
 			s.mu.Unlock()
-			return err
+			return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err}
 		}
 		if strings.TrimSpace(spoken.Text) == "" {
-			err := errors.New("provider returned empty spoken receipt text")
-			s.emitErrorLocked(ErrCodeProviderError, "voice provider returned an empty receipt response", true, reqID)
+			err := fmt.Errorf("%w: provider returned empty spoken receipt text", ErrInvalidProviderResponse)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider returned an empty receipt response", true, reqID)
 			s.mu.Unlock()
-			return err
+			return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err}
 		}
 
 		kind := PlaybackKindReceipt
@@ -958,9 +959,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		s.inFlightReceiptRequest = reqID
 		if s.canEmitAudioLocked() {
 			if err := s.startPlaybackLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount); err != nil {
-				s.emitErrorLocked(ErrCodeProviderError, "speech synthesis failed", true, reqID)
+				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 				s.mu.Unlock()
-				return err
+				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
 			}
 		}
 		s.mu.Unlock()
@@ -970,9 +971,9 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	if strings.TrimSpace(plan.DirectReply) != "" {
 		if s.canEmitAudioLocked() {
 			if err := s.startPlaybackLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4); err != nil {
-				s.emitErrorLocked(ErrCodeProviderError, "speech synthesis failed", true, in.RequestID)
+				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 				s.mu.Unlock()
-				return err
+				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
 			}
 		}
 		s.mu.Unlock()
@@ -1030,9 +1031,9 @@ func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolR
 	}
 	if s.connected && s.reconciled {
 		if err := toolMsg.Validate(); err != nil {
-			wrapped := fmt.Errorf("invalid reconciled receipt: %w", err)
-			s.emitErrorLocked(ErrCodeProviderError, "voice dispatcher returned an invalid reconciled receipt", true, requestID)
-			return ToolResultMessage{}, wrapped
+			wrapped := fmt.Errorf("%w: invalid reconciled receipt: %w", ErrInvalidProviderResponse, err)
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher returned an invalid reconciled receipt", true, requestID)
+			return ToolResultMessage{}, &ProviderStageError{Stage: ErrorStageDispatch, Err: wrapped}
 		}
 		if err := s.emitMessageLocked(toolMsg); err != nil {
 			return ToolResultMessage{}, err
@@ -1873,6 +1874,10 @@ func (s *Session) emitPendingCardsLocked() {
 }
 
 func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bool, requestID string) {
+	s.emitErrorWithStageLocked(code, "", message, recoverable, requestID)
+}
+
+func (s *Session) emitErrorWithStageLocked(code ErrorCode, stage ErrorStage, message string, recoverable bool, requestID string) {
 	if s.epoch == 0 {
 		return
 	}
@@ -1881,6 +1886,7 @@ func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bo
 		Type:        TypeSessionError,
 		Epoch:       s.epoch,
 		Code:        code,
+		Stage:       stage,
 		Message:     message,
 		Recoverable: recoverable,
 		RequestID:   requestID,

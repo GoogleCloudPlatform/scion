@@ -48,6 +48,7 @@ import {
 import {
   VoiceWSClient,
   formatSessionErrorMessage,
+  hasMatchingCommittedReceipt,
   type VoiceCloseInfo,
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
@@ -643,6 +644,8 @@ export class VoiceController {
           kind: 'protocol',
           message: formatSessionErrorMessage(msg.code, {
             preReady: this.connectionState !== 'connected',
+            stage: msg.stage,
+            hasCommittedReceipt: hasMatchingCommittedReceipt(msg.request_id, this.receipts),
           }),
           recoverable: msg.recoverable,
         };

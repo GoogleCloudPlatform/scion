@@ -26,6 +26,8 @@ import {
   VoiceWSClient,
   buildVoiceWebSocketUrl,
   classifyVoiceClose,
+  formatSessionErrorMessage,
+  hasMatchingCommittedReceipt,
   type VoiceCloseInfo,
 } from './voice-ws-client.js';
 
@@ -567,5 +569,121 @@ describe('VoiceWSClient', () => {
       'Voice connection closed by server policy.'
     );
     expect(onClose.mock.calls.at(-1)![0].userMessage).not.toContain('0xdeadbeef');
+  });
+
+  it('produces distinct curated post-ready provider_error guidance by stage and gates "already sent" on committed receipts', () => {
+    const planningMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'planning',
+      hasCommittedReceipt: true,
+    });
+    const dispatchMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'dispatch',
+      hasCommittedReceipt: true,
+    });
+    const speechWithReceiptMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'speech_synthesis',
+      hasCommittedReceipt: true,
+    });
+    const speechWithoutReceiptMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'speech_synthesis',
+      hasCommittedReceipt: false,
+    });
+    const receiptRespWithReceiptMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'receipt_response',
+      hasCommittedReceipt: true,
+    });
+    const receiptRespWithoutReceiptMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'receipt_response',
+      hasCommittedReceipt: false,
+    });
+    const turnBusyMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'turn_busy',
+      hasCommittedReceipt: true,
+    });
+    const unknownStageMsg = formatSessionErrorMessage('provider_error', {
+      preReady: false,
+      stage: 'raw_provider_leak_should_be_ignored',
+      hasCommittedReceipt: true,
+    });
+
+    // Distinct curated guidance across stages
+    expect(planningMsg).not.toBe(speechWithReceiptMsg);
+    expect(planningMsg).not.toBe(dispatchMsg);
+    expect(speechWithReceiptMsg).not.toBe(speechWithoutReceiptMsg);
+    expect(receiptRespWithReceiptMsg).not.toBe(receiptRespWithoutReceiptMsg);
+
+    // "already sent" appears ONLY for post-dispatch stages with a matching committed receipt
+    expect(speechWithReceiptMsg.toLowerCase()).toContain('already sent');
+    expect(receiptRespWithReceiptMsg.toLowerCase()).toContain('already sent');
+    for (const msg of [
+      planningMsg,
+      dispatchMsg,
+      speechWithoutReceiptMsg,
+      receiptRespWithoutReceiptMsg,
+      turnBusyMsg,
+      unknownStageMsg,
+    ]) {
+      expect(msg.toLowerCase()).not.toContain('already sent');
+    }
+    expect(unknownStageMsg).not.toContain('raw_provider_leak');
+
+    // Committed receipt matcher requires matching request_id, outcome === 'accepted', and non-empty message_id
+    expect(
+      hasMatchingCommittedReceipt('req-accepted', [
+        {
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req-accepted',
+          outcome: 'accepted',
+          message_id: 'msg-1',
+        },
+      ])
+    ).toBe(true);
+    expect(
+      hasMatchingCommittedReceipt('req-other', [
+        {
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req-accepted',
+          outcome: 'accepted',
+          message_id: 'msg-1',
+        },
+      ])
+    ).toBe(false);
+    for (const outcome of ['denied', 'ambiguous', 'unknown'] as const) {
+      expect(
+        hasMatchingCommittedReceipt('req-1', [
+          {
+            v: 1,
+            type: 'tool.result',
+            epoch: 1,
+            request_id: 'req-1',
+            outcome,
+          },
+        ])
+      ).toBe(false);
+    }
+    expect(
+      hasMatchingCommittedReceipt('req-empty-msg', [
+        {
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req-empty-msg',
+          outcome: 'accepted',
+          message_id: '   ',
+        },
+      ])
+    ).toBe(false);
+    expect(hasMatchingCommittedReceipt(undefined, [])).toBe(false);
   });
 });
