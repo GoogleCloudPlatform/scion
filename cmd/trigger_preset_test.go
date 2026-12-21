@@ -1599,3 +1599,197 @@ func TestTriggerPresetCLI_EnableChatSource(t *testing.T) {
 		})
 	})
 }
+
+func TestTriggerPresetCLI_ActionDerivationGuards(t *testing.T) {
+	chatSchemas := make([]hubclient.TriggerPreset, 0, len(chat.Presets()))
+	for _, p := range chat.Presets() {
+		fields := make([]hubclient.TriggerPresetField, len(p.Fields))
+		for i, f := range p.Fields {
+			fields[i] = hubclient.TriggerPresetField{
+				Name:     f.Name,
+				Type:     f.Type,
+				Enum:     f.Enum,
+				Default:  f.Default,
+				Required: f.Required,
+				Help:     f.Help,
+			}
+		}
+		chatSchemas = append(chatSchemas, hubclient.TriggerPreset{
+			ID:          p.ID,
+			Source:      p.Source,
+			Version:     p.Version,
+			Title:       p.Title,
+			Description: p.Description,
+			Fields:      fields,
+			ActionKinds: p.ActionKinds,
+		})
+	}
+
+	t.Run("explicit_action_message_against_react_preset_does_not_derive_react", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+		actionFlag := triggerPresetApplyCmd.Flags().Lookup("action")
+		require.NotNil(t, actionFlag)
+		origChanged := actionFlag.Changed
+		actionFlag.Changed = true
+		t.Cleanup(func() { actionFlag.Changed = origChanged })
+
+		var gotCreate hubclient.CreateTriggerRequest
+		var createCalled bool
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode(chatSchemas)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				var req hubclient.CompileTriggerPresetRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+					Preset: req.Preset,
+					Fields: req.Fields,
+				})
+				require.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(compiled)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+				createCalled = true
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&gotCreate))
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:     "tr-msg-on-react-preset",
+					Name:   gotCreate.Name,
+					Source: gotCreate.Source,
+					Match:  *gotCreate.Match,
+					Action: gotCreate.Action,
+					Status: "active",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "explicit-msg"
+		triggerPresetApplyAction = "message"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "Handle matched chat message"
+		triggerPresetApplyFields = []string{"instance=fast-s1"}
+
+		_ = captureStdout(t, func() {
+			require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+		})
+		require.True(t, createCalled)
+		assert.Equal(t, "message", gotCreate.Action.Type)
+		assert.Equal(t, "lead", gotCreate.Action.AgentName)
+		assert.Equal(t, "Handle matched chat message", gotCreate.Action.Message)
+		assert.Empty(t, gotCreate.Action.ByAnswer, "explicit --action message must not derive by_answer")
+		assert.Empty(t, gotCreate.Action.Emoji, "explicit --action message must not derive emoji")
+	})
+
+	t.Run("omitted_action_with_message_flags_against_react_preset_stays_message", func(t *testing.T) {
+		resetTriggerPresetFlags(t)
+		t.Setenv("SCION_CLI_MODE", "human")
+
+		var gotCreate hubclient.CreateTriggerRequest
+		var createCalled bool
+		withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+				_ = json.NewEncoder(w).Encode(chatSchemas)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+				var req hubclient.CompileTriggerPresetRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+					Preset: req.Preset,
+					Fields: req.Fields,
+				})
+				require.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(compiled)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+				createCalled = true
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&gotCreate))
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:     "tr-implicit-msg",
+					Name:   gotCreate.Name,
+					Source: gotCreate.Source,
+					Match:  *gotCreate.Match,
+					Action: gotCreate.Action,
+					Status: "active",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}, hubsync.CredentialKindOAuth)
+
+		triggerPresetApplyName = "implicit-msg-flags"
+		triggerPresetApplyAgent = "lead"
+		triggerPresetApplyMessage = "Notify lead directly"
+		triggerPresetApplyFields = []string{"instance=fast-s1"}
+
+		_ = captureStdout(t, func() {
+			require.NoError(t, runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetAutoReact}))
+		})
+		require.True(t, createCalled)
+		assert.Equal(t, "message", gotCreate.Action.Type)
+		assert.Equal(t, "lead", gotCreate.Action.AgentName)
+		assert.Empty(t, gotCreate.Action.ByAnswer)
+		assert.Empty(t, gotCreate.Action.Emoji)
+	})
+
+	t.Run("omitted_action_against_non_react_preset_preserves_usage_errors", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			emoji   string
+			wantErr string
+		}{
+			{
+				name:    "missing_agent_returns_agent_is_required",
+				wantErr: "--agent is required",
+			},
+			{
+				name:    "emoji_returns_cannot_be_used_with_action_message",
+				emoji:   "👍",
+				wantErr: "--emoji cannot be used with --action message",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				resetTriggerPresetFlags(t)
+				t.Setenv("SCION_CLI_MODE", "human")
+
+				var createCalled bool
+				withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trigger-presets":
+						_ = json.NewEncoder(w).Encode(chatSchemas)
+					case r.Method == http.MethodPost && r.URL.Path == "/api/v1/trigger-presets/compile":
+						var req hubclient.CompileTriggerPresetRequest
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+						compiled, err := chat.CompilePreset(chat.CompilePresetRequest{
+							Preset: req.Preset,
+							Fields: req.Fields,
+						})
+						require.NoError(t, err)
+						_ = json.NewEncoder(w).Encode(compiled)
+					case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers":
+						createCalled = true
+						w.WriteHeader(http.StatusCreated)
+					default:
+						http.NotFound(w, r)
+					}
+				}, hubsync.CredentialKindOAuth)
+
+				triggerPresetApplyName = "non-react-omitted"
+				triggerPresetApplyFields = []string{"pattern=deploy"}
+				triggerPresetApplyEmoji = tc.emoji
+
+				err := runTriggerPresetApply(triggerPresetApplyCmd, []string{chat.PresetContentRouter})
+				require.Error(t, err)
+				assert.Equal(t, tc.wantErr, err.Error())
+				assert.False(t, createCalled)
+			})
+		}
+	})
+}
