@@ -27,9 +27,10 @@ const (
 	antigravityError400FixturePath         = "testdata/usage/antigravity-1.5.31-error-400-logs.pb.json"
 	antigravityError429RetryFixturePath    = "testdata/usage/antigravity-1.5.31-error-429-retry-logs.pb.json"
 	antigravityError429TerminalFixturePath = "testdata/usage/antigravity-1.5.31-error-429-terminal-logs.pb.json"
+	antigravity161FixturePath              = "testdata/usage/antigravity-1.6.1-logs.pb.json"
 )
 
-// loadAntigravityUsageFixture loads a scrubbed agy 1.5.31 OTLP/HTTP protobuf
+// loadAntigravityUsageFixture loads a scrubbed agy OTLP/HTTP protobuf
 // log capture from testdata/usage/.
 func loadAntigravityUsageFixture(t *testing.T, path string) []*logspb.ResourceLogs {
 	t.Helper()
@@ -427,19 +428,82 @@ func TestAPIOutcomeAntigravityFixtures(t *testing.T) {
 	})
 }
 
+func TestAntigravityUsageRuleMatches161Fixture(t *testing.T) {
+	records, scopes := antigravityFixtureRecords(t, antigravity161FixturePath, antigravityUsageEventName)
+	if len(records) != 1 {
+		t.Fatalf("fixture %s records = %d, want 1", antigravityUsageEventName, len(records))
+	}
+	if scopes[0] != "antigravity.language_server" {
+		t.Fatalf("scope = %q, want antigravity.language_server", scopes[0])
+	}
+	inc, matched, err := antigravityUsageRule{}.MatchLog(scopes[0], mustEventName(t, records[0], scopes[0]), records[0])
+	if !matched || err != nil {
+		t.Fatalf("matched=%v err=%v, want matched=true err=nil", matched, err)
+	}
+	if inc.Calls != 1 || inc.Status != telemetrycontract.StatusSuccess || inc.Model != "gemini-4-carbon" {
+		t.Fatalf("increment = %+v", inc)
+	}
+	// output_tokens=297 is inclusive of thinking_output_tokens=212 (response_output_tokens=85).
+	assertTokensByType(t, inc.Tokens, map[string]int64{
+		telemetrycontract.TokenTypeInput:     14424,
+		telemetrycontract.TokenTypeOutput:    297,
+		telemetrycontract.TokenTypeReasoning: 212,
+	})
+
+	// Verify sibling events in the 1.6.1 capture are still ignored.
+	for _, eventName := range []string{
+		"antigravity.step.completed",
+		"antigravity.hook",
+		"antigravity.tool.execution",
+		"antigravity.execution.completed",
+	} {
+		sibRecords, sibScopes := antigravityFixtureRecords(t, antigravity161FixturePath, eventName)
+		if len(sibRecords) == 0 {
+			t.Fatalf("1.6.1 fixture has no %s record", eventName)
+		}
+		for i, record := range sibRecords {
+			if _, matched, err := (antigravityUsageRule{}).MatchLog(sibScopes[i], mustEventName(t, record, sibScopes[i]), record); matched || err != nil {
+				t.Errorf("1.6.1 %s[%d]: matched=%v err=%v, want matched=false err=nil", eventName, i, matched, err)
+			}
+		}
+	}
+
+	// Verify end-to-end analytics staging reports HarnessVersion 1.6.1 without error.
+	setAnalyticsEnv(t, "antigravity")
+	d, o := analyticsDeriver(t, filepath.Join(t.TempDir(), "ob-161"), antigravityUsageRule{})
+	feed(d, loadAntigravityUsageFixture(t, antigravity161FixturePath))
+	evs := stagedEvents(t, o)
+	if len(evs) != 1 {
+		t.Fatalf("staged events = %d, want 1", len(evs))
+	}
+	if evs[0].HarnessVersion != "1.6.1" || evs[0].Model != "gemini-4-carbon" || evs[0].Status != telemetrycontract.StatusSuccess {
+		t.Fatalf("evs[0] metadata = %+v", evs[0])
+	}
+	assertTokens(t, "antigravity 1.6.1 call", evs[0], tokenView{
+		Input: i64(14424), Output: i64(297), CacheRead: i64(0), CacheWrite: i64(0), Reasoning: i64(212),
+		Overlaps: true, Derivation: telemetrycontract.InputDerivationReported, Status: telemetrycontract.TokenStatusReported,
+	})
+}
+
 func TestAntigravityVerifiedVersionsMatchesFixtures(t *testing.T) {
 	if len(AntigravityVerifiedVersions) == 0 {
 		t.Fatal("AntigravityVerifiedVersions must not be empty")
 	}
-	matched := false
-	for _, v := range AntigravityVerifiedVersions {
-		if strings.Contains(antigravityToolTurnFixturePath, "antigravity-"+v+"-") {
-			matched = true
-			break
-		}
+	fixturePaths := []string{
+		antigravityToolTurnFixturePath,
+		antigravity161FixturePath,
 	}
-	if !matched {
-		t.Fatalf("AntigravityVerifiedVersions %v does not include fixture %q", AntigravityVerifiedVersions, antigravityToolTurnFixturePath)
+	for _, v := range AntigravityVerifiedVersions {
+		matched := false
+		for _, p := range fixturePaths {
+			if strings.Contains(p, "antigravity-"+v+"-") {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("AntigravityVerifiedVersions entry %q has no matching fixture in %v", v, fixturePaths)
+		}
 	}
 }
 
@@ -452,8 +516,13 @@ func TestMatchAntigravityVerifiedVersion(t *testing.T) {
 		{"1.5.31", "1.5.31", true},
 		{"v1.5.31\n", "1.5.31", true},
 		{"agy 1.5.31", "1.5.31", true},
+		{"1.6.1", "1.6.1", true},
+		{"v1.6.1\n", "1.6.1", true},
+		{"agy 1.6.1", "1.6.1", true},
 		{"1.5.32", "1.5.32", false},
+		{"1.6.2", "1.6.2", false},
 		{"1.5.31-rc.1", "1.5.31-rc.1", false},
+		{"1.6.1-rc.1", "1.6.1-rc.1", false},
 		{"", "", false},
 		{"dev", "", false},
 	}
@@ -493,17 +562,21 @@ func TestAntigravityUnverifiedVersionWarning(t *testing.T) {
 	}
 
 	t.Run("matching version emits no warning", func(t *testing.T) {
-		cap := &captureSlogHandler{}
-		swapSlog(t, cap)
-		d := &UsageDeriver{
-			rules: []usageRule{antigravityUsageRule{}},
-			seen:  newBoundedLRU(usageDedupeCapacity, usageDedupeTTL),
-		}
-		if !d.observeRecord(context.Background(), "antigravity.language_server", resAttrs("1.5.31"), makeRecord(0)) {
-			t.Fatal("observeRecord returned false, want true")
-		}
-		if got := cap.warnings(); len(got) != 0 {
-			t.Fatalf("warnings = %+v, want 0", got)
+		for _, ver := range []string{"1.5.31", "1.6.1"} {
+			t.Run(ver, func(t *testing.T) {
+				cap := &captureSlogHandler{}
+				swapSlog(t, cap)
+				d := &UsageDeriver{
+					rules: []usageRule{antigravityUsageRule{}},
+					seen:  newBoundedLRU(usageDedupeCapacity, usageDedupeTTL),
+				}
+				if !d.observeRecord(context.Background(), "antigravity.language_server", resAttrs(ver), makeRecord(0)) {
+					t.Fatal("observeRecord returned false, want true")
+				}
+				if got := cap.warnings(); len(got) != 0 {
+					t.Fatalf("warnings = %+v, want 0", got)
+				}
+			})
 		}
 	})
 

@@ -2,8 +2,9 @@
 # Native OTLP/HTTP protobuf logs (antigravity.gen_ai.usage); input is exclusive
 # of cache_read, output is inclusive of thinking_output_tokens (reasoning), and
 # terminal failed invocations emit ERROR records (counts_failed_calls: true).
-# Verified against agy 1.5.31. Offline Track 2 broker crash harvest remains on
-# agydecode (SQLite, verified against agy 1.5.18, 1.5.20, and 1.5.31).
+# Verified against agy 1.5.31 and 1.6.1. Offline Track 2 broker crash harvest
+# remains on agydecode (SQLite, verified against agy 1.5.18, 1.5.20, 1.5.31,
+# and 1.6.1).
 schema_version: 1
 usage:
   live:
