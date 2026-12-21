@@ -736,6 +736,10 @@ func TestUnsupportedAndMissingAudioHardware(t *testing.T) {
 	})
 
 	t.Run("unsupported playback hardware degrades gracefully", func(t *testing.T) {
+		// Use a dedicated server: the loopback handler for the previous subtest's
+		// connection calls Session.Disconnect asynchronously on exit, which would
+		// otherwise tear down this subtest's connection state on the shared session.
+		sim := newLoopbackSimServer(t, "Ask the build agent what failed")
 		audio := &fakeAudioProvider{
 			frameInterval: 5 * time.Millisecond,
 			playbackErr:   ErrAudioUnsupported,
