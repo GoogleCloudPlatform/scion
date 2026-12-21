@@ -344,3 +344,133 @@ func TestNewWithEnv_StagedGCPCredentialsDoesNotWarnWellKnownFallback(t *testing.
 		t.Error("gcpCredentialsFromFallback = false for well-known path fallback, want true")
 	}
 }
+
+func TestLoadConfigWithEnv_StagedGoogleApplicationCredentials(t *testing.T) {
+	t.Run("gcp provider honors staged GOOGLE_APPLICATION_CREDENTIALS including block mode", func(t *testing.T) {
+		scrubTelemetryEnvForStagedTest(t)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		_ = os.Unsetenv("GOOGLE_APPLICATION_CREDENTIALS")
+		t.Setenv(EnvCloudProvider, "gcp")
+		t.Setenv(EnvMetadataMode, "block")
+
+		credPath := filepath.Join(t.TempDir(), "staged-adc.json")
+		if err := os.WriteFile(credPath, []byte(`{"type":"service_account","project_id":"staged-adc-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := LoadConfigWithEnv(map[string]string{
+			"GOOGLE_APPLICATION_CREDENTIALS": credPath,
+		})
+		if cfg.GCPCredentialsFile != credPath {
+			t.Fatalf("GCPCredentialsFile = %q, want %q", cfg.GCPCredentialsFile, credPath)
+		}
+		if cfg.gcpCredentialsFromFallback {
+			t.Error("gcpCredentialsFromFallback = true for staged GOOGLE_APPLICATION_CREDENTIALS, want false")
+		}
+		if cfg.ProjectID != "staged-adc-proj" {
+			t.Errorf("ProjectID = %q, want staged-adc-proj", cfg.ProjectID)
+		}
+		if cfg.isGCPBlockedWithoutCredentials() {
+			t.Error("isGCPBlockedWithoutCredentials() = true, want false when staged GOOGLE_APPLICATION_CREDENTIALS is set")
+		}
+		if !cfg.IsCloudConfigured() {
+			t.Error("IsCloudConfigured() = false, want true when staged GOOGLE_APPLICATION_CREDENTIALS is set in block mode")
+		}
+		if _, present := os.LookupEnv("GOOGLE_APPLICATION_CREDENTIALS"); present {
+			t.Error("GOOGLE_APPLICATION_CREDENTIALS leaked into process environment")
+		}
+	})
+
+	t.Run("SCION_OTEL_GCP_CREDENTIALS takes precedence over staged GOOGLE_APPLICATION_CREDENTIALS", func(t *testing.T) {
+		scrubTelemetryEnvForStagedTest(t)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		_ = os.Unsetenv("GOOGLE_APPLICATION_CREDENTIALS")
+		t.Setenv(EnvCloudProvider, "gcp")
+
+		otelCred := filepath.Join(t.TempDir(), "otel-sa.json")
+		adcCred := filepath.Join(t.TempDir(), "adc-sa.json")
+		if err := os.WriteFile(otelCred, []byte(`{"type":"service_account","project_id":"otel-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(adcCred, []byte(`{"type":"service_account","project_id":"adc-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := LoadConfigWithEnv(map[string]string{
+			EnvGCPCredentials:                otelCred,
+			"GOOGLE_APPLICATION_CREDENTIALS": adcCred,
+		})
+		if cfg.GCPCredentialsFile != otelCred {
+			t.Errorf("GCPCredentialsFile = %q, want %q", cfg.GCPCredentialsFile, otelCred)
+		}
+		if cfg.ProjectID != "otel-proj" {
+			t.Errorf("ProjectID = %q, want otel-proj", cfg.ProjectID)
+		}
+	})
+
+	t.Run("well-known telemetry credentials take precedence over staged GOOGLE_APPLICATION_CREDENTIALS", func(t *testing.T) {
+		scrubTelemetryEnvForStagedTest(t)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		_ = os.Unsetenv("GOOGLE_APPLICATION_CREDENTIALS")
+		t.Setenv(EnvCloudProvider, "gcp")
+
+		wellKnownDir := filepath.Join(os.Getenv("HOME"), ".scion")
+		if err := os.MkdirAll(wellKnownDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wellKnownPath := filepath.Join(wellKnownDir, "telemetry-gcp-credentials.json")
+		if err := os.WriteFile(wellKnownPath, []byte(`{"type":"service_account","project_id":"wk-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		adcCred := filepath.Join(t.TempDir(), "adc-sa.json")
+		if err := os.WriteFile(adcCred, []byte(`{"type":"service_account","project_id":"adc-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := LoadConfigWithEnv(map[string]string{
+			"GOOGLE_APPLICATION_CREDENTIALS": adcCred,
+		})
+		if cfg.GCPCredentialsFile != wellKnownPath {
+			t.Errorf("GCPCredentialsFile = %q, want well-known %q", cfg.GCPCredentialsFile, wellKnownPath)
+		}
+	})
+
+	t.Run("does not auto-enable GCP telemetry or hijack generic OTLP when CloudProvider is unset", func(t *testing.T) {
+		scrubTelemetryEnvForStagedTest(t)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+		_ = os.Unsetenv("GOOGLE_APPLICATION_CREDENTIALS")
+		t.Setenv(EnvEndpoint, "otlp.example.com:4317")
+
+		adcCred := filepath.Join(t.TempDir(), "workload-adc.json")
+		if err := os.WriteFile(adcCred, []byte(`{"type":"service_account","project_id":"workload-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := LoadConfigWithEnv(map[string]string{
+			"GOOGLE_APPLICATION_CREDENTIALS": adcCred,
+		})
+		if cfg.CloudProvider != "" {
+			t.Errorf("CloudProvider = %q, want empty (must not hijack generic OTLP)", cfg.CloudProvider)
+		}
+		if cfg.GCPCredentialsFile != "" {
+			t.Errorf("GCPCredentialsFile = %q, want empty when CloudProvider is not gcp", cfg.GCPCredentialsFile)
+		}
+	})
+
+	t.Run("non-staged process env GOOGLE_APPLICATION_CREDENTIALS preserves existing LoadConfig behavior", func(t *testing.T) {
+		scrubTelemetryEnvForStagedTest(t)
+		adcCred := filepath.Join(t.TempDir(), "proc-adc.json")
+		if err := os.WriteFile(adcCred, []byte(`{"type":"service_account","project_id":"proc-proj"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adcCred)
+		t.Setenv(EnvCloudProvider, "gcp")
+		t.Setenv(EnvProjectID, "explicit-proj")
+		t.Setenv(EnvMetadataMode, "block")
+
+		cfg := LoadConfigWithEnv(nil)
+		if cfg.GCPCredentialsFile != "" {
+			t.Errorf("GCPCredentialsFile = %q, want empty for non-staged process env GOOGLE_APPLICATION_CREDENTIALS", cfg.GCPCredentialsFile)
+		}
+	})
+}

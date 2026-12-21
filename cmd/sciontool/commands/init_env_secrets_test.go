@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/initenv"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
@@ -415,4 +416,185 @@ func TestRunInit_StagedEnvSecretsReachTelemetryWithoutMutatingInitEnv(t *testing
 	if !foundAuth || !foundTenant {
 		t.Errorf("collector did not receive staged OTLP headers (foundAuth=%v, foundTenant=%v, metadata=%v)", foundAuth, foundTenant, mds)
 	}
+}
+
+func TestRunInit_EarlyExitUnlinksStagedEnvSecretsFile(t *testing.T) {
+	f := newRunInitStagedFixture(t)
+	stageDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+		"API_KEY": stagedEnvSecretCanary,
+	}); err != nil {
+		t.Fatalf("WriteEnvSecretsFile: %v", err)
+	}
+	t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+	// Force an early fatal failure before takeStagedEnvSecrets runs (malformed SCION_STAGED_SECRETS).
+	t.Setenv(stagedsecrets.EnvVar, "not-valid-base64!!!")
+
+	if got := f.run(t, `true`); got == 0 {
+		t.Fatal("RunInit() = 0 on malformed SCION_STAGED_SECRETS, want non-zero")
+	}
+	if _, err := os.Lstat(filepath.Join(stageDir, stagedsecrets.EnvSecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staged env secrets file lingered on disk after early RunInit exit: err=%v", err)
+	}
+}
+
+func TestRunInit_ReExecPreservesStagedEnvSecretsFile(t *testing.T) {
+	f := newRunInitStagedFixture(t)
+	stageDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+		"API_KEY": stagedEnvSecretCanary,
+	}); err != nil {
+		t.Fatalf("WriteEnvSecretsFile: %v", err)
+	}
+	t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+	t.Setenv(stagedsecrets.EnvVar, stagedBlob(t, "fake-hub-token-4773"))
+
+	reExecCalled := false
+	fileExistedAtReExec := false
+	dirEnvAtReExec := ""
+	origReExec := reExecWithCleanEnv
+	reExecWithCleanEnv = func() error {
+		reExecCalled = true
+		_, statErr := os.Lstat(filepath.Join(stageDir, stagedsecrets.EnvSecretsFile))
+		fileExistedAtReExec = statErr == nil
+		dirEnvAtReExec = os.Getenv(stagedsecrets.EnvSecretsDirEnv)
+		return nil
+	}
+	t.Cleanup(func() { reExecWithCleanEnv = origReExec })
+
+	args := []string{"sh", "-c", "sleep 0.5", "sh", f.tokenPath}
+	if got := RunInit(args, InitRunOptions{DisableTermSignalForwarding: true, DisableReExec: false}); got != 0 {
+		t.Fatalf("RunInit() = %d, want 0", got)
+	}
+	if !reExecCalled {
+		t.Fatal("expected reExecWithCleanEnv to be called")
+	}
+	if !fileExistedAtReExec {
+		t.Error("staged env secrets file was removed before reExecWithCleanEnv handed off to the re-exec'd PID 1")
+	}
+	if dirEnvAtReExec != stageDir {
+		t.Errorf("%s at reExecWithCleanEnv = %q, want %q", stagedsecrets.EnvSecretsDirEnv, dirEnvAtReExec, stageDir)
+	}
+	// After the simulated re-exec continued through takeStagedEnvSecrets, file must now be gone.
+	if _, err := os.Lstat(filepath.Join(stageDir, stagedsecrets.EnvSecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staged env secrets file still present after RunInit: err=%v", err)
+	}
+}
+
+func TestRunInit_StagedGitHubTokenOverridesAmbientAndMasksEmpty(t *testing.T) {
+	t.Run("staged token overrides ambient image env", func(t *testing.T) {
+		f := newRunInitStagedFixture(t)
+		stageDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+			"GITHUB_TOKEN": "staged-gh-token-4773",
+		}); err != nil {
+			t.Fatalf("WriteEnvSecretsFile: %v", err)
+		}
+		t.Setenv("GITHUB_TOKEN", "ambient-image-token")
+		t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+
+		var captured initenv.Policy
+		origClone := runGitCloneWorkspace
+		runGitCloneWorkspace = func(_ int, _ int, _ string, _ bool, policy initenv.Policy) error {
+			captured = policy
+			return nil
+		}
+		t.Cleanup(func() { runGitCloneWorkspace = origClone })
+
+		out := filepath.Join(t.TempDir(), "child-gh")
+		if got := f.run(t, `printf '%s' "${GITHUB_TOKEN:-absent}" > "$2"; sleep 0.5`, out); got != 0 {
+			t.Fatalf("RunInit() = %d, want 0", got)
+		}
+		if !captured.StagedGitTokenSet || captured.StagedGitToken != "staged-gh-token-4773" {
+			t.Errorf("captured policy = (%q, set=%v), want (staged-gh-token-4773, true)", captured.StagedGitToken, captured.StagedGitTokenSet)
+		}
+		if got := captured.ResolveGitToken(os.Getenv); got != "staged-gh-token-4773" {
+			t.Errorf("ResolveGitToken() = %q, want staged-gh-token-4773", got)
+		}
+		if got := readFileString(t, out); got != "staged-gh-token-4773" {
+			t.Errorf("harness GITHUB_TOKEN = %q, want staged-gh-token-4773", got)
+		}
+		if got := os.Getenv("GITHUB_TOKEN"); got != "ambient-image-token" {
+			t.Errorf("PID 1 GITHUB_TOKEN mutated to %q, want ambient-image-token", got)
+		}
+	})
+
+	t.Run("staged empty token masks ambient image env", func(t *testing.T) {
+		f := newRunInitStagedFixture(t)
+		stageDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+			"GITHUB_TOKEN": "",
+		}); err != nil {
+			t.Fatalf("WriteEnvSecretsFile: %v", err)
+		}
+		t.Setenv("GITHUB_TOKEN", "ambient-image-token")
+		t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+
+		var captured initenv.Policy
+		origClone := runGitCloneWorkspace
+		runGitCloneWorkspace = func(_ int, _ int, _ string, _ bool, policy initenv.Policy) error {
+			captured = policy
+			return nil
+		}
+		t.Cleanup(func() { runGitCloneWorkspace = origClone })
+
+		out := filepath.Join(t.TempDir(), "child-gh")
+		if got := f.run(t, `printf '%s' "${GITHUB_TOKEN:-empty}" > "$2"; sleep 0.5`, out); got != 0 {
+			t.Fatalf("RunInit() = %d, want 0", got)
+		}
+		if !captured.StagedGitTokenSet || captured.StagedGitToken != "" {
+			t.Errorf("captured policy = (%q, set=%v), want (\"\", true)", captured.StagedGitToken, captured.StagedGitTokenSet)
+		}
+		if got := captured.ResolveGitToken(os.Getenv); got != "" {
+			t.Errorf("ResolveGitToken() = %q, want empty string (must mask ambient token)", got)
+		}
+		if got := readFileString(t, out); got != "empty" {
+			t.Errorf("harness GITHUB_TOKEN = %q, want empty", got)
+		}
+	})
+
+	t.Run("unstaged GITHUB_TOKEN falls back to ambient env", func(t *testing.T) {
+		f := newRunInitStagedFixture(t)
+		stageDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stagedsecrets.WriteEnvSecretsFile(stageDir, map[string]string{
+			"OTHER_SECRET": "other-val",
+		}); err != nil {
+			t.Fatalf("WriteEnvSecretsFile: %v", err)
+		}
+		t.Setenv("GITHUB_TOKEN", "ambient-config-token")
+		t.Setenv(stagedsecrets.EnvSecretsDirEnv, stageDir)
+
+		var captured initenv.Policy
+		origClone := runGitCloneWorkspace
+		runGitCloneWorkspace = func(_ int, _ int, _ string, _ bool, policy initenv.Policy) error {
+			captured = policy
+			return nil
+		}
+		t.Cleanup(func() { runGitCloneWorkspace = origClone })
+
+		if got := f.run(t, `sleep 0.5`); got != 0 {
+			t.Fatalf("RunInit() = %d, want 0", got)
+		}
+		if captured.StagedGitTokenSet {
+			t.Error("StagedGitTokenSet = true when GITHUB_TOKEN was not staged, want false")
+		}
+		if got := captured.ResolveGitToken(os.Getenv); got != "ambient-config-token" {
+			t.Errorf("ResolveGitToken() = %q, want ambient-config-token", got)
+		}
+	})
 }

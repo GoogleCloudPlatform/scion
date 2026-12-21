@@ -506,6 +506,20 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// This is critical when running as PID 1 in a container.
 	startReaper()
 
+	// Ensure any out-of-band staged environment secrets file is unlinked on
+	// fatal early exits before takeStagedEnvSecrets consumes it. Disarmed
+	// right before an environ-purge re-exec (so the new PID 1 image can read
+	// it) and once takeStagedEnvSecrets takes ownership of unlinking.
+	earlyStagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
+	cleanupStagedEnvFile := earlyStagedEnvDir != ""
+	defer func() {
+		if cleanupStagedEnvFile {
+			if err := stagedsecrets.DiscardEnvSecrets(earlyStagedEnvDir); err != nil {
+				log.Warn("Failed to clean up staged environment secrets file on early exit: %v", err)
+			}
+		}
+	}()
+
 	// Extract the child command (everything after --)
 	childArgs := extractChildCommand(args)
 	if len(childArgs) == 0 {
@@ -788,7 +802,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		//
 		// Skipped for an embedded caller (see InitRunOptions.DisableReExec).
 		if !opts.DisableReExec {
+			cleanupStagedEnvFile = false
 			if err := reExecWithCleanEnv(); err != nil {
+				cleanupStagedEnvFile = true
 				log.Error("Re-exec to clear /proc environ failed: %v (secret remains in /proc)", err)
 				// Fall through — child-process inheritance is still blocked by
 				// os.Unsetenv, so this degrades to the pre-fix behavior.
@@ -806,7 +822,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// so this branch is not taken again. Skipped for an embedded
 		// caller (see InitRunOptions.DisableReExec).
 		if !opts.DisableReExec {
+			cleanupStagedEnvFile = false
 			if err := reExecWithCleanEnv(); err != nil {
+				cleanupStagedEnvFile = true
 				log.Error("Re-exec with cleaned environment failed: %v", err)
 			}
 		} else {
@@ -848,13 +866,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 	stagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
 	_ = os.Unsetenv(stagedsecrets.EnvSecretsDirEnv)
 	stagedEnvSecrets, err := takeStagedEnvSecrets(stagedEnvDir)
+	cleanupStagedEnvFile = false
 	if err != nil {
 		log.Error("Failed to read the staged environment secrets: %v", err)
 		reportInitFailure(agentHome, fmt.Errorf("failed to read the staged environment secrets: %w", err))
 		return 1
 	}
-	if tok := stagedEnvSecrets["GITHUB_TOKEN"]; tok != "" {
+	if tok, ok := stagedEnvSecrets["GITHUB_TOKEN"]; ok {
 		initEnvPolicy.StagedGitToken = tok
+		initEnvPolicy.StagedGitTokenSet = true
 	}
 
 	// In shell execution containers, isolate the runtime agent token before
@@ -1996,10 +2016,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// Write the initial token to the token file so consumers can read it.
 			// Init runs as root, so chown the file to the scion user so the
 			// credential helper (which runs as the scion user) can read it.
-			initialToken := os.Getenv("GITHUB_TOKEN")
-			if initialToken == "" {
-				initialToken = stagedEnvSecrets["GITHUB_TOKEN"]
-			}
+			initialToken := initEnvPolicy.ResolveGitToken(os.Getenv)
 			if initialToken != "" {
 				// Ownership is applied by WriteGitHubTokenFile itself
 				// (fchown on the open fd, before the rename onto the final
@@ -4421,10 +4438,7 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	currentEUID := os.Geteuid()
 	ensureWorkspaceOwnership(workspacePath, uid, gid, currentEUID, os.Chown)
 
-	token := os.Getenv("GITHUB_TOKEN")
-	if token == "" {
-		token = policy.StagedGitToken
-	}
+	token := policy.ResolveGitToken(os.Getenv)
 	branch := os.Getenv("SCION_GIT_BRANCH")
 	if branch == "" {
 		branch = "main"

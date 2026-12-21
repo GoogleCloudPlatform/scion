@@ -208,39 +208,23 @@ func RemoveHostEnvSecretsDir(dir string) {
 	if !matched {
 		return
 	}
-	d, err := dirfd.OpenDirNoFollow(clean)
-	if err != nil {
-		return
-	}
-	fi, statErr := d.Stat()
-	_ = d.Close()
-	if statErr != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-		return
-	}
-	if !isOwnedByCurrentUID(fi) {
-		return
-	}
-	if requireTmpfs && checkRootTmpfsFn(clean) != nil {
+	if !verifyHostEnvSecretsDirForRemoval(clean, requireTmpfs) {
 		return
 	}
 	_ = os.RemoveAll(clean)
 }
 
 // WriteEnvSecretsFile writes env as JSON to EnvSecretsFile inside dir.
-// dir is opened O_DIRECTORY|O_NOFOLLOW and the file is created
-// O_CREAT|O_EXCL|O_NOFOLLOW with mode 0600, written, and fsynced. Fails fast
+// On Unix, dir is opened O_DIRECTORY|O_NOFOLLOW and the file is created
+// O_CREAT|O_EXCL|O_NOFOLLOW with mode 0600, written, and fsynced. On non-Unix
+// platforms, dir is verified via Lstat/EvalSymlinks and the file is created
+// with O_WRONLY|O_CREATE|O_EXCL mode 0600, written, and fsynced. Fails fast
 // if the serialized payload exceeds maxEnvSecretsFileBytes. Any error unlinks
 // the partial file and never includes secret values.
-func WriteEnvSecretsFile(dir string, env map[string]string) (err error) {
+func WriteEnvSecretsFile(dir string, env map[string]string) error {
 	if len(env) == 0 {
 		return nil
 	}
-	d, err := openEnvSecretsDir(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-
 	data, err := json.Marshal(envSecretsPayload{Env: env})
 	if err != nil {
 		return fmt.Errorf("failed to encode staged environment secrets")
@@ -248,26 +232,26 @@ func WriteEnvSecretsFile(dir string, env map[string]string) (err error) {
 	if len(data) > maxEnvSecretsFileBytes {
 		return fmt.Errorf("staged environment secrets payload (%d bytes) exceeds %d-byte limit", len(data), maxEnvSecretsFileBytes)
 	}
+	return writeEnvSecretsFileBytes(dir, data)
+}
 
-	path := filepath.Join(dir, EnvSecretsFile)
-	fd := int(d.Fd())
-	f, err := dirfd.CreateExclAt(fd, EnvSecretsFile, 0o600)
+// DiscardEnvSecrets removes EnvSecretsFile from dir without reading it or
+// following a symlink, for fatal early-exit cleanup in sciontool init before
+// TakeEnvSecrets runs. Missing directories or files are not an error.
+func DiscardEnvSecrets(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	d, err := openEnvSecretsDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return fmt.Errorf("failed to create %s: %w", path, err)
+		return err
 	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("failed to close %s: %w", path, cerr)
-		}
-		if err != nil {
-			_ = dirfd.UnlinkAt(fd, EnvSecretsFile)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("failed to write %s: %w", path, err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("failed to sync %s: %w", path, err)
+	defer func() { _ = d.Close() }()
+	if err := dirfd.UnlinkAt(int(d.Fd()), EnvSecretsFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove %s: %w", filepath.Join(dir, EnvSecretsFile), err)
 	}
 	return nil
 }
