@@ -759,6 +759,7 @@ export class ArtifactAppController {
 
   private applyLoadResponse(res: AppLoadResponse, mountId: string, gen: number): void {
     if (this.mountId !== mountId || this.generation !== gen) return;
+    const prevDigest = this.manifestDigest;
     this.ownerDisplayName = res.ownerDisplayName ?? '';
     this.manifestDigest = res.digest ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
@@ -804,6 +805,8 @@ export class ArtifactAppController {
       const key = this.currentAutoConfirmKey();
       if (key !== null) {
         this.autoConfirm = readAutoConfirmStorage(key);
+      } else if (prevDigest && prevDigest !== this.manifestDigest) {
+        this.autoConfirm = false;
       }
     } else {
       this.disableAutoConfirm(true, '');
@@ -906,7 +909,7 @@ export class ArtifactAppController {
 
       // Panel-visible & foreground visibility gate: never auto-submit when
       // panel is closed or tab is backgrounded.
-      const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
       if (!this.panelOpen || !isVisible) {
         this.openConfirmDialogForProposal(proposal);
         return;

@@ -856,6 +856,12 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     hAnon.ctrl.setAutoConfirm(true);
     expect(hAnon.getSnap().autoConfirm).toBe(true);
     expect(window.sessionStorage.length).toBe(0);
+
+    // Refreshing load with a different manifestDigest resets in-memory autoConfirm even when viewerId is empty
+    setupLoadAndRequestFetch({ digest: 'digest-B', seq: 1 });
+    await hAnon.ctrl.refreshBinding();
+    expect(hAnon.getSnap().autoConfirm).toBe(false);
+    expect(window.sessionStorage.length).toBe(0);
     hAnon.ctrl.destroy();
 
     // clearAllAutoConfirmStorage removes only scion:app:autoconfirm:* keys
