@@ -531,7 +531,7 @@ export const agentListStyles = css`
     padding: 0.75rem;
   }
   .agent-list.compact table tbody td {
-    padding: 0.575rem 0.7rem;
+    padding: 0.45rem 0.7rem;
   }
   .agent-list .name-cell a,
   .agent-list .project-link {

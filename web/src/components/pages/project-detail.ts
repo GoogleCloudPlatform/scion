@@ -5282,8 +5282,8 @@ export class ScionPageProjectDetail extends LitElement {
                   body=${resolvedAvatar.body}
                   finish=${resolvedAvatar.finish}
                   .manifest=${resolvedAvatar.manifest ?? null}
-                  placement=${dense ? 'dense' : 'list'}
-                  size=${dense ? 16 : 24}
+                  placement="list"
+                  size=${dense ? 24 : 32}
                   state="static"
                   phase-seed=${agent.id}
                 ></scion-agent-avatar>`
@@ -5382,7 +5382,7 @@ export class ScionPageProjectDetail extends LitElement {
                     finish=${resolvedAvatar.finish}
                     .manifest=${resolvedAvatar.manifest ?? null}
                     placement="list"
-                    size="24"
+                    size="32"
                     state="static"
                     phase-seed=${agent.id}
                   ></scion-agent-avatar>`

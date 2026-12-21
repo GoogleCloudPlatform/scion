@@ -144,4 +144,36 @@ describe('scion-agent-tree-view agent badges', () => {
     expect(typeEl!.shadowRoot?.querySelector('sl-icon[name="code-square"]')).toBeNull();
     expect(typeEl!.shadowRoot?.querySelector('.size')?.textContent).toBe('M');
   });
+
+  it('places the 32px avatar, slug, and mode icon inline on the first row via CSS grid', async () => {
+    const el = await mount([
+      agent('a1', {
+        name: 'very-long-agent-slug-name-for-truncation-check',
+        avatar: { family: 'pocket-bots', version: '1', body: 'pip', palette: 'jade' },
+      }),
+    ]);
+
+    const n1 = node(el, 'a1');
+    const av = n1.querySelector<HTMLElement & { size: number; placement: string }>(
+      ':scope > scion-agent-avatar.node-avatar'
+    );
+    const nameEl = n1.querySelector(':scope > .name');
+    const modeIcon = n1.querySelector(':scope > .mode-icon');
+    expect(av).not.toBeNull();
+    expect(av!.size).toBe(32);
+    expect(av!.placement).toBe('graph');
+    expect(nameEl?.textContent).toBe('very-long-agent-slug-name-for-truncation-check');
+    expect(modeIcon).not.toBeNull();
+    expect(av!.compareDocumentPosition(nameEl!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      nameEl!.compareDocumentPosition(modeIcon!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const styleText =
+      (el.constructor as typeof HTMLElement & { styles?: { cssText?: string } }).styles?.cssText ??
+      '';
+    expect(styleText).toContain('display: grid');
+    expect(styleText).toContain('grid-template-columns: auto minmax(0, 1fr) auto');
+    expect(styleText).not.toContain('padding: 32px 10px 12px 10px');
+  });
 });
