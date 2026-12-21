@@ -630,3 +630,89 @@ func TestApplyReaction_Guards(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestApplyReaction_PopulatesActorViewSource(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	db := clientDB(client)
+	isPG := client.Driver().Dialect() == dialect.Postgres
+	initReactionTablesForTest(t, db, isPG)
+
+	projID := uuid.NewString()
+	require.NoError(t, cs.CreateProject(ctx, &store.Project{
+		ID:   projID,
+		Name: "source-proj",
+		Slug: "source-proj-" + projID[:8],
+	}))
+	convID := uuid.NewString()
+	topicID := uuid.NewString()
+	require.NoError(t, cs.CreateConversation(ctx, &store.Conversation{
+		ID:          convID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "topic-source-test",
+	}))
+	if isPG {
+		_, err := db.Exec(`INSERT INTO webchat_topic (id, project_id, name) VALUES ($1, $2, 'source-topic')`, topicID, projID)
+		require.NoError(t, err)
+	} else {
+		_, err := db.Exec(`INSERT INTO webchat_topic (id, project_id, name) VALUES (?, ?, 'source-topic')`, topicID, projID)
+		require.NoError(t, err)
+	}
+
+	alice := store.ReactionActor{Kind: "user", ID: uuid.NewString(), Ref: "user:alice@example.com"}
+	bot := store.ReactionActor{Kind: "agent", ID: uuid.NewString(), Ref: "agent:helper"}
+	msg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		Sender:         alice.Ref,
+		SenderID:       alice.ID,
+		Recipient:      "thread:" + topicID,
+		Msg:            "hello",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: convID,
+	}
+	require.NoError(t, cs.CreateMessage(ctx, msg))
+
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	selfChange, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:              store.ReactionOpAdd,
+		MessageID:       msg.ID,
+		ConversationID:  convID,
+		ConversationKey: topicID,
+		ProjectID:       projID,
+		Emoji:           "👍",
+		EmojiName:       "+1",
+		Actor:           alice,
+		Now:             t0,
+	})
+	require.NoError(t, err)
+	require.True(t, selfChange.Changed)
+	require.Len(t, selfChange.Summary.Items, 1)
+	require.Len(t, selfChange.Summary.Items[0].Actors, 1)
+	assert.Empty(t, selfChange.Summary.Items[0].Actors[0].Source)
+
+	const trigSource = "trigger:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	trigChange, err := cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:              store.ReactionOpAdd,
+		MessageID:       msg.ID,
+		ConversationID:  convID,
+		ConversationKey: topicID,
+		ProjectID:       projID,
+		Emoji:           "👍",
+		EmojiName:       "+1",
+		Actor:           bot,
+		Source:          trigSource,
+		Now:             t0.Add(time.Second),
+	})
+	require.NoError(t, err)
+	require.True(t, trigChange.Changed)
+	require.Len(t, trigChange.Summary.Items, 1)
+	require.Len(t, trigChange.Summary.Items[0].Actors, 2)
+	assert.Empty(t, trigChange.Summary.Items[0].Actors[0].Source)
+	assert.Equal(t, trigSource, trigChange.Summary.Items[0].Actors[1].Source)
+}

@@ -825,6 +825,8 @@ func TestReactionsSSE_RoutingChangedSoftDeleteAndNoReactionRowEvents(t *testing.
 	require.NotNil(t, ssePayload.Actor)
 	assert.Equal(t, "user", ssePayload.Actor.Kind)
 	assert.Equal(t, f.alice.ID, ssePayload.Actor.ID)
+	assert.Empty(t, ssePayload.Actor.Source)
+	assert.NotContains(t, string(reactionEvts[0].Data), `"source"`)
 	// SSE summary must agree with PUT response (with Mine stripped).
 	assert.Equal(t, putResp.Reactions.WithoutMine(), ssePayload.Reactions)
 	require.Len(t, ssePayload.Reactions.Items, 1)

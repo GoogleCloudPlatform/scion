@@ -79,6 +79,11 @@ func TestReactAction_StageAVerticalSliceEndToEnd(t *testing.T) {
 
 	srv, s, projA, _, owner, _, projectAdmin := newChatTriggerOracleServer(t)
 	setReactActionExperiments(t, srv, true, true, true, true)
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	srv.SetEventPublisher(pub)
+	sseCh, unsubSSE := pub.Subscribe("project." + projA.ID + ".chat.message.reactions")
+	defer unsubSSE()
 
 	// Configure a stubbed System One provider whose verdict we control per message.
 	const (
@@ -364,12 +369,39 @@ SELECT COUNT(*), MIN(message_id), MIN(source)
 	assert.True(t, histSource.Valid)
 	assert.Equal(t, wantSource, histSource.String)
 
-	// Also verify ListReactionEvents surfaces Source.
+	// Also verify ListReactionEvents, ListMessageReactions, GetMessageReactionDetail,
+	// and the published SSE event all surface Source.
 	rs := webchat.MessageReactionStoreFrom(srv.webChatStore)
 	require.NotNil(t, rs)
 	evMap, err := rs.ListReactionEvents(ctx, []string{histMsgID})
 	require.NoError(t, err)
 	assert.Equal(t, wantSource, evMap[histMsgID].Source)
+
+	listed, err := rs.ListMessageReactions(ctx, []string{msg1ID}, "", "")
+	require.NoError(t, err)
+	require.Len(t, listed[msg1ID].Items, 1)
+	require.Len(t, listed[msg1ID].Items[0].Actors, 1)
+	assert.Equal(t, wantSource, listed[msg1ID].Items[0].Actors[0].Source)
+
+	detail, err := rs.GetMessageReactionDetail(ctx, msg1ID, "", "")
+	require.NoError(t, err)
+	require.Len(t, detail.Items, 1)
+	require.Len(t, detail.Items[0].Actors, 1)
+	assert.Equal(t, wantSource, detail.Items[0].Actors[0].Source)
+
+	select {
+	case sseEv := <-sseCh:
+		var ssePayload ChatMessageReactionsEvent
+		require.NoError(t, json.Unmarshal(sseEv.Data, &ssePayload))
+		assert.Equal(t, msg1ID, ssePayload.MessageID)
+		require.NotNil(t, ssePayload.Actor)
+		assert.Equal(t, wantSource, ssePayload.Actor.Source)
+		require.Len(t, ssePayload.Reactions.Items, 1)
+		require.Len(t, ssePayload.Reactions.Items[0].Actors, 1)
+		assert.Equal(t, wantSource, ssePayload.Reactions.Items[0].Actors[0].Source)
+	case <-time.After(time.Second):
+		t.Fatal("expected live chat.message.reactions SSE event for trigger-placed reaction")
+	}
 
 	// 2. Second fire (retry) -> idempotent no-op (Changed:false), no duplicate history or notice rows, rev unchanged.
 	trRow, err := s.GetTrigger(ctx, created.ID)

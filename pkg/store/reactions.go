@@ -166,6 +166,7 @@ func BuildReactionSummaries(
 			ID:        r.ActorID,
 			Name:      r.ActorRef,
 			ReactedAt: r.ReactedAt,
+			Source:    r.Source,
 		})
 	}
 

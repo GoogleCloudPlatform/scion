@@ -4398,6 +4398,7 @@ type ReactionActorView struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	ReactedAt time.Time `json:"reactedAt"`
+	Source    string    `json:"source,omitempty"`
 }
 
 // ReactionEventView describes a hub-minted reaction history row.
