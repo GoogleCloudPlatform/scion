@@ -1037,7 +1037,7 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		}
 		if err != nil {
 			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrUnexpectedToolCall) {
-				return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageReceiptResponse, err)
+				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageReceiptResponse, err)
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider failed to generate receipt response", true, reqID)
 			s.mu.Unlock()
@@ -1046,7 +1046,7 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		if strings.TrimSpace(spoken.Text) == "" {
 			err := fmt.Errorf("%w: %w: provider returned empty spoken receipt text", ErrInvalidProviderResponse, ErrEmptyReceiptResponse)
 			if rec.Outcome == ToolOutcomeAccepted {
-				return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageReceiptResponse, err)
+				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageReceiptResponse, err)
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider returned an empty receipt response", true, reqID)
 			s.mu.Unlock()
@@ -1068,7 +1068,7 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 					return nil
 				}
 				if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
-					return s.finishReceiptFallbackLocked(turnCtx, reqID, ErrorStageSpeechSynthesis, err)
+					return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
 				}
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 				s.mu.Unlock()
@@ -2102,12 +2102,12 @@ const ReceiptFallbackCaption = "Message sent. Spoken confirmation unavailable."
 // and never retries dispatch. The returned error is marked Handled so the Hub
 // can still log the sanitized trigger. s.mu is held on entry and released
 // before return.
-func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID string, stage ErrorStage, cause error) error {
+func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, utteranceID string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
 	s.nextCaptionSeq++
-	_ = s.emitMessageLocked(CaptionUpdateMessage{
+	captionMsg := CaptionUpdateMessage{
 		V:       ProtocolVersion,
 		Type:    TypeCaptionUpdate,
 		Epoch:   s.epoch,
@@ -2116,7 +2116,12 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID string,
 		Seq:     s.nextCaptionSeq,
 		Text:    ReceiptFallbackCaption,
 		Final:   true,
-	})
+	}
+	if s.feedCorrelation {
+		captionMsg.RequestID = reqID
+		captionMsg.UtteranceID = utteranceID
+	}
+	_ = s.emitMessageLocked(captionMsg)
 	if s.canEmitAudioLocked() && s.activePlayback == nil {
 		_ = s.emitCueLocked(ctx, "receipt_cue_"+reqID)
 	}

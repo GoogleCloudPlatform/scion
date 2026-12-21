@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -64,8 +65,10 @@ func decodeStrictLegacyJSON(t *testing.T, raw []byte, dst any) {
 }
 
 type scriptedFeedProvider struct {
-	planFn    func(req UtteranceRequest) ProviderPlan
-	receiptFn func(toolCallID string, receipt ToolResultMessage) SpokenResponse
+	planFn     func(req UtteranceRequest) ProviderPlan
+	receiptFn  func(toolCallID string, receipt ToolResultMessage) SpokenResponse
+	receiptErr error
+	synthErr   error
 }
 
 func (p *scriptedFeedProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (ProviderPlan, error) {
@@ -76,6 +79,9 @@ func (p *scriptedFeedProvider) PlanUtterance(_ context.Context, req UtteranceReq
 }
 
 func (p *scriptedFeedProvider) RespondToReceipt(_ context.Context, toolCallID string, receipt ToolResultMessage) (SpokenResponse, error) {
+	if p.receiptErr != nil {
+		return SpokenResponse{}, p.receiptErr
+	}
 	if p.receiptFn != nil {
 		return p.receiptFn(toolCallID, receipt), nil
 	}
@@ -83,6 +89,9 @@ func (p *scriptedFeedProvider) RespondToReceipt(_ context.Context, toolCallID st
 }
 
 func (p *scriptedFeedProvider) SynthesizeSpeech(_ context.Context, _ string, _ string, format AudioFormat, frameCount int) ([][]byte, error) {
+	if p.synthErr != nil {
+		return nil, p.synthErr
+	}
 	if frameCount <= 0 {
 		frameCount = 2
 	}
@@ -562,5 +571,118 @@ func TestFeedCorrelation_ValidationBounds(t *testing.T) {
 	}
 	if err := capUtt.Validate(); err == nil {
 		t.Fatal("expected CaptionUpdateMessage.Validate to reject oversized utterance_id")
+	}
+}
+
+func TestFeedCorrelation_ReceiptFallbackCaption(t *testing.T) {
+	cases := []struct {
+		name       string
+		receiptErr error
+		receiptFn  func(string, ToolResultMessage) SpokenResponse
+		synthErr   error
+	}{
+		{
+			name:       "unexpected_tool_call",
+			receiptErr: ErrUnexpectedToolCall,
+		},
+		{
+			name: "empty_receipt_response",
+			receiptFn: func(_ string, _ ToolResultMessage) SpokenResponse {
+				return SpokenResponse{Text: "   ", FrameCount: 2}
+			},
+		},
+		{
+			name:     "speech_unavailable",
+			synthErr: ErrSpeechUnavailable,
+		},
+	}
+
+	for _, feedCorr := range []bool{true, false} {
+		mode := "legacy_v1"
+		if feedCorr {
+			mode = "v1_feed"
+		}
+		for _, tc := range cases {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				prov := &scriptedFeedProvider{
+					planFn: func(req UtteranceRequest) ProviderPlan {
+						return ProviderPlan{
+							ToolCall: &ProviderToolCall{
+								ProviderToolCallID: "ptc-fb-1",
+								RequestID:          req.RequestID,
+								TargetHint:         "builder",
+								ProjectHint:        "alpha",
+								Body:               "deploy now",
+							},
+						}
+					},
+					receiptFn:  tc.receiptFn,
+					receiptErr: tc.receiptErr,
+					synthErr:   tc.synthErr,
+				}
+				sess := NewSession(prov, &scriptedFeedDispatcher{}, SessionConfig{
+					SessionID:       "vs_fb_" + mode + "_" + tc.name,
+					FeedCorrelation: feedCorr,
+				})
+				ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+				})
+				if err != nil {
+					t.Fatalf("HandleHello: %v", err)
+				}
+				sess.DrainOutbound()
+
+				const (
+					reqID = "req-fb-1"
+					uttID = "utt-fb-1"
+				)
+				if err := sess.HandleInputStart(InputStartMessage{
+					V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+					UtteranceID: uttID, StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+				}, reqID, "deploy now"); err != nil {
+					t.Fatalf("HandleInputStart: %v", err)
+				}
+				err = sess.HandleInputEnd(ctx, InputEndMessage{
+					V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+					UtteranceID: uttID, StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+				})
+				var stageErr *ProviderStageError
+				if !errors.As(err, &stageErr) || !stageErr.Handled {
+					t.Fatalf("expected handled ProviderStageError, got %v", err)
+				}
+
+				msgs, _ := sess.DrainOutbound()
+				var fbCap *CaptionUpdateMessage
+				for _, m := range msgs {
+					if cm, ok := m.(CaptionUpdateMessage); ok && cm.Text == ReceiptFallbackCaption {
+						copy := cm
+						fbCap = &copy
+					}
+				}
+				if fbCap == nil {
+					t.Fatalf("expected fallback caption %q in outbound messages", ReceiptFallbackCaption)
+				}
+				if !fbCap.Final {
+					t.Fatalf("expected fallback caption Final=true")
+				}
+
+				if feedCorr {
+					if fbCap.RequestID != reqID || fbCap.UtteranceID != uttID {
+						t.Fatalf("fallback caption correlation = (req=%q, utt=%q), want (%q, %q)", fbCap.RequestID, fbCap.UtteranceID, reqID, uttID)
+					}
+				} else {
+					if fbCap.RequestID != "" || fbCap.UtteranceID != "" {
+						t.Fatalf("legacy v1 fallback caption must omit correlation, got (req=%q, utt=%q)", fbCap.RequestID, fbCap.UtteranceID)
+					}
+					raw, err := MarshalMessage(*fbCap)
+					if err != nil {
+						t.Fatalf("MarshalMessage fallback caption: %v", err)
+					}
+					var legacy strictLegacyV1CaptionUpdate
+					decodeStrictLegacyJSON(t, raw, &legacy)
+				}
+			})
+		}
 	}
 }
