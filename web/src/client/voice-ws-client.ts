@@ -466,6 +466,8 @@ export class VoiceWSClient {
       if (info.errorCode === 'session_not_found') {
         this.sessionId = null;
         this.epoch = 0;
+        this.activePlaybackId = null;
+        this.activePlaybackGeneration = 0;
       }
       this.pendingCreditGrant = 0;
       this.setState('disconnected');
@@ -699,6 +701,10 @@ export class VoiceWSClient {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     if (msg.type === 'session.ready') {
+      if (this.sessionId && msg.session_id !== this.sessionId) {
+        this.activePlaybackId = null;
+        this.activePlaybackGeneration = 0;
+      }
       this.sessionId = msg.session_id;
       this.epoch = msg.epoch;
       this.negotiatedAudio = msg.audio;
@@ -739,6 +745,8 @@ export class VoiceWSClient {
       if (msg.code === 'session_not_found') {
         this.sessionId = null;
         this.epoch = 0;
+        this.activePlaybackId = null;
+        this.activePlaybackGeneration = 0;
       }
     }
 

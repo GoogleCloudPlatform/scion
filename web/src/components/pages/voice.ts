@@ -140,6 +140,11 @@ export class ScionPageVoice extends LitElement {
       cursor: pointer;
     }
 
+    .secondary-button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     .hint-text {
       margin: 0.75rem 0 0;
       font-size: 0.8125rem;
@@ -301,26 +306,51 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
+  private renderCardStatusLabel(card: ReplyCardMessage, isConnected: boolean): string {
+    switch (card.playback_state) {
+      case 'playing':
+        return isConnected ? 'Playing' : 'Interrupted';
+      case 'interrupted':
+        return 'Interrupted';
+      case 'completed':
+        return 'Played';
+      case 'speech_failed':
+        return 'Audio unavailable';
+      case 'pending':
+      case 'queued':
+      default:
+        return isConnected ? 'Ready' : 'Disconnected';
+    }
+  }
+
   private renderReplyCard(card: ReplyCardMessage): TemplateResult {
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
+    const isConnected = this.voiceState.connectionState === 'connected';
+    const statusLabel = this.renderCardStatusLabel(card, isConnected);
     return html`
-      <li class="list-item" data-reply-card=${card.message_id}>
+      <li
+        class="list-item"
+        data-reply-card=${card.message_id}
+        data-playback-state=${card.playback_state}
+      >
         <div class="item-meta">
           <strong>${card.sender}</strong>
-          <span>${card.project} · ${card.playback_state}</span>
+          <span>${card.project} · ${statusLabel}</span>
         </div>
         <p class="item-body">${card.summary}</p>
         <div class="card-actions">
           <button
             type="button"
             class="secondary-button"
+            ?disabled=${!isConnected}
             @click=${(): void => this.activeController().selectCard(card.message_id)}
           >
-            Select
+            Play
           </button>
           <button
             type="button"
             class="secondary-button"
+            ?disabled=${!isConnected}
             @click=${(): void => this.activeController().dismissCard(card.message_id)}
           >
             Dismiss
@@ -366,10 +396,10 @@ export class ScionPageVoice extends LitElement {
             `
           : nothing}
 
-        <section class="voice-card" aria-label="Pending reply cards">
-          <h2 class="section-heading">Pending Replies (${replyCards.length})</h2>
+        <section class="voice-card" aria-label="Replies">
+          <h2 class="section-heading">Replies</h2>
           ${replyCards.length === 0
-            ? html`<p class="empty-note">No pending agent replies.</p>`
+            ? html`<p class="empty-note">No agent replies.</p>`
             : html`<ul class="item-list">
                 ${replyCards.map((c) => this.renderReplyCard(c))}
               </ul>`}

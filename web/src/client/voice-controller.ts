@@ -145,6 +145,7 @@ export class VoiceController {
   private inputStartSent = false;
 
   // Playback cursor tracking
+  private lastReadySessionId: string | null = null;
   private activePlaybackId: string | null = null;
   private activePlaybackGeneration = 0;
   private lastAckedSeq = -1;
@@ -165,7 +166,11 @@ export class VoiceController {
           this.connectionState = state;
           this.notify();
         },
-        onReady: () => {
+        onReady: (ready) => {
+          if (this.lastReadySessionId !== null && ready.session_id !== this.lastReadySessionId) {
+            this.resetPlaybackTracking();
+          }
+          this.lastReadySessionId = ready.session_id;
           this.error = null;
           this.notify();
         },
@@ -538,10 +543,12 @@ export class VoiceController {
     this.wsClient.sendCardAction(messageId, 'selected');
   }
 
-  /** Dismisses a reply card locally and notifies the Hub. */
+  /** Dismisses a reply card only when the Hub transport can accept card.action("dismissed"). */
   dismissCard(messageId: string): void {
+    if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
+      return;
+    }
     this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
-    this.wsClient.sendCardAction(messageId, 'dismissed');
     this.notify();
   }
 
@@ -560,13 +567,8 @@ export class VoiceController {
       this.receipts = [];
       this.captions = [];
       this.error = null;
-      this.activePlaybackId = null;
-      this.activePlaybackGeneration = 0;
-      this.lastAckedSeq = -1;
-      this.committedSeq = -1;
-      this.bufferedSeq = -1;
-      this.completedPlaybackIds = [];
-      this.supersededPlaybackIds = [];
+      this.lastReadySessionId = null;
+      this.resetPlaybackTracking();
       this.notify();
     } else {
       this.wsClient.close('client_exit', 'unload');
@@ -709,7 +711,11 @@ export class VoiceController {
   }
 
   private handleFrameRendered(playbackId: string, generation: number, seq: number): void {
-    if (playbackId !== this.activePlaybackId || generation < this.activePlaybackGeneration) {
+    if (
+      !this.playbackActive ||
+      playbackId !== this.activePlaybackId ||
+      generation < this.activePlaybackGeneration
+    ) {
       return;
     }
     if (seq > this.committedSeq) this.committedSeq = seq;
@@ -724,12 +730,37 @@ export class VoiceController {
   }
 
   private completePlayback(playbackId: string, generation: number, seq: number): void {
-    this.wsClient.ackPlayback(playbackId, generation, seq, 'completed', 1);
-    if (!this.completedPlaybackIds.includes(playbackId)) {
+    const acked = this.wsClient.ackPlayback(playbackId, generation, seq, 'completed', 1);
+    if (acked && !this.completedPlaybackIds.includes(playbackId)) {
       this.completedPlaybackIds.push(playbackId);
     }
     this.playbackActive = false;
     this.notify();
+  }
+
+  private resetPlaybackTracking(): void {
+    this.activePlaybackId = null;
+    this.activePlaybackGeneration = 0;
+    this.lastAckedSeq = -1;
+    this.committedSeq = -1;
+    this.bufferedSeq = -1;
+    this.playbackEndReceived = false;
+    this.playbackLastSentSeq = -1;
+    this.completedPlaybackIds = [];
+    this.supersededPlaybackIds = [];
+  }
+
+  private transitionPlayingReplyCards(nextState: 'interrupted' | 'pending'): boolean {
+    let changed = false;
+    const next = this.replyCards.map((card) => {
+      if (card.playback_state !== 'playing') return card;
+      changed = true;
+      return { ...card, playback_state: nextState };
+    });
+    if (changed) {
+      this.replyCards = next;
+    }
+    return changed;
   }
 
   private handleCaptionUpdate(msg: CaptionUpdateMessage): void {
@@ -754,13 +785,16 @@ export class VoiceController {
 
   private handleTransportClose(info: VoiceCloseInfo): void {
     // Transport loss stops capture & local listening immediately, discards
-    // outbound audio, preserves pending replies/cards, and never auto-restarts.
+    // outbound audio, preserves pending replies/cards (clearing stale 'playing'
+    // state), and never auto-restarts.
     this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
     if (this.playbackActive) {
       this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
       this.playbackActive = false;
     }
+    this.playbackEndReceived = false;
+    this.transitionPlayingReplyCards('interrupted');
     if (info.protocolCode !== 'client_exit') {
       this.error = {
         kind: 'transport',
@@ -865,8 +899,10 @@ export class VoiceController {
         this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
         this.playbackActive = false;
       }
+      this.playbackEndReceived = false;
+      const clearedCards = this.transitionPlayingReplyCards('interrupted');
       this.wsClient.close('client_exit', 'experiment_disabled');
-      if (hadLocal || hadPlayback) {
+      if (hadLocal || hadPlayback || clearedCards) {
         this.notify();
       }
     }

@@ -1194,4 +1194,456 @@ describe('VoiceController', () => {
 
     resetVoiceEventsStateForTests();
   });
+
+  it('transitions playing replyCards out of playing on transport loss while preserving text and attribution and preventing false completion', async () => {
+    const { controller, audio, sockets } = createHarness();
+    await controller.connect();
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_playing',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Build succeeded with 3 warnings.',
+        link: '/chat/dm/build-agent',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_pending',
+        sender: 'qa-agent',
+        project: 'scion',
+        summary: 'Smoke tests queued.',
+        arrival_seq: 2,
+        playback_state: 'pending',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['msg_playing'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      })
+    );
+    for (let seq = 0; seq < 2; seq++) {
+      sockets[0].receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: 0,
+          streamId: 1,
+          epoch: 1,
+          generation: 1,
+          sequence: seq,
+          payload: new Uint8Array(960),
+        })
+      );
+    }
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: 1,
+        playback_id: 'pb_1',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: 1,
+      })
+    );
+
+    // Mid-playback: frame 0 rendered, frame 1 not yet rendered
+    audio.renderedCallback?.(1, 0);
+    expect(controller.getState().playbackActive).toBe(true);
+
+    // Transport drops mid-playback
+    sockets[0].drop(1006, 'network_drop');
+
+    const afterDrop = controller.getState();
+    expect(afterDrop.connectionState).toBe('disconnected');
+    expect(afterDrop.playbackActive).toBe(false);
+    expect(afterDrop.error?.kind).toBe('transport');
+    expect(afterDrop.error?.message).toContain('Voice connection lost');
+    expect(audio.flushedMinGenerations).toContain(2);
+
+    // No reply card may remain stuck in 'playing'; text and attribution stay intact
+    expect(afterDrop.replyCards.some((c) => c.playback_state === 'playing')).toBe(false);
+    const interruptedCard = afterDrop.replyCards.find((c) => c.message_id === 'msg_playing');
+    expect(interruptedCard).toEqual(
+      expect.objectContaining({
+        message_id: 'msg_playing',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Build succeeded with 3 warnings.',
+        link: '/chat/dm/build-agent',
+        arrival_seq: 1,
+        playback_state: 'interrupted',
+      })
+    );
+    const pendingCard = afterDrop.replyCards.find((c) => c.message_id === 'msg_pending');
+    expect(pendingCard?.playback_state).toBe('pending');
+
+    // A late worklet render callback after transport loss must NOT mark playback completed
+    audio.renderedCallback?.(1, 1);
+    const sentAfterDrop = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type: string; status?: string });
+    expect(sentAfterDrop.some((m) => m.type === 'playback.ack' && m.status === 'completed')).toBe(
+      false
+    );
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('supports safe explicit replay after reconnect without automatic send or false completion before playback ack', async () => {
+    const audio = new FakeAudioEngine();
+    const sockets: MockSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(controller);
+
+    const p1 = controller.connect();
+    sockets[0].completeHandshake(1, 'vs_replay_1');
+    await p1;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_replay_1',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Deployment ready for review.',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['msg_replay_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      })
+    );
+    for (let seq = 0; seq < 2; seq++) {
+      sockets[0].receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: 0,
+          streamId: 1,
+          epoch: 1,
+          generation: 1,
+          sequence: seq,
+          payload: new Uint8Array(960),
+        })
+      );
+    }
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: 1,
+        playback_id: 'pb_1',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: 1,
+      })
+    );
+    audio.renderedCallback?.(1, 0);
+
+    // Drop transport mid-playback
+    sockets[0].drop(1006, 'network_drop');
+    // Late worklet callback must not poison completed_ids
+    audio.renderedCallback?.(1, 1);
+
+    // Selecting or dismissing while disconnected must not auto-connect, send anything, or desync local cards
+    controller.selectCard('msg_replay_1');
+    controller.dismissCard('msg_replay_1');
+    expect(sockets).toHaveLength(1);
+    expect(controller.getState().replyCards).toHaveLength(1);
+
+    // Explicit reconnect
+    const p2 = controller.connect();
+    sockets[1].completeHandshake(2, 'vs_replay_1');
+    await p2;
+
+    const sock2Msgs = () =>
+      sockets[1].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((s) => JSON.parse(s) as Record<string, unknown>);
+
+    // Verify session.hello cursor reports incomplete pb_1 (never in completed_ids)
+    const hello = sock2Msgs().find((m) => m.type === 'session.hello');
+    expect(hello).toBeDefined();
+    const cursor = hello!.cursor as Record<string, unknown>;
+    expect(cursor.playback_id).toBe('pb_1');
+    expect(cursor.last_acked_seq).toBe(0);
+    expect(cursor.completed_ids).toBeUndefined();
+
+    // Zero automatic send on reconnect (no card.action, no input.start, no playback.ack)
+    expect(sock2Msgs().map((m) => m.type)).toEqual(['session.hello']);
+    expect(sockets[1].sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(0);
+
+    // Hub reconciles pending card on reconnect
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 2,
+        message_id: 'msg_replay_1',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Deployment ready for review.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+    expect(controller.getState().replyCards[0].playback_state).toBe('pending');
+
+    // User explicitly triggers replay
+    controller.selectCard('msg_replay_1');
+    const selectedActions = sock2Msgs().filter(
+      (m) => m.type === 'card.action' && m.action === 'selected' && m.message_id === 'msg_replay_1'
+    );
+    expect(selectedActions).toHaveLength(1);
+    expect(sock2Msgs().some((m) => m.type === 'input.start')).toBe(false);
+    expect(sock2Msgs().some((m) => m.type === 'playback.ack' && m.status === 'completed')).toBe(
+      false
+    );
+
+    // Hub streams replay at generation 2
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 2,
+        message_id: 'msg_replay_1',
+        sender: 'build-agent',
+        project: 'scion',
+        summary: 'Deployment ready for review.',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 2,
+        playback_id: 'pb_2',
+        stream_id: 2,
+        generation: 2,
+        message_ids: ['msg_replay_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      })
+    );
+    for (let seq = 0; seq < 2; seq++) {
+      sockets[1].receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: 0,
+          streamId: 2,
+          epoch: 2,
+          generation: 2,
+          sequence: seq,
+          payload: new Uint8Array(960),
+        })
+      );
+    }
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: 2,
+        playback_id: 'pb_2',
+        generation: 2,
+        reason: 'generated',
+        last_sent_seq: 1,
+      })
+    );
+
+    // Before final frame renders: still active, zero completed ack
+    audio.renderedCallback?.(2, 0);
+    expect(controller.getState().playbackActive).toBe(true);
+    expect(sock2Msgs().some((m) => m.type === 'playback.ack' && m.status === 'completed')).toBe(
+      false
+    );
+
+    // Final frame renders -> completed ack sent for pb_2
+    audio.renderedCallback?.(2, 1);
+    expect(controller.getState().playbackActive).toBe(false);
+    const completedAck = sock2Msgs().find(
+      (m) => m.type === 'playback.ack' && m.status === 'completed'
+    );
+    expect(completedAck).toEqual(
+      expect.objectContaining({
+        playback_id: 'pb_2',
+        generation: 2,
+        seq: 1,
+        status: 'completed',
+      })
+    );
+  });
+
+  it('queues a delayed reply silently during toggle capture without interrupting capture and plays it after turn completion', async () => {
+    setVoicePreferences({ mode: 'toggle_talk' });
+    const { controller, audio, sockets } = createHarness();
+
+    await controller.toggleTalk();
+    expect(controller.getState().micState).toBe('sending');
+    expect(controller.getState().activeTrigger).toBe('toggle');
+
+    // Emit initial capture audio frame
+    audio.emitPcm?.(new Uint8Array(960));
+    expect(sockets[0].sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(1);
+
+    // Delayed reply arrives while toggle capture is active
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_delayed',
+        sender: 'ci-agent',
+        project: 'scion',
+        summary: 'CI pipeline passed.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+
+    // Reply is queued silently; capture continues uninterrupted with zero playback audio
+    expect(controller.getState().micState).toBe('sending');
+    expect(controller.getState().activeTrigger).toBe('toggle');
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(audio.enqueuedFrames).toHaveLength(0);
+    expect(audio.streamsCreated[0].tracks[0].stop).not.toHaveBeenCalled();
+    expect(controller.getState().replyCards).toEqual([
+      expect.objectContaining({
+        message_id: 'msg_delayed',
+        sender: 'ci-agent',
+        project: 'scion',
+        summary: 'CI pipeline passed.',
+        playback_state: 'pending',
+      }),
+    ]);
+
+    // Capture continues sending audio frames after delayed reply arrival
+    audio.emitPcm?.(new Uint8Array(960));
+    expect(sockets[0].sent.filter((m) => m instanceof ArrayBuffer)).toHaveLength(2);
+
+    // Complete toggle turn
+    await controller.toggleTalk();
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(audio.streamsCreated[0].tracks[0].stop).toHaveBeenCalledTimes(1);
+    expect(controller.getState().replyCards).toHaveLength(1);
+
+    // Hub now plays the queued delayed reply after turn completion
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_delayed',
+        sender: 'ci-agent',
+        project: 'scion',
+        summary: 'CI pipeline passed.',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_delayed',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['msg_delayed'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      })
+    );
+    for (let seq = 0; seq < 2; seq++) {
+      sockets[0].receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: 0,
+          streamId: 1,
+          epoch: 1,
+          generation: 1,
+          sequence: seq,
+          payload: new Uint8Array(960),
+        })
+      );
+    }
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: 1,
+        playback_id: 'pb_delayed',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: 1,
+      })
+    );
+
+    expect(controller.getState().playbackActive).toBe(true);
+    expect(controller.getState().replyCards[0].playback_state).toBe('playing');
+    expect(audio.enqueuedFrames).toHaveLength(2);
+
+    audio.renderedCallback?.(1, 0);
+    audio.renderedCallback?.(1, 1);
+    expect(controller.getState().playbackActive).toBe(false);
+    const ackMsgs = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type: string; playback_id?: string; status?: string })
+      .filter((m) => m.type === 'playback.ack' && m.status === 'completed');
+    expect(ackMsgs).toHaveLength(1);
+    expect(ackMsgs[0].playback_id).toBe('pb_delayed');
+
+    resetVoiceEventsStateForTests();
+  });
 });
