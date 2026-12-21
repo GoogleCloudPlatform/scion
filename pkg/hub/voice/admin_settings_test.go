@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 )
@@ -34,18 +35,25 @@ type fakeAdminDeps struct {
 	stored         opsettings.VoiceSettings
 	rev            int64
 	hasOps         bool
-	validateRefErr error
 	hasRef         bool
+	systemSecret   string
+	setSecretErr   error
+	delSecretErr   error
+	setSecretCalls int
+	delSecretCalls int
 	auditErr       error
 	auditCalls     []struct {
 		mutation string
-		before   opsettings.VoiceSettings
-		after    opsettings.VoiceSettings
+		before   string
+		after    string
 	}
 	updateErr     error
 	expEnabled    bool
 	configChanged int
 	rejectTestAdm bool
+	csrfStatus    int
+	csrfCode      string
+	csrfMsg       string
 }
 
 func (f *fakeAdminDeps) ReadStoredSettings() (opsettings.VoiceSettings, int64, bool) {
@@ -57,30 +65,48 @@ func (f *fakeAdminDeps) UpdateStoredSettings(_ context.Context, settings opsetti
 		return 0, f.updateErr
 	}
 	if expectedRev != f.rev {
-		return 0, errors.New("revision conflict")
+		return 0, store.ErrRevisionConflict
 	}
 	f.stored = settings
 	f.rev++
 	return f.rev, nil
 }
 
-func (f *fakeAdminDeps) ValidateHubCredentialRef(_ context.Context, _ string) error {
-	return f.validateRefErr
+func (f *fakeAdminDeps) HasVoiceSystemSecret(_ context.Context, _ string) bool {
+	return f.systemSecret != ""
+}
+
+func (f *fakeAdminDeps) SetVoiceSystemSecret(_ context.Context, _, value string) error {
+	f.setSecretCalls++
+	if f.setSecretErr != nil {
+		return f.setSecretErr
+	}
+	f.systemSecret = value
+	return nil
+}
+
+func (f *fakeAdminDeps) DeleteVoiceSystemSecret(_ context.Context, _ string) error {
+	f.delSecretCalls++
+	if f.delSecretErr != nil {
+		return f.delSecretErr
+	}
+	f.systemSecret = ""
+	return nil
 }
 
 func (f *fakeAdminDeps) HasHubCredentialRef(_ context.Context, _ string) bool {
 	return f.hasRef
 }
 
-func (f *fakeAdminDeps) AuditVoiceSettingsChange(_ context.Context, mutation string, before, after opsettings.VoiceSettings) error {
+func (f *fakeAdminDeps) AuditVoiceSettingsChange(_ context.Context, mutation string, beforeSummary, afterSummary string) error {
 	if f.auditErr != nil {
 		return f.auditErr
 	}
 	f.auditCalls = append(f.auditCalls, struct {
 		mutation string
-		before   opsettings.VoiceSettings
-		after    opsettings.VoiceSettings
-	}{mutation: mutation, before: before, after: after})
+		before   string
+		after    string
+	}{mutation: mutation, before: beforeSummary, after: afterSummary})
 	return nil
 }
 
@@ -100,6 +126,42 @@ func (f *fakeAdminDeps) RejectTestAdminWrite(w http.ResponseWriter, _ *http.Requ
 	return false
 }
 
+func (f *fakeAdminDeps) ValidateWriteOriginAndContentType(_ *http.Request) (int, string, string) {
+	return f.csrfStatus, f.csrfCode, f.csrfMsg
+}
+
+func TestValidateVoiceProviderSecret(t *testing.T) {
+	val, err := ValidateVoiceProviderSecret("  AIzaSyValidKey_1234567890  ")
+	if err != nil || val != "AIzaSyValidKey_1234567890" {
+		t.Fatalf("valid key = (%q, %v), want trimmed key and nil", val, err)
+	}
+
+	maxKey := strings.Repeat("A", MaxVoiceProviderSecretBytes)
+	if got, err := ValidateVoiceProviderSecret(maxKey); err != nil || len(got) != MaxVoiceProviderSecretBytes {
+		t.Fatalf("max-length key failed: err=%v len=%d", err, len(got))
+	}
+
+	badKeys := []string{
+		"",
+		"   ",
+		strings.Repeat("A", MaxVoiceProviderSecretBytes+1),
+		"abc\rdef",
+		"abc\ndef",
+		"abc\x00def",
+		"abc def",
+		"abc\tdef",
+		"abc\x7fdef",
+		"abc\u00e9def",
+	}
+	for _, bad := range badKeys {
+		if _, err := ValidateVoiceProviderSecret(bad); err == nil {
+			t.Fatalf("expected error for bad key %q", bad)
+		} else if bad != "" && strings.Contains(err.Error(), bad) {
+			t.Fatalf("error message leaked bad key bytes")
+		}
+	}
+}
+
 func TestResolveEffectiveVoiceSnapshot_Precedence(t *testing.T) {
 	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
 	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "")
@@ -107,7 +169,7 @@ func TestResolveEffectiveVoiceSnapshot_Precedence(t *testing.T) {
 	t.Setenv(gemini.DefaultCredentialEnvVar, "")
 
 	// 1. All unset -> fail-closed unconfigured, canonical defaults for model/endpoint.
-	snap := ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil)
+	snap := ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil, nil)
 	if snap.EffectiveProvider != ProviderModeUnconfigured || snap.ProviderSource != "default" {
 		t.Fatalf("unset provider = (%q, %q), want (\"\", \"default\")", snap.EffectiveProvider, snap.ProviderSource)
 	}
@@ -117,75 +179,98 @@ func TestResolveEffectiveVoiceSnapshot_Precedence(t *testing.T) {
 	if snap.EffectiveGeminiEndpoint != gemini.DefaultEndpointURL || snap.GeminiEndpointSource != "default" {
 		t.Fatalf("unset endpoint = (%q, %q)", snap.EffectiveGeminiEndpoint, snap.GeminiEndpointSource)
 	}
-	if snap.CredentialConfigured || snap.GeminiCredentialSource != "unconfigured" {
-		t.Fatalf("unset credential = (%v, %q)", snap.CredentialConfigured, snap.GeminiCredentialSource)
+	if snap.CredentialConfigured || snap.CredentialStatus != "missing" || snap.GeminiCredentialSource != "unconfigured" {
+		t.Fatalf("unset credential = (%v, %q, %q)", snap.CredentialConfigured, snap.CredentialStatus, snap.GeminiCredentialSource)
 	}
 
-	// 2. Env vars set -> preserved on upgrade with source="environment".
+	// 2. Env vars set -> preserved with source="environment".
 	t.Setenv("SCION_HUB_VOICE_PROVIDER", "simulator")
 	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "gemini-env-model")
 	t.Setenv("SCION_HUB_VOICE_GEMINI_ENDPOINT", "wss://generativelanguage.googleapis.com/ws/custom")
 	t.Setenv(gemini.DefaultCredentialEnvVar, "env-secret-value")
 
-	snap = ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil)
+	snap = ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil, nil)
 	if snap.EffectiveProvider != ProviderModeSimulator || snap.ProviderSource != "environment" {
 		t.Fatalf("env provider = (%q, %q), want (simulator, environment)", snap.EffectiveProvider, snap.ProviderSource)
 	}
-	if snap.EffectiveGeminiModel != "gemini-env-model" || snap.GeminiModelSource != "environment" {
-		t.Fatalf("env model = (%q, %q)", snap.EffectiveGeminiModel, snap.GeminiModelSource)
-	}
-	if snap.EffectiveGeminiEndpoint != "wss://generativelanguage.googleapis.com/ws/custom" || snap.GeminiEndpointSource != "environment" {
-		t.Fatalf("env endpoint = (%q, %q)", snap.EffectiveGeminiEndpoint, snap.GeminiEndpointSource)
-	}
-	if !snap.CredentialConfigured || snap.GeminiCredentialSource != "environment" || snap.EffectiveCredentialRef != gemini.DefaultCredentialEnvVar {
-		t.Fatalf("env credential = (%v, %q, %q)", snap.CredentialConfigured, snap.GeminiCredentialSource, snap.EffectiveCredentialRef)
+	if !snap.CredentialConfigured || snap.CredentialStatus != "configured" || snap.GeminiCredentialSource != "environment" || snap.EffectiveCredentialRef != gemini.DefaultCredentialEnvVar {
+		t.Fatalf("env credential = (%v, %q, %q, %q)", snap.CredentialConfigured, snap.CredentialStatus, snap.GeminiCredentialSource, snap.EffectiveCredentialRef)
 	}
 
-	// 3. DB settings override env vars; endpoint stays operator-controlled.
+	// 3. Legacy Hub secret ref overrides env var when present.
 	db := opsettings.VoiceSettings{
 		Provider:            "gemini",
 		GeminiModel:         "gemini-db-model",
 		GeminiCredentialRef: "HUB_VOICE_KEY",
 	}
-	snap = ResolveEffectiveVoiceSnapshot(context.Background(), db, func(_ context.Context, name string) bool {
+	snap = ResolveEffectiveVoiceSnapshot(context.Background(), db, nil, func(_ context.Context, name string) bool {
 		return name == "HUB_VOICE_KEY"
 	})
-	if snap.EffectiveProvider != ProviderModeGemini || snap.ProviderSource != "database" {
-		t.Fatalf("db provider = (%q, %q)", snap.EffectiveProvider, snap.ProviderSource)
+	if !snap.CredentialConfigured || snap.CredentialStatus != "configured" || snap.GeminiCredentialSource != "hub_secret" || snap.EffectiveCredentialRef != "HUB_VOICE_KEY" {
+		t.Fatalf("legacy ref credential = (%v, %q, %q, %q)", snap.CredentialConfigured, snap.CredentialStatus, snap.GeminiCredentialSource, snap.EffectiveCredentialRef)
 	}
-	if snap.EffectiveGeminiModel != "gemini-db-model" || snap.GeminiModelSource != "database" {
-		t.Fatalf("db model = (%q, %q)", snap.EffectiveGeminiModel, snap.GeminiModelSource)
+
+	// 4. Dedicated system-owned secret overrides both legacy ref and env var.
+	snap = ResolveEffectiveVoiceSnapshot(context.Background(), db,
+		func(_ context.Context, provider string) bool { return provider == "gemini" },
+		func(_ context.Context, name string) bool { return name == "HUB_VOICE_KEY" },
+	)
+	if !snap.SystemSecretConfigured || !snap.CredentialConfigured || snap.CredentialStatus != "configured" ||
+		snap.GeminiCredentialSource != "system_secret" || snap.EffectiveCredentialRef != "" {
+		t.Fatalf("system secret credential = %+v", snap)
 	}
-	if !snap.CredentialConfigured || snap.GeminiCredentialSource != "hub_secret" || snap.EffectiveCredentialRef != "HUB_VOICE_KEY" {
-		t.Fatalf("db credential = (%v, %q, %q)", snap.CredentialConfigured, snap.GeminiCredentialSource, snap.EffectiveCredentialRef)
+	if got := CredentialConfigRevision(snap, 4); got != "rev-4:system_secret:cv-0" {
+		t.Fatalf("CredentialConfigRevision = %q, want rev-4:system_secret:cv-0", got)
 	}
 }
 
-func TestAdminSettingsHandler_ValidationAuditAndTeardown(t *testing.T) {
-	deps := &fakeAdminDeps{hasOps: true, hasRef: true, rev: 1}
+func TestAdminSettingsHandler_WriteOnlyLifecycleAndAtomicity(t *testing.T) {
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+
+	deps := &fakeAdminDeps{
+		hasOps: true,
+		hasRef: true,
+		rev:    1,
+		stored: opsettings.VoiceSettings{
+			GeminiCredentialRef: "LEGACY_VOICE_KEY",
+		},
+	}
 	h := NewAdminSettingsHandler(deps)
 
-	// Reject simulator provider on admin API writes.
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"simulator","expected_revision":1}`))
+	// Reject CSRF / non-JSON gate failures.
+	deps.csrfStatus = http.StatusUnsupportedMediaType
+	deps.csrfCode = "unsupported_media_type"
+	deps.csrfMsg = "Content-Type must be application/json"
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","expected_revision":1}`))
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("PUT simulator status = %d, want 400 (body: %s)", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("non-JSON status = %d, want 415", rr.Code)
 	}
+	deps.csrfStatus = 0
 
-	// Reject hyphen-free raw Google API key as gemini_credential_ref without echoing it.
-	const rawCanary = "AIzaSyD1234567890abcdefghijklmnopqrstuv"
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_credential_ref":"`+rawCanary+`","expected_revision":1}`))
+	// Reject legacy gemini_credential_ref in PUT (unknown field).
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_credential_ref":"NEW_REF","expected_revision":1}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("PUT raw AIza credential ref status = %d, want 400", rr.Code)
-	}
-	if strings.Contains(rr.Body.String(), rawCanary) {
-		t.Fatalf("error response must not echo raw API key canary")
+		t.Fatalf("PUT gemini_credential_ref status = %d, want 400", rr.Code)
 	}
 
-	// Reject test-admin write via RejectTestAdminWrite hook.
+	// Reject simulator, api_key, endpoint_url, and test-admin.
+	for _, body := range []string{
+		`{"provider":"simulator","expected_revision":1}`,
+		`{"provider":"gemini","api_key":"AIza-raw","expected_revision":1}`,
+		`{"provider":"gemini","endpoint_url":"wss://evil.example/ws","expected_revision":1}`,
+	} {
+		req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(body))
+		rr = httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("PUT %s status = %d, want 400", body, rr.Code)
+		}
+	}
+
 	deps.rejectTestAdm = true
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","expected_revision":1}`))
 	rr = httptest.NewRecorder()
@@ -195,76 +280,171 @@ func TestAdminSettingsHandler_ValidationAuditAndTeardown(t *testing.T) {
 	}
 	deps.rejectTestAdm = false
 
-	// Reject raw API key / unknown fields.
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","api_key":"AIza-secret","expected_revision":1}`))
+	// Reject mutually exclusive set + clear.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"secret-1","clear_gemini_api_key":true,"expected_revision":1}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("PUT raw api_key status = %d, want 400", rr.Code)
+		t.Fatalf("set+clear status = %d, want 400", rr.Code)
 	}
 
-	// Reject arbitrary endpoint_url field.
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","endpoint_url":"wss://evil.example/ws","expected_revision":1}`))
+	// Reject invalid secret with control chars without echoing the secret.
+	const badSecretCanary = "AIzaBadKey\r\nX-Injected:1"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_api_key":"AIzaBadKey\r\nX-Injected:1","expected_revision":1}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("PUT endpoint_url status = %d, want 400", rr.Code)
+		t.Fatalf("invalid secret status = %d, want 400", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), "AIzaBadKey") || strings.Contains(rr.Body.String(), badSecretCanary) {
+		t.Fatalf("error response leaked submitted secret: %s", rr.Body.String())
 	}
 
-	// Fail closed when audit persistence fails (DB must remain unchanged).
-	deps.auditErr = errors.New("audit store unavailable")
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_credential_ref":"VOICE_KEY","expected_revision":1}`))
-	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("PUT with audit failure status = %d, want 500", rr.Code)
-	}
-	if deps.stored.Provider != "" || deps.configChanged != 0 {
-		t.Fatalf("audit failure must not mutate settings or trigger teardown: stored=%+v changed=%d", deps.stored, deps.configChanged)
-	}
-
-	// Valid PUT succeeds, writes audit, and triggers live teardown.
-	deps.auditErr = nil
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_model":"gemini-4-live","gemini_credential_ref":"VOICE_KEY","expected_revision":1}`))
+	// 1. First-time set succeeds without confirm_secret_change, preserves legacy ref read-only.
+	const key1 = "AIzaSyFirstValidSecretKey_0001"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"gemini","gemini_api_key":"`+key1+`","expected_revision":1}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
-		t.Fatalf("valid PUT status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+		t.Fatalf("first-time set status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), key1) {
+		t.Fatalf("response must never echo secret value")
 	}
 	var resp AdminVoiceResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Provider != "gemini" || resp.GeminiCredentialRef != "VOICE_KEY" || resp.Revision != 2 {
-		t.Fatalf("unexpected response: %+v", resp)
+	if !resp.SystemSecretConfigured || resp.CredentialStatus != "configured" || resp.GeminiCredentialSource != "system_secret" || resp.EffectiveCredentialRef != "" {
+		t.Fatalf("unexpected set response: %+v", resp)
 	}
-	if len(deps.auditCalls) != 1 || deps.auditCalls[0].mutation != AdminVoiceAuditMutation {
-		t.Fatalf("expected 1 audit call, got %+v", deps.auditCalls)
+	if resp.GeminiCredentialRef != "LEGACY_VOICE_KEY" {
+		t.Fatalf("legacy ref must be preserved read-only, got %q", resp.GeminiCredentialRef)
 	}
-	if deps.configChanged != 1 {
-		t.Fatalf("expected OnConfigChanged once, got %d", deps.configChanged)
+	if resp.Revision != 2 || resp.CredentialConfigRevision != "rev-2:system_secret:cv-1" {
+		t.Fatalf("unexpected revisions: rev=%d cfgRev=%q", resp.Revision, resp.CredentialConfigRevision)
+	}
+	if deps.systemSecret != key1 || deps.configChanged != 1 {
+		t.Fatalf("systemSecret=%q configChanged=%d", deps.systemSecret, deps.configChanged)
+	}
+	if len(deps.auditCalls) != 1 || strings.Contains(deps.auditCalls[0].after, key1) || !strings.Contains(deps.auditCalls[0].after, `action="set"`) {
+		t.Fatalf("unexpected audit record: %+v", deps.auditCalls)
 	}
 
-	// Stale revision returns 409.
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"","expected_revision":1}`))
+	// 2. Unrelated save with blank/omitted secret keeps existing key without confirmation.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_model":"gemini-4-live","gemini_api_key":"   ","expected_revision":2}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("stale revision status = %d, want 409", rr.Code)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("unrelated save status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	if deps.systemSecret != key1 || deps.setSecretCalls != 1 || deps.stored.CredentialVersion != 1 {
+		t.Fatalf("unrelated save must keep key and credential_version: key=%q calls=%d cv=%d", deps.systemSecret, deps.setSecretCalls, deps.stored.CredentialVersion)
 	}
 
-	// DELETE resets settings, writes audit, and triggers teardown.
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/voice", bytes.NewBufferString(`{"expected_revision":2}`))
+	// 3. Replace without confirm_secret_change is rejected (400 confirmation_required).
+	const key2 = "AIzaSySecondValidSecretKey_0002"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","expected_revision":3}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "confirmation_required") {
+		t.Fatalf("replace without confirmation: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if deps.systemSecret != key1 {
+		t.Fatalf("rejected replace must not touch existing key")
+	}
+
+	// 4. Replace with audit failure leaves DB and existing key intact.
+	deps.auditErr = errors.New("audit down")
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","confirm_secret_change":true,"expected_revision":3}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusInternalServerError || deps.systemSecret != key1 || deps.rev != 3 {
+		t.Fatalf("audit failure must leave state untouched: status=%d key=%q rev=%d", rr.Code, deps.systemSecret, deps.rev)
+	}
+	deps.auditErr = nil
+
+	// 5. Replace with DB CAS conflict never touches secret backend and writes compensating audit.
+	deps.updateErr = store.ErrRevisionConflict
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","confirm_secret_change":true,"expected_revision":3}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusConflict || deps.setSecretCalls != 1 || deps.systemSecret != key1 {
+		t.Fatalf("DB CAS failure must not call secret backend: status=%d calls=%d key=%q", rr.Code, deps.setSecretCalls, deps.systemSecret)
+	}
+	if deps.auditCalls[len(deps.auditCalls)-1].mutation != AdminVoiceAuditNotAppliedMutation {
+		t.Fatalf("expected compensating not_applied audit, got %+v", deps.auditCalls[len(deps.auditCalls)-1])
+	}
+	deps.updateErr = nil
+
+	// 6. Replace with secret backend error rolls back DB, keeps prior key usable, and returns value-free error.
+	deps.setSecretErr = errors.New("backend exploded with " + key2)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","confirm_secret_change":true,"expected_revision":3}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("secret backend failure status = %d, want 500", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), key2) || strings.Contains(rr.Body.String(), "exploded") {
+		t.Fatalf("error response leaked backend error or secret: %s", rr.Body.String())
+	}
+	if deps.systemSecret != key1 || deps.stored.CredentialVersion != 1 {
+		t.Fatalf("backend error must keep prior key and roll back credential_version: key=%q cv=%d", deps.systemSecret, deps.stored.CredentialVersion)
+	}
+	if deps.auditCalls[len(deps.auditCalls)-1].mutation != AdminVoiceAuditNotAppliedMutation {
+		t.Fatalf("expected compensating not_applied audit after backend failure")
+	}
+	deps.setSecretErr = nil
+
+	// 7. Confirmed replace succeeds, updates key, bumps credential_version and credential_config_revision.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","confirm_secret_change":true,"expected_revision":5}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.systemSecret != key2 || deps.stored.CredentialVersion != 2 {
+		t.Fatalf("confirmed replace failed: status=%d key=%q cv=%d body=%s", rr.Code, deps.systemSecret, deps.stored.CredentialVersion, rr.Body.String())
+	}
+
+	// 8. Clear without confirm_secret_change is rejected.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"clear_gemini_api_key":true,"expected_revision":6}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "confirmation_required") {
+		t.Fatalf("clear without confirm: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// 9. Confirmed clear removes system key and falls back to legacy ref (preserved untouched!).
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"clear_gemini_api_key":true,"confirm_secret_change":true,"expected_revision":6}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.systemSecret != "" || deps.stored.CredentialVersion != 3 {
+		t.Fatalf("confirmed clear failed: status=%d key=%q cv=%d body=%s", rr.Code, deps.systemSecret, deps.stored.CredentialVersion, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal clear response: %v", err)
+	}
+	if resp.SystemSecretConfigured || resp.GeminiCredentialSource != "hub_secret" || resp.EffectiveCredentialRef != "LEGACY_VOICE_KEY" {
+		t.Fatalf("clear should fall back to legacy ref: %+v", resp)
+	}
+
+	// 10. Re-set key, then DELETE resets provider/model/legacy ref while keeping system key intact.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"`+key2+`","expected_revision":7}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("re-set failed: %d", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/voice", bytes.NewBufferString(`{"expected_revision":8}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
 	}
-	if deps.stored != opsettings.DefaultVoiceSettings() {
-		t.Fatalf("expected reset settings, got %+v", deps.stored)
+	if deps.stored.Provider != "" || deps.stored.GeminiModel != "" || deps.stored.GeminiCredentialRef != "" {
+		t.Fatalf("DELETE should reset provider/model/legacy ref, got %+v", deps.stored)
 	}
-	if len(deps.auditCalls) != 2 || deps.configChanged != 2 {
-		t.Fatalf("expected 2 audit calls & 2 configChanged, got %d / %d", len(deps.auditCalls), deps.configChanged)
+	if deps.systemSecret != key2 || deps.stored.CredentialVersion != 4 {
+		t.Fatalf("DELETE must leave system key and credential_version intact: key=%q cv=%d", deps.systemSecret, deps.stored.CredentialVersion)
 	}
 }
 

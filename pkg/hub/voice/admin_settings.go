@@ -35,25 +35,53 @@ import (
 const (
 	// AdminVoiceAuditMutation is the mutation_type recorded on voice settings saves/resets.
 	AdminVoiceAuditMutation = "hub_setting_update"
-	// AdminVoiceAuditNotAppliedMutation is recorded if the DB write fails after auditing.
+	// AdminVoiceAuditNotAppliedMutation is recorded if a mutation fails after auditing.
 	AdminVoiceAuditNotAppliedMutation = "hub_setting_update_not_applied"
 	// AdminVoiceAuditSurface identifies the admin voice settings write path.
 	AdminVoiceAuditSurface = "admin-voice-settings"
 
+	// MaxVoiceProviderSecretBytes caps the length of a submitted provider API key.
+	MaxVoiceProviderSecretBytes = 4096
+
 	maxAdminVoiceBodyBytes = 16 * 1024
+
+	invalidVoiceSecretMsg = "Invalid provider API key: must be 1-4096 printable ASCII characters with no whitespace or control characters"
 )
 
-// AdminSettingsDeps bridges Hub operational settings, Hub-scope secret validation,
-// durable audit logging, and live session eviction into the voice subpackage.
+// ValidateVoiceProviderSecret validates a write-only voice provider API key.
+// Error messages are fixed and never echo the submitted value.
+func ValidateVoiceProviderSecret(raw string) (string, error) {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return "", errors.New(invalidVoiceSecretMsg)
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > MaxVoiceProviderSecretBytes {
+		return "", errors.New(invalidVoiceSecretMsg)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b < 0x21 || b > 0x7e {
+			return "", errors.New(invalidVoiceSecretMsg)
+		}
+	}
+	return trimmed, nil
+}
+
+// AdminSettingsDeps bridges Hub operational settings, system-owned secret storage,
+// durable audit logging, CSRF/content-type enforcement, and live session eviction
+// into the voice subpackage.
 type AdminSettingsDeps interface {
 	ReadStoredSettings() (settings opsettings.VoiceSettings, revision int64, hasOps bool)
 	UpdateStoredSettings(ctx context.Context, settings opsettings.VoiceSettings, expectedRev int64) (int64, error)
-	ValidateHubCredentialRef(ctx context.Context, refName string) error
+	HasVoiceSystemSecret(ctx context.Context, provider string) bool
+	SetVoiceSystemSecret(ctx context.Context, provider, value string) error
+	DeleteVoiceSystemSecret(ctx context.Context, provider string) error
 	HasHubCredentialRef(ctx context.Context, refName string) bool
-	AuditVoiceSettingsChange(ctx context.Context, mutation string, before, after opsettings.VoiceSettings) error
+	AuditVoiceSettingsChange(ctx context.Context, mutation string, beforeSummary, afterSummary string) error
 	ExperimentEnabled() bool
 	OnConfigChanged(wsCode int, errCode, errMsg string)
 	RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool
+	ValidateWriteOriginAndContentType(r *http.Request) (status int, code, msg string)
 }
 
 // EffectiveVoiceSnapshot describes the resolved effective Hub Voice provider
@@ -69,21 +97,31 @@ type EffectiveVoiceSnapshot struct {
 	EffectiveGeminiEndpoint  string
 	GeminiEndpointSource     string // "environment" | "default"
 	EffectiveCredentialRef   string
-	GeminiCredentialSource   string // "hub_secret" | "environment" | "unconfigured"
+	GeminiCredentialSource   string // "system_secret" | "hub_secret" | "environment" | "unconfigured"
+	CredentialStatus         string // "configured" | "missing"
 	CredentialConfigured     bool
+	SystemSecretConfigured   bool
 	CustomEndpointOpOnly     bool
 	EnvOverrideActive        bool
 	RestartRequiredForEnvVar bool
 }
 
+// CredentialConfigRevision returns a deterministic, non-secret revision token
+// identifying the active voice provider credential configuration for cache
+// keying (provider, model, credential_config_revision).
+func CredentialConfigRevision(snap EffectiveVoiceSnapshot, sectionRev int64) string {
+	return fmt.Sprintf("rev-%d:%s:cv-%d", sectionRev, snap.GeminiCredentialSource, snap.Stored.CredentialVersion)
+}
+
 // ResolveEffectiveVoiceSnapshot computes the effective Hub Voice provider
-// configuration from DB-backed VoiceSettings and deploy-time environment
-// variables. DB settings take precedence over SCION_HUB_VOICE_* env vars when
-// set; unset fields fall back to deploy-time env vars and then canonical
-// defaults (provider and credentials fail closed when unset).
+// configuration from DB-backed VoiceSettings, system-owned secret presence,
+// legacy Hub secret references, and deploy-time environment variables.
+// Precedence for credentials: dedicated system-owned Hub secret -> legacy Hub
+// secret ref -> deploy-time GEMINI_API_KEY env var -> unconfigured (fail closed).
 func ResolveEffectiveVoiceSnapshot(
 	ctx context.Context,
 	stored opsettings.VoiceSettings,
+	hasSystemSecret func(context.Context, string) bool,
 	hasHubSecret func(context.Context, string) bool,
 ) EffectiveVoiceSnapshot {
 	snap := EffectiveVoiceSnapshot{
@@ -140,31 +178,44 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.GeminiEndpointSource = "default"
 	}
 
-	// Credential reference precedence: Hub-scoped secret ref -> fixed deploy-time
-	// GEMINI_API_KEY env var -> unconfigured (fail closed).
+	// Credential precedence: dedicated system-owned Hub secret -> legacy Hub
+	// secret ref -> fixed deploy-time GEMINI_API_KEY env var -> unconfigured.
+	systemConfigured := hasSystemSecret != nil && hasSystemSecret(ctx, opsettings.VoiceProviderGemini)
 	switch {
+	case systemConfigured:
+		snap.SystemSecretConfigured = true
+		snap.EffectiveCredentialRef = ""
+		snap.GeminiCredentialSource = "system_secret"
+		snap.CredentialConfigured = true
+		snap.CredentialStatus = "configured"
 	case stored.GeminiCredentialRef != "":
 		snap.EffectiveCredentialRef = stored.GeminiCredentialRef
 		snap.GeminiCredentialSource = "hub_secret"
-		if hasHubSecret != nil {
-			snap.CredentialConfigured = hasHubSecret(ctx, stored.GeminiCredentialRef)
+		if hasHubSecret != nil && hasHubSecret(ctx, stored.GeminiCredentialRef) {
+			snap.CredentialConfigured = true
+			snap.CredentialStatus = "configured"
+		} else {
+			snap.CredentialConfigured = false
+			snap.CredentialStatus = "missing"
 		}
 	case envHasKey:
 		snap.EffectiveCredentialRef = gemini.DefaultCredentialEnvVar
 		snap.GeminiCredentialSource = "environment"
 		snap.CredentialConfigured = true
+		snap.CredentialStatus = "configured"
 		snap.EnvOverrideActive = true
 	default:
 		snap.EffectiveCredentialRef = ""
 		snap.GeminiCredentialSource = "unconfigured"
 		snap.CredentialConfigured = false
+		snap.CredentialStatus = "missing"
 	}
 
 	return snap
 }
 
 // AdminVoiceResponse is the JSON payload returned by GET/PUT/DELETE /api/v1/admin/voice.
-// It exposes only non-secret configuration metadata and credential reference names.
+// It exposes only non-secret configuration metadata and credential status/source.
 type AdminVoiceResponse struct {
 	Provider                   string   `json:"provider"`
 	EffectiveProvider          string   `json:"effective_provider"`
@@ -177,10 +228,13 @@ type AdminVoiceResponse struct {
 	GeminiEndpointSource       string   `json:"gemini_endpoint_source"`
 	DefaultGeminiEndpoint      string   `json:"default_gemini_endpoint"`
 	CustomEndpointOperatorOnly bool     `json:"custom_endpoint_operator_only"`
+	CredentialStatus           string   `json:"credential_status"`
+	CredentialConfigured       bool     `json:"credential_configured"`
+	SystemSecretConfigured     bool     `json:"system_secret_configured"`
+	GeminiCredentialSource     string   `json:"gemini_credential_source"`
 	GeminiCredentialRef        string   `json:"gemini_credential_ref"`
 	EffectiveCredentialRef     string   `json:"effective_gemini_credential_ref"`
-	GeminiCredentialSource     string   `json:"gemini_credential_source"`
-	CredentialConfigured       bool     `json:"credential_configured"`
+	CredentialConfigRevision   string   `json:"credential_config_revision"`
 	ExperimentEnabled          bool     `json:"experiment_enabled"`
 	Revision                   int64    `json:"revision"`
 	RestartRequired            bool     `json:"restart_required"`
@@ -188,11 +242,13 @@ type AdminVoiceResponse struct {
 }
 
 // AdminVoicePutRequest is the request body for PUT /api/v1/admin/voice.
-// Unknown fields (such as raw api_key or custom endpoint_url) are rejected.
+// Unknown fields (such as legacy gemini_credential_ref or custom endpoint_url) are rejected.
 type AdminVoicePutRequest struct {
 	Provider            *string `json:"provider,omitempty"`
 	GeminiModel         *string `json:"gemini_model,omitempty"`
-	GeminiCredentialRef *string `json:"gemini_credential_ref,omitempty"`
+	GeminiAPIKey        *string `json:"gemini_api_key,omitempty"`
+	ClearGeminiAPIKey   bool    `json:"clear_gemini_api_key,omitempty"`
+	ConfirmSecretChange bool    `json:"confirm_secret_change,omitempty"`
 	ExpectedRevision    *int64  `json:"expected_revision"`
 }
 
@@ -201,11 +257,19 @@ type AdminVoiceDeleteRequest struct {
 	ExpectedRevision *int64 `json:"expected_revision"`
 }
 
-// VoiceSettingsAuditSummary formats non-secret before/after values for durable
-// mutation audit records (credential reference name only, never secret values).
-func VoiceSettingsAuditSummary(s opsettings.VoiceSettings) string {
-	return fmt.Sprintf("provider=%q,gemini_model=%q,gemini_credential_ref=%q",
-		s.Provider, s.GeminiModel, s.GeminiCredentialRef)
+// VoiceSettingsAuditSummary formats strictly non-secret before/after values for
+// durable mutation audit records (never secret values, prefixes, suffixes, or hashes).
+func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) string {
+	return fmt.Sprintf(
+		"provider=%q,gemini_model=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,credential_version=%d",
+		snap.Stored.Provider,
+		snap.Stored.GeminiModel,
+		action,
+		snap.CredentialStatus,
+		snap.GeminiCredentialSource,
+		snap.SystemSecretConfigured,
+		snap.Stored.CredentialVersion,
+	)
 }
 
 // AdminSettingsHandler serves GET/PUT/DELETE /api/v1/admin/voice.
@@ -234,7 +298,7 @@ func (h *AdminSettingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsettings.VoiceSettings, rev int64) AdminVoiceResponse {
-	snap := ResolveEffectiveVoiceSnapshot(ctx, stored, h.deps.HasHubCredentialRef)
+	snap := ResolveEffectiveVoiceSnapshot(ctx, stored, h.deps.HasVoiceSystemSecret, h.deps.HasHubCredentialRef)
 	return AdminVoiceResponse{
 		Provider:                   stored.Provider,
 		EffectiveProvider:          string(snap.EffectiveProvider),
@@ -247,15 +311,18 @@ func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsetti
 		GeminiEndpointSource:       snap.GeminiEndpointSource,
 		DefaultGeminiEndpoint:      gemini.DefaultEndpointURL,
 		CustomEndpointOperatorOnly: true,
+		CredentialStatus:           snap.CredentialStatus,
+		CredentialConfigured:       snap.CredentialConfigured,
+		SystemSecretConfigured:     snap.SystemSecretConfigured,
+		GeminiCredentialSource:     snap.GeminiCredentialSource,
 		GeminiCredentialRef:        stored.GeminiCredentialRef,
 		EffectiveCredentialRef:     snap.EffectiveCredentialRef,
-		GeminiCredentialSource:     snap.GeminiCredentialSource,
-		CredentialConfigured:       snap.CredentialConfigured,
+		CredentialConfigRevision:   CredentialConfigRevision(snap, rev),
 		ExperimentEnabled:          h.deps.ExperimentEnabled(),
 		Revision:                   rev,
 		RestartRequired:            false,
 		StartupOnlyNotes: []string{
-			"Hub-managed Voice settings saved here take effect live for new sessions and close active sessions immediately.",
+			"Hub-managed Voice settings and API keys saved here take effect live for new sessions and close active sessions immediately.",
 			"Deploy-time environment variables (SCION_HUB_VOICE_PROVIDER, SCION_HUB_VOICE_GEMINI_ENDPOINT, SCION_HUB_VOICE_GEMINI_MODEL, GEMINI_API_KEY) are startup-only and require a Hub restart to change.",
 		},
 	}
@@ -269,6 +336,10 @@ func (h *AdminSettingsHandler) handleGet(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request) {
+	if status, code, msg := h.deps.ValidateWriteOriginAndContentType(r); status != 0 {
+		writeJSONError(w, status, code, msg)
+		return
+	}
 	if h.deps.RejectTestAdminWrite(w, r) {
 		return
 	}
@@ -288,7 +359,7 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	dec := json.NewDecoder(bytes.NewReader(rawBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid request body: "+err.Error())
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 		return
 	}
 	if body.ExpectedRevision == nil {
@@ -308,6 +379,7 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Carry forward cur.GeminiCredentialRef untouched (read-only legacy fallback).
 	next := cur
 	if body.Provider != nil {
 		next.Provider = *body.Provider
@@ -319,38 +391,89 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	} else if _, ok := presence["gemini_model"]; ok {
 		next.GeminiModel = ""
 	}
-	if body.GeminiCredentialRef != nil {
-		next.GeminiCredentialRef = *body.GeminiCredentialRef
-	} else if _, ok := presence["gemini_credential_ref"]; ok {
-		next.GeminiCredentialRef = ""
-	}
 
 	validated, err := next.Validate()
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
 		return
 	}
-	if validated.GeminiCredentialRef != "" {
-		if err := h.deps.ValidateHubCredentialRef(r.Context(), validated.GeminiCredentialRef); err != nil {
+
+	rawKey := ""
+	if body.GeminiAPIKey != nil {
+		rawKey = *body.GeminiAPIKey
+	}
+	if strings.ContainsAny(rawKey, "\r\n\x00") {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed", invalidVoiceSecretMsg)
+		return
+	}
+	hasKeyInput := strings.TrimSpace(rawKey) != ""
+	if hasKeyInput && body.ClearGeminiAPIKey {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed",
+			"Cannot set and clear gemini_api_key in the same request")
+		return
+	}
+
+	var trimmedKey string
+	if hasKeyInput {
+		trimmedKey, err = ValidateVoiceProviderSecret(rawKey)
+		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
 			return
 		}
 	}
 
-	changed := validated != cur
-	if changed {
-		if err := h.deps.AuditVoiceSettingsChange(r.Context(), AdminVoiceAuditMutation, cur, validated); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error",
-				"Failed to record voice settings change; settings not updated")
-			return
+	ctx := r.Context()
+	hadSystemSecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+
+	secretAction := "none"
+	switch {
+	case hasKeyInput:
+		if hadSystemSecret {
+			secretAction = "replace"
+		} else {
+			secretAction = "set"
+		}
+	case body.ClearGeminiAPIKey:
+		if hadSystemSecret {
+			secretAction = "clear"
 		}
 	}
 
-	newRev, err := h.deps.UpdateStoredSettings(r.Context(), validated, curRev)
+	if (secretAction == "replace" || secretAction == "clear") && !body.ConfirmSecretChange {
+		writeJSONError(w, http.StatusBadRequest, "confirmation_required",
+			"Explicit confirmation (confirm_secret_change=true) is required to replace or clear an existing provider API key")
+		return
+	}
+
+	if secretAction != "none" {
+		validated.CredentialVersion = cur.CredentialVersion + 1
+	}
+
+	changed := validated != cur || secretAction != "none"
+	if !changed {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(h.buildResponse(ctx, cur, curRev))
+		return
+	}
+
+	willHaveSystemSecret := secretAction == "set" || secretAction == "replace" || (secretAction == "none" && hadSystemSecret)
+	beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, func(context.Context, string) bool { return hadSystemSecret }, h.deps.HasHubCredentialRef)
+	afterSnap := ResolveEffectiveVoiceSnapshot(ctx, validated, func(context.Context, string) bool { return willHaveSystemSecret }, h.deps.HasHubCredentialRef)
+	beforeSummary := VoiceSettingsAuditSummary(beforeSnap, secretAction)
+	afterSummary := VoiceSettingsAuditSummary(afterSnap, secretAction)
+
+	// 1. Fail-closed durable audit BEFORE any state mutation.
+	if err := h.deps.AuditVoiceSettingsChange(ctx, AdminVoiceAuditMutation, beforeSummary, afterSummary); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error",
+			"Failed to record voice settings change; settings not updated")
+		return
+	}
+
+	// 2. Atomic DB CAS claim before touching secret backend.
+	newRev, err := h.deps.UpdateStoredSettings(ctx, validated, curRev)
 	if err != nil {
-		if changed {
-			_ = h.deps.AuditVoiceSettingsChange(r.Context(), AdminVoiceAuditNotAppliedMutation, cur, validated)
-		}
+		_ = h.deps.AuditVoiceSettingsChange(ctx, AdminVoiceAuditNotAppliedMutation, beforeSummary, afterSummary)
 		if errors.Is(err, store.ErrRevisionConflict) {
 			writeJSONError(w, http.StatusConflict, "revision_conflict",
 				"Voice settings were modified concurrently. Please refresh and retry.")
@@ -360,17 +483,38 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if changed {
-		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
-			"voice session closed because hub voice configuration changed")
+	// 3. Atomic in-place secret backend upsert/delete (rollback DB on failure).
+	if secretAction != "none" {
+		var secErr error
+		switch secretAction {
+		case "set", "replace":
+			secErr = h.deps.SetVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini, trimmedKey)
+		case "clear":
+			secErr = h.deps.DeleteVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+		}
+		if secErr != nil {
+			_, _ = h.deps.UpdateStoredSettings(ctx, cur, newRev)
+			_ = h.deps.AuditVoiceSettingsChange(ctx, AdminVoiceAuditNotAppliedMutation, beforeSummary, afterSummary)
+			writeJSONError(w, http.StatusInternalServerError, "internal_error",
+				"Failed to update provider API key; previous configuration remains active")
+			return
+		}
 	}
+
+	// 4. Live eviction and cache invalidation.
+	h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
+		"voice session closed because hub voice configuration changed")
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(h.buildResponse(r.Context(), validated, newRev))
+	_ = json.NewEncoder(w).Encode(h.buildResponse(ctx, validated, newRev))
 }
 
 func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if status, code, msg := h.deps.ValidateWriteOriginAndContentType(r); status != 0 {
+		writeJSONError(w, status, code, msg)
+		return
+	}
 	if h.deps.RejectTestAdminWrite(w, r) {
 		return
 	}
@@ -391,7 +535,7 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 		dec := json.NewDecoder(bytes.NewReader(rawBody))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&body); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid request body: "+err.Error())
+			writeJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 			return
 		}
 	}
@@ -405,38 +549,49 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Reset provider, model, and legacy credential_ref while preserving
+	// CredentialVersion and leaving the system-owned secret intact.
 	next := opsettings.DefaultVoiceSettings()
+	next.CredentialVersion = cur.CredentialVersion
+
+	ctx := r.Context()
 	changed := next != cur
+	var beforeSummary, afterSummary string
 	if changed {
-		if err := h.deps.AuditVoiceSettingsChange(r.Context(), AdminVoiceAuditMutation, cur, next); err != nil {
+		hasSys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+		beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, func(context.Context, string) bool { return hasSys }, h.deps.HasHubCredentialRef)
+		afterSnap := ResolveEffectiveVoiceSnapshot(ctx, next, func(context.Context, string) bool { return hasSys }, h.deps.HasHubCredentialRef)
+		beforeSummary = VoiceSettingsAuditSummary(beforeSnap, "reset")
+		afterSummary = VoiceSettingsAuditSummary(afterSnap, "reset")
+
+		if err := h.deps.AuditVoiceSettingsChange(ctx, AdminVoiceAuditMutation, beforeSummary, afterSummary); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal_error",
 				"Failed to record voice settings reset; settings not updated")
 			return
 		}
 	}
 
-	newRev, err := h.deps.UpdateStoredSettings(r.Context(), next, curRev)
-	if err != nil {
-		if changed {
-			_ = h.deps.AuditVoiceSettingsChange(r.Context(), AdminVoiceAuditNotAppliedMutation, cur, next)
-		}
-		if errors.Is(err, store.ErrRevisionConflict) {
-			writeJSONError(w, http.StatusConflict, "revision_conflict",
-				"Voice settings were modified concurrently. Please refresh and retry.")
+	newRev := curRev
+	if changed {
+		newRev, err = h.deps.UpdateStoredSettings(ctx, next, curRev)
+		if err != nil {
+			_ = h.deps.AuditVoiceSettingsChange(ctx, AdminVoiceAuditNotAppliedMutation, beforeSummary, afterSummary)
+			if errors.Is(err, store.ErrRevisionConflict) {
+				writeJSONError(w, http.StatusConflict, "revision_conflict",
+					"Voice settings were modified concurrently. Please refresh and retry.")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to reset voice settings")
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to reset voice settings")
-		return
-	}
 
-	if changed {
 		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
 			"voice session closed because hub voice configuration was reset")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(h.buildResponse(r.Context(), next, newRev))
+	_ = json.NewEncoder(w).Encode(h.buildResponse(ctx, next, newRev))
 }
 
 func readBoundedBody(r *http.Request, limit int64) ([]byte, error) {

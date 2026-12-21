@@ -3625,8 +3625,10 @@ type Server struct {
 	// scimHandlers serves the /scim/v2/* provisioning endpoints (pkg/hub/scimserver).
 	scimHandlers *scimserver.SCIMHandlers
 	// voiceOnce / voiceHandler serve the shared Voice Mode WebSocket endpoint (pkg/hub/voice).
-	voiceOnce    sync.Once
-	voiceHandler *hubvoice.Handler
+	voiceOnce               sync.Once
+	voiceHandler            *hubvoice.Handler
+	voiceConfigChangedMu    sync.RWMutex
+	voiceConfigChangedHooks []func()
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
 	// on /scim/v2/* routes.
 	scimRateLimiter *scimRateLimiter

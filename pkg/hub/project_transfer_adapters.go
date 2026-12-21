@@ -951,6 +951,9 @@ func validateImportedEnvVarKey(key string) string {
 	if isWebhookEndpointReservedSecretKey(key) {
 		return fmt.Sprintf("env var %q uses a reserved webhook endpoint signing secret prefix", key)
 	}
+	if isVoiceReservedSecretKey(key) {
+		return fmt.Sprintf("env var %q uses a reserved voice provider secret prefix", key)
+	}
 	return ""
 }
 

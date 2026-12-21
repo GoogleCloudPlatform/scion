@@ -92,6 +92,9 @@ func (s *Server) validateAgentSecretWriteConstraints(w http.ResponseWriter, ctx 
 	if rejectJiraReservedSecretWrite(w, key) {
 		return false
 	}
+	if rejectVoiceReservedSecretWrite(w, key) {
+		return false
+	}
 	if s.refuseInternalSecretMutation(w, ctx, key, store.ScopeAgent, agentID) {
 		return false
 	}
