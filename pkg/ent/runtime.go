@@ -1000,24 +1000,8 @@ func init() {
 	agentsessionmetricsDescTurnCount := agentsessionmetricsFields[7].Descriptor()
 	// agentsessionmetrics.DefaultTurnCount holds the default value on creation for the turn_count field.
 	agentsessionmetrics.DefaultTurnCount = agentsessionmetricsDescTurnCount.Default.(int)
-	// agentsessionmetricsDescTokensInput is the schema descriptor for tokens_input field.
-	agentsessionmetricsDescTokensInput := agentsessionmetricsFields[9].Descriptor()
-	// agentsessionmetrics.DefaultTokensInput holds the default value on creation for the tokens_input field.
-	agentsessionmetrics.DefaultTokensInput = agentsessionmetricsDescTokensInput.Default.(int64)
-	// agentsessionmetricsDescTokensOutput is the schema descriptor for tokens_output field.
-	agentsessionmetricsDescTokensOutput := agentsessionmetricsFields[10].Descriptor()
-	// agentsessionmetrics.DefaultTokensOutput holds the default value on creation for the tokens_output field.
-	agentsessionmetrics.DefaultTokensOutput = agentsessionmetricsDescTokensOutput.Default.(int64)
-	// agentsessionmetricsDescTokensCached is the schema descriptor for tokens_cached field.
-	agentsessionmetricsDescTokensCached := agentsessionmetricsFields[11].Descriptor()
-	// agentsessionmetrics.DefaultTokensCached holds the default value on creation for the tokens_cached field.
-	agentsessionmetrics.DefaultTokensCached = agentsessionmetricsDescTokensCached.Default.(int64)
-	// agentsessionmetricsDescTokensReasoning is the schema descriptor for tokens_reasoning field.
-	agentsessionmetricsDescTokensReasoning := agentsessionmetricsFields[12].Descriptor()
-	// agentsessionmetrics.DefaultTokensReasoning holds the default value on creation for the tokens_reasoning field.
-	agentsessionmetrics.DefaultTokensReasoning = agentsessionmetricsDescTokensReasoning.Default.(int64)
 	// agentsessionmetricsDescCreatedAt is the schema descriptor for created_at field.
-	agentsessionmetricsDescCreatedAt := agentsessionmetricsFields[15].Descriptor()
+	agentsessionmetricsDescCreatedAt := agentsessionmetricsFields[11].Descriptor()
 	// agentsessionmetrics.DefaultCreatedAt holds the default value on creation for the created_at field.
 	agentsessionmetrics.DefaultCreatedAt = agentsessionmetricsDescCreatedAt.Default.(func() time.Time)
 	// agentsessionmetricsDescID is the schema descriptor for id field.

@@ -2226,15 +2226,13 @@ func TestProjectEnvAndGCPSARoutes_AgentProjectReadScope(t *testing.T) {
 	}))
 
 	sessMetrics := &store.AgentSessionMetrics{
-		AgentID:      m.ids.agent,
-		ProjectID:    m.ids.project,
-		SessionID:    "scope-test-session",
-		StartedAt:    now.Add(-time.Minute),
-		Status:       "completed",
-		TurnCount:    1,
-		Model:        "test-model",
-		TokensInput:  100,
-		TokensOutput: 50,
+		AgentID:   m.ids.agent,
+		ProjectID: m.ids.project,
+		SessionID: "scope-test-session",
+		StartedAt: now.Add(-time.Minute),
+		Status:    "completed",
+		TurnCount: 1,
+		Model:     "test-model",
 	}
 	require.NoError(t, m.store.CreateAgentSessionMetrics(ctx, sessMetrics))
 

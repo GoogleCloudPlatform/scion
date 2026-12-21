@@ -547,12 +547,15 @@ type RunUsageSourceSummary struct {
 	HasLegacyEvents bool // at least one row with usage_source == legacy_session_metrics
 }
 
-// LegacySessionMetricsBackfillResult summarizes one catch-up backfill run over
-// unconverted agent_session_metrics rows.
-type LegacySessionMetricsBackfillResult struct {
-	Processed int
-	Converted int
-	Skipped   int
+// LegacySessionMetricsTokens carries the in-memory token counts from an
+// old-sciontool POST /api/v1/agents/{id}/metrics payload into
+// ConvertLegacySessionMetricsRow now that agent_session_metrics no longer
+// stores tokens_* columns in the database.
+type LegacySessionMetricsTokens struct {
+	Input     int64
+	Output    int64
+	Cached    int64
+	Reasoning int64
 }
 
 // UsageIngestRowRejection records a single event rejected at persistence time
@@ -842,19 +845,14 @@ type UsageLedgerStore interface {
 	// Track 1 usage events and/or legacy_session_metrics usage events.
 	GetRunUsageSourceSummary(ctx context.Context, agentID, runID string) (RunUsageSourceSummary, error)
 
-	// ConvertLegacySessionMetricsRow converts a single agent_session_metrics
-	// row into a legacy_session_metrics ledger row (through IngestUsageBatch)
-	// and atomically stamps converted_at on the source row in the same
-	// transaction. If Track 1 events already exist for the run/session, it
-	// skips inserting a ledger row while still stamping converted_at.
-	ConvertLegacySessionMetricsRow(ctx context.Context, hubID string, row *AgentSessionMetrics, preferredRunID string) (converted bool, err error)
-
-	// BackfillLegacySessionMetrics processes unconverted agent_session_metrics
-	// rows (WHERE converted_at IS NULL) in bounded batches, converting each
-	// non-overlapping row through IngestUsageBatch and stamping converted_at
-	// atomically in the same transaction. Safe to re-run after crashes,
-	// restarts, experiment toggles, and retention deletion of old ledger rows.
-	BackfillLegacySessionMetrics(ctx context.Context, hubID string) (LegacySessionMetricsBackfillResult, error)
+	// ConvertLegacySessionMetricsRow converts a single newly posted
+	// agent_session_metrics row (and its in-memory tokens from the HTTP
+	// payload) into a legacy_session_metrics ledger row (through
+	// IngestUsageBatch) and atomically stamps converted_at on the source row
+	// in the same transaction. If Track 1 events already exist for the
+	// run/session, it skips inserting a ledger row while still stamping
+	// converted_at.
+	ConvertLegacySessionMetricsRow(ctx context.Context, hubID string, row *AgentSessionMetrics, tokens LegacySessionMetricsTokens, preferredRunID string) (converted bool, err error)
 
 	// DBNow returns the current UTC timestamp from the database clock
 	// (Tokenomics design §4.2 item 7).

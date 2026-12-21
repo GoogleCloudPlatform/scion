@@ -815,6 +815,9 @@ func AutoMigrate(ctx context.Context, client *ent.Client, opts ...AutoMigrateOpt
 	if err := dropMessagesLegacyColumns(ctx, client); err != nil {
 		return err
 	}
+	if err := dropAgentSessionMetricsLegacyColumns(ctx, client); err != nil {
+		return err
+	}
 	if err := runMPRDHook(ctx, func() func(context.Context) error { return afterMPDropBeforeStripHook }); err != nil {
 		return err
 	}

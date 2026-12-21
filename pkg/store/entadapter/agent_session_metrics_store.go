@@ -47,23 +47,19 @@ func NewAgentSessionMetricsStore(client *ent.Client) *AgentSessionMetricsStore {
 
 func entAgentSessionMetricsToStore(e *ent.AgentSessionMetrics) *store.AgentSessionMetrics {
 	return &store.AgentSessionMetrics{
-		ID:              e.ID.String(),
-		AgentID:         e.AgentID,
-		ProjectID:       e.ProjectID,
-		SessionID:       e.SessionID,
-		StartedAt:       e.StartedAt,
-		EndedAt:         e.EndedAt,
-		Status:          e.Status,
-		TurnCount:       e.TurnCount,
-		Model:           e.Model,
-		TokensInput:     e.TokensInput,
-		TokensOutput:    e.TokensOutput,
-		TokensCached:    e.TokensCached,
-		TokensReasoning: e.TokensReasoning,
-		ToolCalls:       e.ToolCalls,
-		Languages:       e.Languages,
-		CreatedAt:       e.CreatedAt,
-		ConvertedAt:     e.ConvertedAt,
+		ID:          e.ID.String(),
+		AgentID:     e.AgentID,
+		ProjectID:   e.ProjectID,
+		SessionID:   e.SessionID,
+		StartedAt:   e.StartedAt,
+		EndedAt:     e.EndedAt,
+		Status:      e.Status,
+		TurnCount:   e.TurnCount,
+		Model:       e.Model,
+		ToolCalls:   e.ToolCalls,
+		Languages:   e.Languages,
+		CreatedAt:   e.CreatedAt,
+		ConvertedAt: e.ConvertedAt,
 	}
 }
 
@@ -89,10 +85,6 @@ func (s *AgentSessionMetricsStore) CreateAgentSessionMetrics(ctx context.Context
 		SetStartedAt(m.StartedAt).
 		SetNillableEndedAt(m.EndedAt).
 		SetTurnCount(m.TurnCount).
-		SetTokensInput(m.TokensInput).
-		SetTokensOutput(m.TokensOutput).
-		SetTokensCached(m.TokensCached).
-		SetTokensReasoning(m.TokensReasoning).
 		SetNillableConvertedAt(m.ConvertedAt)
 
 	if m.ID != "" {
@@ -189,12 +181,8 @@ func (s *AgentSessionMetricsStore) listAgentSessionMetrics(ctx context.Context, 
 // ============================================================================
 
 type agentSessionMetricsAggregateRow struct {
-	Count           int    `json:"count"`
-	SumTokensInput  *int64 `json:"sum_tokens_input"`
-	SumTokensOutput *int64 `json:"sum_tokens_output"`
-	SumTokensCached *int64 `json:"sum_tokens_cached"`
-	SumTokensReason *int64 `json:"sum_tokens_reasoning"`
-	SumTurnCount    *int64 `json:"sum_turn_count"`
+	Count        int    `json:"count"`
+	SumTurnCount *int64 `json:"sum_turn_count"`
 }
 
 // AggregateByAgent returns SQL-level aggregate totals for an agent's sessions.
@@ -214,10 +202,6 @@ func (s *AgentSessionMetricsStore) aggregateAgentSessionMetrics(ctx context.Cont
 		Where(filter).
 		Aggregate(
 			ent.As(ent.Count(), "count"),
-			ent.As(ent.Sum(entasm.FieldTokensInput), "sum_tokens_input"),
-			ent.As(ent.Sum(entasm.FieldTokensOutput), "sum_tokens_output"),
-			ent.As(ent.Sum(entasm.FieldTokensCached), "sum_tokens_cached"),
-			ent.As(ent.Sum(entasm.FieldTokensReasoning), "sum_tokens_reasoning"),
 			ent.As(ent.Sum(entasm.FieldTurnCount), "sum_turn_count"),
 		).
 		Scan(ctx, &rows)
@@ -236,12 +220,8 @@ func (s *AgentSessionMetricsStore) aggregateAgentSessionMetrics(ctx context.Cont
 		return *p
 	}
 	return &store.AgentSessionMetricsAggregates{
-		Count:           rows[0].Count,
-		SumTokensInput:  value(rows[0].SumTokensInput),
-		SumTokensOutput: value(rows[0].SumTokensOutput),
-		SumTokensCached: value(rows[0].SumTokensCached),
-		SumTokensReason: value(rows[0].SumTokensReason),
-		SumTurnCount:    value(rows[0].SumTurnCount),
+		Count:        rows[0].Count,
+		SumTurnCount: value(rows[0].SumTurnCount),
 	}, nil
 }
 

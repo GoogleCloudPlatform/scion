@@ -25,12 +25,14 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// setupSessionMetricsFixtures creates a project, two agents, and several
-// session metrics records for testing the session metrics API endpoints.
+// setupSessionMetricsFixtures creates a project, two agents, session metrics
+// records, and corresponding Track 1 usage events/rollups for testing the
+// session metrics API endpoints.
 func setupSessionMetricsFixtures(t *testing.T, s store.Store) (*store.Project, *store.Agent, *store.Agent) {
 	t.Helper()
 	ctx := context.Background()
@@ -63,18 +65,14 @@ func setupSessionMetricsFixtures(t *testing.T, s store.Store) (*store.Project, *
 	// Create session metrics for agent1.
 	ended1 := time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)
 	m1 := &store.AgentSessionMetrics{
-		AgentID:         agent1.ID,
-		ProjectID:       project.ID,
-		SessionID:       "session-a1-1",
-		StartedAt:       time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
-		EndedAt:         &ended1,
-		Status:          "completed",
-		TurnCount:       5,
-		Model:           "claude-4",
-		TokensInput:     1000,
-		TokensOutput:    200,
-		TokensCached:    100,
-		TokensReasoning: 50,
+		AgentID:   agent1.ID,
+		ProjectID: project.ID,
+		SessionID: "session-a1-1",
+		StartedAt: time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+		EndedAt:   &ended1,
+		Status:    "completed",
+		TurnCount: 5,
+		Model:     "claude-4",
 		ToolCalls: map[string]any{
 			"read_file":  map[string]any{"calls": 3, "success": 3, "error": 0},
 			"write_file": map[string]any{"calls": 2, "success": 1, "error": 1},
@@ -84,18 +82,14 @@ func setupSessionMetricsFixtures(t *testing.T, s store.Store) (*store.Project, *
 
 	ended2 := time.Date(2026, 8, 1, 11, 10, 0, 0, time.UTC)
 	m2 := &store.AgentSessionMetrics{
-		AgentID:         agent1.ID,
-		ProjectID:       project.ID,
-		SessionID:       "session-a1-2",
-		StartedAt:       time.Date(2026, 8, 1, 11, 0, 0, 0, time.UTC),
-		EndedAt:         &ended2,
-		Status:          "completed",
-		TurnCount:       3,
-		Model:           "gpt-4o",
-		TokensInput:     2000,
-		TokensOutput:    400,
-		TokensCached:    200,
-		TokensReasoning: 100,
+		AgentID:   agent1.ID,
+		ProjectID: project.ID,
+		SessionID: "session-a1-2",
+		StartedAt: time.Date(2026, 8, 1, 11, 0, 0, 0, time.UTC),
+		EndedAt:   &ended2,
+		Status:    "completed",
+		TurnCount: 3,
+		Model:     "gpt-4o",
 		ToolCalls: map[string]any{
 			"read_file": map[string]any{"calls": 5, "success": 5, "error": 0},
 		},
@@ -105,23 +99,66 @@ func setupSessionMetricsFixtures(t *testing.T, s store.Store) (*store.Project, *
 	// Create session metrics for agent2.
 	ended3 := time.Date(2026, 8, 1, 12, 15, 0, 0, time.UTC)
 	m3 := &store.AgentSessionMetrics{
-		AgentID:         agent2.ID,
-		ProjectID:       project.ID,
-		SessionID:       "session-a2-1",
-		StartedAt:       time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC),
-		EndedAt:         &ended3,
-		Status:          "completed",
-		TurnCount:       7,
-		Model:           "claude-4",
-		TokensInput:     3000,
-		TokensOutput:    600,
-		TokensCached:    300,
-		TokensReasoning: 150,
+		AgentID:   agent2.ID,
+		ProjectID: project.ID,
+		SessionID: "session-a2-1",
+		StartedAt: time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC),
+		EndedAt:   &ended3,
+		Status:    "completed",
+		TurnCount: 7,
+		Model:     "claude-4",
 		ToolCalls: map[string]any{
 			"bash": map[string]any{"calls": 10, "success": 9, "error": 1},
 		},
 	}
 	require.NoError(t, s.CreateAgentSessionMetrics(ctx, m3))
+
+	// Seed Track 1 usage ledger events/rollups for agent1 and agent2 so the
+	// summary endpoints read token totals from Track 1 rollups.
+	i64 := func(v int64) *int64 { return &v }
+	seedUsage := func(ag *store.Agent, runID, eventID, model string, ts time.Time, in, out, cacheRead, reasoning int64) {
+		_, err := s.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:      runID,
+			Generation: 1,
+			HubID:      "hub-local",
+			ProjectID:  project.ID,
+			AgentID:    ag.ID,
+			Harness:    "claude",
+			CreatedAt:  ts,
+		})
+		require.NoError(t, err)
+		_, err = s.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+			AgentID: ag.ID,
+			Events: []*store.UsageEvent{{
+				HubID:          "hub-local",
+				EventID:        eventID,
+				RunID:          runID,
+				ProjectID:      project.ID,
+				AgentID:        ag.ID,
+				Harness:        "claude",
+				Model:          model,
+				ModelSource:    telemetrycontract.ModelSourceEvent,
+				UsageSource:    store.UsageSourceNative,
+				SourceKind:     "claude.api_request",
+				SourceIdentity: telemetrycontract.SourceIdentityRequestID,
+				Status:         telemetrycontract.StatusSuccess,
+				Calls:          1,
+				Input:          i64(in),
+				Output:         i64(out),
+				CacheRead:      i64(cacheRead),
+				Reasoning:      i64(reasoning),
+				TokenStatus:    telemetrycontract.TokenStatusReported,
+				EventTS:        ts,
+				ReceivedAt:     ts,
+				ProducerEpoch:  "ep-1",
+				ProducerSeq:    1,
+			}},
+		})
+		require.NoError(t, err)
+	}
+	seedUsage(agent1, "run-sm-a1", "ev-sm-a1-1", "claude-4", ended1, 1000, 200, 100, 50)
+	seedUsage(agent1, "run-sm-a1", "ev-sm-a1-2", "gpt-4o", ended2, 2000, 400, 200, 100)
+	seedUsage(agent2, "run-sm-a2", "ev-sm-a2-1", "claude-4", ended3, 3000, 600, 300, 150)
 
 	return project, agent1, agent2
 }
@@ -202,16 +239,14 @@ func TestHandleSessionMetrics(t *testing.T) {
 
 	ended := time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)
 	m := &store.AgentSessionMetrics{
-		AgentID:      agent.ID,
-		ProjectID:    project.ID,
-		SessionID:    "session-detail-1",
-		StartedAt:    time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
-		EndedAt:      &ended,
-		Status:       "completed",
-		TurnCount:    4,
-		Model:        "claude-4",
-		TokensInput:  5000,
-		TokensOutput: 1200,
+		AgentID:   agent.ID,
+		ProjectID: project.ID,
+		SessionID: "session-detail-1",
+		StartedAt: time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+		EndedAt:   &ended,
+		Status:    "completed",
+		TurnCount: 4,
+		Model:     "claude-4",
 	}
 	require.NoError(t, s.CreateAgentSessionMetrics(ctx, m))
 
@@ -227,7 +262,8 @@ func TestHandleSessionMetrics(t *testing.T) {
 		assert.Equal(t, m.ID, resp.ID)
 		assert.Equal(t, agent.ID, resp.AgentID)
 		assert.Equal(t, "session-detail-1", resp.SessionID)
-		assert.Equal(t, int64(5000), resp.TokensInput)
+		assert.Equal(t, 4, resp.TurnCount)
+		assert.Equal(t, "claude-4", resp.Model)
 	})
 
 	t.Run("non-existent session returns 404", func(t *testing.T) {
@@ -247,11 +283,10 @@ func TestHandleSessionMetrics(t *testing.T) {
 		// The handler must look up the agent for authorization; a missing
 		// agent should produce a 404 rather than leaking the record.
 		orphanMetrics := &store.AgentSessionMetrics{
-			AgentID:     tid("deleted-agent"),
-			ProjectID:   project.ID,
-			SessionID:   "session-orphan",
-			StartedAt:   time.Date(2026, 8, 1, 13, 0, 0, 0, time.UTC),
-			TokensInput: 999,
+			AgentID:   tid("deleted-agent"),
+			ProjectID: project.ID,
+			SessionID: "session-orphan",
+			StartedAt: time.Date(2026, 8, 1, 13, 0, 0, 0, time.UTC),
 		}
 		require.NoError(t, s.CreateAgentSessionMetrics(ctx, orphanMetrics))
 

@@ -35,14 +35,6 @@ type AgentSessionMetrics struct {
 	TurnCount int `json:"turn_count,omitempty"`
 	// Model holds the value of the "model" field.
 	Model string `json:"model,omitempty"`
-	// TokensInput holds the value of the "tokens_input" field.
-	TokensInput int64 `json:"tokens_input,omitempty"`
-	// TokensOutput holds the value of the "tokens_output" field.
-	TokensOutput int64 `json:"tokens_output,omitempty"`
-	// TokensCached holds the value of the "tokens_cached" field.
-	TokensCached int64 `json:"tokens_cached,omitempty"`
-	// TokensReasoning holds the value of the "tokens_reasoning" field.
-	TokensReasoning int64 `json:"tokens_reasoning,omitempty"`
 	// ToolCalls holds the value of the "tool_calls" field.
 	ToolCalls map[string]interface{} `json:"tool_calls,omitempty"`
 	// Languages holds the value of the "languages" field.
@@ -61,7 +53,7 @@ func (*AgentSessionMetrics) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case agentsessionmetrics.FieldToolCalls, agentsessionmetrics.FieldLanguages:
 			values[i] = new([]byte)
-		case agentsessionmetrics.FieldTurnCount, agentsessionmetrics.FieldTokensInput, agentsessionmetrics.FieldTokensOutput, agentsessionmetrics.FieldTokensCached, agentsessionmetrics.FieldTokensReasoning:
+		case agentsessionmetrics.FieldTurnCount:
 			values[i] = new(sql.NullInt64)
 		case agentsessionmetrics.FieldAgentID, agentsessionmetrics.FieldProjectID, agentsessionmetrics.FieldSessionID, agentsessionmetrics.FieldStatus, agentsessionmetrics.FieldModel:
 			values[i] = new(sql.NullString)
@@ -138,30 +130,6 @@ func (_m *AgentSessionMetrics) assignValues(columns []string, values []any) erro
 				return fmt.Errorf("unexpected type %T for field model", values[i])
 			} else if value.Valid {
 				_m.Model = value.String
-			}
-		case agentsessionmetrics.FieldTokensInput:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field tokens_input", values[i])
-			} else if value.Valid {
-				_m.TokensInput = value.Int64
-			}
-		case agentsessionmetrics.FieldTokensOutput:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field tokens_output", values[i])
-			} else if value.Valid {
-				_m.TokensOutput = value.Int64
-			}
-		case agentsessionmetrics.FieldTokensCached:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field tokens_cached", values[i])
-			} else if value.Valid {
-				_m.TokensCached = value.Int64
-			}
-		case agentsessionmetrics.FieldTokensReasoning:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field tokens_reasoning", values[i])
-			} else if value.Valid {
-				_m.TokensReasoning = value.Int64
 			}
 		case agentsessionmetrics.FieldToolCalls:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -253,18 +221,6 @@ func (_m *AgentSessionMetrics) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("model=")
 	builder.WriteString(_m.Model)
-	builder.WriteString(", ")
-	builder.WriteString("tokens_input=")
-	builder.WriteString(fmt.Sprintf("%v", _m.TokensInput))
-	builder.WriteString(", ")
-	builder.WriteString("tokens_output=")
-	builder.WriteString(fmt.Sprintf("%v", _m.TokensOutput))
-	builder.WriteString(", ")
-	builder.WriteString("tokens_cached=")
-	builder.WriteString(fmt.Sprintf("%v", _m.TokensCached))
-	builder.WriteString(", ")
-	builder.WriteString("tokens_reasoning=")
-	builder.WriteString(fmt.Sprintf("%v", _m.TokensReasoning))
 	builder.WriteString(", ")
 	builder.WriteString("tool_calls=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ToolCalls))

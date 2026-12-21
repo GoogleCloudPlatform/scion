@@ -135,10 +135,6 @@ func (r *ReadOnlyStore) BackfillActiveRunAttributions(_ context.Context, _ strin
 	return 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) BackfillLegacySessionMetrics(_ context.Context, _ string) (store.LegacySessionMetricsBackfillResult, error) {
-	return store.LegacySessionMetricsBackfillResult{}, ErrReadOnly
-}
-
 func (r *ReadOnlyStore) BackfillNonAgentDispatchState(_ context.Context, _ string) (int, error) {
 	return 0, ErrReadOnly
 }
@@ -413,7 +409,7 @@ func (r *ReadOnlyStore) ConversationHeadSeq(_ context.Context, _ string) (int64,
 	return 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) ConvertLegacySessionMetricsRow(_ context.Context, _ string, _ *store.AgentSessionMetrics, _ string) (bool, error) {
+func (r *ReadOnlyStore) ConvertLegacySessionMetricsRow(_ context.Context, _ string, _ *store.AgentSessionMetrics, _ store.LegacySessionMetricsTokens, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
 

@@ -41,14 +41,14 @@ func TestCreateAgentSessionMetrics_RepeatedSessionKeepsOneRow(t *testing.T) {
 	started := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
 	first := &store.AgentSessionMetrics{
 		AgentID: "agent-a", ProjectID: "project-1", SessionID: "session-1",
-		StartedAt: started, Status: "completed", TurnCount: 3, TokensInput: 100,
+		StartedAt: started, Status: "completed", TurnCount: 3,
 	}
 	require.NoError(t, s.CreateAgentSessionMetrics(ctx, first))
 	require.NotEmpty(t, first.ID)
 
 	repeat := &store.AgentSessionMetrics{
 		AgentID: "agent-a", ProjectID: "project-1", SessionID: "session-1",
-		StartedAt: started, Status: "error", TurnCount: 1, TokensInput: 7,
+		StartedAt: started, Status: "error", TurnCount: 1,
 	}
 	err := s.CreateAgentSessionMetrics(ctx, repeat)
 	require.ErrorIs(t, err, store.ErrAlreadyExists)
@@ -58,7 +58,6 @@ func TestCreateAgentSessionMetrics_RepeatedSessionKeepsOneRow(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1, "a repeated report must not add a row")
 	assert.Equal(t, 3, rows[0].TurnCount, "the first stored report is kept unchanged")
-	assert.Equal(t, int64(100), rows[0].TokensInput)
 	assert.Equal(t, "completed", rows[0].Status)
 
 	agg, err := s.AggregateByAgent(ctx, "agent-a")
@@ -69,7 +68,7 @@ func TestCreateAgentSessionMetrics_RepeatedSessionKeepsOneRow(t *testing.T) {
 	// A resumed segment of session-1: same ID, later start, its own counts.
 	segment := &store.AgentSessionMetrics{
 		AgentID: "agent-a", ProjectID: "project-1", SessionID: "session-1",
-		StartedAt: started.Add(time.Hour), Status: "completed", TurnCount: 2, TokensInput: 40,
+		StartedAt: started.Add(time.Hour), Status: "completed", TurnCount: 2,
 	}
 	require.NoError(t, s.CreateAgentSessionMetrics(ctx, segment), "a resumed segment is not a repeat")
 	assert.NotEqual(t, first.ID, segment.ID)
@@ -87,7 +86,6 @@ func TestCreateAgentSessionMetrics_RepeatedSessionKeepsOneRow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, agg.Count)
 	assert.Equal(t, int64(5), agg.SumTurnCount, "both segments' usage is summed")
-	assert.Equal(t, int64(140), agg.SumTokensInput)
 
 	other := &store.AgentSessionMetrics{
 		AgentID: "agent-b", ProjectID: "project-1", SessionID: "session-1",
