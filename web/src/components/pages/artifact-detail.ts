@@ -183,6 +183,7 @@ import {
 import type { OutOfMarkEdit } from '../../utils/critic-unmarked.js';
 import '../shared/artifact-markdown-frame.js';
 import {
+  HtmlLinkBridge,
   renderUntrustedViewFrame,
   untrustedViewFrameStyles,
 } from '../shared/untrusted-view-frame.js';
@@ -208,7 +209,6 @@ import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-
 import '../shared/code-editor.js';
 import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
 import type { PreviewTarget } from '../shared/chat/chat-file-preview.js';
-import { HtmlLinkBridge } from '../shared/html-link-bridge.js';
 import './not-found.js';
 import { loadReviewEditor, preloadReviewEditor } from '../artifact-review/review-editor-loader.js';
 import { showConfirm } from '../shared/confirm-dialog.js';

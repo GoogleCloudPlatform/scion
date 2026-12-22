@@ -85,8 +85,11 @@ import type {
   StandaloneArtifactViewTarget,
 } from '../artifact-standalone-view.js';
 import type { ArtifactPreviewOpenDetail } from '../../../client/artifact-preview.js';
-import { HtmlLinkBridge } from '../html-link-bridge.js';
-import { renderUntrustedViewFrame, untrustedViewFrameStyles } from '../untrusted-view-frame.js';
+import {
+  HtmlLinkBridge,
+  renderUntrustedViewFrame,
+  untrustedViewFrameStyles,
+} from '../untrusted-view-frame.js';
 import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.js';
 
 /** An attachment target, addressed by its opaque attachment ID. */

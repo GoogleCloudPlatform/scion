@@ -39,8 +39,11 @@ import {
 } from '../artifact-app/app-loader.js';
 import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
 import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
-import { HtmlLinkBridge } from './html-link-bridge.js';
-import { renderUntrustedViewFrame, untrustedViewFrameStyles } from './untrusted-view-frame.js';
+import {
+  HtmlLinkBridge,
+  renderUntrustedViewFrame,
+  untrustedViewFrameStyles,
+} from './untrusted-view-frame.js';
 
 export interface StandaloneArtifactAppContext {
   artifactId: string;

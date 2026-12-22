@@ -30,6 +30,8 @@ import { html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { getBrandName } from '../../client/branding.js';
 
+export { HtmlLinkBridge } from './html-link-bridge.js';
+
 /**
  * The frame's sandbox. Never add allow-same-origin: combined with
  * allow-scripts it would let the content remove its own sandbox.
