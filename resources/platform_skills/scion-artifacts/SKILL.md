@@ -329,9 +329,11 @@ publish, or attachment references.
   `scion artifact view scion://artifact/<id> --check` to verify local paths;
   ordinary viewing and authorized HTML review continue to work while app actions
   remain disabled.
-- **`503 agent_temporarily_unavailable`:** The owning agent is stopped. Scion
-  never auto-wakes or auto-replays; start the owner and let the viewer click
-  manual **Retry**.
+- **`503 agent_temporarily_unavailable`:** When `lifecycle.idle_suspend` is
+  enabled, Hub-managed `idle`/`stalled` suspensions auto-wake automatically on
+  invocation. A `user`-suspended or stopped owner is never auto-woken — trusted
+  chrome surfaces an unavailable notice, new actions return `503`, and the
+  owner must be resumed/started before the viewer clicks manual **Retry**.
 
 #### Handling an incoming app request
 

@@ -496,23 +496,24 @@ func TestAppHTMLAnchorAllowlist_EnforcedEvenWhenAppsDisabled(t *testing.T) {
 }
 
 type stubAppHost struct {
-	enabled         bool
-	keys            AppBindingKeys
-	viewerErr       error
-	stoppedOwner    bool
-	policyErr       error
-	deferredAllowed bool
-	deferredTempErr error
-	notifiedTargets []string
+	enabled           bool
+	keys              AppBindingKeys
+	viewerErr         error
+	stoppedOwner      bool
+	ownerAvailability string
+	policyErr         error
+	deferredAllowed   bool
+	deferredTempErr   error
+	notifiedTargets   []string
 }
 
 func (h *stubAppHost) AppFeatureEnabled(context.Context) bool { return h.enabled }
 func (h *stubAppHost) AppBindingKeys() AppBindingKeys         { return h.keys }
 func (h *stubAppHost) CheckViewerCanInvoke(_ context.Context, _, _ string, requireRunning bool) (AppViewerCheckResult, error) {
 	if h.stoppedOwner && requireRunning {
-		return AppViewerCheckResult{}, ErrAppAgentTemporarilyUnavailable
+		return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent", OwnerAvailability: h.ownerAvailability}, ErrAppAgentTemporarilyUnavailable
 	}
-	return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent"}, h.viewerErr
+	return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent", OwnerAvailability: h.ownerAvailability}, h.viewerErr
 }
 func (h *stubAppHost) EvaluateAppInputPolicy(context.Context, string, string, string, string) error {
 	return h.policyErr
@@ -582,6 +583,117 @@ func TestAppHTTP_DisabledAndUnauthenticated(t *testing.T) {
 	var parsed map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("response not valid JSON: %v", err)
+	}
+}
+
+func TestAppHTTP_LoadExposesOwnerAvailability(t *testing.T) {
+	ctx := context.Background()
+	db, _ := testBackends()[0].open(t)
+	st := NewStore(db, testBackends()[0].driver)
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	v := &Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  "agent-1",
+		CreatedAt:     now,
+		State:         VersionStatePending,
+	}
+	if err := st.CreatePending(ctx, &Artifact{
+		ID:        artID,
+		ScopeKind: ScopeKindProject,
+		ScopeRef:  "proj-1",
+		OwnerKind: PrincipalKindAgent,
+		OwnerRef:  "agent-1",
+		Title:     "Dashboard",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, v, []File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := st.ClaimFinalize(ctx, artID, v.Seq, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	const contractJSON = `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"kind":"enum","enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"kind":"string","type":"string","maxLength":2000}}}]}`
+	if _, _, err := st.FinalizeVersionWithApp(ctx, artID, v.Seq, claim, nil, 0, &AppVersionDecl{
+		ProjectID:      "proj-1",
+		OwnerAgentID:   "agent-1",
+		ManifestDigest: "digest-1",
+		ContractJSON:   contractJSON,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+
+	appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+		sum := sha256.Sum256(append([]byte("app:"), s...))
+		return sum[:]
+	})
+	keys := AppBindingKeys{
+		Ring:    keyring.Legacy("super-secret-ring-material-32bytes").Signing(),
+		Purpose: appPurpose,
+	}
+	local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+
+	host := &appTestHost{
+		kind: PrincipalKindUser,
+		ref:  "user-ada",
+		perms: map[string]bool{
+			PermissionRead:      true,
+			PermissionAppInvoke: true,
+		},
+	}
+	svc := NewService(host)
+	svc.SetStore(st)
+	svc.SetBlobStorage(local, "hub-1")
+	ah := &stubAppHost{enabled: true, keys: keys}
+	svc.SetAppHost(ah)
+	h := svc.Handler()
+
+	for _, avail := range []string{
+		AppOwnerAvailabilityAvailable,
+		AppOwnerAvailabilityAutoWake,
+		AppOwnerAvailabilitySuspended,
+		AppOwnerAvailabilityUnavailable,
+	} {
+		t.Run(avail, func(t *testing.T) {
+			ah.ownerAvailability = avail
+			req := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(`{"seq":1,"mountId":"m1","surface":"web"}`))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /app/load status = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			var resp appLoadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode load response: %v", err)
+			}
+			if resp.OwnerAvailability != avail {
+				t.Fatalf("ownerAvailability = %q, want %q", resp.OwnerAvailability, avail)
+			}
+			if !resp.Enabled || resp.Binding == "" {
+				t.Fatalf("expected enabled=true with binding, got enabled=%v binding=%q", resp.Enabled, resp.Binding)
+			}
+		})
 	}
 }
 

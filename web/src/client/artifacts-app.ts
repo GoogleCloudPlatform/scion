@@ -40,9 +40,12 @@ export interface AppActionContract {
   output: Record<string, AppFieldSchema>;
 }
 
+export type AppOwnerAvailability = 'available' | 'auto_wake' | 'suspended' | 'unavailable';
+
 export interface AppLoadResponse {
   seq: number;
   ownerDisplayName?: string | undefined;
+  ownerAvailability?: AppOwnerAvailability | undefined;
   digest?: string | undefined;
   actions: AppActionContract[];
   enabled: boolean;
@@ -231,6 +234,8 @@ export function safeAppErrorMessage(code?: string): string {
   switch (code) {
     case 'agent_temporarily_unavailable':
       return 'The owning agent is temporarily unavailable. Check that it is running and retry.';
+    case 'agent_unavailable':
+      return 'The owning agent is unavailable and could not handle this request.';
     case 'cannot_answer':
       return 'The owning agent could not answer this request.';
     case 'expired':

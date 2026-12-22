@@ -38,6 +38,10 @@ type BrokerTransportDeps struct {
 	// ConduitSessionCompatible verifies that Conduit delivery is enabled and
 	// the agent's current Conduit session advertises deliver-app-reference.
 	ConduitSessionCompatible func(ctx context.Context, agent *store.Agent) bool
+	// IsAutoWaking reports whether a Hub background auto-wake is currently in
+	// flight for agentID. While true, non-running targets defer without
+	// charging an attempt or failing with agent_unavailable.
+	IsAutoWaking func(ctx context.Context, agentID string) bool
 	// BrokerClient dispatches POST /api/v1/agents/{agent}/app-reference via
 	// HybridBrokerClient (control-channel or authenticated HTTP, yielding on
 	// forward-only replicas).
@@ -83,6 +87,11 @@ func (t *BrokerTransport) ResolveTarget(ctx context.Context, projectID, agentID 
 		RetryAfter: defaultDeferBackoff,
 	}
 	if !prep.Running {
+		if t.deps.IsAutoWaking != nil && t.deps.IsAutoWaking(ctx, agentID) {
+			out.Running = true
+			out.Held = true
+			return out, nil
+		}
 		return out, nil
 	}
 
@@ -140,6 +149,9 @@ func (t *BrokerTransport) DispatchReference(ctx context.Context, ref AppReferenc
 		return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: defaultDeferBackoff}, nil
 	}
 	if !prep.Running {
+		if t.deps.IsAutoWaking != nil && t.deps.IsAutoWaking(ctx, ref.AgentID) {
+			return DeliveryOutcome{Kind: DeliveryDeferred, RetryAfter: defaultDeferBackoff}, nil
+		}
 		return DeliveryOutcome{Kind: DeliveryPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
 	}
 	if prep.Held || !prep.Ready {

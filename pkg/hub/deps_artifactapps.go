@@ -21,6 +21,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
@@ -121,18 +122,105 @@ func (h *artifactAppHost) CheckViewerCanInvoke(ctx context.Context, projectID, o
 	if displayName == "" {
 		displayName = targetAgent.Slug
 	}
+	availability := classifyAppOwnerAvailability(ctx, h.server, targetAgent)
+	res := artifacts.AppViewerCheckResult{
+		OwnerDisplayName:  displayName,
+		OwnerAvailability: availability,
+	}
 	if requireRunning {
 		if targetAgent.Phase != "running" {
-			return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, artifacts.ErrAppAgentTemporarilyUnavailable
+			if availability == artifacts.AppOwnerAvailabilityAutoWake {
+				return res, nil
+			}
+			return res, artifacts.ErrAppAgentTemporarilyUnavailable
 		}
 		if d := h.server.ArtifactAppDispatcher(); d != nil {
 			placement, perr := d.ResolveTarget(ctx, projectID, ownerAgentID)
 			if perr != nil || !placement.Running || !placement.Compatible {
-				return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, artifacts.ErrAppAgentTemporarilyUnavailable
+				if availability == artifacts.AppOwnerAvailabilityAutoWake {
+					return res, nil
+				}
+				return res, artifacts.ErrAppAgentTemporarilyUnavailable
 			}
 		}
 	}
-	return artifacts.AppViewerCheckResult{OwnerDisplayName: displayName}, nil
+	return res, nil
+}
+
+// canAutoWakeAppOwner reports whether targetAgent is eligible for automatic
+// Hub wake on interactive app invocation: lifecycle.idle_suspend is enabled,
+// the Hub suspended the agent (idle/stalled) or an idle-suspend/auto-wake is
+// in flight, and the agent is not deleted, reincarnating, or held.
+func canAutoWakeAppOwner(ctx context.Context, s *Server, targetAgent *store.Agent) bool {
+	if s == nil || targetAgent == nil || !targetAgent.DeletedAt.IsZero() || reincarnationInFlight(targetAgent) {
+		return false
+	}
+	if s.canAutoWakeActionAsker(ctx, targetAgent) {
+		return true
+	}
+	if state.Phase(targetAgent.Phase) == state.PhaseStarting &&
+		s.autoWakeModeOf(targetAgent) == autoWakeAwait &&
+		!s.agentHeldOrUnknown(ctx, targetAgent.ID) {
+		return true
+	}
+	return false
+}
+
+// classifyAppOwnerAvailability computes the non-secret viewer-facing
+// availability state of an interactive app's owning agent.
+func classifyAppOwnerAvailability(ctx context.Context, s *Server, targetAgent *store.Agent) string {
+	if s == nil || targetAgent == nil || !targetAgent.DeletedAt.IsZero() || targetAgent.DeletionHoldsRow(time.Now()) {
+		return artifacts.AppOwnerAvailabilityUnavailable
+	}
+	if isShellAgent(targetAgent) {
+		return artifacts.AppOwnerAvailabilityUnavailable
+	}
+	if canAutoWakeAppOwner(ctx, s, targetAgent) {
+		if targetAgent.RuntimeBrokerID != "" && s.store != nil {
+			if broker, err := s.store.GetRuntimeBroker(ctx, targetAgent.RuntimeBrokerID); err == nil && broker != nil {
+				if broker.Capabilities == nil || !broker.Capabilities.ArtifactAppReferenceV1 {
+					return artifacts.AppOwnerAvailabilityUnavailable
+				}
+			}
+		}
+		return artifacts.AppOwnerAvailabilityAutoWake
+	}
+	if targetAgent.Phase == string(state.PhaseRunning) && !s.isHubAutoSuspending(targetAgent) {
+		return artifacts.AppOwnerAvailabilityAvailable
+	}
+	if state.Phase(store.EffectiveRestingPhase(targetAgent)) == state.PhaseSuspended ||
+		state.Phase(targetAgent.Phase) == state.PhaseSuspended {
+		return artifacts.AppOwnerAvailabilitySuspended
+	}
+	return artifacts.AppOwnerAvailabilityUnavailable
+}
+
+func artifactAppAutoWakeItem(s *Server, targetAgentID string) autoWakeItem {
+	return autoWakeItem{
+		key:   "artifact-app",
+		cause: WakeResumeCause{Kind: "an interactive app request"},
+		deliver: func(_ context.Context, woken *store.Agent, _ bool) {
+			id := targetAgentID
+			if woken != nil && woken.ID != "" {
+				id = woken.ID
+			}
+			if d := s.ArtifactAppDispatcher(); d != nil {
+				d.Nudge(id)
+			}
+		},
+		fail: func(ctx context.Context, dmErr *AgentDMError) {
+			var code, msg string
+			if dmErr != nil {
+				code = dmErr.Code
+				msg = dmErr.Message
+			}
+			s.messageLog.WarnContext(ctx, "artifacts: auto-wake failed for interactive app request",
+				"agent_id", targetAgentID, "code", code, "error", msg)
+			if d := s.ArtifactAppDispatcher(); d != nil {
+				d.Nudge(targetAgentID)
+			}
+		},
+	}
 }
 
 func (h *artifactAppHost) EvaluateAppInputPolicy(ctx context.Context, projectID, ownerAgentID, action, canonicalInputJSON string) error {
@@ -274,6 +362,17 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 }
 
 func (h *artifactAppHost) NotifyAppRequestAdmitted(targetAgentID string) {
+	if h.server == nil {
+		return
+	}
+	if h.server.store != nil && targetAgentID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		agent, err := h.server.store.GetAgent(ctx, targetAgentID)
+		if err == nil && agent != nil && canAutoWakeAppOwner(ctx, h.server, agent) {
+			_ = h.server.queueAutoWake(agent, artifactAppAutoWakeItem(h.server, agent.ID))
+		}
+		cancel()
+	}
 	if d := h.server.ArtifactAppDispatcher(); d != nil {
 		d.Nudge(targetAgentID)
 	}
@@ -331,17 +430,28 @@ func newArtifactAppTransport(s *Server) artifactapps.AppReferenceTransport {
 			if err == nil {
 				return false, nil
 			}
-			var (
-				notMsgErr *errAgentNotMessageable
-				idleErr   *errAgentIdleSuspending
-			)
-			if errors.As(err, &notMsgErr) || errors.As(err, &idleErr) {
+			var idleErr *errAgentIdleSuspending
+			if errors.As(err, &idleErr) {
+				target := idleErr.agent
+				if target == nil {
+					target = agent
+				}
+				if s.canAutoWakeActionAsker(ctx, target) && s.queueAutoWake(target, artifactAppAutoWakeItem(s, target.ID)) {
+					return false, err
+				}
+				return true, err
+			}
+			var notMsgErr *errAgentNotMessageable
+			if errors.As(err, &notMsgErr) {
 				return true, err
 			}
 			return false, err
 		},
 		ConduitSessionCompatible: func(ctx context.Context, agent *store.Agent) bool {
 			return agentAdvertisesAppReferenceControl(ctx, s, agent)
+		},
+		IsAutoWaking: func(_ context.Context, agentID string) bool {
+			return s != nil && s.hasActiveAutoWake(agentID)
 		},
 		BrokerClient: func() artifactapps.AppReferenceBrokerClient {
 			if s == nil {

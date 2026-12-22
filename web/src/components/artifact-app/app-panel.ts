@@ -29,6 +29,7 @@ import {
   listArtifactAppRequests,
   safeAppErrorMessage,
   type AppActionContract,
+  type AppOwnerAvailability,
   type AppViewerRequestProjection,
 } from '../../client/artifacts-app.js';
 import { formatRelative } from '../../utils/time.js';
@@ -40,6 +41,7 @@ export class ScionAppPanel extends LitElement {
   @property({ type: Number }) viewedSeq = 0;
   @property({ type: Boolean }) isCurrentVersion = true;
   @property({ type: String }) ownerDisplayName = '';
+  @property({ type: String }) ownerAvailability: AppOwnerAvailability | '' = '';
   @property({ attribute: false }) actions: AppActionContract[] = [];
   @property({ type: Boolean }) appEnabled = false;
   @property({ type: Boolean }) bridgeReady = false;
@@ -357,7 +359,9 @@ export class ScionAppPanel extends LitElement {
         this.polling &&
         (req.state === 'queued' || req.state === 'claimed' || req.state === 'sent')
           ? html`<div class="notice-bar">
-              Waiting for ${this.ownerDisplayName || 'owning agent'}…
+              ${this.ownerAvailability === 'auto_wake' && req.state === 'queued'
+                ? `Waking ${this.ownerDisplayName || 'owning agent'}…`
+                : `Waiting for ${this.ownerDisplayName || 'owning agent'}…`}
             </div>`
           : nothing}
         ${resultEntries.length > 0
@@ -453,6 +457,12 @@ export class ScionAppPanel extends LitElement {
     if (!this.autoConfirm && this.autoConfirmPausedReason) {
       return this.autoConfirmPausedReason;
     }
+    if (this.ownerAvailability === 'suspended') {
+      return `${this.ownerDisplayName || 'The owning agent'} is suspended. Actions cannot run until it is resumed.`;
+    }
+    if (this.ownerAvailability === 'unavailable') {
+      return `${this.ownerDisplayName || 'The owning agent'} is currently unavailable. Actions cannot run until it is running.`;
+    }
     return '';
   }
 
@@ -464,6 +474,9 @@ export class ScionAppPanel extends LitElement {
       Boolean(this.activeRequest) &&
       !isTerminalAppRequestState(this.activeRequest!.state) &&
       !this.polling;
+    const showOwnerUnavailable =
+      this.isCurrentVersion &&
+      (this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable');
     const liveAnnouncement = this.computeLiveAnnouncement();
 
     return html`
@@ -604,6 +617,25 @@ export class ScionAppPanel extends LitElement {
                   <span>
                     Viewing an older version (v${this.viewedSeq}). New actions are disabled here;
                     you can still reopen your previous answers in History.
+                  </span>
+                </span>
+              </div>
+            `
+          : nothing}
+        ${showOwnerUnavailable
+          ? html`
+              <div
+                class="notice-bar warning"
+                role="status"
+                data-app-owner-unavailable
+                data-owner-availability=${this.ownerAvailability}
+              >
+                <span class="notice-bar-content">
+                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <span>
+                    ${this.ownerAvailability === 'suspended'
+                      ? `${this.ownerDisplayName || 'The owning agent'} is suspended. Actions cannot run until it is resumed.`
+                      : `${this.ownerDisplayName || 'The owning agent'} is currently unavailable. Actions cannot run until it is running.`}
                   </span>
                 </span>
               </div>
