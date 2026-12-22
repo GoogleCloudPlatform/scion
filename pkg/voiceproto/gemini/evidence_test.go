@@ -528,3 +528,211 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 	}
 }
+
+// TestGeminiEvidence_CrossTurnIsolationResetsConnection verifies that because
+// Gemini inputTranscription carries no item_id, the adapter isolates each
+// committed utterance on a fresh connection so late inputTranscription from a
+// prior DirectReply or tool+receipt turn can never leak into the next turn.
+func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "deploy", Project: "atlas", DisplayName: "Deploy", Role: "deploy", Allowed: true},
+	}
+	pcm1 := makeDeterministicPCM(0x11111111, voiceproto.DefaultAudioFormat(), 2)
+	pcm2 := makeDeterministicPCM(0x22222222, voiceproto.DefaultAudioFormat(), 2)
+
+	t.Run("late_input_transcription_after_direct_reply_cannot_leak_into_turn2", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		var mu sync.Mutex
+		connCount := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			mu.Lock()
+			connCount++
+			myConn := connCount
+			mu.Unlock()
+
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				if _, ok := raw["setup"]; ok {
+					_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+					continue
+				}
+				rtRaw, ok := raw["realtimeInput"]
+				if !ok {
+					continue
+				}
+				var rt realtimeInputPayload
+				if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
+					continue
+				}
+				if myConn == 1 {
+					// Turn 1: DirectReply, immediately followed by a late stale
+					// inputTranscription queued on the same connection.
+					_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Which agent should I contact?", true))
+					_ = conn.WriteJSON(map[string]any{
+						"serverContent": map[string]any{
+							"inputTranscription": map[string]any{
+								"text":     "Tell Build in Atlas stale from turn 1",
+								"finished": true,
+							},
+						},
+					})
+				} else {
+					// Turn 2 on a fresh connection: emits toolCall with NO inputTranscription.
+					_ = conn.WriteJSON(map[string]any{
+						"toolCall": map[string]any{
+							"functionCalls": []map[string]any{{
+								"id":   "fc_t2",
+								"name": sendAgentMessageToolName,
+								"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "the test passed"},
+							}},
+						},
+					})
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm1, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("turn 1 PlanUtterance: %v", err)
+		}
+
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("turn 2 PlanUtterance: %v", err)
+		}
+		if plan2.Evidence == nil || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+			t.Fatalf("turn 2 Evidence = %+v, want Final=false Text='' (stale turn 1 transcript leaked)", plan2.Evidence)
+		}
+		mu.Lock()
+		gotConns := connCount
+		mu.Unlock()
+		if gotConns != 2 {
+			t.Fatalf("connection count = %d, want 2 (fresh connection per turn)", gotConns)
+		}
+	})
+
+	t.Run("late_input_transcription_after_tool_receipt_cannot_leak_into_turn2", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		var mu sync.Mutex
+		connCount := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			mu.Lock()
+			connCount++
+			myConn := connCount
+			mu.Unlock()
+
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				if _, ok := raw["setup"]; ok {
+					_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+					continue
+				}
+				if _, ok := raw["toolResponse"]; ok {
+					_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Sent to build in project atlas.", true))
+					// Queue a late stale inputTranscription after receipt completion.
+					_ = conn.WriteJSON(map[string]any{
+						"serverContent": map[string]any{
+							"inputTranscription": map[string]any{
+								"text":     "Tell Build in Atlas stale after receipt",
+								"finished": true,
+							},
+						},
+					})
+					continue
+				}
+				rtRaw, ok := raw["realtimeInput"]
+				if !ok {
+					continue
+				}
+				var rt realtimeInputPayload
+				if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
+					continue
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"toolCall": map[string]any{
+						"functionCalls": []map[string]any{{
+							"id":   "fc_turn",
+							"name": sendAgentMessageToolName,
+							"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "the test passed"},
+						}},
+					},
+				})
+				_ = myConn
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan1, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm1, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil || plan1.ToolCall == nil {
+			t.Fatalf("turn 1 PlanUtterance: plan=%+v err=%v", plan1, err)
+		}
+		if _, err := adapter.RespondToReceipt(context.Background(), plan1.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+			RequestID: "r1", Outcome: voiceproto.ToolOutcomeAccepted,
+			MessageID: "m1", Recipient: "build", Project: "atlas",
+		}); err != nil {
+			t.Fatalf("turn 1 RespondToReceipt: %v", err)
+		}
+
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("turn 2 PlanUtterance: %v", err)
+		}
+		if plan2.Evidence == nil || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+			t.Fatalf("turn 2 Evidence = %+v, want Final=false Text='' (stale post-receipt transcript leaked)", plan2.Evidence)
+		}
+		mu.Lock()
+		gotConns := connCount
+		mu.Unlock()
+		if gotConns != 2 {
+			t.Fatalf("connection count = %d, want 2 (fresh connection per turn)", gotConns)
+		}
+	})
+}

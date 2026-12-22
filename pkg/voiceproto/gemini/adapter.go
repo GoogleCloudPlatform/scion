@@ -64,6 +64,11 @@ type Adapter struct {
 	lastOpDeadline                 time.Duration
 	lastOpFromCtx                  bool // deadline clamped to an earlier parent-context deadline
 	expectTrailingToolTurnComplete bool
+	// turnDirty marks that the active WebSocket connection has already sent a
+	// committed utterance turn. Because Gemini inputTranscription carries no
+	// item_id, each subsequent PlanUtterance resets the connection before
+	// sending a new turn so late transcription from a prior turn cannot leak.
+	turnDirty bool
 
 	// stateMu guards audioCache, missingAudio, seenReceiptRefs, and stats
 	// independently so SynthesizeSpeech cache hits and Stats reads do not block
@@ -138,6 +143,7 @@ func (a *Adapter) Close() error {
 	defer a.turnMu.Unlock()
 	a.closed = true
 	a.expectTrailingToolTurnComplete = false
+	a.turnDirty = false
 	a.clearCaches()
 	if a.conn == nil {
 		return nil
@@ -172,16 +178,18 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	defer a.turnMu.Unlock()
 	a.lastOpDeadline, a.lastOpFromCtx = 0, false
 
-	// If a previous toolCall turn never ran RespondToReceipt, reset the stream
-	// before starting a new utterance so any stale trailing empty turnComplete
-	// or unanswered server toolCall state cannot leak into this turn.
-	if a.expectTrailingToolTurnComplete {
+	// Isolate each committed utterance on a fresh connection when the current
+	// connection has already executed a prior turn (or left an unanswered
+	// toolCall). Gemini inputTranscription carries no item_id, so resetting
+	// guarantees late events from any prior turn cannot contaminate this turn.
+	if a.expectTrailingToolTurnComplete || a.turnDirty {
 		a.resetConnLocked()
 	}
 
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
+	a.turnDirty = true
 
 	// activityEndAt is when the activityEnd local socket write returned; zero
 	// for text-only turns.
@@ -851,6 +859,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 	a.conn = conn
 	a.expectTrailingToolTurnComplete = false
+	a.turnDirty = false
 
 	// Send BidiGenerateContent setup frame and wait for setupComplete.
 	if err := a.writeJSONLocked(ctx, buildSetupEnvelope(a.cfg)); err != nil {
@@ -872,6 +881,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 
 func (a *Adapter) resetConnLocked() {
 	a.expectTrailingToolTurnComplete = false
+	a.turnDirty = false
 	a.clearCaches()
 	if a.conn != nil {
 		_ = a.conn.Close()

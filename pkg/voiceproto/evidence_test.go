@@ -131,4 +131,30 @@ func TestEvidenceBucket_SealingLateWrongItemCancelAndConflicting(t *testing.T) {
 			t.Fatalf("conflicting snap = %+v, want Conflicting=true Final=false Text=''", snap)
 		}
 	})
+
+	t.Run("require_item_binding_rejects_unbound_and_empty_item", func(t *testing.T) {
+		b := NewEvidenceBucket(key, "openai_input_transcription")
+		b.RequireItemBinding()
+
+		// Before SetCommittedItemID, any transcription event must be dropped as wrong_item.
+		if r := b.AddInput(key, "item_prior_turn", "Tell Build in Atlas stale", true, now); r != EvidenceDropWrongItem {
+			t.Fatalf("pre-binding drop = %q, want %q", r, EvidenceDropWrongItem)
+		}
+		if b.HasFinal() {
+			t.Fatal("pre-binding event must not set HasFinal")
+		}
+
+		b.SetCommittedItemID("item_turn2")
+		// Empty itemID must also be rejected when item binding is required.
+		if r := b.AddInput(key, "", "missing item id", true, now.Add(5*time.Millisecond)); r != EvidenceDropWrongItem {
+			t.Fatalf("empty item drop = %q, want %q", r, EvidenceDropWrongItem)
+		}
+		if r := b.AddInput(key, "item_turn2", "Tell Deploy in Atlas fresh", true, now.Add(10*time.Millisecond)); r != EvidenceDropNone {
+			t.Fatalf("bound item drop = %q, want none", r)
+		}
+		snap := b.Seal(now.Add(15 * time.Millisecond))
+		if !snap.Final || snap.Conflicting || snap.Text != "Tell Deploy in Atlas fresh" || snap.Dropped.WrongItem != 2 {
+			t.Fatalf("sealed = %+v, want Final=true Conflicting=false Text='Tell Deploy in Atlas fresh' WrongItem=2", snap)
+		}
+	})
 }

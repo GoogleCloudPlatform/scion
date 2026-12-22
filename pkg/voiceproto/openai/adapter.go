@@ -67,6 +67,7 @@ type Adapter struct {
 	closed            bool
 	pendingToolCallID string
 	priorResponseIDs  map[string]bool
+	priorItemIDs      map[string]bool
 	lastOpDeadline    time.Duration
 	lastOpFromCtx     bool
 
@@ -116,6 +117,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		cfg:              norm,
 		dialer:           dialer,
 		priorResponseIDs: make(map[string]bool),
+		priorItemIDs:     make(map[string]bool),
 		synthCtx:         synthCtx,
 		synthCancel:      synthCancel,
 		audioCache:       make(map[string][]byte),
@@ -149,6 +151,7 @@ func (a *Adapter) Close() error {
 	a.closed = true
 	a.pendingToolCallID = ""
 	clear(a.priorResponseIDs)
+	clear(a.priorItemIDs)
 	a.synthCancel()
 	a.clearCaches()
 	if a.conn == nil {
@@ -248,7 +251,14 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		diag             = &voiceproto.EnvelopeDiagnostics{}
 		evKey            = voiceproto.EvidenceTurnKey{UtteranceID: req.UtteranceID}
 		evBucket         = voiceproto.NewEvidenceBucket(evKey, "openai_input_transcription")
+		currentItemID    string
 	)
+	evBucket.RequireItemBinding()
+	defer func() {
+		if currentItemID != "" {
+			a.priorItemIDs[currentItemID] = true
+		}
+	}()
 
 	getOrCreateCall := func(itemID, callID string) *assembledCall {
 		key := itemID
@@ -313,7 +323,8 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 		switch ev.Type {
 		case "input_audio_buffer.committed":
-			if ev.ItemID != "" {
+			if ev.ItemID != "" && !a.priorItemIDs[ev.ItemID] {
+				currentItemID = ev.ItemID
 				evBucket.SetCommittedItemID(ev.ItemID)
 			}
 
@@ -1175,6 +1186,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	a.conn = conn
 	a.pendingToolCallID = ""
 	clear(a.priorResponseIDs)
+	clear(a.priorItemIDs)
 
 	// 1. Wait for initial session.created.
 	createdEv, err := a.readEventLocked(ctx)
@@ -1239,6 +1251,7 @@ func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm24k []byte) e
 func (a *Adapter) resetConnLocked() {
 	a.pendingToolCallID = ""
 	clear(a.priorResponseIDs)
+	clear(a.priorItemIDs)
 	a.clearCaches()
 	if a.conn != nil {
 		_ = a.conn.Close()
@@ -1392,7 +1405,7 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 		}
 		switch ev.Type {
 		case "input_audio_buffer.committed":
-			if ev.ItemID != "" {
+			if ev.ItemID != "" && !a.priorItemIDs[ev.ItemID] {
 				bucket.SetCommittedItemID(ev.ItemID)
 			}
 		case "conversation.item.input_audio_transcription.delta":

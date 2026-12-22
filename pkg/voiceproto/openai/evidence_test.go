@@ -608,3 +608,254 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenAIEvidence_CrossTurnStaleTranscriptionIsolated verifies that stale
+// transcription events from a prior turn queued on a live WebSocket connection
+// (after a DirectReply or after a tool turn + RespondToReceipt) are never
+// accepted into the next turn's evidence bucket or allowed to poison it as
+// conflicting.
+func TestOpenAIEvidence_CrossTurnStaleTranscriptionIsolated(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "deploy", Project: "atlas", DisplayName: "Deploy", Role: "deploy", Allowed: true},
+	}
+	pcm1 := makeDeterministicPCM(0x11111111, voiceproto.DefaultAudioFormat(), 2)
+	pcm2 := makeDeterministicPCM(0x22222222, voiceproto.DefaultAudioFormat(), 2)
+
+	t.Run("stale_completed_after_direct_reply_does_not_contaminate_turn2", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		turnNum := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				var evType string
+				_ = json.Unmarshal(raw["type"], &evType)
+				switch evType {
+				case "session.update":
+					_ = conn.WriteJSON(map[string]any{
+						"type": "session.updated",
+						"session": map[string]any{
+							"type": "realtime",
+							"audio": map[string]any{
+								"input": map[string]any{
+									"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+									"turn_detection": nil,
+								},
+							},
+						},
+					})
+				case "input_audio_buffer.commit":
+					turnNum++
+					if turnNum == 1 {
+						_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_turn1"})
+					} else {
+						// Stale late transcription from turn 1 arrives on the live
+						// connection BEFORE turn 2's committed event.
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    "item_turn1",
+							"transcript": "Tell Build in Atlas stale from turn 1",
+						})
+						_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_turn2"})
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    "item_turn2",
+							"transcript": "Tell Deploy in Atlas fresh turn 2",
+						})
+					}
+				case "response.create":
+					if turnNum == 1 {
+						// Turn 1: DirectReply (no tool call, connection stays open).
+						_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_t1"}})
+						_ = conn.WriteJSON(map[string]any{"type": "response.output_text.done", "response_id": "resp_t1", "text": "Which agent should I contact?"})
+						_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_t1", "status": "completed"}})
+					} else {
+						argsJSON := `{"target_hint":"deploy","project_hint":"atlas","body":"fresh turn 2"}`
+						_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_t2"}})
+						_ = conn.WriteJSON(map[string]any{
+							"type": "response.done",
+							"response": map[string]any{
+								"id":     "resp_t2",
+								"status": "completed",
+								"output": []map[string]any{{
+									"id": "item_fc2", "type": "function_call", "call_id": "call_t2",
+									"name": sendAgentMessageToolName, "arguments": argsJSON,
+								}},
+							},
+						})
+					}
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+			// Default EvidenceWaitTimeout: 0 (no post-response drain).
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		// Turn 1: DirectReply.
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm1, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("PlanUtterance turn 1: %v", err)
+		}
+
+		// Turn 2: must ignore turn 1's stale .completed and capture turn 2's cleanly.
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance turn 2: %v", err)
+		}
+		if plan2.Evidence == nil {
+			t.Fatal("turn 2 Evidence is nil")
+		}
+		if plan2.Evidence.Conflicting {
+			t.Fatalf("turn 2 Evidence must not be flagged Conflicting from prior turn's stale event: %+v", plan2.Evidence)
+		}
+		if !plan2.Evidence.Final || plan2.Evidence.Text != "Tell Deploy in Atlas fresh turn 2" {
+			t.Fatalf("turn 2 Evidence = %+v, want Final=true Text='Tell Deploy in Atlas fresh turn 2'", plan2.Evidence)
+		}
+		if plan2.Evidence.ItemID != "item_turn2" {
+			t.Fatalf("turn 2 ItemID = %q, want item_turn2", plan2.Evidence.ItemID)
+		}
+		if plan2.Evidence.Dropped.WrongItem < 1 {
+			t.Fatalf("turn 2 Dropped.WrongItem = %d, want >= 1", plan2.Evidence.Dropped.WrongItem)
+		}
+	})
+
+	t.Run("stale_completed_after_tool_turn_receipt_cannot_authorize_turn2_without_evidence", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		turnNum := 0
+		awaitingReceipt := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				var evType string
+				_ = json.Unmarshal(raw["type"], &evType)
+				switch evType {
+				case "session.update":
+					_ = conn.WriteJSON(map[string]any{
+						"type": "session.updated",
+						"session": map[string]any{
+							"type": "realtime",
+							"audio": map[string]any{
+								"input": map[string]any{
+									"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+									"turn_detection": nil,
+								},
+							},
+						},
+					})
+				case "input_audio_buffer.commit":
+					turnNum++
+					if turnNum == 1 {
+						_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_turn1"})
+					} else {
+						// Late turn 1 transcription arrives before turn 2 committed;
+						// turn 2 itself produces NO transcription.
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    "item_turn1",
+							"transcript": "Tell Build in Atlas the test passed",
+						})
+						_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_turn2"})
+					}
+				case "conversation.item.create":
+					awaitingReceipt = true
+				case "response.create":
+					if awaitingReceipt {
+						awaitingReceipt = false
+						pcmOut := makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2)
+						_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_rcpt1"}})
+						_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "resp_rcpt1", "delta": base64.StdEncoding.EncodeToString(pcmOut)})
+						_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.delta", "response_id": "resp_rcpt1", "delta": "Sent to build in project atlas."})
+						_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_rcpt1", "status": "completed"}})
+						continue
+					}
+					respID := fmt.Sprintf("resp_t%d", turnNum)
+					callID := fmt.Sprintf("call_t%d", turnNum)
+					argsJSON := `{"target_hint":"build","project_hint":"atlas","body":"the test passed"}`
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": respID}})
+					_ = conn.WriteJSON(map[string]any{
+						"type": "response.done",
+						"response": map[string]any{
+							"id":     respID,
+							"status": "completed",
+							"output": []map[string]any{{
+								"id": "item_" + callID, "type": "function_call", "call_id": callID,
+								"name": sendAgentMessageToolName, "arguments": argsJSON,
+							}},
+						},
+					})
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan1, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm1, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil || plan1.ToolCall == nil {
+			t.Fatalf("turn 1 PlanUtterance: plan=%+v err=%v", plan1, err)
+		}
+		if _, err := adapter.RespondToReceipt(context.Background(), plan1.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+			RequestID: "r1", Outcome: voiceproto.ToolOutcomeAccepted,
+			MessageID: "m1", Recipient: "build", Project: "atlas",
+		}); err != nil {
+			t.Fatalf("turn 1 RespondToReceipt: %v", err)
+		}
+
+		// Turn 2 has NO transcription; turn 1's stale .completed MUST NOT appear as turn 2's final evidence.
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("turn 2 PlanUtterance: %v", err)
+		}
+		if plan2.Evidence == nil || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+			t.Fatalf("turn 2 Evidence = %+v, want Final=false Text='' (prior turn evidence leaked)", plan2.Evidence)
+		}
+		if plan2.Evidence.Dropped.WrongItem < 1 {
+			t.Fatalf("turn 2 Dropped.WrongItem = %d, want >= 1", plan2.Evidence.Dropped.WrongItem)
+		}
+	})
+}

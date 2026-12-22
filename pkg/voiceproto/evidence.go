@@ -134,6 +134,7 @@ type EvidenceBucket struct {
 	mu                  sync.Mutex
 	key                 EvidenceTurnKey
 	committedItemID     string
+	requireItemBinding  bool
 	source              string
 	state               EvidenceBucketState
 	partialBuf          strings.Builder
@@ -153,6 +154,21 @@ func NewEvidenceBucket(key EvidenceTurnKey, source string) *EvidenceBucket {
 		source: source,
 		state:  EvidenceBucketOpen,
 	}
+}
+
+// RequireItemBinding configures the bucket to fail closed on any input event
+// that arrives before SetCommittedItemID binds a non-empty item_id, or that
+// carries an empty or mismatched item_id. Adapters whose wire protocol carries
+// per-turn item IDs (such as OpenAI Realtime) enable this to prevent stale
+// transcription events from a prior turn on the same connection from entering
+// the new turn's bucket.
+func (b *EvidenceBucket) RequireItemBinding() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state != EvidenceBucketOpen {
+		return
+	}
+	b.requireItemBinding = true
 }
 
 // SetCommittedItemID binds the bucket to the provider's committed buffer item
@@ -224,7 +240,12 @@ func (b *EvidenceBucket) AddInput(key EvidenceTurnKey, itemID, text string, fina
 	}
 
 	trimmedItem := strings.TrimSpace(itemID)
-	if b.committedItemID != "" && trimmedItem != "" && trimmedItem != b.committedItemID {
+	if b.requireItemBinding {
+		if b.committedItemID == "" || trimmedItem == "" || trimmedItem != b.committedItemID {
+			b.dropped.WrongItem++
+			return EvidenceDropWrongItem
+		}
+	} else if b.committedItemID != "" && trimmedItem != "" && trimmedItem != b.committedItemID {
 		b.dropped.WrongItem++
 		return EvidenceDropWrongItem
 	}
