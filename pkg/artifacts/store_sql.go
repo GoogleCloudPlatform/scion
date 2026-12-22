@@ -90,6 +90,7 @@ var migrations = []migration{
 	{name: migrationLinkEncryptedToken, sqlite: sqliteLinkEncryptedToken, postgres: postgresLinkEncryptedToken},
 	{name: migrationHTMLDiscussion, sqlite: sqliteHTMLDiscussion, postgres: postgresHTMLDiscussion},
 	{name: migrationArtifactApps, sqlite: sqliteArtifactApps, postgres: postgresArtifactApps},
+	{name: migrationArtifactAppHandlers, sqlite: sqliteArtifactAppHandlers, postgres: postgresArtifactAppHandlers},
 }
 
 const ledgerSQLite = `CREATE TABLE IF NOT EXISTS artifact_migrations (
@@ -686,6 +687,9 @@ func (s *sqlStore) FinalizeVersionWithApp(ctx context.Context, artifactID string
 			versionID, artifactID, seq, appDecl.ProjectID, appDecl.OwnerAgentID,
 			appDecl.ManifestDigest, appDecl.ContractJSON, s.timeArg(now)); err != nil {
 			return nil, FinalizeEffects{}, fmt.Errorf("artifacts: insert app version declaration: %w", err)
+		}
+		if err := s.pruneStaleAppHandlersTx(ctx, tx, artifactID, appDecl.ContractJSON); err != nil {
+			return nil, FinalizeEffects{}, err
 		}
 	}
 

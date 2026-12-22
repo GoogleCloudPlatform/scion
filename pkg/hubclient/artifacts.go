@@ -175,9 +175,12 @@ type ArtifactService interface {
 	SubmitHTMLDiscussion(ctx context.Context, id string, req *SubmitHTMLDiscussionRequest) (*SubmitHTMLDiscussionResponse, error)
 	AssociateHTMLThreadTag(ctx context.Context, id, threadID string, req *AssociateHTMLThreadTagRequest) (*AssociateHTMLThreadTagResponse, error)
 
-	// Interactive artifact app operations (ptone/scion#12159).
+	// Interactive artifact app operations (ptone/scion#12159, ptone/scion#12474).
 	GetAppRequest(ctx context.Context, id, requestID string) (*ArtifactAppRequest, error)
 	RespondAppRequest(ctx context.Context, id, requestID string, req *ArtifactAppRespondRequest) (*ArtifactAppRespondReceipt, error)
+	SetAppHandler(ctx context.Context, id string, req *SetAppHandlerRequest) (*ArtifactAppHandler, error)
+	ListAppHandlers(ctx context.Context, id string) (*ListAppHandlersResponse, error)
+	DeleteAppHandler(ctx context.Context, id, action string) (*DeleteAppHandlerResponse, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.

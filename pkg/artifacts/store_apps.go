@@ -285,6 +285,7 @@ type AppRequest struct {
 	ClaimBrokerID     string
 	RelayLeaseID      string
 	RelayStartedAt    *time.Time
+	ExecArgvDigest    string
 	CreatedAt         time.Time
 	Deadline          time.Time
 	CompletedAt       *time.Time
@@ -347,12 +348,18 @@ func (s *sqlStore) invalidateArtifactAppsTx(ctx context.Context, tx *sql.Tx, art
 		artifactID, AppRequestStateQueued, AppRequestStateClaimed, AppRequestStateSent); err != nil {
 		return fmt.Errorf("artifacts: cancel app requests on invalidation: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_handlers WHERE artifact_id = ?`), artifactID); err != nil {
+		return fmt.Errorf("artifacts: delete app handlers on invalidation: %w", err)
+	}
 	return nil
 }
 
-// purgeArtifactAppsTx deletes all app requests before app versions for
-// artifactID in FK-safe order inside the caller's transaction.
+// purgeArtifactAppsTx deletes all app requests and handlers before app versions
+// for artifactID in FK-safe order inside the caller's transaction.
 func (s *sqlStore) purgeArtifactAppsTx(ctx context.Context, tx *sql.Tx, artifactID string) error {
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_handlers WHERE artifact_id = ?`), artifactID); err != nil {
+		return fmt.Errorf("artifacts: purge app handlers: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_requests WHERE artifact_id = ?`), artifactID); err != nil {
 		return fmt.Errorf("artifacts: purge app requests: %w", err)
 	}
@@ -423,6 +430,7 @@ func scanAppRequest(scanner interface{ Scan(...any) error }) (*AppRequest, error
 		claimBrokerID  sql.NullString
 		relayLeaseID   sql.NullString
 		relayStartedAt dbTime
+		execArgvDigest sql.NullString
 		createdAt      dbTime
 		deadline       dbTime
 		completedAt    dbTime
@@ -436,6 +444,7 @@ func scanAppRequest(scanner interface{ Scan(...any) error }) (*AppRequest, error
 		&r.State, &r.Revision, &r.DeliveryID, &r.AttemptCount,
 		&leaseID, &leaseUntil, &nextAttemptAt,
 		&claimRunID, &claimBrokerID, &relayLeaseID, &relayStartedAt,
+		&execArgvDigest,
 		&createdAt, &deadline, &completedAt, &scrubbedAt,
 	); err != nil {
 		return nil, err
@@ -452,6 +461,7 @@ func scanAppRequest(scanner interface{ Scan(...any) error }) (*AppRequest, error
 	r.ClaimBrokerID = claimBrokerID.String
 	r.RelayLeaseID = relayLeaseID.String
 	r.RelayStartedAt = relayStartedAt.ptr()
+	r.ExecArgvDigest = execArgvDigest.String
 	r.CreatedAt = createdAt.Time
 	r.Deadline = deadline.Time
 	r.CompletedAt = completedAt.ptr()
@@ -466,6 +476,7 @@ const appRequestSelectCols = `r.id, r.version_id, r.artifact_id, v.seq,
 	r.state, r.revision, r.delivery_id, r.attempt_count,
 	r.lease_id, r.lease_until, r.next_attempt_at,
 	r.claim_run_id, r.claim_broker_id, r.relay_lease_id, r.relay_started_at,
+	r.exec_argv_digest,
 	r.created_at, r.deadline, r.completed_at, r.scrubbed_at`
 
 // AdmitAppRequest implements Store. It enforces artifact -> version -> request

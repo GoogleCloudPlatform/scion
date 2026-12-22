@@ -770,6 +770,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleApp(w, r, id, segs[2:])
+	case len(segs) == 3 && segs[1] == appSegment && segs[2] == "handlers":
+		switch {
+		case r.Method == http.MethodPut, isRead(r.Method):
+			s.handleApp(w, r, id, segs[2:])
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPut)
+		}
+	case len(segs) == 4 && segs[1] == appSegment && segs[2] == "handlers":
+		if r.Method != http.MethodDelete {
+			writeMethodNotAllowed(w, http.MethodDelete)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
 	case len(segs) == 2 && segs[1] == htmlDiscussionSegment:
 		if !isRead(r.Method) {
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead)

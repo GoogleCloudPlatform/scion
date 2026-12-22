@@ -44,13 +44,21 @@ const (
 // stubAppArtifactService records finalize and app-request calls for unit tests.
 type stubAppArtifactService struct {
 	hubclient.ArtifactService
-	getReqResp    *hubclient.ArtifactAppRequest
-	getReqErr     error
-	respondResp   *hubclient.ArtifactAppRespondReceipt
-	respondErr    error
-	gotArtifactID string
-	gotRequestID  string
-	gotRespondReq *hubclient.ArtifactAppRespondRequest
+	getReqResp        *hubclient.ArtifactAppRequest
+	getReqErr         error
+	respondResp       *hubclient.ArtifactAppRespondReceipt
+	respondErr        error
+	setHandlerResp    *hubclient.ArtifactAppHandler
+	setHandlerErr     error
+	listHandlersResp  *hubclient.ListAppHandlersResponse
+	listHandlersErr   error
+	deleteHandlerResp *hubclient.DeleteAppHandlerResponse
+	deleteHandlerErr  error
+	gotArtifactID     string
+	gotRequestID      string
+	gotRespondReq     *hubclient.ArtifactAppRespondRequest
+	gotSetHandlerReq  *hubclient.SetAppHandlerRequest
+	gotDeleteAction   string
 }
 
 func (s *stubAppArtifactService) GetAppRequest(_ context.Context, id, requestID string) (*hubclient.ArtifactAppRequest, error) {
@@ -64,6 +72,23 @@ func (s *stubAppArtifactService) RespondAppRequest(_ context.Context, id, reques
 	s.gotRequestID = requestID
 	s.gotRespondReq = req
 	return s.respondResp, s.respondErr
+}
+
+func (s *stubAppArtifactService) SetAppHandler(_ context.Context, id string, req *hubclient.SetAppHandlerRequest) (*hubclient.ArtifactAppHandler, error) {
+	s.gotArtifactID = id
+	s.gotSetHandlerReq = req
+	return s.setHandlerResp, s.setHandlerErr
+}
+
+func (s *stubAppArtifactService) ListAppHandlers(_ context.Context, id string) (*hubclient.ListAppHandlersResponse, error) {
+	s.gotArtifactID = id
+	return s.listHandlersResp, s.listHandlersErr
+}
+
+func (s *stubAppArtifactService) DeleteAppHandler(_ context.Context, id, action string) (*hubclient.DeleteAppHandlerResponse, error) {
+	s.gotArtifactID = id
+	s.gotDeleteAction = action
+	return s.deleteHandlerResp, s.deleteHandlerErr
 }
 
 func writeTestAppBundle(t *testing.T) string {
@@ -556,22 +581,66 @@ func TestArtifactAppRespond(t *testing.T) {
 	})
 }
 
+func TestArtifactAppHandlerCLI(t *testing.T) {
+	svc := &stubAppArtifactService{
+		setHandlerResp: &hubclient.ArtifactAppHandler{
+			Action: "toggle", ArgvDigest: "deadbeef", Workdir: "~", TimeoutS: 30, UpdatedAt: "2026-12-21T23:00:00Z",
+		},
+		listHandlersResp: &hubclient.ListAppHandlersResponse{
+			Handlers: []hubclient.ArtifactAppHandler{{Action: "toggle", ArgvDigest: "deadbeef", Workdir: "~", TimeoutS: 30}},
+		},
+		deleteHandlerResp: &hubclient.DeleteAppHandlerResponse{Deleted: true, Action: "toggle"},
+	}
+
+	var out bytes.Buffer
+	require.NoError(t, setArtifactAppHandler(context.Background(), svc, &out, "scion://artifact/"+testAppArtifactID, "toggle", []string{"/home/scion/todo.sh"}, "", 0, false))
+	assert.Equal(t, testAppArtifactID, svc.gotArtifactID)
+	assert.Equal(t, "~", svc.gotSetHandlerReq.Workdir)
+	assert.Equal(t, 30, svc.gotSetHandlerReq.TimeoutS)
+	assert.Contains(t, out.String(), "deadbeef")
+
+	// Timeout > 60 rejected client-side.
+	err := setArtifactAppHandler(context.Background(), svc, &out, testAppArtifactID, "toggle", []string{"/home/scion/todo.sh"}, "~", 61, false)
+	require.Error(t, err)
+
+	out.Reset()
+	require.NoError(t, listArtifactAppHandlers(context.Background(), svc, &out, testAppArtifactID, false))
+	assert.Contains(t, out.String(), "deadbeef")
+
+	out.Reset()
+	require.NoError(t, clearArtifactAppHandler(context.Background(), svc, &out, testAppArtifactID, "toggle", false))
+	assert.Equal(t, "toggle", svc.gotDeleteAction)
+	assert.Contains(t, out.String(), `Cleared handler for action "toggle"`)
+}
+
 func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	// Approved agentAllowed entries.
 	assert.True(t, agentAllowed["artifact.app"])
 	assert.True(t, agentAllowed["artifact.app.get"])
 	assert.True(t, agentAllowed["artifact.app.respond"])
+	assert.True(t, agentAllowed["artifact.app.handler"])
+	assert.True(t, agentAllowed["artifact.app.handler.set"])
+	assert.True(t, agentAllowed["artifact.app.handler.list"])
+	assert.True(t, agentAllowed["artifact.app.handler.clear"])
 
 	// Approved windowsAllowed omission (container-only agent commands).
 	assert.False(t, windowsAllowed["artifact.app"])
 	assert.False(t, windowsAllowed["artifact.app.get"])
 	assert.False(t, windowsAllowed["artifact.app.respond"])
+	assert.False(t, windowsAllowed["artifact.app.handler"])
+	assert.False(t, windowsAllowed["artifact.app.handler.set"])
+	assert.False(t, windowsAllowed["artifact.app.handler.list"])
+	assert.False(t, windowsAllowed["artifact.app.handler.clear"])
 
 	// Registered on rootCmd.
 	for _, path := range [][]string{
 		{"artifact", "app"},
 		{"artifact", "app", "get"},
 		{"artifact", "app", "respond"},
+		{"artifact", "app", "handler"},
+		{"artifact", "app", "handler", "set"},
+		{"artifact", "app", "handler", "list"},
+		{"artifact", "app", "handler", "clear"},
 	} {
 		cmd, _, err := rootCmd.Find(path)
 		require.NoError(t, err, "path %v should be registered", path)

@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -62,7 +63,10 @@ type artifactAppHost struct {
 	server *Server
 }
 
-var _ artifacts.AppHost = (*artifactAppHost)(nil)
+var (
+	_ artifacts.AppHost                 = (*artifactAppHost)(nil)
+	_ artifacts.AppExecAdmissionChecker = (*artifactAppHost)(nil)
+)
 
 func newArtifactAppHost(s *Server) *artifactAppHost {
 	return &artifactAppHost{server: s}
@@ -378,6 +382,21 @@ func (h *artifactAppHost) NotifyAppRequestAdmitted(targetAgentID string) {
 	}
 }
 
+func (h *artifactAppHost) CheckExecTargetReady(ctx context.Context, projectID, ownerAgentID string) error {
+	if h.server == nil {
+		return artifacts.ErrAppAgentTemporarilyUnavailable
+	}
+	d := h.server.ArtifactAppDispatcher()
+	if d == nil {
+		return artifacts.ErrAppAgentTemporarilyUnavailable
+	}
+	placement, err := d.ResolveExecTarget(ctx, projectID, ownerAgentID)
+	if err != nil || !placement.Running || !placement.Compatible {
+		return artifacts.ErrAppAgentTemporarilyUnavailable
+	}
+	return nil
+}
+
 func agentAdvertisesAppReferenceControl(ctx context.Context, s *Server, agent *store.Agent) bool {
 	if s == nil || agent == nil || !s.conduitDeliverEnabled() {
 		return false
@@ -399,6 +418,217 @@ func agentAdvertisesAppReferenceControl(ctx context.Context, s *Server, agent *s
 		return nil
 	})
 	return err == nil && advertised
+}
+
+func agentAdvertisesArtifactAppExec(ctx context.Context, s *Server, agent *store.Agent) bool {
+	if s == nil || agent == nil || !s.experimentEnabled(experiments.ArtifactsApps) || !s.experimentEnabled(conduitExperiment) || !s.conduitRoutable() {
+		return false
+	}
+	rtr := s.conduitRouter()
+	if rtr == nil {
+		return false
+	}
+	req := router.Request{
+		Op:    router.OpStatefulRPC,
+		Kind:  registry.PrincipalAgent,
+		ID:    agent.ID,
+		Want:  registry.Want{ProjectID: agent.ProjectID},
+		Agent: agentIncarnationFacts(agent),
+	}
+	compatible := false
+	err := rtr.Do(ctx, req, func(_ context.Context, res router.Resolved) error {
+		if res.Record.EndpointIncarnation != agent.RunID || res.Want.Incarnation != agent.RunID {
+			return nil
+		}
+		caps := res.Session.Info().Capabilities
+		rpc := caps.GetRpc()
+		features := caps.GetFeatures()
+		compatible = slices.Contains(rpc, agentcontrol.RouteExecStart) &&
+			slices.Contains(rpc, agentcontrol.RouteExecStatus) &&
+			slices.Contains(features, agentcontrol.FeatureExecContextV1) &&
+			slices.Contains(features, agentcontrol.FeatureExecWorkdir)
+		return nil
+	})
+	return err == nil && compatible
+}
+
+type hubArtifactAppExecTransport struct {
+	server *Server
+}
+
+var _ artifactapps.AppExecTransport = (*hubArtifactAppExecTransport)(nil)
+
+func newArtifactAppExecTransport(s *Server) artifactapps.AppExecTransport {
+	return &hubArtifactAppExecTransport{server: s}
+}
+
+func (t *hubArtifactAppExecTransport) ResolveExecTarget(ctx context.Context, projectID, agentID string) (artifactapps.TargetPlacement, error) {
+	if t == nil || t.server == nil || t.server.store == nil {
+		return artifactapps.TargetPlacement{AgentID: agentID, ProjectID: projectID, Running: false, Compatible: false}, nil
+	}
+	prep, err := t.server.store.PrepareAppDispatch(ctx, agentID, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return artifactapps.TargetPlacement{AgentID: agentID, ProjectID: projectID, Running: false, Compatible: false}, nil
+		}
+		return artifactapps.TargetPlacement{}, err
+	}
+	out := artifactapps.TargetPlacement{
+		AgentID:    prep.AgentID,
+		ProjectID:  prep.ProjectID,
+		RunID:      prep.RunID,
+		BrokerID:   prep.RuntimeBrokerID,
+		Running:    prep.Running,
+		Held:       prep.Held || !prep.Ready,
+		RetryAfter: 2 * time.Second,
+	}
+	if !prep.Running {
+		return out, nil
+	}
+	agent, err := t.server.store.GetAgent(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			out.Running = false
+			return out, nil
+		}
+		return artifactapps.TargetPlacement{}, err
+	}
+	if isShellAgent(agent) {
+		out.Compatible = false
+		return out, nil
+	}
+	out.Compatible = agentAdvertisesArtifactAppExec(ctx, t.server, agent)
+	return out, nil
+}
+
+func (t *hubArtifactAppExecTransport) StartExec(ctx context.Context, req artifactapps.AppExecDispatch) (artifactapps.AppExecOutcome, error) {
+	if t == nil || t.server == nil || t.server.store == nil {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	// Parity with BrokerTransport: invoke both PrepareAppDispatch and
+	// PrepareMarkedDispatch immediately before StartAgentExecRun.
+	prep, err := t.server.store.PrepareAppDispatch(ctx, req.AgentID, req.ProjectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+		}
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	if !prep.Running {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+	}
+	if prep.Held || !prep.Ready || prep.RunID != req.RunID {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	agent, err := t.server.store.GetAgent(ctx, req.AgentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+		}
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	if isShellAgent(agent) {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+	}
+	if merr := prepareMarkedAgentDispatch(ctx, t.server.deliveryMarker(), agent); merr != nil {
+		var (
+			notMsgErr *errAgentNotMessageable
+			idleErr   *errAgentIdleSuspending
+		)
+		if errors.As(merr, &notMsgErr) || errors.As(merr, &idleErr) {
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+		}
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+	if agent.RunID != req.RunID {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	}
+
+	// Strictly reference-only SCION_TRIGGER_CONTEXT: zero viewer input bytes,
+	// zero viewer ID, zero lease ID, zero secrets.
+	tcBytes, err := json.Marshal(artifactapps.AppExecTriggerContext{
+		V:          artifactapps.AppExecTriggerContextVersion,
+		Kind:       artifactapps.AppExecTriggerContextKind,
+		ArtifactID: req.ArtifactID,
+		RequestID:  req.RequestID,
+		Action:     req.Action,
+		Seq:        req.Seq,
+		Deadline:   req.Deadline.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorCannotAnswer}, nil
+	}
+
+	workdir := req.Workdir
+	if workdir == "" {
+		workdir = artifacts.DefaultAppHandlerWorkdir
+	}
+	execReq := agentcontrol.ExecStartRequest{
+		RunID:          req.DeliveryID,
+		Argv:           req.Argv,
+		TimeoutS:       req.TimeoutS,
+		Workdir:        workdir,
+		NotAfterUnixMS: req.NotAfterUnixMS,
+		TriggerContext: string(tcBytes),
+	}
+	res, err := t.server.StartAgentExecRun(ctx, execOwnerArtifactApp, req.AgentID, req.RunID, execReq)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrArtifactAppsDisabled), errors.Is(err, ErrArtifactAppTargetIsShell), errors.Is(err, ErrAgentExecLaunchChanged):
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorAgentUnavailable}, nil
+		case errors.Is(err, router.ErrNoSession),
+			errors.Is(err, ErrAgentControlNotAdvertised),
+			errors.Is(err, ErrAgentExecContextUnsupported),
+			errors.Is(err, ErrAgentExecWorkdirUnsupported):
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+		default:
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecAmbiguous}, nil
+		}
+	}
+
+	switch res.Status {
+	case http.StatusAccepted, http.StatusOK:
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecStarted}, nil
+	case http.StatusConflict:
+		if res.Outcome == "mismatch" {
+			return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorCannotAnswer}, nil
+		}
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecDeferred, RetryAfter: 2 * time.Second}, nil
+	case http.StatusRequestTimeout, http.StatusBadRequest:
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecPermanentFailure, ErrorCode: artifacts.AppErrorCannotAnswer}, nil
+	default:
+		return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecAmbiguous}, nil
+	}
+}
+
+func (t *hubArtifactAppExecTransport) PollExecStatus(ctx context.Context, agentID, launchID, deliveryID string) (artifactapps.AppExecStatusResult, error) {
+	if t == nil || t.server == nil {
+		return artifactapps.AppExecStatusResult{}, errors.New("server is nil")
+	}
+	res, err := t.server.AgentExecRunStatus(ctx, agentID, launchID, deliveryID, "")
+	if err != nil {
+		if errors.Is(err, ErrAgentExecLaunchChanged) {
+			return artifactapps.AppExecStatusResult{Finished: true, Outcome: "launch_changed"}, nil
+		}
+		return artifactapps.AppExecStatusResult{}, err
+	}
+	if res.Status == http.StatusNotFound || res.State == agentcontrol.ExecStateUnknown {
+		return artifactapps.AppExecStatusResult{Unknown: true, Outcome: "unknown"}, nil
+	}
+	if res.State == agentcontrol.ExecStateRunning {
+		return artifactapps.AppExecStatusResult{Running: true}, nil
+	}
+	if res.State == agentcontrol.ExecStateFinished {
+		ec := res.ExitCode
+		return artifactapps.AppExecStatusResult{
+			Finished:   true,
+			Outcome:    res.Outcome,
+			ExitCode:   &ec,
+			DurationMS: res.DurationMS,
+		}, nil
+	}
+	return artifactapps.AppExecStatusResult{}, nil
 }
 
 func newArtifactAppTransport(s *Server) artifactapps.AppReferenceTransport {

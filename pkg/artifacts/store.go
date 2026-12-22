@@ -945,6 +945,14 @@ type Store interface {
 	SweepExpiredAppRequests(ctx context.Context, now time.Time, limit int) (int, error)
 	ScrubCompletedAppRequests(ctx context.Context, cutoff, now time.Time, limit int) (int, error)
 	DeleteOldAppReceipts(ctx context.Context, cutoff time.Time, limit int) (int, error)
+
+	// Interactive artifact app exec handlers (ptone/scion#12474).
+	UpsertAppHandler(ctx context.Context, in UpsertAppHandlerInput) (*AppHandler, error)
+	ListAppHandlers(ctx context.Context, artifactID string) ([]AppHandler, error)
+	DeleteAppHandler(ctx context.Context, artifactID, action string) (bool, error)
+	ResolveAppHandler(ctx context.Context, artifactID, action string) (*AppHandler, error)
+	MarkAppRequestExecSent(ctx context.Context, requestID, leaseID, argvDigest string, now time.Time) (bool, error)
+	ListSentExecAppRequests(ctx context.Context, limit int) ([]AppRequest, error)
 }
 
 // FinalizeEffects reports review-request and draft side effects committed

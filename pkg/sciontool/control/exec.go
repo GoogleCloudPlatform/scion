@@ -56,6 +56,12 @@ const ExperimentExecSchedules = "hub.exec_schedules"
 // routes on shell execution containers only (SCION_HARNESS=shell).
 const ExperimentCommandRequests = "hub.command_requests"
 
+// ExperimentArtifactsApps is the launch-time flag that registers the exec
+// routes on non-shell agent containers for interactive artifact app action
+// handlers (ptone/scion#12474). Shell execution containers never register
+// exec routes from this flag alone.
+const ExperimentArtifactsApps = "hub.artifacts_apps"
+
 // Key store and concurrency bounds (design D5, D9-S2).
 const (
 	// execMaxLive is the most runs live in this container at once.
@@ -900,11 +906,15 @@ func isShellContainerForExec(getenv func(string) string) bool {
 // the platform runs them (Linux) and the agent was launched with either:
 //   - hub.exec_schedules in SCION_HUB_EXPERIMENTS, or
 //   - hub.command_requests in SCION_HUB_EXPERIMENTS AND the container is a
-//     shell execution container (isShellContainerForExec(getenv)).
+//     shell execution container (isShellContainerForExec(getenv)), or
+//   - hub.artifacts_apps in SCION_HUB_EXPERIMENTS AND the container is NOT a
+//     shell execution container (!isShellContainerForExec(getenv)).
 //
-// LLM agents never gain exec routes from hub.command_requests alone (AC-S2).
-// Turning either experiment on later does not reach a running agent: it
-// registers the routes only after a restart.
+// LLM agents never gain exec routes from hub.command_requests alone (AC-S2),
+// and shell execution containers never gain exec routes from
+// hub.artifacts_apps alone (ptone/scion#12474). Turning any experiment on
+// later does not reach a running agent: it registers the routes only after a
+// restart.
 func ExecEnabled(getenv func(string) string) bool {
 	if !execSupported {
 		return false
@@ -916,6 +926,10 @@ func ExecEnabled(getenv func(string) string) bool {
 			return true
 		case ExperimentCommandRequests:
 			if isShell {
+				return true
+			}
+		case ExperimentArtifactsApps:
+			if !isShell {
 				return true
 			}
 		}

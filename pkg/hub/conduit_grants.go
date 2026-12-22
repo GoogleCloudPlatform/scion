@@ -107,6 +107,10 @@ const (
 	// execution containers register the exec control routes (exec-start,
 	// exec-status).
 	commandRequestsExperiment = experiments.CommandRequests
+	// artifactsAppsExperiment is experiments.ArtifactsApps: non-shell agent
+	// containers register exec-start/exec-status for deterministic app action
+	// handlers (ptone/scion#12474).
+	artifactsAppsExperiment = experiments.ArtifactsApps
 
 	// conduitGrantKeySecretName is the ring's secret key (design
 	// "conduit.grant_key").
