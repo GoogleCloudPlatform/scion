@@ -223,6 +223,7 @@ var fixtureCreateSites = []fixtureCreateSite{
 	{"pkg/hub/controlchannel_client.go", "c.httpClient.CreateAgent(", false, "broker RPC (HTTP)"},
 	{"pkg/managedagent/google/backend.go", "b.client.CreateAgent(", false, "managed-agent backend API, not a hub row"},
 	{"extras/scion-discord/internal/discord/commands.go", "h.hubClient.CreateAgent(", false, "hub API client; the hub stamps the row"},
+	{"extras/scion-telegram/internal/telegram/create_agent.go", "creator.CreateAgent(", false, "hub API client; the hub stamps the row"},
 	{"pkg/hub/scheduler/handlers_schedules.go", "svc.CreateSchedule(w, r, projectID)", false, "HTTP handler dispatch to (Service).CreateSchedule, which stamps and calls st.CreateScheduleChecked"},
 	{"pkg/hub/triggerhandlers/handlers_triggers.go", "svc.CreateTrigger(w, r, projectID)", false, "HTTP handler dispatch to (Service).CreateTrigger, which stamps and calls tx.CreateTrigger"},
 }
