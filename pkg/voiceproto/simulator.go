@@ -411,7 +411,7 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 			Outcome:   ToolOutcomeUnknown,
 			Recipient: req.TargetHint,
 			Project:   req.ProjectHint,
-			Reason:    "hub delivery status unknown; pending reconciliation",
+			Reason:    "delivery unconfirmed",
 		}
 		d.recordReceiptLocked(req.RequestID, rec)
 		d.unknownRequests[req.RequestID] = req
@@ -785,7 +785,7 @@ func (p *SimProvider) RespondToReceipt(_ context.Context, _ string, receipt Tool
 		}, nil
 	case ToolOutcomeUnknown:
 		return SpokenResponse{
-			Text:       fmt.Sprintf("Delivery status for %s is unknown; checking with the hub.", receipt.Recipient),
+			Text:       fmt.Sprintf("Delivery status for %s is unconfirmed. It may or may not have been sent.", receipt.Recipient),
 			FrameCount: 6,
 		}, nil
 	default:

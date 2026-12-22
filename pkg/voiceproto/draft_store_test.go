@@ -1,0 +1,1136 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+)
+
+type draftTestClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newDraftTestClock() *draftTestClock {
+	return &draftTestClock{now: time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)}
+}
+
+func (c *draftTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *draftTestClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type draftTestDispatcher struct {
+	mu                sync.Mutex
+	agents            []DirectoryAgent
+	dispatchCount     atomic.Int64
+	reconcileCount    atomic.Int64
+	lastDispatchReq   DispatchRequest
+	forceUnknownNext  bool
+	forceDispatchErr  error
+	forceRateLimit    bool
+	reconcileReceipts map[string]DispatchReceipt
+	dispatchHook      func(req DispatchRequest) (DispatchReceipt, error, bool)
+}
+
+func newDraftTestDispatcher(agents []DirectoryAgent) *draftTestDispatcher {
+	return &draftTestDispatcher{
+		agents:            append([]DirectoryAgent(nil), agents...),
+		reconcileReceipts: make(map[string]DispatchReceipt),
+	}
+}
+
+func (d *draftTestDispatcher) setAgents(agents []DirectoryAgent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.agents = append([]DirectoryAgent(nil), agents...)
+}
+
+func (d *draftTestDispatcher) ResolveTarget(_ context.Context, req ResolveTargetRequest) (ResolveTargetResult, error) {
+	d.mu.Lock()
+	agents := append([]DirectoryAgent(nil), d.agents...)
+	d.mu.Unlock()
+	sim := NewSimDispatcher(agents)
+	return sim.ResolveTarget(context.Background(), req)
+}
+
+func (d *draftTestDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	if !req.Authorization.Valid() {
+		return DispatchReceipt{RequestID: req.RequestID, Outcome: ToolOutcomeDenied, Reason: "dispatch authorization required"}, nil
+	}
+	d.dispatchCount.Add(1)
+	d.mu.Lock()
+	d.lastDispatchReq = req
+	hook := d.dispatchHook
+	forceErr := d.forceDispatchErr
+	forceUnknown := d.forceUnknownNext
+	d.forceUnknownNext = false
+	forceRateLimit := d.forceRateLimit
+	agents := append([]DirectoryAgent(nil), d.agents...)
+	d.mu.Unlock()
+
+	if hook != nil {
+		if rec, err, handled := hook(req); handled {
+			return rec, err
+		}
+	}
+	if forceErr != nil {
+		return DispatchReceipt{}, forceErr
+	}
+	if forceRateLimit {
+		return DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeDenied,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    "delegate send rate limited",
+		}, nil
+	}
+
+	sim := NewSimDispatcher(agents)
+	res, _ := sim.ResolveTarget(context.Background(), ResolveTargetRequest{
+		TargetHint:        req.TargetHint,
+		ProjectHint:       req.ProjectHint,
+		PinnedAgentID:     req.PinnedAgentID,
+		PinnedFingerprint: req.PinnedFingerprint,
+	})
+	if res.Outcome == ResolveOutcomeStaleDestination {
+		return DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeDenied,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    "pinned destination changed; confirmation required",
+		}, nil
+	}
+	if res.Outcome != ResolveOutcomeResolved || res.Target == nil {
+		return DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeDenied,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    "no accessible agent matched request",
+		}, nil
+	}
+	if forceUnknown {
+		d.mu.Lock()
+		d.reconcileReceipts[req.RequestID] = DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeAccepted,
+			MessageID: "msg_reconciled_" + req.RequestID,
+			Recipient: res.Target.AgentSlug,
+			Project:   res.Target.ProjectSlug,
+		}
+		d.mu.Unlock()
+		return DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   ToolOutcomeUnknown,
+			Recipient: res.Target.AgentSlug,
+			Project:   res.Target.ProjectSlug,
+			Reason:    "delivery unconfirmed",
+		}, nil
+	}
+	return DispatchReceipt{
+		RequestID: req.RequestID,
+		Outcome:   ToolOutcomeAccepted,
+		MessageID: fmt.Sprintf("msg_%d", d.dispatchCount.Load()),
+		Recipient: res.Target.AgentSlug,
+		Project:   res.Target.ProjectSlug,
+	}, nil
+}
+
+func (d *draftTestDispatcher) Reconcile(_ context.Context, requestID string) (DispatchReceipt, error) {
+	d.reconcileCount.Add(1)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if rec, ok := d.reconcileReceipts[requestID]; ok {
+		return rec, nil
+	}
+	return DispatchReceipt{
+		RequestID: requestID,
+		Outcome:   ToolOutcomeUnknown,
+		Reason:    "no durable record found for request",
+	}, nil
+}
+
+func newDraftHarness(t *testing.T, caps []string, agents []DirectoryAgent, clk *draftTestClock) (*Session, *draftTestDispatcher, SessionReadyMessage) {
+	t.Helper()
+	if clk == nil {
+		clk = newDraftTestClock()
+	}
+	if agents == nil {
+		agents = []DirectoryAgent{
+			{AgentID: "build", Project: "atlas", DisplayName: "Build", Allowed: true},
+			{AgentID: "deploy", Project: "atlas", DisplayName: "Deploy", Allowed: true},
+		}
+	}
+	disp := newDraftTestDispatcher(agents)
+	sess := NewSession(NewSimProvider(), disp, SessionConfig{
+		SessionID:            "vs_draft_test",
+		UserID:               "user_alice",
+		ConversationID:       "conv_voice_1",
+		Clock:                clk.Now,
+		EnforcePreSendGround: true,
+		DraftTTL:             120 * time.Second,
+		Directory:            agents,
+	})
+	sess.SetAutoTurnsAllowed(true)
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: caps,
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutbound()
+	return sess, disp, ready
+}
+
+func createTestDraft(t *testing.T, sess *Session, reqID, target, project, body, transcript string) DraftUpdateMessage {
+	t.Helper()
+	out, err := sess.GuardedSend(context.Background(), SendInput{
+		Origin:      ground.OriginSpeech,
+		TurnEpoch:   sess.Epoch(),
+		TurnKey:     EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_" + reqID, StreamID: 1},
+		RequestID:   reqID,
+		UtteranceID: "utt_" + reqID,
+		Call: ground.ProposedCall{
+			TargetHint:  target,
+			ProjectHint: project,
+			Body:        body,
+		},
+		Evidence: &SealedEvidence{
+			Source: "openai_input_audio_transcription",
+			Text:   transcript,
+			Final:  true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("GuardedSend: %v", err)
+	}
+	if out.Kind != SendOutcomeDrafted {
+		t.Fatalf("outcome = %q (verdict=%+v), want drafted", out.Kind, out.Verdict)
+	}
+	msgs, _ := sess.DrainOutbound()
+	var last *DraftUpdateMessage
+	for _, m := range msgs {
+		if du, ok := m.(DraftUpdateMessage); ok && du.State == DraftStateDraft {
+			cp := du
+			last = &cp
+		}
+	}
+	if last == nil {
+		t.Fatalf("expected draft.update(state=draft), got %#v", msgs)
+	}
+	return *last
+}
+
+func collectDraftUpdates(msgs []Message) []DraftUpdateMessage {
+	var out []DraftUpdateMessage
+	for _, m := range msgs {
+		if du, ok := m.(DraftUpdateMessage); ok {
+			out = append(out, du)
+		}
+	}
+	return out
+}
+
+func collectToolResults(msgs []Message) []ToolResultMessage {
+	var out []ToolResultMessage
+	for _, m := range msgs {
+		if tr, ok := m.(ToolResultMessage); ok {
+			out = append(out, tr)
+		}
+	}
+	return out
+}
+
+// TestCapabilityNegotiation_O5Matrix verifies independent capability
+// negotiation for draft, recall, and auto_turns (together, each alone, and
+// legacy peers) while preserving feed/time_zone negotiation.
+func TestCapabilityNegotiation_O5Matrix(t *testing.T) {
+	cases := []struct {
+		name          string
+		autoAllowed   bool
+		draftAllowed  bool
+		recallAllowed bool
+		helloCaps     []string
+		wantAuto      bool
+		wantDraft     bool
+		wantRecall    bool
+		feedCorr      bool
+		timeZone      string
+	}{
+		{
+			name:          "all_three_together",
+			autoAllowed:   true,
+			draftAllowed:  true,
+			recallAllowed: true,
+			helloCaps:     []string{CapabilityAutoTurns, CapabilityDraft, CapabilityRecall},
+			wantAuto:      true,
+			wantDraft:     true,
+			wantRecall:    true,
+			feedCorr:      true,
+			timeZone:      "America/Los_Angeles",
+		},
+		{
+			name:          "draft_and_recall_together",
+			autoAllowed:   false,
+			draftAllowed:  true,
+			recallAllowed: true,
+			helloCaps:     []string{CapabilityDraft, CapabilityRecall},
+			wantDraft:     true,
+			wantRecall:    true,
+		},
+		{
+			name:          "draft_alone",
+			autoAllowed:   true,
+			draftAllowed:  true,
+			recallAllowed: true,
+			helloCaps:     []string{CapabilityDraft},
+			wantDraft:     true,
+		},
+		{
+			name:          "recall_alone",
+			autoAllowed:   true,
+			draftAllowed:  true,
+			recallAllowed: true,
+			helloCaps:     []string{CapabilityRecall},
+			wantRecall:    true,
+		},
+		{
+			name:          "old_peer_no_capabilities",
+			autoAllowed:   true,
+			draftAllowed:  true,
+			recallAllowed: true,
+			helloCaps:     nil,
+		},
+		{
+			name:          "client_requests_draft_hub_disallows",
+			autoAllowed:   true,
+			draftAllowed:  false,
+			recallAllowed: false,
+			helloCaps:     []string{CapabilityDraft, CapabilityRecall},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			da := tc.draftAllowed
+			sess := NewSession(NewSimProvider(), newDraftTestDispatcher(nil), SessionConfig{
+				SessionID:       "vs_cap_" + tc.name,
+				FeedCorrelation: tc.feedCorr,
+				DraftAllowed:    &da,
+				RecallAllowed:   tc.recallAllowed,
+			})
+			sess.SetAutoTurnsAllowed(tc.autoAllowed)
+			if tc.timeZone != "" {
+				sess.SetBrowserTimeZone(tc.timeZone)
+			}
+			ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+				V:            ProtocolVersion,
+				Type:         TypeSessionHello,
+				ClientKind:   ClientKindWeb,
+				Audio:        DefaultAudioFormat(),
+				Capabilities: tc.helloCaps,
+				TimeZone:     tc.timeZone,
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			if ready.AutoTurns != tc.wantAuto || sess.AutoTurnsNegotiated() != tc.wantAuto {
+				t.Fatalf("auto_turns ready=%v sess=%v, want %v", ready.AutoTurns, sess.AutoTurnsNegotiated(), tc.wantAuto)
+			}
+			if ready.Draft != tc.wantDraft || sess.DraftNegotiated() != tc.wantDraft {
+				t.Fatalf("draft ready=%v sess=%v, want %v", ready.Draft, sess.DraftNegotiated(), tc.wantDraft)
+			}
+			if ready.Recall != tc.wantRecall || sess.RecallNegotiated() != tc.wantRecall {
+				t.Fatalf("recall ready=%v sess=%v, want %v", ready.Recall, sess.RecallNegotiated(), tc.wantRecall)
+			}
+			if tc.timeZone != "" && (sess.ListenerContext("").Zone == nil || sess.ListenerContext("").Zone.String() != tc.timeZone) {
+				t.Fatalf("time_zone not preserved: got %v, want %q", sess.ListenerContext("").Zone, tc.timeZone)
+			}
+			// Verify wire serialization omits draft/recall when not granted.
+			raw, err := MarshalMessage(ready)
+			if err != nil {
+				t.Fatalf("MarshalMessage: %v", err)
+			}
+			if !tc.wantDraft && strings.Contains(string(raw), `"draft"`) {
+				t.Fatalf("ungranted draft leaked into session.ready JSON: %s", raw)
+			}
+			if !tc.wantRecall && strings.Contains(string(raw), `"recall"`) {
+				t.Fatalf("ungranted recall leaked into session.ready JSON: %s", raw)
+			}
+		})
+	}
+}
+
+// TestDraftLifecycle_CreateEditSendSupersedeCancelExpiry verifies the core
+// server-authoritative state machine transitions and separate counters.
+func TestDraftLifecycle_CreateEditSendSupersedeCancelExpiry(t *testing.T) {
+	clk := newDraftTestClock()
+	sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, clk)
+
+	// 1. Create draft 1 -> superseded by draft 2 (max 1 active draft).
+	d1 := createTestDraft(t, sess, "req_1", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+	if d1.Revision != 1 || d1.Seq != 1 || d1.Token == "" || d1.RecipientLabel != "Build" || d1.ProjectLabel != "atlas" {
+		t.Fatalf("unexpected draft 1: %+v", d1)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("speech draft must produce 0 dispatches, got %d", disp.dispatchCount.Load())
+	}
+
+	// Create draft 2 -> draft 1 must be canceled(superseded).
+	out2, err := sess.GuardedSend(context.Background(), SendInput{
+		Origin:    ground.OriginSpeech,
+		TurnEpoch: sess.Epoch(),
+		TurnKey:   EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_2", StreamID: 2},
+		RequestID: "req_2",
+		Call:      ground.ProposedCall{TargetHint: "deploy", ProjectHint: "atlas", Body: "deploy is ready"},
+		Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "Tell Deploy in Atlas deploy is ready", Final: true},
+	})
+	if err != nil || out2.Kind != SendOutcomeDrafted {
+		t.Fatalf("draft 2 failed: out=%+v err=%v", out2, err)
+	}
+	msgs, _ := sess.DrainOutbound()
+	updates := collectDraftUpdates(msgs)
+	if len(updates) != 2 || updates[0].DraftID != d1.DraftID || updates[0].State != DraftStateCanceled || updates[0].CancelReason != DraftCancelSuperseded {
+		t.Fatalf("expected superseded snapshot for d1 before d2, got %+v", updates)
+	}
+	d2 := updates[1]
+
+	// 2. Edit draft 2 -> revision 2, new token, old token dead.
+	err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  d2.DraftID,
+		Revision: d2.Revision,
+		Token:    d2.Token,
+		ActionID: "act_edit_1",
+		Action:   DraftActionEdit,
+		Body:     "deploy is green and ready",
+	})
+	if err != nil {
+		t.Fatalf("HandleDraftAction(edit): %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	editUpdates := collectDraftUpdates(msgs)
+	if len(editUpdates) != 1 || editUpdates[0].Revision != 2 || editUpdates[0].Token == d2.Token || editUpdates[0].Body != "deploy is green and ready" {
+		t.Fatalf("unexpected edit update: %+v", editUpdates)
+	}
+	d2r2 := editUpdates[0]
+
+	// 3. Old Send token after edit -> rejected stale_revision, 0 dispatches.
+	err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  d2.DraftID,
+		Revision: d2.Revision,
+		Token:    d2.Token,
+		ActionID: "act_stale_send",
+		Action:   DraftActionSend,
+	})
+	if err != nil {
+		t.Fatalf("stale send err: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	staleUpdates := collectDraftUpdates(msgs)
+	if len(staleUpdates) != 1 || staleUpdates[0].LastAction == nil || staleUpdates[0].LastAction.Code != DraftRejectStaleRevision {
+		t.Fatalf("expected stale_revision rejection, got %+v", staleUpdates)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("stale send must produce 0 dispatches")
+	}
+
+	// 4. Valid Send with rev 2 token -> sending -> accepted, 1 dispatch, pinned agent + fingerprint.
+	err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  d2r2.DraftID,
+		Revision: d2r2.Revision,
+		Token:    d2r2.Token,
+		ActionID: "act_send_ok",
+		Action:   DraftActionSend,
+	})
+	if err != nil {
+		t.Fatalf("valid send err: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	sendUpdates := collectDraftUpdates(msgs)
+	toolResults := collectToolResults(msgs)
+	if len(sendUpdates) < 2 || sendUpdates[0].State != DraftStateSending || sendUpdates[len(sendUpdates)-1].State != DraftStateAccepted {
+		t.Fatalf("expected sending->accepted snapshots, got %+v", sendUpdates)
+	}
+	if len(toolResults) != 1 || toolResults[0].ActionID != "act_send_ok" || toolResults[0].Outcome != ToolOutcomeAccepted {
+		t.Fatalf("expected tool.result with action_id echo, got %+v", toolResults)
+	}
+	if disp.dispatchCount.Load() != 1 {
+		t.Fatalf("dispatchCount = %d, want 1", disp.dispatchCount.Load())
+	}
+	if disp.lastDispatchReq.PinnedAgentID != "deploy" || disp.lastDispatchReq.PinnedFingerprint == "" {
+		t.Fatalf("expected pinned agent + fingerprint, got %+v", disp.lastDispatchReq)
+	}
+	if disp.lastDispatchReq.Authorization.Kind() != AuthorityDraftConfirmed {
+		t.Fatalf("authority kind = %q, want draft_confirmed", disp.lastDispatchReq.Authorization.Kind())
+	}
+
+	// 5. Reused token -> rejected already_terminal, dispatch stays 1.
+	_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  d2r2.DraftID,
+		Revision: d2r2.Revision,
+		Token:    d2r2.Token,
+		ActionID: "act_reuse",
+		Action:   DraftActionSend,
+	})
+	msgs, _ = sess.DrainOutbound()
+	reuseUpdates := collectDraftUpdates(msgs)
+	if len(reuseUpdates) != 1 || reuseUpdates[0].LastAction.Code != DraftRejectAlreadyTerminal {
+		t.Fatalf("expected already_terminal on reused token, got %+v", reuseUpdates)
+	}
+	if disp.dispatchCount.Load() != 1 {
+		t.Fatalf("reused token must not dispatch")
+	}
+
+	// 6. Expiry -> SweepExpiredDrafts transitions to expired; late Send rejected.
+	d3 := createTestDraft(t, sess, "req_3", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+	clk.Advance(121 * time.Second)
+	if n := sess.SweepExpiredDrafts(); n != 1 {
+		t.Fatalf("SweepExpiredDrafts = %d, want 1", n)
+	}
+	msgs, _ = sess.DrainOutbound()
+	expUpdates := collectDraftUpdates(msgs)
+	if len(expUpdates) != 1 || expUpdates[0].State != DraftStateExpired {
+		t.Fatalf("expected expired snapshot, got %+v", expUpdates)
+	}
+	_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  d3.DraftID,
+		Revision: d3.Revision,
+		Token:    d3.Token,
+		ActionID: "act_send_expired",
+		Action:   DraftActionSend,
+	})
+	if disp.dispatchCount.Load() != 1 {
+		t.Fatalf("expired draft Send must not dispatch")
+	}
+
+	// 7. Verify separate counters.
+	c := sess.DraftCounters()
+	if c.DraftsCreated != 3 || c.DraftsSent != 1 || c.DraftsEdited != 1 || c.DraftsSuperseded != 1 || c.DraftsExpired != 1 || c.Dispatches != 1 || c.UserComposedSends != 0 {
+		t.Fatalf("unexpected counters: %+v", c)
+	}
+}
+
+// TestNegativeControlMatrix_6_3 covers the full §6.3 negative-control matrix
+// with -race enabled.
+func TestNegativeControlMatrix_6_3(t *testing.T) {
+	t.Run("pinned_empty_fingerprint_fails_closed", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:            ground.OriginDraftConfirmed,
+			TurnEpoch:         sess.Epoch(),
+			RequestID:         "req_empty_fp",
+			ActionID:          "act_empty_fp",
+			Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: "",
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if out.Kind != SendOutcomeBlocked || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("expected blocked/denied, got %+v", out)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("empty fingerprint with pinned agent must produce 0 dispatches")
+		}
+	})
+
+	t.Run("quoted_correction_dropped_negation_changed_number_zero_dispatch", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			transcript string
+			body       string
+		}{
+			{"quoted_example", "Say something like tell Build the test passed", "the test passed"},
+			{"dropped_negation", "Tell Build in Atlas the deploy is not ready", "the deploy is ready"},
+			{"changed_number", "Tell Build in Atlas 12 tests passed", "21 tests passed"},
+			{"swapped_results", "Tell Build in Atlas Build passed, Deploy failed", "Build failed, Deploy passed"},
+			{"recipient_only_in_quote", `He said "tell Build the deploy is ready"`, "the deploy is ready"},
+			{"withdrawal_in_same_utterance", "Tell Build the test passed, never mind", "the test passed"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+				_, err := sess.GuardedSend(context.Background(), SendInput{
+					Origin:    ground.OriginSpeech,
+					TurnEpoch: sess.Epoch(),
+					RequestID: "req_" + tc.name,
+					Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: tc.body},
+					Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: tc.transcript, Final: true},
+				})
+				if err != nil {
+					t.Fatalf("GuardedSend: %v", err)
+				}
+				if disp.dispatchCount.Load() != 0 {
+					t.Fatalf("%s: dispatchCount = %d, want 0", tc.name, disp.dispatchCount.Load())
+				}
+				if sess.DraftCounters().DraftsCreated != 0 {
+					t.Fatalf("%s: DraftsCreated = %d, want 0", tc.name, sess.DraftCounters().DraftsCreated)
+				}
+			})
+		}
+	})
+
+	t.Run("unrelated_yes_never_confirms_draft", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		_ = createTestDraft(t, sess, "req_yes_1", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		// Generic "yes" arrives as a new speech turn -> must never confirm draft!
+		_, _ = sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_yes_2",
+			Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+			Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "yes", Final: true},
+		})
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("generic yes must produce 0 dispatches")
+		}
+		if _, ok := sess.ActiveDraft(); !ok {
+			t.Fatalf("active draft should remain unconfirmed")
+		}
+	})
+
+	t.Run("cancel_and_speech_withdrawal_and_pre_dispatch_withdrawal", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_c1", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		// User cancel -> 0 dispatches.
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token, ActionID: "act_c1", Action: DraftActionCancel,
+		})
+		if disp.dispatchCount.Load() != 0 || sess.DraftCounters().DraftsCanceledUser != 1 {
+			t.Fatalf("cancel failed: dispatches=%d counters=%+v", disp.dispatchCount.Load(), sess.DraftCounters())
+		}
+
+		// Speech withdrawal cancels active draft.
+		_ = createTestDraft(t, sess, "req_w1", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		_, _ = sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_w2",
+			Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "never mind"},
+			Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "never mind cancel that", Final: true},
+		})
+		if _, ok := sess.ActiveDraft(); ok {
+			t.Fatalf("speech withdrawal should have canceled active draft")
+		}
+		if sess.DraftCounters().DraftsWithdrawn != 1 || disp.dispatchCount.Load() != 0 {
+			t.Fatalf("unexpected withdrawal counters: %+v", sess.DraftCounters())
+		}
+
+		// Same-turn WithdrawTurn before Send -> 0 dispatches.
+		d3 := createTestDraft(t, sess, "req_w3", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		sess.WithdrawTurn(EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_req_w3", StreamID: 1})
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d3.DraftID, Revision: d3.Revision, Token: d3.Token, ActionID: "act_w3_send", Action: DraftActionSend,
+		})
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("withdrawn draft must produce 0 dispatches")
+		}
+	})
+
+	t.Run("concurrent_duplicate_send_N_goroutines_yields_exactly_1", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		gate := make(chan struct{})
+		disp.dispatchHook = func(req DispatchRequest) (DispatchReceipt, error, bool) {
+			<-gate
+			return DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   ToolOutcomeAccepted,
+				MessageID: "msg_race_1",
+				Recipient: "build",
+				Project:   "atlas",
+			}, nil, true
+		}
+		d := createTestDraft(t, sess, "req_conc", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		const N = 32
+		var wg sync.WaitGroup
+		wg.Add(N)
+		for i := 0; i < N; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+					V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+					DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+					ActionID: fmt.Sprintf("act_race_%d", idx), Action: DraftActionSend,
+				})
+			}(i)
+		}
+		// Give goroutines a moment to contend on the CAS, then release the single winner.
+		time.Sleep(15 * time.Millisecond)
+		close(gate)
+		wg.Wait()
+
+		if got := disp.dispatchCount.Load(); got != 1 {
+			t.Fatalf("concurrent N=%d Sends produced %d dispatches, want exactly 1", N, got)
+		}
+		if c := sess.DraftCounters(); c.DraftsSent != 1 || c.Dispatches != 1 {
+			t.Fatalf("unexpected concurrent counters: %+v", c)
+		}
+	})
+
+	t.Run("two_tabs_foreign_session_action_zero_dispatch", func(t *testing.T) {
+		sessA, dispA, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		sessB, dispB, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		dA := createTestDraft(t, sessA, "req_tabA", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		// Tab B attempts to Send Tab A's draft_id + token.
+		_ = sessB.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sessB.Epoch(),
+			DraftID: dA.DraftID, Revision: dA.Revision, Token: dA.Token,
+			ActionID: "act_foreign", Action: DraftActionSend,
+		})
+		msgs, _ := sessB.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		if len(updates) != 1 || updates[0].LastAction == nil || updates[0].LastAction.Code != DraftRejectUnknownDraft {
+			t.Fatalf("expected unknown_draft rejection on foreign tab, got %+v", updates)
+		}
+		if dispA.dispatchCount.Load() != 0 || dispB.dispatchCount.Load() != 0 {
+			t.Fatalf("foreign session action must produce 0 dispatches")
+		}
+	})
+
+	t.Run("revoked_access_at_confirm_failed_unavailable", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_rev", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		// Revoke access before user clicks Send.
+		disp.setAgents([]DirectoryAgent{
+			{AgentID: "build", Project: "atlas", DisplayName: "Build", Allowed: false},
+		})
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_rev", Action: DraftActionSend,
+		})
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		last := updates[len(updates)-1]
+		if last.State != DraftStateFailed || last.FailureCode != DraftFailureUnavailable {
+			t.Fatalf("expected failed(unavailable), got %+v", last)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("revoked access at confirm must produce 0 dispatches, got %d", disp.dispatchCount.Load())
+		}
+	})
+
+	t.Run("stale_destination_at_confirm_failed_stale_destination", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_stale_dest", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		// Rename agent display name -> fingerprint changes!
+		disp.setAgents([]DirectoryAgent{
+			{AgentID: "build", Project: "atlas", DisplayName: "Build-Renamed", Allowed: true},
+		})
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_stale_dest", Action: DraftActionSend,
+		})
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		last := updates[len(updates)-1]
+		if last.State != DraftStateFailed || (last.FailureCode != DraftFailureStaleDestination && last.FailureCode != DraftFailureUnavailable) {
+			t.Fatalf("expected failed state on fingerprint mismatch, got %+v", last)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("stale destination must produce 0 dispatches")
+		}
+	})
+
+	t.Run("reconnect_before_send_zero_dispatch", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_reconn", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		// Disconnect and reconnect on a new epoch -> drafts NOT restored (O13).
+		sess.Disconnect()
+		ready2, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V:            ProtocolVersion,
+			Type:         TypeSessionHello,
+			SessionID:    "vs_draft_test",
+			ClientKind:   ClientKindWeb,
+			Audio:        DefaultAudioFormat(),
+			Capabilities: []string{CapabilityDraft},
+		})
+		if err != nil {
+			t.Fatalf("reconnect HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: ready2.Epoch,
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_after_reconn", Action: DraftActionSend,
+		})
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		if len(updates) != 1 || updates[0].LastAction.Code != DraftRejectUnknownDraft {
+			t.Fatalf("expected unknown_draft after reconnect, got %+v", updates)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("reconnect before Send must produce 0 dispatches")
+		}
+	})
+
+	t.Run("lost_receipt_delivery_unconfirmed_no_replay_across_reconnect", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		disp.forceUnknownNext = true
+		d := createTestDraft(t, sess, "req_lost", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_lost_send", Action: DraftActionSend,
+		})
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		last := updates[len(updates)-1]
+		if last.State != DraftStateDeliveryUnconfirmed {
+			t.Fatalf("expected delivery_unconfirmed, got %+v", last)
+		}
+		// Assert UNKNOWN tool.result copy does not promise automatic reconciliation (D4).
+		for _, tr := range collectToolResults(msgs) {
+			if strings.Contains(strings.ToLower(tr.Reason), "pending hub reconciliation") || strings.Contains(strings.ToLower(tr.Reason), "checking with the hub") {
+				t.Fatalf("UNKNOWN copy must not promise automatic reconciliation: %q", tr.Reason)
+			}
+		}
+		if disp.dispatchCount.Load() != 1 {
+			t.Fatalf("dispatchCount = %d, want 1", disp.dispatchCount.Load())
+		}
+
+		// Reconnect and run Check Status -> read-only Reconcile, dispatch stays 1!
+		sess.Disconnect()
+		ready2, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V:            ProtocolVersion,
+			Type:         TypeSessionHello,
+			SessionID:    "vs_draft_test",
+			ClientKind:   ClientKindWeb,
+			Audio:        DefaultAudioFormat(),
+			Capabilities: []string{CapabilityDraft},
+		})
+		if err != nil {
+			t.Fatalf("reconnect HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: ready2.Epoch,
+			DraftID: d.DraftID, Revision: d.Revision,
+			ActionID: "act_check_status", Action: DraftActionCheckStatus,
+		})
+		msgs, _ = sess.DrainOutbound()
+		checkUpdates := collectDraftUpdates(msgs)
+		if len(checkUpdates) != 1 || checkUpdates[0].State != DraftStateAccepted || checkUpdates[0].MessageID == "" {
+			t.Fatalf("expected post-reconnect check_status -> accepted, got %+v", checkUpdates)
+		}
+		if disp.dispatchCount.Load() != 1 {
+			t.Fatalf("dispatch count must stay 1 across reconnect + check_status, got %d", disp.dispatchCount.Load())
+		}
+		if disp.reconcileCount.Load() != 1 {
+			t.Fatalf("reconcileCount = %d, want 1", disp.reconcileCount.Load())
+		}
+	})
+
+	t.Run("partial_only_then_late_correction_withdrawal_zero_drafts", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		now := time.Now()
+		b := NewEvidenceBucket(EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_p1", StreamID: 1}, "openai_input_audio_transcription")
+		b.SetCommittedItemID("item_1")
+		b.AddInput(EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_p1", StreamID: 1}, "item_1", "Tell Build", false, now)
+		sealed := b.Seal(now)
+		// Late correction / withdrawal after sealing must be ignored.
+		b.AddInput(EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_p1", StreamID: 1}, "item_1", "actually cancel that", true, now)
+
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_partial",
+			Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+			Evidence:  &sealed,
+		})
+		if err != nil {
+			t.Fatalf("GuardedSend: %v", err)
+		}
+		if out.Kind != SendOutcomeClarifyRecipient {
+			t.Fatalf("outcome = %q, want clarify_recipient", out.Kind)
+		}
+		if disp.dispatchCount.Load() != 0 || sess.DraftCounters().DraftsCreated != 0 || sess.DraftCounters().ComposerOffers != 0 {
+			t.Fatalf("PartialOnly must produce 0 drafts, 0 composer offers, 0 dispatches; got dispatches=%d counters=%+v", disp.dispatchCount.Load(), sess.DraftCounters())
+		}
+	})
+
+	t.Run("M_R_two_actions_reversed_receipts_settle_by_action_id", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		firstStarted := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		secondDone := make(chan struct{})
+
+		disp.dispatchHook = func(req DispatchRequest) (DispatchReceipt, error, bool) {
+			if req.Body == "first message" {
+				close(firstStarted)
+				<-releaseFirst
+				return DispatchReceipt{RequestID: req.RequestID, Outcome: ToolOutcomeAccepted, MessageID: "msg_first", Recipient: "build", Project: "atlas"}, nil, true
+			}
+			defer close(secondDone)
+			return DispatchReceipt{RequestID: req.RequestID, Outcome: ToolOutcomeAccepted, MessageID: "msg_second", Recipient: "deploy", Project: "atlas"}, nil, true
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+				V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+				ActionID: "act_mr_1", Action: DraftActionCompose, AgentID: "build", Body: "first message",
+			})
+		}()
+		<-firstStarted
+		go func() {
+			defer wg.Done()
+			_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+				V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+				ActionID: "act_mr_2", Action: DraftActionCompose, AgentID: "deploy", Body: "second message",
+			})
+		}()
+		<-secondDone
+		close(releaseFirst)
+		wg.Wait()
+
+		msgs, _ := sess.DrainOutbound()
+		trs := collectToolResults(msgs)
+		if len(trs) != 2 {
+			t.Fatalf("expected 2 tool.results, got %d", len(trs))
+		}
+		if trs[0].ActionID != "act_mr_2" || trs[0].MessageID != "msg_second" || trs[1].ActionID != "act_mr_1" || trs[1].MessageID != "msg_first" {
+			t.Fatalf("M-R reversed receipts did not preserve action_id correlation: %+v", trs)
+		}
+		if disp.dispatchCount.Load() != 2 {
+			t.Fatalf("dispatchCount = %d, want 2", disp.dispatchCount.Load())
+		}
+	})
+
+	t.Run("spoken_name_collision_across_projects_and_substring_only", func(t *testing.T) {
+		agents := []DirectoryAgent{
+			{AgentID: "build-alpha", Project: "alpha", DisplayName: "Build", Allowed: true},
+			{AgentID: "build-beta", Project: "beta", DisplayName: "Build", Allowed: true},
+			{AgentID: "release-coordinator", Project: "alpha", DisplayName: "Release Coordinator", Allowed: true},
+		}
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, agents, nil)
+
+		// Spoken-name collision -> 0 dispatches + candidates.
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_coll",
+			Call:      ground.ProposedCall{TargetHint: "Build", Body: "the test passed"},
+			Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "Tell Build the test passed", Final: true},
+		})
+		if err != nil {
+			t.Fatalf("collision err: %v", err)
+		}
+		if disp.dispatchCount.Load() != 0 || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeAmbiguous || len(out.ToolResult.Candidates) != 2 {
+			t.Fatalf("expected ambiguous with 2 candidates and 0 dispatches, got %+v", out)
+		}
+
+		// Substring-only match -> no auto-send (0 dispatches).
+		_, err = sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_sub",
+			Call:      ground.ProposedCall{TargetHint: "coord", Body: "the test passed"},
+			Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "Tell coord the test passed", Final: true},
+		})
+		if err != nil {
+			t.Fatalf("substring err: %v", err)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("substring-only match must never auto-send")
+		}
+	})
+
+	t.Run("legacy_client_confirmation_needed_safe_caption_no_draft_frames", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, nil, nil, nil)
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:    ground.OriginSpeech,
+			TurnEpoch: sess.Epoch(),
+			RequestID: "req_legacy",
+			Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+			Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "Tell Build in Atlas the test passed", Final: true},
+		})
+		if err != nil {
+			t.Fatalf("legacy err: %v", err)
+		}
+		if out.ClarifyText != LegacyDraftGuidanceText || disp.dispatchCount.Load() != 0 {
+			t.Fatalf("expected legacy guidance and 0 dispatches, got %+v", out)
+		}
+		msgs, _ := sess.DrainOutbound()
+		if len(collectDraftUpdates(msgs)) != 0 {
+			t.Fatalf("legacy client without draft grant must receive 0 draft.update frames")
+		}
+		// Sending draft.action without grant must fail closed with ErrDraftNotNegotiated.
+		err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			ActionID: "act_ungranted", Action: DraftActionCompose, AgentID: "build", Body: "hi",
+		})
+		if !errors.Is(err, ErrDraftNotNegotiated) {
+			t.Fatalf("expected ErrDraftNotNegotiated, got %v", err)
+		}
+	})
+}
+
+// TestBlankComposer_Amendment1_OfferAndSubmit verifies the user-initiated blank
+// composer path: content-free offer on Gemini Unavailable evidence, never
+// opened on silence/noise, authorized live recipient, rate-limited, routed
+// through guardedSend(OriginUIGesture), and counted separately.
+func TestBlankComposer_Amendment1_OfferAndSubmit(t *testing.T) {
+	sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+
+	// 1. Silence/noise must NEVER open the blank composer.
+	_, _ = sess.GuardedSend(context.Background(), SendInput{
+		Origin:    ground.OriginSpeech,
+		TurnEpoch: sess.Epoch(),
+		RequestID: "req_silence",
+		Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "phantom"},
+		Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "what a nice day", Final: true},
+	})
+	msgs, _ := sess.DrainOutbound()
+	if len(collectDraftUpdates(msgs)) != 0 || sess.DraftCounters().ComposerOffers != 0 {
+		t.Fatalf("silence/noise must never open blank composer, got %+v", msgs)
+	}
+
+	// 2. Gemini model-only proposal with Unavailable evidence -> content-free composer offer.
+	_, err := sess.GuardedSend(context.Background(), SendInput{
+		Origin:    ground.OriginSpeech,
+		TurnEpoch: sess.Epoch(),
+		RequestID: "req_gemini_unavail",
+		Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "secret model guess"},
+		Evidence:  &SealedEvidence{Source: "gemini_input_transcription", Unavailable: true},
+	})
+	if err != nil {
+		t.Fatalf("gemini unavailable err: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	offers := collectDraftUpdates(msgs)
+	if len(offers) != 1 || offers[0].State != DraftStateComposer {
+		t.Fatalf("expected 1 composer offer, got %+v", offers)
+	}
+	// Content-free invariant: zero model-proposed name, project, or body in the frame.
+	if offers[0].RecipientLabel != "" || offers[0].ProjectLabel != "" || offers[0].Body != "" {
+		t.Fatalf("composer offer leaked model proposal: %+v", offers[0])
+	}
+	raw, err := MarshalMessage(offers[0])
+	if err != nil {
+		t.Fatalf("MarshalMessage(composer): %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(raw)), "build") || strings.Contains(strings.ToLower(string(raw)), "secret") {
+		t.Fatalf("composer frame leaked model-proposed text: %s", raw)
+	}
+
+	// 3. Unauthorized recipient in compose -> denied, 0 dispatches.
+	err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+		ActionID: "act_unauth_compose", Action: DraftActionCompose, AgentID: "nonexistent-agent", Body: "hello",
+	})
+	if err != nil {
+		t.Fatalf("unauth compose err: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	trs := collectToolResults(msgs)
+	if len(trs) != 1 || trs[0].Outcome != ToolOutcomeDenied || trs[0].ActionID != "act_unauth_compose" || trs[0].Reason != string(DraftFailureUnavailable) {
+		t.Fatalf("expected denied(unavailable) tool.result for unauthorized compose recipient, got %+v", trs)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("unauthorized compose must produce 0 dispatches")
+	}
+
+	// 4. Valid user-initiated blank composer submission -> guardedSend(OriginUIGesture), separate counters.
+	err = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+		DraftID: offers[0].DraftID, ActionID: "act_compose_ok", Action: DraftActionCompose,
+		AgentID: "build", Body: "User typed this message",
+	})
+	if err != nil {
+		t.Fatalf("valid compose err: %v", err)
+	}
+	msgs, _ = sess.DrainOutbound()
+	trs = collectToolResults(msgs)
+	if len(trs) != 1 || trs[0].Outcome != ToolOutcomeAccepted || trs[0].ActionID != "act_compose_ok" {
+		t.Fatalf("expected accepted tool.result with action_id echo, got %+v", trs)
+	}
+	if disp.lastDispatchReq.Authorization.Kind() != AuthorityUIGesture {
+		t.Fatalf("compose authority = %q, want ui_gesture", disp.lastDispatchReq.Authorization.Kind())
+	}
+	c := sess.DraftCounters()
+	if c.ComposerOffers != 1 || c.UserComposedSends != 1 || c.Dispatches != 1 || c.DraftsCreated != 0 || c.DraftsSent != 0 {
+		t.Fatalf("expected separate compose vs draft counters, got %+v", c)
+	}
+
+	// 5. Rate limit enforcement on compose burst.
+	for i := 0; i < 10; i++ {
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			ActionID: fmt.Sprintf("act_rl_%d", i), Action: DraftActionCompose,
+			AgentID: "build", Body: "burst",
+		})
+	}
+	msgs, _ = sess.DrainOutbound()
+	var rateLimited int
+	for _, tr := range collectToolResults(msgs) {
+		if tr.Outcome == ToolOutcomeDenied && (tr.Reason == string(DraftFailureRateLimited) || strings.Contains(tr.Reason, "rate limit")) {
+			rateLimited++
+		}
+	}
+	if rateLimited == 0 {
+		t.Fatalf("expected compose rate limiting after burst, got 0 rate-limited responses")
+	}
+}

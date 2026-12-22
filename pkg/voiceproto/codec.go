@@ -67,6 +67,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeCardAction:
 		var m CardActionMessage
 		return decodeAndValidate(data, &m)
+	case TypeDraftAction:
+		var m DraftActionMessage
+		return decodeAndValidate(data, &m)
 	case TypeActivityUpdate:
 		var m ActivityUpdateMessage
 		return decodeAndValidate(data, &m)
@@ -81,6 +84,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 		return decodeAndValidate(data, &m)
 	case TypeReplyCard:
 		var m ReplyCardMessage
+		return decodeAndValidate(data, &m)
+	case TypeDraftUpdate:
+		var m DraftUpdateMessage
 		return decodeAndValidate(data, &m)
 	case TypePlaybackStart:
 		var m PlaybackStartMessage

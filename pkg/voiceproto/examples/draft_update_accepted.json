@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "draft.update",
+  "epoch": 1,
+  "draft_id": "drf_01J0EXAMPLE0001",
+  "revision": 1,
+  "seq": 3,
+  "state": "accepted",
+  "recipient_label": "Build",
+  "project_label": "Atlas",
+  "body": "The test passed",
+  "actions": [],
+  "request_id": "drf_a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "message_id": "msg_01J0EXAMPLE0099",
+  "last_action": {
+    "action_id": "act_send_0001",
+    "outcome": "ok"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "draft.action",
+  "epoch": 1,
+  "action_id": "act_compose_0001",
+  "action": "compose",
+  "agent_id": "ag_build_atlas",
+  "body": "Please check the release build"
+}
