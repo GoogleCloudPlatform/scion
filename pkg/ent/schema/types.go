@@ -30,6 +30,8 @@ type UserPreferences struct {
 	VoiceMode string `json:"voiceMode,omitempty"`
 	// VoiceHotwordPhrases: see store.UserPreferences.
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
+	// VoiceTurnDetection: see store.UserPreferences.
+	VoiceTurnDetection string `json:"voiceTurnDetection,omitempty"`
 	// VoicePresets: see store.UserPreferences.
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 }

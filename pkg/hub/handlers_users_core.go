@@ -546,6 +546,7 @@ type userPreferencesPatch struct {
 	PreselectRecommendedChoices *bool
 	VoiceMode                   *string
 	VoiceHotwordPhrases         *[]string
+	VoiceTurnDetection          *string
 	VoicePresetsSet             bool
 	VoicePresetsClear           bool
 	VoicePresets                map[string]*string
@@ -596,6 +597,21 @@ func decodeVoiceModePref(rv json.RawMessage) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid preferences.voiceMode %q; allowed values are %q, %q, %q, or \"\"",
 			v, store.VoiceModePushToTalk, store.VoiceModeToggleTalk, store.VoiceModeHotword)
+	}
+}
+
+func decodeVoiceTurnDetectionPref(rv json.RawMessage) (string, error) {
+	v, err := decodeStringPref("voiceTurnDetection", rv)
+	if err != nil {
+		return "", err
+	}
+	v = strings.TrimSpace(v)
+	switch v {
+	case "", store.VoiceTurnDetectionManual, store.VoiceTurnDetectionAuto:
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid preferences.voiceTurnDetection %q; allowed values are %q, %q, or \"\"",
+			v, store.VoiceTurnDetectionManual, store.VoiceTurnDetectionAuto)
 	}
 }
 
@@ -825,6 +841,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					patch.VoiceHotwordPhrases = &v
 					hasFields = true
+				case "voiceTurnDetection":
+					v, err := decodeVoiceTurnDetectionPref(rv)
+					if err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					patch.VoiceTurnDetection = &v
+					hasFields = true
 				case "voicePresets":
 					if !s.experimentEnabled(experiments.VoiceMode) {
 						writeError(w, http.StatusNotFound, "experiment_disabled", "voice mode is not enabled", nil)
@@ -856,7 +880,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	// Voice preferences are strictly per-user self-service for authenticated
 	// human users (never cross-user, never non-human accounts).
-	if prefsPatch != nil && (prefsPatch.VoiceMode != nil || prefsPatch.VoiceHotwordPhrases != nil || prefsPatch.VoicePresetsSet) {
+	if prefsPatch != nil && (prefsPatch.VoiceMode != nil || prefsPatch.VoiceHotwordPhrases != nil || prefsPatch.VoiceTurnDetection != nil || prefsPatch.VoicePresetsSet) {
 		if !isSelf {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences can only be updated by the owning user", nil)
 			return
@@ -1126,6 +1150,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			if prefsPatch.VoiceMode != nil {
 				txUser.Preferences.VoiceMode = *prefsPatch.VoiceMode
+			}
+			if prefsPatch.VoiceTurnDetection != nil {
+				txUser.Preferences.VoiceTurnDetection = *prefsPatch.VoiceTurnDetection
 			}
 			if prefsPatch.VoiceHotwordPhrases != nil {
 				txUser.Preferences.VoiceHotwordPhrases = append([]string(nil), (*prefsPatch.VoiceHotwordPhrases)...)

@@ -751,6 +751,8 @@ type UserPreferences struct {
 	VoiceMode string `json:"voiceMode,omitempty"`
 	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases.
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
+	// VoiceTurnDetection selects manual or auto (hands-free) turn detection.
+	VoiceTurnDetection string `json:"voiceTurnDetection,omitempty"`
 	// VoicePresets maps voice provider IDs to the user's preferred preset voice ID.
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 }

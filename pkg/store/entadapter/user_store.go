@@ -101,6 +101,7 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
 		VoiceMode:                   p.VoiceMode,
 		VoiceHotwordPhrases:         phrases,
+		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
 	}
 }
@@ -128,6 +129,7 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 		PreselectRecommendedChoices: p.PreselectRecommendedChoices,
 		VoiceMode:                   p.VoiceMode,
 		VoiceHotwordPhrases:         phrases,
+		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
 	}
 }
