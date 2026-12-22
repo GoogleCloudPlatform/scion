@@ -37,15 +37,15 @@ import (
 // per providertest.EvidenceScript and captures session.update / user prompts
 // for hygiene verification (design §2.2, §6.2).
 type openaiEvidenceMockServer struct {
-	mu                      sync.Mutex
-	script                  providertest.EvidenceScript
-	toolTarget              string
-	toolProject             string
-	toolBody                string
-	sawTranscriptionModel   string
-	promptCapture           *providertest.PromptCapture
-	respSeq                 int
-	itemSeq                 int
+	mu                    sync.Mutex
+	script                providertest.EvidenceScript
+	toolTarget            string
+	toolProject           string
+	toolBody              string
+	sawTranscriptionModel string
+	promptCapture         *providertest.PromptCapture
+	respSeq               int
+	itemSeq               int
 }
 
 func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, target, project, body string) (*openaiEvidenceMockServer, string) {
