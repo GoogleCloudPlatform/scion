@@ -107,7 +107,15 @@ func TestSpokenRecipientRequiresUniqueDirectoryTarget(t *testing.T) {
 	r := voiceproto.ToolResultMessage{Outcome: voiceproto.ToolOutcomeAccepted, Recipient: "voice-mode-designer", Project: "scion"}
 	target := voiceproto.DirectoryAgent{AgentID: r.Recipient, Project: r.Project, Allowed: true}
 	dir := []voiceproto.DirectoryAgent{target}
-	for _, s := range []string{"I sent your message to the voice mode designer agent.", "I sent your message to the voice mode designer.", "Okay, sent to voice-mode-designer.", "I've sent it to voice mode designer."} {
+	for _, s := range []string{
+		"I sent your message to the voice mode designer agent.",
+		"I sent your message to the voice mode designer.",
+		"Okay, sent to voice-mode-designer.",
+		"I've sent it to voice mode designer.",
+		"Sent to the voice-mode-designer.",
+		"Sent to voice-mode-designer agent.",
+		"Sent to the voice_mode_designer agent.",
+	} {
 		if got, reason := enforceReceiptWithDirectory(r, s, dir); reason != "" || got != s {
 			t.Errorf("rejected %q", s)
 		}

@@ -558,7 +558,8 @@ var spokenSlug = regexp.MustCompile(`^[a-zA-Z]+([-_][a-zA-Z]+)*$`)
 func uniqueSpokenTarget(receipt voiceproto.ToolResultMessage, name string, directory []voiceproto.DirectoryAgent) bool {
 	spoken := func(s string) string { return foldLabelSeparators(strings.ToLower(strings.TrimSpace(s))) }
 	target := spoken(receipt.Recipient)
-	if name != target && name != "the "+target && name != strings.ToLower(receipt.Recipient) &&
+	name = spoken(name)
+	if name != target && name != "the "+target &&
 		name != target+" agent" && name != "the "+target+" agent" {
 		return false
 	}
