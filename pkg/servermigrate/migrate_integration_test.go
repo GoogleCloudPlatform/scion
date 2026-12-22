@@ -1280,6 +1280,11 @@ func seedAllTablesSQLiteSource(t *testing.T, ctx context.Context, path string) a
 			`INSERT INTO artifact_app_handlers (artifact_id, action, owner_agent_id, project_id, argv_json, argv_digest, workdir, timeout_s, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			[]any{seed.artifactID, "submit", seed.agentID.String(), seed.projectRef, `["/home/scion/handler.sh"]`, strings.Repeat("d", 64), "~", 30, tsArt},
 		},
+		{
+			"artifact_app_state",
+			`INSERT INTO artifact_app_state (artifact_id, scope_key, state_json, revision, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			[]any{seed.artifactID, "", `{"done":true}`, 1, tsArt},
+		},
 	}
 	for _, s := range artifactSeeds {
 		if _, err := db.ExecContext(ctx, s.sql, s.args...); err != nil {
