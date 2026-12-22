@@ -107,3 +107,26 @@ func TestHTTPHubClient_CreateAgent(t *testing.T) {
 	require.ErrorAs(t, err, &he)
 	assert.Equal(t, "start_outcome_unknown", he.Code)
 }
+
+func TestTemplateRole(t *testing.T) {
+	spec := " lead-hub = full , lead-codex-hub=full,bad,x=superuser,ro=readonly,=full,Case=none"
+	cases := map[string]string{
+		"lead-hub":       "full",
+		"lead-codex-hub": "full",
+		"ro":             "readonly",
+		"Case":           "none",
+		"case":           "",
+		"x":              "",
+		"bad":            "",
+		"other":          "",
+		"":               "",
+	}
+	for tpl, want := range cases {
+		if got := templateRole(spec, tpl); got != want {
+			t.Errorf("templateRole(%q) = %q, want %q", tpl, got, want)
+		}
+	}
+	if got := templateRole("", "lead-hub"); got != "" {
+		t.Errorf("empty spec = %q", got)
+	}
+}
