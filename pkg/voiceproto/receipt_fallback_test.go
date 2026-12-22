@@ -472,3 +472,98 @@ func TestReceiptFallback_ReplyArrivesDuringConfirmation(t *testing.T) {
 		})
 	}
 }
+
+// A suppressed accepted-send confirmation followed by a fast linked agent
+// reply (the "rabbit" sequence) yields one fallback confirmation, one linked
+// reply story, and no resend or provider retry.
+func TestReceiptFallback_RabbitSequence_OneFallbackOneLinkedStoryZeroResend(t *testing.T) {
+	suppressed := fmt.Errorf("%w: invariant_suppressed marker", ErrSpeechUnavailable)
+	receiptCalls := 0
+	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
+		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
+			receiptCalls++
+			// The agent answers before the confirmation finishes.
+			if err := h.sess.DeliverDelayedReply(ctx, IncomingReply{
+				MessageID: "reply_rabbit", ReplyToMessageID: "msg_synthetic_1",
+				Sender: "build-red", Project: "red", Summary: "The rabbit is white.", FrameCount: 3,
+			}); err != nil {
+				t.Errorf("DeliverDelayedReply: %v", err)
+			}
+			return SpokenResponse{Text: "Okay, I sent that to build-red.", FrameCount: 2}, nil
+		}
+	}, suppressed)
+	h.sess.SetFeedCorrelation(true)
+
+	err := h.turn(t, "u1", 1, "req_fb")
+	var stageErr *ProviderStageError
+	if !errors.As(err, &stageErr) || !stageErr.Handled {
+		t.Fatalf("err = %v, want handled fallback", err)
+	}
+
+	msgs := h.sess.OutboundMessages()
+	c := countFallback(msgs)
+	if c.fallbackCaptions != 1 || c.cues != 1 || c.receipts != 0 || c.errors != 0 {
+		t.Fatalf("captions/cues/receipts/errors = %d/%d/%d/%d, want 1/1/0/0", c.fallbackCaptions, c.cues, c.receipts, c.errors)
+	}
+	if c.replies != 1 {
+		t.Fatalf("reply playbacks = %d, want 1", c.replies)
+	}
+	// The card is re-emitted as its playback state changes; the story is the
+	// single distinct linked message.
+	cards, accepted := map[string]bool{}, 0
+	for _, m := range msgs {
+		switch msg := m.(type) {
+		case ReplyCardMessage:
+			if msg.ReplyToMessageID != "msg_synthetic_1" {
+				t.Errorf("card %q reply_to = %q, want the accepted send", msg.MessageID, msg.ReplyToMessageID)
+			}
+			cards[msg.MessageID] = true
+		case ToolResultMessage:
+			if msg.Outcome == ToolOutcomeAccepted {
+				accepted++
+			}
+		}
+	}
+	if len(cards) != 1 || !cards["reply_rabbit"] || accepted != 1 {
+		t.Fatalf("linked stories=%v accepted receipts=%d, want one story and one receipt", cards, accepted)
+	}
+	if h.disp.calls != 1 || receiptCalls != 1 {
+		t.Fatalf("dispatch calls=%d receipt calls=%d, want 1/1 (no resend)", h.disp.calls, receiptCalls)
+	}
+}
+
+// An accepted send never triggers a second provider receipt request or a
+// second dispatch when the confirmation is suppressed or synthesis fails.
+func TestReceiptFallback_AcceptedSendNeverRetriesProvider(t *testing.T) {
+	suppressed := fmt.Errorf("%w: invariant_suppressed marker", ErrSpeechUnavailable)
+	for name, synthErr := range map[string]error{"suppressed": suppressed, "synthesis_unavailable": ErrSpeechUnavailable} {
+		t.Run(name, func(t *testing.T) {
+			receiptCalls, synthCalls := 0, 0
+			h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(*receiptFallbackHarness) receiptFn {
+				return func(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
+					receiptCalls++
+					return SpokenResponse{Text: "Sent it.", FrameCount: 2}, nil
+				}
+			}, synthErr)
+			orig := h.sess.provider
+			h.sess.provider = countingSynth{Provider: orig, n: &synthCalls}
+			_ = h.turn(t, "u1", 1, "req_fb")
+			if receiptCalls != 1 || h.disp.calls != 1 {
+				t.Fatalf("receipt calls=%d dispatch calls=%d, want 1/1", receiptCalls, h.disp.calls)
+			}
+			if synthCalls != 2 { // one failed confirmation attempt, one local cue
+				t.Fatalf("synth calls = %d, want 2 (failed confirmation + cue)", synthCalls)
+			}
+		})
+	}
+}
+
+type countingSynth struct {
+	Provider
+	n *int
+}
+
+func (c countingSynth) SynthesizeSpeech(ctx context.Context, refID, text string, f AudioFormat, fc int) ([][]byte, error) {
+	*c.n++
+	return c.Provider.SynthesizeSpeech(ctx, refID, text, f, fc)
+}
