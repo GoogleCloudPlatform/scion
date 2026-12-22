@@ -172,6 +172,9 @@ func RegisterInstance(ctx context.Context, client hubclient.Client, inst config.
 	if gcpEmail == "" && gcpProject == "" {
 		gcpEmail, gcpProject = config.FlatCloudRunGCPHostPair(inst)
 	}
+	if gcpEmail == "" && gcpProject == "" {
+		gcpEmail, gcpProject = config.FlatKubernetesGCPHostPair(inst)
+	}
 
 	// Step 3: registration, then its acknowledgement.
 	createResp, err := client.RuntimeBrokers().Create(ctx, &hubclient.CreateBrokerRequest{

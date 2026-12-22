@@ -493,6 +493,15 @@ runtime:
   # may not override runtimes.kubernetes.shared_dir_storage_class when set here.
   # Refused alongside config.existingSecret.
   sharedDirStorageClass: ""
+  # Optional user-managed Google Service Account email
+  # (<name>@<project>.iam.gserviceaccount.com) bound via Workload Identity to
+  # the default agent Kubernetes ServiceAccount (used when agents run in GCP
+  # identity passthrough mode). Rendered as
+  # server.broker.instances[0].runtime_target.gcp_service_account when
+  # non-empty. Refused when equal to serviceAccount.gcpServiceAccount, when it
+  # is a default Compute Engine / App Engine SA or Google-managed service
+  # agent, or alongside config.existingSecret.
+  gcpServiceAccount: ""
 
 agents:
   # REQUIRED when the chart renders settings.yaml. Registry prefix agent images
@@ -590,7 +599,7 @@ config:
   # secrets.backend and the secrets.gcpsm values, the database name, user and
   # password, the OAuth web client credentials, auth.proxy.iap.audience, the
   # three auth.transport values, runtime.gke set to anything but true,
-  # runtime.sharedDirStorageClass, the workspaceStorage.nfs values,
+  # runtime.sharedDirStorageClass, runtime.gcpServiceAccount, the workspaceStorage.nfs values,
   # conduit.relayMode/peerAuth/peerSecret, conduit.internalTls.serverName and
   # the relay settings values fail the render when set together with this
   # (NOTES.txt prints the exact list). Your file carries

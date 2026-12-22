@@ -127,6 +127,11 @@ func ValidateRuntimeBrokerInstances(instances []V1RuntimeBrokerInstanceConfig) [
 			if err := ValidateWorkloadIdentityPool(t.WorkloadIdentityPool); err != nil {
 				errs = append(errs, ValidationError{Path: p + ".runtime_target.workload_identity_pool", Message: err.Error()})
 			}
+			if t.GCPServiceAccount != "" {
+				if err := validateKubernetesGCPServiceAccount(t.GCPServiceAccount); err != nil {
+					errs = append(errs, ValidationError{Path: p + ".runtime_target.gcp_service_account", Message: err.Error()})
+				}
+			}
 			if err := ValidateSharedDirSize(t.SharedDirSize); err != nil {
 				errs = append(errs, ValidationError{Path: p + ".runtime_target.shared_dir_size", Message: err.Error()})
 			}
@@ -166,6 +171,7 @@ func kubernetesOnlyFieldsSet(t *V1RuntimeTargetConfig) []string {
 		{"kubernetes_service_account_mappings", len(t.KubernetesServiceAccountMappings) > 0},
 		{"workload_identity_pool", t.WorkloadIdentityPool != ""},
 		{"create_service_accounts", t.CreateServiceAccounts},
+		{"gcp_service_account", t.GCPServiceAccount != ""},
 		{"gke", t.GKE}, {"safe_to_evict", t.SafeToEvict != nil},
 		{"node_selector", len(t.NodeSelector) > 0}, {"tolerations", len(t.Tolerations) > 0}} {
 		if f.set {
@@ -255,6 +261,52 @@ func FlatCloudRunGCPHostPair(inst V1RuntimeBrokerInstanceConfig) (email, project
 		return "", ""
 	}
 	return normalized, proj
+}
+
+// FlatKubernetesGCPHostPair parses and validates the normalized GCP host
+// service account email and project ID from a flat Kubernetes instance's
+// runtime_target.gcp_service_account (<name>@<project>.iam.gserviceaccount.com).
+// Non-kubernetes targets, nil targets, empty addresses, default Compute Engine
+// and App Engine service accounts, Google-managed service agents, and malformed
+// addresses return ("", "") without panicking.
+func FlatKubernetesGCPHostPair(inst V1RuntimeBrokerInstanceConfig) (email, projectID string) {
+	if inst.RuntimeTarget == nil || inst.RuntimeTarget.Type != RuntimeTargetTypeKubernetes {
+		return "", ""
+	}
+	normalized := strings.ToLower(strings.TrimSpace(inst.RuntimeTarget.GCPServiceAccount))
+	if normalized == "" {
+		return "", ""
+	}
+	if err := validateKubernetesGCPServiceAccount(normalized); err != nil {
+		return "", ""
+	}
+	_, domain, ok := strings.Cut(normalized, "@")
+	if !ok || !strings.HasSuffix(domain, cloudRunIAMServiceAccountSuffix) {
+		return "", ""
+	}
+	proj := strings.TrimSuffix(domain, cloudRunIAMServiceAccountSuffix)
+	if proj == "" {
+		return "", ""
+	}
+	return normalized, proj
+}
+
+// validateKubernetesGCPServiceAccount checks runtime_target.gcp_service_account
+// for a flat Kubernetes instance: only a lower-case user-managed custom IAM
+// service account (<name>@<project_id>.iam.gserviceaccount.com, excluding
+// Google-managed service agents) is accepted. Default Compute Engine
+// (*-compute@developer.gserviceaccount.com) and App Engine
+// (*@appspot.gserviceaccount.com) service accounts are explicitly refused.
+func validateKubernetesGCPServiceAccount(sa string) error {
+	lower := strings.ToLower(strings.TrimSpace(sa))
+	switch {
+	case cloudRunComputeDefaultSARe.MatchString(lower) || strings.HasSuffix(lower, cloudRunAppEngineDefaultSADomain):
+		return errors.New("the project default service accounts are not allowed")
+	case !cloudRunServiceAccountRe.MatchString(sa) || cloudRunServiceAgentRe.MatchString(sa):
+		return errors.New("gcp_service_account must be a user-managed service account (name@project.iam.gserviceaccount.com)")
+	default:
+		return nil
+	}
 }
 
 // cloudRunDefaultServiceAccount reports whether sa is one of the two project
@@ -611,7 +663,7 @@ func checkInstanceScalarsAreStrings(instRaw interface{}) error {
 				return fmt.Errorf("%s.runtime_target must be a mapping", p)
 			}
 			if err := checkStrings(p+".runtime_target", tm, "type", "display_name", "context", "namespace", "kubeconfig",
-				"kubernetes_block_service_account", "workload_identity_pool",
+				"kubernetes_block_service_account", "workload_identity_pool", "gcp_service_account",
 				"shared_dir_storage_class", "shared_dir_size", "priority_class_name", "runtime_class_name",
 				"shared_dir_storage_backend", "home_storage_backend", "home_storage_leaf",
 				"project_id", "region", "service_account", "block_service_account", "network", "subnetwork", "credentials_file"); err != nil {

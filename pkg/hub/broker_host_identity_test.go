@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,4 +318,181 @@ func TestHostIdentityState_EmbeddedFlatCloudRunWritesGCPHostAndSkipsObservation(
 	require.NoError(t, err)
 	require.NotNil(t, dockerRow.HostObservation, "non-cloudrun embedded flat rows must still record HostObservation")
 	assert.Equal(t, obs.Email, dockerRow.HostObservation.Email)
+}
+
+func TestHostIdentityState_EmbeddedFlatKubernetesGCPHost(t *testing.T) {
+	f := newFlatRegFixture(t, true)
+	ctx := context.Background()
+
+	k8sTarget := &api.RuntimeTargetDescriptor{
+		ID:          tid("k8s-target-embedded-gsa"),
+		Type:        config.RuntimeTargetTypeKubernetes,
+		DisplayName: "Embedded Kubernetes",
+	}
+	k8sID := &brokeridentity.Identity{
+		SchemaVersion:   brokeridentity.SchemaVersion,
+		InstanceKey:     "kubernetes",
+		RuntimeBrokerID: tid("embedded-flat-k8s-gsa-row"),
+		RuntimeTarget:   *k8sTarget,
+		ExecutionScope: brokeridentity.ExecutionScope{
+			Type: config.RuntimeTargetTypeKubernetes,
+			Kubernetes: &brokeridentity.KubernetesScope{
+				ClusterUID: "cluster-uid-12484",
+				Namespace:  "agents",
+			},
+		},
+	}
+	instFor := func(gsa string) config.V1RuntimeBrokerInstanceConfig {
+		return config.V1RuntimeBrokerInstanceConfig{
+			Key:  "kubernetes",
+			Name: "Kubernetes",
+			RuntimeTarget: &config.V1RuntimeTargetConfig{
+				Type:              config.RuntimeTargetTypeKubernetes,
+				DisplayName:       "Embedded Kubernetes",
+				Namespace:         "agents",
+				GCPServiceAccount: gsa,
+			},
+		}
+	}
+
+	const (
+		hubPodSA     = "tfha-gke-h3-hub@example-project.iam.gserviceaccount.com"
+		agentSAInit  = "tfha-gke-h3-agent@example-project.iam.gserviceaccount.com"
+		agentSANext  = "tfha-gke-h4-agent@other-project.iam.gserviceaccount.com"
+		adminPinned  = "admin-pinned-sa@pinned-project.iam.gserviceaccount.com"
+		computeDefSA = "123456789012-compute@developer.gserviceaccount.com"
+		appspotDefSA = "example-project@appspot.gserviceaccount.com"
+	)
+	hubObs := &store.HostIdentityObservation{
+		Outcome:    store.HostObservationPresent,
+		Email:      hubPodSA,
+		ObservedAt: time.Now(),
+	}
+
+	// 1. Unconfigured gcp_service_account MUST NEVER populate
+	// gcpHostServiceAccountEmail from the Hub pod's HostIdentity observation.
+	row, err := f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(""), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, row.GCPHostServiceAccountEmail, "Hub pod HostIdentity must never populate gcpHostServiceAccountEmail")
+	assert.Empty(t, row.GCPHostProjectID)
+	require.NotNil(t, row.HostObservation)
+	assert.Equal(t, hubPodSA, row.HostObservation.Email)
+
+	// Passthrough Check 2 fails closed when gcpHostServiceAccountEmail is unset.
+	adminUser := &store.User{
+		ID:          tid("k8s-gsa-admin"),
+		Email:       "k8s-gsa-admin@example.com",
+		DisplayName: "K8s Admin",
+		Role:        "admin",
+		Status:      "active",
+		Created:     time.Now(),
+	}
+	require.NoError(t, f.s.CreateUser(ctx, adminUser))
+	adminCtx := contextWithIdentity(ctx, NewAuthenticatedUser(adminUser.ID, adminUser.Email, adminUser.DisplayName, adminUser.Role, ""))
+	denial := f.srv.evaluatePassthroughIdentity(adminCtx, nil, row, "", SurfacePassthroughCreate)
+	require.NotNil(t, denial, "passthrough must fail closed when gcpHostServiceAccountEmail is unset")
+	assert.Contains(t, denial.msg, "gcpHostServiceAccountEmail")
+
+	// 2. Default Compute Engine and App Engine SAs are refused and leave
+	// gcpHostServiceAccountEmail unset.
+	for _, badSA := range []string{computeDefSA, appspotDefSA, "not-an-sa@example.com"} {
+		row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(badSA), EmbeddedFlatRegistrationOptions{
+			Endpoint:     "http://localhost:9800",
+			HostIdentity: hubObs,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, row.GCPHostServiceAccountEmail, "invalid/default SA %q must be refused", badSA)
+		assert.Empty(t, row.GCPHostProjectID)
+	}
+
+	// 3. Configured gcp_service_account matching the Hub pod's own observed
+	// HostIdentity.Email (case-insensitive) is refused.
+	row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(strings.ToUpper(hubPodSA)), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, row.GCPHostServiceAccountEmail, "configured SA matching Hub pod HostIdentity must be refused")
+	assert.Empty(t, row.GCPHostProjectID)
+
+	// 4. Valid explicit agent GSA populates gcpHostServiceAccountEmail and
+	// gcpHostProjectId via SetRuntimeBrokerGCPHostDetected, and clears the
+	// stale Hub pod HostObservation so no false HostIdentityMismatch is raised.
+	row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(agentSAInit), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, agentSAInit, row.GCPHostServiceAccountEmail)
+	assert.Equal(t, "example-project", row.GCPHostProjectID)
+	assert.Equal(t, store.GCPHostSourceDetected, row.GCPHostSource)
+	assert.Nil(t, row.HostObservation, "stale Hub pod observation must be cleared when agent GSA is populated")
+	assert.Equal(t, HostIdentityUnobserved, hostIdentityState(row))
+
+	// hostIdentityIsHubOwn remains true for embedded flat Kubernetes brokers
+	// (unchanged; changing it requires a separate security design review).
+	assert.True(t, f.srv.hostIdentityIsHubOwn(row), "hostIdentityIsHubOwn must stay true for embedded flat Kubernetes brokers")
+
+	// Passthrough Check 3 (EvaluateActAs) remains enforced: denied when caller
+	// lacks actAs on agentSAInit, and allowed when caller holds actAs.
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker())
+	denial = f.srv.evaluatePassthroughIdentity(adminCtx, nil, row, "", SurfacePassthroughCreate)
+	require.NotNil(t, denial, "passthrough Check 3 must deny when caller lacks actAs")
+	assert.NotContains(t, denial.msg, "Set gcpHostServiceAccountEmail", "Check 2 must pass once agent GSA is populated")
+
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker().AllowTarget(agentSAInit))
+	assert.Nil(t, f.srv.evaluatePassthroughIdentity(adminCtx, nil, row, "", SurfacePassthroughCreate),
+		"passthrough must succeed for Hub admin with actAs on populated agent GSA")
+
+	// Reset checker to deny-all before testing PATCH enforcement below.
+	enforceSAAssign(f.srv, store.NewFakeCallerPermissionChecker())
+
+	// 5. Re-registration with a new valid agent GSA updates the detected pair.
+	row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(agentSANext), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, agentSANext, row.GCPHostServiceAccountEmail)
+	assert.Equal(t, "other-project", row.GCPHostProjectID)
+	assert.Equal(t, store.GCPHostSourceDetected, row.GCPHostSource)
+
+	// 6. Admin-pinned set value (GCPHostSourceAdmin) wins over configured
+	// runtime_target.gcp_service_account.
+	_, err = f.s.SetRuntimeBrokerGCPHost(ctx, row.ID, adminPinned, "pinned-project")
+	require.NoError(t, err)
+
+	row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(agentSAInit), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, adminPinned, row.GCPHostServiceAccountEmail)
+	assert.Equal(t, "pinned-project", row.GCPHostProjectID)
+	assert.Equal(t, store.GCPHostSourceAdmin, row.GCPHostSource)
+
+	// 7. Admin-pinned cleared value (GCPHostSourceAdmin with empty pair) also
+	// wins over configured runtime_target.gcp_service_account.
+	_, err = f.s.SetRuntimeBrokerGCPHost(ctx, row.ID, "", "")
+	require.NoError(t, err)
+
+	row, err = f.srv.RegisterEmbeddedFlatRuntimeBroker(ctx, k8sID, instFor(agentSAInit), EmbeddedFlatRegistrationOptions{
+		Endpoint:     "http://localhost:9800",
+		HostIdentity: hubObs,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, row.GCPHostServiceAccountEmail)
+	assert.Empty(t, row.GCPHostProjectID)
+	assert.Equal(t, store.GCPHostSourceAdmin, row.GCPHostSource)
+
+	// 8. hostSAClaimWriteAllowed remains enforced on HTTP PATCH for the
+	// embedded flat Kubernetes broker when caller lacks actAs.
+	patchRec := doRequest(t, f.srv, http.MethodPatch, "/api/v1/runtime-brokers/"+row.ID, map[string]any{
+		"gcpHostServiceAccountEmail": agentSAInit,
+		"gcpHostProjectId":           "example-project",
+	})
+	assert.Equal(t, http.StatusForbidden, patchRec.Code, "PATCH must still enforce hostSAClaimWriteAllowed / EvaluateActAs: %s", patchRec.Body.String())
 }

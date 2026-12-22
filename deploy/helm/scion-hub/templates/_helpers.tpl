@@ -2775,7 +2775,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.existingSecret, relay.database.existingSecretKey, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, runtime.gcpServiceAccount, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.existingSecret, relay.database.existingSecretKey, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2922,6 +2922,7 @@ subpathRoot; change both together.
 {{- $runtimeInline := .Values.runtime | default (dict) }}
 {{- if and (hasKey $runtimeInline "gke") (not (and (kindIs "bool" $runtimeInline.gke) $runtimeInline.gke)) }}{{- $inline = append $inline "runtime.gke" }}{{- end }}
 {{- if and (hasKey $runtimeInline "sharedDirStorageClass") (not (and (kindIs "string" $runtimeInline.sharedDirStorageClass) (eq $runtimeInline.sharedDirStorageClass ""))) }}{{- $inline = append $inline "runtime.sharedDirStorageClass" }}{{- end }}
+{{- if and (hasKey $runtimeInline "gcpServiceAccount") (not (and (kindIs "string" $runtimeInline.gcpServiceAccount) (eq $runtimeInline.gcpServiceAccount ""))) }}{{- $inline = append $inline "runtime.gcpServiceAccount" }}{{- end }}
 {{- $wsInline := .Values.workspaceStorage | default (dict) }}
 {{- $nfsInline := $wsInline.nfs | default (dict) }}
 {{- if $nfsInline.enabled }}{{- $inline = append $inline "workspaceStorage.nfs.enabled" }}{{- end }}
@@ -4056,12 +4057,35 @@ render as a string the hub reads as no value at all.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $agentGcpServiceAccount := "" }}
+{{- if hasKey .Values.runtime "gcpServiceAccount" }}
+{{- if not (kindIs "string" .Values.runtime.gcpServiceAccount) }}
+{{- fail (printf "runtime.gcpServiceAccount is %s; it must be a string." (include "scion-hub.diagValue" .Values.runtime.gcpServiceAccount)) }}
+{{- end }}
+{{- $agentGcpServiceAccount = .Values.runtime.gcpServiceAccount }}
+{{- if ne $agentGcpServiceAccount "" }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $agentGcpServiceAccount "source" "runtime.gcpServiceAccount") }}
+{{- if or (regexMatch "^[0-9]+-compute@developer\\.gserviceaccount\\.com$" (lower $agentGcpServiceAccount)) (hasSuffix "@appspot.gserviceaccount.com" (lower $agentGcpServiceAccount)) }}
+{{- fail (printf "runtime.gcpServiceAccount %q is a project default service account; a user-managed custom IAM service account (<name>@<project>.iam.gserviceaccount.com) is required." $agentGcpServiceAccount) }}
+{{- end }}
+{{- if or (not (regexMatch "^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$" $agentGcpServiceAccount)) (regexMatch "^service-[0-9]+@|@gcp-sa-" $agentGcpServiceAccount) }}
+{{- fail (printf "runtime.gcpServiceAccount %q must be a user-managed custom IAM service account (<name>@<project>.iam.gserviceaccount.com)." $agentGcpServiceAccount) }}
+{{- end }}
+{{- $hubGsa := trim (toString (.Values.serviceAccount.gcpServiceAccount | default "")) }}
+{{- if and (ne $hubGsa "") (eq (lower $agentGcpServiceAccount) (lower $hubGsa)) }}
+{{- fail (printf "runtime.gcpServiceAccount %q must not match serviceAccount.gcpServiceAccount (the Hub pod's own Google Service Account)." $agentGcpServiceAccount) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $k8sTarget := dict
     "type" "kubernetes"
     "namespace" (include "scion-hub.agentNamespace" .)
     "gke" $gke }}
 {{- if $sharedDirStorageClass }}
 {{- $k8sTarget = set $k8sTarget "shared_dir_storage_class" $sharedDirStorageClass }}
+{{- end }}
+{{- if $agentGcpServiceAccount }}
+{{- $k8sTarget = set $k8sTarget "gcp_service_account" $agentGcpServiceAccount }}
 {{- end }}
 {{- $brokerOut := index $server "broker" }}
 {{- $_ := set $brokerOut "instances" (list (dict "key" "kubernetes" "name" "Kubernetes" "runtime_target" $k8sTarget)) }}

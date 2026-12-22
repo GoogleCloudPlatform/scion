@@ -87,6 +87,13 @@ func flatCloudRunBroker(broker *store.RuntimeBroker) bool {
 	return exp == experiments.FlatCloudRunTarget && canonical
 }
 
+// flatKubernetesBroker reports whether broker is a flat Runtime Broker bound
+// to a Kubernetes runtime target.
+func flatKubernetesBroker(broker *store.RuntimeBroker) bool {
+	return broker != nil && broker.IsFlat() && broker.RuntimeTarget != nil &&
+		broker.RuntimeTarget.Type == config.RuntimeTargetTypeKubernetes
+}
+
 // maxEchoedRuntimeTargetType bounds the runtime target type a refusal echoes:
 // the value is untrusted Runtime Broker input.
 const maxEchoedRuntimeTargetType = 64
@@ -562,6 +569,69 @@ func (s *Server) registerEmbeddedFlat(ctx context.Context, id *brokeridentity.Id
 				}
 			} else if stored, err := s.store.GetRuntimeBroker(ctx, row.ID); err == nil {
 				row = stored
+			}
+		}
+	} else if flatKubernetesBroker(row) {
+		// Flat Kubernetes agents in passthrough mode run as the agent KSA's
+		// Workload Identity GSA, never the Hub pod's own metadata identity
+		// (o.HostIdentity). Populate gcpHostServiceAccountEmail only from the
+		// explicit, strictly validated runtime_target.gcp_service_account,
+		// refusing default Compute/App Engine SAs and refusing any email that
+		// matches the Hub pod's own observed HostIdentity.Email.
+		if email, projectID := config.FlatKubernetesGCPHostPair(inst); email != "" {
+			hubOwnEmail := ""
+			if o.HostIdentity != nil && o.HostIdentity.Outcome == store.HostObservationPresent {
+				hubOwnEmail = strings.TrimSpace(o.HostIdentity.Email)
+			}
+			if hubOwnEmail != "" && strings.EqualFold(email, hubOwnEmail) {
+				slog.Warn("refusing to set embedded flat Kubernetes Runtime Broker GCP host service account: configured runtime_target.gcp_service_account matches the Hub pod's own observed host identity",
+					"runtime_broker_id", row.ID,
+					"broker_name", row.Name,
+					"configured_service_account", email,
+				)
+			} else {
+				// Clear any pre-existing HostObservation so the Hub pod's own
+				// metadata identity does not trigger a false
+				// HostIdentityMismatch against the agent Workload Identity GSA.
+				if row.HostObservation != nil {
+					if err := s.store.RecordRuntimeBrokerHostObservation(ctx, row.ID, store.HostIdentityObservation{}); err != nil {
+						slog.Warn("failed to clear host identity observation on flat Kubernetes Runtime Broker",
+							"runtime_broker_id", row.ID, "error", err)
+					} else if stored, err := s.store.GetRuntimeBroker(ctx, row.ID); err == nil {
+						row = stored
+					}
+				}
+				applied, err := s.store.SetRuntimeBrokerGCPHostDetected(ctx, row.ID, email, projectID)
+				if err != nil {
+					return nil, fmt.Errorf("failed to update flat Kubernetes Runtime Broker %s GCP host fields: %w", row.ID, err)
+				}
+				if !applied {
+					if !strings.EqualFold(email, row.GCPHostServiceAccountEmail) || projectID != row.GCPHostProjectID {
+						slog.Warn("embedded flat Kubernetes Runtime Broker keeping admin-pinned GCP host pair over configured runtime_target.gcp_service_account",
+							"runtime_broker_id", row.ID,
+							"broker_name", row.Name,
+							"configured_email", row.GCPHostServiceAccountEmail,
+							"configured_project_id", row.GCPHostProjectID,
+							"target_service_account", email,
+							"target_project_id", projectID,
+						)
+					}
+				} else if stored, err := s.store.GetRuntimeBroker(ctx, row.ID); err == nil {
+					row = stored
+				}
+			}
+		} else {
+			if inst.RuntimeTarget != nil && strings.TrimSpace(inst.RuntimeTarget.GCPServiceAccount) != "" {
+				slog.Warn("refusing invalid runtime_target.gcp_service_account on embedded flat Kubernetes Runtime Broker",
+					"runtime_broker_id", row.ID,
+					"broker_name", row.Name,
+				)
+			}
+			if o.HostIdentity != nil {
+				s.recordHostObservation(ctx, row.ID, *o.HostIdentity)
+				if stored, err := s.store.GetRuntimeBroker(ctx, row.ID); err == nil {
+					row = stored
+				}
 			}
 		}
 	} else if o.HostIdentity != nil {
