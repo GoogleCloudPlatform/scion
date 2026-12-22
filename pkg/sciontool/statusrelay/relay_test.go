@@ -637,3 +637,138 @@ func TestRelay_QueuedUpdateRacingTimerFireRespectsDebounce(t *testing.T) {
 		t.Fatal("timed out waiting for debounced emit of queued update")
 	}
 }
+
+type fakeRelayTimer struct {
+	mu      sync.Mutex
+	armed   bool
+	ch      chan time.Time
+	armedCh chan time.Duration
+	stopCh  chan struct{}
+}
+
+func newFakeRelayTimer() *fakeRelayTimer {
+	return &fakeRelayTimer{
+		ch:      make(chan time.Time, 1),
+		armedCh: make(chan time.Duration, 8),
+		stopCh:  make(chan struct{}, 8),
+	}
+}
+
+func (f *fakeRelayTimer) newTimer(d time.Duration) Timer {
+	f.mu.Lock()
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return f
+}
+
+func (f *fakeRelayTimer) C() <-chan time.Time { return f.ch }
+
+func (f *fakeRelayTimer) Reset(d time.Duration) bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return wasArmed
+}
+
+func (f *fakeRelayTimer) Stop() bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = false
+	f.mu.Unlock()
+	if wasArmed {
+		select {
+		case f.stopCh <- struct{}{}:
+		default:
+		}
+	}
+	return wasArmed
+}
+
+func (f *fakeRelayTimer) fire(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	if !f.armed {
+		f.mu.Unlock()
+		t.Fatal("fakeRelayTimer.fire called while not armed")
+	}
+	f.armed = false
+	f.mu.Unlock()
+	f.ch <- time.Now()
+}
+
+func TestRelay_CustomTimerControlsDebounce(t *testing.T) {
+	ft := newFakeRelayTimer()
+	emittedCh := make(chan hub.StatusUpdate, 4)
+
+	relay, err := New(Config{
+		DisableSocket: true,
+		Debounce:      DefaultDebounce,
+		NewTimer:      ft.newTimer,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			emittedCh <- u
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	select {
+	case d := <-ft.armedCh:
+		if d != DefaultDebounce {
+			t.Fatalf("armed duration = %s, want %s", d, DefaultDebounce)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for custom timer to arm")
+	}
+
+	// Negative case: nothing emits before the injected timer fires.
+	select {
+	case u := <-emittedCh:
+		t.Fatalf("unexpected emit before timer fired: %+v", u)
+	default:
+	}
+
+	ft.fire(t)
+	select {
+	case u := <-emittedCh:
+		if u.Activity != state.ActivityThinking {
+			t.Fatalf("emitted activity = %q, want thinking", u.Activity)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for emit after timer fired")
+	}
+
+	// Return-to-current stops the custom timer without emitting.
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "read_file"})
+	select {
+	case <-ft.armedCh:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for executing timer to arm")
+	}
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+	select {
+	case <-ft.stopCh:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for custom timer to stop on return-to-current")
+	}
+	select {
+	case u := <-emittedCh:
+		t.Fatalf("unexpected emit after return-to-current stop: %+v", u)
+	default:
+	}
+}
