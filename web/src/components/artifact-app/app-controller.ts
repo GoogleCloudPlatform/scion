@@ -28,6 +28,10 @@
  */
 
 import {
+  AUTO_CONFIRM_STORAGE_PREFIX,
+  clearAllAutoConfirmStorage,
+} from '../../client/app-autoconfirm-storage.js';
+import {
   AppApiError,
   createArtifactAppRequest,
   generateOperationId,
@@ -50,6 +54,67 @@ import {
   type AppReadyEvent,
 } from './app-bridge.js';
 import type { AppPendingProposal } from './app-confirm-dialog.js';
+
+export { clearAllAutoConfirmStorage };
+
+export const AUTO_CONFIRM_BURST_LIMIT = 10;
+export const AUTO_CONFIRM_BURST_WINDOW_MS = 60_000;
+export const AUTO_CONFIRM_PAUSED_BURST_REASON = 'Auto-confirm paused after rapid requests.';
+
+const AUTO_CONFIRM_KEY_V1_PREFIX = `${AUTO_CONFIRM_STORAGE_PREFIX}v1:`;
+
+function buildAutoConfirmStorageKey(
+  viewerId: string,
+  artifactId: string,
+  seq: number,
+  manifestDigest: string
+): string | null {
+  if (!viewerId || !artifactId || seq <= 0 || !manifestDigest) {
+    return null;
+  }
+  return `${AUTO_CONFIRM_KEY_V1_PREFIX}${viewerId}:${artifactId}:${seq}:${manifestDigest}`;
+}
+
+function readAutoConfirmStorage(key: string | null): boolean {
+  if (!key) return false;
+  try {
+    return window.sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeAutoConfirmStorage(key: string | null, enabled: boolean): void {
+  if (!key) return;
+  try {
+    if (enabled) {
+      window.sessionStorage.setItem(key, '1');
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // sessionStorage unavailable; controller falls back to in-memory state.
+  }
+}
+
+function clearAutoConfirmStorageForVersion(
+  viewerId: string,
+  artifactId: string,
+  seq: number
+): void {
+  if (!viewerId || !artifactId || seq <= 0) return;
+  const prefix = `${AUTO_CONFIRM_KEY_V1_PREFIX}${viewerId}:${artifactId}:${seq}:`;
+  try {
+    const storage = window.sessionStorage;
+    for (const k of Object.keys(storage)) {
+      if (k.startsWith(prefix)) {
+        storage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore unavailable sessionStorage
+  }
+}
 
 export type AppDiagnosticCode = '' | 'helper_timeout' | 'app_channel_unsupported';
 
@@ -76,6 +141,8 @@ export interface ArtifactAppStateSnapshot {
   polling: boolean;
   statusError: string;
   panelOpen: boolean;
+  autoConfirm: boolean;
+  autoConfirmPausedReason: string;
 }
 
 export interface ArtifactAppMountOptions {
@@ -83,6 +150,7 @@ export interface ArtifactAppMountOptions {
   seq: number;
   isCurrentVersion: boolean;
   allowedFiles: Iterable<string>;
+  viewerId?: string | undefined;
   themeChoice?: HTMLReviewThemeChoice | undefined;
   reviewBridge?: HTMLReviewBridgeLike | null | undefined;
   reviewEnabled?: boolean | undefined;
@@ -96,6 +164,8 @@ export class ArtifactAppController {
   private artifactId = '';
   private seq = 0;
   private isCurrentVersion = true;
+  private viewerId = '';
+  private manifestDigest = '';
   private mountId = '';
   private generation = 0;
 
@@ -130,6 +200,9 @@ export class ArtifactAppController {
   private loadAbort: AbortController | null = null;
   private statusError = '';
   private panelOpen = false;
+  private autoConfirm = false;
+  private autoConfirmPausedReason = '';
+  private autoConfirmTimestamps: number[] = [];
 
   constructor(onStateChange: (snapshot: ArtifactAppStateSnapshot) => void) {
     this.onStateChange = onStateChange;
@@ -165,6 +238,8 @@ export class ArtifactAppController {
       polling: this.polling,
       statusError: this.statusError,
       panelOpen: this.panelOpen,
+      autoConfirm: this.autoConfirm,
+      autoConfirmPausedReason: this.autoConfirmPausedReason,
     };
   }
 
@@ -206,12 +281,33 @@ export class ArtifactAppController {
   }
 
   /**
-   * Closes the app panel and stops long-polling without canceling accepted
-   * work on the Hub.
+   * Closes the app panel, disables auto-confirm (clearing sessionStorage so
+   * the persistent warning bar cannot disappear while active), and stops
+   * long-polling without canceling accepted work on the Hub.
    */
   closePanel(): void {
     this.panelOpen = false;
+    this.disableAutoConfirm(true, '');
     this.stopPolling();
+    this.emit();
+  }
+
+  /**
+   * Enables or disables auto-confirm for the current artifact version.
+   * Must only be invoked from trusted chrome UI events in `<scion-app-panel>`.
+   */
+  setAutoConfirm(enabled: boolean): void {
+    if (enabled) {
+      if (!this.appEnabled || !this.isCurrentVersion || !this.panelOpen) {
+        return;
+      }
+      this.autoConfirm = true;
+      this.autoConfirmPausedReason = '';
+      this.autoConfirmTimestamps = [];
+      writeAutoConfirmStorage(this.currentAutoConfirmKey(), true);
+    } else {
+      this.disableAutoConfirm(true, '');
+    }
     this.emit();
   }
 
@@ -238,6 +334,7 @@ export class ArtifactAppController {
     this.artifactId = opts.artifactId;
     this.seq = opts.seq;
     this.isCurrentVersion = opts.isCurrentVersion;
+    this.viewerId = opts.viewerId ?? '';
     this.bridge.setAllowedFiles(opts.allowedFiles);
     this.bridge.setReviewBridge(opts.reviewBridge ?? null, Boolean(opts.reviewEnabled));
 
@@ -273,6 +370,7 @@ export class ArtifactAppController {
       if (loadCtrl.signal.aborted || this.mountId !== mountId || this.generation !== gen) {
         return;
       }
+      this.handleApiErrorAutoConfirmReset(err);
       // 404 (experiment disabled or inert version) or 403 (no invoke permission)
       // leaves ordinary viewing and authorized review intact without app actions.
       if (err instanceof AppApiError && (err.status === 404 || err.status === 403)) {
@@ -360,6 +458,7 @@ export class ArtifactAppController {
       if (this.mountId !== expectedMount || this.generation !== expectedGen) {
         return;
       }
+      this.handleApiErrorAutoConfirmReset(err);
       this.submitting = false;
       const code = err instanceof AppApiError ? err.code : 'request_failed';
       this.unavailableRetry = false;
@@ -392,6 +491,7 @@ export class ArtifactAppController {
       this.applyLoadResponse(res, expectedMount, expectedGen);
     } catch (err) {
       if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      this.handleApiErrorAutoConfirmReset(err);
       const code = err instanceof AppApiError ? err.code : 'request_failed';
       this.statusError = safeAppErrorMessage(code);
       if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
@@ -433,6 +533,7 @@ export class ArtifactAppController {
       }
     } catch (err) {
       if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      this.handleApiErrorAutoConfirmReset(err);
       const code = err instanceof AppApiError ? err.code : 'request_failed';
       this.statusError = safeAppErrorMessage(code);
       if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
@@ -457,6 +558,8 @@ export class ArtifactAppController {
     this.bridge.invalidate(reason);
 
     this.mountId = '';
+    this.viewerId = '';
+    this.manifestDigest = '';
     this.appVersionDetected = false;
     this.appEnabled = false;
     this.ownerDisplayName = '';
@@ -478,6 +581,9 @@ export class ArtifactAppController {
     this.activeMountId = '';
     this.activeGeneration = 0;
     this.statusError = '';
+    this.autoConfirm = false;
+    this.autoConfirmPausedReason = '';
+    this.autoConfirmTimestamps = [];
     this.emit();
   }
 
@@ -486,7 +592,10 @@ export class ArtifactAppController {
     this.bridge.destroy();
   }
 
-  private async submitProposalRequest(p: AppPendingProposal): Promise<void> {
+  private async submitProposalRequest(
+    p: AppPendingProposal,
+    fromAutoConfirm = false
+  ): Promise<void> {
     const expectedMount = p.mountId;
     const expectedGen = p.generation;
     const operationId = generateOperationId();
@@ -540,6 +649,9 @@ export class ArtifactAppController {
         err.status === 503 &&
         err.code === 'agent_temporarily_unavailable'
       ) {
+        // Ensure `<scion-app-confirm-dialog>` renders in manual Retry state
+        // even when the failed attempt was auto-confirmed (never auto-retry).
+        this.pendingProposal = p;
         this.unavailableRetry = true;
         this.dialogError = safeAppErrorMessage(err.code);
         this.emit();
@@ -551,6 +663,10 @@ export class ArtifactAppController {
       if (code === 'binding_expired') {
         this.bindingExpired = true;
         this.binding = '';
+      }
+      this.handleApiErrorAutoConfirmReset(err);
+      if (fromAutoConfirm) {
+        this.statusError = safeAppErrorMessage(code);
       }
       this.bridge.sendFailed(p.correlationId, code);
       this.emit();
@@ -615,6 +731,7 @@ export class ArtifactAppController {
       }
     } catch (err) {
       if (ctrl.signal.aborted) return;
+      this.handleApiErrorAutoConfirmReset(err);
       const code = err instanceof AppApiError ? err.code : 'request_failed';
       this.statusError = safeAppErrorMessage(code);
       if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
@@ -642,7 +759,9 @@ export class ArtifactAppController {
 
   private applyLoadResponse(res: AppLoadResponse, mountId: string, gen: number): void {
     if (this.mountId !== mountId || this.generation !== gen) return;
+    const prevDigest = this.manifestDigest;
     this.ownerDisplayName = res.ownerDisplayName ?? '';
+    this.manifestDigest = res.digest ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
     this.appEnabled = Boolean(
       res.enabled &&
@@ -668,6 +787,7 @@ export class ArtifactAppController {
           this.binding = '';
           this.bindingExpired = true;
           this.appEnabled = false;
+          this.disableAutoConfirm(true, '');
           if (this.pendingProposal) {
             this.cancelPendingProposal('binding_expired');
           } else {
@@ -680,6 +800,18 @@ export class ArtifactAppController {
     if (this.appEnabled || !this.isCurrentVersion) {
       this.panelOpen = true;
     }
+
+    if (this.appEnabled && this.isCurrentVersion && this.panelOpen) {
+      const key = this.currentAutoConfirmKey();
+      if (key !== null) {
+        this.autoConfirm = readAutoConfirmStorage(key);
+      } else if (prevDigest && prevDigest !== this.manifestDigest) {
+        this.autoConfirm = false;
+      }
+    } else {
+      this.disableAutoConfirm(true, '');
+    }
+
     this.emit();
   }
 
@@ -755,7 +887,7 @@ export class ArtifactAppController {
       return;
     }
 
-    this.pendingProposal = {
+    const proposal: AppPendingProposal = {
       mountId: ev.mountId,
       generation: ev.generation,
       correlationId: ev.correlationId,
@@ -763,11 +895,91 @@ export class ArtifactAppController {
       action,
       normalizedInput: validated.normalized,
     };
+
+    if (this.autoConfirm) {
+      // Serialize auto-confirmed actions to 1 in-flight request at a time so
+      // rapid loops cannot overwrite activeRequest or saturate server quotas.
+      if (
+        this.submitting ||
+        (this.activeRequest !== null && !isTerminalAppRequestState(this.activeRequest.state))
+      ) {
+        this.bridge.sendDeclined(ev.correlationId, 'busy');
+        return;
+      }
+
+      // Panel-visible & foreground visibility gate: never auto-submit when
+      // panel is closed or tab is backgrounded.
+      const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+      if (!this.panelOpen || !isVisible) {
+        this.openConfirmDialogForProposal(proposal);
+        return;
+      }
+
+      // Client-side burst circuit breaker: >10 auto-confirmed requests in 60s
+      // disables auto-confirm, clears storage, and falls back to explicit dialog.
+      const now = Date.now();
+      this.autoConfirmTimestamps = this.autoConfirmTimestamps.filter(
+        (ts) => now - ts < AUTO_CONFIRM_BURST_WINDOW_MS
+      );
+      if (this.autoConfirmTimestamps.length >= AUTO_CONFIRM_BURST_LIMIT) {
+        this.disableAutoConfirm(true, AUTO_CONFIRM_PAUSED_BURST_REASON);
+        this.openConfirmDialogForProposal(proposal);
+        return;
+      }
+      this.autoConfirmTimestamps.push(now);
+
+      this.submitting = true;
+      this.unavailableRetry = false;
+      this.dialogError = '';
+      this.emit();
+      void this.submitProposalRequest(proposal, true);
+      return;
+    }
+
+    this.openConfirmDialogForProposal(proposal);
+  }
+
+  private openConfirmDialogForProposal(proposal: AppPendingProposal): void {
+    this.pendingProposal = proposal;
     this.submitting = false;
     this.unavailableRetry = false;
     this.dialogError = '';
     this.panelOpen = true;
     this.emit();
+  }
+
+  private currentAutoConfirmKey(): string | null {
+    return buildAutoConfirmStorageKey(
+      this.viewerId,
+      this.artifactId,
+      this.seq,
+      this.manifestDigest
+    );
+  }
+
+  private disableAutoConfirm(clearStorage: boolean, pausedReason: string): void {
+    this.autoConfirm = false;
+    this.autoConfirmPausedReason = pausedReason;
+    if (clearStorage) {
+      const key = this.currentAutoConfirmKey();
+      if (key !== null) {
+        writeAutoConfirmStorage(key, false);
+      } else {
+        clearAutoConfirmStorageForVersion(this.viewerId, this.artifactId, this.seq);
+      }
+    }
+  }
+
+  private handleApiErrorAutoConfirmReset(err: unknown): void {
+    if (!(err instanceof AppApiError)) return;
+    if (err.status === 401) {
+      this.disableAutoConfirm(false, '');
+      clearAllAutoConfirmStorage();
+      return;
+    }
+    if (err.status === 403 || err.status === 404 || err.status === 409 || err.status === 429) {
+      this.disableAutoConfirm(true, '');
+    }
   }
 
   private clearPendingProposalOnly(): void {

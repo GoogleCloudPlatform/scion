@@ -24,7 +24,13 @@ import {
 } from '../../utils/feature-flags.js';
 import { validateAndNormalizeAppInput } from '../../client/artifacts-app.js';
 import { APP_BRIDGE_PROTOCOL } from './app-bridge.js';
-import { ArtifactAppController, type ArtifactAppStateSnapshot } from './app-controller.js';
+import {
+  AUTO_CONFIRM_BURST_LIMIT,
+  AUTO_CONFIRM_PAUSED_BURST_REASON,
+  ArtifactAppController,
+  clearAllAutoConfirmStorage,
+  type ArtifactAppStateSnapshot,
+} from './app-controller.js';
 import './app-confirm-dialog.js';
 import './app-panel.js';
 import type { ScionAppConfirmDialog } from './app-confirm-dialog.js';
@@ -732,5 +738,465 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     });
 
     ctrl.destroy();
+  });
+});
+
+describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
+  const origFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    window.__SCION_FEATURES__ = {};
+    resetServerFlagStateForTests();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+    document.body.innerHTML = '';
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  function setupLoadAndRequestFetch(opts?: {
+    digest?: string;
+    requestState?: 'queued' | 'completed';
+    requestStatus?: number;
+    requestErrorCode?: string;
+    seq?: number;
+  }) {
+    const digest = opts?.digest ?? 'sha256-v1-digest';
+    const seq = opts?.seq ?? 1;
+    let postCount = 0;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = reqUrl(input);
+      if (url.endsWith('/app/load')) {
+        return Promise.resolve(
+          makeJsonResponse({
+            seq,
+            ownerDisplayName: 'Todo Agent',
+            digest,
+            actions: [EXPLAIN_ACTION],
+            enabled: true,
+            binding: 'binding-token-1',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        postCount += 1;
+        if (opts?.requestStatus && opts.requestStatus >= 400) {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                error: {
+                  code: opts.requestErrorCode ?? 'request_failed',
+                  message: 'failed',
+                },
+              },
+              opts.requestStatus
+            )
+          );
+        }
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: `req-${postCount}`,
+              seq,
+              state: opts?.requestState ?? 'completed',
+              revision: 2,
+              deadline: new Date(Date.now() + 300_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      if (url.includes('/wait')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return { fetchMock, getPostCount: () => postCount };
+  }
+
+  async function mountReadyController(opts?: {
+    viewerId?: string;
+    artifactId?: string;
+    seq?: number;
+    isCurrentVersion?: boolean;
+  }) {
+    let snap: ArtifactAppStateSnapshot | null = null;
+    const ctrl = new ArtifactAppController((s) => {
+      snap = s;
+    });
+    const mock = makeMockIframe();
+    await ctrl.mount(mock.iframe, {
+      artifactId: opts?.artifactId ?? 'art-1',
+      seq: opts?.seq ?? 1,
+      isCurrentVersion: opts?.isCurrentVersion ?? true,
+      viewerId: opts?.viewerId ?? 'user-ada',
+      allowedFiles: ['index.html'],
+    });
+    const framePort = mock.getPort();
+    const { mountId, generation } = mock.getBoot();
+    const frameMessages: Record<string, unknown>[] = [];
+    framePort.onmessage = (e: MessageEvent) => {
+      frameMessages.push(e.data as Record<string, unknown>);
+    };
+    framePort.start();
+    framePort.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId,
+      generation,
+      type: 'ready',
+      correlationId: 'frame:ready',
+      payload: { channels: ['app'], file: 'index.html' },
+    });
+    await flush();
+    return {
+      ctrl,
+      getSnap: () => snap!,
+      framePort,
+      mountId,
+      generation,
+      frameMessages,
+      propose: (correlationId: string, quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4' = 'Q4') => {
+        framePort.postMessage({
+          protocol: APP_BRIDGE_PROTOCOL,
+          mountId,
+          generation,
+          type: 'propose',
+          correlationId,
+          payload: { action: 'explainVariance', input: { quarter } },
+        });
+      },
+    };
+  }
+
+  it('defaults autoConfirm to OFF, allows toggling only from trusted chrome, and never exposes or lets the iframe influence it', async () => {
+    const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'completed' });
+    const h = await mountReadyController();
+
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    // Malicious / unknown iframe messages cannot toggle autoConfirm
+    h.framePort.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: h.mountId,
+      generation: h.generation,
+      type: 'setAutoConfirm',
+      correlationId: 'evil-1',
+      payload: { enabled: true },
+    });
+    await flush();
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    // With autoConfirm OFF, propose opens confirmation dialog and does not POST
+    h.propose('p-off');
+    await flush();
+    expect(h.getSnap().pendingProposal).not.toBeNull();
+    expect(getPostCount()).toBe(0);
+    h.ctrl.cancelPendingProposal('user_declined');
+
+    // Trusted chrome enables autoConfirm -> propose submits directly without dialog
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    h.propose('p-on');
+    await flush();
+
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(getPostCount()).toBe(1);
+    expect(h.getSnap().activeRequest?.id).toBe('req-1');
+    expect(JSON.stringify(h.frameMessages)).not.toContain('autoConfirm');
+
+    h.ctrl.destroy();
+  });
+
+  it('scopes sessionStorage by (viewerId, artifactId, seq, manifestDigest), avoids unscoped keys, and purges on teardown', async () => {
+    setupLoadAndRequestFetch({ digest: 'digest-A', seq: 1 });
+    const h1 = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h1.ctrl.setAutoConfirm(true);
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-A')
+    ).toBe('1');
+    h1.ctrl.destroy();
+
+    // Same viewer, artifact, seq, digest -> restored on reload
+    const hReload = await mountReadyController({
+      viewerId: 'user-ada',
+      artifactId: 'art-1',
+      seq: 1,
+    });
+    expect(hReload.getSnap().autoConfirm).toBe(true);
+    hReload.ctrl.destroy();
+
+    // Different viewer -> OFF (no cross-user leakage)
+    const hOtherUser = await mountReadyController({
+      viewerId: 'user-bo',
+      artifactId: 'art-1',
+      seq: 1,
+    });
+    expect(hOtherUser.getSnap().autoConfirm).toBe(false);
+    hOtherUser.ctrl.destroy();
+
+    // Newer version seq=2 -> OFF
+    setupLoadAndRequestFetch({ digest: 'digest-A', seq: 2 });
+    const hNewSeq = await mountReadyController({
+      viewerId: 'user-ada',
+      artifactId: 'art-1',
+      seq: 2,
+    });
+    expect(hNewSeq.getSnap().autoConfirm).toBe(false);
+    hNewSeq.ctrl.destroy();
+
+    // Different manifestDigest -> OFF
+    setupLoadAndRequestFetch({ digest: 'digest-B', seq: 1 });
+    const hNewDigest = await mountReadyController({
+      viewerId: 'user-ada',
+      artifactId: 'art-1',
+      seq: 1,
+    });
+    expect(hNewDigest.getSnap().autoConfirm).toBe(false);
+    hNewDigest.ctrl.destroy();
+
+    // Empty viewerId -> strictly in-memory, never writes an unscoped sessionStorage key
+    window.sessionStorage.clear();
+    setupLoadAndRequestFetch({ digest: 'digest-A', seq: 1 });
+    const hAnon = await mountReadyController({ viewerId: '', artifactId: 'art-1', seq: 1 });
+    hAnon.ctrl.setAutoConfirm(true);
+    expect(hAnon.getSnap().autoConfirm).toBe(true);
+    expect(window.sessionStorage.length).toBe(0);
+
+    // Refreshing load with a different manifestDigest resets in-memory autoConfirm even when viewerId is empty
+    setupLoadAndRequestFetch({ digest: 'digest-B', seq: 1 });
+    await hAnon.ctrl.refreshBinding();
+    expect(hAnon.getSnap().autoConfirm).toBe(false);
+    expect(window.sessionStorage.length).toBe(0);
+    hAnon.ctrl.destroy();
+
+    // clearAllAutoConfirmStorage removes only scion:app:autoconfirm:* keys
+    window.sessionStorage.setItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-A', '1');
+    window.sessionStorage.setItem('unrelated-key', 'keep-me');
+    clearAllAutoConfirmStorage();
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-A')
+    ).toBeNull();
+    expect(window.sessionStorage.getItem('unrelated-key')).toBe('keep-me');
+  });
+
+  it('disables autoConfirm and clears sessionStorage on closePanel() (SEC-12472-2)', async () => {
+    setupLoadAndRequestFetch({ digest: 'digest-close', seq: 1 });
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-close')
+    ).toBe('1');
+
+    h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().autoConfirm).toBe(false);
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-close')
+    ).toBeNull();
+
+    h.ctrl.destroy();
+  });
+
+  it('enforces foreground visibility gate and preserves review-mode blocking precedence', async () => {
+    const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'completed' });
+    const h = await mountReadyController();
+    h.ctrl.setAutoConfirm(true);
+
+    // Background tab -> refuses auto-confirm and opens confirmation dialog instead
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    h.propose('p-bg');
+    await flush();
+    expect(getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('p-bg');
+    h.ctrl.cancelPendingProposal('user_declined');
+
+    // Foreground tab with review gesture blocking -> declined with review_active
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    h.ctrl.setReviewGestureBlocking(true, 'review_arm');
+    h.propose('p-review');
+    await flush();
+    expect(getPostCount()).toBe(0);
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'p-review' &&
+          (m.payload as Record<string, unknown>).reason === 'review_active'
+      )
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('serializes auto-confirmed proposals against non-terminal activeRequest (SEC-12472-3)', async () => {
+    const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'queued' });
+    const h = await mountReadyController();
+    h.ctrl.setAutoConfirm(true);
+
+    // First proposal submits and enters non-terminal queued state
+    h.propose('p-1');
+    await flush();
+    expect(getPostCount()).toBe(1);
+    expect(h.getSnap().activeRequest?.state).toBe('queued');
+
+    // Second proposal while activeRequest is non-terminal is declined with busy
+    h.propose('p-2');
+    await flush();
+    expect(getPostCount()).toBe(1);
+    expect(h.getSnap().activeRequest?.id).toBe('req-1');
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'p-2' &&
+          (m.payload as Record<string, unknown>).reason === 'busy'
+      )
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('trips the 10/min burst circuit breaker, clears storage, and falls back to confirmation dialog', async () => {
+    const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'completed' });
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h.ctrl.setAutoConfirm(true);
+
+    for (let i = 1; i <= AUTO_CONFIRM_BURST_LIMIT; i += 1) {
+      h.propose(`burst-${i}`);
+      await flush();
+    }
+    expect(getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT);
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    // 11th request within 60s trips circuit breaker
+    h.propose('burst-11');
+    await flush();
+    expect(getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT);
+    expect(h.getSnap().autoConfirm).toBe(false);
+    expect(h.getSnap().autoConfirmPausedReason).toBe(AUTO_CONFIRM_PAUSED_BURST_REASON);
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('burst-11');
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:sha256-v1-digest')
+    ).toBeNull();
+
+    // Explicitly re-enabling auto-confirm resets the burst window so the next request succeeds
+    h.ctrl.cancelPendingProposal('user_declined');
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(h.getSnap().autoConfirmPausedReason).toBe('');
+    h.propose('burst-after-reenable');
+    await flush();
+    expect(getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT + 1);
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('populates pendingProposal on 503 for manual Retry and resets autoConfirm on 401/403/404/409/429 (SEC-12472-1, SEC-12472-3)', async () => {
+    // 503 agent_temporarily_unavailable -> dialog opens in manual Retry state, no auto-retry
+    const { getPostCount } = setupLoadAndRequestFetch({
+      requestStatus: 503,
+      requestErrorCode: 'agent_temporarily_unavailable',
+    });
+    const h503 = await mountReadyController();
+    h503.ctrl.setAutoConfirm(true);
+    h503.propose('p-503');
+    await flush();
+    expect(getPostCount()).toBe(1);
+    expect(h503.getSnap().unavailableRetry).toBe(true);
+    expect(h503.getSnap().pendingProposal?.correlationId).toBe('p-503');
+    h503.ctrl.destroy();
+
+    // 401, 403, 404, 409, 429 -> disables autoConfirm and clears sessionStorage
+    const resetCases: Array<{ status: number; code: string }> = [
+      { status: 401, code: 'unauthorized' },
+      { status: 403, code: 'forbidden' },
+      { status: 404, code: 'app_disabled' },
+      { status: 409, code: 'stale_version' },
+      { status: 429, code: 'quota_exceeded' },
+    ];
+    for (const tc of resetCases) {
+      window.sessionStorage.clear();
+      setupLoadAndRequestFetch({
+        digest: 'digest-err',
+        requestStatus: tc.status,
+        requestErrorCode: tc.code,
+      });
+      const hErr = await mountReadyController({
+        viewerId: 'user-ada',
+        artifactId: 'art-1',
+        seq: 1,
+      });
+      hErr.ctrl.setAutoConfirm(true);
+      expect(
+        window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-err')
+      ).toBe('1');
+      hErr.propose(`p-${tc.status}`);
+      await flush();
+      expect(hErr.getSnap().autoConfirm).toBe(false);
+      expect(
+        window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-err')
+      ).toBeNull();
+      hErr.ctrl.destroy();
+    }
+  });
+
+  it('renders toggle and persistent warning bar in <scion-app-panel> only when appEnabled && isCurrentVersion', async () => {
+    const panel = document.createElement('scion-app-panel') as ScionAppPanel;
+    panel.artifactId = 'art-1';
+    panel.viewedSeq = 3;
+    panel.isCurrentVersion = true;
+    panel.appEnabled = true;
+    panel.ownerDisplayName = 'Todo Agent';
+    panel.autoConfirm = false;
+    document.body.appendChild(panel);
+    await panel.updateComplete;
+
+    const toggleBtn = panel.shadowRoot?.querySelector(
+      'button[data-app-autoconfirm-toggle]'
+    ) as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn!.textContent).toContain('Confirm actions: On');
+    expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]')).toBeNull();
+
+    const events: boolean[] = [];
+    panel.addEventListener('app-panel-autoconfirm-change', (e: Event) => {
+      events.push((e as CustomEvent<{ enabled: boolean }>).detail.enabled);
+    });
+    toggleBtn!.click();
+    expect(events).toEqual([true]);
+
+    // Flip ON -> warning bar + Turn off button rendered
+    panel.autoConfirm = true;
+    await panel.updateComplete;
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(toggleBtn!.textContent).toContain('Auto-confirm: On');
+    const notice = panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]');
+    expect(notice?.textContent).toContain('Auto-confirm is on for v3');
+    expect(notice?.textContent).toContain('Todo Agent');
+
+    const turnOffBtn = panel.shadowRoot?.querySelector(
+      'button[data-app-autoconfirm-turn-off]'
+    ) as HTMLButtonElement | null;
+    expect(turnOffBtn).not.toBeNull();
+    turnOffBtn!.click();
+    expect(events).toEqual([true, false]);
+
+    // Older version -> toggle and warning bar hidden
+    panel.isCurrentVersion = false;
+    await panel.updateComplete;
+    expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-toggle]')).toBeNull();
+    expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]')).toBeNull();
   });
 });
