@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package gemini
+package voiceproto
 
 import (
 	"regexp"
 	"strings"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
 // Accepted-send confirmations are accepted by default. Only two targeted
@@ -79,7 +77,7 @@ func labelTokens(s string) []string {
 // acceptedConflictReason returns a closed reason when providerText contradicts
 // the accepted receipt, or "" when the confirmation is acceptable. It never
 // returns or logs transcript content.
-func acceptedConflictReason(receipt voiceproto.ToolResultMessage, providerText string, directory []voiceproto.DirectoryAgent) InvariantReason {
+func acceptedConflictReason(receipt ToolResultMessage, providerText string, directory []DirectoryAgent) InvariantReason {
 	text := strings.ToLower(strings.NewReplacer("’", "'", "‘", "'").Replace(providerText))
 	for _, phrase := range []string{"don't worry", "do not worry", "not to worry"} {
 		text = strings.ReplaceAll(text, phrase, "")
@@ -91,7 +89,7 @@ func acceptedConflictReason(receipt voiceproto.ToolResultMessage, providerText s
 		}
 	}
 	folded := foldLabelSeparators(text)
-	if projectConflict(receipt, folded) {
+	if projectConflict(receipt, folded, directory) {
 		return InvariantReasonProjectMismatch
 	}
 	if recipientConflict(receipt, folded, directory) {
@@ -100,24 +98,38 @@ func acceptedConflictReason(receipt voiceproto.ToolResultMessage, providerText s
 	return ""
 }
 
-func projectConflict(receipt voiceproto.ToolResultMessage, folded string) bool {
-	m := projectClauseRe.FindStringSubmatch(folded)
-	if m == nil {
-		return false
-	}
-	named := m[1]
-	if named == "" {
-		named = m[2]
-	}
-	named = strings.TrimSpace(named)
-	if named == "" {
-		return false
-	}
+func projectConflict(receipt ToolResultMessage, folded string, directory []DirectoryAgent) bool {
 	want := normalizeSpoken(strings.TrimSpace(receipt.Project))
-	return want == "" || normalizeSpoken(named) != want
+	if m := projectClauseRe.FindStringSubmatch(folded); m != nil {
+		named := m[1]
+		if named == "" {
+			named = m[2]
+		}
+		named = strings.TrimSpace(named)
+		if named != "" {
+			return want == "" || normalizeSpoken(named) != want
+		}
+	}
+	// Also catch short project clauses ("Reporter in Alpha") when another
+	// directory project distinct from receipt.Project is explicitly named.
+	if len(directory) > 0 {
+		padded := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(folded), " ")), " ") + " "
+		seen := make(map[string]bool)
+		for _, a := range directory {
+			p := normalizeSpoken(strings.TrimSpace(a.Project))
+			if p == "" || p == want || seen[p] {
+				continue
+			}
+			seen[p] = true
+			if strings.Contains(padded, " in "+p+" ") || strings.Contains(padded, " in the "+p+" ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, directory []voiceproto.DirectoryAgent) bool {
+func recipientConflict(receipt ToolResultMessage, folded string, directory []DirectoryAgent) bool {
 	recip := labelTokens(receipt.Recipient)
 	known := map[string]bool{}
 	for _, t := range recip {
@@ -126,6 +138,21 @@ func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, dire
 	for _, t := range labelTokens(receipt.Project) {
 		known[t] = true
 	}
+
+	// Recognize the resolved recipient's own DisplayName tokens so same-name
+	// display-name confirmations (e.g., "Reporter in Beta" for reporter-beta)
+	// pass when qualified or disambiguated by project.
+	var ownDisplayName string
+	for _, a := range directory {
+		if a.AgentID == receipt.Recipient && (receipt.Project == "" || a.Project == receipt.Project) {
+			for _, t := range labelTokens(a.DisplayName) {
+				known[t] = true
+			}
+			ownDisplayName = strings.Join(labelTokens(a.DisplayName), " ")
+			break
+		}
+	}
+
 	if m := targetClauseRe.FindStringSubmatch(folded); m != nil {
 		var named []string
 		for _, w := range strings.Fields(m[1]) {
@@ -145,7 +172,10 @@ func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, dire
 			}
 		}
 	}
-	// A different authorized agent named in full is a destination conflict.
+
+	// A different authorized agent named in full is a destination conflict,
+	// except when it shares the resolved recipient's own DisplayName (wrong
+	// project is caught separately by projectConflict).
 	own := strings.Join(recip, " ")
 	// Punctuation becomes spaces so a name in sentence-final position
 	// ("I told build-red.") is still found.
@@ -157,6 +187,9 @@ func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, dire
 		for _, label := range []string{a.AgentID, a.DisplayName} {
 			name := strings.Join(labelTokens(label), " ")
 			if name == "" || name == own || strings.Contains(" "+own+" ", " "+name+" ") {
+				continue
+			}
+			if ownDisplayName != "" && (name == ownDisplayName || strings.Contains(" "+ownDisplayName+" ", " "+name+" ")) {
 				continue
 			}
 			if strings.Contains(padded, " "+name+" ") {

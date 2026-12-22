@@ -90,42 +90,34 @@ const (
 var (
 	// ErrMissingCredentials is returned (fail-closed) when server-side
 	// credentials are not configured or resolve to an empty value.
-	ErrMissingCredentials = errors.New("gemini live: server-side credentials are missing or empty")
+	ErrMissingCredentials = voiceproto.ErrMissingCredentials
 
 	// ErrInvalidConfig is returned when Config fails validation.
-	ErrInvalidConfig = errors.New("gemini live: invalid adapter configuration")
+	ErrInvalidConfig = voiceproto.ErrInvalidConfig
 
 	// ErrUnexpectedToolCall is returned if the provider emits a tool call
 	// during an operation that forbids tool invocation (such as delayed-reply synthesis).
-	ErrUnexpectedToolCall = fmt.Errorf("%w: gemini live: unexpected tool call during speech synthesis", voiceproto.ErrUnexpectedToolCall)
+	ErrUnexpectedToolCall = voiceproto.ErrUnexpectedToolCall
 
 	// ErrSpeechUnavailable is returned when no valid speech audio is available
 	// (e.g., provider receipt output violated the hard receipt invariant and no
 	// CanonicalSynthesizer is configured, or the provider returned text-only /
 	// zero audio bytes). Callers treat this as a recoverable no-speech outcome
 	// while preserving visible Hub receipts and reply cards.
-	ErrSpeechUnavailable = fmt.Errorf("%w: gemini live: no valid speech audio available", voiceproto.ErrSpeechUnavailable)
+	ErrSpeechUnavailable = voiceproto.ErrSpeechUnavailable
 
 	// ErrReceiptAudioMissing refines ErrSpeechUnavailable: the provider
 	// returned text-only or empty PCM for a turn.
-	ErrReceiptAudioMissing = fmt.Errorf("%w: provider audio missing", ErrSpeechUnavailable)
+	ErrReceiptAudioMissing = voiceproto.ErrReceiptAudioMissing
 
 	// ErrReceiptInvariantSuppressed refines ErrSpeechUnavailable: provider PCM
 	// was discarded because the spoken text violated the receipt invariant.
-	ErrReceiptInvariantSuppressed = fmt.Errorf("%w: provider audio suppressed by receipt invariant", ErrSpeechUnavailable)
+	ErrReceiptInvariantSuppressed = voiceproto.ErrReceiptInvariantSuppressed
 )
 
 // ReceiptInvariantError wraps ErrReceiptInvariantSuppressed with a closed,
 // content-free Reason. It carries no transcript text or labels.
-type ReceiptInvariantError struct {
-	Reason InvariantReason
-}
-
-func (e *ReceiptInvariantError) Error() string {
-	return fmt.Sprintf("%s (reason=%s)", ErrReceiptInvariantSuppressed.Error(), e.Reason)
-}
-
-func (e *ReceiptInvariantError) Unwrap() error { return ErrReceiptInvariantSuppressed }
+type ReceiptInvariantError = voiceproto.ReceiptInvariantError
 
 // CredentialLookup resolves a server-side Gemini API credential at connect time.
 // Callers in the Hub should inject a server-side secret store lookup or

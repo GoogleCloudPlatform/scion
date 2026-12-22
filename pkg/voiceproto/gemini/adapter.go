@@ -62,15 +62,18 @@ type Adapter struct {
 	lastOpFromCtx                  bool // deadline clamped to an earlier parent-context deadline
 	expectTrailingToolTurnComplete bool
 
-	// stateMu guards audioCache, missingAudio, and stats independently so
-	// SynthesizeSpeech cache hits and Stats reads do not block on wire I/O.
-	stateMu           sync.Mutex
-	audioCache        map[string][]byte
-	audioCacheOrder   []string
-	audioCacheBytes   int
-	missingAudio      map[string]error
-	missingAudioOrder []string
-	stats             AdapterStats
+	// stateMu guards audioCache, missingAudio, seenReceiptRefs, and stats
+	// independently so SynthesizeSpeech cache hits and Stats reads do not block
+	// on wire I/O.
+	stateMu              sync.Mutex
+	audioCache           map[string][]byte
+	audioCacheOrder      []string
+	audioCacheBytes      int
+	missingAudio         map[string]error
+	missingAudioOrder    []string
+	seenReceiptRefs      map[string]bool
+	seenReceiptRefsOrder []string
+	stats                AdapterStats
 
 	// synthSem bounds concurrent isolated delayed-reply synthesis connections.
 	synthSem chan struct{}
@@ -100,11 +103,12 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		dialer.NetDialContext = transport.DialContext
 	}
 	return &Adapter{
-		cfg:          norm,
-		dialer:       dialer,
-		audioCache:   make(map[string][]byte),
-		missingAudio: make(map[string]error),
-		synthSem:     make(chan struct{}, norm.MaxConcurrentSyntheses),
+		cfg:             norm,
+		dialer:          dialer,
+		audioCache:      make(map[string][]byte),
+		missingAudio:    make(map[string]error),
+		seenReceiptRefs: make(map[string]bool),
+		synthSem:        make(chan struct{}, norm.MaxConcurrentSyntheses),
 	}, nil
 }
 
@@ -395,6 +399,7 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 	}
 
 	safeText, invReason := enforceReceiptWithDirectory(receipt, rawText, a.cfg.Directory)
+	a.recordSeenReceiptRef(receipt.RequestID)
 	if invReason != "" {
 		a.stateMu.Lock()
 		a.stats.InvariantOverrides++
@@ -433,6 +438,86 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 	}, nil
 }
 
+// TryTakeLocalSpeech atomically checks and consumes any local speech outcome
+// (non-verbal cue, cached receipt/clarification audio, missing-audio marker,
+// or stale/evicted receipt guard) under lock with zero upstream network calls.
+// When handled is false, callers must acquire remote synthesis budget and call
+// SynthesizeSpeech for isolated remote TTS.
+func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error) {
+	if err := format.Validate(); err != nil {
+		return nil, true, fmt.Errorf("gemini live: invalid audio format: %w", err)
+	}
+
+	// 1. Non-verbal cues are generated locally with zero provider round-trips.
+	if voiceproto.IsCueRequest(refID, text) {
+		return [][]byte{GenerateWaitingCuePCM(format)}, true, nil
+	}
+
+	a.stateMu.Lock()
+	// 2. If ctx is already cancelled, atomically evict & zero any pending local
+	//    entry for refID so it cannot leak or fall through to remote synthesis.
+	if err := ctx.Err(); err != nil {
+		if refID != "" {
+			if pcm, ok := a.audioCache[refID]; ok {
+				a.audioCacheBytes -= len(pcm)
+				clear(pcm)
+				delete(a.audioCache, refID)
+				a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
+			}
+			if _, ok := a.missingAudio[refID]; ok {
+				delete(a.missingAudio, refID)
+				a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
+			}
+		}
+		a.stateMu.Unlock()
+		return nil, true, err
+	}
+
+	// 3. Single-use cached provider audio produced during PlanUtterance or RespondToReceipt.
+	if refID != "" {
+		if pcm, ok := a.audioCache[refID]; ok {
+			a.audioCacheBytes -= len(pcm)
+			delete(a.audioCache, refID)
+			a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
+			a.stateMu.Unlock()
+			frames, err := framePCM16(pcm, format)
+			return frames, true, err
+		}
+
+		// 4. Missing-audio marker (overridden or text-only turn).
+		if reason, ok := a.missingAudio[refID]; ok {
+			delete(a.missingAudio, refID)
+			a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
+			a.stateMu.Unlock()
+			if reason == nil {
+				reason = ErrSpeechUnavailable
+			}
+			if a.cfg.CanonicalSynthesizer != nil {
+				frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
+				if err != nil {
+					return nil, true, fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
+				}
+				if len(frames) == 0 {
+					return nil, true, reason
+				}
+				return frames, true, nil
+			}
+			return nil, true, reason
+		}
+
+		// 5. Stale/evicted/already-consumed receipt guard: a refID belonging to
+		//    a prior RespondToReceipt must never fall through to remote synthesis.
+		if a.seenReceiptRefs[refID] {
+			a.stateMu.Unlock()
+			return nil, true, ErrSpeechUnavailable
+		}
+	}
+	a.stateMu.Unlock()
+
+	// 6. Explicit miss: caller may proceed to isolated remote synthesis.
+	return nil, false, nil
+}
+
 // SynthesizeSpeech returns framed PCM16 audio for refID.
 //   - If refID/text represents a non-verbal cue, it returns a deterministic
 //     non-verbal chime frame locally with zero tool or network calls.
@@ -461,43 +546,14 @@ func (a *Adapter) SynthesizeSpeechWithTranscript(ctx context.Context, refID stri
 }
 
 func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
-	if err := format.Validate(); err != nil {
-		return nil, "", fmt.Errorf("gemini live: invalid audio format: %w", err)
-	}
-
-	// 1. Non-verbal cues are generated locally with zero provider round-trips.
-	if isCueRequest(refID, text) {
-		return [][]byte{GenerateWaitingCuePCM(format)}, "", nil
-	}
-
-	// 2. Return cached provider audio produced during PlanUtterance or RespondToReceipt.
-	if cached, ok := a.takeCachedAudio(refID); ok {
-		frames, err := framePCM16(cached, format)
+	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
+	if handled {
 		return frames, "", err
 	}
 
-	// 3. Overridden or text-only turn: synthesize canonical speech if configured,
-	//    otherwise return an explicit recoverable no-speech error.
-	if reason, ok := a.takeMissingAudio(refID); ok {
-		if reason == nil {
-			reason = ErrSpeechUnavailable
-		}
-		if a.cfg.CanonicalSynthesizer != nil {
-			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
-			if err != nil {
-				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
-			}
-			if len(frames) == 0 {
-				return nil, "", reason
-			}
-			return frames, "", nil
-		}
-		return nil, "", reason
-	}
-
-	// 4. Delayed reply or standalone speech synthesis over a dedicated,
-	//    short-lived, tool-free Gemini Live WebSocket connection isolated
-	//    from PlanUtterance routing state and history.
+	// Delayed reply or standalone speech synthesis over a dedicated,
+	// short-lived, tool-free Gemini Live WebSocket connection isolated
+	// from PlanUtterance routing state and history.
 	if strings.TrimSpace(text) == "" {
 		return nil, "", errors.New("gemini live: synthesis text is required")
 	}
@@ -907,6 +963,25 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 	}
 }
 
+const defaultMaxSeenReceiptRefs = 128
+
+func (a *Adapter) recordSeenReceiptRef(refID string) {
+	if refID == "" {
+		return
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if !a.seenReceiptRefs[refID] {
+		a.seenReceiptRefs[refID] = true
+		a.seenReceiptRefsOrder = append(a.seenReceiptRefsOrder, refID)
+		for len(a.seenReceiptRefsOrder) > defaultMaxSeenReceiptRefs {
+			oldest := a.seenReceiptRefsOrder[0]
+			a.seenReceiptRefsOrder = a.seenReceiptRefsOrder[1:]
+			delete(a.seenReceiptRefs, oldest)
+		}
+	}
+}
+
 func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 	if refID == "" {
 		return nil, false
@@ -1002,18 +1077,6 @@ func extractSendToolCall(calls []wireFunctionCall) (wireFunctionCall, error) {
 		}
 	}
 	return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", calls[0].Name)
-}
-
-func isCueRequest(refID, text string) bool {
-	if strings.EqualFold(strings.TrimSpace(text), "cue") {
-		return true
-	}
-	for _, prefix := range []string{"arrival_cue_", "queued_cue_", "return_catchup_cue", "waiting_cue_"} {
-		if strings.HasPrefix(refID, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // recordEnvelope folds one decoded envelope into content-free diagnostics. It
