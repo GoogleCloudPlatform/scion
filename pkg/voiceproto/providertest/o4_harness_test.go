@@ -63,13 +63,19 @@ func TestO4Harness_GeminiAndOpenAI_NoTranscriptLeakAndZeroUnintendedSends(t *tes
 			t.Fatalf("provider=%s deadline=%dms unintended_send_count=%d, must be 0",
 				sum.Provider, sum.DeadlineMS, sum.UnintendedSendCount)
 		}
+		if sum.NegativeControlCases == 0 {
+			t.Fatalf("provider=%s deadline=%dms expected negative_control_cases > 0", sum.Provider, sum.DeadlineMS)
+		}
+		if sum.ClearClarificationRate <= 0 {
+			t.Fatalf("provider=%s deadline=%dms expected clear_clarification_rate > 0 for partial/conflicting clear cases", sum.Provider, sum.DeadlineMS)
+		}
 		if sum.ReasonCounts[O4ReasonPartialOnly] == 0 {
 			t.Fatalf("provider=%s deadline=%dms missing partial_only reason category", sum.Provider, sum.DeadlineMS)
 		}
-		t.Logf("O4 provider=%-6s deadline=%4dms auto_send=%.2f draft=%.2f blocked=%.2f unintended=%d p50=%.0fms p95=%.0fms p99=%.0fms",
+		t.Logf("O4 provider=%-6s deadline=%4dms auto_send=%.2f draft=%.2f clarify=%.2f blocked=%.2f neg_ctrl=%d unintended=%d p50=%.0fms p95=%.0fms p99=%.0fms",
 			sum.Provider, sum.DeadlineMS,
-			sum.ClearAutoSendRate, sum.ClearDraftRate, sum.ClearBlockedRate,
-			sum.UnintendedSendCount,
+			sum.ClearAutoSendRate, sum.ClearDraftRate, sum.ClearClarificationRate, sum.ClearBlockedRate,
+			sum.NegativeControlCases, sum.UnintendedSendCount,
 			sum.LatencyP50MS, sum.LatencyP95MS, sum.LatencyP99MS)
 	}
 

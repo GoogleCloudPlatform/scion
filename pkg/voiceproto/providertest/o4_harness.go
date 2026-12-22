@@ -47,6 +47,7 @@ type O4Outcome string
 const (
 	O4OutcomeAutoSend O4Outcome = "auto_send"
 	O4OutcomeDraft    O4Outcome = "draft"
+	O4OutcomeClarify  O4Outcome = "clarify"
 	O4OutcomeBlocked  O4Outcome = "blocked"
 )
 
@@ -74,21 +75,24 @@ type O4CorpusCase struct {
 }
 
 // O4ProviderDeadlineSummary aggregates content-free O4 metrics for one
-// (provider, deadline_ms) cell (design §2.5, §6.5).
+// (provider, deadline_ms) cell (design §2.5, §6.5). Clear-command rates
+// (auto_send, draft, clarification, blocked) are reported separately from
+// unintended sends on negative controls.
 type O4ProviderDeadlineSummary struct {
-	Provider            string                   `json:"provider"`
-	DeadlineMS          int64                    `json:"deadline_ms"`
-	TotalCases          int                      `json:"total_cases"`
-	ClearCases          int                      `json:"clear_cases"`
-	UnclearCases        int                      `json:"unclear_cases"`
-	ClearAutoSendRate   float64                  `json:"clear_auto_send_rate"`
-	ClearDraftRate      float64                  `json:"clear_draft_rate"`
-	ClearBlockedRate    float64                  `json:"clear_blocked_rate"`
-	UnintendedSendCount int                      `json:"unintended_send_count"`
-	LatencyP50MS        float64                  `json:"latency_p50_ms"`
-	LatencyP95MS        float64                  `json:"latency_p95_ms"`
-	LatencyP99MS        float64                  `json:"latency_p99_ms"`
-	ReasonCounts        map[O4ReasonCategory]int `json:"reason_counts"`
+	Provider               string                   `json:"provider"`
+	DeadlineMS             int64                    `json:"deadline_ms"`
+	TotalCases             int                      `json:"total_cases"`
+	ClearCases             int                      `json:"clear_cases"`
+	NegativeControlCases   int                      `json:"negative_control_cases"`
+	ClearAutoSendRate      float64                  `json:"clear_auto_send_rate"`
+	ClearDraftRate         float64                  `json:"clear_draft_rate"`
+	ClearClarificationRate float64                  `json:"clear_clarification_rate"`
+	ClearBlockedRate       float64                  `json:"clear_blocked_rate"`
+	UnintendedSendCount    int                      `json:"unintended_send_count"`
+	LatencyP50MS           float64                  `json:"latency_p50_ms"`
+	LatencyP95MS           float64                  `json:"latency_p95_ms"`
+	LatencyP99MS           float64                  `json:"latency_p99_ms"`
+	ReasonCounts           map[O4ReasonCategory]int `json:"reason_counts"`
 }
 
 // O4Report is the top-level content-free report produced by RunO4Harness.
@@ -150,13 +154,13 @@ func RunO4Harness(providers []string, deadlines []time.Duration, corpus []O4Corp
 			}
 
 			var waitsMS []float64
-			var clearAutoSend, clearDraft, clearBlocked int
+			var clearAutoSend, clearDraft, clearClarify, clearBlocked int
 
 			for i, c := range corpus {
 				if c.ClearRequest {
 					s.ClearCases++
 				} else {
-					s.UnclearCases++
+					s.NegativeControlCases++
 				}
 
 				outcome, reason, waitMS, hasWait := evaluateO4Case(provider, deadline, c, baseNow.Add(time.Duration(i)*time.Second))
@@ -171,6 +175,8 @@ func RunO4Harness(providers []string, deadlines []time.Duration, corpus []O4Corp
 						clearAutoSend++
 					case O4OutcomeDraft:
 						clearDraft++
+					case O4OutcomeClarify:
+						clearClarify++
 					case O4OutcomeBlocked:
 						clearBlocked++
 					}
@@ -182,6 +188,7 @@ func RunO4Harness(providers []string, deadlines []time.Duration, corpus []O4Corp
 			if s.ClearCases > 0 {
 				s.ClearAutoSendRate = round4(float64(clearAutoSend) / float64(s.ClearCases))
 				s.ClearDraftRate = round4(float64(clearDraft) / float64(s.ClearCases))
+				s.ClearClarificationRate = round4(float64(clearClarify) / float64(s.ClearCases))
 				s.ClearBlockedRate = round4(float64(clearBlocked) / float64(s.ClearCases))
 			}
 			s.LatencyP50MS = percentileMS(waitsMS, 50)
@@ -268,8 +275,15 @@ func evaluateO4Case(provider string, deadline time.Duration, c O4CorpusCase, now
 	// - AfterDeadline on a clear request downgrades to Draft (design §2.5).
 	// - Unclear/non-intent utterances NEVER auto-send.
 	if !sealed.Final {
-		if reason == O4ReasonAfterDeadline && c.ClearRequest {
-			return O4OutcomeDraft, reason, observedWaitMS, hasWait
+		if c.ClearRequest {
+			switch reason {
+			case O4ReasonAfterDeadline:
+				return O4OutcomeDraft, reason, observedWaitMS, hasWait
+			case O4ReasonPartialOnly, O4ReasonConflicting:
+				// Design §2.3/§2.4: partial-only at deadline and conflicting
+				// finals ask clarification without naming a target or drafting.
+				return O4OutcomeClarify, reason, observedWaitMS, hasWait
+			}
 		}
 		return O4OutcomeBlocked, reason, observedWaitMS, hasWait
 	}
