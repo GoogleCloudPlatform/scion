@@ -1,0 +1,3506 @@
+{
+  "schema_version": "restoration-v1",
+  "description": "Voice Mode pre-send grounding web restoration fixtures derived from the binding designer transition tables (ptone/scion#12555). Uses the same event/frame vocabulary as draft_conformance_vectors.json so a single reducer replays both.",
+  "source_table": "/scion-volumes/scratchpad/projects/voice-mode/briefs/presend-web-restoration.md",
+  "designer_table_rows": [
+    {
+      "id": "G6-1",
+      "slice": "G6",
+      "change": "G6 base",
+      "event": "Hub cancels, supersedes or withdraws",
+      "required_outcome": "No programmatic focus move. Announce state politely. Only a matching local action can cause focus restoration. Clear its intent on rejection, disconnect or supersession."
+    },
+    {
+      "id": "G6-2",
+      "slice": "G6",
+      "change": "G6 base",
+      "event": "No grant",
+      "required_outcome": "Draft review isn’t available here. Spoken requests may send immediately. No claim about whether a particular message went out."
+    },
+    {
+      "id": "A1",
+      "slice": "W2",
+      "change": "A · Check status",
+      "event": "Exact check acknowledgment, still unknown",
+      "required_outcome": "End spinner immediately. Show Delivery still unconfirmed. Offer Check again and Dismiss. No send. Only a missing response can time out."
+    },
+    {
+      "id": "A2",
+      "slice": "W2",
+      "change": "A · Check status",
+      "event": "Empty display fields on a status-only response after reconnect",
+      "required_outcome": "Keep the local sent snapshot for the same signed-in user, draft and revision. Do not restore a token, actions or editable state. On access loss or identity change clear content. With no local snapshot show a generic notice."
+    },
+    {
+      "id": "B1",
+      "slice": "W3",
+      "change": "B · Send",
+      "event": "User activates Send on a complete current draft",
+      "required_outcome": "Show recipient, project and exact body. Synchronously consume the gesture once. Disable repeat submission. Require correlated action and request IDs. Unrelated or reversed receipts never settle this card."
+    },
+    {
+      "id": "B2",
+      "slice": "W3",
+      "change": "B · Send",
+      "event": "Disconnect after Send",
+      "required_outcome": "Delivery unconfirmed. Preserve the display snapshot in memory. Never replay Send. Check status remains read-only. A disconnect before Send invalidates the draft."
+    },
+    {
+      "id": "C1",
+      "slice": "W4",
+      "change": "C · Blank composer",
+      "event": "User opens Compose",
+      "required_outcome": "Empty authorized picker and empty message. Never preselect from the model. Show project with each agent and the exact destination and text before explicit Send. Revalidate on submit."
+    },
+    {
+      "id": "C2",
+      "slice": "W4",
+      "change": "C · Blank composer",
+      "event": "Compose result unknown",
+      "required_outcome": "No automatic retry. Offer Check status only with a supported lookup key. The existing draft lookup derives its key from draft ID and revision. Never invent one for compose. Otherwise offer the conversation and Dismiss."
+    },
+    {
+      "id": "D1",
+      "slice": "W5",
+      "change": "D · Edit",
+      "event": "Edit, Save changes, or Discard changes",
+      "required_outcome": "Edit body only. Distinguish Discard changes from Cancel draft. Saving creates a new revision and token without sending. Require a separate Send."
+    },
+    {
+      "id": "D2",
+      "slice": "W5",
+      "change": "D · Edit",
+      "event": "Cancel or Escape during a pending edit",
+      "required_outcome": "Keep cancellation reachable. Suppress Send immediately. Resolve the edit/cancel ordering against the authoritative revision. Never resurrect a canceled draft on a late acknowledgment. Test both orders and stale token rejection."
+    }
+  ],
+  "vectors": [
+    {
+      "id": "g6_hub_cancel_superseded_focus_inside_no_move",
+      "slice": "G6",
+      "designer_rows": ["G6-1"],
+      "regression_guards": ["rev4-R2", "rev5-R1"],
+      "description": "Hub-initiated supersession while focus is inside the draft card moves no focus and announces politely.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_cancel_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Run unit tests",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_g6_1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_1",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged",
+            "focus_forbidden": ["mic_button"]
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_1",
+              "revision": 1,
+              "seq": 2,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Run unit tests",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "superseded"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_1",
+            "draft_state": "canceled",
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "none",
+            "focus_forbidden": ["card_container", "mic_button"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "g6_hub_cancel_withdrawn_focus_outside_unchanged",
+      "slice": "G6",
+      "designer_rows": ["G6-1"],
+      "regression_guards": ["rev4-R2", "rev5-R1"],
+      "description": "Hub-initiated withdrawal while focus is in the blank composer textarea leaves focus untouched.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "open",
+        "focus_target": "composer_body"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_2",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Check logs",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_g6_2",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_2",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged",
+            "focus_forbidden": ["card_container", "mic_button"]
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_2",
+              "revision": 1,
+              "seq": 2,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Check logs",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "withdrawn"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_2",
+            "draft_state": "canceled",
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged",
+            "focus_forbidden": ["card_container", "mic_button"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "g6_local_cancel_intent_restores_focus_and_clears_on_rejection",
+      "slice": "G6",
+      "designer_rows": ["G6-1"],
+      "regression_guards": ["rev5-R1"],
+      "description": "Only a matching local cancel restores focus to card_container (never mic_button); rejected local cancel clears intent so a later Hub cancel moves no focus.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_cancel_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_3a",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "First draft",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_g6_3a",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_3a",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.cancel", "draftId": "dr_g6_3a", "actionId": "act_cancel_g6_3a" },
+          "expect": {
+            "draft_id": "dr_g6_3a",
+            "draft_state": "draft",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_3a",
+              "revision": 1,
+              "seq": 2,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "First draft",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_g6_3a",
+              "request_id": "",
+              "last_action": {
+                "action_id": "act_cancel_g6_3a",
+                "outcome": "rejected",
+                "code": "stale_revision"
+              }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_3a",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_3a",
+              "revision": 1,
+              "seq": 3,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "First draft",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "superseded"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_3a",
+            "draft_state": "canceled",
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none",
+            "focus_forbidden": ["card_container", "mic_button"]
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_3b",
+              "revision": 1,
+              "seq": 4,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Second draft",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_g6_3b",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_3b",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.cancel", "draftId": "dr_g6_3b", "actionId": "act_cancel_g6_3b" },
+          "expect": {
+            "draft_id": "dr_g6_3b",
+            "draft_state": "draft",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_g6_3b",
+              "revision": 1,
+              "seq": 5,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Second draft",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "user",
+              "last_action": { "action_id": "act_cancel_g6_3b", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_g6_3b",
+            "draft_state": "canceled",
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 2,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "card_container",
+            "focus_forbidden": ["mic_button"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "g6_no_grant_old_hub_notice_and_protocol_guard",
+      "slice": "G6",
+      "designer_rows": ["G6-2"],
+      "regression_guards": ["rev4-R3", "rev5-R2"],
+      "description": "When session.ready omits draft grant, show exact truthful notice with no 'Nothing is sent' or 'Reload' claim, disable compose, and fail closed on ungranted draft.update.",
+      "initial_state": {
+        "connected": false,
+        "draft_granted": false,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.session_ready",
+            "msg": {
+              "v": 1,
+              "type": "session.ready",
+              "epoch": 1,
+              "auto_turns": true
+            }
+          },
+          "expect": {
+            "draft_granted": false,
+            "composer_phase": "closed",
+            "dispatches": 0,
+            "notice": "Draft review isn’t available here. Spoken requests may send immediately.",
+            "notice_forbidden_substrings": ["Nothing is sent", "Reload"],
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["compose"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_ungranted_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Unexpected frame",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_ungranted_1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_granted": false,
+            "protocol_error": "invalid_message",
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["compose"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_check_status_ack_still_unknown_clears_spinner",
+      "slice": "W2",
+      "designer_rows": ["A1"],
+      "regression_guards": ["rev4-R4"],
+      "description": "Exact check_status ok acknowledgment in delivery_unconfirmed ends spinner immediately, shows 'Delivery still unconfirmed.', and offers Check again and Dismiss with no send.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "check_status_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_1"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_1",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.check_status",
+            "draftId": "dr_w2_1",
+            "actionId": "act_chk_w2_1"
+          },
+          "expect": {
+            "draft_id": "dr_w2_1",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["check_status"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["dismiss"],
+              "disabled": ["check_status"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_1",
+              "revision": 1,
+              "seq": 2,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_1",
+              "last_action": { "action_id": "act_chk_w2_1", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_1",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "notice": "Delivery still unconfirmed.",
+            "notice_forbidden_substrings": ["No response received", "automatically"],
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_check_status_missing_response_times_out_only",
+      "slice": "W2",
+      "designer_rows": ["A1"],
+      "regression_guards": ["rev4-R4"],
+      "description": "Only a missing check_status response hits the bounded timeout; Check again and Dismiss remain available.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "check_status_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_2",
+              "revision": 1,
+              "seq": 1,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Status ping",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_2"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_2",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.check_status",
+            "draftId": "dr_w2_2",
+            "actionId": "act_chk_w2_2"
+          },
+          "expect": {
+            "draft_id": "dr_w2_2",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["check_status"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["dismiss"],
+              "disabled": ["check_status"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "timer.timeout", "actionId": "act_chk_w2_2" },
+          "expect": {
+            "draft_id": "dr_w2_2",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "notice": "No response received. You can try again.",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_dismiss_never_locked_during_pending_check_status",
+      "slice": "W2",
+      "designer_rows": ["A1"],
+      "regression_guards": ["rev5-O1"],
+      "description": "Dismiss remains enabled and clears the pending check_status timer immediately while a check_status request is in flight.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "dismiss_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_3",
+              "revision": 1,
+              "seq": 1,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Dismissable send",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_3"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_3",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.check_status",
+            "draftId": "dr_w2_3",
+            "actionId": "act_chk_w2_3"
+          },
+          "expect": {
+            "draft_id": "dr_w2_3",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["check_status"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["dismiss"],
+              "disabled": ["check_status"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.dismiss",
+            "draftId": "dr_w2_3",
+            "actionId": "act_dismiss_w2_3"
+          },
+          "expect": {
+            "draft_id": "dr_w2_3",
+            "draft_state": "delivery_unconfirmed",
+            "dismissed": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["dismiss"], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_check_status_empty_display_fields_preserves_snapshot",
+      "slice": "W2",
+      "designer_rows": ["A2"],
+      "regression_guards": ["rev5-R3"],
+      "description": "Same-user, same-draft, same-revision status-only response with empty labels/body after reconnect preserves the local display snapshot without restoring token, send authority, or editability.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_send_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_4",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w2_4",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "draft",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Deploy ready",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w2_4", "actionId": "act_send_w2_4" },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_4",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w2_4",
+              "last_action": { "action_id": "act_send_w2_4", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "sending",
+            "token_present": false,
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "transport.close" },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Deploy ready",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.session_ready",
+            "msg": { "v": 1, "type": "session.ready", "epoch": 2, "draft": true }
+          },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Deploy ready",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.check_status",
+            "draftId": "dr_w2_4",
+            "actionId": "act_chk_w2_4"
+          },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "delivery_unconfirmed",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["check_status"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["dismiss"],
+              "disabled": ["check_status"],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 2,
+              "draft_id": "dr_w2_4",
+              "revision": 1,
+              "seq": 3,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_4",
+              "last_action": { "action_id": "act_chk_w2_4", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_4",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Deploy ready",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "notice": "Delivery still unconfirmed.",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_check_status_identity_change_and_access_loss_clears_snapshot",
+      "slice": "W2",
+      "designer_rows": ["A2"],
+      "regression_guards": ["rev5-R3"],
+      "description": "Identity change or access loss clears preserved local snapshot content and removes actions.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w2_5a",
+              "revision": 1,
+              "seq": 1,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Private message A",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_5a"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_5a",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Private message A",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "session.identity_changed", "userId": "usr_2" },
+          "expect": {
+            "draft_id": "dr_w2_5a",
+            "draft_state": "unavailable",
+            "recipient_label": "",
+            "project_label": "",
+            "body": "",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 2,
+              "draft_id": "dr_w2_5b",
+              "revision": 1,
+              "seq": 2,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "Release",
+              "project_label": "Atlas",
+              "body": "Private message B",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_5b"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_5b",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Release",
+            "project_label": "Atlas",
+            "body": "Private message B",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "session.access_lost", "reason": "forbidden" },
+          "expect": {
+            "draft_id": "dr_w2_5b",
+            "draft_state": "unavailable",
+            "recipient_label": "",
+            "project_label": "",
+            "body": "",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w2_check_status_empty_fields_no_local_snapshot_generic_notice",
+      "slice": "W2",
+      "designer_rows": ["A2"],
+      "regression_guards": ["rev5-R3"],
+      "description": "Status-only response with empty display fields and no prior local snapshot renders a generic notice without fabricating fields or restoring send authority.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 2,
+              "draft_id": "dr_w2_cold",
+              "revision": 1,
+              "seq": 1,
+              "state": "delivery_unconfirmed",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "actions": ["check_status", "dismiss"],
+              "token": "",
+              "request_id": "req_w2_cold"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w2_cold",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "",
+            "project_label": "",
+            "body": "",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "notice": "Delivery still unconfirmed.",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w3_send_single_gesture_accepted_not_settled_and_exact_receipt",
+      "slice": "W3",
+      "designer_rows": ["B1"],
+      "description": "Send synchronously consumes the gesture once, disables repeat submission, treats non-terminal ok as accepted-not-settled, ignores mismatched/empty request_id, settles only on matching action_id + non-empty request_id, and ignores duplicate receipts.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_send_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Ship build 42",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "draft",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Ship build 42",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_1", "actionId": "act_send_w3_1" },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_1", "actionId": "act_send_w3_1_dup" },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "",
+              "action_id": "act_send_w3_1",
+              "outcome": "accepted",
+              "message_id": "msg_empty_req"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_1",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Ship build 42",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_1",
+              "last_action": { "action_id": "act_send_w3_1", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_unrelated",
+              "action_id": "act_send_w3_1",
+              "outcome": "accepted",
+              "message_id": "msg_unrelated"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": ["check_status", "dismiss"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_1",
+              "action_id": "act_send_w3_1",
+              "outcome": "accepted",
+              "message_id": "msg_w3_1"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "accepted",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "card_container",
+            "focus_forbidden": ["mic_button"]
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_1",
+              "action_id": "act_send_w3_1",
+              "outcome": "accepted",
+              "message_id": "msg_w3_1"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_1",
+            "draft_state": "accepted",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status", "dismiss"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w3_send_reversed_receipts_two_cards_settle_independently",
+      "slice": "W3",
+      "designer_rows": ["B1"],
+      "description": "Two concurrent sends receiving reversed receipts settle strictly by their own action_id and request_id pair; cross-paired receipts are ignored.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_a",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Alpha",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_a",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_a",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_a", "actionId": "act_send_a" },
+          "expect": {
+            "draft_id": "dr_w3_a",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_a",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Alpha",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_a",
+              "last_action": { "action_id": "act_send_a", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_a",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_b",
+              "revision": 1,
+              "seq": 3,
+              "state": "draft",
+              "recipient_label": "Release",
+              "project_label": "Atlas",
+              "body": "Beta",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_b",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_b",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_b", "actionId": "act_send_b" },
+          "expect": {
+            "draft_id": "dr_w3_b",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 2,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_b",
+              "revision": 1,
+              "seq": 4,
+              "state": "sending",
+              "recipient_label": "Release",
+              "project_label": "Atlas",
+              "body": "Beta",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_b",
+              "last_action": { "action_id": "act_send_b", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_b",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 2,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_b",
+              "action_id": "act_send_a",
+              "outcome": "accepted",
+              "message_id": "msg_cross_pair"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_a",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 2,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_b",
+              "action_id": "act_send_b",
+              "outcome": "accepted",
+              "message_id": "msg_w3_b"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_b",
+            "draft_state": "accepted",
+            "pending_count": 0,
+            "active_timers": 1,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_a",
+              "action_id": "act_send_a",
+              "outcome": "accepted",
+              "message_id": "msg_w3_a"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_a",
+            "draft_state": "accepted",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 2,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w3_send_stale_revision_and_rejected_cancel_preserves_pending_send",
+      "slice": "W3",
+      "designer_rows": ["B1"],
+      "description": "Stale revision rejection settles only its own action_id with zero dispatches; a rejected cancel during sending clears only the cancel action and preserves the pending send and its timer.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_3",
+              "revision": 2,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Rev 2 body",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_3_r2",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_3",
+              "revision": 2,
+              "seq": 2,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Rev 2 body",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_3_r2",
+              "request_id": "",
+              "last_action": {
+                "action_id": "act_stale_r1",
+                "outcome": "rejected",
+                "code": "stale_revision"
+              }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_3", "actionId": "act_send_w3_3" },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_3",
+              "revision": 2,
+              "seq": 3,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Rev 2 body",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_3",
+              "last_action": { "action_id": "act_send_w3_3", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.cancel", "draftId": "dr_w3_3", "actionId": "act_cancel_w3_3" },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "sending",
+            "pending_count": 2,
+            "active_timers": 2,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_3",
+              "revision": 2,
+              "seq": 4,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Rev 2 body",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_3",
+              "last_action": {
+                "action_id": "act_cancel_w3_3",
+                "outcome": "rejected",
+                "code": "already_sending"
+              }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w3_3",
+              "action_id": "act_send_w3_3",
+              "outcome": "accepted",
+              "message_id": "msg_w3_3"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_3",
+            "draft_state": "accepted",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w3_disconnect_after_send_preserves_snapshot_no_replay",
+      "slice": "W3",
+      "designer_rows": ["B2"],
+      "description": "Disconnect after Send transitions to delivery_unconfirmed, preserves the display snapshot in memory, never replays Send, and leaves Check status read-only.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_4",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Check staging",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_4",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_4",
+            "draft_state": "draft",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_4", "actionId": "act_send_w3_4" },
+          "expect": {
+            "draft_id": "dr_w3_4",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_4",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Check staging",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w3_4",
+              "last_action": { "action_id": "act_send_w3_4", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_4",
+            "draft_state": "sending",
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "transport.close" },
+          "expect": {
+            "draft_id": "dr_w3_4",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Check staging",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": {
+              "wire_sent": [],
+              "timers_armed": 0,
+              "timers_cleared": 1,
+              "auto_retry": false
+            },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.session_ready",
+            "msg": { "v": 1, "type": "session.ready", "epoch": 2, "draft": true }
+          },
+          "expect": {
+            "draft_id": "dr_w3_4",
+            "draft_state": "delivery_unconfirmed",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Check staging",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": {
+              "wire_sent": [],
+              "timers_armed": 0,
+              "timers_cleared": 0,
+              "auto_retry": false
+            },
+            "ui_controls": {
+              "enabled": ["check_status", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w3_disconnect_before_send_invalidates_draft",
+      "slice": "W3",
+      "designer_rows": ["B2"],
+      "description": "Disconnect before Send invalidates the draft to unavailable and blocks any subsequent Send.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_send_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w3_5",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Unsent draft",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w3_5",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w3_5",
+            "draft_state": "draft",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "transport.close" },
+          "expect": {
+            "draft_id": "dr_w3_5",
+            "draft_state": "unavailable",
+            "token_present": false,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w3_5", "actionId": "act_send_w3_5" },
+          "expect": {
+            "draft_id": "dr_w3_5",
+            "draft_state": "unavailable",
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w4_composer_open_blank_no_preselect_and_submit_accepted",
+      "slice": "W4",
+      "designer_rows": ["C1"],
+      "description": "Content-free composer offer opens a blank composer with zero preselection and zero invented text; explicit selection and message submit via compose action and settle on accepted.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_offer_w4_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "composer",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "reason_category": "evidence_unavailable",
+              "actions": ["compose", "dismiss"],
+              "token": "",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_offer_w4_1",
+            "draft_state": "composer",
+            "recipient_label": "",
+            "project_label": "",
+            "body": "",
+            "token_present": false,
+            "composer_phase": "closed",
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["compose", "dismiss"],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": { "kind": "user.composer_open", "offerDraftId": "dr_offer_w4_1" },
+          "expect": {
+            "composer_phase": "open",
+            "selected_agent_id": "",
+            "body": "",
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_recipient_picker", "composer_body", "composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_w4_1",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Check deploy logs",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas",
+            "offerDraftId": "dr_offer_w4_1"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Check deploy logs",
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_w4_1",
+              "action_id": "act_comp_w4_1",
+              "outcome": "accepted",
+              "message_id": "msg_comp_w4_1"
+            }
+          },
+          "expect": {
+            "composer_phase": "closed",
+            "active_timers": 0,
+            "user_composed_sends": 1,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["composer_send", "check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w4_composer_submit_denied_unavailable_and_rate_limited",
+      "slice": "W4",
+      "designer_rows": ["C1"],
+      "description": "Composer revalidates on submit: denied outcomes (unavailable and rate_limited) return to open state with zero dispatches and zero user_composed_sends.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "selected_agent_id": "",
+            "body": "",
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_recipient_picker", "composer_body", "composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_w4_2a",
+            "agentId": "22222222-2222-2222-2222-222222222222",
+            "body": "Revoked target",
+            "recipientLabel": "OldAgent",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_w4_2a",
+              "action_id": "act_comp_w4_2a",
+              "outcome": "denied",
+              "reason": "unavailable"
+            }
+          },
+          "expect": {
+            "composer_phase": "open",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [
+                "composer_recipient_picker",
+                "composer_body",
+                "composer_send",
+                "composer_cancel"
+              ],
+              "disabled": [],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_w4_2b",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Rate limited check",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_w4_2b",
+              "action_id": "act_comp_w4_2b",
+              "outcome": "denied",
+              "reason": "rate_limited"
+            }
+          },
+          "expect": {
+            "composer_phase": "open",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [
+                "composer_recipient_picker",
+                "composer_body",
+                "composer_send",
+                "composer_cancel"
+              ],
+              "disabled": [],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w4_composer_result_unknown_no_synthetic_check_status_no_auto_retry",
+      "slice": "W4",
+      "designer_rows": ["C2"],
+      "description": "Unknown compose outcome performs no automatic retry, never synthesizes a draft ID for Check status, and offers only the conversation link and Dismiss.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "selected_agent_id": "",
+            "body": "",
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_recipient_picker", "composer_body", "composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_w4_3",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Uncertain compose",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_w4_3",
+              "action_id": "act_comp_w4_3",
+              "outcome": "unknown",
+              "reason": "delivery unconfirmed"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "notice": "Delivery unconfirmed.",
+            "notice_forbidden_substrings": ["automatically"],
+            "effects": {
+              "wire_sent": [],
+              "timers_armed": 0,
+              "timers_cleared": 1,
+              "auto_retry": false
+            },
+            "ui_controls": {
+              "enabled": ["open_conversation", "dismiss"],
+              "disabled": [],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.composer_cancel" },
+          "expect": {
+            "composer_phase": "closed",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["check_status", "composer_send"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w4_composer_stop_waiting_truthful_late_accepted",
+      "slice": "W4",
+      "designer_rows": ["C2"],
+      "description": "Canceling while compose is submitting stops waiting truthfully without pretending the Hub canceled it; a late accepted receipt still accounts for the dispatch.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "none"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_recipient_picker", "composer_body", "composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": false
+            },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_w4_4",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Late settle test",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["composer_cancel"],
+              "disabled": ["composer_send"],
+              "absent": ["check_status"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.composer_cancel" },
+          "expect": {
+            "composer_phase": "closed",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "notice": "Stopped waiting. The message may still be sent.",
+            "effects": {
+              "wire_sent": [],
+              "timers_armed": 0,
+              "timers_cleared": 1,
+              "auto_retry": false
+            },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["check_status", "composer_send"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_w4_4",
+              "action_id": "act_comp_w4_4",
+              "outcome": "accepted",
+              "message_id": "msg_comp_w4_4"
+            }
+          },
+          "expect": {
+            "composer_phase": "closed",
+            "active_timers": 0,
+            "user_composed_sends": 1,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["check_status", "composer_send"],
+              "spinner_active": false
+            },
+            "focus_target": "none"
+          }
+        }
+      ]
+    }
+  ],
+  "edit": [
+    {
+      "id": "w5_edit_body_only_discard_vs_cancel_and_save_new_revision_no_send",
+      "slice": "W5",
+      "designer_rows": ["D1"],
+      "description": "Edit modifies body only; Discard changes is local-only and distinct from Cancel draft; Save changes creates revision 2 and a new token without sending; a separate Send is required.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "draft_edit_button"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Original body",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_1_r1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 1,
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Original body",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.edit_open", "draftId": "dr_w5_1" },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 1,
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["save_changes", "discard_changes", "cancel"],
+              "disabled": [],
+              "absent": ["send", "recipient_picker"],
+              "spinner_active": false
+            },
+            "focus_target": "edit_body"
+          }
+        },
+        {
+          "event": { "kind": "user.edit_discard", "draftId": "dr_w5_1" },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 1,
+            "body": "Original body",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "draft_edit_button"
+          }
+        },
+        {
+          "event": { "kind": "user.edit_open", "draftId": "dr_w5_1" },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["save_changes", "discard_changes", "cancel"],
+              "disabled": [],
+              "absent": ["send", "recipient_picker"],
+              "spinner_active": false
+            },
+            "focus_target": "edit_body"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.edit",
+            "draftId": "dr_w5_1",
+            "body": "Updated body",
+            "actionId": "act_edit_w5_1"
+          },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["edit"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["cancel", "discard_changes"],
+              "disabled": ["save_changes"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_1",
+              "revision": 2,
+              "seq": 2,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Updated body",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_1_r2",
+              "request_id": "",
+              "last_action": { "action_id": "act_edit_w5_1", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "draft",
+            "revision": 2,
+            "recipient_label": "Build",
+            "project_label": "Atlas",
+            "body": "Updated body",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "draft_send_button"
+          }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_w5_1", "actionId": "act_send_w5_1" },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "sending",
+            "revision": 2,
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["send"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_1",
+              "revision": 2,
+              "seq": 3,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Updated body",
+              "actions": [],
+              "token": "",
+              "request_id": "req_w5_1",
+              "last_action": { "action_id": "act_send_w5_1", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "sending",
+            "revision": 2,
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w5_1",
+              "action_id": "act_send_w5_1",
+              "outcome": "accepted",
+              "message_id": "msg_w5_1"
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_1",
+            "draft_state": "accepted",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "card_container",
+            "focus_forbidden": ["mic_button"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "w5_edit_pending_cancel_wins_never_resurrected_by_late_edit",
+      "slice": "W5",
+      "designer_rows": ["D2"],
+      "regression_guards": ["rev4-R1"],
+      "description": "Cancel remains reachable while edit is pending with Send suppressed immediately; when Cancel wins at rev 1, a late edit acknowledgment never resurrects the canceled draft.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "edit_body"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_2",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Initial text",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_2_r1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.edit_open", "draftId": "dr_w5_2" },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["save_changes", "discard_changes", "cancel"],
+              "disabled": [],
+              "absent": ["send"],
+              "spinner_active": false
+            },
+            "focus_target": "edit_body"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.edit",
+            "draftId": "dr_w5_2",
+            "body": "Pending edit text",
+            "actionId": "act_edit_w5_2"
+          },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["edit"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["cancel", "discard_changes"],
+              "disabled": ["save_changes"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.cancel", "draftId": "dr_w5_2", "actionId": "act_cancel_w5_2" },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 2,
+            "active_timers": 2,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["discard_changes"],
+              "disabled": ["save_changes", "cancel"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_2",
+              "revision": 1,
+              "seq": 2,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Initial text",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "user",
+              "last_action": { "action_id": "act_cancel_w5_2", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "canceled",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "dispatches": 0,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 2 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "card_container",
+            "focus_forbidden": ["mic_button"]
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_2",
+              "revision": 2,
+              "seq": 3,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Pending edit text",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_2_r2_late",
+              "request_id": "",
+              "last_action": { "action_id": "act_edit_w5_2", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_2",
+            "draft_state": "canceled",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel", "save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w5_edit_pending_edit_wins_stale_cancel_rejected_and_escape_safe",
+      "slice": "W5",
+      "designer_rows": ["D2"],
+      "regression_guards": ["rev4-R1"],
+      "description": "Opposite edit/cancel order: Escape during pending edit suppresses Send and keeps Cancel reachable; when Edit wins at rev 2, rev-1 Cancel and stale rev-1 token are rejected with stale_revision, and fresh Cancel at rev 2 succeeds.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_1",
+        "composer_phase": "closed",
+        "focus_target": "edit_body"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_3",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Before edit",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_3_r1",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.edit_open", "draftId": "dr_w5_3" },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 0,
+            "active_timers": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["save_changes", "discard_changes", "cancel"],
+              "disabled": [],
+              "absent": ["send"],
+              "spinner_active": false
+            },
+            "focus_target": "edit_body"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.edit",
+            "draftId": "dr_w5_3",
+            "body": "After edit",
+            "actionId": "act_edit_w5_3"
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["edit"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["cancel", "discard_changes"],
+              "disabled": ["save_changes"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.escape", "draftId": "dr_w5_3" },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 1,
+            "active_timers": 1,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["cancel", "discard_changes"],
+              "disabled": ["save_changes"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.cancel",
+            "draftId": "dr_w5_3",
+            "actionId": "act_cancel_w5_3_r1"
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 1,
+            "pending_count": 2,
+            "active_timers": 2,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["discard_changes"],
+              "disabled": ["save_changes", "cancel"],
+              "absent": ["send"],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_3",
+              "revision": 2,
+              "seq": 2,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "After edit",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_3_r2",
+              "request_id": "",
+              "last_action": { "action_id": "act_edit_w5_3", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "body": "After edit",
+            "token_present": true,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 2 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": ["save_changes", "discard_changes"],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_3",
+              "revision": 2,
+              "seq": 3,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "After edit",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_3_r2",
+              "request_id": "",
+              "last_action": {
+                "action_id": "act_cancel_w5_3_r1",
+                "outcome": "rejected",
+                "code": "stale_revision"
+              }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_3",
+              "revision": 2,
+              "seq": 4,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "After edit",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_w5_3_r2",
+              "request_id": "",
+              "last_action": {
+                "action_id": "act_stale_token_send",
+                "outcome": "rejected",
+                "code": "stale_revision"
+              }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": ["send", "edit", "cancel"],
+              "disabled": [],
+              "absent": [],
+              "spinner_active": false
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.cancel",
+            "draftId": "dr_w5_3",
+            "actionId": "act_cancel_w5_3_r2"
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "draft",
+            "revision": 2,
+            "pending_count": 1,
+            "active_timers": 1,
+            "effects": { "wire_sent": ["cancel"], "timers_armed": 1, "timers_cleared": 0 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": ["send", "edit", "cancel"],
+              "absent": [],
+              "spinner_active": true
+            },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w5_3",
+              "revision": 2,
+              "seq": 5,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "After edit",
+              "actions": [],
+              "token": "",
+              "request_id": "",
+              "cancel_reason": "user",
+              "last_action": { "action_id": "act_cancel_w5_3_r2", "outcome": "ok" }
+            }
+          },
+          "expect": {
+            "draft_id": "dr_w5_3",
+            "draft_state": "canceled",
+            "revision": 2,
+            "pending_count": 0,
+            "active_timers": 0,
+            "cancellations": 1,
+            "dispatches": 0,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1 },
+            "ui_controls": {
+              "enabled": [],
+              "disabled": [],
+              "absent": ["send", "edit", "cancel"],
+              "spinner_active": false
+            },
+            "focus_target": "card_container",
+            "focus_forbidden": ["mic_button"]
+          }
+        }
+      ]
+    }
+  ]
+}
