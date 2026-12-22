@@ -116,8 +116,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "clear_grounded_send_token_match_verbatim",
@@ -128,8 +128,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "number_word_to_digit_downgraded_to_draft",
@@ -152,8 +152,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "contraction_to_not_downgraded_to_draft",
@@ -176,8 +176,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "clear_grounded_send_two_paired_clauses_matching",
@@ -188,8 +188,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "clear_grounded_send_project_before_verb",
@@ -200,8 +200,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "clear_grounded_send_hyphenated_slug_spoken_as_words",
@@ -220,8 +220,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 
 		// --- Bidirectional relationship-preserving negative controls (binding rulings & §3.2) ---
@@ -558,8 +558,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "multi_outcome_unpunctuated_no_second_subject_stays_uncertain",
@@ -582,8 +582,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 
 		// --- Recipient inside quoted / reported speech ---
@@ -1063,8 +1063,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "interior_quotes_in_body_preserved_exact_send",
@@ -1075,8 +1075,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "interior_quotes_in_body_truncated_quote_ask_body",
@@ -1423,7 +1423,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonMaterialMismatch,
 		},
 		{
-			name: "tail_recipient_preserved_question_mark_verbatim_send",
+			name: "tail_recipient_unquoted_question_mark_rejected",
 			in: Input{
 				Evidence:  finalEvidence("Send is the build green? to Build"),
 				Call:      ProposedCall{TargetHint: "build", Body: "is the build green?"},
@@ -1431,8 +1431,130 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+
+		// --- Invalid UTF-8 / U+FFFD, spoken other-project conflict, and terminal '?' ---
+		{
+			name: "invalid_utf8_evidence_vs_replacement_char_fails_closed",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build \x800"),
+				Call:      ProposedCall{TargetHint: "build", Body: "\uFFFD0"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "invalid_utf8_different_bytes_fails_closed",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build \x800"),
+				Call:      ProposedCall{TargetHint: "build", Body: "\x810"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "invalid_utf8_body_fails_closed",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build hello"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello \x80"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "replacement_char_in_evidence_fails_closed",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build hello \uFFFD"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello \uFFFD"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "spoken_other_project_in_red_body_echoes_phrase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Red to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "in Red to deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "spoken_other_project_on_red_project_body_echoes_phrase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build on Red project to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "on Red project to deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "spoken_other_project_from_red_body_omits_phrase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build from Red to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "terminal_question_polite_prefix_not_send_intent",
+			in: Input{
+				Evidence:  finalEvidence("Can you tell Build to deploy?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy?"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "terminal_question_imperative_not_send_intent",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build ship it?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "ship it?"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "terminal_question_body_without_question_mark_not_send_intent",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build ship it?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "ship it"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
 		},
 
 		// --- Negated, modal, and interrogative send-intent frames ---
@@ -1797,8 +1919,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "acronym_case_US_vs_us_never_send",
@@ -1853,8 +1975,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "identifier_mismatch_v2_1_vs_v2_2",
@@ -1957,6 +2079,9 @@ func TestDecide_Corpus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Decide(tc.in)
+			if tc.in.Origin == OriginSpeech && got.Kind == VerdictSend {
+				t.Fatalf("Decide() returned VerdictSend for OriginSpeech (Send path must be disabled): %+v", got)
+			}
 			if got.Kind != tc.wantKind {
 				t.Errorf("Decide().Kind = %q (reason=%q), want %q (reason=%q)", got.Kind, got.Reason, tc.wantKind, tc.wantReason)
 			}
@@ -1989,8 +2114,8 @@ func TestDecide_PairedAB(t *testing.T) {
 		Directory: dir,
 		Origin:    OriginSpeech,
 	})
-	if verdictA.Kind != VerdictSend {
-		t.Fatalf("Paired A verdict = %+v, want Send", verdictA)
+	if verdictA.Kind != VerdictDraft || verdictA.Reason != ReasonVerbatimMatch {
+		t.Fatalf("Paired A verdict = %+v, want Draft/verbatim_match", verdictA)
 	}
 
 	for _, tc := range []struct {
@@ -2119,7 +2244,7 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		// Control: exact body must Send.
+		// Control: exact body must produce Draft/verbatim_match (never Send).
 		exactV := Decide(Input{
 			Evidence:  finalEvidence(tc.evidence),
 			Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: tc.exactBody},
@@ -2127,11 +2252,11 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 			Directory: dir,
 			Origin:    OriginSpeech,
 		})
-		if exactV.Kind != VerdictSend {
-			t.Fatalf("control exact body %q -> %+v, want Send", tc.exactBody, exactV)
+		if exactV.Kind != VerdictDraft || exactV.Reason != ReasonVerbatimMatch {
+			t.Fatalf("control exact body %q -> %+v, want Draft/verbatim_match", tc.exactBody, exactV)
 		}
 
-		// Property: every non-verbatim mutation must NEVER Send.
+		// Property: every non-verbatim mutation must NEVER Send and NEVER claim ReasonVerbatimMatch.
 		for _, mut := range tc.mutated {
 			v := Decide(Input{
 				Evidence:  finalEvidence(tc.evidence),
@@ -2140,8 +2265,8 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			})
-			if v.Kind == VerdictSend {
-				t.Errorf("non-verbatim mutation auto-approved as Send: evidence=%q mutatedBody=%q verdict=%+v", tc.evidence, mut, v)
+			if v.Kind == VerdictSend || v.Reason == ReasonVerbatimMatch {
+				t.Errorf("non-verbatim mutation returned Send or verbatim_match: evidence=%q mutatedBody=%q verdict=%+v", tc.evidence, mut, v)
 			}
 		}
 	}
@@ -2168,11 +2293,11 @@ func TestDecide_ConcurrentRaceClean(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				if v := Decide(inLead); v.Kind != VerdictSend {
-					t.Errorf("concurrent Decide(inLead) = %+v, want Send", v)
+				if v := Decide(inLead); v.Kind != VerdictDraft || v.Reason != ReasonVerbatimMatch {
+					t.Errorf("concurrent Decide(inLead) = %+v, want Draft/verbatim_match", v)
 				}
-				if v := Decide(inTail); v.Kind == VerdictSend {
-					t.Errorf("concurrent Decide(inTail) = %+v, must not Send", v)
+				if v := Decide(inTail); v.Kind == VerdictSend || v.Kind == VerdictDraft {
+					t.Errorf("concurrent Decide(inTail) = %+v, must not Send or Draft", v)
 				}
 			}
 		}()

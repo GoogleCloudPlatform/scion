@@ -167,7 +167,10 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 	isBareSend := len(verb) == 1 && verb[0] == "send"
 
 	// 3. Try LeadForm: Addressee [ProjectPhrase] [Connector] Body.
-	if addrEnd, addrProjMatched, ok := matchAddresseeAndProjectWS(ws, verbEnd, resolved, projVariants, directory, false); ok {
+	if addrEnd, addrProjMatched, otherProjConflict, ok := matchAddresseeAndProjectWS(ws, verbEnd, resolved, projVariants, directory, false); ok {
+		if otherProjConflict {
+			return parsedGrammar{}, grammarFailRecipientMismatch
+		}
 		projectMatched := prefixProjectMatched || addrProjMatched
 		if strings.TrimSpace(projectHint) != "" && !projectMatched {
 			return parsedGrammar{}, grammarFailRecipientNotGrounded
@@ -208,9 +211,12 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 			if !wok || w != "to" {
 				continue
 			}
-			addrEnd, tailProjMatched, aok := matchAddresseeAndProjectWS(ws, i+1, resolved, projVariants, directory, true)
+			addrEnd, tailProjMatched, otherProjConflict, aok := matchAddresseeAndProjectWS(ws, i+1, resolved, projVariants, directory, true)
 			if !aok {
 				continue
+			}
+			if otherProjConflict {
+				return parsedGrammar{}, grammarFailRecipientMismatch
 			}
 			if addrEnd != len(ws) {
 				// Trailing tokens after "to <recipient> [in <project>]" are rejected.
@@ -341,7 +347,7 @@ func matchAddresseeAndProjectWS(
 	projVariants [][]string,
 	directory []DirectoryEntry,
 	allowTerminal bool,
-) (end int, projectMatched bool, ok bool) {
+) (end int, projectMatched bool, otherProjectConflict bool, ok bool) {
 	p := pos
 	for p < len(ws) {
 		w, wok := frameWord(ws[p].text, false)
@@ -362,7 +368,7 @@ func matchAddresseeAndProjectWS(
 		}
 	}
 	if matchedEnd < 0 {
-		return pos, false, false
+		return pos, false, false, false
 	}
 
 	// Reject shorter prefix match if a longer Allowed directory agent matches
@@ -374,7 +380,7 @@ func matchAddresseeAndProjectWS(
 		for _, dv := range targetWSVariants(d.DisplayName, d.Slug, d.AgentID) {
 			if len(dv) > matchedLen {
 				if _, dok := matchTargetVariantWS(ws, p, dv, true, allowTerminal); dok {
-					return pos, false, false
+					return pos, false, false, false
 				}
 			}
 		}
@@ -401,8 +407,23 @@ func matchAddresseeAndProjectWS(
 	if next, pok := matchProjectPhraseWS(ws, cur, projVariants, true, allowTerminal); pok {
 		cur = next
 		projectMatched = true
+	} else if otherDirectoryProjectAtWS(ws, cur, directory, resolved.ProjectID, allowTerminal) {
+		return pos, false, true, true
 	}
-	return cur, projectMatched, true
+	return cur, projectMatched, false, true
+}
+
+func otherDirectoryProjectAtWS(ws []wsToken, pos int, directory []DirectoryEntry, resolvedProjectID string, allowTerminal bool) bool {
+	for _, d := range directory {
+		if d.ProjectID == resolvedProjectID {
+			continue
+		}
+		otherProjVariants := projectNameVariants(d.ProjectName, d.ProjectID, "")
+		if _, ok := matchProjectPhraseWS(ws, pos, otherProjVariants, true, allowTerminal); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func matchProjectPhraseWS(ws []wsToken, pos int, projVariants [][]string, allowTrailingSep, allowTerminal bool) (int, bool) {
@@ -488,8 +509,8 @@ func validateGrammarBody(bodyRaw string, projectMatched bool, resolved ResolvedT
 		}, grammarOK
 	}
 
-	// Unquoted body: reject any second sentence (';' or internal '.', '!', '?').
-	if hasInternalSentenceBreak(bodyRaw) {
+	// Unquoted body: reject any '?' outside quotes or second sentence (';' or internal '.', '!').
+	if strings.Contains(bodyRaw, "?") || hasInternalSentenceBreak(bodyRaw) {
 		if hasSecondRecipientSentence(bodyRaw, directory, resolved.AgentID) {
 			return parsedGrammar{}, grammarFailMultiRecipient
 		}

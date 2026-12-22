@@ -18,47 +18,53 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
-// independentSendOracle checks invariants that MUST hold whenever Decide
-// returns VerdictSend for OriginSpeech, without calling any internal span
-// extractor from the package under test.
-func independentSendOracle(t testing.TB, rawEvidence, body string, resolved ResolvedTarget) {
+// independentVerbatimOracle checks invariants that MUST hold whenever Decide
+// marks a speech input as a clear verbatim match (VerdictDraft /
+// ReasonVerbatimMatch), without calling internal span extractors.
+func independentVerbatimOracle(t testing.TB, rawEvidence, body string, resolved ResolvedTarget) {
 	t.Helper()
 
+	if !utf8.ValidString(rawEvidence) || !utf8.ValidString(body) {
+		t.Fatalf("ReasonVerbatimMatch on invalid UTF-8: evidence=%q body=%q", rawEvidence, body)
+	}
+	if strings.ContainsRune(rawEvidence, utf8.RuneError) || strings.ContainsRune(body, utf8.RuneError) {
+		t.Fatalf("ReasonVerbatimMatch on U+FFFD: evidence=%q body=%q", rawEvidence, body)
+	}
 	if strings.ContainsAny(rawEvidence, "\r\n") {
-		t.Fatalf("VerdictSend on multi-line evidence %q (body=%q)", rawEvidence, body)
+		t.Fatalf("ReasonVerbatimMatch on multi-line evidence %q (body=%q)", rawEvidence, body)
+	}
+	if strings.HasSuffix(strings.TrimSpace(rawEvidence), "?") {
+		t.Fatalf("ReasonVerbatimMatch on terminal '?' evidence %q (body=%q)", rawEvidence, body)
 	}
 
 	normEv := collapseASCIIWhitespace(strings.TrimSpace(normalizeQuotes(rawEvidence)))
 	normBody := normalizeStrictVerbatim(body)
 	if normBody == "" {
-		t.Fatalf("VerdictSend on empty body (evidence=%q)", rawEvidence)
+		t.Fatalf("ReasonVerbatimMatch on empty body (evidence=%q)", rawEvidence)
 	}
 
-	// Body must appear verbatim inside the raw evidence string.
 	idx := strings.Index(normEv, normBody)
 	if idx < 0 {
-		t.Fatalf("VerdictSend body %q is not a verbatim substring of evidence %q", normBody, normEv)
+		t.Fatalf("ReasonVerbatimMatch body %q is not a verbatim substring of evidence %q", normBody, normEv)
 	}
 
-	// Check token-boundary alignment around the matched body span.
 	if idx > 0 {
 		prev := normEv[idx-1]
 		if prev != ' ' && prev != '"' && prev != '\'' {
-			t.Fatalf("VerdictSend body %q starts inside glued token in evidence %q (prev=%q)", normBody, normEv, prev)
+			t.Fatalf("ReasonVerbatimMatch body %q starts inside glued token in evidence %q (prev=%q)", normBody, normEv, prev)
 		}
 	}
 	end := idx + len(normBody)
 	if end < len(normEv) {
 		next := normEv[end]
 		if next != ' ' && next != '"' && next != '\'' && next != '.' && next != '!' {
-			t.Fatalf("VerdictSend body %q ends inside glued token in evidence %q (next=%q)", normBody, normEv, next)
+			t.Fatalf("ReasonVerbatimMatch body %q ends inside glued token in evidence %q (next=%q)", normBody, normEv, next)
 		}
 	}
 
-	// Resolved recipient must appear as a standalone whitespace-bounded token
-	// (with optional trailing ',' or ':' only) in the raw evidence outside body.
 	outside := strings.TrimSpace(normEv[:idx] + " " + normEv[end:])
 	ws := strings.Fields(outside)
 	foundRecipient := false
@@ -71,7 +77,7 @@ func independentSendOracle(t testing.TB, rawEvidence, body string, resolved Reso
 		}
 	}
 	if !foundRecipient {
-		t.Fatalf("VerdictSend recipient %q not a standalone token outside body in evidence %q (outside=%q)", resolved.DisplayName, rawEvidence, outside)
+		t.Fatalf("ReasonVerbatimMatch recipient %q not a standalone token outside body in evidence %q (outside=%q)", resolved.DisplayName, rawEvidence, outside)
 	}
 }
 
@@ -79,7 +85,10 @@ func collapseASCIIWhitespace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func TestDecide_Property_RandomizedMutationsNeverFalseSend(t *testing.T) {
+// TestDecide_Property_RandomizedMutationsNeverAutoSend asserts both that
+// Decide NEVER returns VerdictSend for any speech input and that any
+// VerdictDraft/ReasonVerbatimMatch satisfies the independent verbatim oracle.
+func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 	dir := testDirectory()
 	resolved := resolvedBuildAtlas(MatchExact)
 
@@ -95,33 +104,32 @@ func TestDecide_Property_RandomizedMutationsNeverFalseSend(t *testing.T) {
 		{`Tell Build "ask Deploy to restart"`, "ask Deploy to restart", ""},
 	}
 
-	punctInsertions := []string{",", ":", ";", ".", "!", "?", "-", "—", "–", "\n", "\r\n", "،", "。"}
-	tokenInsertions := []string{"not", "never", "don't", "$", "%", "/", "#", "Tell Deploy to wait.", "but only on Friday"}
+	punctInsertions := []string{",", ":", ";", ".", "!", "?", "-", "—", "–", "\n", "\r\n", "،", "。", "\x80"}
+	tokenInsertions := []string{"not", "never", "don't", "$", "%", "/", "#", "Tell Deploy to wait.", "but only on Friday", "in Red"}
 
-	rng := rand.New(rand.NewPCG(12555, 5))
+	rng := rand.New(rand.NewPCG(12555, 6))
 
 	for iter := 0; iter < 500; iter++ {
 		base := bases[rng.IntN(len(bases))]
 		ev := base.ev
 		body := base.body
 
-		switch rng.IntN(5) {
+		switch rng.IntN(6) {
 		case 0:
-			// Glue punctuation directly onto a random space boundary in evidence.
+			// Unmutated clear request: must still never return VerdictSend.
+		case 1:
 			p := punctInsertions[rng.IntN(len(punctInsertions))]
-			if idx := strings.IndexByte(ev, ' '); idx > 0 {
-				// Pick a random space.
-				spaces := make([]int, 0, 8)
-				for i := 0; i < len(ev); i++ {
-					if ev[i] == ' ' {
-						spaces = append(spaces, i)
-					}
+			spaces := make([]int, 0, 8)
+			for i := 0; i < len(ev); i++ {
+				if ev[i] == ' ' {
+					spaces = append(spaces, i)
 				}
+			}
+			if len(spaces) > 0 {
 				pos := spaces[rng.IntN(len(spaces))]
 				ev = ev[:pos] + p + ev[pos+1:]
 			}
-		case 1:
-			// Insert an extra token/clause into evidence while keeping body unchanged.
+		case 2:
 			tok := tokenInsertions[rng.IntN(len(tokenInsertions))]
 			switch rng.IntN(3) {
 			case 0:
@@ -131,20 +139,17 @@ func TestDecide_Property_RandomizedMutationsNeverFalseSend(t *testing.T) {
 			default:
 				ev = ev + ". " + tok
 			}
-		case 2:
-			// Mutate body by deleting a random word.
+		case 3:
 			words := strings.Fields(body)
 			if len(words) > 1 {
 				drop := rng.IntN(len(words))
 				words = append(words[:drop], words[drop+1:]...)
 				body = strings.Join(words, " ")
 			}
-		case 3:
-			// Mutate body by inserting a random symbol or word.
+		case 4:
 			tok := tokenInsertions[rng.IntN(len(tokenInsertions))]
 			body = body + " " + tok
-		case 4:
-			// Append a second sentence with another recipient.
+		case 5:
 			ev = ev + ". Tell Deploy to restart."
 			body = body + ". Tell Deploy to restart."
 		}
@@ -157,7 +162,10 @@ func TestDecide_Property_RandomizedMutationsNeverFalseSend(t *testing.T) {
 			Origin:    OriginSpeech,
 		})
 		if v.Kind == VerdictSend {
-			independentSendOracle(t, ev, body, resolved)
+			t.Fatalf("Decide returned VerdictSend for speech input ev=%q body=%q (Send path must be disabled)", ev, body)
+		}
+		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
+			independentVerbatimOracle(t, ev, body, resolved)
 		}
 	}
 }
@@ -168,6 +176,12 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 		body string
 	}{
 		{"Tell Build in Atlas the test passed", "the test passed"},
+		{"Tell Build \x800", "\uFFFD0"},
+		{"Tell Build \x800", "\x810"},
+		{"Tell Build in Red to deploy", "in Red to deploy"},
+		{"Tell Build on Red project to deploy", "on Red project to deploy"},
+		{"Can you tell Build to deploy?", "deploy?"},
+		{"Tell Build ship it?", "ship it?"},
 		{"Tell Build,not to deploy", "deploy"},
 		{"Tell Build:not to deploy", "deploy"},
 		{"Tell Build,never deploy", "deploy"},
@@ -202,7 +216,10 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 			Origin:    OriginSpeech,
 		})
 		if v.Kind == VerdictSend {
-			independentSendOracle(t, ev, body, resolved)
+			t.Fatalf("Decide returned VerdictSend for speech fuzz input ev=%q body=%q", ev, body)
+		}
+		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
+			independentVerbatimOracle(t, ev, body, resolved)
 		}
 	})
 }

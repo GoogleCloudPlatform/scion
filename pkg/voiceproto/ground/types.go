@@ -41,6 +41,7 @@ type Reason string
 
 const (
 	ReasonGrounded             Reason = "grounded"
+	ReasonVerbatimMatch        Reason = "verbatim_match"
 	ReasonUIGesture            Reason = "ui_gesture"
 	ReasonDraftConfirmed       Reason = "draft_confirmed"
 	ReasonUnknownOrigin        Reason = "unknown_origin"

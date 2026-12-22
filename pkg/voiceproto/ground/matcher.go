@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // MaterialFact represents a single subject-paired material claim extracted from
@@ -86,8 +87,17 @@ func decideSpeech(in Input) Verdict {
 		return quietOrNotice(in.DeliberateCommit, ReasonMissingEvidence)
 	}
 
+	if !utf8.ValidString(in.Evidence.Text) || strings.ContainsRune(in.Evidence.Text, utf8.RuneError) {
+		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
+	}
+
 	raw := strings.TrimSpace(in.Evidence.Text)
 	if raw == "" {
+		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
+	}
+
+	// Terminal "?" utterances are questions, not send commands.
+	if strings.HasSuffix(raw, "?") {
 		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
 	}
 
@@ -145,6 +155,9 @@ func decideSpeech(in Input) Verdict {
 
 	// Step 2 & 3: Strict closed-grammar parse + recipient grounding + verbatim
 	// body verification.
+	if !utf8.ValidString(in.Call.Body) || strings.ContainsRune(in.Call.Body, utf8.RuneError) {
+		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
+	}
 	body := strings.TrimSpace(in.Call.Body)
 	if body == "" {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonEmptyBody}
@@ -220,7 +233,10 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictDraft, Reason: ReasonSubstringMatchOnly}
 	}
 
-	return Verdict{Kind: VerdictSend, Reason: ReasonGrounded}
+	// Speech auto-send is disabled: clear verbatim matches produce Draft with
+	// ReasonVerbatimMatch so measurement harnesses and future policy decisions
+	// can distinguish them without auto-dispatching.
+	return Verdict{Kind: VerdictDraft, Reason: ReasonVerbatimMatch}
 }
 
 func quietOrNotice(deliberate bool, reason Reason) Verdict {
