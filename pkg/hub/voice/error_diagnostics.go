@@ -188,6 +188,7 @@ func planningDiagnosticAttrs(e *voiceproto.ProviderStageError) []any {
 		if pe.Source != "" && pe.Source.Valid() {
 			attrs = append(attrs, "timeout_source", string(pe.Source))
 		}
+		attrs = append(attrs, envelopeDiagnosticAttrs(pe)...)
 	}
 	return attrs
 }
@@ -199,4 +200,34 @@ func sanitizeInputEndReason(r voiceproto.InputEndReason) string {
 		return string(r)
 	}
 	return "unknown"
+}
+
+// envelopeDiagnosticAttrs returns closed-enum, count and boolean envelope
+// telemetry. Kinds outside the allowlist are logged as "unknown".
+func envelopeDiagnosticAttrs(pe *voiceproto.PlanPhaseError) []any {
+	d := pe.Envelope
+	if d == nil {
+		return nil
+	}
+	kind := func(k voiceproto.EnvelopeKind) string {
+		if !k.Valid() {
+			return "unknown"
+		}
+		return string(k)
+	}
+	attrs := []any{"envelope_count", d.Count}
+	if d.First != "" {
+		attrs = append(attrs, "first_envelope_kind", kind(d.First))
+	}
+	if d.Last != "" {
+		attrs = append(attrs, "last_envelope_kind", kind(d.Last))
+	}
+	if d.FirstAfterActivityEndMS != nil {
+		attrs = append(attrs, "first_envelope_ms_after_activity_end", *d.FirstAfterActivityEndMS)
+	}
+	return append(attrs,
+		"saw_model_content", d.SawModelContent,
+		"saw_interrupted", d.SawInterrupted,
+		"saw_generation_complete", d.SawGenerationComplete,
+	)
 }

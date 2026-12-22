@@ -176,10 +176,14 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
 
+	// activityEndAt is when the activityEnd local socket write returned; zero
+	// for text-only turns.
+	var activityEndAt time.Time
 	if hasAudio {
 		if err := a.sendAudioUtteranceLocked(ctx, req.AudioPCM16, req.AudioFormat); err != nil {
 			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseAudioWrite, fmt.Errorf("gemini live: send audio utterance: %w", err))
 		}
+		activityEndAt = time.Now()
 	} else {
 		userText := req.Transcript
 		if view := sanitizeActiveView(req.ActiveView); view != "" {
@@ -204,6 +208,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	var audioBuf bytes.Buffer
 	var transcriptParts []string
 
+	diag := &voiceproto.EnvelopeDiagnostics{}
 	for envelopes := 0; ; envelopes++ {
 		env, err := a.readEnvelopeLocked(ctx)
 		if err != nil {
@@ -211,8 +216,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			if envelopes > 0 {
 				phase = voiceproto.PlanPhaseLaterRead
 			}
-			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, phase, fmt.Errorf("gemini live: read plan response: %w", err))
+			tagged := a.tagPlanPhase(ctx, phase, fmt.Errorf("gemini live: read plan response: %w", err))
+			if pe, ok := tagged.(*voiceproto.PlanPhaseError); ok {
+				pe.Envelope = diag
+			}
+			return voiceproto.ProviderPlan{}, tagged
 		}
+		recordEnvelope(diag, env, activityEndAt)
 		if env.GoAway != nil {
 			a.resetConnLocked()
 			return voiceproto.ProviderPlan{}, errors.New("gemini live: server sent goAway during utterance planning")
@@ -974,4 +984,25 @@ func isCueRequest(refID, text string) bool {
 		}
 	}
 	return false
+}
+
+// recordEnvelope folds one decoded envelope into content-free diagnostics. It
+// reads only closed kinds and booleans, never provider keys, values or payloads.
+func recordEnvelope(d *voiceproto.EnvelopeDiagnostics, env serverEnvelope, activityEndAt time.Time) {
+	d.Count++
+	if d.Count == 1 {
+		d.First = env.kind
+		// A near-zero delay cannot prove the envelope arrived after the write:
+		// it may have been queued on the socket before activityEnd was sent.
+		if !activityEndAt.IsZero() {
+			ms := time.Since(activityEndAt).Milliseconds()
+			d.FirstAfterActivityEndMS = &ms
+		}
+	}
+	d.Last = env.kind
+	if sc := env.ServerContent; sc != nil {
+		d.SawModelContent = d.SawModelContent || sc.ModelTurn != nil || sc.OutputTranscription != nil
+		d.SawInterrupted = d.SawInterrupted || sc.Interrupted
+		d.SawGenerationComplete = d.SawGenerationComplete || sc.GenerationComplete
+	}
 }
