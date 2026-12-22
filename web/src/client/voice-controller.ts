@@ -106,6 +106,7 @@ import {
   type VoiceDraftRecord,
   type VoiceFeedItem,
   type VoiceFeedReplyEntry,
+  type VoicePendingDraftAction,
   type VoiceReceiptRecord,
   type VoiceReceiptWarning,
   type VoiceReplyMeta,
@@ -122,6 +123,7 @@ export type {
   VoiceDraftRecord,
   VoiceFeedItem,
   VoiceFeedReplyEntry,
+  VoicePendingDraftAction,
   VoiceReceiptWarning,
   VoiceStandaloneReplyItem,
   VoiceStandaloneTurnItem,
@@ -132,6 +134,25 @@ export interface VoiceActionCounters {
   readonly userComposedSends: number;
   readonly cancellations: number;
   readonly dispatches: number;
+}
+
+export type ComposedSendFailureCode =
+  | 'unavailable'
+  | 'rate_limited'
+  | 'delivery_unconfirmed'
+  | 'unsupported';
+
+export type ComposedSendResult =
+  | { readonly ok: true; readonly requestId: string; readonly messageId: string }
+  | { readonly ok: false; readonly code: ComposedSendFailureCode };
+
+interface PendingComposeAction {
+  readonly actionId: string;
+  readonly agentId: string;
+  readonly recipientLabel: string;
+  readonly projectLabel?: string;
+  readonly offerDraftId?: string;
+  readonly resolve: (result: ComposedSendResult) => void;
 }
 
 export type VoiceErrorKind =
@@ -411,6 +432,7 @@ export class VoiceController {
   private countedDispatchedDraftIds = new Set<string>();
   private userComposedSendsCount = 0;
   private settledActionIds = new Map<string, { outcome: string; code?: string }>();
+  private pendingComposeActions = new Map<string, PendingComposeAction>();
 
   // Capture tracking
   private captureToken = 0;
@@ -640,7 +662,6 @@ export class VoiceController {
     };
   }
 
-<<<<<<< HEAD
   /** Content-free diagnostics snapshot (tab memory only; zero side effects). */
   get diagnosticsSnapshot(): VoiceDiagnosticsSnapshot {
     return this.diagnosticsStore.snapshot();
@@ -2267,12 +2288,25 @@ export class VoiceController {
     return `act_${Date.now().toString(36)}_${this.nextActionCounter++}`;
   }
 
+  private hasPendingDraftAction(
+    draft: VoiceDraftRecord,
+    kind?: VoicePendingDraftAction['action']
+  ): boolean {
+    const entries = Object.values(draft.pendingActions);
+    if (kind === undefined) return entries.length > 0;
+    return entries.some((a) => a.action === kind);
+  }
+
   /** Sends a draft.action("send") at most once per active draft revision. */
   sendDraft(draftId: string): string | null {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return null;
     const draft = this.drafts[idx];
-    if (draft.state !== 'draft' || draft.pendingActionId || !draft.actions.includes('send')) {
+    if (
+      draft.state !== 'draft' ||
+      this.hasPendingDraftAction(draft) ||
+      !draft.actions.includes('send')
+    ) {
       return null;
     }
     const actionId = this.nextActionId();
@@ -2288,9 +2322,15 @@ export class VoiceController {
     next[idx] = {
       ...draft,
       state: 'sending',
-      pendingActionId: actionId,
-      pendingAction: 'send',
-      pendingSinceMs: Date.now(),
+      pendingActions: {
+        ...draft.pendingActions,
+        [actionId]: {
+          actionId,
+          action: 'send',
+          revision: draft.revision,
+          sentAtMs: Date.now(),
+        },
+      },
       inlineRejection: undefined,
     };
     this.drafts = next;
@@ -2305,7 +2345,11 @@ export class VoiceController {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return null;
     const draft = this.drafts[idx];
-    if (draft.state !== 'draft' || draft.pendingActionId || !draft.actions.includes('edit')) {
+    if (
+      draft.state !== 'draft' ||
+      this.hasPendingDraftAction(draft) ||
+      !draft.actions.includes('edit')
+    ) {
       return null;
     }
     const actionId = this.nextActionId();
@@ -2321,9 +2365,15 @@ export class VoiceController {
     const next = [...this.drafts];
     next[idx] = {
       ...draft,
-      pendingActionId: actionId,
-      pendingAction: 'edit',
-      pendingSinceMs: Date.now(),
+      pendingActions: {
+        ...draft.pendingActions,
+        [actionId]: {
+          actionId,
+          action: 'edit',
+          revision: draft.revision,
+          sentAtMs: Date.now(),
+        },
+      },
       inlineRejection: undefined,
     };
     this.drafts = next;
@@ -2331,14 +2381,17 @@ export class VoiceController {
     return actionId;
   }
 
-  /** Requests cancellation of an active draft. */
+  /**
+   * Requests cancellation of a draft without overwriting any other in-flight
+   * action on that draft (each action is tracked independently by action_id).
+   */
   cancelDraft(draftId: string): string | null {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return null;
     const draft = this.drafts[idx];
     if (
       (draft.state !== 'draft' && draft.state !== 'sending') ||
-      (draft.pendingAction === 'cancel' && draft.pendingActionId)
+      this.hasPendingDraftAction(draft, 'cancel')
     ) {
       return null;
     }
@@ -2354,9 +2407,15 @@ export class VoiceController {
     const next = [...this.drafts];
     next[idx] = {
       ...draft,
-      pendingActionId: actionId,
-      pendingAction: 'cancel',
-      pendingSinceMs: Date.now(),
+      pendingActions: {
+        ...draft.pendingActions,
+        [actionId]: {
+          actionId,
+          action: 'cancel',
+          revision: draft.revision,
+          sentAtMs: Date.now(),
+        },
+      },
       inlineRejection: undefined,
     };
     this.drafts = next;
@@ -2371,7 +2430,7 @@ export class VoiceController {
     const draft = this.drafts[idx];
     if (
       draft.state !== 'delivery_unconfirmed' ||
-      draft.pendingActionId ||
+      this.hasPendingDraftAction(draft, 'check_status') ||
       !draft.actions.includes('check_status')
     ) {
       return null;
@@ -2388,9 +2447,15 @@ export class VoiceController {
     const next = [...this.drafts];
     next[idx] = {
       ...draft,
-      pendingActionId: actionId,
-      pendingAction: 'check_status',
-      pendingSinceMs: Date.now(),
+      pendingActions: {
+        ...draft.pendingActions,
+        [actionId]: {
+          actionId,
+          action: 'check_status',
+          revision: draft.revision,
+          sentAtMs: Date.now(),
+        },
+      },
       inlineRejection: undefined,
     };
     this.drafts = next;
@@ -2398,7 +2463,7 @@ export class VoiceController {
     return actionId;
   }
 
-  /** Dismisses a delivery_unconfirmed draft card. */
+  /** Dismisses a delivery_unconfirmed draft or content-free composer offer card. */
   dismissDraft(draftId: string): void {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return;
@@ -2416,46 +2481,67 @@ export class VoiceController {
     next[idx] = {
       ...draft,
       dismissed: true,
-      pendingActionId: undefined,
-      pendingAction: undefined,
-      pendingSinceMs: undefined,
+      pendingActions: {},
     };
     this.drafts = next;
     this.notify();
   }
 
   /**
-   * Records a user-initiated blank-composer send that completed via
-   * POST /api/v1/delegate/messages so it appears in the interaction feed and
-   * increments user-composed send counters separately from speech drafts.
+   * Submits a user-initiated blank-composer message over the Voice session via
+   * draft.action(action="compose") so the Hub enforces live authorization, rate
+   * limits, guardedSend (origin ui_gesture), and separate user-composed counts.
    */
-  recordUserComposedSend(result: {
-    requestId: string;
-    messageId: string;
-    recipient: string;
-    project?: string;
-  }): void {
-    this.userComposedSendsCount++;
-    const now = Date.now();
-    const receipt: ToolResultMessage = {
-      v: 1,
-      type: 'tool.result',
-      epoch: Math.max(1, this.wsClient.currentEpoch),
-      request_id: result.requestId,
-      outcome: 'accepted',
-      message_id: result.messageId,
-      recipient: result.recipient,
-      ...(result.project ? { project: result.project } : {}),
-    };
-    const record: VoiceReceiptRecord = {
-      receipt,
-      receivedAtMs: now,
-      dispatchedAt: new Date(now).toISOString(),
-      orderSeq: this.feedOrderCounter++,
-    };
-    this.receiptRecords = [record, ...this.receiptRecords].slice(0, MAX_RECEIPTS);
-    this.receipts = this.receiptRecords.map((r) => r.receipt);
-    this.notify();
+  async submitComposedMessage(params: {
+    agentId: string;
+    body: string;
+    recipientLabel: string;
+    projectLabel?: string;
+    offerDraftId?: string;
+  }): Promise<ComposedSendResult> {
+    const agentId = params.agentId.trim();
+    const body = params.body.trim();
+    if (!agentId || !body) {
+      return { ok: false, code: 'unavailable' };
+    }
+
+    if (this.connectionState !== 'connected') {
+      await this.connect();
+    }
+    if (this.connectionState !== 'connected') {
+      return { ok: false, code: 'delivery_unconfirmed' };
+    }
+    if (!this.wsClient.draftGranted) {
+      return { ok: false, code: 'unsupported' };
+    }
+
+    const offer = params.offerDraftId
+      ? this.drafts.find((d) => d.draftId === params.offerDraftId)
+      : undefined;
+    const actionId = this.nextActionId();
+
+    return new Promise<ComposedSendResult>((resolve) => {
+      this.pendingComposeActions.set(actionId, {
+        actionId,
+        agentId,
+        recipientLabel: params.recipientLabel,
+        ...(params.projectLabel ? { projectLabel: params.projectLabel } : {}),
+        ...(offer ? { offerDraftId: offer.draftId } : {}),
+        resolve,
+      });
+
+      const sent = this.wsClient.sendDraftAction({
+        actionId,
+        action: 'compose',
+        agentId,
+        body,
+        ...(offer ? { draftId: offer.draftId, revision: offer.revision, token: offer.token } : {}),
+      });
+      if (!sent) {
+        this.pendingComposeActions.delete(actionId);
+        resolve({ ok: false, code: 'delivery_unconfirmed' });
+      }
+    });
   }
 
   /** Tears down controller on logout/auth-expiry or tab unload. */
@@ -2507,6 +2593,10 @@ export class VoiceController {
       this.countedDispatchedDraftIds.clear();
       this.userComposedSendsCount = 0;
       this.settledActionIds.clear();
+      for (const pending of this.pendingComposeActions.values()) {
+        pending.resolve({ ok: false, code: 'delivery_unconfirmed' });
+      }
+      this.pendingComposeActions.clear();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -2597,31 +2687,85 @@ export class VoiceController {
             outcome: msg.outcome,
             ...(msg.reason ? { code: msg.reason } : {}),
           });
-          // Settle only the draft whose exact action_id/request_id matches (never an unrelated card).
+
+          // 1. Settle a matching user-composed send strictly by action_id.
+          const pendingCompose = this.pendingComposeActions.get(msg.action_id);
+          if (pendingCompose) {
+            this.pendingComposeActions.delete(msg.action_id);
+            if (msg.outcome === 'accepted') {
+              this.userComposedSendsCount++;
+              if (pendingCompose.offerDraftId) {
+                this.drafts = this.drafts.map((d) =>
+                  d.draftId === pendingCompose.offerDraftId
+                    ? { ...d, dismissed: true, pendingActions: {} }
+                    : d
+                );
+              }
+              pendingCompose.resolve({
+                ok: true,
+                requestId: msg.request_id,
+                messageId: msg.message_id || msg.request_id,
+              });
+            } else if (msg.outcome === 'denied') {
+              pendingCompose.resolve({
+                ok: false,
+                code: msg.reason === 'rate_limited' ? 'rate_limited' : 'unavailable',
+              });
+            } else if (msg.outcome === 'unknown') {
+              pendingCompose.resolve({ ok: false, code: 'delivery_unconfirmed' });
+            } else {
+              pendingCompose.resolve({ ok: false, code: 'unavailable' });
+            }
+          }
+
+          // 2. Settle only the draft holding this exact action_id and matching request_id.
           const matchingIdx = this.drafts.findIndex(
             (d) =>
-              d.pendingActionId === msg.action_id &&
+              Object.prototype.hasOwnProperty.call(d.pendingActions, msg.action_id!) &&
               (!d.requestId || d.requestId === msg.request_id)
           );
           if (matchingIdx >= 0) {
             const draft = this.drafts[matchingIdx];
+            const settledPending = draft.pendingActions[msg.action_id];
+            const remainingPending: Record<string, VoicePendingDraftAction> = {
+              ...draft.pendingActions,
+            };
+            delete remainingPending[msg.action_id];
+
+            let nextState: VoiceDraftDisplayState = draft.state;
+            let nextActions = draft.actions;
+            let nextFailureCode = draft.failureCode;
+            let nextMessageId = draft.messageId;
+
+            if (settledPending.action === 'send') {
+              if (msg.outcome === 'accepted') {
+                nextState = 'accepted';
+                nextActions = [];
+                if (msg.message_id) nextMessageId = msg.message_id;
+                this.countedDispatchedDraftIds.add(draft.draftId);
+              } else if (msg.outcome === 'denied') {
+                nextState = 'failed';
+                nextActions = [];
+                nextFailureCode = msg.reason === 'rate_limited' ? 'rate_limited' : 'unavailable';
+              } else if (msg.outcome === 'unknown') {
+                nextState = 'delivery_unconfirmed';
+                nextActions = ['check_status', 'dismiss'];
+              } else if (msg.outcome === 'ambiguous') {
+                nextState = 'failed';
+                nextActions = [];
+                nextFailureCode = 'stale_destination';
+              }
+            }
+
             const nextDrafts = [...this.drafts];
             nextDrafts[matchingIdx] = {
               ...draft,
-              pendingActionId: undefined,
-              pendingAction: undefined,
-              pendingSinceMs: undefined,
-              ...(msg.outcome === 'accepted'
-                ? {
-                    state: 'accepted',
-                    actions: [],
-                    ...(msg.message_id ? { messageId: msg.message_id } : {}),
-                  }
-                : {}),
+              state: nextState,
+              actions: nextActions,
+              pendingActions: remainingPending,
+              ...(nextMessageId ? { messageId: nextMessageId } : {}),
+              ...(nextFailureCode ? { failureCode: nextFailureCode } : {}),
             };
-            if (msg.outcome === 'accepted') {
-              this.countedDispatchedDraftIds.add(draft.draftId);
-            }
             this.drafts = nextDrafts;
           }
         }
@@ -3392,7 +3536,6 @@ export class VoiceController {
     this.notify();
   }
 
-<<<<<<< HEAD
   private handleRecapCaptionUpdate(msg: CaptionUpdateMessage): void {
     const status = msg.recap_status;
     if (!status) return;
@@ -3486,7 +3629,10 @@ export class VoiceController {
       return;
     }
 
-    this.seenDraftIds.add(msg.draft_id);
+    // Content-free composer offer cards are not named drafts.
+    if (msg.state !== 'composer') {
+      this.seenDraftIds.add(msg.draft_id);
+    }
     if (msg.state === 'canceled') {
       this.countedCanceledDraftIds.add(msg.draft_id);
     } else if (msg.state === 'accepted') {
@@ -3500,17 +3646,20 @@ export class VoiceController {
       });
     }
 
-    // Only settle a pending action when the server snapshot matches its action_id,
-    // or advances the revision/state beyond what the pending action targeted.
-    let keepPending = false;
-    if (existing?.pendingActionId) {
-      const actionMatched = msg.last_action?.action_id === existing.pendingActionId;
-      const revisionAdvanced = msg.revision > existing.revision;
-      const stateMoved =
-        msg.state !== 'draft' &&
-        !(existing.pendingAction === 'send' && msg.state === 'sending') &&
-        !(existing.pendingAction === 'check_status' && msg.state === 'delivery_unconfirmed');
-      keepPending = !actionMatched && !revisionAdvanced && !stateMoved;
+    // Settle only the exact action_id named by last_action (or actions targeting
+    // an older superseded revision, or all actions once the draft reaches a terminal state).
+    const isTerminal =
+      msg.state === 'accepted' ||
+      msg.state === 'canceled' ||
+      msg.state === 'expired' ||
+      msg.state === 'failed';
+    const nextPending: Record<string, VoicePendingDraftAction> = {};
+    if (existing && !isTerminal) {
+      for (const [id, pending] of Object.entries(existing.pendingActions)) {
+        if (msg.last_action?.action_id === id) continue;
+        if (msg.revision > pending.revision) continue;
+        nextPending[id] = pending;
+      }
     }
 
     const inlineRejection =
@@ -3526,9 +3675,9 @@ export class VoiceController {
       revision: msg.revision,
       seq: msg.seq,
       state: msg.state,
-      recipientLabel: msg.recipient_label,
-      projectLabel: msg.project_label,
-      body: msg.body,
+      recipientLabel: msg.state === 'composer' ? '' : msg.recipient_label,
+      projectLabel: msg.state === 'composer' ? '' : msg.project_label,
+      body: msg.state === 'composer' ? '' : msg.body,
       ...(msg.reason_category ? { reasonCategory: msg.reason_category } : {}),
       ...(msg.expires_at ? { expiresAt: msg.expires_at } : {}),
       actions: [...msg.actions],
@@ -3538,13 +3687,7 @@ export class VoiceController {
       ...(msg.failure_code ? { failureCode: msg.failure_code } : {}),
       ...(msg.cancel_reason ? { cancelReason: msg.cancel_reason } : {}),
       ...(msg.last_action ? { lastAction: msg.last_action } : {}),
-      ...(keepPending && existing
-        ? {
-            pendingActionId: existing.pendingActionId,
-            pendingAction: existing.pendingAction,
-            pendingSinceMs: existing.pendingSinceMs,
-          }
-        : {}),
+      pendingActions: nextPending,
       ...(inlineRejection ? { inlineRejection } : {}),
       ...(existing?.dismissed ? { dismissed: true } : {}),
       receivedAtMs: existing?.receivedAtMs ?? now,
@@ -3611,19 +3754,24 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
+    // Unsettled in-flight compose actions become delivery_unconfirmed (never retried).
+    if (this.pendingComposeActions.size > 0) {
+      for (const pending of this.pendingComposeActions.values()) {
+        pending.resolve({ ok: false, code: 'delivery_unconfirmed' });
+      }
+      this.pendingComposeActions.clear();
+    }
     // Session-scoped drafts are never restored or retried across reconnect.
     if (this.drafts.length > 0) {
       let draftsChanged = false;
       const nextDrafts = this.drafts.map((d): VoiceDraftRecord => {
-        if (d.state === 'draft') {
+        if (d.state === 'draft' || d.state === 'composer') {
           draftsChanged = true;
           return {
             ...d,
             state: 'unavailable',
             actions: [],
-            pendingActionId: undefined,
-            pendingAction: undefined,
-            pendingSinceMs: undefined,
+            pendingActions: {},
           };
         }
         if (d.state === 'sending') {
@@ -3632,9 +3780,7 @@ export class VoiceController {
             ...d,
             state: 'delivery_unconfirmed',
             actions: ['check_status', 'dismiss'],
-            pendingActionId: undefined,
-            pendingAction: undefined,
-            pendingSinceMs: undefined,
+            pendingActions: {},
           };
         }
         return d;

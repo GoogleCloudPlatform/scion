@@ -329,6 +329,8 @@ export class ScionVoiceDraftCard extends LitElement {
       focusInside
     ) {
       this.focusSelector('[data-draft-rejection]');
+    } else if (prev && prev.state !== 'canceled' && next.state === 'canceled') {
+      this.emitAction('voice-draft-canceled');
     } else if (prev && prev.state !== next.state && isTerminalState(next.state) && focusInside) {
       this.focusSelector('[data-draft-container]');
     }
@@ -344,13 +346,25 @@ export class ScionVoiceDraftCard extends LitElement {
     el?.focus();
   }
 
+  private hasAnyPending(draft: VoiceDraftRecord): boolean {
+    return Object.keys(draft.pendingActions).length > 0;
+  }
+
+  private pendingSendTimestamp(draft: VoiceDraftRecord): number | undefined {
+    for (const action of Object.values(draft.pendingActions)) {
+      if (action.action === 'send') return action.sentAtMs;
+    }
+    return undefined;
+  }
+
   private syncSlowTimer(draft: VoiceDraftRecord): void {
     this.clearSlowTimer();
     if (draft.state !== 'sending') {
       this.slowSending = false;
       return;
     }
-    const elapsed = draft.pendingSinceMs ? Date.now() - draft.pendingSinceMs : 0;
+    const sendStart = this.pendingSendTimestamp(draft);
+    const elapsed = sendStart ? Date.now() - sendStart : 0;
     const remaining = Math.max(0, SLOW_SEND_MS - elapsed);
     if (remaining === 0) {
       this.slowSending = true;
@@ -378,7 +392,15 @@ export class ScionVoiceDraftCard extends LitElement {
       this.alertAnnouncement = '';
       return;
     }
+    if (!prev && next.state === 'composer') {
+      this.politeAnnouncement =
+        'Nothing sent. Choose Compose message to pick an authorized recipient and write your message.';
+      this.alertAnnouncement = '';
+      return;
+    }
     switch (next.state) {
+      case 'composer':
+        break;
       case 'draft':
         if (prev && next.revision > prev.revision) {
           this.politeAnnouncement = `Draft updated. Ready to send to ${next.recipientLabel} in ${next.projectLabel}.`;
@@ -424,6 +446,12 @@ export class ScionVoiceDraftCard extends LitElement {
       return { label: 'Draft · Not sent (editing)', icon: 'pencil-square', tone: 'warning' };
     }
     switch (draft.state) {
+      case 'composer':
+        return {
+          label: 'Compose a message · Nothing sent',
+          icon: 'chat-square-text',
+          tone: 'default',
+        };
       case 'draft':
         return { label: 'Draft · Not sent', icon: 'pencil-square', tone: 'warning' };
       case 'sending':
@@ -477,13 +505,13 @@ export class ScionVoiceDraftCard extends LitElement {
   }
 
   private readonly handleSendClick = (): void => {
-    if (this.draft.state !== 'draft' || this.draft.pendingActionId) return;
+    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
     this.emitAction('voice-draft-send');
     void this.updateComplete.then(() => this.focusSelector('[data-draft-container]'));
   };
 
   private readonly handleEditClick = (): void => {
-    if (this.draft.state !== 'draft' || this.draft.pendingActionId) return;
+    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
     this.editing = true;
     this.editBody = this.draft.body;
     this.politeAnnouncement = 'Editing message.';
@@ -491,10 +519,7 @@ export class ScionVoiceDraftCard extends LitElement {
   };
 
   private readonly handleCancelClick = (): void => {
-    if (
-      (this.draft.state !== 'draft' && this.draft.state !== 'sending') ||
-      (this.draft.pendingAction === 'cancel' && this.draft.pendingActionId)
-    ) {
+    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) {
       return;
     }
     this.editing = false;
@@ -503,7 +528,7 @@ export class ScionVoiceDraftCard extends LitElement {
 
   private readonly handleSaveEdit = (): void => {
     const trimmed = this.editBody.trim();
-    if (!trimmed || this.draft.state !== 'draft' || this.draft.pendingActionId) return;
+    if (!trimmed || this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
     this.awaitingEditSaveFocus = true;
     this.emitAction('voice-draft-edit', trimmed);
   };
@@ -523,12 +548,16 @@ export class ScionVoiceDraftCard extends LitElement {
   };
 
   private readonly handleCheckStatusClick = (): void => {
-    if (this.draft.state !== 'delivery_unconfirmed' || this.draft.pendingActionId) return;
+    if (this.draft.state !== 'delivery_unconfirmed' || this.hasAnyPending(this.draft)) return;
     this.emitAction('voice-draft-check-status');
   };
 
   private readonly handleDismissClick = (): void => {
     this.emitAction('voice-draft-dismiss');
+  };
+
+  private readonly handleOpenComposerClick = (): void => {
+    this.emitAction('voice-draft-open-composer');
   };
 
   override render(): TemplateResult {
@@ -538,7 +567,8 @@ export class ScionVoiceDraftCard extends LitElement {
     const pres = this.statePresentation(draft);
     const headingId = `draft-heading-${draft.draftId}`;
     const isSending = draft.state === 'sending';
-    const actionsDisabled = isSending || Boolean(draft.pendingActionId);
+    const isComposerOffer = draft.state === 'composer';
+    const actionsDisabled = isSending || this.hasAnyPending(draft);
     const showDraftControls = (draft.state === 'draft' && !this.editing) || isSending;
 
     return html`
@@ -559,56 +589,84 @@ export class ScionVoiceDraftCard extends LitElement {
           <span>${pres.label}</span>
         </div>
 
-        <div class="draft-meta">
-          <span data-draft-recipient>
-            <span class="draft-field-label">To:</span>
-            <strong>${draft.recipientLabel}</strong>
-          </span>
-          <span data-draft-project>
-            <span class="draft-field-label">Project:</span>
-            <span>${draft.projectLabel}</span>
-          </span>
-        </div>
-
-        ${this.editing && draft.state === 'draft'
+        ${isComposerOffer
           ? html`
-              <div class="edit-field">
-                <label class="edit-label" for=${`draft-body-${draft.draftId}`}>Message</label>
-                <textarea
-                  id=${`draft-body-${draft.draftId}`}
-                  class="edit-textarea"
-                  data-draft-edit-input
-                  .value=${this.editBody}
-                  @input=${(e: Event): void => {
-                    this.editBody = (e.target as HTMLTextAreaElement).value;
-                  }}
-                  @keydown=${this.handleEditKeyDown}
-                ></textarea>
-              </div>
+              <p class="draft-helper" data-draft-composer-offer-note>
+                Nothing was sent. Open the blank composer to select an authorized recipient and
+                write your message.
+              </p>
               <div class="draft-actions">
                 <button
                   type="button"
                   class="action-btn action-btn-primary"
-                  data-draft-save-edit
-                  aria-disabled=${!this.editBody.trim() || actionsDisabled ? 'true' : nothing}
-                  @click=${this.handleSaveEdit}
+                  data-draft-open-composer
+                  @click=${this.handleOpenComposerClick}
                 >
-                  Save changes
+                  <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
+                  Compose message
                 </button>
                 <button
                   type="button"
                   class="action-btn"
-                  data-draft-discard-edit
-                  @click=${this.handleDiscardEdit}
+                  data-draft-dismiss
+                  @click=${this.handleDismissClick}
                 >
-                  Discard changes
+                  Dismiss
                 </button>
               </div>
             `
           : html`
-              <p class="draft-body" data-draft-body>
-                <span class="draft-field-label">Message:</span> ${draft.body}
-              </p>
+              <div class="draft-meta">
+                <span data-draft-recipient>
+                  <span class="draft-field-label">To:</span>
+                  <strong>${draft.recipientLabel}</strong>
+                </span>
+                <span data-draft-project>
+                  <span class="draft-field-label">Project:</span>
+                  <span>${draft.projectLabel}</span>
+                </span>
+              </div>
+
+              ${this.editing && draft.state === 'draft'
+                ? html`
+                    <div class="edit-field">
+                      <label class="edit-label" for=${`draft-body-${draft.draftId}`}>Message</label>
+                      <textarea
+                        id=${`draft-body-${draft.draftId}`}
+                        class="edit-textarea"
+                        data-draft-edit-input
+                        .value=${this.editBody}
+                        @input=${(e: Event): void => {
+                          this.editBody = (e.target as HTMLTextAreaElement).value;
+                        }}
+                        @keydown=${this.handleEditKeyDown}
+                      ></textarea>
+                    </div>
+                    <div class="draft-actions">
+                      <button
+                        type="button"
+                        class="action-btn action-btn-primary"
+                        data-draft-save-edit
+                        aria-disabled=${!this.editBody.trim() || actionsDisabled ? 'true' : nothing}
+                        @click=${this.handleSaveEdit}
+                      >
+                        Save changes
+                      </button>
+                      <button
+                        type="button"
+                        class="action-btn"
+                        data-draft-discard-edit
+                        @click=${this.handleDiscardEdit}
+                      >
+                        Discard changes
+                      </button>
+                    </div>
+                  `
+                : html`
+                    <p class="draft-body" data-draft-body>
+                      <span class="draft-field-label">Message:</span> ${draft.body}
+                    </p>
+                  `}
             `}
         ${showDraftControls
           ? html`
@@ -652,7 +710,7 @@ export class ScionVoiceDraftCard extends LitElement {
                   type="button"
                   class="action-btn action-btn-primary"
                   data-draft-check-status
-                  aria-disabled=${draft.pendingActionId ? 'true' : nothing}
+                  aria-disabled=${this.hasAnyPending(draft) ? 'true' : nothing}
                   @click=${this.handleCheckStatusClick}
                 >
                   <sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>

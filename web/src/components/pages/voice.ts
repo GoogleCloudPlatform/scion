@@ -66,7 +66,7 @@ import {
 } from '../../utils/feature-flags.js';
 import type { DraftActionDetail } from '../shared/voice-draft-card.js';
 import type {
-  BlankComposerSentDetail,
+  BlankComposerSubmitParams,
   ScionVoiceBlankComposer,
 } from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
@@ -193,6 +193,9 @@ export class ScionPageVoice extends LitElement {
 
   @state()
   private composerOpen = false;
+
+  @state()
+  private composerOfferDraftId = '';
 
   @state()
   private composerLoaded = false;
@@ -1779,7 +1782,8 @@ export class ScionPageVoice extends LitElement {
   }
 
   /** Opens the blank message composer ONLY on explicit user action. */
-  private readonly handleOpenComposer = (): void => {
+  private openBlankComposer(offerDraftId = ''): void {
+    this.composerOfferDraftId = offerDraftId;
     this.composerOpen = true;
     void this.ensureComposerLoaded().then(() => {
       void this.updateComplete.then(() => {
@@ -1789,13 +1793,21 @@ export class ScionPageVoice extends LitElement {
         composer?.focusRecipientPicker();
       });
     });
+  }
+
+  private readonly handleOpenComposer = (): void => {
+    this.openBlankComposer('');
   };
 
-  private readonly handleComposerSent = (e: CustomEvent<BlankComposerSentDetail>): void => {
-    const detail = e.detail;
-    if (!detail) return;
-    this.activeController().recordUserComposedSend(detail);
+  private readonly handleComposerSubmit = (
+    params: BlankComposerSubmitParams
+  ): ReturnType<VoiceController['submitComposedMessage']> => {
+    return this.activeController().submitComposedMessage(params);
+  };
+
+  private readonly handleComposerSent = (): void => {
     this.composerOpen = false;
+    this.composerOfferDraftId = '';
     void this.updateComplete.then(() => {
       this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
     });
@@ -1803,6 +1815,7 @@ export class ScionPageVoice extends LitElement {
 
   private readonly handleComposerCancel = (): void => {
     this.composerOpen = false;
+    this.composerOfferDraftId = '';
     void this.updateComplete.then(() => {
       this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
     });
@@ -1852,7 +1865,12 @@ export class ScionPageVoice extends LitElement {
                 }}
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);
+                }}
+                @voice-draft-canceled=${(): void => {
                   this.focusToolbarMicButton();
+                }}
+                @voice-draft-open-composer=${(e: CustomEvent<DraftActionDetail>): void => {
+                  this.openBlankComposer(e.detail.draftId);
                 }}
                 @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.checkDraftStatus(e.detail.draftId);
@@ -2388,6 +2406,8 @@ export class ScionPageVoice extends LitElement {
           ? this.composerLoaded
             ? html`
                 <scion-voice-blank-composer
+                  .submitMessage=${this.handleComposerSubmit}
+                  .offerDraftId=${this.composerOfferDraftId}
                   @voice-composer-sent=${this.handleComposerSent}
                   @voice-composer-cancel=${this.handleComposerCancel}
                 ></scion-voice-blank-composer>

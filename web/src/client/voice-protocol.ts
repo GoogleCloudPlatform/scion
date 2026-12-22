@@ -386,6 +386,7 @@ export type OfferKind = 'catchup_offer' | 'remainder_offer';
 
 export type DraftState =
   | 'draft'
+  | 'composer'
   | 'sending'
   | 'accepted'
   | 'delivery_unconfirmed'
@@ -393,7 +394,7 @@ export type DraftState =
   | 'canceled'
   | 'expired';
 
-export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss';
+export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
 
 export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
 
@@ -417,11 +418,12 @@ export interface DraftActionMessage {
   v: 1;
   type: 'draft.action';
   epoch: number;
-  draft_id: string;
-  revision: number;
-  token: string;
+  draft_id?: string;
+  revision?: number;
+  token?: string;
   action_id: string;
   action: DraftActionKind;
+  agent_id?: string;
   body?: string;
 }
 
@@ -972,18 +974,49 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       return JSON.stringify(out);
     }
     case 'draft.action': {
-      if (
-        msg.epoch < 1 ||
-        !msg.draft_id ||
-        !Number.isInteger(msg.revision) ||
-        msg.revision < 1 ||
-        !msg.token ||
-        !msg.action_id
-      ) {
+      if (msg.epoch < 1 || !msg.action_id) {
         throw new Error('Invalid draft.action parameters');
       }
       if (!VALID_DRAFT_ACTIONS.has(msg.action)) {
         throw new Error(`Invalid draft.action kind: ${String(msg.action)}`);
+      }
+      if (msg.action === 'compose') {
+        const agentId = typeof msg.agent_id === 'string' ? msg.agent_id.trim() : '';
+        const trimmed = typeof msg.body === 'string' ? msg.body.trim() : '';
+        if (!agentId) {
+          throw new Error('draft.action compose requires non-empty agent_id');
+        }
+        if (!trimmed) {
+          throw new Error('draft.action compose requires non-empty body');
+        }
+        const out: DraftActionMessage = {
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'draft.action',
+          epoch: msg.epoch,
+          action_id: trimId(msg.action_id),
+          action: 'compose',
+          agent_id: trimId(agentId),
+          body: trimmed.slice(0, MAX_DRAFT_BODY_LENGTH),
+        };
+        if (msg.draft_id) out.draft_id = trimId(msg.draft_id);
+        if (
+          typeof msg.revision === 'number' &&
+          Number.isInteger(msg.revision) &&
+          msg.revision >= 1
+        ) {
+          out.revision = msg.revision;
+        }
+        if (msg.token) out.token = trimId(msg.token);
+        return JSON.stringify(out);
+      }
+      if (
+        !msg.draft_id ||
+        typeof msg.revision !== 'number' ||
+        !Number.isInteger(msg.revision) ||
+        msg.revision < 1 ||
+        !msg.token
+      ) {
+        throw new Error('Invalid draft.action parameters');
       }
       const out: DraftActionMessage = {
         v: VOICE_PROTOCOL_VERSION,
@@ -1047,6 +1080,7 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
 
 const VALID_DRAFT_STATES = new Set<string>([
   'draft',
+  'composer',
   'sending',
   'accepted',
   'delivery_unconfirmed',
@@ -1055,7 +1089,23 @@ const VALID_DRAFT_STATES = new Set<string>([
   'expired',
 ]);
 
-const VALID_DRAFT_ACTIONS = new Set<string>(['send', 'edit', 'cancel', 'check_status', 'dismiss']);
+const VALID_DRAFT_ACTIONS = new Set<string>([
+  'send',
+  'edit',
+  'cancel',
+  'check_status',
+  'dismiss',
+  'compose',
+]);
+
+const VALID_DRAFT_FAILURE_CODES = new Set<string>([
+  'unavailable',
+  'rate_limited',
+  'stale_destination',
+  'denied',
+]);
+
+const VALID_DRAFT_CANCEL_REASONS = new Set<string>(['user', 'superseded', 'withdrawn']);
 
 const KNOWN_SERVER_TYPES = new Set<string>([
   'session.ready',
@@ -1174,6 +1224,12 @@ export function decodeServerMessage(
         !m.actions.every((a) => typeof a === 'string' && VALID_DRAFT_ACTIONS.has(a))
       ) {
         throw new Error('draft.update missing or invalid required fields');
+      }
+      if (m.failure_code !== undefined && !VALID_DRAFT_FAILURE_CODES.has(m.failure_code)) {
+        throw new Error(`draft.update invalid failure_code: ${String(m.failure_code)}`);
+      }
+      if (m.cancel_reason !== undefined && !VALID_DRAFT_CANCEL_REASONS.has(m.cancel_reason)) {
+        throw new Error(`draft.update invalid cancel_reason: ${String(m.cancel_reason)}`);
       }
       if (m.last_action !== undefined) {
         if (

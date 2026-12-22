@@ -47,6 +47,13 @@ import type {
 
 export type VoiceDraftDisplayState = DraftState | 'unavailable';
 
+export interface VoicePendingDraftAction {
+  readonly actionId: string;
+  readonly action: DraftActionKind;
+  readonly revision: number;
+  readonly sentAtMs: number;
+}
+
 export interface VoiceDraftRecord {
   readonly draftId: string;
   readonly revision: number;
@@ -64,9 +71,8 @@ export interface VoiceDraftRecord {
   readonly failureCode?: DraftFailureCode;
   readonly cancelReason?: DraftCancelReason;
   readonly lastAction?: DraftLastAction;
-  readonly pendingActionId?: string | undefined;
-  readonly pendingAction?: DraftActionKind | undefined;
-  readonly pendingSinceMs?: number | undefined;
+  /** In-flight client actions keyed by exact action_id so concurrent actions never overwrite one another. */
+  readonly pendingActions: Readonly<Record<string, VoicePendingDraftAction>>;
   readonly inlineRejection?: string | undefined;
   readonly dismissed?: boolean | undefined;
   readonly receivedAtMs: number;

@@ -640,7 +640,8 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     await setupVoiceMockHub(page, { draftGranted: true, sessionId: 'vs_tab_1' });
     await openVoiceAndConnect(page);
 
-    // B20: Two drafts in flight, receipts arrive in reverse order
+    // B20: Same-draft two-action reversed receipts (Send then Cancel on dr_same)
+    // plus cross-draft reversed receipts (dr_a, dr_b)
     await emitServerMsg(
       page,
       makeDraftUpdate({ draft_id: 'dr_a', request_id: 'req_a', token: 'tok_a', seq: 1 })
@@ -655,6 +656,20 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     const sentBoth = await getSentDraftActions(page);
     const actA = sentBoth.find((a) => a.draft_id === 'dr_a')!.action_id as string;
     const actB = sentBoth.find((a) => a.draft_id === 'dr_b')!.action_id as string;
+
+    // Wrong action_id with dr_a's request_id must NOT settle dr_a
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_a',
+      action_id: 'act_wrong_id',
+      outcome: 'accepted',
+      message_id: 'msg_wrong',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
+    ).toContainText('Sending…');
 
     // Receipt for B arrives first -> only B settles
     await emitServerMsg(page, {
@@ -685,6 +700,104 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     });
     await expect(
       page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
+    ).toContainText('Sent to Build · Atlas');
+
+    // Same-draft two-action reversed receipts: Send then Cancel on one draft (Order 1: Cancel rejection first, then Send receipt)
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({ draft_id: 'dr_same_1', request_id: 'req_same_1', token: 'tok_s1', seq: 1 })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-send]')
+      .click();
+    await page.evaluate(() => {
+      const pageEl = document.querySelector('scion-page-voice');
+      const card = pageEl?.shadowRoot?.querySelector(
+        '[data-draft-item-id="dr_same_1"] scion-voice-draft-card'
+      );
+      card?.dispatchEvent(
+        new CustomEvent('voice-draft-cancel', {
+          detail: { draftId: 'dr_same_1' },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    });
+    const same1Actions = (await getSentDraftActions(page)).filter(
+      (a) => a.draft_id === 'dr_same_1'
+    );
+    expect(same1Actions).toHaveLength(2);
+    const same1SendId = same1Actions.find((a) => a.action === 'send')!.action_id as string;
+    const same1CancelId = same1Actions.find((a) => a.action === 'cancel')!.action_id as string;
+
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({
+        draft_id: 'dr_same_1',
+        request_id: 'req_same_1',
+        token: 'tok_s1',
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        last_action: { action_id: same1CancelId, outcome: 'rejected', code: 'already_sending' },
+      })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-rejection]')
+    ).toContainText('That action no longer applies: already sending');
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-heading]')
+    ).toContainText('Sending…');
+
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_same_1',
+      action_id: same1SendId,
+      outcome: 'accepted',
+      message_id: 'msg_same_1',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-heading]')
+    ).toContainText('Sent to Build · Atlas');
+
+    // Same-draft two-action reversed receipts (Order 2: Send receipt arrives first while Cancel is still pending)
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({ draft_id: 'dr_same_2', request_id: 'req_same_2', token: 'tok_s2', seq: 1 })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_same_2"] [data-draft-send]')
+      .click();
+    await page.evaluate(() => {
+      const pageEl = document.querySelector('scion-page-voice');
+      const card = pageEl?.shadowRoot?.querySelector(
+        '[data-draft-item-id="dr_same_2"] scion-voice-draft-card'
+      );
+      card?.dispatchEvent(
+        new CustomEvent('voice-draft-cancel', {
+          detail: { draftId: 'dr_same_2' },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    });
+    const same2Actions = (await getSentDraftActions(page)).filter(
+      (a) => a.draft_id === 'dr_same_2'
+    );
+    const same2SendId = same2Actions.find((a) => a.action === 'send')!.action_id as string;
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_same_2',
+      action_id: same2SendId,
+      outcome: 'accepted',
+      message_id: 'msg_same_2',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_same_2"] [data-draft-heading]')
     ).toContainText('Sent to Build · Atlas');
 
     // B8: Second tab never shows Tab 1's draft
@@ -801,17 +914,32 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     expect(cancelBox!.y).toBeGreaterThan(sendBox!.y);
   });
 
-  test('Amendment 1 Blank Composer: opened only by explicit click, no preselection/invented text, counts separately', async ({
+  test('Amendment 1 Blank Composer: opened only by explicit click, submits via Voice session compose action (zero REST delegate POSTs), counts separately', async ({
     page,
   }) => {
     const { postedMessages } = await setupVoiceMockHub(page, { draftGranted: true });
-    await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+    await openVoiceAndConnect(page);
 
-    // Never auto-opens on load or idle
+    // Never auto-opens on load, idle, or a content-free Hub composer offer card
+    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({
+        draft_id: 'dr_offer_e2e',
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+      })
+    );
+    const offerCard = page.locator('scion-voice-draft-card [data-draft-card="dr_offer_e2e"]');
+    await expect(offerCard).toBeVisible();
     await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
 
-    // Explicit user click opens blank composer
-    await page.locator('scion-page-voice [data-voice-compose-btn]').click();
+    // Explicit user click on the offer card's Compose message button opens the blank composer
+    await offerCard.locator('[data-draft-open-composer]').click();
     const composer = page.locator('scion-voice-blank-composer [data-voice-blank-composer]');
     await expect(composer).toBeVisible();
 
@@ -830,12 +958,38 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     await expect(sendBtn).not.toHaveAttribute('aria-disabled', 'true');
 
     await sendBtn.click();
-    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
-    expect(postedMessages).toHaveLength(1);
-    expect(postedMessages[0]).toMatchObject({
-      agentId: '11111111-1111-1111-1111-111111111111',
-      message: 'Please check the build queue',
+
+    // Verify submission goes over Voice WebSocket draft.action(action="compose"), never REST
+    const composeAction = await page.evaluate(() => {
+      const sent = window.__mockVoiceHub?.sockets[0]?.sent ?? [];
+      return sent
+        .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+        .find((m) => m.type === 'draft.action' && m.action === 'compose');
     });
+    expect(composeAction).toMatchObject({
+      type: 'draft.action',
+      action: 'compose',
+      agent_id: '11111111-1111-1111-1111-111111111111',
+      body: 'Please check the build queue',
+      draft_id: 'dr_offer_e2e',
+    });
+    expect(postedMessages).toHaveLength(0);
+
+    // Hub settles via tool.result echoing action_id and request_id
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_compose_e2e_1',
+      action_id: composeAction!.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_compose_e2e_1',
+      recipient: 'Build',
+      project: 'Atlas',
+    });
+
+    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
+    await expect(offerCard).toHaveCount(0);
 
     // Separate counters in __scionVoiceStats
     const stats = await page.evaluate(() => window.__scionVoiceStats?.());

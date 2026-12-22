@@ -37,6 +37,7 @@ function makeDraft(overrides: Partial<VoiceDraftRecord> = {}): VoiceDraftRecord 
     actions: ['send', 'edit', 'cancel'],
     token: 'tok_1',
     requestId: 'req_1',
+    pendingActions: {},
     receivedAtMs: 1700000000000,
     orderSeq: 1,
     ...overrides,
@@ -211,8 +212,8 @@ describe('<scion-voice-blank-composer>', () => {
     vi.unstubAllGlobals();
   });
 
-  it('starts blank with no preselection and sends only after explicit selection, body, and Send', async () => {
-    const posted: Array<{ url: string; body: unknown }> = [];
+  it('starts blank with no preselection and submits via Voice session callback (never REST)', async () => {
+    const restPosts: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -234,22 +235,23 @@ describe('<scion-voice-blank-composer>', () => {
             )
           );
         }
-        if (url.includes('/api/v1/delegate/messages') && init?.method === 'POST') {
-          posted.push({
-            url,
-            body: JSON.parse(typeof init.body === 'string' ? init.body : '{}'),
-          });
-          return Promise.resolve(
-            new Response(JSON.stringify({ messageId: 'msg_composed_1', status: 'accepted' }), {
-              status: 200,
-            })
-          );
+        if (init?.method === 'POST') {
+          restPosts.push(url);
         }
         return Promise.resolve(new Response('{}', { status: 404 }));
       })
     );
 
+    const submitted: unknown[] = [];
     const el = document.createElement('scion-voice-blank-composer') as ScionVoiceBlankComposer;
+    el.submitMessage = vi.fn((params) => {
+      submitted.push(params);
+      return Promise.resolve({
+        ok: true as const,
+        requestId: 'req_composed_1',
+        messageId: 'msg_composed_1',
+      });
+    });
     document.body.appendChild(el);
     mounted.push(el);
     const sentEvents: unknown[] = [];
@@ -281,11 +283,15 @@ describe('<scion-voice-blank-composer>', () => {
 
     sendBtn.click();
     await vi.waitFor(() => expect(sentEvents).toHaveLength(1));
-    expect(posted).toHaveLength(1);
-    expect(posted[0].body).toMatchObject({
-      agentId: '11111111-1111-1111-1111-111111111111',
-      message: 'Deploy check please',
-    });
+    expect(restPosts).toHaveLength(0);
+    expect(submitted).toEqual([
+      {
+        agentId: '11111111-1111-1111-1111-111111111111',
+        body: 'Deploy check please',
+        recipientLabel: 'Build',
+        projectLabel: 'Atlas',
+      },
+    ]);
   });
 });
 
@@ -415,6 +421,141 @@ describe('VoiceController draft lifecycle, reconnect, and reversed-receipt corre
       userComposedSends: 0,
       cancellations: 0,
       dispatches: 2,
+    });
+  });
+
+  it('tracks concurrent Send and Cancel on the same draft independently and settles only exact action_id', async () => {
+    const { ctrl, sockets } = makeController({ draft: true });
+    await ctrl.connect();
+    sockets[0].receive(
+      serverDraft({ draft_id: 'dr_same_1', request_id: 'req_same_1', token: 'tok_s1' })
+    );
+
+    // Order 1: Send then Cancel; wrong action_id with matching request_id must NOT settle;
+    // then Send's exact receipt settles even while Cancel is in flight.
+    const sendAct1 = ctrl.sendDraft('dr_same_1')!;
+    const cancelAct1 = ctrl.cancelDraft('dr_same_1')!;
+    expect(sendAct1).not.toBe(cancelAct1);
+    expect(Object.keys(ctrl.getState().drafts[0].pendingActions)).toEqual([sendAct1, cancelAct1]);
+
+    // Wrong action_id with matching request_id does not settle
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_same_1',
+      action_id: 'act_unrelated',
+      outcome: 'accepted',
+      message_id: 'msg_wrong',
+    });
+    expect(ctrl.getState().drafts[0].state).toBe('sending');
+
+    // Exact Send receipt arrives first -> settles draft to accepted
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_same_1',
+      action_id: sendAct1,
+      outcome: 'accepted',
+      message_id: 'msg_same_1',
+    });
+    expect(ctrl.getState().drafts[0].state).toBe('accepted');
+    expect(ctrl.getActionCounters().dispatches).toBe(1);
+
+    // Order 2: Send then Cancel; Cancel rejection arrives first (preserving Send's pending action),
+    // then Send's exact receipt arrives second and settles to accepted.
+    sockets[0].receive(
+      serverDraft({ draft_id: 'dr_same_2', request_id: 'req_same_2', token: 'tok_s2' })
+    );
+    const sendAct2 = ctrl.sendDraft('dr_same_2')!;
+    const cancelAct2 = ctrl.cancelDraft('dr_same_2')!;
+
+    sockets[0].receive(
+      serverDraft({
+        draft_id: 'dr_same_2',
+        request_id: 'req_same_2',
+        token: 'tok_s2',
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        last_action: { action_id: cancelAct2, outcome: 'rejected', code: 'already_sending' },
+      })
+    );
+    const mid = ctrl.getState().drafts.find((d) => d.draftId === 'dr_same_2')!;
+    expect(mid.state).toBe('sending');
+    expect(mid.inlineRejection).toContain('already sending');
+    expect(Object.keys(mid.pendingActions)).toEqual([sendAct2]);
+
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_same_2',
+      action_id: sendAct2,
+      outcome: 'accepted',
+      message_id: 'msg_same_2',
+    });
+    expect(ctrl.getState().drafts.find((d) => d.draftId === 'dr_same_2')?.state).toBe('accepted');
+    expect(ctrl.getActionCounters().dispatches).toBe(2);
+  });
+
+  it('submits user-composed messages through Voice session draft.action(compose) and counts separately', async () => {
+    const { ctrl, sockets } = makeController({ draft: true });
+    await ctrl.connect();
+
+    // Content-free composer offer card does not increment drafts counter
+    sockets[0].receive(
+      serverDraft({
+        draft_id: 'dr_offer',
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+      })
+    );
+    expect(ctrl.getActionCounters().drafts).toBe(0);
+
+    const submitPromise = ctrl.submitComposedMessage({
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body: 'Check status',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      offerDraftId: 'dr_offer',
+    });
+
+    const composeFrame = sockets[0].sent
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === 'draft.action' && m.action === 'compose');
+    expect(composeFrame).toMatchObject({
+      type: 'draft.action',
+      action: 'compose',
+      agent_id: '11111111-1111-1111-1111-111111111111',
+      body: 'Check status',
+      draft_id: 'dr_offer',
+    });
+
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_compose_1',
+      action_id: composeFrame!.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_compose_1',
+      recipient: 'Build',
+      project: 'Atlas',
+    });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ ok: true, requestId: 'req_compose_1', messageId: 'msg_compose_1' });
+    expect(ctrl.getActionCounters()).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
     });
   });
 });

@@ -18,19 +18,28 @@
  * Lazy-loaded user-initiated blank message composer (<scion-voice-blank-composer>).
  *
  * Opened ONLY by explicit user action (never by silence, background noise, or
- * a model proposal). Provides an authorized recipient picker (no preselection)
- * and an empty editable message box (no invented text), dispatching through
- * POST /api/v1/delegate/messages with a client-generated idempotent requestId.
+ * a model proposal). Provides an authorized recipient picker (no preselection,
+ * fed from GET /api/v1/agents) and an empty editable message box (no invented
+ * text), submitting through the Voice session's Hub-guarded compose action.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
+import type { ComposedSendResult } from '../../client/voice-controller.js';
 
 export interface AuthorizedRecipientOption {
   readonly id: string;
   readonly name: string;
   readonly project: string;
+}
+
+export interface BlankComposerSubmitParams {
+  readonly agentId: string;
+  readonly body: string;
+  readonly recipientLabel: string;
+  readonly projectLabel?: string;
+  readonly offerDraftId?: string;
 }
 
 export interface BlankComposerSentDetail {
@@ -49,10 +58,16 @@ interface RawAgentItem {
   projectId?: string;
 }
 
-let composerRequestSeq = 1;
-
 @customElement('scion-voice-blank-composer')
 export class ScionVoiceBlankComposer extends LitElement {
+  /** Submits the composed message over the Voice session (draft.action compose). */
+  @property({ attribute: false })
+  submitMessage: ((params: BlankComposerSubmitParams) => Promise<ComposedSendResult>) | null = null;
+
+  /** Optional content-free composer offer draft_id being fulfilled by this submission. */
+  @property({ type: String })
+  offerDraftId = '';
+
   @state()
   private recipients: AuthorizedRecipientOption[] = [];
 
@@ -76,8 +91,6 @@ export class ScionVoiceBlankComposer extends LitElement {
 
   @state()
   private liveStatus = '';
-
-  private activeRequestId: string | null = null;
 
   static override styles = css`
     :host {
@@ -265,7 +278,7 @@ export class ScionVoiceBlankComposer extends LitElement {
   }
 
   private readonly handleSend = async (): Promise<void> => {
-    if (!this.canSend) return;
+    if (!this.canSend || !this.submitMessage) return;
     const recipient = this.recipients.find((r) => r.id === this.selectedRecipientId);
     if (!recipient) return;
 
@@ -274,35 +287,26 @@ export class ScionVoiceBlankComposer extends LitElement {
 
     this.submitting = true;
     this.submitError = '';
-    const requestId =
-      this.activeRequestId ?? `compose_${Date.now().toString(36)}_${composerRequestSeq++}`;
-    this.activeRequestId = requestId;
     this.liveStatus = `Sending to ${recipient.name}.`;
 
     try {
-      const res = await apiFetch('/api/v1/delegate/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agentId: recipient.id,
-          message: trimmedBody,
-          requestId,
-        }),
-        suppressAccessDeniedToast: true,
+      const result = await this.submitMessage({
+        agentId: recipient.id,
+        body: trimmedBody,
+        recipientLabel: recipient.name,
+        ...(recipient.project ? { projectLabel: recipient.project } : {}),
+        ...(this.offerDraftId ? { offerDraftId: this.offerDraftId } : {}),
       });
 
-      if (res.ok) {
-        const body = (await res.json()) as { messageId?: string };
-        const messageId = body?.messageId || requestId;
-        this.activeRequestId = null;
+      if (result.ok) {
         this.selectedRecipientId = '';
         this.messageBody = '';
         this.liveStatus = `Sent to ${recipient.name}.`;
         this.dispatchEvent(
           new CustomEvent<BlankComposerSentDetail>('voice-composer-sent', {
             detail: {
-              requestId,
-              messageId,
+              requestId: result.requestId,
+              messageId: result.messageId,
               recipient: recipient.name,
               ...(recipient.project ? { project: recipient.project } : {}),
             },
@@ -313,10 +317,12 @@ export class ScionVoiceBlankComposer extends LitElement {
         return;
       }
 
-      if (res.status === 429) {
+      if (result.code === 'rate_limited') {
         this.submitError = 'Not sent · Too many messages, try again shortly';
-      } else if (res.status === 403 || res.status === 404) {
+      } else if (result.code === 'unavailable') {
         this.submitError = 'Not sent · Recipient unavailable';
+      } else if (result.code === 'unsupported') {
+        this.submitError = 'Not sent · Composing over Voice is not enabled on this server session.';
       } else {
         this.submitError = 'Delivery unconfirmed. It may or may not have been sent.';
       }
@@ -329,7 +335,6 @@ export class ScionVoiceBlankComposer extends LitElement {
 
   private readonly handleCancel = (): void => {
     if (this.submitting) return;
-    this.activeRequestId = null;
     this.selectedRecipientId = '';
     this.messageBody = '';
     this.submitError = '';
@@ -395,7 +400,6 @@ export class ScionVoiceBlankComposer extends LitElement {
             .value=${this.selectedRecipientId}
             @change=${(e: Event): void => {
               this.selectedRecipientId = (e.target as HTMLSelectElement).value;
-              this.activeRequestId = null;
               this.submitError = '';
             }}
           >
@@ -424,7 +428,6 @@ export class ScionVoiceBlankComposer extends LitElement {
             .value=${this.messageBody}
             @input=${(e: Event): void => {
               this.messageBody = (e.target as HTMLTextAreaElement).value;
-              this.activeRequestId = null;
               this.submitError = '';
             }}
           ></textarea>

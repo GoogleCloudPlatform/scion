@@ -830,5 +830,65 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     );
     expect(correlatedReceipt).toMatchObject({ type: 'tool.result', action_id: 'act_1' });
+
+    const composeFrame = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_compose_1',
+        action: 'compose',
+        agent_id: '11111111-1111-1111-1111-111111111111',
+        body: 'Check deployment status',
+      })
+    );
+    expect(composeFrame).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 1,
+      action_id: 'act_compose_1',
+      action: 'compose',
+      agent_id: '11111111-1111-1111-1111-111111111111',
+      body: 'Check deployment status',
+    });
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_compose_bad',
+        action: 'compose',
+        agent_id: '',
+        body: 'Hello',
+      })
+    ).toThrow(/agent_id/);
+
+    const composerOffer = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_offer_1',
+        revision: 1,
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: 'tok_offer_1',
+        request_id: 'req_offer_1',
+      }),
+      { draftGranted: true }
+    );
+    expect(composerOffer).toMatchObject({
+      type: 'draft.update',
+      state: 'composer',
+      recipient_label: '',
+      project_label: '',
+      body: '',
+    });
   });
 });
