@@ -407,6 +407,15 @@ Decision retention irreversibly purges settled decisions (answered, dismissed, w
 - **Preview and manual run:** Two routine maintenance operations (Hub administrators via `hub.maintenance.execute`, `404` while `hub.decision_retention` is off): `decision-retention-preview` counts eligible settled decisions and answers without deleting anything (works even when `enabled` is `false`; preview counts are an estimate because additional decisions may age past the cutoff during a later run), and `decision-retention-run` runs the purge once now (`409 decision_retention_disabled` while disabled or with no active window).
 - **Admin UI and Made notice:** While the `hub.decision_retention` web flag is on, **Admin → Operations Settings → Lifecycle & Retention** renders the **Decision retention** panel (`<scion-admin-decision-retention>`) below Chat retention with the enable switch, hub default window, project overrides table, preview estimate, **Preview**, **Run now**, last run summary, and collapsed sweep tuning. A save that enables retention with an active window, adds/shortens a window, or lifts a per-project hold asks for confirmation first. When both `hub.decision_retention` and `web.decisions` are on, the **Made** tab on project and profile Decisions pages shows a muted one-line retention notice whenever retention is active for the project(s) in view.
 
+## Background Retention Sweeps
+
+In addition to configurable [Chat Retention](#chat-retention) and [Decision Retention](#decision-retention), the Hub runs built-in singleton retention sweeps to bound database and storage growth:
+
+- **Notifications:** Acknowledged notifications and terminal-failed agent notifications are purged after **30 days**; unacknowledged notifications are purged after **90 days**.
+- **Uploaded trajectory data:** Confirmed `trajectory_segments` and `trajectory_harvests` rows are purged **30 days** after upload confirmation by an hourly singleton sweep.
+- **Usage events (`telemetry.retention.usage_events_days`):** Defaults to **45 days** (minimum **35 days**) when GCS analytics export (`tokenomics.analytics_export`) is disabled, and **7 days** (minimum **7 days**) when GCS analytics export is enabled. Setting `0` explicitly opts into unlimited retention.
+- **Low-volume operational records:** Terminal `broker_dispatch` rows and released usage reservations are purged after **7 days**; terminal `command_requests`, `command_runs`, stale service-account assignments, and delegation edges after **30 days**; append-only `artifact_event` rows after **90 days**. Expired agent credentials are swept automatically.
+
 ## SCIM Provisioning (`server.scim`)
 
 The `scim` Layer-1 operational settings section (`server.scim`: `enabled`, `delete_mode`, `max_tokens`, `token_max_expiry_days`, and `rate_limit_per_minute`, gated by the [`hub.scim_provisioning`](/scion/reference/experiments/#server-experiments-with-notes) experiment) has its own dedicated write path and is **not** writable via `PUT /api/v1/admin/server-config` (which rejects `server.scim` with `400 validation_failed`). Manage it through `GET`/`PUT /api/v1/admin/scim/config` (super-admin `hub.scim.read`/`hub.scim.update`, interactive session required for writes, compare-and-set on section revision, pre-write mutation audit), `scion hub scim config`, or **Admin → Integrations → SCIM** (`/admin/integrations/scim`). Requires database-backed operational settings (`501 not_implemented` otherwise). See [SCIM Provisioning](/scion/hosted/single-node/scim/).
@@ -444,6 +453,20 @@ The `mcp` Layer-1 operational settings section (`pkg/config/opsettings/mcp.go`) 
 
 - **Permissions and credentials:** Writable via `PUT /api/v1/admin/server-config` only by an interactive Hub administrator session; user access tokens are refused.
 - **Admin UI:** Managed on **Admin → Server Config → General** in the **MCP Server** card (shown when `hub.mcp_server` is enabled; the static OAuth clients editor is shown when `hub.mcp_oauth` is also enabled).
+
+## Voice Mode (`voice`)
+
+When the [`hub.voice_mode`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, the DB-only `voice` operational settings section (`pkg/config/opsettings/voice.go`) stores Hub-level Voice Mode provider configuration. It has no `settings.yaml` representation and is managed exclusively through `/api/v1/admin/voice` (and **Admin → Voice** in the Web UI). Absent or unconfigured settings fail voice session creation closed.
+
+| Key | Type | Notes |
+|-----|------|-------|
+| `provider` | string | `""` (unconfigured, fail-closed) or `"gemini"` (Gemini Live turn-based provider). |
+| `gemini_model` | string | Optional Gemini Live model identifier (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). |
+| `gemini_voice` | string | Optional default preset voice identifier (up to 64 ASCII identifier characters `[A-Za-z0-9._-]`). Preset catalog is served at `GET /api/v1/admin/voice/voices` (force refresh via `POST /api/v1/admin/voice/voices/refresh`) and `GET /api/v1/voice/voices` for signed-in users. |
+| `gemini_credential_ref` | string | Name of a Hub-scoped secret (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`) holding the provider API key. Raw API keys are rejected; the Admin UI manages the underlying provider secret as write-only. |
+
+- **Permissions and credentials:** `PUT /api/v1/admin/voice`, `DELETE /api/v1/admin/voice`, and `POST /api/v1/admin/voice/voices/refresh` require an interactive Hub administrator session; user access tokens are refused.
+- **User preferences:** Individual users configure their microphone and voice preferences in their **Profile** settings, and can start push-to-talk sessions from the Web UI Voice page, the toolbar mic control, or [`scion live`](/scion/reference/cli/#scion-live).
 
 ## HA Bootstrap Guidance
 

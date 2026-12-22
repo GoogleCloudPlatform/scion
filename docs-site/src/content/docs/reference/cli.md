@@ -945,6 +945,8 @@ Displays the logs of an agent.
 - **Flags:**
     - `-n, --tail <lines>`: Number of lines from the end (default 100).
 
+In agent mode, agents can read logs of direct and indirect descendant agents in their own creation lineage. Requests for other same-project agents return `403` (use `scion look` instead), cross-project targets return `404`, and reading logs of an execution container (`shell` harness) requires `agent.attach`.
+
 `--follow` was removed: it only worked for local agents, which were removed with local mode.
 
 ### `scion look`
@@ -1047,6 +1049,8 @@ Synchronizes the agent workspace between the host and the container.
 **Usage:** `scion sync to|from <agent-name> [flags]` (the direction is required)
 
 The project-level forms (bare `scion sync`, `scion sync push` and `scion sync pull`) and their `--force` flag were removed with the Hub's project WebDAV endpoint (`/api/v1/projects/:id/dav/`, which now returns `404 Not Found`), and exit with a usage error. To move project files, use git, the project's Files tab in the web UI, or the project workspace file API (`/api/v1/projects/:id/workspace/files` and `/api/v1/projects/:id/workspace/archive`).
+
+Broker workspace upload and download transfers use Hub-issued signed URLs backed by remote object storage (GCS or S3): both upload and download fail with `409` (`workspace_download_unsupported`) when the Hub uses local storage, and broker workspace uploads (pulling from an agent) refuse files larger than **5 GiB** with `400`.
 
 - **Flags:**
     - `--dry-run`: Preview changes without syncing.
@@ -1251,6 +1255,20 @@ Requires a Hub connection with an interactive session or dev credential (user ac
 - `scion exec-container show`: Shows your registered execution container, its current state (`ready`, `starting`, `stopped`, `suspended`, or `unavailable`), and whether `$HOME` persists across restarts on its runtime (`homePersistent`), or `Not configured` when none is set.
 - `scion exec-container set <agent>`: Resolves `<agent>` locally within the current project (matching exact UUID, then slug, then unambiguous name) and registers it as your default execution container via `PUT /api/v1/users/me/exec-container`. The Hub validates that the target is a non-deleted execution container you can attach to.
 - `scion exec-container clear`: Clears your registered execution container (`DELETE /api/v1/users/me/exec-container`). Idempotent.
+
+### `scion live`
+
+Starts an interactive push-to-talk Voice Mode session connected to the Hub (`/api/v1/voice/ws`). Voice turns route through Gemini Live and replies arrive in your direct messages. Requires the `hub.voice_mode` [experiment](/scion/reference/experiments/#server-experiments-with-notes) on the target Hub and an authenticated human session (`scion login`). Human-mode only (not available in agent mode, and not available on Windows).
+
+**Usage:** `scion live [flags]`
+
+- **Flags:**
+    - `--ws-path <path>`: Hub Voice Mode WebSocket path (default `/api/v1/voice/ws`).
+    - `--sample-rate <hz>`: PCM16 audio sample rate in Hz: `16000`, `24000`, or `48000` (default `24000`).
+    - `--frame-ms <ms>`: Audio frame duration in milliseconds, `10`–`60` (default `20`).
+    - `--credit-window <frames>`: Requested playback credit window in frames, `1`–`64` (default `12`).
+    - `--audio-backend <auto|none>`: Audio device backend (`auto` or `none`; default `auto`).
+- **Interactive controls:** `Space` / `t` to start push-to-talk or release to send, `s` / `Enter` to stop capture and send, `c` / `Esc` to cancel capture and discard audio, `x` to stop current audio playback, `q` / `Ctrl+C` to quit and release audio devices.
 
 ## Configuration & Workspace
 
@@ -1581,7 +1599,7 @@ Change directory to the workspace of an agent.
 
 Manages shared directories for agents within a project.
 
-- `list`: List shared directories in the current project.
+- `list`: List shared directories in the current project. In agent mode (inside a container), `list` shows Hub-managed project shared directories, read-only Scion Application snapshots, and mounted volumes with kind labels (`project`, `application`, `volume`).
 - `create <name>`: Create a new shared directory.
 - `info <name>`: View details about a specific shared directory.
 - `remove <name>`: Remove a shared directory (permanently deletes contents).

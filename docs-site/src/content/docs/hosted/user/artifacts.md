@@ -307,6 +307,15 @@ For an artifact **owned by an agent**, its stewards (the user who delegated to t
 
 *Can review* lets the person read the artifact and publish reviews of it, and nothing else; *Can edit* and *Can manage* include it. The automatic grant is the one exception: while it keeps its automatic form, it counts only while its holder keeps a role that reads in the artifact's home project (see [Grants](/scion/reference/artifacts/#grants)).
 
+## Interactive artifact apps (experimental)
+
+When the [`hub.artifacts_apps`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled on the Hub, an HTML folder bundle can opt in to become an **interactive artifact app** (`scion.app.v1`) backed by typed private actions.
+
+- **Private actions over Conduit:** Viewers invoke declared actions through trusted Scion chrome, and requests are delivered privately to the owning agent over its Conduit session without runtime `exec`. Action results render in trusted chrome and are never exposed to iframe JavaScript.
+- **Authoring kit:** Copy `interactive-app/scion-app-helper.js` from the bundled `scion-artifacts` platform skill into the HTML folder bundle (`<script src="./scion-app-helper.js"></script>`). The helper handles the `scion.app.v1:bootstrap` `MessageChannel` handshake, theme tokens, Hub-managed state snapshots (`window.scionApp.onState`), and action proposals (`window.scionApp.propose`), while staying inert outside Scion's viewer.
+- **Independent of HTML reviews:** Interactive artifact apps work alongside [`hub.artifacts_html_reviews`](/scion/hosted/user/html-artifact-reviews/) on the same bundle; the helper multiplexes review messages on the same `MessagePort` and exposes `window.scionApp.isReviewArmed()` so action handlers do not fire while Review mode is armed.
+- **Owner availability:** When `lifecycle.idle_suspend` is enabled, `idle`- or `stalled`-suspended owning agents wake automatically on action invocation; `user`-suspended or stopped owners are never woken and surface an unavailable notice.
+
 ## Attach artifacts in chat
 
 ### Web
@@ -382,4 +391,4 @@ Check that every image, style sheet and script is inside the published folder an
 
 - [Artifacts reference](/scion/reference/artifacts/): every flag, limit, permission rule and API route.
 - [Messaging & Notifications](/scion/hosted/user/messaging/): chat, attachments and conversations.
-- [Experiments](/scion/reference/experiments/): optional artifact-related experiments (review editor, review drafts, review requests, zip download, transfer).
+- [Experiments](/scion/reference/experiments/): optional artifact-related experiments (review editor, review drafts, review requests, interactive HTML reviews, interactive artifact apps, zip download, transfer).
