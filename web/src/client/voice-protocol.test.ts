@@ -217,6 +217,62 @@ describe('voice-protocol JSON control envelopes', () => {
     });
   });
 
+  it('adds capabilities to session.hello only when requested', () => {
+    const base = {
+      v: 1 as const,
+      type: 'session.hello' as const,
+      client_kind: 'web' as const,
+      audio: defaultAudioFormat(),
+    };
+    expect(JSON.parse(encodeClientMessage(base))).not.toHaveProperty('capabilities');
+    expect(JSON.parse(encodeClientMessage({ ...base, capabilities: [] }))).not.toHaveProperty(
+      'capabilities'
+    );
+    expect(
+      JSON.parse(encodeClientMessage({ ...base, capabilities: ['auto_turns'] })).capabilities
+    ).toEqual(['auto_turns']);
+  });
+
+  it('decodes optional auto_turns on session.ready and utterance_id on session.error', () => {
+    const ready = {
+      v: 1,
+      type: 'session.ready',
+      session_id: 'vs_1',
+      epoch: 1,
+      audio: defaultAudioFormat(),
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+    };
+    expect(
+      (
+        decodeServerMessage(JSON.stringify({ ...ready, auto_turns: true })) as {
+          auto_turns?: boolean;
+        }
+      ).auto_turns
+    ).toBe(true);
+    expect(
+      (decodeServerMessage(JSON.stringify(ready)) as { auto_turns?: boolean }).auto_turns
+    ).toBeUndefined();
+    expect(() => decodeServerMessage(JSON.stringify({ ...ready, auto_turns: 'yes' }))).toThrow();
+    const err = {
+      v: 1,
+      type: 'session.error',
+      code: 'provider_error',
+      message: 'x',
+      recoverable: true,
+    };
+    expect(
+      (
+        decodeServerMessage(JSON.stringify({ ...err, utterance_id: 'utt_1' })) as {
+          utterance_id?: string;
+        }
+      ).utterance_id
+    ).toBe('utt_1');
+    expect(() => decodeServerMessage(JSON.stringify({ ...err, utterance_id: 5 }))).toThrow();
+  });
+
   it('bounds cursor arrays to MAX_CURSOR_IDS and rejects invalid input.end combinations', () => {
     const manyIds = Array.from({ length: MAX_CURSOR_IDS + 20 }, (_, i) => `pb_${i}`);
     const encoded = encodeClientMessage({

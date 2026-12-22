@@ -883,6 +883,19 @@ export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
 
 /**
+ * Hands-free turn detection (hub.voice_auto_turn_detection, ptone/scion#12464):
+ * lets Voice Mode end turns on natural pauses while the microphone stays open.
+ * Presentation and capability request only: the hub grants the capability
+ * per session and enforces the experiment. Default OFF.
+ */
+export const VOICE_AUTO_TURN_DETECTION_FLAG = 'hub.voice_auto_turn_detection';
+
+/** Whether hands-free turn detection may be offered in this session. */
+export function voiceAutoTurnDetectionEnabled(): boolean {
+  return isFeatureEnabled(VOICE_AUTO_TURN_DETECTION_FLAG);
+}
+
+/**
  * Voice Mode (hub.voice_mode, ptone/scion#12200): gates the push-to-talk
  * Voice view (/voice) and header mode switcher entry. Presentation only:
  * the hub enforces `hub.voice_mode` on GET /api/v1/voice/ws and on

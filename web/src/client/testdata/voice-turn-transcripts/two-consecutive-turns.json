@@ -1,0 +1,36 @@
+{
+  "scenario": "two-consecutive-turns",
+  "description": "One listening session: two spoken turns separated by silence; each ends on its own.",
+  "events": [
+    {
+      "type": "input.start",
+      "utterance": "u1",
+      "trigger": "toggle"
+    },
+    {
+      "type": "frames",
+      "count": 145
+    },
+    {
+      "type": "input.end",
+      "utterance": "u1",
+      "disposition": "commit",
+      "reason": "eof"
+    },
+    {
+      "type": "input.start",
+      "utterance": "u2",
+      "trigger": "toggle"
+    },
+    {
+      "type": "frames",
+      "count": 135
+    },
+    {
+      "type": "input.end",
+      "utterance": "u2",
+      "disposition": "commit",
+      "reason": "eof"
+    }
+  ]
+}

@@ -1,0 +1,241 @@
+{
+  "version": 1,
+  "description": "Golden frames-to-events vectors. 24 kHz mono PCM16, 20 ms frames. Scripts: tone{db,ms,hz=440} is a sine at the given RMS dBFS; silence{ms} is digital zero; noise{seed,db,ms} is uniform noise from the LCG x' = x*1664525+1013904223 (mod 2^32) mapped to [-1,1) with the given RMS dBFS. Events carry millisecond offsets from the first sample; speech_start.atMs is the first frame included (after pre-roll).",
+  "cases": [
+    {
+      "name": "two spoken turns",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 200
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1500
+        },
+        {
+          "kind": "silence",
+          "ms": 1500
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1200
+        },
+        {
+          "kind": "silence",
+          "ms": 1500
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        },
+        {
+          "type": "speech_end",
+          "atMs": 2900,
+          "voicedMs": 1500,
+          "tooShort": false
+        },
+        {
+          "type": "speech_start",
+          "atMs": 2900
+        },
+        {
+          "type": "speech_end",
+          "atMs": 5600,
+          "voicedMs": 1200,
+          "tooShort": false
+        }
+      ]
+    },
+    {
+      "name": "hesitation shorter than end silence",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 200
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1500
+        },
+        {
+          "kind": "silence",
+          "ms": 700
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1200
+        },
+        {
+          "kind": "silence",
+          "ms": 1500
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        },
+        {
+          "type": "speech_end",
+          "atMs": 4800,
+          "voicedMs": 2700,
+          "tooShort": false
+        }
+      ]
+    },
+    {
+      "name": "silence one frame short of the threshold",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 200
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1500
+        },
+        {
+          "kind": "silence",
+          "ms": 1180
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        }
+      ]
+    },
+    {
+      "name": "silence exactly at the threshold",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 200
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 1500
+        },
+        {
+          "kind": "silence",
+          "ms": 1200
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        },
+        {
+          "type": "speech_end",
+          "atMs": 2900,
+          "voicedMs": 1500,
+          "tooShort": false
+        }
+      ]
+    },
+    {
+      "name": "background noise only",
+      "script": [
+        {
+          "kind": "noise",
+          "seed": 7,
+          "db": -50,
+          "ms": 8000
+        }
+      ],
+      "events": []
+    },
+    {
+      "name": "short burst is flagged too short",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 400
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 260
+        },
+        {
+          "kind": "silence",
+          "ms": 1500
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        },
+        {
+          "type": "speech_end",
+          "atMs": 1860,
+          "voicedMs": 260,
+          "tooShort": true
+        }
+      ]
+    },
+    {
+      "name": "burst below confirmation is ignored",
+      "script": [
+        {
+          "kind": "silence",
+          "ms": 400
+        },
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 100
+        },
+        {
+          "kind": "silence",
+          "ms": 1500
+        }
+      ],
+      "events": []
+    },
+    {
+      "name": "long speech warns then stops",
+      "options": {
+        "warnMs": 2000,
+        "stopMs": 3000
+      },
+      "script": [
+        {
+          "kind": "tone",
+          "db": -20,
+          "ms": 5000
+        },
+        {
+          "kind": "silence",
+          "ms": 2000
+        }
+      ],
+      "events": [
+        {
+          "type": "speech_start",
+          "atMs": 0
+        },
+        {
+          "type": "long_warning",
+          "atMs": 2000
+        },
+        {
+          "type": "too_long",
+          "atMs": 3000
+        }
+      ]
+    }
+  ]
+}

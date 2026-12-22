@@ -1,0 +1,21 @@
+{
+  "scenario": "manual-toggle-unchanged",
+  "description": "Manual toggle with the experiment off: start, frames, one commit with reason stop.",
+  "events": [
+    {
+      "type": "input.start",
+      "utterance": "u1",
+      "trigger": "toggle"
+    },
+    {
+      "type": "frames",
+      "count": 20
+    },
+    {
+      "type": "input.end",
+      "utterance": "u1",
+      "disposition": "commit",
+      "reason": "stop"
+    }
+  ]
+}
