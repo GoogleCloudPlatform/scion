@@ -88,6 +88,8 @@ const (
 	FieldTriggerFireID = "trigger_fire_id"
 	// FieldDelegateRequestKey holds the string denoting the delegate_request_key field in the database.
 	FieldDelegateRequestKey = "delegate_request_key"
+	// FieldOnBehalfOf holds the string denoting the on_behalf_of field in the database.
+	FieldOnBehalfOf = "on_behalf_of"
 	// FieldReplyToMessageID holds the string denoting the reply_to_message_id field in the database.
 	FieldReplyToMessageID = "reply_to_message_id"
 	// FieldCreated holds the string denoting the created field in the database.
@@ -136,6 +138,7 @@ var Columns = []string{
 	FieldScheduledEventID,
 	FieldTriggerFireID,
 	FieldDelegateRequestKey,
+	FieldOnBehalfOf,
 	FieldReplyToMessageID,
 	FieldCreated,
 }
@@ -187,6 +190,8 @@ var (
 	TriggerFireIDValidator func(string) error
 	// DelegateRequestKeyValidator is a validator for the "delegate_request_key" field. It is called by the builders before save.
 	DelegateRequestKeyValidator func(string) error
+	// OnBehalfOfValidator is a validator for the "on_behalf_of" field. It is called by the builders before save.
+	OnBehalfOfValidator func(string) error
 	// DefaultCreated holds the default value on creation for the "created" field.
 	DefaultCreated func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -384,6 +389,11 @@ func ByTriggerFireID(opts ...sql.OrderTermOption) OrderOption {
 // ByDelegateRequestKey orders the results by the delegate_request_key field.
 func ByDelegateRequestKey(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDelegateRequestKey, opts...).ToFunc()
+}
+
+// ByOnBehalfOf orders the results by the on_behalf_of field.
+func ByOnBehalfOf(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOnBehalfOf, opts...).ToFunc()
 }
 
 // ByReplyToMessageID orders the results by the reply_to_message_id field.

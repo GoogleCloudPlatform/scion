@@ -240,6 +240,11 @@ func DelegateRequestKey(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldDelegateRequestKey, v))
 }
 
+// OnBehalfOf applies equality check predicate on the "on_behalf_of" field. It's identical to OnBehalfOfEQ.
+func OnBehalfOf(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldOnBehalfOf, v))
+}
+
 // ReplyToMessageID applies equality check predicate on the "reply_to_message_id" field. It's identical to ReplyToMessageIDEQ.
 func ReplyToMessageID(v uuid.UUID) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldReplyToMessageID, v))
@@ -2363,6 +2368,81 @@ func DelegateRequestKeyEqualFold(v string) predicate.Message {
 // DelegateRequestKeyContainsFold applies the ContainsFold predicate on the "delegate_request_key" field.
 func DelegateRequestKeyContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldDelegateRequestKey, v))
+}
+
+// OnBehalfOfEQ applies the EQ predicate on the "on_behalf_of" field.
+func OnBehalfOfEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfNEQ applies the NEQ predicate on the "on_behalf_of" field.
+func OnBehalfOfNEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfIn applies the In predicate on the "on_behalf_of" field.
+func OnBehalfOfIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldOnBehalfOf, vs...))
+}
+
+// OnBehalfOfNotIn applies the NotIn predicate on the "on_behalf_of" field.
+func OnBehalfOfNotIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldOnBehalfOf, vs...))
+}
+
+// OnBehalfOfGT applies the GT predicate on the "on_behalf_of" field.
+func OnBehalfOfGT(v string) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfGTE applies the GTE predicate on the "on_behalf_of" field.
+func OnBehalfOfGTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfLT applies the LT predicate on the "on_behalf_of" field.
+func OnBehalfOfLT(v string) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfLTE applies the LTE predicate on the "on_behalf_of" field.
+func OnBehalfOfLTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfContains applies the Contains predicate on the "on_behalf_of" field.
+func OnBehalfOfContains(v string) predicate.Message {
+	return predicate.Message(sql.FieldContains(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfHasPrefix applies the HasPrefix predicate on the "on_behalf_of" field.
+func OnBehalfOfHasPrefix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasPrefix(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfHasSuffix applies the HasSuffix predicate on the "on_behalf_of" field.
+func OnBehalfOfHasSuffix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasSuffix(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfIsNil applies the IsNil predicate on the "on_behalf_of" field.
+func OnBehalfOfIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldOnBehalfOf))
+}
+
+// OnBehalfOfNotNil applies the NotNil predicate on the "on_behalf_of" field.
+func OnBehalfOfNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldOnBehalfOf))
+}
+
+// OnBehalfOfEqualFold applies the EqualFold predicate on the "on_behalf_of" field.
+func OnBehalfOfEqualFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldEqualFold(FieldOnBehalfOf, v))
+}
+
+// OnBehalfOfContainsFold applies the ContainsFold predicate on the "on_behalf_of" field.
+func OnBehalfOfContainsFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldContainsFold(FieldOnBehalfOf, v))
 }
 
 // ReplyToMessageIDEQ applies the EQ predicate on the "reply_to_message_id" field.

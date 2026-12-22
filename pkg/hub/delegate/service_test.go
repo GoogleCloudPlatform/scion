@@ -18,6 +18,7 @@ package delegate
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -353,4 +354,167 @@ func TestListAuthorizedAgents_ScanCapExceededFailsClosed(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAuthorizedAgentScanTruncated)
 	assert.Nil(t, resolved)
 	assert.Equal(t, int32(0), deps.dispatchCount.Load(), "truncated scan must fail closed with zero dispatch")
+}
+
+func TestSendMessage_StampsOnBehalfOfFromAuthenticatedOwner(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, _, agent := seedUserProjectAgent(t, st, aliceID, "proj-obo", "obo-agent")
+
+	var dispatched *messages.StructuredMessage
+	var dispatchedRow *store.Message
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+		dispatchFn: func(_ context.Context, row *store.Message, _ *store.Agent, msg *messages.StructuredMessage) error {
+			dispatched, dispatchedRow = msg, row
+			return nil
+		},
+	}
+	h := NewHandlers(deps)
+	alice := newTestUser(aliceID, "member")
+
+	res, err := h.SendMessage(ctx, SendInput{
+		Caller:  alice,
+		AgentID: agent.ID,
+		Message: "check the build",
+		Metadata: map[string]string{
+			messages.MetadataOnBehalfOf: "user:mallory@example.com",
+			messages.MetadataSenderKind: "forged",
+			"RE-to":                     "msg-1",
+		},
+	})
+	require.NoError(t, err)
+
+	want := "user:" + aliceID + "@example.com"
+
+	// Live delivery: Hub-stamped alongside sender_kind; spoofed value replaced;
+	// sender identity and the allowed RE-to key are unchanged.
+	require.NotNil(t, dispatched)
+	assert.Equal(t, want, dispatched.Metadata[messages.MetadataOnBehalfOf])
+	assert.Equal(t, messages.SenderKindLiveAgent, dispatched.Metadata[messages.MetadataSenderKind])
+	assert.Equal(t, "msg-1", dispatched.Metadata["RE-to"])
+	assert.Equal(t, "delegate:"+res.DelegateID, dispatched.Sender)
+	assert.Equal(t, res.DelegateID, dispatched.SenderID)
+	assert.Equal(t, "check the build", dispatched.Msg)
+	assert.Equal(t, want, dispatchedRow.OnBehalfOf)
+	assert.NotContains(t, messages.FormatForDelivery(dispatched), "mallory")
+	assert.Contains(t, messages.FormatForDelivery(dispatched), `"on_behalf_of": "`+want+`"`)
+
+	// Later retrieval: the persisted row carries the same value.
+	row, err := st.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, want, row.OnBehalfOf)
+	assert.Equal(t, "delegate:"+res.DelegateID, row.Sender)
+	assert.Equal(t, res.DelegateID, row.SenderID)
+	assert.Equal(t, agent.ID, row.RecipientID)
+}
+
+func TestUserAddressName(t *testing.T) {
+	u := &store.User{ID: "acct-1", Email: "x@corp.example", Kind: store.UserKindFederated}
+	assert.Equal(t, "acct-1", u.AddressName())
+	assert.Equal(t, "a@example.com", (&store.User{ID: "u", Email: "a@example.com"}).AddressName())
+	assert.Equal(t, "u", (&store.User{ID: "u"}).AddressName())
+}
+
+func TestStoredOrdinaryMessageHasNoOnBehalfOf(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+	uid := uuid.NewString()
+	_, p, agent := seedUserProjectAgent(t, st, uid, "proj-ord", "ord-agent")
+
+	msg := &store.Message{
+		ID: uuid.NewString(), ProjectID: p.ID, Sender: "user:" + uid, SenderID: uid,
+		Recipient: "agent:ord-agent", RecipientID: agent.ID, Msg: "hi",
+		Type: messages.TypeInstruction, AgentID: agent.ID,
+	}
+	require.NoError(t, st.CreateMessage(ctx, msg))
+	got, err := st.GetMessage(ctx, msg.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.OnBehalfOf)
+}
+
+func TestSendMessage_FederatedOwnerAddressUsesAccountID(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	// A federated owner whose (synthetic) email must never be exposed.
+	issuer, fedEmail := "https://hub-a.example.com", "alice@corp.example"
+	fed := &store.User{DisplayName: "Visitor", Kind: store.UserKindFederated, Status: store.UserStatusActive, HomeIssuer: &issuer, FederatedEmail: &fedEmail}
+	require.NoError(t, st.CreateFederatedUser(ctx, fed))
+	ownerID := fed.ID
+	_, _, agent := seedUserProjectAgent(t, st, uuid.NewString(), "proj-fed", "fed-agent")
+
+	var dispatched *messages.StructuredMessage
+	deps := &testDelegateDeps{st: st, experimentOn: true, allowSend: true,
+		dispatchFn: func(_ context.Context, _ *store.Message, _ *store.Agent, msg *messages.StructuredMessage) error {
+			dispatched = msg
+			return nil
+		}}
+	res, err := NewHandlers(deps).SendMessage(ctx, SendInput{Caller: newTestUser(ownerID, "member"), AgentID: agent.ID, Message: "hello"})
+	require.NoError(t, err)
+
+	want := "user:" + ownerID
+	require.NotNil(t, dispatched)
+	assert.Equal(t, want, dispatched.Metadata[messages.MetadataOnBehalfOf])
+	assert.NotContains(t, dispatched.Metadata[messages.MetadataOnBehalfOf], "@")
+	row, err := st.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, want, row.OnBehalfOf)
+}
+
+func TestOnBehalfOf_LegacyNullRowOmittedAndNotInvented(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+	uid := uuid.NewString()
+	_, p, agent := seedUserProjectAgent(t, st, uid, "proj-legacy", "legacy-agent")
+
+	// A delegate-style row written without OnBehalfOf stores NULL, like every
+	// row that predates the column.
+	msg := &store.Message{
+		ID: uuid.NewString(), ProjectID: p.ID, Sender: "delegate:old", SenderID: uuid.NewString(),
+		Recipient: "agent:legacy-agent", RecipientID: agent.ID, Msg: "old", Type: messages.TypeInstruction, AgentID: agent.ID,
+	}
+	require.NoError(t, st.CreateMessage(ctx, msg))
+	got, err := st.GetMessage(ctx, msg.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.OnBehalfOf)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "onBehalfOf")
+}
+
+func TestOnBehalfOf_SurvivesOwnerRename(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	ownerID := uuid.NewString()
+	_, _, agent := seedUserProjectAgent(t, st, ownerID, "proj-rename", "rename-agent")
+	h := NewHandlers(&testDelegateDeps{st: st, experimentOn: true, allowSend: true})
+	res, err := h.SendMessage(ctx, SendInput{Caller: newTestUser(ownerID, "member"), AgentID: agent.ID, Message: "before rename"})
+	require.NoError(t, err)
+	want := "user:" + ownerID + "@example.com"
+
+	u, err := st.GetUser(ctx, ownerID)
+	require.NoError(t, err)
+	u.Email = "renamed@example.com"
+	require.NoError(t, st.UpdateUser(ctx, u))
+
+	// Catch-up/later retrieval returns the send-time snapshot, not the new address.
+	row, err := st.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, want, row.OnBehalfOf)
+
+	// A new send after the rename carries the new address; the old row is untouched.
+	res2, err := h.SendMessage(ctx, SendInput{Caller: newTestUser(ownerID, "member"), AgentID: agent.ID, Message: "after rename"})
+	require.NoError(t, err)
+	row2, err := st.GetMessage(ctx, res2.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, "user:renamed@example.com", row2.OnBehalfOf)
+	row, err = st.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, want, row.OnBehalfOf)
 }

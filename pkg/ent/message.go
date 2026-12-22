@@ -92,6 +92,8 @@ type Message struct {
 	TriggerFireID *string `json:"trigger_fire_id,omitempty"`
 	// DelegateRequestKey holds the value of the "delegate_request_key" field.
 	DelegateRequestKey *string `json:"delegate_request_key,omitempty"`
+	// OnBehalfOf holds the value of the "on_behalf_of" field.
+	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 	// ReplyToMessageID holds the value of the "reply_to_message_id" field.
 	ReplyToMessageID *uuid.UUID `json:"reply_to_message_id,omitempty"`
 	// Created holds the value of the "created" field.
@@ -110,7 +112,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case message.FieldConversationSeq:
 			values[i] = new(sql.NullInt64)
-		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID, message.FieldDelegateRequestKey:
+		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID, message.FieldTriggerFireID, message.FieldDelegateRequestKey, message.FieldOnBehalfOf:
 			values[i] = new(sql.NullString)
 		case message.FieldDispatchedAt, message.FieldDeliveredAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -380,6 +382,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				_m.DelegateRequestKey = new(string)
 				*_m.DelegateRequestKey = value.String
 			}
+		case message.FieldOnBehalfOf:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field on_behalf_of", values[i])
+			} else if value.Valid {
+				_m.OnBehalfOf = new(string)
+				*_m.OnBehalfOf = value.String
+			}
 		case message.FieldReplyToMessageID:
 			if value, ok := values[i].(*sql.NullScanner); !ok {
 				return fmt.Errorf("unexpected type %T for field reply_to_message_id", values[i])
@@ -579,6 +588,11 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	if v := _m.DelegateRequestKey; v != nil {
 		builder.WriteString("delegate_request_key=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.OnBehalfOf; v != nil {
+		builder.WriteString("on_behalf_of=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

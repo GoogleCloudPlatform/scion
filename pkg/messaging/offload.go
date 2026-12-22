@@ -81,6 +81,7 @@ var reservedMetadataKeys = map[string]bool{
 	messages.MetadataSenderDisplay:             true,
 	messages.MetadataSenderWorkload:            true,
 	messages.MetadataSenderKind:                true,
+	messages.MetadataOnBehalfOf:                true,
 	messages.MetadataSenderTimezone:            true,
 	messages.MetadataSenderTimezoneSource:      true,
 	messages.MetadataDecisionKey:               true,

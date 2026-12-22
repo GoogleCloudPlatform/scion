@@ -141,6 +141,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		ScheduledEventID:      derefString(e.ScheduledEventID),
 		TriggerFireID:         derefString(e.TriggerFireID),
 		DelegateRequestKey:    derefString(e.DelegateRequestKey),
+		OnBehalfOf:            derefString(e.OnBehalfOf),
 		ChatV2Origin:          e.ChatV2Origin,
 		FanoutCopy:            e.FanoutCopy,
 		FanoutPrimaryID:       fanoutPrimaryID,
@@ -351,6 +352,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if msg.TriggerFireID != "" {
 			create.SetTriggerFireID(msg.TriggerFireID)
+		}
+		if msg.OnBehalfOf != "" {
+			create.SetOnBehalfOf(msg.OnBehalfOf)
 		}
 		if msg.DelegateRequestKey != "" {
 			create.SetDelegateRequestKey(msg.DelegateRequestKey)

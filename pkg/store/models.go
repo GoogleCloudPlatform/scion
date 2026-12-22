@@ -2230,6 +2230,20 @@ func (u *User) IsFederated() bool {
 	return u != nil && u.Kind == UserKindFederated
 }
 
+// AddressName returns the name of u in a "user:<name>" address: the account
+// ID of a federated account (a project visitor's address is its account ID,
+// never an email, which could name a local account), otherwise the account
+// email, or the account ID when it has no email.
+func (u *User) AddressName() string {
+	if u.IsFederated() {
+		return u.ID
+	}
+	if u.Email != "" {
+		return u.Email
+	}
+	return u.ID
+}
+
 // IsFederatedWorkload reports whether u is a federated workload account
 // (kind federated with a workload marker in FederatedEmail).
 func (u *User) IsFederatedWorkload() bool {
@@ -4334,6 +4348,11 @@ type Message struct {
 	ScheduledEventID   string     `json:"-"`
 	TriggerFireID      string     `json:"-"`
 	DelegateRequestKey string     `json:"-"`
+	// OnBehalfOf is the Hub-stamped visible address ("user:<name>") of the
+	// owning user of a personal-delegate send (ptone/scion#12514). Set only by
+	// the delegate send service on new messages; empty on every other message
+	// and on rows that predate it (never backfilled).
+	OnBehalfOf string `json:"onBehalfOf,omitempty"`
 	// ChatV2Origin records that the row was created by the chat-v2 send path
 	// (sendAgentRouted) so held-message redrive can translate @mentions without
 	// consulting ThreadID (ptone/scion#9633). Internal store field only.

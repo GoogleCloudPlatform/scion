@@ -61,6 +61,11 @@ const (
 	// broker send paths; has zero authorization effect.
 	MetadataSenderKind  = "sender_kind"
 	SenderKindLiveAgent = "live_agent"
+	// MetadataOnBehalfOf is Hub-stamped alongside MetadataSenderKind on a
+	// personal-delegate message: the owning user's visible address
+	// ("user:<name>", ptone/scion#12514). Stripped at ingress on all client,
+	// agent, and broker send paths; has zero authorization effect.
+	MetadataOnBehalfOf = "on_behalf_of"
 )
 
 // MetadataSenderTimezone is the IANA time zone name for a human sender, so
@@ -142,6 +147,7 @@ var deliveryMetadataAllowlist = map[string]bool{
 	MetadataSenderDisplay:  true,
 	MetadataSenderWorkload: true,
 	MetadataSenderKind:     true,
+	MetadataOnBehalfOf:     true,
 	// Hub-set only (see MetadataSenderTimezone).
 	MetadataSenderTimezone:       true,
 	MetadataSenderTimezoneSource: true,
