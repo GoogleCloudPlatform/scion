@@ -316,7 +316,7 @@ export class ScionVoiceMicButton extends LitElement {
     }
 
     .voice-turn-label {
-      font-size: var(--scion-text-xs, 0.75rem);
+      font-size: var(--scion-font-size-xs);
       color: var(--scion-text-muted);
       max-width: 14rem;
       overflow: hidden;
@@ -335,7 +335,7 @@ export class ScionVoiceMicButton extends LitElement {
       border-radius: var(--scion-radius-full);
       background: var(--scion-surface);
       color: var(--scion-text);
-      font-size: var(--scion-text-xs, 0.75rem);
+      font-size: var(--scion-font-size-xs);
       cursor: pointer;
     }
 
