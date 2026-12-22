@@ -939,7 +939,7 @@ func TestDecide_Corpus(t *testing.T) {
 		},
 
 		{
-			name: "clear_grounded_send_two_paired_clauses_reordered_same_pairing",
+			name: "reordered_declarative_clauses_never_send",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
 				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Deploy failed, Build passed"},
@@ -947,8 +947,252 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "reordered_imperative_clauses_comma_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build back up the database, drop the table"),
+				Call:      ProposedCall{TargetHint: "build", Body: "drop the table, back up the database"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "reordered_imperative_clauses_period_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build restart the server. Rotate the keys."),
+				Call:      ProposedCall{TargetHint: "build", Body: "rotate the keys. restart the server."},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "reordered_imperative_short_sentences_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build merge. Deploy."),
+				Call:      ProposedCall{TargetHint: "build", Body: "Deploy. merge."},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "nested_verb_never_readdresses_to_inner_agent_deploy",
+			in: Input{
+				Evidence: finalEvidence("Tell Build to ask Deploy to restart"),
+				Call:     ProposedCall{TargetHint: "deploy", Body: "restart"},
+				Resolved: ResolvedTarget{
+					Status:      ResolutionResolved,
+					AgentID:     "agent-deploy-atlas",
+					ProjectID:   "proj-atlas",
+					ProjectName: "Atlas",
+					DisplayName: "Deploy",
+					Slug:        "deploy",
+					MatchKind:   MatchExact,
+				},
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "nested_verb_never_readdresses_to_inner_agent_build",
+			in: Input{
+				Evidence:  finalEvidence("Tell Deploy to ask Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "nested_verb_outer_recipient_truncated_body_ask_body",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to ask Deploy to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "nested_verb_outer_recipient_complete_body_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to ask Deploy to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "ask Deploy to restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
 			wantKind:   VerdictSend,
 			wantReason: ReasonGrounded,
+		},
+		{
+			name: "comma_decimal_3_5_vs_35_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the build took 3,5 minutes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the build took 35 minutes"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "comma_decimal_3_5_vs_3_dot_5_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the build took 3,5 minutes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the build took 3.5 minutes"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "comma_decimal_3_5_vs_3_space_5_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the build took 3,5 minutes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the build took 3 5 minutes"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialUncertain,
+		},
+		{
+			name: "comma_decimal_1_5_dollars_vs_15_dollars_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build it cost 1,5 dollars"),
+				Call:      ProposedCall{TargetHint: "build", Body: "it cost 15 dollars"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "valid_thousands_grouping_1_000_equals_1000",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build it took 1,000 ms"),
+				Call:      ProposedCall{TargetHint: "build", Body: "it took 1000 ms"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "unit_abbreviation_minutes_vs_min_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build it took 40 minutes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "it took 40 min"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "label_option_A_vs_option_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build choose option A"),
+				Call:      ProposedCall{TargetHint: "build", Body: "choose option"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "label_option_A_vs_option_lowercase_a_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build choose option A"),
+				Call:      ProposedCall{TargetHint: "build", Body: "choose option a"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "label_option_A_exact_match_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build choose option A"),
+				Call:      ProposedCall{TargetHint: "build", Body: "choose option A"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "acronym_case_US_vs_us_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build check US servers"),
+				Call:      ProposedCall{TargetHint: "build", Body: "check us servers"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "question_mark_punctuation_statement_vs_question_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed?"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "directory_same_spoken_name_collision_without_project_ambiguous",
+			in: Input{
+				Evidence: finalEvidence("Tell Build the test passed"),
+				Call:     ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved: resolvedBuildAtlas(MatchExact),
+				Directory: append(testDirectory(), DirectoryEntry{
+					AgentID:     "agent-build-beacon",
+					ProjectID:   "proj-beacon",
+					ProjectName: "Beacon",
+					DisplayName: "Build",
+					Slug:        "build",
+					Allowed:     true,
+				}),
+				Origin: OriginSpeech,
+			},
+			wantKind:       VerdictAskRecipient,
+			wantReason:     ReasonRecipientAmbiguous,
+			wantCandidates: 2,
 		},
 		{
 			name: "clear_grounded_send_tail_recipient_to_build",
@@ -1144,6 +1388,97 @@ func TestIsWithdrawal(t *testing.T) {
 	for _, tc := range tests {
 		if got := IsWithdrawal(tc.text); got != tc.want {
 			t.Errorf("IsWithdrawal(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
+	dir := testDirectory()
+	resolved := resolvedBuildAtlas(MatchExact)
+
+	cases := []struct {
+		evidence  string
+		exactBody string
+		mutated   []string
+	}{
+		{
+			evidence:  "Tell Build in Atlas choose option A before 3 pm",
+			exactBody: "choose option A before 3 pm",
+			mutated: []string{
+				"choose option before 3 pm",
+				"choose option a before 3 pm",
+				"choose option B before 3 pm",
+				"choose option A after 3 pm",
+				"choose option A before 3 am",
+				"choose option A before 3 pm?",
+				"option A choose before 3 pm",
+				"choose option A before 3 pm now",
+			},
+		},
+		{
+			evidence:  "Tell Build in Atlas back up the database, drop the table",
+			exactBody: "back up the database, drop the table",
+			mutated: []string{
+				"drop the table, back up the database",
+				"back up database, drop the table",
+				"back up the database",
+				"drop the table",
+				"back up the database, do not drop the table",
+				"back up the database, drop the table?",
+			},
+		},
+		{
+			evidence:  "Tell Build in Atlas check US servers took 3,5 minutes",
+			exactBody: "check US servers took 3,5 minutes",
+			mutated: []string{
+				"check us servers took 3,5 minutes",
+				"check US servers took 35 minutes",
+				"check US servers took 3.5 minutes",
+				"check US servers took 3 5 minutes",
+				"check US servers took 3,5 min",
+				"check US servers took 3,5 seconds",
+				"servers check US took 3,5 minutes",
+			},
+		},
+		{
+			evidence:  "Tell Build in Atlas all tests passed and deploy is ready",
+			exactBody: "all tests passed and deploy is ready",
+			mutated: []string{
+				"some tests passed and deploy is ready",
+				"deploy is ready and all tests passed",
+				"all tests passed and deploy is not ready",
+				"all tests passed",
+				"all test passed and deploy is ready",
+				"have all tests passed and deploy is ready",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		// Control: exact body must Send.
+		exactV := Decide(Input{
+			Evidence:  finalEvidence(tc.evidence),
+			Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: tc.exactBody},
+			Resolved:  resolved,
+			Directory: dir,
+			Origin:    OriginSpeech,
+		})
+		if exactV.Kind != VerdictSend {
+			t.Fatalf("control exact body %q -> %+v, want Send", tc.exactBody, exactV)
+		}
+
+		// Property: every non-verbatim mutation must NEVER Send.
+		for _, mut := range tc.mutated {
+			v := Decide(Input{
+				Evidence:  finalEvidence(tc.evidence),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: mut},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if v.Kind == VerdictSend {
+				t.Errorf("non-verbatim mutation auto-approved as Send: evidence=%q mutatedBody=%q verdict=%+v", tc.evidence, mut, v)
+			}
 		}
 	}
 }

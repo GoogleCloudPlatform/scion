@@ -133,6 +133,23 @@ func TestEvidenceBucket_LifecycleAndSealing(t *testing.T) {
 		}
 	})
 
+	t.Run("bind_item_id_refused_after_evidence_accepted", func(t *testing.T) {
+		b := NewEvidenceBucket(tk, "", SourceOpenAIInput)
+		if ok, reason := b.AddInput(tk, "item-old", "Tell Build hi", true); !ok || reason != DropNone {
+			t.Fatalf("first AddInput = (%v, %q), want (true, none)", ok, reason)
+		}
+		if b.BindItemID("item-new") {
+			t.Fatal("BindItemID succeeded after evidence from another item was already accepted")
+		}
+		if ok, reason := b.AddInput(tk, "item-new", "Tell Build bye", true); ok || reason != DropWrongItem {
+			t.Fatalf("second item AddInput = (%v, %q), want (false, %q)", ok, reason, DropWrongItem)
+		}
+		snap := b.Seal()
+		if snap.ItemID != "item-old" || snap.Text != "Tell Build hi" {
+			t.Fatalf("sealed snap = %+v, want ItemID=item-old Text=Tell Build hi", snap)
+		}
+	})
+
 	t.Run("cancel_drops_subsequent_evidence", func(t *testing.T) {
 		b := NewEvidenceBucket(tk, "item-c", SourceGeminiInput)
 		_, _ = b.AddInput(tk, "item-c", "Tell Build hi", true)

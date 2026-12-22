@@ -139,6 +139,7 @@ type EvidenceBucket struct {
 	itemID      string
 	source      EvidenceSource
 	state       BucketState
+	acceptedAny bool
 	hasPartial  bool
 	hasFinal    bool
 	finalText   string
@@ -160,13 +161,13 @@ func NewEvidenceBucket(turnKey TurnKey, itemID string, source EvidenceSource) *E
 	}
 }
 
-// BindItemID binds the committed provider item ID while the bucket is open and
-// unbound. Subsequent AddInput calls with a different item ID are dropped as
-// DropWrongItem.
+// BindItemID binds the committed provider item ID while the bucket is open,
+// unbound, and has not yet accepted any evidence. Subsequent AddInput calls
+// with a different item ID are dropped as DropWrongItem.
 func (b *EvidenceBucket) BindItemID(itemID string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.state != BucketOpen {
+	if b.state != BucketOpen || b.acceptedAny {
 		return false
 	}
 	trimmed := strings.TrimSpace(itemID)
@@ -208,6 +209,10 @@ func (b *EvidenceBucket) AddInput(turnKey TurnKey, itemID string, text string, f
 		b.drops.WrongItem++
 		return false, DropWrongItem
 	}
+	if b.itemID == "" && trimmedItem != "" {
+		b.itemID = trimmedItem
+	}
+	b.acceptedAny = true
 
 	trimmedText := strings.TrimSpace(text)
 	if !final {
@@ -302,6 +307,7 @@ func (b *EvidenceBucket) Cancel() bool {
 		return false
 	}
 	b.state = BucketCanceled
+	b.acceptedAny = false
 	b.finalText = ""
 	b.finalNorm = ""
 	b.hasFinal = false

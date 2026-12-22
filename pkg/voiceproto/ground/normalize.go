@@ -65,9 +65,12 @@ func tokenize(s string) []string {
 		case (r == '\'' || r == '.') && i > 0 && i+1 < len(rs) &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
 			// Fold "don't" -> "dont", "p.m." -> "pm", "a.m." -> "am".
-		case r == ',' && i > 0 && i+1 < len(rs) &&
-			unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
-			// Fold "1,000" -> "1000".
+		case r == ',' && betweenDigits(rs, i):
+			if !isValidThousandsGrouping(rs, i) {
+				// Preserve non-thousands comma numbers verbatim (e.g. "3,5")
+				// so European decimals never fold into different amounts ("35").
+				cur = append(cur, r)
+			}
 		case (r == '.' || r == ':') && i > 0 && i+1 < len(rs) &&
 			unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			// Keep decimals ("3.5") and clock times ("3:15") whole.
@@ -163,11 +166,181 @@ func isNumberToken(t string) bool {
 	for _, r := range t {
 		if unicode.IsDigit(r) {
 			hasDigit = true
-		} else if r != '.' {
+		} else if r != '.' && r != ',' {
 			return false
 		}
 	}
 	return hasDigit
+}
+
+// isValidThousandsGrouping reports whether the comma at rs[commaIdx] belongs
+// to a valid ASCII thousands-grouped integer matching ^\d{1,3}(,\d{3})+$.
+func isValidThousandsGrouping(rs []rune, commaIdx int) bool {
+	start := commaIdx
+	for start > 0 && (unicode.IsDigit(rs[start-1]) || rs[start-1] == ',') {
+		start--
+	}
+	end := commaIdx
+	for end+1 < len(rs) && (unicode.IsDigit(rs[end+1]) || rs[end+1] == ',') {
+		end++
+	}
+	parts := strings.Split(string(rs[start:end+1]), ",")
+	if len(parts) < 2 {
+		return false
+	}
+	if len(parts[0]) < 1 || len(parts[0]) > 3 || !isPureIntegerToken(parts[0]) {
+		return false
+	}
+	for _, p := range parts[1:] {
+		if len(p) != 3 || !isPureIntegerToken(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// tokenizeVerbatim produces case-aware tokens for closed-set near-verbatim
+// comparison. Only provably non-material normalizations are applied:
+//   - valid thousands grouping ("1,000" -> "1000")
+//   - spoken number words ("twelve" -> "12")
+//   - meridiem abbreviations ("p.m." -> "pm")
+//   - negative contractions ("isn't" -> "is", "not")
+//   - ordinary Title-Case prose words folded to lowercase, while ALL-CAPS
+//     acronyms ("US"), single uppercase labels ("A"), camelCase, and
+//     alphanumeric identifiers ("v2A") preserve exact case.
+//
+// Question marks ("?") are preserved as explicit tokens.
+func tokenizeVerbatim(s string) []string {
+	s = normalizeQuotes(s)
+	var raw []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			raw = append(raw, normalizeVerbatimWord(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(s)
+	for i, r := range rs {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			cur = append(cur, r)
+		case r == '?':
+			flush()
+			raw = append(raw, "?")
+		case (r == '\'' || r == '.') && betweenLetters(rs, i):
+			// Fold "don't" -> "dont", "p.m." -> "pm", "a.m." -> "am".
+		case r == ',' && betweenDigits(rs, i):
+			if !isValidThousandsGrouping(rs, i) {
+				cur = append(cur, r)
+			}
+		case (r == '.' || r == ':') && betweenDigits(rs, i):
+			cur = append(cur, r)
+		default:
+			flush()
+		}
+	}
+	flush()
+	folded := normalizeNumbers(foldNumbers(raw))
+	out := make([]string, 0, len(folded))
+	for _, tok := range folded {
+		if exp, ok := contractionExpansions[tok]; ok {
+			out = append(out, exp...)
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func normalizeVerbatimWord(w string) string {
+	rs := []rune(w)
+	if len(rs) == 0 {
+		return w
+	}
+	hasDigit := false
+	upperCount := 0
+	for _, r := range rs {
+		if unicode.IsDigit(r) {
+			hasDigit = true
+		}
+		if unicode.IsUpper(r) {
+			upperCount++
+		}
+	}
+	if upperCount == 0 {
+		return w
+	}
+	// Preserve exact case on alphanumeric identifiers (e.g. "v2A", "P0").
+	if hasDigit {
+		return w
+	}
+	// Preserve single-letter uppercase labels ("option A", "plan B"), except "I".
+	if len(rs) == 1 {
+		if rs[0] == 'I' {
+			return "i"
+		}
+		return w
+	}
+	// Preserve ALL-CAPS acronyms ("US", "IT", "PR") and internal-uppercase
+	// identifiers (camelCase / PascalCase with multiple capitals).
+	if upperCount > 1 || !unicode.IsUpper(rs[0]) {
+		return w
+	}
+	// Ordinary Title-Case word (single leading capital, rest lowercase).
+	return strings.ToLower(w)
+}
+
+// splitVerbatimClauses splits raw text into ordered clauses preserving
+// meaningful punctuation ("?") and non-thousands comma numbers ("3,5").
+func splitVerbatimClauses(raw string) [][]string {
+	s := normalizeQuotes(raw)
+	rs := []rune(s)
+	var rawClauses []string
+	var cur strings.Builder
+	flush := func() {
+		if part := strings.TrimSpace(cur.String()); part != "" {
+			rawClauses = append(rawClauses, part)
+		}
+		cur.Reset()
+	}
+
+	for i, r := range rs {
+		switch r {
+		case '?':
+			cur.WriteRune('?')
+			flush()
+			continue
+		case ';', '!', '\n', '\r', '—', '–', '/':
+			flush()
+			continue
+		case ',':
+			if !betweenDigits(rs, i) {
+				flush()
+				continue
+			}
+		case '.':
+			if !betweenDigits(rs, i) && !betweenLetters(rs, i) {
+				flush()
+				continue
+			}
+		case ':':
+			if !betweenDigits(rs, i) {
+				flush()
+				continue
+			}
+		}
+		cur.WriteRune(r)
+	}
+	flush()
+
+	out := make([][]string, 0, len(rawClauses))
+	for _, rc := range rawClauses {
+		if toks := tokenizeVerbatim(rc); len(toks) > 0 {
+			out = append(out, toks)
+		}
+	}
+	return out
 }
 
 func isClockTimeToken(t string) bool {

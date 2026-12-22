@@ -148,6 +148,18 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictAskRecipient, Reason: ReasonRecipientNotGrounded}
 	}
 
+	// Defense in depth: if no project was spoken in the addressing clause,
+	// check whether another Allowed directory entry shares the same spoken name.
+	if !addrMatch.projectMatched {
+		if colliding := collidingDirectoryCandidates(in.Directory, in.Resolved); len(colliding) >= 2 {
+			return Verdict{
+				Kind:       VerdictAskRecipient,
+				Reason:     ReasonRecipientAmbiguous,
+				Candidates: colliding,
+			}
+		}
+	}
+
 	// Step 3: Bidirectional, relationship-preserving material content match.
 	body := strings.TrimSpace(in.Call.Body)
 	if body == "" {
@@ -355,19 +367,14 @@ func isNegatedBefore(toks []string, idx int) bool {
 	return false
 }
 
-// parseSendIntent finds a send-intent construction in the unquoted active text.
+// parseSendIntent finds the outer (first non-negated) send-intent construction
+// in the unquoted active text so nested verbs inside the message body (e.g.
+// "Tell Build to ask Deploy to restart") never re-address the recipient.
 func parseSendIntent(unquotedActive string) (parsedIntent, bool) {
 	toks := tokenize(unquotedActive)
 	if len(toks) == 0 {
 		return parsedIntent{}, false
 	}
-
-	// Scan for the last valid send-intent verb so leading framing ("oh by the
-	// way, tell Build...") resolves to the final clause.
-	bestIdx := -1
-	var bestVerb []string
-	var bestRest []string
-	tailRecipient := false
 
 	for i := 0; i < len(toks); i++ {
 		if isNegatedBefore(toks, i) {
@@ -376,52 +383,39 @@ func parseSendIntent(unquotedActive string) (parsedIntent, bool) {
 		// Check "let <recipient> know" construction.
 		if toks[i] == "let" {
 			if knowRel := slices.Index(toks[i+1:], "know"); knowRel > 0 && knowRel <= 6 {
-				bestIdx = i
-				bestVerb = []string{"let"}
-				bestRest = toks[i+1:]
-				tailRecipient = false
-				continue
+				return parsedIntent{
+					prefixTokens:  toks[:i],
+					verbTokens:    []string{"let"},
+					addressTokens: toks[i+1:],
+				}, true
 			}
 		}
 		// Check multi-word intent verbs first.
-		matchedMulti := false
 		for _, mv := range multiWordIntentVerbs {
 			if hasPrefixTokens(toks[i:], mv) {
-				bestIdx = i
-				bestVerb = mv
-				bestRest = toks[i+len(mv):]
-				tailRecipient = false
-				matchedMulti = true
-				break
+				return parsedIntent{
+					prefixTokens:  toks[:i],
+					verbTokens:    mv,
+					addressTokens: toks[i+len(mv):],
+				}, true
 			}
 		}
-		if matchedMulti {
-			continue
-		}
 		if singleWordIntentVerbs[toks[i]] {
-			// Guard against bare "say" (not in map) and past-tense narrative
-			// ("told", "asked", "sent" are not in map).
-			bestIdx = i
-			bestVerb = []string{toks[i]}
-			bestRest = toks[i+1:]
-			tailRecipient = toks[i] == "send"
+			return parsedIntent{
+				prefixTokens:  toks[:i],
+				verbTokens:    []string{toks[i]},
+				addressTokens: toks[i+1:],
+				tailRecipient: toks[i] == "send",
+			}, true
 		}
 	}
 
-	if bestIdx < 0 {
-		return parsedIntent{}, false
-	}
-
-	return parsedIntent{
-		prefixTokens:  toks[:bestIdx],
-		verbTokens:    bestVerb,
-		addressTokens: bestRest,
-		tailRecipient: tailRecipient,
-	}, true
+	return parsedIntent{}, false
 }
 
 type addressMatch struct {
 	consumedAddressTokens int
+	projectMatched        bool
 }
 
 func targetNameVariants(displayName, slug, agentID string) [][]string {
@@ -550,7 +544,45 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 		}
 	}
 
-	return addressMatch{consumedAddressTokens: consumed}, true
+	return addressMatch{
+		consumedAddressTokens: consumed,
+		projectMatched:        projectMatched,
+	}, true
+}
+
+func collidingDirectoryCandidates(directory []DirectoryEntry, resolved ResolvedTarget) []Candidate {
+	resolvedNames := make(map[string]bool)
+	for _, v := range targetNameVariants(resolved.DisplayName, resolved.Slug, "") {
+		resolvedNames[strings.Join(v, " ")] = true
+	}
+	if len(resolvedNames) == 0 {
+		return nil
+	}
+	seenIDs := make(map[string]bool)
+	var out []Candidate
+	for _, d := range directory {
+		if !d.Allowed || seenIDs[d.AgentID] {
+			continue
+		}
+		matched := false
+		for _, v := range targetNameVariants(d.DisplayName, d.Slug, "") {
+			if resolvedNames[strings.Join(v, " ")] {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			seenIDs[d.AgentID] = true
+			out = append(out, Candidate{
+				AgentID:     d.AgentID,
+				ProjectID:   d.ProjectID,
+				ProjectName: d.ProjectName,
+				DisplayName: d.DisplayName,
+				Slug:        d.Slug,
+			})
+		}
+	}
+	return out
 }
 
 func consumeProjectPhrase(addr []string, pos int, projVariants [][]string) (int, bool) {
@@ -788,11 +820,18 @@ func resolveCorrectionSpan(msgSpan string) (bool, string) {
 
 	afterToks := tokenize(after)
 	// If the post-correction fragment has no subject of its own (e.g. "failed"
-	// after "the test passed, no wait,"), inherit the subject from before.
+	// after "the test passed, no wait,"), inherit the subject phrase (with its
+	// leading article if present) from before.
 	if len(afterToks) <= 2 && findSubject(afterToks, len(afterToks)) == "" {
 		beforeToks := tokenize(before)
-		if subj := findSubject(beforeToks, len(beforeToks)); subj != "" {
-			return true, subj + " " + after
+		for i := len(beforeToks) - 1; i >= 0; i-- {
+			if isSubjectCandidate(beforeToks[i]) {
+				prefix := beforeToks[i]
+				if i > 0 && (beforeToks[i-1] == "the" || beforeToks[i-1] == "a" || beforeToks[i-1] == "an") {
+					prefix = beforeToks[i-1] + " " + prefix
+				}
+				return true, prefix + " " + after
+			}
 		}
 	}
 	return true, after
@@ -1270,31 +1309,23 @@ var contractionExpansions = map[string][]string{
 	"neednt":   {"need", "not"},
 }
 
-// comparisonDropWords contains only articles and politeness filler that do not
-// change material meaning. Quantifiers, modals, tense auxiliaries,
-// conditionals, qualifiers, pronouns, and directional prepositions are kept so
-// ordered comparison catches material flips.
-var comparisonDropWords = map[string]bool{
-	"a":      true,
-	"an":     true,
-	"the":    true,
-	"please": true,
-}
-
-// contentTokensSupported verifies ordered token-sequence parity per clause
-// between the transcript message span and proposed body. Whole clauses may
-// appear in any order (e.g. "Build passed, Deploy failed" vs "Deploy failed,
-// Build passed"), while within-clause order, multiplicity, quantifiers,
-// modals, tense, conditionals, and qualifiers must match.
+// contentTokensSupported enforces closed-set near-verbatim equality between
+// the complete intended message span and the proposed body. Clause order,
+// token order, articles, identifiers/acronyms/labels, comma-decimals,
+// quantifiers, modals, tense, conditionals, qualifiers, units, and question
+// marks are all strictly preserved.
 func contentTokensSupported(span, body string) bool {
-	spanClauses := canonicalClauseSequences(stripHedgePhrases(span))
-	bodyClauses := canonicalClauseSequences(body)
+	spanClauses := splitVerbatimClauses(stripHedgePhrases(span))
+	bodyClauses := splitVerbatimClauses(body)
 	if len(bodyClauses) == 0 || len(spanClauses) != len(bodyClauses) {
 		return false
 	}
-	slices.Sort(spanClauses)
-	slices.Sort(bodyClauses)
-	return slices.Equal(spanClauses, bodyClauses)
+	for i := range spanClauses {
+		if !slices.Equal(spanClauses[i], bodyClauses[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func stripHedgePhrases(s string) string {
@@ -1311,30 +1342,4 @@ func stripHedgePhrases(s string) string {
 		}
 	}
 	return strings.TrimSpace(out)
-}
-
-func canonicalClauseSequences(s string) []string {
-	clauses := splitClauses(s)
-	out := make([]string, 0, len(clauses))
-	for _, clause := range clauses {
-		seq := make([]string, 0, len(clause))
-		for _, t := range clause {
-			if comparisonDropWords[t] {
-				continue
-			}
-			if exp, ok := contractionExpansions[t]; ok {
-				seq = append(seq, exp...)
-				continue
-			}
-			if u, ok := unitNormalize[t]; ok {
-				seq = append(seq, u)
-				continue
-			}
-			seq = append(seq, normalizeSubject(t))
-		}
-		if len(seq) > 0 {
-			out = append(out, strings.Join(seq, " "))
-		}
-	}
-	return out
 }
