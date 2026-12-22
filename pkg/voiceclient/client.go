@@ -210,6 +210,10 @@ type Config struct {
 	SessionID string
 	// Cursor optionally supplies a playback cursor for reconnect reconciliation.
 	Cursor *voiceproto.PlaybackCursor
+	// TimeZone is the listener's IANA zone. It is advertised through the
+	// scion.voice.v1.feed.tz subprotocol and sent in session.hello only when the
+	// Hub selected that subprotocol; older Hubs never see the field.
+	TimeZone string
 	// Dialer optionally overrides the WebSocket dialer (for tests/custom TLS).
 	Dialer *websocket.Dialer
 	// HandshakeTimeout bounds session.hello -> session.ready.
@@ -407,6 +411,9 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	if len(dialer.Subprotocols) == 0 {
 		dialer.Subprotocols = []string{VoiceSubprotocol}
+		if cfg.TimeZone != "" {
+			dialer.Subprotocols = []string{voiceproto.SubprotocolV1FeedTimeZone, VoiceSubprotocol}
+		}
 	}
 	conn, resp, err := dialer.DialContext(ctx, cfg.WSURL, headers)
 	if err != nil {
@@ -442,6 +449,7 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 		RequestedCreditWindow: creditWindow,
 		Cursor:                cfg.Cursor,
 	}
+	hello = hello.WithNegotiatedTimeZone(conn.Subprotocol(), cfg.TimeZone)
 	if err := c.writeControl(hello); err != nil {
 		_ = conn.Close()
 		runCancel()

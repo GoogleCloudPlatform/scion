@@ -242,6 +242,7 @@ type Session struct {
 	maxRetainedReplies int
 	maxUtteranceBytes  int64
 	feedCorrelation    bool
+	browserTimeZone    string
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -375,6 +376,25 @@ func (s *Session) SetFeedCorrelation(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.feedCorrelation = enabled
+}
+
+// SetBrowserTimeZone records the validated browser IANA zone from a hello that
+// negotiated time zone support. An invalid or empty name clears it.
+func (s *Session) SetBrowserTimeZone(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := speech.ValidZone(name); !ok {
+		name = ""
+	}
+	s.browserTimeZone = name
+}
+
+// ListenerContext returns the speech context for playback now: the saved
+// preference zone wins, then the browser zone, otherwise no zone.
+func (s *Session) ListenerContext(preference string) speech.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return speech.NewContext(s.clock, preference, s.browserTimeZone)
 }
 
 // Epoch returns the current server-issued session/ownership epoch.

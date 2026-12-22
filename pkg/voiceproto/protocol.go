@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 const (
@@ -600,6 +602,29 @@ type SessionHelloMessage struct {
 	// Capabilities lists optional session capabilities the client requests.
 	// Unknown values are ignored by the Hub.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// TimeZone is the browser's IANA zone. It is additive: Hubs that predate
+	// it reject the unknown field, so a client must send it only after the
+	// SubprotocolV1FeedTimeZone WebSocket subprotocol was negotiated, and the
+	// Hub rejects it from a peer that did not negotiate it.
+	TimeZone string `json:"time_zone,omitempty"`
+}
+
+// SubprotocolV1FeedTimeZone is the WebSocket subprotocol a client advertises
+// (ahead of "scion.voice.v1.feed" and "scion.voice.v1") to signal that it can
+// send the optional session.hello time_zone field and accepts the additive
+// feed-correlation fields. A Hub that does not know it selects an older
+// subprotocol, and the client then omits time_zone.
+const SubprotocolV1FeedTimeZone = "scion.voice.v1.feed.tz"
+
+// WithNegotiatedTimeZone returns a copy of the hello carrying zone only when
+// the connection's negotiated WebSocket subprotocol is
+// SubprotocolV1FeedTimeZone; otherwise the field stays empty so peers that did
+// not negotiate it never see an unknown JSON field.
+func (m SessionHelloMessage) WithNegotiatedTimeZone(negotiatedSubprotocol, zone string) SessionHelloMessage {
+	if negotiatedSubprotocol == SubprotocolV1FeedTimeZone {
+		m.TimeZone = zone
+	}
+	return m
 }
 
 // CapabilityAutoTurns is the session capability that lets a client commit
@@ -643,6 +668,11 @@ func (m SessionHelloMessage) Validate() error {
 		if c == "" || len(c) > MaxCapabilityLen {
 			return fmt.Errorf("capability must be 1-%d bytes", MaxCapabilityLen)
 		}
+	}
+	// The zone name is validated at use (speech.ValidZone); an unusable name
+	// is ignored rather than failing the whole session.
+	if len(m.TimeZone) > speech.MaxTimeZoneLen {
+		return fmt.Errorf("time_zone exceeds max length %d", speech.MaxTimeZoneLen)
 	}
 	return nil
 }

@@ -91,6 +91,11 @@ const SubprotocolV1 = "scion.voice.v1"
 // to scion.voice.v1 and a newer Hub omits additive fields for strict v1 clients.
 const SubprotocolV1Feed = "scion.voice.v1.feed"
 
+// SubprotocolV1FeedTimeZone is the negotiated WebSocket subprotocol for clients
+// that additionally send the optional session.hello time_zone field. It
+// implies the feed-correlation fields of SubprotocolV1Feed.
+const SubprotocolV1FeedTimeZone = voiceproto.SubprotocolV1FeedTimeZone
+
 // Application-level WebSocket close codes for Voice Mode.
 const (
 	WSCloseUnauthorized  = 4401
