@@ -14,11 +14,20 @@
  * limitations under the License.
  */
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultAudioFormat, type DraftUpdateMessage } from '../../client/voice-protocol.js';
 import type { VoiceAudioEngine } from '../../client/voice-audio.js';
 import { VoiceController, PENDING_ACTION_TIMEOUT_MS } from '../../client/voice-controller.js';
-import type { VoiceDraftRecord } from '../../client/voice-feed.js';
+import {
+  createInitialVoiceDraftMachineState,
+  reduceVoiceDraftState,
+  selectActionCounters,
+  type VoiceDraftEvent,
+} from '../../client/voice-draft-reducer.js';
+import type { VoiceDraftDisplayState, VoiceDraftRecord } from '../../client/voice-feed.js';
 import { resetVoiceEventsStateForTests } from '../../client/voice-events.js';
 import './voice-draft-card.js';
 import type { ScionVoiceDraftCard } from './voice-draft-card.js';
@@ -468,4 +477,506 @@ describe('VoiceController draft capability negotiation, cancel/dismiss, and reco
 
     controller.destroyForTests();
   });
+
+  it('emits check_status without token, settles still-unconfirmed and accepted, and clears snapshots on identity/access loss', async () => {
+    const { controller, sockets } = createController();
+    const p = controller.connect();
+    sockets[0].handshake({ draft: true });
+    await p;
+
+    sockets[0].receive(
+      makeDraftMsg({
+        draft_id: 'dr_chk_ctrl',
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_chk_ctrl',
+      })
+    );
+
+    const actId = controller.checkDraftStatus('dr_chk_ctrl');
+    expect(actId).not.toBeNull();
+    // Duplicate while pending is ignored
+    expect(controller.checkDraftStatus('dr_chk_ctrl')).toBeNull();
+
+    const wireFrame = JSON.parse(sockets[0].sent[sockets[0].sent.length - 1]) as Record<
+      string,
+      unknown
+    >;
+    expect(wireFrame).toMatchObject({
+      type: 'draft.action',
+      draft_id: 'dr_chk_ctrl',
+      revision: 1,
+      action_id: actId,
+      action: 'check_status',
+    });
+    expect(wireFrame).not.toHaveProperty('token');
+
+    // Still-unconfirmed response clears pending and allows a second check
+    sockets[0].receive(
+      makeDraftMsg({
+        draft_id: 'dr_chk_ctrl',
+        seq: 2,
+        state: 'delivery_unconfirmed',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_chk_ctrl',
+        last_action: { action_id: actId!, outcome: 'ok' },
+      })
+    );
+    const updated = controller.getState().drafts[0];
+    expect(Object.keys(updated.pendingActions)).toHaveLength(0);
+    expect(updated.recipientLabel).toBe('Build');
+    expect(updated.projectLabel).toBe('Atlas');
+    expect(updated.body).toBe('The test passed');
+    expect(updated.statusNotice).toContain('Delivery still unconfirmed.');
+
+    // Identity change clears preserved snapshot
+    controller.notifyIdentityChanged('usr_other');
+    const cleared = controller.getState().drafts[0];
+    expect(cleared.state).toBe('unavailable');
+    expect(cleared.recipientLabel).toBe('');
+    expect(cleared.body).toBe('');
+
+    controller.destroyForTests();
+  });
+});
+
+interface RestorationStepExpect {
+  draft_id?: string;
+  draft_state?: VoiceDraftDisplayState;
+  recipient_label?: string;
+  project_label?: string;
+  body?: string;
+  token_present?: boolean;
+  dismissed?: boolean;
+  pending_count?: number;
+  active_timers?: number;
+  dispatches?: number;
+  notice?: string;
+  notice_forbidden_substrings?: string[];
+  aria_live?: string;
+  effects?: {
+    wire_sent?: string[];
+    timers_armed?: number;
+    timers_cleared?: number;
+  };
+  ui_controls?: {
+    enabled?: string[];
+    disabled?: string[];
+    absent?: string[];
+    spinner_active?: boolean;
+  };
+  focus_target?: string;
+}
+
+interface RestorationStep {
+  event: Record<string, unknown>;
+  expect: RestorationStepExpect;
+}
+
+interface RestorationFixture {
+  id: string;
+  slice: string;
+  designer_rows: string[];
+  initial_state: {
+    connected: boolean;
+    draft_granted: boolean;
+    user_id: string;
+    focus_target: string;
+  };
+  steps: RestorationStep[];
+}
+
+interface RestorationFile {
+  schema_version: string;
+  vectors: RestorationFixture[];
+  edit: RestorationFixture[];
+}
+
+const CONTROL_SELECTORS: Record<string, string> = {
+  send: '[data-draft-send]',
+  edit: '[data-draft-edit]',
+  cancel: '[data-draft-cancel]',
+  check_status: '[data-draft-check-status]',
+  dismiss: '[data-draft-dismiss]',
+};
+
+const W2_IN_SCOPE_CONTROLS = new Set(['cancel', 'check_status', 'dismiss']);
+
+describe('W2 restoration fixture replay (pkg/voiceproto/testdata/draft_restoration_vectors.json)', () => {
+  const fixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_vectors.json'
+  );
+  const rawBytes = readFileSync(fixturePath);
+  const file = JSON.parse(rawBytes.toString('utf8')) as RestorationFile;
+  const w2Fixtures = [...file.vectors, ...file.edit].filter((f) => f.slice === 'W2');
+
+  it('preserves byte-identical restoration fixture file and covers all 6 W2 fixtures', () => {
+    const sha256 = createHash('sha256').update(rawBytes).digest('hex');
+    expect(sha256).toBe('2ec4324d2899525bbffe1543f5897d3fc83ab09e6a167254f8e6e675aaa911fe');
+    expect(file.schema_version).toBe('restoration-v1');
+    expect(w2Fixtures).toHaveLength(6);
+  });
+
+  it.each(w2Fixtures.map((f) => [f.id, f] as const))(
+    'replays W2 fixture %s through real reducer and <scion-voice-draft-card>',
+    async (_id, fixture) => {
+      let machine = createInitialVoiceDraftMachineState(1, fixture.initial_state.user_id);
+      let connected = fixture.initial_state.connected;
+      let draftGranted = fixture.initial_state.draft_granted;
+      let nowMs = 10_000;
+
+      const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+      document.body.appendChild(card);
+
+      try {
+        for (const step of fixture.steps) {
+          nowMs += 100;
+          const ev = step.event;
+          const kind = String(ev.kind);
+
+          // W3-deferred user.send step in w2_check_status_empty_display_fields_preserves_snapshot
+          // is not emitted in W2; the subsequent wire.draft_update(sending) drives the reducer
+          // into sending with token="" so all W2 reconnect/check_status steps replay verbatim.
+          if (kind === 'user.send') {
+            continue;
+          }
+
+          let reducerEvent: VoiceDraftEvent | null = null;
+          if (kind === 'wire.draft_update') {
+            reducerEvent = {
+              kind: 'wire.draft_update',
+              msg: ev.msg as DraftUpdateMessage,
+              nowMs,
+            };
+          } else if (kind === 'user.check_status') {
+            reducerEvent = {
+              kind: 'user.check_status',
+              draftId: String(ev.draftId),
+              actionId: String(ev.actionId),
+              nowMs,
+              connected,
+              draftGranted,
+            };
+          } else if (kind === 'user.dismiss') {
+            reducerEvent = {
+              kind: 'user.dismiss',
+              draftId: String(ev.draftId),
+              actionId: String(ev.actionId),
+              connected,
+              draftGranted,
+            };
+          } else if (kind === 'timer.timeout') {
+            reducerEvent = { kind: 'timer.timeout', actionId: String(ev.actionId) };
+          } else if (kind === 'transport.close') {
+            connected = false;
+            reducerEvent = { kind: 'transport.close' };
+          } else if (kind === 'wire.session_ready') {
+            connected = true;
+            const readyMsg = ev.msg as { draft?: boolean };
+            draftGranted = readyMsg.draft === true;
+          } else if (kind === 'session.identity_changed') {
+            reducerEvent = {
+              kind: 'session.identity_changed',
+              userId: typeof ev.userId === 'string' ? ev.userId : undefined,
+            };
+          } else if (kind === 'session.access_lost') {
+            reducerEvent = {
+              kind: 'session.access_lost',
+              reason: typeof ev.reason === 'string' ? ev.reason : undefined,
+            };
+          } else {
+            throw new Error(`Unhandled W2 fixture event kind: ${kind}`);
+          }
+
+          const focusBefore = card.shadowRoot?.activeElement ?? null;
+          let effects: readonly { kind: string; payload?: { action: string } }[] = [];
+          if (reducerEvent) {
+            const res = reduceVoiceDraftState(machine, reducerEvent);
+            machine = res.state;
+            effects = res.effects;
+          }
+
+          const exp = step.expect;
+          const draft = machine.drafts.find((d) => d.draftId === exp.draft_id)!;
+          expect(draft).toBeDefined();
+          if (exp.draft_state !== undefined) expect(draft.state).toBe(exp.draft_state);
+          if (exp.recipient_label !== undefined)
+            expect(draft.recipientLabel).toBe(exp.recipient_label);
+          if (exp.project_label !== undefined) expect(draft.projectLabel).toBe(exp.project_label);
+          if (exp.body !== undefined) expect(draft.body).toBe(exp.body);
+          if (exp.token_present !== undefined) expect(Boolean(draft.token)).toBe(exp.token_present);
+          if (exp.dismissed !== undefined) expect(Boolean(draft.dismissed)).toBe(exp.dismissed);
+
+          // Skip pending/timer assertions on the pre-W3 sending snapshot (step 3 of fixture 4)
+          // because user.send (step 2) is deferred to W3.
+          const isPostDeferredSendStep =
+            fixture.id === 'w2_check_status_empty_display_fields_preserves_snapshot' &&
+            (ev.msg as { state?: string } | undefined)?.state === 'sending';
+          const isPostDeferredSendClose =
+            fixture.id === 'w2_check_status_empty_display_fields_preserves_snapshot' &&
+            kind === 'transport.close';
+
+          if (!isPostDeferredSendStep) {
+            if (exp.pending_count !== undefined) {
+              expect(Object.keys(draft.pendingActions)).toHaveLength(exp.pending_count);
+            }
+            if (exp.active_timers !== undefined) {
+              expect(Object.keys(machine.activeTimerIds)).toHaveLength(exp.active_timers);
+            }
+          }
+          if (exp.dispatches !== undefined) {
+            expect(selectActionCounters(machine).dispatches).toBe(exp.dispatches);
+          }
+          if (exp.effects && !isPostDeferredSendClose) {
+            const wireSent = effects
+              .filter((e) => e.kind === 'send_draft_action')
+              .map((e) => e.payload!.action);
+            const timersArmed = effects.filter((e) => e.kind === 'arm_timer').length;
+            const timersCleared = effects.filter((e) => e.kind === 'clear_timer').length;
+            if (exp.effects.wire_sent !== undefined)
+              expect(wireSent).toEqual(exp.effects.wire_sent);
+            if (exp.effects.timers_armed !== undefined)
+              expect(timersArmed).toBe(exp.effects.timers_armed);
+            if (exp.effects.timers_cleared !== undefined) {
+              expect(timersCleared).toBe(exp.effects.timers_cleared);
+            }
+          }
+
+          // Mount/update the real <scion-voice-draft-card> unless dismissed (removed from feed).
+          if (!draft.dismissed) {
+            card.draft = draft;
+            await card.updateComplete;
+
+            // Establish initial focus target on first render when requested by the fixture.
+            if (
+              step === fixture.steps[0] &&
+              fixture.initial_state.focus_target === 'check_status_button'
+            ) {
+              card.shadowRoot?.querySelector<HTMLElement>('[data-draft-check-status]')?.focus();
+            } else if (
+              step === fixture.steps[0] &&
+              fixture.initial_state.focus_target === 'dismiss_button'
+            ) {
+              card.shadowRoot?.querySelector<HTMLElement>('[data-draft-dismiss]')?.focus();
+            }
+
+            if (exp.notice !== undefined) {
+              const noticeEl = card.shadowRoot?.querySelector('[data-draft-status-notice]');
+              expect(noticeEl?.textContent?.trim()).toContain(exp.notice);
+              for (const forbidden of exp.notice_forbidden_substrings ?? []) {
+                expect(noticeEl?.textContent ?? '').not.toContain(forbidden);
+              }
+            }
+            if (exp.aria_live === 'polite') {
+              const polite = card.shadowRoot?.querySelector('[data-draft-live-polite]');
+              expect(polite?.getAttribute('aria-live')).toBe('polite');
+            }
+
+            if (exp.ui_controls && draft.state !== 'draft' && draft.state !== 'sending') {
+              for (const ctrl of exp.ui_controls.enabled ?? []) {
+                if (!W2_IN_SCOPE_CONTROLS.has(ctrl)) continue;
+                const el = card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]);
+                expect(el, `${fixture.id}: expected enabled ${ctrl}`).not.toBeNull();
+                expect(el?.getAttribute('aria-disabled')).toBeNull();
+              }
+              for (const ctrl of exp.ui_controls.disabled ?? []) {
+                if (!W2_IN_SCOPE_CONTROLS.has(ctrl)) continue;
+                const el = card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]);
+                expect(el, `${fixture.id}: expected disabled ${ctrl}`).not.toBeNull();
+                expect(el?.getAttribute('aria-disabled')).toBe('true');
+              }
+              for (const ctrl of exp.ui_controls.absent ?? []) {
+                const el = card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]);
+                expect(el, `${fixture.id}: expected absent ${ctrl}`).toBeNull();
+              }
+              if (exp.ui_controls.spinner_active !== undefined) {
+                const spinner = card.shadowRoot?.querySelector('[data-draft-spinner]');
+                expect(Boolean(spinner)).toBe(exp.ui_controls.spinner_active);
+              }
+            }
+
+            if (exp.focus_target === 'unchanged' && focusBefore !== null) {
+              expect(card.shadowRoot?.activeElement).toBe(focusBefore);
+            }
+          }
+        }
+      } finally {
+        card.remove();
+      }
+    }
+  );
+});
+
+describe('per-state card controls and focus expectations', () => {
+  const cases: Array<{
+    label: string;
+    draft: Partial<VoiceDraftRecord>;
+    enabled: string[];
+    disabled: string[];
+    absent: string[];
+    spinner: boolean;
+  }> = [
+    {
+      label: 'draft (read-only Cancel + Dismiss)',
+      draft: { state: 'draft', actions: ['send', 'edit', 'cancel'], token: 'tok_1' },
+      enabled: ['cancel', 'dismiss'],
+      disabled: [],
+      absent: ['send', 'edit', 'check_status'],
+      spinner: false,
+    },
+    {
+      label: 'composer offer (Dismiss only)',
+      draft: {
+        state: 'composer',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+        actions: ['dismiss'],
+        token: '',
+      },
+      enabled: ['dismiss'],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status'],
+      spinner: false,
+    },
+    {
+      label: 'sending (spinner + Dismiss, no token)',
+      draft: { state: 'sending', actions: [], token: '' },
+      enabled: ['dismiss'],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status'],
+      spinner: true,
+    },
+    {
+      label: 'delivery_unconfirmed idle (Check status + Dismiss)',
+      draft: { state: 'delivery_unconfirmed', actions: ['check_status', 'dismiss'], token: '' },
+      enabled: ['check_status', 'dismiss'],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel'],
+      spinner: false,
+    },
+    {
+      label:
+        'delivery_unconfirmed pending check_status (Check disabled + spinner, Dismiss enabled)',
+      draft: {
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        pendingActions: {
+          act_1: {
+            actionId: 'act_1',
+            action: 'check_status',
+            revision: 1,
+            expectedRequestId: 'req_1',
+            sentAtMs: 1000,
+          },
+        },
+      },
+      enabled: ['dismiss'],
+      disabled: ['check_status'],
+      absent: ['send', 'edit', 'cancel'],
+      spinner: true,
+    },
+    {
+      label: 'delivery_unconfirmed cold empty snapshot (generic notice, no fabricated fields)',
+      draft: {
+        state: 'delivery_unconfirmed',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        statusNotice: 'Delivery still unconfirmed.',
+      },
+      enabled: ['check_status', 'dismiss'],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel'],
+      spinner: false,
+    },
+    {
+      label: 'accepted terminal',
+      draft: { state: 'accepted', actions: [], token: '', messageId: 'msg_1' },
+      enabled: [],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status', 'dismiss'],
+      spinner: false,
+    },
+    {
+      label: 'canceled terminal',
+      draft: { state: 'canceled', actions: [], token: '', cancelReason: 'user' },
+      enabled: [],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status', 'dismiss'],
+      spinner: false,
+    },
+    {
+      label: 'expired terminal',
+      draft: { state: 'expired', actions: [], token: '' },
+      enabled: [],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status', 'dismiss'],
+      spinner: false,
+    },
+    {
+      label: 'failed terminal',
+      draft: { state: 'failed', actions: [], token: '', failureCode: 'unavailable' },
+      enabled: [],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status', 'dismiss'],
+      spinner: false,
+    },
+    {
+      label: 'unavailable terminal (cleared snapshot)',
+      draft: {
+        state: 'unavailable',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+        actions: [],
+        token: '',
+      },
+      enabled: [],
+      disabled: [],
+      absent: ['send', 'edit', 'cancel', 'check_status', 'dismiss'],
+      spinner: false,
+    },
+  ];
+
+  it.each(cases)(
+    'renders exact controls for $label',
+    async ({ draft, enabled, disabled, absent, spinner }) => {
+      const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+      card.draft = makeDraft(draft);
+      document.body.appendChild(card);
+      try {
+        await card.updateComplete;
+        for (const ctrl of enabled) {
+          const el = card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]);
+          expect(el, `enabled ${ctrl}`).not.toBeNull();
+          expect(el?.getAttribute('aria-disabled')).toBeNull();
+        }
+        for (const ctrl of disabled) {
+          const el = card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]);
+          expect(el, `disabled ${ctrl}`).not.toBeNull();
+          expect(el?.getAttribute('aria-disabled')).toBe('true');
+        }
+        for (const ctrl of absent) {
+          expect(
+            card.shadowRoot?.querySelector(CONTROL_SELECTORS[ctrl]),
+            `absent ${ctrl}`
+          ).toBeNull();
+        }
+        expect(Boolean(card.shadowRoot?.querySelector('[data-draft-spinner]'))).toBe(spinner);
+      } finally {
+        card.remove();
+      }
+    }
+  );
 });

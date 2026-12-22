@@ -424,8 +424,8 @@ export type DraftState =
 
 export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
 
-/** Subset of draft actions the narrowed read-only client is permitted to emit. */
-export type ClientDraftActionKind = 'cancel' | 'dismiss';
+/** Subset of draft actions the client is permitted to emit. */
+export type ClientDraftActionKind = 'cancel' | 'check_status' | 'dismiss';
 
 export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
 
@@ -1104,7 +1104,7 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         epoch: msg.epoch,
         draft_id: trimId(msg.draft_id),
         revision: msg.revision,
-        ...(msg.token ? { token: trimId(msg.token) } : {}),
+        ...(msg.action === 'cancel' && msg.token ? { token: trimId(msg.token) } : {}),
         action_id: trimId(msg.action_id),
         action: msg.action,
       };
@@ -1171,7 +1171,7 @@ const VALID_DRAFT_ACTIONS = new Set<string>([
   'compose',
 ]);
 
-const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>(['cancel', 'dismiss']);
+const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>(['cancel', 'check_status', 'dismiss']);
 
 const VALID_DRAFT_FAILURE_CODES = new Set<string>([
   'unavailable',

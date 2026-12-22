@@ -77,6 +77,7 @@ export interface VoiceDraftRecord {
   /** In-flight client actions keyed by exact action_id so concurrent actions never overwrite one another. */
   readonly pendingActions: Readonly<Record<string, VoicePendingDraftAction>>;
   readonly inlineRejection?: string | undefined;
+  readonly statusNotice?: string | undefined;
   readonly dismissed?: boolean | undefined;
   readonly receivedAtMs: number;
   readonly orderSeq: number;

@@ -504,7 +504,7 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       'Delivery unconfirmed. It may or may not have been sent.'
     );
     await expect(recCard.locator('[data-draft-dismiss]')).toBeVisible();
-    await expect(recCard.locator('[data-draft-check-status]')).toHaveCount(0);
+    await expect(recCard.locator('[data-draft-check-status]')).toBeVisible();
 
     // Reconnect and receive synthesized snapshot with empty labels/body
     const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
@@ -658,5 +658,160 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await receiveFrame(page, draftMsg({ draft_id: 'dr_ungranted' }));
     await expect(page.locator('scion-page-voice [data-error-kind="protocol"]')).toBeVisible();
     await expect(page.locator('scion-voice-draft-card')).toHaveCount(0);
+  });
+
+  test('W2 Check status: still-unconfirmed settles immediately, preserves R3 snapshot and focus, and reconciles to accepted', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w2_e2e',
+        revision: 1,
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy branch v2',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_w2_e2e',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w2_e2e"]');
+    const checkBtn = card.locator('[data-draft-check-status]');
+    const dismissBtn = card.locator('[data-draft-dismiss]');
+    await expect(card).toBeVisible();
+    await expect(checkBtn).toBeVisible();
+    await expect(dismissBtn).toBeVisible();
+    await expect(card.locator('[data-draft-cancel]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
+
+    // Activate Check status -> sends draft.action(check_status) without token, disables Check button with spinner, keeps Dismiss enabled.
+    await checkBtn.focus();
+    await checkBtn.click();
+    await expect(checkBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(card.locator('[data-draft-spinner]')).toBeVisible();
+    await expect(dismissBtn).not.toHaveAttribute('aria-disabled', 'true');
+
+    const sentAfterFirst = await getSentFrames(page);
+    const firstCheck = sentAfterFirst.find(
+      (f) => f.type === 'draft.action' && f.action === 'check_status'
+    ) as { action_id?: string; token?: string; draft_id?: string } | undefined;
+    expect(firstCheck?.draft_id).toBe('dr_w2_e2e');
+    expect(firstCheck?.action_id).toBeTruthy();
+    expect(firstCheck).not.toHaveProperty('token');
+
+    // Same-revision status-only response with empty labels/body + last_action(ok) settles immediately,
+    // preserves To/Project/Message (R3), shows truthful notice, and leaves focus on Check again button.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w2_e2e',
+        revision: 1,
+        seq: 2,
+        state: 'delivery_unconfirmed',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_w2_e2e',
+        last_action: { action_id: firstCheck!.action_id!, outcome: 'ok' },
+      })
+    );
+
+    await expect(card.locator('[data-draft-spinner]')).toHaveCount(0);
+    await expect(checkBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(checkBtn).toContainText('Check again');
+    await expect(card.locator('[data-draft-recipient]')).toContainText('Build');
+    await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
+    await expect(card.locator('[data-draft-body]')).toContainText('Deploy branch v2');
+    const notice = card.locator('[data-draft-status-notice]');
+    await expect(notice).toContainText('Delivery still unconfirmed.');
+    await expect(notice).toContainText('It may or may not have been sent.');
+    await expect(notice).not.toContainText('automatically');
+
+    const focusedAttr = await page.evaluate(() => {
+      const voice = document.querySelector('scion-page-voice');
+      const cardEl = voice?.shadowRoot?.querySelector('scion-voice-draft-card');
+      const active = cardEl?.shadowRoot?.activeElement;
+      return active?.hasAttribute('data-draft-check-status') ?? false;
+    });
+    expect(focusedAttr).toBe(true);
+
+    // Check again -> exact tool.result(accepted) transitions card to accepted and counts 1 dispatch.
+    await checkBtn.click();
+    const sentAfterSecond = await getSentFrames(page);
+    const checks = sentAfterSecond.filter(
+      (f) => f.type === 'draft.action' && f.action === 'check_status'
+    ) as Array<{ action_id: string }>;
+    expect(checks).toHaveLength(2);
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w2_e2e',
+      action_id: checks[1].action_id,
+      outcome: 'accepted',
+      message_id: 'msg_e2e_confirmed',
+      recipient: 'Build',
+      project: 'Atlas',
+    });
+
+    await expect(card.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
+    await expect(checkBtn).toHaveCount(0);
+    await expect(dismissBtn).toHaveCount(0);
+  });
+
+  test('W2 Check status: Dismiss stays unlocked while check_status is pending and cold empty snapshot shows generic notice', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // Cold empty status-only snapshot renders generic notice without fabricating To/Project/Message.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w2_cold_e2e',
+        revision: 1,
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_w2_cold_e2e',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w2_cold_e2e"]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-draft-recipient]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-body]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-generic-notice]')).toBeVisible();
+    await expect(card.locator('[data-draft-status-notice]')).toContainText(
+      'Delivery still unconfirmed.'
+    );
+
+    // Start check_status, then immediately click Dismiss while check_status is pending.
+    await card.locator('[data-draft-check-status]').click();
+    await expect(card.locator('[data-draft-check-status]')).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    await card.locator('[data-draft-dismiss]').click();
+    await expect(card).toHaveCount(0);
+
+    const sent = await getSentFrames(page);
+    expect(sent.some((f) => f.type === 'draft.action' && f.action === 'dismiss')).toBe(true);
   });
 });
