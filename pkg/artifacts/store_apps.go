@@ -153,7 +153,7 @@ CREATE INDEX IF NOT EXISTS idx_artifact_app_req_deadline
 // migrationArtifactAppState adds the Hub-managed schema-bounded state snapshot
 // table for interactive artifact apps (ptone/scion#12473). Purely additive: no
 // DowngradeFloor bump.
-const migrationArtifactAppState = "0021_artifact_app_state"
+const migrationArtifactAppState = "0023_artifact_app_state"
 
 const sqliteArtifactAppState = `
 CREATE TABLE IF NOT EXISTS artifact_app_state (
