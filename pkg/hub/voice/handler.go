@@ -54,7 +54,7 @@ func NewHandler(deps Deps, cfg Config) *Handler {
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		Subprotocols:    []string{SubprotocolV1Feed, SubprotocolV1},
+		Subprotocols:    []string{SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1},
 		CheckOrigin: func(r *http.Request) bool {
 			return deps.CheckOrigin(r)
 		},
@@ -134,7 +134,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "WebSocket upgrade required")
 		return
 	}
-	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) {
+	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) {
 		writeJSONError(w, http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1")
 		return
 	}
@@ -395,7 +395,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 
-	feedCorrelation := conn.Subprotocol() == SubprotocolV1Feed
+	timeZoneNegotiated := conn.Subprotocol() == SubprotocolV1FeedTimeZone
+	if helloMsg.TimeZone != "" && !timeZoneNegotiated {
+		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError)
+		return
+	}
+	feedCorrelation := conn.Subprotocol() == SubprotocolV1Feed || timeZoneNegotiated
 
 	handle := newConnHandle()
 	rec, prevSupersede, err := h.registry.AttachOrCreate(
@@ -434,6 +439,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
 	rec.Session.SetFeedCorrelation(feedCorrelation)
+	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
 	if prevSupersede != nil {
 		prevSupersede()

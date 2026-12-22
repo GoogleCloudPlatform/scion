@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUnmarshalMessageValidationRejections(t *testing.T) {
@@ -125,5 +126,63 @@ func TestAudioFormatHelpers(t *testing.T) {
 	}
 	if got := f.BytesPerFrame(); got != 960 {
 		t.Fatalf("BytesPerFrame = %d, want 960", got)
+	}
+}
+
+func TestSessionHelloTimeZoneWireShape(t *testing.T) {
+	h := SessionHelloMessage{V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat()}
+	raw, err := MarshalMessage(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "time_zone") {
+		t.Fatalf("empty time_zone must be omitted: %s", raw)
+	}
+	if got := h.WithNegotiatedTimeZone("scion.voice.v1.feed", "Europe/Berlin").TimeZone; got != "" {
+		t.Fatalf("time_zone set without negotiation: %q", got)
+	}
+	if got := h.WithNegotiatedTimeZone("", "Europe/Berlin").TimeZone; got != "" {
+		t.Fatalf("time_zone set without negotiation: %q", got)
+	}
+	nz := h.WithNegotiatedTimeZone(SubprotocolV1FeedTimeZone, "Europe/Berlin")
+	raw, err = MarshalMessage(nz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := UnmarshalMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.(SessionHelloMessage).TimeZone != "Europe/Berlin" {
+		t.Fatalf("round trip lost time_zone: %s", raw)
+	}
+	nz.TimeZone = strings.Repeat("a", 65)
+	if _, err := MarshalMessage(nz); err == nil {
+		t.Fatal("over-long time_zone accepted")
+	}
+}
+
+func TestSessionListenerContextPrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 22, 3, 7, 0, 0, time.UTC)
+	s := NewSession(nil, nil, SessionConfig{SessionID: "s", Clock: func() time.Time { return now }})
+	if z := s.ListenerContext("").Zone; z != nil {
+		t.Fatalf("no zone known but got %v", z)
+	}
+	s.SetBrowserTimeZone("America/Los_Angeles")
+	if z := s.ListenerContext("").Zone; z == nil || z.String() != "America/Los_Angeles" {
+		t.Fatalf("browser zone = %v", z)
+	}
+	if z := s.ListenerContext("Asia/Tokyo").Zone; z == nil || z.String() != "Asia/Tokyo" {
+		t.Fatalf("preference must win, got %v", z)
+	}
+	if z := s.ListenerContext("Bad/Zone").Zone; z == nil || z.String() != "America/Los_Angeles" {
+		t.Fatalf("invalid preference must fall to browser, got %v", z)
+	}
+	s.SetBrowserTimeZone("Bad/Zone")
+	if z := s.ListenerContext("").Zone; z != nil {
+		t.Fatalf("invalid browser zone must clear, got %v", z)
+	}
+	if !s.ListenerContext("Asia/Tokyo").Now().Equal(now) {
+		t.Fatal("context must use the session clock")
 	}
 }
