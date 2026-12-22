@@ -787,6 +787,127 @@ func TestBroker_ListFilters(t *testing.T) {
 	assert.Equal(t, 1, byAuto.TotalCount)
 }
 
+func TestBroker_ListByProject_FlatAutoProvideRequiresExplicitProvider(t *testing.T) {
+	ps := newTestProjectStore(t)
+	ctx := context.Background()
+
+	projectID := uuid.NewString()
+	require.NoError(t, ps.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "flat-auto-provide-list",
+		Slug: "flat-auto-provide-list-" + projectID[:8],
+	}))
+
+	// Unlinked flat broker with AutoProvide=true must NOT appear in project-scoped listings.
+	unlinkedFlatAuto := newBroker()
+	unlinkedFlatAuto.Status = store.BrokerStatusOnline
+	unlinkedFlatAuto.AutoProvide = true
+	unlinkedFlatAuto.RuntimeTarget = &api.RuntimeTargetDescriptor{
+		ID:   "target-unlinked-flat-auto",
+		Type: "docker",
+	}
+	require.NoError(t, ps.CreateRuntimeBroker(ctx, unlinkedFlatAuto))
+
+	// Case 1: project has zero explicit providers -> empty project-scoped list.
+	resEmpty, err := ps.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{ProjectID: projectID}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, resEmpty.TotalCount)
+	assert.Empty(t, resEmpty.Items)
+
+	// Unfiltered listing still includes the unlinked flat auto-provide broker (e.g. Add Broker candidates).
+	resAll, err := ps.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resAll.TotalCount)
+	require.Len(t, resAll.Items, 1)
+	assert.Equal(t, unlinkedFlatAuto.ID, resAll.Items[0].ID)
+
+	// Unlinked legacy broker with AutoProvide=true continues to appear.
+	legacyAuto := newBroker()
+	legacyAuto.Status = store.BrokerStatusOnline
+	legacyAuto.AutoProvide = true
+	require.NoError(t, ps.CreateRuntimeBroker(ctx, legacyAuto))
+
+	resLegacyOnly, err := ps.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{ProjectID: projectID}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resLegacyOnly.TotalCount)
+	require.Len(t, resLegacyOnly.Items, 1)
+	assert.Equal(t, legacyAuto.ID, resLegacyOnly.Items[0].ID)
+
+	// Case 2: explicitly link a second flat auto-provide broker -> both the linked flat
+	// broker and the legacy auto-provide broker appear, while unlinkedFlatAuto stays excluded.
+	linkedFlatAuto := newBroker()
+	linkedFlatAuto.Status = store.BrokerStatusOnline
+	linkedFlatAuto.AutoProvide = true
+	linkedFlatAuto.RuntimeTarget = &api.RuntimeTargetDescriptor{
+		ID:   "target-linked-flat-auto",
+		Type: "docker",
+	}
+	require.NoError(t, ps.CreateRuntimeBroker(ctx, linkedFlatAuto))
+	require.NoError(t, ps.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   linkedFlatAuto.ID,
+		BrokerName: linkedFlatAuto.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	resWithProvider, err := ps.ListRuntimeBrokers(ctx, store.RuntimeBrokerFilter{ProjectID: projectID}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, resWithProvider.TotalCount)
+	gotIDs := make([]string, 0, len(resWithProvider.Items))
+	for _, b := range resWithProvider.Items {
+		gotIDs = append(gotIDs, b.ID)
+	}
+	assert.ElementsMatch(t, []string{legacyAuto.ID, linkedFlatAuto.ID}, gotIDs)
+}
+
+func TestProject_ActiveBrokerCount_FlatAutoProvideRequiresExplicitProvider(t *testing.T) {
+	ps := newTestProjectStore(t)
+	ctx := context.Background()
+
+	projectID := uuid.NewString()
+	require.NoError(t, ps.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "flat-auto-provide-count",
+		Slug: "flat-auto-provide-count-" + projectID[:8],
+	}))
+
+	// Unlinked online flat auto-provide broker must not inflate ActiveBrokerCount.
+	unlinkedFlatAuto := newBroker()
+	unlinkedFlatAuto.Status = store.BrokerStatusOnline
+	unlinkedFlatAuto.AutoProvide = true
+	unlinkedFlatAuto.RuntimeTarget = &api.RuntimeTargetDescriptor{
+		ID:   "target-count-unlinked",
+		Type: "docker",
+	}
+	require.NoError(t, ps.CreateRuntimeBroker(ctx, unlinkedFlatAuto))
+
+	got, err := ps.GetProject(ctx, projectID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.ActiveBrokerCount)
+
+	// Unlinked online legacy auto-provide broker is counted.
+	legacyAuto := newBroker()
+	legacyAuto.Status = store.BrokerStatusOnline
+	legacyAuto.AutoProvide = true
+	require.NoError(t, ps.CreateRuntimeBroker(ctx, legacyAuto))
+
+	got, err = ps.GetProject(ctx, projectID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.ActiveBrokerCount)
+
+	// Explicitly linking a flat auto-provide broker increments the count by 1 (no double count).
+	require.NoError(t, ps.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   unlinkedFlatAuto.ID,
+		BrokerName: unlinkedFlatAuto.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	got, err = ps.GetProject(ctx, projectID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, got.ActiveBrokerCount)
+}
+
 // =============================================================================
 // ProjectProvider (contributors)
 // =============================================================================

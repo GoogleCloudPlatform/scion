@@ -50,6 +50,7 @@ const BROKERS = [
 
 let currentProject: MockProject;
 let patchResponseCapabilities: { actions: string[] } | undefined;
+let patchError: { status: number; body: unknown } | null = null;
 let patchCalls: Array<{ url: string; method: string; body: unknown }> = [];
 
 function json(body: unknown, status = 200): Promise<Response> {
@@ -78,6 +79,9 @@ function handler(url: string | URL | Request, init?: RequestInit): Promise<Respo
     if (method === 'PATCH') {
       const parsed = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : null;
       patchCalls.push({ url: path, method, body: parsed });
+      if (patchError) {
+        return json(patchError.body, patchError.status);
+      }
       const defaultRuntimeBrokerId = (parsed as { defaultRuntimeBrokerId?: string })
         ?.defaultRuntimeBrokerId;
       if (defaultRuntimeBrokerId !== undefined) {
@@ -128,6 +132,7 @@ describe('project settings handleSetDefaultBroker capability handling', () => {
 
   beforeEach(() => {
     patchResponseCapabilities = undefined;
+    patchError = null;
     patchCalls = [];
     currentProject = {
       id: 'proj-1',
@@ -206,5 +211,47 @@ describe('project settings handleSetDefaultBroker capability handling', () => {
     // Empty actions list in response must not fall back to stale local capabilities.
     expect(brokerItems(el)[0]?.querySelector('.broker-actions')).toBeNull();
     expect(brokerItems(el)[1]?.querySelector('.broker-actions')).toBeNull();
+  });
+
+  it('surfaces API error message in the UI when setting default broker fails and clears it on retry', async () => {
+    patchError = {
+      status: 400,
+      body: {
+        error: {
+          code: 'validation_error',
+          message: 'broker must be a provider of this project; provide it first',
+        },
+      },
+    };
+    const el = await mount();
+    const secondary = brokerItems(el)[1];
+    const setDefaultBtn = secondary?.querySelector(
+      'sl-icon-button[label="Set as default"]'
+    ) as HTMLElement | null;
+    expect(setDefaultBtn).not.toBeNull();
+
+    setDefaultBtn!.click();
+
+    await vi.waitFor(() => {
+      const alert = el.shadowRoot?.querySelector('[data-testid="broker-action-error"]');
+      expect(alert).not.toBeNull();
+      expect(alert?.getAttribute('role')).toBe('alert');
+      expect(alert?.textContent).toContain(
+        'broker must be a provider of this project; provide it first'
+      );
+    });
+    // Default broker remains unchanged and the broker list stays visible.
+    expect(brokerItems(el)).toHaveLength(2);
+    expect(brokerItems(el)[0]?.querySelector('.broker-default-badge')).not.toBeNull();
+    expect(brokerItems(el)[1]?.querySelector('.broker-default-badge')).toBeNull();
+
+    // A subsequent successful retry clears the error alert.
+    patchError = null;
+    setDefaultBtn!.click();
+
+    await vi.waitFor(() => {
+      expect(brokerItems(el)[1]?.querySelector('.broker-default-badge')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('[data-testid="broker-action-error"]')).toBeNull();
+    });
   });
 });
