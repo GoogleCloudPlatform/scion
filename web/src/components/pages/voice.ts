@@ -28,6 +28,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type { PageData } from '../../shared/types.js';
 import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
@@ -2400,7 +2401,11 @@ export class ScionPageVoice extends LitElement {
       ${feedItems.length > 0
         ? html`
             <ul class="feed-list" data-voice-feed>
-              ${feedItems.map((item) => this.renderFeedItem(item))}
+              ${repeat(
+                feedItems,
+                (item) => item.id,
+                (item) => this.renderFeedItem(item)
+              )}
             </ul>
           `
         : nothing}
