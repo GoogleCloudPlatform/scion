@@ -408,11 +408,10 @@ export class AgentListControls implements ReactiveController {
     const { list, columns, expand } = opts;
     const toggleableColumns = columns ? columns.columns.filter((col) => !col.pinned) : [];
     const columnsDefault =
-      !list ||
       !columns ||
       toggleableColumns.every((col) => columns.visible.has(col.id) === col.defaultVisible);
     const isDefault =
-      (!list || this.compact) && this.colored && (!expand || !expand.expanded) && columnsDefault;
+      this.compact && this.colored && (!expand || !expand.expanded) && columnsDefault;
 
     return html`<sl-dropdown class="agent-options" placement="bottom-end" stay-open-on-select hoist>
       <sl-button
@@ -528,13 +527,6 @@ export class AgentListControls implements ReactiveController {
 }
 
 export const agentListStyles = css`
-  .agent-view-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
   .agent-options sl-icon {
     vertical-align: middle;
   }
@@ -671,12 +663,6 @@ export const agentListStyles = css`
       clip-path: inset(50%);
       overflow: hidden;
     }
-    .agent-view-actions {
-      gap: 0.25rem;
-    }
-    .header-actions:has(.agent-options) {
-      gap: 0.375rem;
-    }
     .agent-list .hide-mobile {
       display: none;
     }
@@ -700,9 +686,6 @@ export const agentListStyles = css`
     .filter-bar .scope-toggle:first-of-type button {
       justify-content: center;
       padding-inline: 0.25rem;
-    }
-    .filter-bar > .label {
-      display: none;
     }
     .filter-bar scion-filter-box {
       min-width: 0;

@@ -961,7 +961,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       expect(shown()).toEqual(['a2']);
     });
 
-    it('a persisted suspended filter is restored and a removed stopping filter falls back to All', async () => {
+    it('a persisted suspended filter is restored', async () => {
       localStorage.setItem('scion-filter-agents-phase', 'suspended');
       const urls: string[] = [];
       vi.stubGlobal(

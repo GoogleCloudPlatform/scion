@@ -340,13 +340,20 @@ describe('Hub-wide agents page toolbar (scion-page-agents)', () => {
     ).toBe(true);
     el.remove();
 
-    // Card view omits compact and columns
+    // Card view omits compact and columns, and keeps Reset defaults consistent with all display settings
+    localStorage.setItem('scion-agent-compact', 'false');
     const gridEl = await mountAgents('grid');
     expect(gridEl.shadowRoot!.querySelector('[data-testid="display-toggle-compact"]')).toBeNull();
     expect(gridEl.shadowRoot!.querySelector('[data-testid="column-toggle-task"]')).toBeNull();
     expect(
       gridEl.shadowRoot!.querySelector('[data-testid="display-toggle-colors"]')
     ).not.toBeNull();
+    const gridReset = gridEl.shadowRoot!.querySelector('[data-testid="display-reset-defaults"]');
+    expect(gridReset?.hasAttribute('disabled')).toBe(false);
+    dispatchMenuSelect(gridEl.shadowRoot!.querySelector('.agent-options sl-menu')!, '__reset__');
+    await gridEl.updateComplete;
+    expect(localStorage.getItem('scion-agent-compact')).toBeNull();
+    expect(gridReset?.hasAttribute('disabled')).toBe(true);
   });
 
   it.each(['stopped', 'stopping', 'error'])(
