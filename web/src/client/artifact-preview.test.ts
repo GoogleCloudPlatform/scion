@@ -536,8 +536,12 @@ describe('attachment links and chat-style auto-linking in markdown artifacts', (
     tpl.innerHTML = out;
     expect(tpl.content.querySelector('ins.critic-ins a[data-scion-attachment-id]')).not.toBeNull();
     expect(
-      tpl.content.querySelector('mark.critic-hl a[href="https://github.com/ptone/scion/issues/12561"]')
+      tpl.content.querySelector(
+        'mark.critic-hl a[href="https://github.com/ptone/scion/issues/12561"]'
+      )
     ).not.toBeNull();
-    expect(tpl.content.querySelector('.critic-note a[data-scion-file-path="/workspace/a.md"]')).not.toBeNull();
+    expect(
+      tpl.content.querySelector('.critic-note a[data-scion-file-path="/workspace/a.md"]')
+    ).not.toBeNull();
   });
 });

@@ -110,7 +110,7 @@ export class HtmlLinkBridge {
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       return;
     }
-    const proto = Object.getPrototypeOf(data);
+    const proto: unknown = Object.getPrototypeOf(data);
     if (proto !== Object.prototype && proto !== null) {
       return;
     }

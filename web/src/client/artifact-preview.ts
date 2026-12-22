@@ -263,7 +263,11 @@ function replaceTextMatches(
   return out;
 }
 
-function buildAnchor(doc: Document, attrs: Record<string, string>, text: string): HTMLAnchorElement {
+function buildAnchor(
+  doc: Document,
+  attrs: Record<string, string>,
+  text: string
+): HTMLAnchorElement {
   const a = doc.createElement('a');
   for (const [k, v] of Object.entries(attrs)) {
     a.setAttribute(k, v);

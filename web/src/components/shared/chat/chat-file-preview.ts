@@ -1110,9 +1110,7 @@ export class ScionChatFilePreview extends LitElement {
         ownerRef: data.artifact.ownerRef,
         homeProject: data.artifact.scopeRef,
         homeProjectId:
-          data.artifact.scopeKind === 'project' && !data.scopeDeleted
-            ? data.artifact.scopeRef
-            : '',
+          data.artifact.scopeKind === 'project' && !data.scopeDeleted ? data.artifact.scopeRef : '',
         ...(requestedPath
           ? {
               fileMode: {
@@ -1581,7 +1579,7 @@ export class ScionChatFilePreview extends LitElement {
   }
 
   private handleNestedPreviewOpen(detail: ArtifactPreviewOpenDetail): void {
-    let nextTarget: PreviewTarget | null = null;
+    let nextTarget: PreviewTarget;
     if (detail.kind === 'attachment') {
       nextTarget = { kind: 'attachment', id: detail.id };
     } else {

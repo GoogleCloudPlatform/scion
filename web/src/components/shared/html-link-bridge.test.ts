@@ -33,11 +33,7 @@ function makeFakeIframe() {
   return { iframe, contentWindow, postMessage };
 }
 
-function sendMsg(opts: {
-  source: MessageEventSource | null;
-  origin: string;
-  data: unknown;
-}): void {
+function sendMsg(opts: { source: MessageEventSource | null; origin: string; data: unknown }): void {
   const event = new MessageEvent('message', {
     source: opts.source,
     origin: opts.origin,
