@@ -7495,6 +7495,7 @@ export class ScionPageArtifactDetail extends LitElement {
                   .seq=${v.seq}
                   .entryPath=${f.path}
                   .files=${v.files}
+                  .projectId=${this.previewProjectId}
                   .noteAuthor=${this.createdBy(v)}
                   .scrollInset=${this.stickyInset}
                   .outOfMarkEdits=${outOfMarkEdits}
@@ -7528,6 +7529,9 @@ export class ScionPageArtifactDetail extends LitElement {
                   }}
                   @review-hint=${(e: CustomEvent<{ kind: ReviewHint }>): void =>
                     this.showHint(e.detail.kind)}
+                  @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
+                    this.onArtifactOpenPreview(e.detail);
+                  }}
                   @review-load-failed=${(): void => this.editorFailed()}
                 ></scion-review-editor>`
               : html`<div

@@ -159,6 +159,14 @@ export const reviewEditorStyles = css`
     color: inherit;
     text-decoration-style: dotted;
   }
+  .ProseMirror a.attachment-link,
+  .ProseMirror .review-autolink {
+    color: var(--sl-color-primary-600, #0284c7);
+    text-decoration: underline;
+    text-decoration-style: solid;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+  }
   .ProseMirror code {
     font-family: var(--scion-font-mono, ui-monospace, monospace);
     font-size: 0.85em;

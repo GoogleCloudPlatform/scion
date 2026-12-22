@@ -92,6 +92,8 @@ export class ScionReviewEditor extends LitElement {
   @property({ type: Number }) seq = 0;
   @property({ type: String }) entryPath = '';
   @property({ attribute: false }) files: ArtifactFile[] = [];
+  /** Home project ID; enables container file-path auto-linking when non-empty. */
+  @property({ type: String }) projectId = '';
   /** Shown as the author of comments already in the text. */
   @property({ type: String }) noteAuthor = '';
   /**
@@ -216,11 +218,13 @@ export class ScionReviewEditor extends LitElement {
           seq: this.seq,
           entryPath: this.entryPath,
           files: this.files,
+          projectId: this.projectId,
         }),
         askNote: (req) => this.askNote(req),
         onHint: (kind) => this.emit('review-hint', { kind }),
         onChange: () => this.scheduleChange(),
         onLinkChange: (link) => this.setLinkCard(link),
+        onOpenPreview: (detail) => this.emit('artifact-open-preview', detail),
       });
     } catch (err) {
       console.error('review editor: could not start', err);

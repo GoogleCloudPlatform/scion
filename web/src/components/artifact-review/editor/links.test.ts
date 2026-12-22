@@ -359,3 +359,120 @@ describe('link card selection and keyboard open (ptone/scion#6874)', () => {
     expect(hints).toEqual([]);
   });
 });
+
+describe('attachment links and non-mutating auto-links in review editor', () => {
+  const ATT_ID = '11111111-2222-3333-4444-555555555555';
+
+  async function openWithPreview(md: string, projectId = 'proj-1') {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const previews: unknown[] = [];
+    const c = await ReviewController.create({
+      root,
+      render: () => ({ ...renderContext, projectId }),
+      askNote: () => Promise.resolve(null),
+      onHint: () => {},
+      onChange: () => {},
+      onOpenPreview: (detail) => previews.push(detail),
+    });
+    made.push(c);
+    expect(c.load(md)).toBe(true);
+    return { c, previews };
+  }
+
+  it('renders explicit scion://attachment links and opens preview via Ctrl-click, Ctrl-Enter, and link card', async () => {
+    const md = `See [Screenshot](scion://attachment/${ATT_ID}) here.\n`;
+    const { c, previews } = await openWithPreview(md);
+    const a = link(c, 'Screenshot');
+    expect(a.classList.contains('attachment-link')).toBe(true);
+    expect(a.getAttribute('data-scion-attachment-id')).toBe(ATT_ID);
+    expect(a.hasAttribute('href')).toBe(false);
+
+    // Ctrl-click
+    textIn(a).dispatchEvent(mouse('click', { ctrlKey: true }));
+    expect(previews).toEqual([{ kind: 'attachment', id: ATT_ID }]);
+
+    // activeLinkAt + openActiveLink (link-card Open button)
+    cursorIn(c, 'Screenshot');
+    const active = activeLinkAt(c.view, { ...renderContext, projectId: 'proj-1' });
+    expect(active?.target).toEqual({
+      kind: 'attachment',
+      id: ATT_ID,
+      href: `scion://attachment/${ATT_ID}`,
+    });
+    expect(c.openActiveLink(active?.anchor)).toBe(true);
+    expect(previews).toHaveLength(2);
+
+    // Ctrl-Enter
+    expect(keydown(c, 'Enter', { ctrlKey: true })).toBe(true);
+    expect(previews).toHaveLength(3);
+    expect(opened).toEqual([]);
+    expect(markdown(c)).toBe(md);
+    expect(c.dirty).toBe(false);
+  });
+
+  it('decorates bare attachment refs, GitHub refs, and container paths without mutating the document', async () => {
+    const md = [
+      `See scion://attachment/${ATT_ID} and ptone/scion#12561 and /scion-volumes/shared/notes.md.`,
+      '',
+      `Inline: \`scion://attachment/${ATT_ID}\` \`ptone/scion#99\` \`/workspace/Makefile\``,
+      '',
+      '```',
+      `scion://attachment/${ATT_ID}`,
+      'ptone/scion#42',
+      '/workspace/code.ts',
+      '```',
+      '',
+    ].join('\n');
+
+    const { c, previews } = await openWithPreview(md, 'proj-1');
+
+    // Document is completely untouched (no unmarked_changes).
+    expect(c.dirty).toBe(false);
+    expect(markdown(c)).toBe(md);
+
+    const attDecos = Array.from(c.view.dom.querySelectorAll('[data-autolink-kind="attachment"]'));
+    expect(attDecos).toHaveLength(1);
+    expect(attDecos[0].textContent).toBe(`scion://attachment/${ATT_ID}`);
+
+    const ghDecos = Array.from(c.view.dom.querySelectorAll('[data-autolink-kind="external"]'));
+    expect(ghDecos).toHaveLength(1);
+    expect(ghDecos[0].textContent).toBe('ptone/scion#12561');
+
+    const pathDecos = Array.from(c.view.dom.querySelectorAll('[data-autolink-kind="path"]'));
+    expect(pathDecos.map((el) => el.textContent)).toEqual([
+      '/scion-volumes/shared/notes.md',
+      '/workspace/Makefile',
+    ]);
+
+    // Ctrl-click on attachment auto-link
+    attDecos[0].firstChild!.dispatchEvent(mouse('click', { ctrlKey: true }));
+    expect(previews[0]).toEqual({ kind: 'attachment', id: ATT_ID });
+
+    // Ctrl-click on path auto-link
+    pathDecos[0].firstChild!.dispatchEvent(mouse('click', { ctrlKey: true }));
+    expect(previews[1]).toEqual({
+      kind: 'path',
+      containerPath: '/scion-volumes/shared/notes.md',
+      location: { kind: 'shared-dir', dirName: 'shared', filePath: 'notes.md' },
+      name: 'notes.md',
+    });
+
+    // Ctrl-click on GitHub auto-link opens in new tab
+    ghDecos[0].firstChild!.dispatchEvent(mouse('click', { ctrlKey: true }));
+    expect(opened).toEqual([
+      ['https://github.com/ptone/scion/issues/12561', '_blank', 'noopener,noreferrer'],
+    ]);
+
+    // Still zero mutation.
+    expect(c.dirty).toBe(false);
+    expect(markdown(c)).toBe(md);
+  });
+
+  it('suppresses container path auto-link decorations when projectId is empty', async () => {
+    const md = 'See /scion-volumes/shared/notes.md and ptone/scion#12561.\n';
+    const { c } = await openWithPreview(md, '');
+    expect(c.view.dom.querySelectorAll('[data-autolink-kind="path"]')).toHaveLength(0);
+    expect(c.view.dom.querySelectorAll('[data-autolink-kind="external"]')).toHaveLength(1);
+  });
+});

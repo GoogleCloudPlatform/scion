@@ -1239,6 +1239,7 @@ describe('preset plugins', () => {
     'criticPolicy',
     'criticTrack',
     'criticUnmarked',
+    'criticAutolinks',
     'criticUi',
     'plugin', // the review keymap (controller.ts)
     'MILKDOWN_VIEW_CLEAR',

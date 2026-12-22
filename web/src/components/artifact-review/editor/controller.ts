@@ -29,9 +29,12 @@ import type { EditorState, Transaction } from '@milkdown/prose/state';
 import type { EditorView } from '@milkdown/prose/view';
 
 import { artifactLinkTarget } from '../../../client/artifact-preview.js';
-import type { LinkTarget } from '../../../client/artifact-preview.js';
+import type { ArtifactPreviewOpenDetail, LinkTarget } from '../../../client/artifact-preview.js';
+import { formatAttachmentRef } from '../../../client/artifacts.js';
+import type { PathLinkTarget } from '../../../client/artifacts.js';
 import { openInNewTab } from '../../../client/navigation.js';
 import { isMacPlatform } from '../../../utils/platform.js';
+import { autolinkAtPos, autolinkAtSelection, autolinksPlugin } from './autolinks.js';
 import { createCore } from './create.js';
 import type { Core } from './create.js';
 import { reviewKeymap } from './keymap.js';
@@ -62,12 +65,19 @@ export interface NoteRequest {
 /** The note dialog's answer: a note, or null when cancelled. */
 export type AskNote = (req: NoteRequest) => Promise<string | null>;
 
+/** Resolved followable link target in the review editor (explicit mark or auto-link). */
+export type ReviewLinkTarget =
+  | { kind: 'external'; href: string }
+  | { kind: 'file'; href: string }
+  | { kind: 'attachment'; id: string; href: string }
+  | { kind: 'path'; containerPath: string; location: PathLinkTarget; name: string; href: string };
+
 /** A followable link the cursor is currently inside (ptone/scion#6874). */
 export interface ActiveLink {
   /** The link DOM element to anchor the link card to. */
   anchor: Element;
-  /** The resolved link target (external or file). */
-  target: Extract<LinkTarget, { kind: 'external' | 'file' }>;
+  /** The resolved link target (external, file, attachment, or container path). */
+  target: ReviewLinkTarget;
 }
 
 export interface ControllerOptions {
@@ -79,6 +89,8 @@ export interface ControllerOptions {
   onChange: () => void;
   /** Called when the active followable link at the cursor changes (ptone/scion#6874). */
   onLinkChange?: ((link: ActiveLink | null) => void) | undefined;
+  /** Called when the reviewer opens an attachment or container-path link. */
+  onOpenPreview?: ((detail: ArtifactPreviewOpenDetail) => void) | undefined;
 }
 
 /** A heading's fragment id, as GitHub writes it: lower case, punctuation dropped, spaces as hyphens. */
@@ -90,12 +102,12 @@ export function headingSlug(text: string): string {
     .replace(/\s/g, '-');
 }
 
-/** The link element of the editor an event's target is in (a text node's parent counts). */
+/** The link or auto-link element of the editor an event's target is in (a text node's parent counts). */
 function linkElementAt(view: EditorView, target: EventTarget | null): Element | null {
   const el =
     target instanceof Element ? target : target instanceof Text ? target.parentElement : null;
-  const a = el?.closest('a') ?? null;
-  return a && view.dom.contains(a) ? a : null;
+  const match = el?.closest('a, [data-autolink-kind]') ?? null;
+  return match && view.dom.contains(match) ? match : null;
 }
 
 /** The parts of a mouse event the link gestures read. */
@@ -124,16 +136,23 @@ export function holdsLinkPress(e: Gesture, mac: boolean): boolean {
   return e.button === 1 || isModPress(e, mac);
 }
 
+function toReviewLinkTarget(target: LinkTarget): ReviewLinkTarget | null {
+  if (target.kind === 'external' || target.kind === 'file') return target;
+  if (target.kind === 'attachment') {
+    return { kind: 'attachment', id: target.id, href: formatAttachmentRef(target.id) };
+  }
+  return null;
+}
+
 /**
- * Where the link mark at a link's DOM element points (ptone/scion#6848),
- * read from the document rather than the DOM: the text node at the start
- * of the element carries the mark. Null when there is no link mark there.
+ * Where the link mark or auto-link decoration at a DOM element points,
+ * read from the document rather than the DOM.
  */
 export function linkMarkTarget(
   view: EditorView,
   a: Element,
   rc: RenderContext
-): ReturnType<typeof artifactLinkTarget> | null {
+): LinkTarget | ReviewLinkTarget | null {
   let pos: number;
   try {
     pos = view.posAtDOM(a, 0);
@@ -141,7 +160,9 @@ export function linkMarkTarget(
     return null;
   }
   const link = view.state.doc.nodeAt(pos)?.marks.find((m) => m.type.name === 'link');
-  return link ? artifactLinkTarget(String(link.attrs.href ?? ''), rc) : null;
+  if (link) return artifactLinkTarget(String(link.attrs.href ?? ''), rc);
+  const auto = autolinkAtPos(view.state.doc, pos, rc);
+  return auto ? auto.target : null;
 }
 
 /** Moves the cursor to the heading whose fragment id is id; false if none. */
@@ -169,11 +190,29 @@ export function scrollToHeading(view: EditorView, id: string): boolean {
 /**
  * Follows a resolved link target (ptone/scion#6848, ptone/scion#6874):
  * external and file targets open in a new tab with noopener,noreferrer;
+ * attachment and container-path targets invoke onOpenPreview;
  * a fragment target scrolls to its heading; anything else does nothing.
  */
-export function openLinkTarget(view: EditorView, target: LinkTarget | null): boolean {
+export function openLinkTarget(
+  view: EditorView,
+  target: LinkTarget | ReviewLinkTarget | null,
+  onOpenPreview?: (detail: ArtifactPreviewOpenDetail) => void
+): boolean {
   if (target?.kind === 'external' || target?.kind === 'file') {
     openInNewTab(target.href, 'noopener,noreferrer');
+    return true;
+  }
+  if (target?.kind === 'attachment') {
+    onOpenPreview?.({ kind: 'attachment', id: target.id });
+    return true;
+  }
+  if (target?.kind === 'path') {
+    onOpenPreview?.({
+      kind: 'path',
+      containerPath: target.containerPath,
+      location: target.location,
+      name: target.name,
+    });
     return true;
   }
   if (target?.kind === 'fragment') return scrollToHeading(view, target.id);
@@ -242,17 +281,23 @@ function linkAnchorAt(view: EditorView, pos: number, side: -1 | 1): Element | nu
 
 /**
  * The followable link at the current cursor position (ptone/scion#6874),
- * validated by artifactLinkTarget (design S3), or null when the cursor is
- * not inside a followable link.
+ * validated by artifactLinkTarget (design S3) or the auto-link recognizer,
+ * or null when the cursor is not inside a followable link.
  */
 export function activeLinkAt(view: EditorView, rc: RenderContext): ActiveLink | null {
   const found = linkMarkAtSelection(view.state);
-  if (!found) return null;
-  const target = artifactLinkTarget(found.href, rc);
-  if (target.kind !== 'external' && target.kind !== 'file') return null;
-  const anchor = linkAnchorAt(view, found.pos, found.side);
+  if (found) {
+    const target = toReviewLinkTarget(artifactLinkTarget(found.href, rc));
+    if (!target) return null;
+    const anchor = linkAnchorAt(view, found.pos, found.side);
+    if (!anchor) return null;
+    return { anchor, target };
+  }
+  const auto = autolinkAtSelection(view.state, rc);
+  if (!auto) return null;
+  const anchor = linkAnchorAt(view, auto.from, 1);
   if (!anchor) return null;
-  return { anchor, target };
+  return { anchor, target: auto.target };
 }
 
 export class ReviewController {
@@ -298,6 +343,7 @@ export class ReviewController {
         policyPlugin(onRefuse, unitCheck, (block) => this.session.earlierHint(block)),
         trackPlugin(),
         unmarkedPlugin(),
+        autolinksPlugin(opts.render),
         this.uiPlugin(),
         keymap({
           ...keys,
@@ -338,7 +384,7 @@ export class ReviewController {
     event.preventDefault();
     if (!followsLink(event, isMacPlatform())) return false;
     const target = linkMarkTarget(view, a, this.opts.render());
-    const opened = openLinkTarget(view, target);
+    const opened = openLinkTarget(view, target, this.opts.onOpenPreview);
     return target?.kind === 'fragment' ? opened : true;
   }
 
@@ -349,14 +395,16 @@ export class ReviewController {
 
   /**
    * The followable link for a DOM element inside the editor (e.g. an <a>
-   * reached with Tab), validated from the document's link mark.
+   * reached with Tab), validated from the document's link mark or auto-link.
    */
   activeLinkForElement(el: EventTarget | null): ActiveLink | null {
     const view = this.core.view;
     const a = linkElementAt(view, el);
     if (!a) return null;
-    const target = linkMarkTarget(view, a, this.opts.render());
-    if (target?.kind !== 'external' && target?.kind !== 'file') return null;
+    const raw = linkMarkTarget(view, a, this.opts.render());
+    if (!raw) return null;
+    const target = raw.kind === 'path' ? raw : toReviewLinkTarget(raw);
+    if (!target) return null;
     return { anchor: a, target };
   }
 
@@ -367,22 +415,29 @@ export class ReviewController {
   openLinkAtSelection(): boolean {
     const view = this.core.view;
     this.syncSelection();
+    const rc = this.opts.render();
     const found = linkMarkAtSelection(view.state);
-    if (!found) return false;
-    const target = artifactLinkTarget(found.href, this.opts.render());
-    return openLinkTarget(view, target);
+    if (found) {
+      const target = artifactLinkTarget(found.href, rc);
+      return openLinkTarget(view, target, this.opts.onOpenPreview);
+    }
+    const auto = autolinkAtSelection(view.state, rc);
+    if (auto) {
+      return openLinkTarget(view, auto.target, this.opts.onOpenPreview);
+    }
+    return false;
   }
 
   /**
    * Opens the followable link for anchor (the link card's Open button,
-   * ptone/scion#6874), re-reading and validating the link mark from the
-   * document and using the exact same open path as Mod-click.
+   * ptone/scion#6874), re-reading and validating the link mark or auto-link
+   * from the document and using the exact same open path as Mod-click.
    */
   openActiveLink(anchor?: Element | null): boolean {
     const view = this.core.view;
     if (anchor && view.dom.contains(anchor)) {
       const target = linkMarkTarget(view, anchor, this.opts.render());
-      return openLinkTarget(view, target);
+      return openLinkTarget(view, target, this.opts.onOpenPreview);
     }
     return this.openLinkAtSelection();
   }
