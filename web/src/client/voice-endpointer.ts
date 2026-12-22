@@ -47,6 +47,8 @@ export interface EndpointerOptions {
   readonly playbackHangoverMs: number;
   /** At the start of playback, speech cannot start while leakage is measured. */
   readonly playbackCalibrationMs: number;
+  /** Initial ambient-level estimate window; audio is buffered, not dropped, meanwhile. */
+  readonly ambientCalibrationMs: number;
 }
 
 export const DEFAULT_ENDPOINTER_OPTIONS: EndpointerOptions = Object.freeze({
@@ -63,6 +65,7 @@ export const DEFAULT_ENDPOINTER_OPTIONS: EndpointerOptions = Object.freeze({
   playbackMarginDb: 6,
   playbackHangoverMs: 300,
   playbackCalibrationMs: 500,
+  ambientCalibrationMs: 500,
 });
 
 export type EndpointerEvent =
@@ -87,8 +90,16 @@ export type EndpointerEvent =
   | { readonly type: 'long_warning'; readonly atSample: number }
   | { readonly type: 'too_long'; readonly atSample: number };
 
-const FLOOR_ALPHA = 0.05;
 const INITIAL_FLOOR_DB = -60;
+/** Quantile of calibration frame levels taken as ambient (tolerates speech inside the window). */
+const CALIBRATION_QUANTILE = 0.2;
+const MIN_CALIBRATION_FRAMES = 5;
+/** The ambient estimate never exceeds this, so loud immediate speech cannot become the floor. */
+const MAX_FLOOR_DB = -36;
+/** Upward floor drift is slew-limited so quiet speech cannot pull the floor up. */
+const FLOOR_RISE_DB_PER_SEC = 1;
+/** Downward floor decay: fraction of the gap closed per 20 ms frame. */
+const FLOOR_FALL_ALPHA_20MS = 0.02;
 const LEAK_DECAY_DB_PER_FRAME = 0.04;
 const MIN_DB = -120;
 
@@ -112,6 +123,11 @@ export class VoiceEndpointer {
   private floorDb: number | null = null;
   private ring: Array<{ pcm: Uint8Array; voiced: boolean; startSample: number }> = [];
   private window: boolean[] = [];
+
+  private calibrated = false;
+  private calibrationFrames: Uint8Array[] = [];
+  private calibrationLevels: number[] = [];
+  private calibrationStartSample = 0;
 
   private open = false;
   private segmentStartSample = 0;
@@ -205,19 +221,62 @@ export class VoiceEndpointer {
     if (this.stopped) return events;
     const frameSamples = pcm.byteLength >> 1;
     if (frameSamples === 0) return events;
+
+    // Estimate the ambient level from the first frames; audio is held back (not discarded)
+    // and replayed with the estimate in place so immediate speech keeps its first word.
+    if (!this.calibrated && !this.inPlaybackMode()) {
+      if (this.calibrationFrames.length === 0) this.calibrationStartSample = this.samples;
+      this.calibrationFrames.push(pcm.slice());
+      this.calibrationLevels.push(frameLevelDb(pcm));
+      this.samples += frameSamples;
+      const needSamples = (this.opts.ambientCalibrationMs * this.opts.sampleRateHz) / 1000;
+      if (this.samples - this.calibrationStartSample >= needSamples) {
+        this.finishCalibration(events);
+      }
+      return events;
+    }
+    if (this.calibrationFrames.length > 0) {
+      // Playback began mid-calibration: replay what was heard before it started.
+      this.finishCalibration(events);
+    }
+    this.processFrame(pcm, events, false);
+    return events;
+  }
+
+  private finishCalibration(events: EndpointerEvent[]): void {
+    const levels = [...this.calibrationLevels].sort((a, b) => a - b);
+    const frames = this.calibrationFrames;
+    const end = this.samples;
+    this.samples = this.calibrationStartSample;
+    this.calibrationFrames = [];
+    this.calibrationLevels = [];
+    if (levels.length >= MIN_CALIBRATION_FRAMES) {
+      const q = levels[Math.floor((levels.length - 1) * CALIBRATION_QUANTILE)];
+      this.floorDb = Math.min(Math.max(q, INITIAL_FLOOR_DB), MAX_FLOOR_DB);
+      this.calibrated = true;
+    } else {
+      this.floorDb ??= INITIAL_FLOOR_DB;
+    }
+    for (const f of frames) {
+      if (this.stopped) break;
+      this.processFrame(f, events, true);
+    }
+    this.samples = Math.max(this.samples, end);
+  }
+
+  private processFrame(pcm: Uint8Array, events: EndpointerEvent[], replay: boolean): void {
+    const frameSamples = pcm.byteLength >> 1;
     const frameStart = this.samples;
     this.samples += frameSamples;
     const db = frameLevelDb(pcm);
-    const playbackMode = this.inPlaybackMode();
+    const playbackMode = !replay && this.inPlaybackMode();
     const calibrating =
+      !replay &&
       this.playbackActive &&
       this.samples - this.playbackSinceSample <
         (this.opts.playbackCalibrationMs * this.opts.sampleRateHz) / 1000;
 
-    // Seed the floor from the first frame only when it is clearly not speech.
-    if (this.floorDb === null) {
-      this.floorDb = db < this.opts.absoluteMinDb ? Math.max(db, MIN_DB) : INITIAL_FLOOR_DB;
-    }
+    this.floorDb ??= INITIAL_FLOOR_DB;
     const threshold = this.threshold();
     const voiced = db > threshold && !calibrating;
 
@@ -232,7 +291,7 @@ export class VoiceEndpointer {
           this.leakDb = this.leakDb - LEAK_DECAY_DB_PER_FRAME;
         }
       } else if (!voiced) {
-        this.floorDb = this.floorDb * (1 - FLOOR_ALPHA) + db * FLOOR_ALPHA;
+        this.adaptFloor(db, frameSamples);
       }
     }
 
@@ -278,7 +337,7 @@ export class VoiceEndpointer {
         events.push({ type: 'speech_start', startSample, frames, duringPlayback: playbackMode });
         this.checkLength(events);
       }
-      return events;
+      return;
     }
 
     // Open segment.
@@ -290,7 +349,7 @@ export class VoiceEndpointer {
     } else {
       this.silenceSamples += frameSamples;
     }
-    if (this.checkLength(events)) return events;
+    if (this.checkLength(events)) return;
     if (this.toMs(this.silenceSamples) >= this.opts.endSilenceMs) {
       const voicedMs = this.toMs(this.voicedSamples);
       events.push({
@@ -302,7 +361,22 @@ export class VoiceEndpointer {
       });
       this.reset();
     }
-    return events;
+  }
+
+  /**
+   * Follows steady ambient changes using only unvoiced, non-playback frames: falls
+   * moderately fast, rises slowly and never above `MAX_FLOOR_DB`.
+   */
+  private adaptFloor(db: number, frameSamples: number): void {
+    const floor = this.floorDb ?? INITIAL_FLOOR_DB;
+    const frames20ms = frameSamples / this.opts.sampleRateHz / 0.02;
+    if (db < floor) {
+      const alpha = 1 - Math.pow(1 - FLOOR_FALL_ALPHA_20MS, frames20ms);
+      this.floorDb = Math.max(INITIAL_FLOOR_DB, floor + (db - floor) * alpha);
+    } else {
+      const rise = FLOOR_RISE_DB_PER_SEC * (frameSamples / this.opts.sampleRateHz);
+      this.floorDb = Math.min(MAX_FLOOR_DB, floor + Math.min(db - floor, rise));
+    }
   }
 
   /** Emits long-segment events; returns true when the segment was stopped. */
