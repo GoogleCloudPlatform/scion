@@ -52,6 +52,9 @@ func TestEnforceReceiptInvariantReason(t *testing.T) {
 		{"project omitted", acc, "Sent to voice-mode-pm.", InvariantReasonProjectMismatch},
 		{"project added", accNoProj, "Sent to voice-mode-pm in project my-proj.", InvariantReasonProjectMismatch},
 		{"friendly named receipt", acc, "Okay, sent to voice-mode-pm in project my-proj.", ""},
+		{"split comma", acc, "Okay , I sent it .", ""},
+		{"split apostrophe", acc, "Got it . I ’ ve sent your message.", ""},
+		{"split unsafe", acc, "Okay , I ’ ve sent it to someone else.", InvariantReasonNonCanonicalText},
 		{"brief", acc, "Sent it!", ""},
 		{"casual", acc, "Okay, I sent it.", ""},
 		{"casual two sentences", acc, "Got it. I sent your message!", ""},
@@ -97,5 +100,38 @@ func TestReceiptInvariantErrorContentFree(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "reason=label_separator_mismatch") {
 		t.Fatalf("error %q lacks reason", err)
+	}
+}
+
+func TestSpokenRecipientRequiresUniqueDirectoryTarget(t *testing.T) {
+	r := voiceproto.ToolResultMessage{Outcome: voiceproto.ToolOutcomeAccepted, Recipient: "voice-mode-designer", Project: "scion"}
+	target := voiceproto.DirectoryAgent{AgentID: r.Recipient, Project: r.Project, Allowed: true}
+	dir := []voiceproto.DirectoryAgent{target}
+	for _, s := range []string{"I sent your message to the voice mode designer agent.", "I sent your message to the voice mode designer.", "Okay, sent to voice-mode-designer.", "I've sent it to voice mode designer."} {
+		if got, reason := enforceReceiptWithDirectory(r, s, dir); reason != "" || got != s {
+			t.Errorf("rejected %q", s)
+		}
+	}
+	for _, s := range []string{"I sent it to the designer.", "Sent to voice mode designer in other.", "Sent to voice mode designer and they saw it.", "Sent to voice mode designer?"} {
+		if matchSpokenRecipient(r, s, dir) {
+			t.Errorf("allowed %q", s)
+		}
+	}
+	const text = "I sent your message to the voice mode designer."
+	for _, ambiguous := range [][]voiceproto.DirectoryAgent{
+		nil, {target, target}, {{AgentID: r.Recipient, Project: "other", Allowed: true}},
+		{target, {AgentID: "voice_mode_designer", Project: "other", Allowed: true}},
+		{target, {AgentID: "voice-mode-designer-agent", Project: "scion", Allowed: true}},
+		{target, {AgentID: "the-voice-mode-designer", Project: "scion", Allowed: true}},
+		{target, {AgentID: "other", DisplayName: "Voice Mode Designer", Allowed: true}},
+		{{AgentID: r.Recipient, Project: r.Project, Allowed: false}},
+	} {
+		if matchSpokenRecipient(r, text, ambiguous) {
+			t.Errorf("allowed with directory %+v", ambiguous)
+		}
+	}
+	r.Outcome = voiceproto.ToolOutcomeDenied
+	if matchSpokenRecipient(r, text, dir) {
+		t.Fatal("denied send was confirmed")
 	}
 }
