@@ -187,6 +187,7 @@ export class ScionPageVoice extends LitElement {
 
     .error-banner {
       display: flex;
+      flex-wrap: wrap;
       align-items: flex-start;
       justify-content: space-between;
       gap: 0.75rem;
@@ -196,6 +197,27 @@ export class ScionPageVoice extends LitElement {
       background: var(--scion-bg-subtle);
       color: var(--scion-danger-600);
       font-size: 0.875rem;
+      overflow-wrap: break-word;
+    }
+
+    .notice-banner {
+      padding: 0.75rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+      overflow-wrap: break-word;
+    }
+
+    @media (max-width: 480px) {
+      :host {
+        padding: 0.75rem;
+      }
+
+      .voice-card {
+        padding: 1rem;
+      }
     }
 
     .section-heading {
@@ -687,7 +709,13 @@ export class ScionPageVoice extends LitElement {
                   : nothing}
               </div>
             `
-          : nothing}
+          : this.voiceState.micOffReason
+            ? html`
+                <div class="notice-banner" role="status" data-mic-off-notice>
+                  ${this.voiceState.micOffReason}
+                </div>
+              `
+            : nothing}
 
         <section class="voice-card" aria-label="Interaction feed">
           <h2 class="section-heading">

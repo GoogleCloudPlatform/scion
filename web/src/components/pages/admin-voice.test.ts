@@ -422,6 +422,7 @@ describe('scion-page-admin-voice', () => {
     expect(dialog?.hasAttribute('open')).toBe(true);
     expect(dialog?.textContent).toContain('OpenAI Realtime');
     expect(dialog?.textContent).toContain('end active voice sessions immediately');
+    expect(dialog?.textContent).toContain('People can reconnect with the microphone.');
 
     // Cancel leaves active config intact with zero PUT calls.
     (el.shadowRoot?.querySelector('[data-action="cancel-save-config"]') as HTMLElement).click();
@@ -479,6 +480,140 @@ describe('scion-page-admin-voice', () => {
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
     expect(el.shadowRoot?.textContent).not.toContain(fakeOpenAIKey);
+  });
+
+  it('shows missing-key consequence confirmation when switching to a provider without an effective key, and cancel makes zero PUT calls', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+
+    // Switch draft Gemini -> OpenAI with no configured OpenAI key and no draft key entered.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
+    ) as HTMLElement;
+    saveBtn.click();
+    await el.updateComplete;
+
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-save-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain(
+      'Switching will end active voice sessions. Voice will be unavailable until an OpenAI key is configured.'
+    );
+    expect(dialog?.textContent).not.toContain('People can reconnect with the microphone.');
+
+    // Cancel makes zero PUT calls.
+    (el.shadowRoot?.querySelector('[data-action="cancel-save-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(dialog?.hasAttribute('open')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Confirming missing-key switch submits PUT without openai_api_key.
+    saveBtn.click();
+    await el.updateComplete;
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...CONFIGURED_GEMINI_PAYLOAD,
+          provider: 'openai',
+          effective_provider: 'openai',
+          provider_source: 'database',
+          revision: 5,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    (el.shadowRoot?.querySelector('[data-action="confirm-save-config"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(6));
+    const [, putInit] = fetchMock.mock.calls[4] as [string, RequestInit];
+    const sent = JSON.parse(putInit.body as string) as Record<string, unknown>;
+    expect(sent.provider).toBe('openai');
+    expect(sent).not.toHaveProperty('openai_api_key');
+  });
+
+  it('shows Gemini missing-key consequence when switching OpenAI -> Gemini without a Gemini key', async () => {
+    await mountLoaded({
+      ...SAMPLE_VOICE_PAYLOAD,
+      provider: 'openai',
+      effective_provider: 'openai',
+      provider_source: 'database',
+      openai_credential_status: 'configured',
+      openai_credential_configured: true,
+      openai_system_secret_configured: true,
+      openai_credential_source: 'system_secret',
+      credential_status: 'missing',
+      credential_configured: false,
+      gemini_credential_source: 'unconfigured',
+      revision: 9,
+    });
+
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'gemini';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-action="save-voice-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-save-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain(
+      'Switching will end active voice sessions. Voice will be unavailable until a Gemini key is configured.'
+    );
+    expect(dialog?.textContent).not.toContain('People can reconnect with the microphone.');
+  });
+
+  it('shows reconnect confirmation copy when switching to a provider whose key is already configured', async () => {
+    await mountLoaded({
+      ...CONFIGURED_GEMINI_PAYLOAD,
+      openai_credential_status: 'configured',
+      openai_credential_configured: true,
+      openai_system_secret_configured: true,
+      openai_credential_source: 'system_secret',
+      revision: 10,
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await vi.waitFor(() =>
+      expect(el.shadowRoot?.querySelector('[data-voice-default-select]')).toBeTruthy()
+    );
+
+    (el.shadowRoot?.querySelector('[data-action="save-voice-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-save-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain(
+      'Switching to OpenAI Realtime will end active voice sessions immediately. People can reconnect with the microphone.'
+    );
   });
 
   it('saves voice-only changes without eviction confirmation and explains next-session effect', async () => {

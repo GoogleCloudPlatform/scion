@@ -618,9 +618,15 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     expect(keyValAfterSwitch).toBe('');
     await captureVisual(adminPage, '02-admin-voice-openai-draft-desktop.png');
 
-    // Step 3: Click Save without key -> eviction confirmation opens; Cancel leaves Tab 2 connected.
+    // Step 3: Click Save without key -> missing-key eviction confirmation opens; Cancel leaves Tab 2 connected.
     await adminPage.locator('[data-action="save-voice-config"]').click();
     await expect(adminPage.locator('[data-confirm-save-dialog]')).toHaveAttribute('open', '');
+    await expect(adminPage.locator('[data-confirm-save-dialog]')).toContainText(
+      'Switching will end active voice sessions. Voice will be unavailable until an OpenAI key is configured.'
+    );
+    await expect(adminPage.locator('[data-confirm-save-dialog]')).not.toContainText(
+      'People can reconnect with the microphone.'
+    );
     if (CAPTURE_DIR) {
       await adminPage.waitForTimeout(350);
     }
@@ -634,6 +640,9 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     await fillShoelaceInput(adminPage, '[data-voice-api-key-input]', 'test-openai-placeholder');
     await adminPage.locator('[data-action="save-voice-config"]').click();
     await expect(adminPage.locator('[data-confirm-save-dialog]')).toHaveAttribute('open', '');
+    await expect(adminPage.locator('[data-confirm-save-dialog]')).toContainText(
+      'People can reconnect with the microphone.'
+    );
     await adminPage.locator('[data-action="confirm-save-config"]').click();
     await expect(adminPage.locator('[data-active-voice-summary]')).toContainText('OpenAI Realtime');
 
@@ -694,6 +703,7 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     await expect(profilePage.locator('sl-alert[variant="success"]')).toBeVisible();
     expect(hub.prefs.voicePresets.openai).toBe('alloy');
     expect(hub.prefs.voiceTurnDetection).toBe('auto');
+    await captureVisual(profilePage, '10-profile-voice-before-switchback-desktop.png');
 
     // CAS 409 conflict & Reload settings recovery in Tab 1.
     hub.nextPutError = {
@@ -726,20 +736,87 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
       'Gemini Live'
     );
     await expect(profilePage.locator('[data-effective-voice-summary]')).toContainText('Aoede');
+    await profilePage.locator('[data-effective-voice-summary]').scrollIntoViewIfNeeded();
+    await captureVisual(profilePage, '11-profile-voice-after-switchback-desktop.png');
 
-    // Narrow viewport (480x800) visual captures when CAPTURE_VISUAL_DIR is set.
+    // Narrow viewport verification at BOTH 480px and 360px:
+    // - Zero bounding-box overlap between menu button and microphone button
+    // - Inline toolbar explanation collapsed visually while full accessible notice stays intact
+    // - Both menu and microphone targets remain operable
+    const verifyNarrowVoiceLayout = async (
+      width: number,
+      screenshotName?: string
+    ): Promise<void> => {
+      await voicePage.setViewportSize({ width, height: 800 });
+      hub.evictAll();
+      await expect(voicePage.locator('.error-banner')).toHaveCount(1);
+      await expect(voicePage.locator('.error-banner')).toContainText(
+        'Voice settings changed. Select the microphone to reconnect.'
+      );
+      await expect(voicePage.locator('[data-mic-off-notice]')).toHaveCount(0);
+
+      // Inline toolbar explanation collapses visually on narrow screens while keeping accessible text.
+      const turnLabel = voicePage.locator('scion-voice-mic-button [data-voice-turn-label]').first();
+      if ((await turnLabel.count()) > 0) {
+        const labelBox = await turnLabel.boundingBox();
+        expect(labelBox).not.toBeNull();
+        expect(labelBox!.width).toBeLessThanOrEqual(2);
+        expect(labelBox!.height).toBeLessThanOrEqual(2);
+        expect((await turnLabel.textContent())?.trim().length ?? 0).toBeGreaterThan(0);
+      }
+
+      const menuBtn = voicePage.locator('scion-header button.mobile-menu-btn').first();
+      await expect(menuBtn).toBeVisible();
+      await expect(micBtn).toBeVisible();
+
+      const menuBox = await menuBtn.boundingBox();
+      const micBox = await micBtn.boundingBox();
+      expect(menuBox).not.toBeNull();
+      expect(micBox).not.toBeNull();
+      // Strictly separate horizontal targets: zero bounding-box overlap.
+      expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(micBox!.x);
+
+      if (screenshotName) {
+        await captureVisual(voicePage, screenshotName);
+      }
+
+      // Verify both menu button and microphone button are clickable.
+      await menuBtn.click();
+      await voicePage.keyboard.press('Escape');
+      await micBtn.click();
+      await expect(voicePage.locator('[data-connection="connected"]')).toBeVisible();
+    };
+
+    await verifyNarrowVoiceLayout(480, '06-voice-config-changed-reconnect-narrow.png');
+    await verifyNarrowVoiceLayout(360, '07-voice-config-changed-reconnect-360px.png');
+
+    // Additional narrow + dark-theme visual captures when CAPTURE_VISUAL_DIR is set.
     if (CAPTURE_DIR) {
       await adminPage.setViewportSize({ width: 480, height: 800 });
       await selectShoelaceOption(adminPage, '[data-voice-provider-select]', 'openai');
       await expect(adminPage.locator('[data-voice-default-select] sl-option')).toHaveCount(11);
       await captureVisual(adminPage, '05-admin-voice-openai-draft-narrow.png');
 
+      // Dark-theme desktop Admin Voice (OpenAI)
+      await adminPage.setViewportSize({ width: 1280, height: 800 });
+      await adminPage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
+      await expect(
+        adminPage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
+      ).toBeVisible();
+      await adminPage.locator('[data-active-voice-summary]').scrollIntoViewIfNeeded();
+      await captureVisual(adminPage, '08-admin-voice-openai-dark-desktop.png');
+
+      // Dark-theme narrow Voice (480px, evicted with config-changed notice)
       await voicePage.setViewportSize({ width: 480, height: 800 });
+      await voicePage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
+      await expect(
+        voicePage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
+      ).toBeVisible();
       hub.evictAll();
       await expect(voicePage.locator('.error-banner')).toContainText(
         'Voice settings changed. Select the microphone to reconnect.'
       );
-      await captureVisual(voicePage, '06-voice-config-changed-reconnect-narrow.png');
+      await captureVisual(voicePage, '09-voice-config-changed-dark-narrow.png');
     }
   });
 

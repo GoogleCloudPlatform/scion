@@ -867,4 +867,81 @@ describe('<scion-page-voice>', () => {
     await el.updateComplete;
     expect(root.querySelector('[data-admin-voice-link]')).toBeNull();
   });
+
+  it('shows a single intact notice banner without duplicating micOffReason when error is active, and shows micOffReason notice when no error is set', async () => {
+    const listeners = new Set<(next: ReturnType<VoiceController['getState']>) => void>();
+    const baseState: ReturnType<VoiceController['getState']> = {
+      micState: 'mic_off',
+      connectionState: 'disconnected',
+      localListening: false,
+      activeTrigger: null,
+      sessionId: null,
+      epoch: 0,
+      playbackActive: false,
+      error: {
+        kind: 'protocol',
+        message: 'Voice settings changed. Select the microphone to reconnect.',
+        recoverable: true,
+      },
+      replyCards: [],
+      hydration: 'ready',
+      historyHydration: 'ready',
+      receipts: [],
+      captions: [],
+      receiptWarnings: {},
+      playbackMessageIds: {},
+      feedItems: [],
+      midSpeechUnderruns: 0,
+      inputMeter: null,
+      turnPhase: 'idle',
+      pendingTurns: 0,
+      micOffReason:
+        'Microphone stopped because the voice connection was lost. Select the microphone to listen again.',
+      longMessageWarning: false,
+    };
+
+    const fakeController = {
+      subscribe: (cb: (next: ReturnType<VoiceController['getState']>) => void) => {
+        listeners.add(cb);
+        cb(baseState);
+        return () => listeners.delete(cb);
+      },
+      hydratePendingReplies: () => Promise.resolve(),
+      hydrateInteractionHistory: () => Promise.resolve(),
+      markCardDisplayed: vi.fn(),
+      midSpeechUnderrunCount: 0,
+      inputDiagnostics: null,
+    } as unknown as VoiceController;
+
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = fakeController;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    // When error is present alongside micOffReason, only the single error banner renders.
+    expect(root.querySelectorAll('.error-banner')).toHaveLength(1);
+    expect(root.querySelector('.error-banner')?.textContent).toContain(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    expect(root.querySelector('[data-mic-off-notice]')).toBeNull();
+
+    // When error clears and only micOffReason is set, the full accessible status notice renders.
+    for (const cb of listeners) {
+      cb({
+        ...baseState,
+        error: null,
+        micOffReason:
+          'Microphone stopped because the tab was hidden. Select the microphone to listen again.',
+      });
+    }
+    await el.updateComplete;
+    expect(root.querySelector('.error-banner')).toBeNull();
+    const notice = root.querySelector('[data-mic-off-notice]');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent?.trim()).toBe(
+      'Microphone stopped because the tab was hidden. Select the microphone to listen again.'
+    );
+  });
 });

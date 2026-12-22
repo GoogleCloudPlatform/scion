@@ -1381,16 +1381,29 @@ export class ScionPageAdminVoice extends LitElement {
       : '';
     const otherShortName = this.provider === 'openai' ? 'Gemini' : 'OpenAI';
     const providerSwitched = this.provider !== (cfg.provider ?? '');
+    const hasEffectiveKey =
+      isConfiguredProvider(this.provider) &&
+      (this.isProviderCredentialConfigured(cfg, this.provider) || this.pendingReplaceKey !== '');
 
     const title = replacing
       ? `Replace ${shortName} API key and apply changes?`
       : 'Apply Voice provider changes?';
 
-    const actionVerb = providerSwitched
-      ? this.provider === ''
-        ? 'Setting Voice provider to Unconfigured (fail closed)'
-        : `Switching to ${targetName}`
-      : `Updating ${targetName} settings`;
+    let consequenceMessage: string;
+    if (!isConfiguredProvider(this.provider)) {
+      consequenceMessage =
+        'Setting Voice provider to Unconfigured (fail closed) will end active voice sessions immediately. Voice will be unavailable until a provider is configured.';
+    } else if (!hasEffectiveKey) {
+      const missingKeyArticle = this.provider === 'openai' ? 'an OpenAI' : 'a Gemini';
+      consequenceMessage = providerSwitched
+        ? `Switching will end active voice sessions. Voice will be unavailable until ${missingKeyArticle} key is configured.`
+        : `Updating ${targetName} settings will end active voice sessions. Voice will be unavailable until ${missingKeyArticle} key is configured.`;
+    } else {
+      const actionVerb = providerSwitched
+        ? `Switching to ${targetName}`
+        : `Updating ${targetName} settings`;
+      consequenceMessage = `${actionVerb} will end active voice sessions immediately. People can reconnect with the microphone.`;
+    }
 
     return html`
       <sl-dialog
@@ -1404,10 +1417,7 @@ export class ScionPageAdminVoice extends LitElement {
           }
         }}
       >
-        <p>
-          ${actionVerb} will end active voice sessions immediately. People can reconnect with the
-          microphone.
-        </p>
+        <p>${consequenceMessage}</p>
         ${replacing
           ? html`
               <p>
