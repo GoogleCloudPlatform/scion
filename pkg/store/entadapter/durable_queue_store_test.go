@@ -1148,6 +1148,7 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 	}
 
 	raceStart := make(chan struct{})
+	nudgeDone := make(chan struct{})
 	var (
 		nLease         int
 		nLeaseErr      error
@@ -1155,21 +1156,49 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 		lcerr1, lcerr2 error
 		leaseRaceWG    sync.WaitGroup
 	)
+	// ClaimDurableItems uses FOR UPDATE SKIP LOCKED on PostgreSQL, so a single
+	// claim call racing an in-flight NudgeDurableItems UPDATE can skip rows
+	// locked by the nudger and return fewer than limit (or zero) rows. Loop
+	// until the nudger has committed and a subsequent claim sees no due rows.
+	claimLeaseRace := func(owner string) ([]store.DurableQueueRow, error) {
+		var out []store.DurableQueueRow
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			nudgeFinished := false
+			select {
+			case <-nudgeDone:
+				nudgeFinished = true
+			default:
+			}
+			batch, cerr := cs.ClaimDurableItems(ctx, "test.race_claim_lease", owner, now, now.Add(time.Minute), 25, 0)
+			if cerr != nil {
+				return out, cerr
+			}
+			out = append(out, batch...)
+			if len(batch) == 0 {
+				if nudgeFinished || time.Now().After(deadline) {
+					return out, nil
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}
 	leaseRaceWG.Add(3)
 	go func() {
 		defer leaseRaceWG.Done()
+		defer close(nudgeDone)
 		<-raceStart
 		nLease, nLeaseErr = cs.NudgeDurableItems(ctx, "test.race_claim_lease", raceKeys, earlierNow, 0)
 	}()
 	go func() {
 		defer leaseRaceWG.Done()
 		<-raceStart
-		lc1, lcerr1 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-1", now, now.Add(time.Minute), 25, 0)
+		lc1, lcerr1 = claimLeaseRace("replica-1")
 	}()
 	go func() {
 		defer leaseRaceWG.Done()
 		<-raceStart
-		lc2, lcerr2 = cs.ClaimDurableItems(ctx, "test.race_claim_lease", "replica-2", now, now.Add(time.Minute), 25, 0)
+		lc2, lcerr2 = claimLeaseRace("replica-2")
 	}()
 	close(raceStart)
 	leaseRaceWG.Wait()
