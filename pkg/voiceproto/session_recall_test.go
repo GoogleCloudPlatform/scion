@@ -35,13 +35,17 @@ type fakeRecaller struct {
 	accessCalls int
 	allow       bool
 	onAccess    func()
+	readErr     error
 }
 
 func (r *fakeRecaller) Read(ctx context.Context, _ recall.Query) (recall.Facts, error) {
 	r.mu.Lock()
 	r.reads++
-	f, d := r.facts, r.readDelay
+	f, d, rerr := r.facts, r.readDelay, r.readErr
 	r.mu.Unlock()
+	if rerr != nil {
+		return recall.Facts{}, rerr
+	}
 	if d > 0 {
 		select {
 		case <-time.After(d):
@@ -482,4 +486,25 @@ func commitText(t *testing.T, sess *Session, epoch uint64, utt string, stream ui
 		V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch, UtteranceID: utt,
 		StreamID: stream, Disposition: InputDispositionCommit, Reason: InputEndRelease,
 	})
+}
+
+func TestRecall_ReadErrorIsUnavailableNeverVerified(t *testing.T) {
+	// Permitted case first: the same rig verifies when the read succeeds.
+	ok := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	msgs, _ := ok.ask(t, "what did the designer say")
+	if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceVerified {
+		t.Fatalf("control answer.source = %+v, want verified", s)
+	}
+
+	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r.rec.readErr = errors.New("store down")
+	msgs, frames := r.ask(t, "what did the designer say")
+	assertNoSendArtifacts(t, r, msgs)
+	srcs := answerSources(msgs)
+	if len(srcs) != 1 || srcs[0].State != AnswerSourceUnavailable || len(srcs[0].Sources) != 0 {
+		t.Fatalf("answer.source = %+v, want unavailable with no sources", srcs)
+	}
+	if len(frames) != 0 {
+		t.Fatal("a failed read must not be spoken")
+	}
 }
