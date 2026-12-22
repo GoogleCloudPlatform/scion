@@ -50,6 +50,45 @@ export interface ProjectNavContext {
 const contextCache = new Map<string, ProjectNavContext>();
 const inflightProjectFetches = new Map<string, Promise<ProjectNavContext>>();
 const inflightDecisionFetches = new Map<string, Promise<number>>();
+let activeNavPath = '';
+let activeNavProjectId: string | null = null;
+
+export function normalizeNavPathname(path: string): string {
+  return path.split(/[?#]/, 1)[0].replace(/\/+$/, '') || '/';
+}
+
+/**
+ * Bind a non-`/projects/:id` route (such as `/agents/:id`) to a project's
+ * contextual sidebar. Passing a null/empty `projectId` clears the binding when
+ * `path` matches the current owner (or when `path` is empty).
+ */
+export function setActiveNavProject(path: string, projectId: string | null): void {
+  const normalizedPath = path ? normalizeNavPathname(path) : '';
+  if (!projectId) {
+    if (activeNavProjectId && (!normalizedPath || activeNavPath === normalizedPath)) {
+      activeNavPath = '';
+      activeNavProjectId = null;
+      emitContextChanged(null);
+    }
+    return;
+  }
+  if (!normalizedPath || (activeNavPath === normalizedPath && activeNavProjectId === projectId)) {
+    return;
+  }
+  activeNavPath = normalizedPath;
+  activeNavProjectId = projectId;
+  emitContextChanged(null);
+}
+
+/**
+ * Return the active contextual project ID for `currentPath`, or `null` when
+ * no binding matches `currentPath`.
+ */
+export function getActiveNavProject(currentPath: string): string | null {
+  return activeNavProjectId && normalizeNavPathname(currentPath) === activeNavPath
+    ? activeNavProjectId
+    : null;
+}
 
 // Reference-counted SSE watchers per projectId (desktop + mobile drawer navs share one listener).
 const decisionWatchers = new Map<string, number>();
@@ -70,11 +109,11 @@ function capabilitiesEqual(a?: Capabilities, b?: Capabilities): boolean {
   return actionsA.length === actionsB.length && actionsA.every((v, i) => v === actionsB[i]);
 }
 
-function emitContextChanged(ctx: ProjectNavContext): void {
+function emitContextChanged(ctx: ProjectNavContext | null): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(
-      new CustomEvent<ProjectNavContext>(PROJECT_NAV_CONTEXT_EVENT, {
-        detail: { ...ctx },
+      new CustomEvent<ProjectNavContext | null>(PROJECT_NAV_CONTEXT_EVENT, {
+        detail: ctx ? { ...ctx } : null,
       })
     );
   }
@@ -378,6 +417,8 @@ export function resetProjectNavContextForTests(): void {
   contextCache.clear();
   inflightProjectFetches.clear();
   inflightDecisionFetches.clear();
+  activeNavPath = '';
+  activeNavProjectId = null;
   for (const timer of decisionRefreshTimers.values()) {
     clearTimeout(timer);
   }
