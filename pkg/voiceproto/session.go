@@ -1834,12 +1834,29 @@ func validateSynthesizedFrames(frames [][]byte) error {
 	return nil
 }
 
+// TranscriptSynthesizer is an optional Provider capability: a synthesizer that
+// also reports the transcript of the audio it produced. When the session's
+// provider implements it, delayed-reply audio is withheld unless the transcript
+// verifies against the approved spoken text (see speech.VerifyTranscript).
+// Providers that do not implement it are not checked.
+type TranscriptSynthesizer interface {
+	SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format AudioFormat, frameCount int) (frames [][]byte, transcript string, err error)
+}
+
 func (s *Session) synthesizeLocked(ctx context.Context, refID, text string, frameCount int) ([][]byte, error) {
+	frames, _, _, err := s.synthesizeVerifiedLocked(ctx, refID, text, frameCount, false)
+	return frames, err
+}
+
+// synthesizeVerifiedLocked synthesizes speech; when verify is set and the
+// provider reports transcripts, it also returns the transcript. checked
+// reports whether the provider returned a transcript to verify.
+func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text string, frameCount int, verify bool) (frames [][]byte, transcript string, checked bool, err error) {
 	if !s.canEmitAudioLocked() {
-		return nil, errPlaybackSuperseded
+		return nil, "", false, errPlaybackSuperseded
 	}
 	if s.provider == nil {
-		return nil, errors.New("voice provider is not configured")
+		return nil, "", false, errors.New("voice provider is not configured")
 	}
 	provider := s.provider
 	format := s.audioFormat
@@ -1852,7 +1869,12 @@ func (s *Session) synthesizeLocked(ctx context.Context, refID, text string, fram
 	s.inFlightSynthCancel = cancelSynth
 	s.mu.Unlock()
 
-	frames, err := provider.SynthesizeSpeech(synthCtx, refID, text, format, frameCount)
+	if ts, ok := provider.(TranscriptSynthesizer); ok && verify {
+		checked = true
+		frames, transcript, err = ts.SynthesizeSpeechWithTranscript(synthCtx, refID, text, format, frameCount)
+	} else {
+		frames, err = provider.SynthesizeSpeech(synthCtx, refID, text, format, frameCount)
+	}
 
 	s.mu.Lock()
 	cancelSynth()
@@ -1861,15 +1883,15 @@ func (s *Session) synthesizeLocked(ctx context.Context, refID, text string, fram
 		s.inFlightSynthCancel = nil
 	}
 	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
-		return nil, errPlaybackSuperseded
+		return nil, "", false, errPlaybackSuperseded
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
 	if err := validateSynthesizedFrames(frames); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
-	return frames, nil
+	return frames, transcript, checked, nil
 }
 
 func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
@@ -1971,7 +1993,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	if frameCount <= 0 {
 		frameCount = 16
 	}
-	replyFrames, err := s.synthesizeLocked(ctx, rec.MessageID, summaryText, frameCount)
+	replyFrames, transcript, checked, err := s.synthesizeVerifiedLocked(ctx, rec.MessageID, summaryText, frameCount, true)
 	if err != nil {
 		if errors.Is(err, errPlaybackSuperseded) {
 			rec.PlaybackState = CardPlaybackQueued
@@ -1990,6 +2012,19 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	}
 	if len(cueFrames) > 0 {
 		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
+	}
+	// Fail closed: never release buffered speech whose transcript is missing,
+	// partial, dense or mismatched. No retry and no further provider call;
+	// the already-buffered frames are dropped and the written card remains.
+	// The reason is a fixed code; transcript text is never logged.
+	if checked {
+		if reason := speech.VerifyTranscript(summaryText, transcript); reason != speech.VerifyOK {
+			rec.PlaybackState = CardPlaybackSpeechFailed
+			rec.CardPreserved = true
+			s.emitReplyCardLocked(rec)
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", string(reason))
+			return
+		}
 	}
 	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}); err != nil {
 		rec.PlaybackState = CardPlaybackSpeechFailed

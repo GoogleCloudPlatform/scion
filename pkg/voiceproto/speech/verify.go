@@ -1,0 +1,223 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package speech
+
+import (
+	"strings"
+	"unicode"
+)
+
+// VerifyReason says why a synthesis transcript was rejected. It is a fixed
+// vocabulary so it is safe to log; the transcript text itself is never
+// returned or logged by this package.
+type VerifyReason string
+
+const (
+	VerifyOK       VerifyReason = ""
+	VerifyMissing  VerifyReason = "transcript_missing"
+	VerifyPartial  VerifyReason = "transcript_partial"
+	VerifyDense    VerifyReason = "transcript_dense"
+	VerifyMismatch VerifyReason = "transcript_mismatch"
+)
+
+// minMatchPercent is the minimum share of tokens (in both directions) that
+// must line up, in order, between approved text and transcript. Numbers are
+// held to an exact match regardless.
+const minMatchPercent = 90
+
+// VerifyTranscript checks the transcript a synthesis provider reported for
+// buffered audio against the approved spoken text, before the audio is
+// released. It fails closed: any reason other than VerifyOK means the audio
+// must be withheld.
+//
+// A transcript is evidence, not proof, of audio fidelity: it is produced by
+// the provider (usually a recognizer over its own output) and a matching
+// transcript does not establish that the audio says the same thing. This
+// check only narrows the unchecked cases.
+//
+// Harmless normalization is tolerated: casing, punctuation, whitespace,
+// "p.m." versus "PM", digit grouping, and spoken number wording ("forty
+// seven" versus "47", "three fifteen" versus "3:15"). Numbers must match
+// exactly, so meaningful figures are neither dropped nor altered.
+func VerifyTranscript(approved, transcript string) VerifyReason {
+	want := tokenize(approved)
+	if len(tokenize(transcript)) == 0 {
+		return VerifyMissing
+	}
+	if !Speakable(transcript) {
+		return VerifyDense
+	}
+	got := tokenize(transcript)
+	if len(want) == 0 {
+		return VerifyMismatch
+	}
+	if !numbersEqual(want, got) {
+		return VerifyMismatch
+	}
+	lcs := lcsLen(want, got)
+	if lcs*100 < minMatchPercent*len(want) {
+		if len(got) < len(want) && lcs*100 >= minMatchPercent*len(got) {
+			return VerifyPartial
+		}
+		return VerifyMismatch
+	}
+	if lcs*100 < minMatchPercent*len(got) {
+		return VerifyMismatch
+	}
+	// Truncation at either end can hide inside the tolerance on long text.
+	if got[0] != want[0] || got[len(got)-1] != want[len(want)-1] {
+		return VerifyPartial
+	}
+	return VerifyOK
+}
+
+var (
+	onesWords = map[string]int{
+		"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+		"six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+		"twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+		"sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+	}
+	tensWords = map[string]int{
+		"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+		"sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+	}
+)
+
+// tokenize lowercases text, drops punctuation, splits clock times and
+// numbers apart from words, and folds spoken number words into digits.
+func tokenize(s string) []string {
+	s = strings.ToLower(stripPrivate(s))
+	var raw []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			raw = append(raw, string(cur))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(s)
+	for i, r := range rs {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			cur = append(cur, r)
+		case (r == '\'' || r == '’' || r == '.') && i > 0 && i+1 < len(rs) &&
+			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
+			// "it's" -> "its", "p.m." -> "pm"
+		case r == ',' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
+			// 1,000 -> 1000
+		case r == '.' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
+			cur = append(cur, r) // decimals stay whole
+		default:
+			flush()
+		}
+	}
+	flush()
+	return foldNumbers(raw)
+}
+
+// foldNumbers turns runs of number words into digit tokens: tens followed by
+// ones combine ("forty","seven" -> "47"); "hundred" multiplies. Anything else
+// stays a separate number ("three","fifteen" -> "3","15").
+func foldNumbers(in []string) []string {
+	out := make([]string, 0, len(in))
+	for i := 0; i < len(in); i++ {
+		w := in[i]
+		if n, ok := tensWords[w]; ok {
+			if i+1 < len(in) {
+				if u, ok := onesWords[in[i+1]]; ok && u >= 1 && u <= 9 {
+					n += u
+					i++
+				}
+			}
+			out = append(out, itoa(n))
+			continue
+		}
+		if n, ok := onesWords[w]; ok {
+			if i+1 < len(in) && in[i+1] == "hundred" {
+				n *= 100
+				i++
+			}
+			out = append(out, itoa(n))
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; n > 0; n /= 10 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+	}
+	return string(b)
+}
+
+func isNumberToken(t string) bool {
+	return t != "" && unicode.IsDigit([]rune(t)[0])
+}
+
+// numbersEqual reports whether both token lists carry the same numbers in the
+// same order. A leading zero ("03" versus "3") is not material.
+func numbersEqual(a, b []string) bool {
+	na, nb := numbersOf(a), numbersOf(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func numbersOf(ts []string) []string {
+	var out []string
+	for _, t := range ts {
+		if isNumberToken(t) {
+			if t2 := strings.TrimLeft(t, "0"); t2 != "" && t2[0] != '.' {
+				t = t2
+			} else if t2 == "" {
+				t = "0"
+			}
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func lcsLen(a, b []string) int {
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for i := 1; i <= len(a); i++ {
+		for j := 1; j <= len(b); j++ {
+			switch {
+			case a[i-1] == b[j-1]:
+				cur[j] = prev[j-1] + 1
+			case prev[j] >= cur[j-1]:
+				cur[j] = prev[j]
+			default:
+				cur[j] = cur[j-1]
+			}
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}
