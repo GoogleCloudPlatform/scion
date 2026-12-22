@@ -5751,6 +5751,65 @@ func reloadColocatedBrokerRuntime(
 	return true
 }
 
+// reconcileColocatedBrokerRuntimeOnBoot reconciles rhSrv's pre-overlay default
+// runtime against the Hub DB settings overlay installed during startup.
+//
+// When the overlay triggers *config.ActiveProfileError (e.g. local
+// active_profile does not match 2+ stored DB profiles), calling
+// GetRuntimeWithRecord("", "") would fall through to "auto" and clobber a
+// pre-overlay Kubernetes or Docker runtime. In that case we preserve currentRT
+// unless it is an unhardened *runtime.DockerRuntime while operator settings
+// enforce hardened Docker, in which case we upgrade it in place (or fail closed
+// with an ErrorRuntime if operator settings cannot be loaded).
+func reconcileColocatedBrokerRuntimeOnBoot(
+	getRuntime func(projectPath, profileName string) (runtime.Runtime, config.RuntimeBuildRecord),
+	currentRT runtime.Runtime,
+	currentRec config.RuntimeBuildRecord,
+	rhSrv *runtimebroker.Server,
+	hubSrv *hub.Server,
+) bool {
+	vs, _, err := config.LoadGlobalSettingsWithOverlay()
+	if err == nil && vs != nil {
+		_, _, resErr := vs.ResolveRuntime("")
+		var ape *config.ActiveProfileError
+		if errors.As(resErr, &ape) {
+			dr, ok := currentRT.(*runtime.DockerRuntime)
+			if !ok || dr == nil || dr.Hardened {
+				return false
+			}
+			hardened, herr := runtime.ResolveOperatorHardened("")
+			if herr != nil {
+				errRT := &runtime.ErrorRuntime{Err: herr}
+				rhSrv.SwapRuntime(errRT, config.RuntimeBuildRecord{})
+				if hubSrv != nil {
+					hubSrv.SetLocalImageChecker(errRT)
+				}
+				return true
+			}
+			if !hardened {
+				return false
+			}
+			upgraded := cloneHardenedDockerRuntime(dr)
+			rhSrv.SwapRuntime(upgraded, currentRec)
+			if hubSrv != nil {
+				hubSrv.SetLocalImageChecker(upgraded)
+			}
+			return true
+		}
+	}
+	return reloadColocatedBrokerRuntime(getRuntime, rhSrv, hubSrv)
+}
+
+func cloneHardenedDockerRuntime(dr *runtime.DockerRuntime) *runtime.DockerRuntime {
+	upgraded := runtime.NewDockerRuntime()
+	if dr.Command != "" {
+		upgraded.Command = dr.Command
+	}
+	upgraded.Host = dr.Host
+	upgraded.Hardened = true
+	return upgraded
+}
+
 // resolveBrokerDefaultRuntime resolves the broker's default runtime and its
 // build record with getRuntime (runtime.GetRuntimeWithRecord in
 // production), applies refuseErrorRuntimeAtStartup, and logs the runtime
@@ -6135,9 +6194,9 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		// Reconcile the broker's default runtime against the Hub DB settings
 		// overlay installed above (resolveBrokerDefaultRuntime ran pre-overlay)
 		// so DB-stored settings such as runtimes.docker.hardened: true take
-		// effect immediately at boot instead of serving a stale pre-overlay
-		// default runtime.
-		reloadColocatedBrokerRuntime(runtime.GetRuntimeWithRecord, rhSrv, hubSrv)
+		// effect immediately at boot without clobbering pre-overlay runtimes
+		// when the overlay triggers an ActiveProfileError.
+		reconcileColocatedBrokerRuntimeOnBoot(runtime.GetRuntimeWithRecord, rt, rtRecord, rhSrv, hubSrv)
 	}
 
 	if webSrv != nil {
