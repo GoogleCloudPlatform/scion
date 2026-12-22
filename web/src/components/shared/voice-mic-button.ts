@@ -142,6 +142,8 @@ export function getVoiceToolbarPresentation(
   };
 }
 
+let micCapsuleSeq = 0;
+
 @customElement('scion-voice-mic-button')
 export class ScionVoiceMicButton extends LitElement {
   /**
@@ -152,6 +154,9 @@ export class ScionVoiceMicButton extends LitElement {
 
   @state()
   private voiceChrome: VoiceChromeSnapshot = getVoiceChromeSnapshot();
+
+  /** Unique per instance so clip-path references never collide across shadow roots. */
+  private readonly capsuleClipId = `voice-mic-capsule-${++micCapsuleSeq}`;
 
   private activePointerId: number | null = null;
   private keyHeld = false;
@@ -507,13 +512,13 @@ export class ScionVoiceMicButton extends LitElement {
       data-meter-level=${String(level)}
     >
       <defs>
-        <clipPath id="voice-mic-capsule">
+        <clipPath id=${this.capsuleClipId}>
           <rect x="5.5" y=${top} width="5" height=${height} rx="2.5" />
         </clipPath>
       </defs>
       <rect
         class="voice-mic-fill"
-        clip-path="url(#voice-mic-capsule)"
+        clip-path="url(#${this.capsuleClipId})"
         x="5.5"
         y=${top + height - fill}
         width="5"

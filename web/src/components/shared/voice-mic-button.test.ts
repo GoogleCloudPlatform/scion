@@ -170,4 +170,19 @@ describe('toolbar mic glyph as input meter', () => {
     ).styles.cssText;
     expect(css).not.toContain('dashed');
   });
+
+  it('uses a distinct clip-path id per instance', async () => {
+    const a = await mount();
+    const b = await mount();
+    publishVoiceChromeSnapshot(snap({ inputMeter: meter({ level: 0.5 }) }));
+    await a.updateComplete;
+    await b.updateComplete;
+    const idOf = (el: ScionVoiceMicButton) => el.shadowRoot!.querySelector('clipPath')!.id;
+    expect(idOf(a)).not.toBe(idOf(b));
+    for (const el of [a, b]) {
+      expect(el.shadowRoot!.querySelector('.voice-mic-fill')!.getAttribute('clip-path')).toBe(
+        `url(#${idOf(el)})`
+      );
+    }
+  });
 });
