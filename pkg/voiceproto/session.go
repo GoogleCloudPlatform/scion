@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // TimelineEventKind classifies structured events recorded by a Session for
@@ -1960,7 +1962,8 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			cueFrames = cf
 		}
 	}
-	summaryText := fmt.Sprintf("Reply from %s in project %s: %s", rec.Sender, rec.Project, rec.Summary)
+	// Spoken rendition and caption only; rec (the written card) is untouched.
+	summaryText := speech.Reply(rec.Sender, rec.Project, rec.Summary).Spoken
 	frameCount := rec.FrameCount
 	if frameCount <= 0 {
 		frameCount = 16
