@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 // voiceDeps implements hubvoice.Deps as a live view over *Server.
@@ -718,12 +719,15 @@ const (
 	voiceReservedSecretPrefix  = "voice.provider."
 	voiceSanitizedSecretPrefix = "voice-provider-"
 	voiceGeminiAPIKeySecret    = "voice.provider.gemini.api_key"
+	voiceOpenAIAPIKeySecret    = "voice.provider.openai.api_key"
 )
 
 func voiceSystemSecretKey(provider string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case opsettings.VoiceProviderGemini:
 		return voiceGeminiAPIKeySecret, true
+	case opsettings.VoiceProviderOpenAI:
+		return voiceOpenAIAPIKeySecret, true
 	default:
 		return "", false
 	}
@@ -912,6 +916,20 @@ func resolveVoiceGeminiCredential(ctx context.Context, s *Server, snap hubvoice.
 	}
 }
 
+// resolveVoiceOpenAICredential resolves the active OpenAI API key following
+// strict provider isolation: dedicated system secret (voice.provider.openai.api_key)
+// -> deploy-time OPENAI_API_KEY env -> fail closed. Never reads Gemini secrets.
+func resolveVoiceOpenAICredential(ctx context.Context, s *Server, snap hubvoice.EffectiveVoiceSnapshot) (string, error) {
+	switch snap.OpenAICredentialSource {
+	case "system_secret":
+		return resolveVoiceSystemSecret(ctx, s, opsettings.VoiceProviderOpenAI)
+	case "environment":
+		return openai.EnvCredentialLookup(openai.DefaultCredentialEnvVar)(ctx)
+	default:
+		return "", voiceproto.ErrMissingCredentials
+	}
+}
+
 func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 	var stored opsettings.VoiceSettings
 	if s != nil {
@@ -934,6 +952,7 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 		gcfg := hubvoice.GeminiProviderConfig{
 			EndpointURL: snap.EffectiveGeminiEndpoint,
 			Model:       snap.EffectiveGeminiModel,
+			VoiceName:   snap.EffectiveGeminiVoice,
 		}
 		if snap.GeminiCredentialSource != "unconfigured" {
 			resolvedSnap := snap
@@ -944,6 +963,22 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 		return hubvoice.ProviderSelectionConfig{
 			Mode:   hubvoice.ProviderModeGemini,
 			Gemini: gcfg,
+		}
+	case hubvoice.ProviderModeOpenAI:
+		ocfg := hubvoice.OpenAIProviderConfig{
+			EndpointURL: snap.EffectiveOpenAIEndpoint,
+			Model:       snap.EffectiveOpenAIModel,
+			VoiceName:   snap.EffectiveOpenAIVoice,
+		}
+		if snap.OpenAICredentialSource != "unconfigured" {
+			resolvedSnap := snap
+			ocfg.CredentialLookup = func(ctx context.Context) (string, error) {
+				return resolveVoiceOpenAICredential(ctx, s, resolvedSnap)
+			}
+		}
+		return hubvoice.ProviderSelectionConfig{
+			Mode:   hubvoice.ProviderModeOpenAI,
+			OpenAI: ocfg,
 		}
 	case hubvoice.ProviderModeSimulator:
 		return hubvoice.ProviderSelectionConfig{Mode: hubvoice.ProviderModeSimulator}
@@ -1002,6 +1037,63 @@ func resolveVoiceCredentialMeta(ctx context.Context, s *Server, snap hubvoice.Ef
 			SectionRevision:  sectionRev,
 			CredentialSource: "unconfigured",
 		},
+	}
+	if snap.EffectiveProvider == hubvoice.ProviderModeOpenAI {
+		switch snap.OpenAICredentialSource {
+		case "system_secret":
+			key, ok := voiceSystemSecretKey(opsettings.VoiceProviderOpenAI)
+			if !ok || s == nil {
+				return unconfigured
+			}
+			if s.secretBackend != nil {
+				meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+				if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+					return unconfigured
+				}
+				return hubvoice.CredentialMeta{
+					Source:     "system_secret",
+					Configured: true,
+					Revision: hubvoice.CredentialRevision{
+						SectionRevision:  sectionRev,
+						CredentialSource: "system_secret",
+						SecretID:         meta.ID,
+						SecretVersion:    meta.Version,
+						BackendVersion:   meta.BackendVersion,
+					},
+				}
+			}
+			if s.store != nil {
+				sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+				if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+					return unconfigured
+				}
+				return hubvoice.CredentialMeta{
+					Source:     "system_secret",
+					Configured: true,
+					Revision: hubvoice.CredentialRevision{
+						SectionRevision:  sectionRev,
+						CredentialSource: "system_secret",
+						SecretID:         sec.ID,
+						SecretVersion:    sec.Version,
+					},
+				}
+			}
+			return unconfigured
+		case "environment":
+			if !snap.OpenAICredentialConfigured {
+				return unconfigured
+			}
+			return hubvoice.CredentialMeta{
+				Source:     "environment",
+				Configured: true,
+				Revision: hubvoice.CredentialRevision{
+					SectionRevision:  sectionRev,
+					CredentialSource: "environment",
+				},
+			}
+		default:
+			return unconfigured
+		}
 	}
 	switch snap.GeminiCredentialSource {
 	case "system_secret":
@@ -1127,7 +1219,9 @@ func resolveSessionEffectiveVoice(
 		(voiceAdminDeps{s}).HasVoiceSystemSecret,
 		(voiceAdminDeps{s}).HasHubCredentialRef,
 	)
-	credMeta := resolveVoiceCredentialMeta(ctx, s, snap, secRev)
+	targetSnap := snap
+	targetSnap.EffectiveProvider = provider
+	credMeta := resolveVoiceCredentialMeta(ctx, s, targetSnap, secRev)
 	userVoice := readUserVoicePreset(ctx, s, userID, string(provider))
 
 	var cachedVoices []hubvoice.PresetVoice
@@ -1135,7 +1229,7 @@ func resolveSessionEffectiveVoice(
 	if cat := s.voiceCatalogArea(); cat != nil {
 		cachedVoices, catalogKnown = cat.LookupCached(provider, model, credMeta)
 	}
-	return hubvoice.ResolveEffectiveVoice(string(provider), model, userVoice, snap.EffectiveGeminiVoice, cachedVoices, catalogKnown)
+	return hubvoice.ResolveEffectiveVoice(string(provider), model, userVoice, snap.EffectiveVoiceFor(provider), cachedVoices, catalogKnown)
 }
 
 func initHubVoiceCatalog(s *Server) *hubvoice.VoiceCatalog {

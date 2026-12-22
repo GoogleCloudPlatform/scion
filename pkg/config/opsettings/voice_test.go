@@ -190,4 +190,101 @@ func TestVoiceSchema_IncludesGeminiVoiceAndForbidsAdditionalProperties(t *testin
 	if gv["maxLength"] != VoiceMaxVoiceIDLength {
 		t.Errorf("gemini_voice maxLength = %v, want %d", gv["maxLength"], VoiceMaxVoiceIDLength)
 	}
+	om, ok := props["openai_model"].(map[string]interface{})
+	if !ok || om["type"] != "string" || om["maxLength"] != VoiceMaxModelLength {
+		t.Errorf("openai_model schema = %v, want string maxLength %d", om, VoiceMaxModelLength)
+	}
+	ov, ok := props["openai_voice"].(map[string]interface{})
+	if !ok || ov["type"] != "string" || ov["maxLength"] != VoiceMaxVoiceIDLength {
+		t.Errorf("openai_voice schema = %v, want string maxLength %d", ov, VoiceMaxVoiceIDLength)
+	}
+}
+
+func TestVoiceSettings_Validate_OpenAI(t *testing.T) {
+	valid := VoiceSettings{
+		Provider:    "  OpenAI ",
+		OpenAIModel: " gpt-realtime-2.1 ",
+		OpenAIVoice: "  coral  ",
+	}
+	got, err := valid.Validate()
+	if err != nil {
+		t.Fatalf("Validate(openai) unexpected error: %v", err)
+	}
+	if got.Provider != VoiceProviderOpenAI || got.OpenAIModel != "gpt-realtime-2.1" || got.OpenAIVoice != "coral" {
+		t.Fatalf("Validate(openai) = %+v, want normalized openai settings", got)
+	}
+
+	doc, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if errs := Validate(VoiceSectionName, doc); len(errs) > 0 {
+		t.Fatalf("schema Validate(openai) returned errors: %+v", errs)
+	}
+	parsed, err := ParseVoiceDoc(doc)
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc(openai): %v", err)
+	}
+	if parsed != got {
+		t.Fatalf("ParseVoiceDoc(openai) = %+v, want %+v", parsed, got)
+	}
+
+	// Legacy JSON doc without OpenAI fields parses cleanly.
+	legacy, err := ParseVoiceDoc(json.RawMessage(`{"provider":"gemini","gemini_model":"gemini-4-live"}`))
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc legacy: %v", err)
+	}
+	if legacy.OpenAIModel != "" || legacy.OpenAIVoice != "" {
+		t.Fatalf("legacy doc OpenAI fields = (%q, %q), want empty", legacy.OpenAIModel, legacy.OpenAIVoice)
+	}
+
+	// Unsupported providers fail closed.
+	for _, badProv := range []string{"simulator", "anthropic", "unknown"} {
+		if _, err := (VoiceSettings{Provider: badProv}).Validate(); err == nil {
+			t.Errorf("Validate(Provider=%q) = nil, want error", badProv)
+		}
+	}
+
+	// Invalid OpenAI model and voice identifiers fail closed.
+	for _, badModel := range []string{"gpt/realtime", "gpt realtime", "gpt?key=1", strings.Repeat("m", VoiceMaxModelLength+1)} {
+		if _, err := (VoiceSettings{Provider: VoiceProviderOpenAI, OpenAIModel: badModel}).Validate(); err == nil {
+			t.Errorf("Validate(OpenAIModel=%q) = nil, want error", badModel)
+		}
+	}
+	for _, badVoice := range []string{"voices/coral", "coral<script>", "coral\r\n", strings.Repeat("v", VoiceMaxVoiceIDLength+1)} {
+		if _, err := (VoiceSettings{Provider: VoiceProviderOpenAI, OpenAIVoice: badVoice}).Validate(); err == nil {
+			t.Errorf("Validate(OpenAIVoice=%q) = nil, want error", badVoice)
+		}
+	}
+}
+
+func TestLooksLikeRawAPIKey_RejectsOpenAISKPrefix(t *testing.T) {
+	for _, rawKey := range []string{
+		"sk-proj-abc1234567890",
+		"sk-svcacct-abc1234567890",
+		"sk-live-1234567890",
+		"sk-1234567890",
+		"sk_live_1234567890",
+		"AIzaSy1234567890",
+	} {
+		if !looksLikeRawAPIKey(rawKey) {
+			t.Errorf("looksLikeRawAPIKey(%q) = false, want true", rawKey)
+		}
+		if IsValidVoiceCredentialRefName(rawKey) {
+			t.Errorf("IsValidVoiceCredentialRefName(%q) = true, want false", rawKey)
+		}
+		_, err := (VoiceSettings{Provider: VoiceProviderGemini, GeminiCredentialRef: rawKey}).Validate()
+		if err == nil || !strings.Contains(err.Error(), "raw API keys are not permitted") {
+			t.Errorf("Validate(GeminiCredentialRef=%q) err = %v, want raw API key error", rawKey, err)
+		}
+	}
+
+	for _, ref := range []string{"OPENAI_API_KEY_REF", "VOICE_OPENAI_KEY", "HUB_VOICE_KEY"} {
+		if looksLikeRawAPIKey(ref) {
+			t.Errorf("looksLikeRawAPIKey(%q) = true, want false", ref)
+		}
+		if !IsValidVoiceCredentialRefName(ref) {
+			t.Errorf("IsValidVoiceCredentialRefName(%q) = false, want true", ref)
+		}
+	}
 }

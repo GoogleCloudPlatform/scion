@@ -156,7 +156,9 @@ func (h *CatalogHandler) HandleAdminList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	credMeta := h.deps.ResolveCredentialMeta(r.Context(), snap, secRev)
+	targetSnap := snap
+	targetSnap.EffectiveProvider = provider
+	credMeta := h.deps.ResolveCredentialMeta(r.Context(), targetSnap, secRev)
 	res, err := cat.Get(r.Context(), provider, model, credMeta, q)
 	if errors.Is(err, ErrCatalogRateLimited) {
 		writeRateLimitError(w, res.RetryAfter, res.ErrorMessage)
@@ -167,7 +169,7 @@ func (h *CatalogHandler) HandleAdminList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.writeAdminResponse(w, cat, provider, model, credMeta, snap.EffectiveGeminiVoice, res)
+	h.writeAdminResponse(w, cat, provider, model, credMeta, snap.EffectiveVoiceFor(provider), res)
 }
 
 // HandleAdminRefresh serves POST /api/v1/admin/voice/voices/refresh.
@@ -233,7 +235,9 @@ func (h *CatalogHandler) HandleAdminRefresh(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	credMeta := h.deps.ResolveCredentialMeta(r.Context(), snap, secRev)
+	targetSnap := snap
+	targetSnap.EffectiveProvider = provider
+	credMeta := h.deps.ResolveCredentialMeta(r.Context(), targetSnap, secRev)
 	res, err := cat.Refresh(r.Context(), provider, model, credMeta, "")
 	if errors.Is(err, ErrCatalogRateLimited) {
 		writeRateLimitError(w, res.RetryAfter, res.ErrorMessage)
@@ -244,7 +248,7 @@ func (h *CatalogHandler) HandleAdminRefresh(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	h.writeAdminResponse(w, cat, provider, model, credMeta, snap.EffectiveGeminiVoice, res)
+	h.writeAdminResponse(w, cat, provider, model, credMeta, snap.EffectiveVoiceFor(provider), res)
 }
 
 // HandleUserList serves GET /api/v1/voice/voices.
@@ -302,8 +306,8 @@ func (h *CatalogHandler) HandleUserList(w http.ResponseWriter, r *http.Request) 
 
 	snap, secRev, _ := h.deps.ReadEffectiveSnapshot(r.Context())
 	provider := snap.EffectiveProvider
-	model := snap.EffectiveGeminiModel
-	hubDefault := snap.EffectiveGeminiVoice
+	model := snap.EffectiveModelFor(provider)
+	hubDefault := snap.EffectiveVoiceFor(provider)
 	credMeta := h.deps.ResolveCredentialMeta(r.Context(), snap, secRev)
 
 	res, err := cat.Get(r.Context(), provider, model, credMeta, q)
@@ -413,6 +417,8 @@ func resolveAdminTarget(snap EffectiveVoiceSnapshot, rawProvider, rawModel strin
 		switch p {
 		case opsettings.VoiceProviderGemini:
 			provider = ProviderModeGemini
+		case opsettings.VoiceProviderOpenAI:
+			provider = ProviderModeOpenAI
 		case string(ProviderModeSimulator):
 			if snap.EffectiveProvider == ProviderModeSimulator {
 				provider = ProviderModeSimulator
@@ -424,7 +430,7 @@ func resolveAdminTarget(snap EffectiveVoiceSnapshot, rawProvider, rawModel strin
 		}
 	}
 
-	model := snap.EffectiveGeminiModel
+	model := snap.EffectiveModelFor(provider)
 	if m := strings.TrimSpace(rawModel); m != "" {
 		if !opsettings.IsValidVoiceModel(m) {
 			return "", "", "invalid voice model identifier"

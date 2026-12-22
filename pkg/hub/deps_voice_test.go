@@ -23,12 +23,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 func TestVoiceDeps_CheckVoiceOrigin(t *testing.T) {
@@ -484,5 +487,128 @@ func TestVoiceDeps_DispatchDelegate_RefusesMissingAuthorization(t *testing.T) {
 				t.Fatalf("DispatchDelegate(%s) = %+v, want denied with empty MessageID", tc.name, rec)
 			}
 		})
+	}
+}
+
+func TestVoiceDeps_OpenAICredentialIsolationAndMeta(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv(gemini.DefaultCredentialEnvVar, "AIzaSyGeminiEnvOnly_12345")
+	t.Setenv(openai.DefaultCredentialEnvVar, "")
+
+	key, ok := voiceSystemSecretKey(opsettings.VoiceProviderOpenAI)
+	if !ok || key != voiceOpenAIAPIKeySecret {
+		t.Fatalf("voiceSystemSecretKey(openai) = (%q, %v), want (%q, true)", key, ok, voiceOpenAIAPIKeySecret)
+	}
+	if !isVoiceReservedSecretKey(voiceOpenAIAPIKeySecret) || !isVoiceReservedSecretKey("voice-provider-openai-api-key") {
+		t.Fatal("OpenAI system secret key must be covered by reserved voice prefix")
+	}
+
+	secrets := map[string]*store.Secret{
+		voiceGeminiAPIKeySecret: {
+			ID:             "gem-sys-1",
+			Key:            voiceGeminiAPIKeySecret,
+			EncryptedValue: "AIzaSyGeminiSysKey_12345",
+			SecretType:     store.SecretTypeInternal,
+			Scope:          store.ScopeHub,
+			ScopeID:        "hub-1",
+			Version:        1,
+		},
+	}
+	hs := &hubstorefakes.HookStore{
+		OnGetSecret: func(_ context.Context, k, scope, scopeID string) (*store.Secret, error) {
+			if scope == store.ScopeHub && scopeID == "hub-1" {
+				if sec, exists := secrets[k]; exists {
+					cp := *sec
+					return &cp, nil
+				}
+			}
+			return nil, store.ErrNotFound
+		},
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			if id == "u-oa" {
+				return &store.User{
+					ID: "u-oa",
+					Preferences: &store.UserPreferences{
+						VoicePresets: map[string]string{"gemini": "Puck", "openai": "sage"},
+					},
+				}, nil
+			}
+			return nil, store.ErrNotFound
+		},
+	}
+	srv := &Server{store: hs, hubID: "hub-1"}
+
+	// 1. Gemini system secret + GEMINI_API_KEY env NEVER satisfy OpenAI.
+	if hasVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderOpenAI) {
+		t.Fatal("Gemini system secret must not satisfy hasVoiceSystemSecret(openai)")
+	}
+	if _, err := resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderOpenAI); !errors.Is(err, voiceproto.ErrMissingCredentials) {
+		t.Fatalf("resolveVoiceSystemSecret(openai) = %v, want ErrMissingCredentials", err)
+	}
+	oaSnapUnconf := hubvoice.EffectiveVoiceSnapshot{
+		EffectiveProvider:      hubvoice.ProviderModeOpenAI,
+		GeminiCredentialSource: "system_secret",
+		OpenAICredentialSource: "unconfigured",
+	}
+	if _, err := resolveVoiceOpenAICredential(ctx, srv, oaSnapUnconf); !errors.Is(err, voiceproto.ErrMissingCredentials) {
+		t.Fatalf("resolveVoiceOpenAICredential(unconfigured) = %v, want ErrMissingCredentials", err)
+	}
+
+	// 2. Non-internal row squatting voice.provider.openai.api_key fails closed.
+	secrets[voiceOpenAIAPIKeySecret] = &store.Secret{
+		ID:             "oa-squat",
+		Key:            voiceOpenAIAPIKeySecret,
+		EncryptedValue: "sk-proj-squatted",
+		SecretType:     store.SecretTypeEnvironment,
+		Scope:          store.ScopeHub,
+		ScopeID:        "hub-1",
+		Version:        1,
+	}
+	if hasVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderOpenAI) {
+		t.Fatal("non-internal row must not satisfy hasVoiceSystemSecret(openai)")
+	}
+	if _, err := resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderOpenAI); !errors.Is(err, voiceproto.ErrMissingCredentials) {
+		t.Fatalf("squatted OpenAI secret must fail closed, got %v", err)
+	}
+
+	// 3. Valid SecretTypeInternal OpenAI secret resolves strictly for OpenAI and never for Gemini.
+	secrets[voiceOpenAIAPIKeySecret].SecretType = store.SecretTypeInternal
+	secrets[voiceOpenAIAPIKeySecret].EncryptedValue = "sk-proj-ValidOpenAISysKey_999"
+	delete(secrets, voiceGeminiAPIKeySecret)
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+
+	oaSnap := hubvoice.EffectiveVoiceSnapshot{
+		EffectiveProvider:            hubvoice.ProviderModeOpenAI,
+		EffectiveOpenAIModel:         openai.DefaultModel,
+		OpenAICredentialSource:       "system_secret",
+		OpenAISystemSecretConfigured: true,
+		OpenAICredentialConfigured:   true,
+	}
+	gotOA, err := resolveVoiceOpenAICredential(ctx, srv, oaSnap)
+	if err != nil || gotOA != "sk-proj-ValidOpenAISysKey_999" {
+		t.Fatalf("resolveVoiceOpenAICredential(system_secret) = (%q, %v)", gotOA, err)
+	}
+	if hasVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini) {
+		t.Fatal("OpenAI system secret must not satisfy hasVoiceSystemSecret(gemini)")
+	}
+	gemSnapUnconf := hubvoice.EffectiveVoiceSnapshot{
+		EffectiveProvider:      hubvoice.ProviderModeGemini,
+		GeminiCredentialSource: "unconfigured",
+		OpenAICredentialSource: "system_secret",
+	}
+	if _, err := resolveVoiceGeminiCredential(ctx, srv, gemSnapUnconf); !errors.Is(err, voiceproto.ErrMissingCredentials) {
+		t.Fatalf("resolveVoiceGeminiCredential must fail closed when only OpenAI key exists, got %v", err)
+	}
+
+	// 4. resolveVoiceCredentialMeta resolves OpenAI system_secret metadata cleanly.
+	meta := resolveVoiceCredentialMeta(ctx, srv, oaSnap, 9)
+	if !meta.Configured || meta.Source != "system_secret" || meta.Revision.SecretID != "oa-squat" || meta.Revision.SectionRevision != 9 {
+		t.Fatalf("unexpected OpenAI credential meta: %+v", meta)
+	}
+
+	// 5. resolveSessionEffectiveVoice for OpenAI uses userPresets["openai"].
+	res := resolveSessionEffectiveVoice(ctx, srv, "u-oa", hubvoice.ProviderModeOpenAI, openai.DefaultModel)
+	if res.EffectiveVoice != "sage" || res.EffectiveSource != hubvoice.EffectiveVoiceSourceUser {
+		t.Fatalf("expected user openai voice sage, got %+v", res)
 	}
 }

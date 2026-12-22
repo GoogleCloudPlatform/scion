@@ -567,7 +567,7 @@ func decodeVoicePresetsPref(rv json.RawMessage) (map[string]*string, bool, error
 	out := make(map[string]*string, len(raw))
 	for provider, valPtr := range raw {
 		switch provider {
-		case opsettings.VoiceProviderGemini:
+		case opsettings.VoiceProviderGemini, opsettings.VoiceProviderOpenAI:
 			// closed allowlist of supported voice providers
 		default:
 			return nil, false, fmt.Errorf("invalid preferences.voicePresets: unsupported provider %q", provider)
