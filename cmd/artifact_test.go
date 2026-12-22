@@ -198,7 +198,7 @@ func TestAgentModeArtifactVerbs(t *testing.T) {
 	// (ptone/scion#4572, ptone/scion#4579, ptone/scion#7115, ptone/scion#8473,
 	// ptone/scion#9307, ptone/scion#5548, ptone/scion#12159); share, grants
 	// and delete are not.
-	assert.Equal(t, []string{"artifact", "artifact.app", "artifact.app.get", "artifact.app.handler", "artifact.app.handler.clear", "artifact.app.handler.list", "artifact.app.handler.set", "artifact.app.respond", "artifact.comments", "artifact.drafts", "artifact.drafts.list", "artifact.drafts.pull", "artifact.drafts.rm", "artifact.get", "artifact.list", "artifact.publish", "artifact.request-review", "artifact.review-requests", "artifact.versions", "artifact.view"}, names)
+	assert.Equal(t, []string{"artifact", "artifact.app", "artifact.app.get", "artifact.app.handler", "artifact.app.handler.clear", "artifact.app.handler.list", "artifact.app.handler.set", "artifact.app.respond", "artifact.app.state", "artifact.app.state.get", "artifact.app.state.set", "artifact.comments", "artifact.drafts", "artifact.drafts.list", "artifact.drafts.pull", "artifact.drafts.rm", "artifact.get", "artifact.list", "artifact.publish", "artifact.request-review", "artifact.review-requests", "artifact.versions", "artifact.view"}, names)
 	assert.False(t, strings.Contains(strings.Join(names, ","), "share"))
 	assert.False(t, strings.Contains(strings.Join(names, ","), "grants"))
 }

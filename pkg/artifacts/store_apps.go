@@ -150,6 +150,33 @@ CREATE INDEX IF NOT EXISTS idx_artifact_app_req_deadline
     ON artifact_app_requests (deadline);
 `
 
+// migrationArtifactAppState adds the Hub-managed schema-bounded state snapshot
+// table for interactive artifact apps (ptone/scion#12473). Purely additive: no
+// DowngradeFloor bump.
+const migrationArtifactAppState = "0023_artifact_app_state"
+
+const sqliteArtifactAppState = `
+CREATE TABLE IF NOT EXISTS artifact_app_state (
+    artifact_id    TEXT NOT NULL REFERENCES artifact (id),
+    scope_key      TEXT NOT NULL,
+    state_json     TEXT NOT NULL,
+    revision       INTEGER NOT NULL DEFAULT 1,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, scope_key)
+);
+`
+
+const postgresArtifactAppState = `
+CREATE TABLE IF NOT EXISTS artifact_app_state (
+    artifact_id    TEXT NOT NULL REFERENCES artifact (id),
+    scope_key      TEXT NOT NULL,
+    state_json     TEXT NOT NULL,
+    revision       INTEGER NOT NULL DEFAULT 1,
+    updated_at     TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (artifact_id, scope_key)
+);
+`
+
 // Request lifecycle states.
 const (
 	AppRequestStateQueued    = "queued"
@@ -198,7 +225,27 @@ var (
 	// ErrAppRelayInFlight is returned when a duplicate relay callback arrives
 	// for an already-reserved lease.
 	ErrAppRelayInFlight = errors.New("app relay already in flight")
+	// ErrAppStateNotConfigured is returned when an app version does not declare
+	// a state schema or declares a scope incompatible with the operation.
+	ErrAppStateNotConfigured = errors.New("app state is not configured for this operation")
 )
+
+// AppState represents a row in artifact_app_state (ptone/scion#12473).
+type AppState struct {
+	ArtifactID string
+	ScopeKey   string
+	StateJSON  string
+	Revision   int
+	UpdatedAt  time.Time
+}
+
+// AppStateWrite carries an optional atomic state snapshot write alongside
+// RespondAppRequestWithState (SEC-12473-2, SEC-12473-3).
+type AppStateWrite struct {
+	Scope              string
+	CanonicalStateJSON string
+	ExpectedVersionID  string
+}
 
 // IsTerminalAppRequestState reports whether state is a final state.
 func IsTerminalAppRequestState(state string) bool {
@@ -328,10 +375,14 @@ func appRetryBackoff(attempt int) time.Duration {
 	}
 }
 
-// invalidateArtifactAppsTx marks all app versions of artifactID disabled and
-// cancels all open requests in the caller's transaction.
+// invalidateArtifactAppsTx marks all app versions of artifactID disabled,
+// deletes all persisted app state snapshots, and cancels all open requests in
+// the caller's transaction.
 func (s *sqlStore) invalidateArtifactAppsTx(ctx context.Context, tx *sql.Tx, artifactID string, now time.Time) error {
 	at := s.timeArg(now)
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_state WHERE artifact_id = ?`), artifactID); err != nil {
+		return fmt.Errorf("artifacts: delete app state on invalidation: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact_app_versions
 		SET disabled_at = ?
 		WHERE artifact_id = ? AND disabled_at IS NULL`), at, artifactID); err != nil {
@@ -354,11 +405,15 @@ func (s *sqlStore) invalidateArtifactAppsTx(ctx context.Context, tx *sql.Tx, art
 	return nil
 }
 
-// purgeArtifactAppsTx deletes all app requests and handlers before app versions
-// for artifactID in FK-safe order inside the caller's transaction.
+// purgeArtifactAppsTx deletes all app handlers, app state, and app requests
+// before app versions for artifactID in FK-safe order inside the caller's
+// transaction.
 func (s *sqlStore) purgeArtifactAppsTx(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_handlers WHERE artifact_id = ?`), artifactID); err != nil {
 		return fmt.Errorf("artifacts: purge app handlers: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_state WHERE artifact_id = ?`), artifactID); err != nil {
+		return fmt.Errorf("artifacts: purge app state: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_requests WHERE artifact_id = ?`), artifactID); err != nil {
 		return fmt.Errorf("artifacts: purge app requests: %w", err)
@@ -1256,6 +1311,15 @@ func (s *sqlStore) FetchAppRequestForOwner(ctx context.Context, artifactID, requ
 // before deadline; identical authorized replay returns (req, true, nil);
 // conflicting terminal content returns ErrConflict.
 func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID, ownerAgentID, canonicalResultJSON, errorCode, responseDigest string, now time.Time) (*AppRequest, bool, error) {
+	return s.RespondAppRequestWithState(ctx, artifactID, requestID, ownerAgentID, canonicalResultJSON, errorCode, responseDigest, nil, now)
+}
+
+// RespondAppRequestWithState implements Store. When stateWrite is non-nil, it
+// acquires the artifact write lock first (preserving artifact -> version ->
+// request lock order), verifies that existing.VersionID is still the artifact's
+// current ready enabled app version (SEC-12473-2), and atomically upserts
+// artifact_app_state in the same transaction as completing the request.
+func (s *sqlStore) RespondAppRequestWithState(ctx context.Context, artifactID, requestID, ownerAgentID, canonicalResultJSON, errorCode, responseDigest string, stateWrite *AppStateWrite, now time.Time) (*AppRequest, bool, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -1267,13 +1331,22 @@ func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID,
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
-		return nil, false, err
+	if stateWrite != nil {
+		// Lock artifact row first (artifact -> version -> request lock order;
+		// also acquires SQLite write intent before any reads).
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET updated_at = updated_at WHERE id = ? AND deleted_at IS NULL`), artifactID)
+		if err != nil {
+			return nil, false, fmt.Errorf("artifacts: lock artifact for app respond: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return nil, false, ErrNotFound
+		}
+	} else {
+		if err := s.acquireSQLiteAppRequestWriteLock(ctx, tx); err != nil {
+			return nil, false, err
+		}
 	}
 
-	// Acquire write lock on request row first (or artifact lock? Lock order
-	// artifact -> version -> request; locking request alone when not locking
-	// artifact/version preserves partial order).
 	q := `SELECT ` + appRequestSelectCols + `
 		FROM artifact_app_requests r
 		JOIN artifact_app_versions v ON v.version_id = r.version_id
@@ -1305,6 +1378,49 @@ func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID,
 		return nil, false, ErrConflict
 	}
 
+	var scopeKey string
+	if stateWrite != nil {
+		// SEC-12473-2: require existing.VersionID to match the artifact's
+		// current ready enabled app version under the artifact write lock.
+		var currentSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT current_seq FROM artifact WHERE id = ? AND deleted_at IS NULL`), artifactID).Scan(&currentSeq); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, false, ErrNotFound
+			}
+			return nil, false, fmt.Errorf("artifacts: read current_seq for app respond state: %w", err)
+		}
+		if !currentSeq.Valid || currentSeq.Int64 <= 0 {
+			return nil, false, ErrAppVersionStale
+		}
+		var (
+			curVersionID string
+			curDisabled  dbTime
+			curOwner     string
+		)
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT version_id, disabled_at, owner_agent_id
+			FROM artifact_app_versions WHERE artifact_id = ? AND seq = ?`), artifactID, int(currentSeq.Int64)).Scan(&curVersionID, &curDisabled, &curOwner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, ErrAppVersionStale
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("artifacts: read current app version for respond state: %w", err)
+		}
+		if curDisabled.Valid || curOwner != ownerAgentID {
+			return nil, false, ErrAppVersionDisabled
+		}
+		if curVersionID != req.VersionID || (stateWrite.ExpectedVersionID != "" && curVersionID != stateWrite.ExpectedVersionID) {
+			return nil, false, ErrAppVersionStale
+		}
+		switch stateWrite.Scope {
+		case AppStateScopeShared:
+			scopeKey = ""
+		case AppStateScopeViewer:
+			scopeKey = req.ViewerID
+		default:
+			return nil, false, ErrAppStateNotConfigured
+		}
+	}
+
 	nextState := AppRequestStateCompleted
 	if canonicalResultJSON == "" {
 		nextState = AppRequestStateFailed
@@ -1330,6 +1446,19 @@ func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID,
 	if n != 1 {
 		return nil, false, ErrConflict
 	}
+
+	if stateWrite != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_app_state (artifact_id, scope_key, state_json, revision, updated_at)
+			VALUES (?, ?, ?, 1, ?)
+			ON CONFLICT (artifact_id, scope_key) DO UPDATE
+			SET state_json = excluded.state_json,
+				revision = artifact_app_state.revision + 1,
+				updated_at = excluded.updated_at`),
+			artifactID, scopeKey, stateWrite.CanonicalStateJSON, at); err != nil {
+			return nil, false, fmt.Errorf("artifacts: upsert app state on respond: %w", err)
+		}
+	}
+
 	if err := commit(tx); err != nil {
 		return nil, false, err
 	}
@@ -1347,6 +1476,131 @@ func (s *sqlStore) RespondAppRequest(ctx context.Context, artifactID, requestID,
 	req.RelayStartedAt = nil
 	req.Revision++
 	return req, false, nil
+}
+
+// GetAppState implements Store. Returns ErrNotFound when no snapshot exists
+// for (artifactID, scopeKey).
+func (s *sqlStore) GetAppState(ctx context.Context, artifactID, scopeKey string) (*AppState, error) {
+	var (
+		st        AppState
+		updatedAt dbTime
+	)
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT artifact_id, scope_key, state_json, revision, updated_at
+		FROM artifact_app_state WHERE artifact_id = ? AND scope_key = ?`), artifactID, scopeKey).Scan(
+		&st.ArtifactID, &st.ScopeKey, &st.StateJSON, &st.Revision, &updatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: get app state: %w", err)
+	}
+	st.UpdatedAt = updatedAt.Time
+	return &st, nil
+}
+
+// PutSharedAppState implements Store. Acquires the artifact write lock,
+// verifies the current ready app version is enabled and declares
+// state.scope == "shared", validates rawStateMap against the current version's
+// state.fields via ValidateAppStatePayloadMap, and upserts (artifactID, ”).
+func (s *sqlStore) PutSharedAppState(ctx context.Context, artifactID, ownerAgentID, projectID string, rawStateMap map[string]any, now time.Time) (*AppState, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	tx, err := txdiag.BeginTx(ctx, s.db, nil)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: begin put shared app state: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE artifact SET updated_at = updated_at WHERE id = ? AND deleted_at IS NULL`), artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: lock artifact for put app state: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrNotFound
+	}
+
+	var (
+		scopeKind, scopeRef, ownerKind, ownerRef string
+		currentSeq                               sql.NullInt64
+	)
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT scope_kind, scope_ref, owner_kind, owner_ref, current_seq
+		FROM artifact WHERE id = ? AND deleted_at IS NULL`), artifactID).Scan(
+		&scopeKind, &scopeRef, &ownerKind, &ownerRef, &currentSeq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("artifacts: read artifact for put app state: %w", err)
+	}
+	if scopeKind != ScopeKindProject || scopeRef != projectID || ownerKind != PrincipalKindAgent || ownerRef != ownerAgentID {
+		return nil, ErrAppVersionDisabled
+	}
+	if !currentSeq.Valid || currentSeq.Int64 <= 0 {
+		return nil, ErrAppVersionDisabled
+	}
+
+	var (
+		appVer     AppVersion
+		enabledAt  dbTime
+		disabledAt dbTime
+	)
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT version_id, artifact_id, seq, project_id, owner_agent_id,
+		manifest_digest, contract_json, enabled_at, disabled_at
+		FROM artifact_app_versions WHERE artifact_id = ? AND seq = ?`), artifactID, int(currentSeq.Int64)).Scan(
+		&appVer.VersionID, &appVer.ArtifactID, &appVer.Seq, &appVer.ProjectID, &appVer.OwnerAgentID,
+		&appVer.ManifestDigest, &appVer.ContractJSON, &enabledAt, &disabledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrAppVersionDisabled
+	}
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: read app version for put app state: %w", err)
+	}
+	appVer.EnabledAt = enabledAt.Time
+	appVer.DisabledAt = disabledAt.ptr()
+	if appVer.DisabledAt != nil || appVer.OwnerAgentID != ownerAgentID || appVer.ProjectID != projectID {
+		return nil, ErrAppVersionDisabled
+	}
+
+	contract, err := appVer.ParseContract()
+	if err != nil {
+		return nil, err
+	}
+	if contract.State == nil || contract.State.Scope != AppStateScopeShared {
+		return nil, ErrAppStateNotConfigured
+	}
+
+	canonical, _, err := ValidateAppStatePayloadMap(rawStateMap, contract.State.Fields)
+	if err != nil {
+		return nil, err
+	}
+
+	at := s.timeArg(now)
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO artifact_app_state (artifact_id, scope_key, state_json, revision, updated_at)
+		VALUES (?, '', ?, 1, ?)
+		ON CONFLICT (artifact_id, scope_key) DO UPDATE
+		SET state_json = excluded.state_json,
+			revision = artifact_app_state.revision + 1,
+			updated_at = excluded.updated_at`),
+		artifactID, canonical, at); err != nil {
+		return nil, fmt.Errorf("artifacts: upsert shared app state: %w", err)
+	}
+
+	var rev int
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM artifact_app_state WHERE artifact_id = ? AND scope_key = ''`), artifactID).Scan(&rev); err != nil {
+		return nil, fmt.Errorf("artifacts: read shared app state revision: %w", err)
+	}
+	if err := commit(tx); err != nil {
+		return nil, err
+	}
+	return &AppState{
+		ArtifactID: artifactID,
+		ScopeKey:   "",
+		StateJSON:  canonical,
+		Revision:   rev,
+		UpdatedAt:  now,
+	}, nil
 }
 
 // RecoverExpiredAppLeases implements Store. A lease expiry is ambiguous and

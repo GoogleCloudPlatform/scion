@@ -44,6 +44,7 @@ import {
   type AppActionContract,
   type AppLoadResponse,
   type AppOwnerAvailability,
+  type AppScalarValue,
   type AppViewerRequestProjection,
 } from '../../client/artifacts-app.js';
 import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
@@ -206,6 +207,12 @@ export class ArtifactAppController {
   private autoConfirm = false;
   private autoConfirmPausedReason = '';
   private autoConfirmTimestamps: number[] = [];
+
+  // Hub-managed opt-in state hydration (ptone/scion#12473).
+  private stateDeclared = false;
+  private latestState: Record<string, AppScalarValue> | null = null;
+  private latestStateRevision = 0;
+  private lastPushedStateRevision = 0;
 
   constructor(onStateChange: (snapshot: ArtifactAppStateSnapshot) => void) {
     this.onStateChange = onStateChange;
@@ -532,6 +539,9 @@ export class ArtifactAppController {
       }
       this.activeRequest = latest;
       this.emit();
+      if (latest.state === 'completed' && this.stateDeclared && this.appEnabled) {
+        void this.refreshStateFromLoad(expectedMount, expectedGen);
+      }
       if (!isTerminalAppRequestState(latest.state) && this.panelOpen && !this.polling) {
         void this.pollActiveRequest();
       }
@@ -589,6 +599,10 @@ export class ArtifactAppController {
     this.autoConfirm = false;
     this.autoConfirmPausedReason = '';
     this.autoConfirmTimestamps = [];
+    this.stateDeclared = false;
+    this.latestState = null;
+    this.latestStateRevision = 0;
+    this.lastPushedStateRevision = 0;
     this.emit();
   }
 
@@ -727,6 +741,9 @@ export class ArtifactAppController {
             if (next.state === 'completed') {
               // Phase 1: plain-text answer stays in trusted chrome only.
               this.bridge.sendCompleted(corrId);
+              if (this.stateDeclared && this.appEnabled) {
+                void this.refreshStateFromLoad(expectedMount, expectedGen);
+              }
             } else {
               this.bridge.sendFailed(corrId, next.error || next.state);
             }
@@ -803,10 +820,22 @@ export class ArtifactAppController {
       }
     }
 
+    this.stateDeclared = res.stateScope === 'shared' || res.stateScope === 'viewer';
+    if (
+      this.appEnabled &&
+      res.state &&
+      typeof res.state === 'object' &&
+      !Array.isArray(res.state) &&
+      typeof res.stateRevision === 'number' &&
+      res.stateRevision > this.latestStateRevision
+    ) {
+      this.latestState = { ...res.state };
+      this.latestStateRevision = res.stateRevision;
+    }
+
     if (this.appEnabled || !this.isCurrentVersion) {
       this.panelOpen = true;
     }
-
     if (this.appEnabled && this.isCurrentVersion && this.panelOpen) {
       const key = this.currentAutoConfirmKey();
       if (key !== null) {
@@ -818,7 +847,41 @@ export class ArtifactAppController {
       this.disableAutoConfirm(true, '');
     }
 
+    this.maybePushStateToFrame();
     this.emit();
+  }
+
+  private maybePushStateToFrame(): void {
+    if (
+      !this.bridgeReady ||
+      !this.appSupported ||
+      !this.appEnabled ||
+      this.latestState === null ||
+      this.latestStateRevision <= this.lastPushedStateRevision
+    ) {
+      return;
+    }
+    this.lastPushedStateRevision = this.latestStateRevision;
+    this.bridge.sendState(this.latestStateRevision, { ...this.latestState });
+  }
+
+  private async refreshStateFromLoad(expectedMount: string, expectedGen: number): Promise<void> {
+    if (!this.artifactId || this.mountId !== expectedMount || this.generation !== expectedGen) {
+      return;
+    }
+    try {
+      const res = await loadArtifactApp(this.artifactId, {
+        seq: this.seq,
+        mountId: expectedMount,
+        surface: 'web',
+      });
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+        return;
+      }
+      this.applyLoadResponse(res, expectedMount, expectedGen);
+    } catch {
+      // Non-fatal state refresh; completed request result remains visible in chrome.
+    }
   }
 
   private isBindingExpiredNow(): boolean {
@@ -843,6 +906,7 @@ export class ArtifactAppController {
       this.diagnostic = 'app_channel_unsupported';
     } else {
       this.diagnostic = '';
+      this.maybePushStateToFrame();
     }
     this.emit();
   }

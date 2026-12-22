@@ -389,6 +389,8 @@ describe('ArtifactAppBridge (scion.app.v1)', () => {
     expect(helperJs).toContain('scion.app.v1:bootstrap');
     expect(helperJs).toContain('scion.review.v1');
     expect(helperJs).toContain('scion:app-ready');
+    expect(helperJs).toContain('getState');
+    expect(helperJs).toContain('onState');
   });
 
   it('scion-app-helper.js notifies onReady callbacks (including late subscribers), supports unsubscribe, and dispatches scion:app-ready', async () => {
@@ -496,5 +498,50 @@ describe('ArtifactAppBridge (scion.app.v1)', () => {
         (window as unknown as Record<string, unknown>).scionApp = prevScionApp;
       }
     }
+  });
+
+  it('sends strict 6-key state messages over the negotiated MessagePort', async () => {
+    const received: unknown[] = [];
+    let framePort: MessagePort | null = null;
+    const iframe = {
+      contentWindow: {
+        postMessage(_data: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+          framePort = (transfer?.[0] as MessagePort) ?? null;
+          if (framePort) {
+            framePort.onmessage = (ev: MessageEvent) => received.push(ev.data);
+            framePort.start();
+          }
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const bridge = new ArtifactAppBridge({});
+    const mountId = bridge.attach(iframe);
+    expect(mountId).toBeTruthy();
+
+    bridge.sendState(3, { done: true, title: 'Ship Wave 2', count: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(received).toHaveLength(1);
+    const msg = received[0] as Record<string, unknown>;
+    expect(Object.keys(msg).sort()).toEqual([
+      'correlationId',
+      'generation',
+      'mountId',
+      'payload',
+      'protocol',
+      'type',
+    ]);
+    expect(msg.protocol).toBe(APP_BRIDGE_PROTOCOL);
+    expect(msg.mountId).toBe(mountId);
+    expect(msg.generation).toBe(1);
+    expect(msg.type).toBe('state');
+    expect(msg.correlationId).toBe('shell:state');
+    expect(msg.payload).toEqual({
+      revision: 3,
+      state: { done: true, title: 'Ship Wave 2', count: 1 },
+    });
+
+    bridge.destroy();
   });
 });

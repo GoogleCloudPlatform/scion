@@ -41,6 +41,7 @@ export interface AppActionContract {
 }
 
 export type AppOwnerAvailability = 'available' | 'auto_wake' | 'suspended' | 'unavailable';
+export type AppStateScope = 'shared' | 'viewer';
 
 export interface AppLoadResponse {
   seq: number;
@@ -51,6 +52,9 @@ export interface AppLoadResponse {
   enabled: boolean;
   binding?: string | undefined;
   expiresAt?: string | undefined;
+  stateScope?: AppStateScope | undefined;
+  state?: Record<string, AppScalarValue> | undefined;
+  stateRevision?: number | undefined;
 }
 
 export type AppRequestState =

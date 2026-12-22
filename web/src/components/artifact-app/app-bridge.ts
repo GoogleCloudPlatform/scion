@@ -364,6 +364,14 @@ export class ArtifactAppBridge {
   }
 
   /**
+   * Pushes a Hub-managed, schema-validated state snapshot to the frame over
+   * the negotiated MessagePort (ptone/scion#12473).
+   */
+  sendState(revision: number, state: Record<string, string | number | boolean>): void {
+    this.postApp('state', 'shell:state', { revision, state });
+  }
+
+  /**
    * Closes the active port, clears timers, and invalidates pending UI on
    * frame load, version change, capability expiry, unmount, identity change,
    * or permissions loss.

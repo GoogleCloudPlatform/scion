@@ -146,7 +146,7 @@ func TestDispatcher_ExecRouting_ZeroLLMAndReferenceOnlyContext(t *testing.T) {
 				t.Fatalf("fetched.Action = %q, want explainVariance", fetched.Action)
 			}
 			resJSON := `{"explanation":"deterministic answer"}`
-			digest := artifacts.ComputeAppResponseDigest(resJSON, "")
+			digest := artifacts.ComputeAppResponseDigest(resJSON, "", "")
 			if _, _, err := st.RespondAppRequest(ctx, dispatch.ArtifactID, dispatch.RequestID, "agent-1", resJSON, "", digest, now.Add(2*time.Second)); err != nil {
 				t.Fatalf("RespondAppRequest: %v", err)
 			}

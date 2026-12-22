@@ -155,6 +155,8 @@
 - [artifact.app.read](#artifactappread) — Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
 - [artifact.app.respond](#artifactapprespond) — Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
 - [artifact.app.handlers](#artifactapphandlers) — Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
+- [artifact.app.state.read](#artifactappstateread) — Read the current shared Hub-managed state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
+- [artifact.app.state.write](#artifactappstatewrite) — Write the shared Hub-managed schema-validated state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
 - [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
 - [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
@@ -6581,7 +6583,7 @@
 - **After Fields:** state, revision, response_digest
 - **Atomic:** Yes
 
-**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `authority_revoked`, `request_expired`
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `authority_revoked`, `request_expired`, `stale_version`, `state_not_configured`
 
 ### Tests
 
@@ -6628,6 +6630,77 @@
 ### Tests
 
 - `pkg/artifacts:TestAppHandlers_CRUDAndAuthz`
+
+---
+
+## artifact.app.state.read
+
+**Domain:** artifact
+
+**Description:** Read the current shared Hub-managed state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/artifacts/{id}/app/state` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user` (pinned by `TestArtifactApp_HubWiringAndSigningKey`)
+
+**Base Permission:** `artifact.app.respond`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `state_not_configured`
+
+### Tests
+
+- `pkg/artifacts:TestAppState_HTTPAuthzAndScopes`
+
+---
+
+## artifact.app.state.write
+
+**Domain:** artifact
+
+**Description:** Write the shared Hub-managed schema-validated state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/artifacts/{id}/app/state` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user` (pinned by `TestArtifactApp_HubWiringAndSigningKey`)
+
+**Base Permission:** `artifact.app.respond`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `artifact_app_state (shared schema-validated snapshot write)`
+- **Context Fields:** artifact_id, owner_agent_id
+- **After Fields:** revision
+- **Atomic:** Yes
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `state_not_configured`
+
+### Tests
+
+- `pkg/artifacts:TestAppState_HTTPAuthzAndScopes`
 
 ---
 

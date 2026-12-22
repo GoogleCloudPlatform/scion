@@ -115,9 +115,10 @@ var windowsAllowed = map[string]bool{
 	"artifact.drafts.pull": true,
 	"artifact.drafts.rm":   true,
 
-	// artifact.app, artifact.app.get, artifact.app.respond, and
-	// artifact.app.handler* are deliberately omitted: they are container-only
-	// agent commands (ptone/scion#12159, ptone/scion#12474).
+	// artifact.app, artifact.app.get, artifact.app.respond,
+	// artifact.app.handler*, and artifact.app.state{,.get,.set} are
+	// deliberately omitted: they are container-only agent commands
+	// (ptone/scion#12159, ptone/scion#12473, ptone/scion#12474).
 
 	// Token usage summary and budgets (ptone/scion#9239 D10, ptone/scion#9240):
 	// pure Hub API calls, no local writes.

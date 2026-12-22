@@ -363,7 +363,7 @@ func TestAppStore_LifecycleQuotasClaimsAndPurge(t *testing.T) {
 				t.Fatalf("FetchAppRequestForOwner: %+v err=%v", fetched, err)
 			}
 			// Respond with typed result + identical replay + conflicting replay.
-			respDigest := ComputeAppResponseDigest(`{"explanation":"20 seats above plan"}`, "")
+			respDigest := ComputeAppResponseDigest(`{"explanation":"20 seats above plan"}`, "", "")
 			answered, replayResp, err := st.RespondAppRequest(ctx, artID, req1.ID, "agent-1", `{"explanation":"20 seats above plan"}`, "", respDigest, now)
 			if err != nil || replayResp || answered.State != AppRequestStateCompleted {
 				t.Fatalf("RespondAppRequest: %+v replay=%v err=%v", answered, replayResp, err)
@@ -372,7 +372,7 @@ func TestAppStore_LifecycleQuotasClaimsAndPurge(t *testing.T) {
 			if err != nil || !replayResp {
 				t.Fatalf("RespondAppRequest replay: replay=%v err=%v", replayResp, err)
 			}
-			if _, _, err := st.RespondAppRequest(ctx, artID, req1.ID, "agent-1", `{"explanation":"different"}`, "", ComputeAppResponseDigest(`{"explanation":"different"}`, ""), now); !errors.Is(err, ErrConflict) {
+			if _, _, err := st.RespondAppRequest(ctx, artID, req1.ID, "agent-1", `{"explanation":"different"}`, "", ComputeAppResponseDigest(`{"explanation":"different"}`, "", ""), now); !errors.Is(err, ErrConflict) {
 				t.Fatalf("expected ErrConflict on conflicting response, got %v", err)
 			}
 			// Late MarkAppRequestSent cannot overwrite terminal state.
@@ -1087,7 +1087,7 @@ func TestAppViewerHistoryAndReads_VerifyOriginalProjectAfterMove(t *testing.T) {
 			if err != nil || claimed == nil {
 				t.Fatalf("ClaimNextAppRequest: %v", err)
 			}
-			respDigest := ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "")
+			respDigest := ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "", "")
 			if _, _, err := st.RespondAppRequest(ctx, artID, req.ID, "agent-1", `{"explanation":"20 seats"}`, "", respDigest, now); err != nil {
 				t.Fatalf("RespondAppRequest: %v", err)
 			}
@@ -1201,7 +1201,7 @@ func TestReserveAppRequestRelay_RestrictsAlreadySentToSentAndCompleted(t *testin
 			}
 
 			// 2. Completed -> alreadySent=true, nil.
-			respDigest := ComputeAppResponseDigest(`{"explanation":"ok"}`, "")
+			respDigest := ComputeAppResponseDigest(`{"explanation":"ok"}`, "", "")
 			if _, _, err := st.RespondAppRequest(ctx, artID, cSent.ID, "agent-1", `{"explanation":"ok"}`, "", respDigest, now); err != nil {
 				t.Fatalf("RespondAppRequest: %v", err)
 			}

@@ -29,12 +29,13 @@ import (
 )
 
 const (
-	appSegment          = "app"
-	appWaitMaxDuration  = 20 * time.Second
-	appWaitPollInterval = 200 * time.Millisecond
-	maxAppLoadBodyBytes = 4 * 1024
-	maxAppReqBodyBytes  = MaxAppPayloadBytes + 8*1024
-	maxAppRespBodyBytes = MaxAppPayloadBytes + 4*1024
+	appSegment           = "app"
+	appWaitMaxDuration   = 20 * time.Second
+	appWaitPollInterval  = 200 * time.Millisecond
+	maxAppLoadBodyBytes  = 4 * 1024
+	maxAppReqBodyBytes   = MaxAppPayloadBytes + 8*1024
+	maxAppRespBodyBytes  = 2*MaxAppPayloadBytes + 4*1024
+	maxAppStateBodyBytes = MaxAppPayloadBytes + 4*1024
 )
 
 var (
@@ -190,6 +191,17 @@ type appLoadResponse struct {
 	Enabled           bool                `json:"enabled"`
 	Binding           string              `json:"binding,omitempty"`
 	ExpiresAt         string              `json:"expiresAt,omitempty"`
+	StateScope        string              `json:"stateScope,omitempty"`
+	State             json.RawMessage     `json:"state,omitempty"`
+	StateRevision     int                 `json:"stateRevision,omitempty"`
+}
+
+type appStateResponse struct {
+	Seq       int             `json:"seq"`
+	Scope     string          `json:"scope"`
+	State     json.RawMessage `json:"state,omitempty"`
+	Revision  int             `json:"revision"`
+	UpdatedAt string          `json:"updatedAt,omitempty"`
 }
 
 type appCreateRequestResponse struct {
@@ -292,6 +304,16 @@ func (s *Service) handleApp(w http.ResponseWriter, r *http.Request, id string, t
 			return
 		}
 		s.handleAppLoad(w, r, id, kind, ref)
+
+	case len(tail) == 1 && tail[0] == "state":
+		switch {
+		case isRead(r.Method):
+			s.handleAppGetState(w, r, id, kind, ref, homeScope)
+		case r.Method == http.MethodPut:
+			s.handleAppPutState(w, r, id, kind, ref, homeScope)
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPut)
+		}
 
 	case len(tail) == 1 && tail[0] == "requests":
 		switch {
@@ -498,7 +520,7 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		return
 	}
 
-	writeJSON(w, http.StatusOK, appLoadResponse{
+	resp := appLoadResponse{
 		Seq:               appVer.Seq,
 		OwnerDisplayName:  checkRes.OwnerDisplayName,
 		OwnerAvailability: checkRes.OwnerAvailability,
@@ -507,6 +529,136 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		Enabled:           true,
 		Binding:           binding,
 		ExpiresAt:         exp.UTC().Format(time.RFC3339),
+	}
+
+	// SEC-12473-2: single fail-closed projection path for artifact_app_state.
+	// Only included when enabled, current ready version, state declared, row
+	// exists for scope_key, and ValidateAppStatePayload passes against the
+	// current version's state.fields.
+	if contract.State != nil {
+		resp.StateScope = contract.State.Scope
+		var scopeKey string
+		switch contract.State.Scope {
+		case AppStateScopeShared:
+			scopeKey = ""
+		case AppStateScopeViewer:
+			scopeKey = ref
+		}
+		if st, err := b.store.GetAppState(ctx, a.ID, scopeKey); err == nil {
+			if canonical, _, verr := ValidateAppStatePayload([]byte(st.StateJSON), contract.State.Fields); verr == nil {
+				resp.State = json.RawMessage(canonical)
+				resp.StateRevision = st.Revision
+			}
+		} else if !errors.Is(err, ErrNotFound) {
+			slog.ErrorContext(ctx, "artifacts: app load get state failed", "error", err)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Service) handleAppGetState(w http.ResponseWriter, r *http.Request, id, kind, ref, homeScope string) {
+	ctx := r.Context()
+	if kind != PrincipalKindAgent {
+		writeError(w, http.StatusForbidden, "forbidden", "only the owning agent may read app state")
+		return
+	}
+	b, a, ok := s.authorizeAppOwnerAgent(w, r, id, ref, homeScope)
+	if !ok {
+		return
+	}
+	if a.CurrentSeq <= 0 {
+		writeError(w, http.StatusConflict, "app_disabled", "artifact has no ready app version")
+		return
+	}
+	appVer, err := b.store.GetAppVersion(ctx, a.ID, a.CurrentSeq)
+	if errors.Is(err, ErrNotFound) || (err == nil && (appVer.DisabledAt != nil || appVer.OwnerAgentID != ref || appVer.ProjectID != a.ScopeRef)) {
+		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled")
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "artifacts: app get state get version failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read app version")
+		return
+	}
+	contract, err := appVer.ParseContract()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "stored app contract is invalid")
+		return
+	}
+	if contract.State == nil || contract.State.Scope != AppStateScopeShared {
+		writeError(w, http.StatusConflict, "state_not_configured", "app does not declare shared state")
+		return
+	}
+
+	resp := appStateResponse{
+		Seq:      appVer.Seq,
+		Scope:    AppStateScopeShared,
+		Revision: 0,
+	}
+	st, err := b.store.GetAppState(ctx, a.ID, "")
+	if err == nil {
+		if canonical, _, verr := ValidateAppStatePayload([]byte(st.StateJSON), contract.State.Fields); verr == nil {
+			resp.State = json.RawMessage(canonical)
+			resp.Revision = st.Revision
+			resp.UpdatedAt = st.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+	} else if !errors.Is(err, ErrNotFound) {
+		slog.ErrorContext(ctx, "artifacts: app get state failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not read app state")
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Service) handleAppPutState(w http.ResponseWriter, r *http.Request, id, kind, ref, homeScope string) {
+	ctx := r.Context()
+	if kind != PrincipalKindAgent {
+		writeError(w, http.StatusForbidden, "forbidden", "only the owning agent may write app state")
+		return
+	}
+	raw, ok := readBoundedBody(w, r, maxAppStateBodyBytes)
+	if !ok {
+		return
+	}
+	obj, err := decodeStrictJSONObject(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid state body")
+		return
+	}
+	b, a, ok := s.authorizeAppOwnerAgent(w, r, id, ref, homeScope)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	st, err := b.store.PutSharedAppState(ctx, a.ID, ref, a.ScopeRef, obj, now)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeNotFound(w)
+		return
+	case errors.Is(err, ErrAppVersionDisabled):
+		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled")
+		return
+	case errors.Is(err, ErrAppStateNotConfigured):
+		writeError(w, http.StatusConflict, "state_not_configured", "app does not declare shared state")
+		return
+	case errors.Is(err, ErrAppPayloadTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "state payload exceeds size limit")
+		return
+	case errors.Is(err, ErrInvalidAppPayload):
+		writeError(w, http.StatusBadRequest, "invalid_state", "state payload failed schema validation")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "artifacts: put app state failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "could not save app state")
+		return
+	}
+	writeJSON(w, http.StatusOK, appStateResponse{
+		Seq:       a.CurrentSeq,
+		Scope:     AppStateScopeShared,
+		State:     json.RawMessage(st.StateJSON),
+		Revision:  st.Revision,
+		UpdatedAt: st.UpdatedAt.UTC().Format(time.RFC3339),
 	})
 }
 
@@ -1196,19 +1348,26 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 	for k := range obj {
-		if k != "result" && k != "error" {
+		if k != "result" && k != "error" && k != "state" {
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown field %q", k))
 			return
 		}
 	}
 	rawResult, hasResult := obj["result"]
 	rawErr, hasErr := obj["error"]
+	rawState, hasState := obj["state"]
 	if hasResult == hasErr {
 		writeError(w, http.StatusBadRequest, "bad_request", "provide exactly one of result or error")
 		return
 	}
+	// SEC-12473-3: forbid combining "state" with "error".
+	if hasState && hasErr {
+		writeError(w, http.StatusBadRequest, "bad_request", "state cannot be combined with error")
+		return
+	}
 
 	var resultMap map[string]any
+	var stateMap map[string]any
 	var errCode string
 	if hasResult {
 		m, ok := rawResult.(map[string]any)
@@ -1224,6 +1383,14 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 			return
 		}
 		errCode = code
+	}
+	if hasState {
+		m, ok := rawState.(map[string]any)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad_request", "state must be a JSON object")
+			return
+		}
+		stateMap = m
 	}
 
 	b, a, ok := s.authorizeAppOwnerAgent(w, r, id, ref, homeScope)
@@ -1262,6 +1429,8 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 	}
 
 	var canonicalResult string
+	var canonicalState string
+	var stateWrite *AppStateWrite
 	if hasResult {
 		contract, err := appVer.ParseContract()
 		if err != nil {
@@ -1282,13 +1451,42 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadRequest, "invalid_output", "response result failed output schema validation")
 			return
 		}
+		if hasState {
+			if contract.State == nil {
+				writeError(w, http.StatusConflict, "state_not_configured", "app does not declare a state schema")
+				return
+			}
+			canonicalState, _, err = ValidateAppStatePayloadMap(stateMap, contract.State.Fields)
+			if err != nil {
+				if errors.Is(err, ErrAppPayloadTooLarge) {
+					writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "response state exceeds size limit")
+					return
+				}
+				writeError(w, http.StatusBadRequest, "invalid_state", "response state failed state schema validation")
+				return
+			}
+			stateWrite = &AppStateWrite{
+				Scope:              contract.State.Scope,
+				CanonicalStateJSON: canonicalState,
+				ExpectedVersionID:  existing.VersionID,
+			}
+		}
 	}
 
-	respDigest := ComputeAppResponseDigest(canonicalResult, errCode)
-	updated, _, err := b.store.RespondAppRequest(ctx, a.ID, reqID, ref, canonicalResult, errCode, respDigest, now)
+	respDigest := ComputeAppResponseDigest(canonicalResult, errCode, canonicalState)
+	updated, _, err := b.store.RespondAppRequestWithState(ctx, a.ID, reqID, ref, canonicalResult, errCode, respDigest, stateWrite, now)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeNotFound(w)
+		return
+	case errors.Is(err, ErrAppVersionStale):
+		writeError(w, http.StatusConflict, "stale_version", "a newer version of this artifact was published")
+		return
+	case errors.Is(err, ErrAppVersionDisabled):
+		writeError(w, http.StatusConflict, "app_disabled", "app version is disabled")
+		return
+	case errors.Is(err, ErrAppStateNotConfigured):
+		writeError(w, http.StatusConflict, "state_not_configured", "app does not declare a state schema")
 		return
 	case errors.Is(err, ErrConflict):
 		writeError(w, http.StatusConflict, "conflict", "request is not in active delivery or already answered with different content")

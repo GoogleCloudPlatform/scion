@@ -826,6 +826,123 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     expect(autoWakePanel.shadowRoot?.textContent).toContain('Waking Forecast Agent…');
     autoWakePanel.remove();
   });
+
+  it('hydrates frame state on load after ready and refreshes state on completed action', async () => {
+    let loadCount = 0;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = reqUrl(input);
+      if (url.endsWith('/app/load')) {
+        loadCount += 1;
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            ownerDisplayName: 'Todo Agent',
+            digest: 'dig-1',
+            actions: [EXPLAIN_ACTION],
+            enabled: true,
+            binding: 'b-1',
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            stateScope: 'shared',
+            state:
+              loadCount === 1
+                ? { done: false, title: 'Initial' }
+                : { done: true, title: 'Updated' },
+            stateRevision: loadCount,
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: 'req-state-1',
+              seq: 1,
+              state: 'queued',
+              revision: 1,
+              deadline: new Date(Date.now() + 60_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      if (url.includes('/app/requests/req-state-1/wait')) {
+        return Promise.resolve(
+          makeJsonResponse({
+            id: 'req-state-1',
+            seq: 1,
+            action: 'explainVariance',
+            state: 'completed',
+            revision: 2,
+            createdAt: new Date().toISOString(),
+            deadline: new Date(Date.now() + 60_000).toISOString(),
+            result: { explanation: 'Private prose never sent to iframe' },
+          })
+        );
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    }) as unknown as typeof fetch;
+
+    const mock = makeMockIframe();
+    const ctrl = new ArtifactAppController(() => {});
+    await ctrl.mount(mock.iframe, {
+      artifactId: 'art-1',
+      seq: 1,
+      isCurrentVersion: true,
+      allowedFiles: ['index.html'],
+    });
+    const boot = mock.getBoot();
+    const port = mock.getPort();
+    const fromShell: Array<Record<string, unknown>> = [];
+    port.onmessage = (e: MessageEvent) => fromShell.push(e.data as Record<string, unknown>);
+    port.start();
+
+    // Load finished before ready -> state is pushed as soon as ready arrives.
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'ready',
+      correlationId: 'frame:ready',
+      payload: { channels: ['app'], file: 'index.html' },
+    });
+    await flush();
+
+    const stateMsgs1 = fromShell.filter((m) => m.type === 'state');
+    expect(stateMsgs1).toHaveLength(1);
+    expect(stateMsgs1[0].correlationId).toBe('shell:state');
+    expect(stateMsgs1[0].payload).toEqual({
+      revision: 1,
+      state: { done: false, title: 'Initial' },
+    });
+
+    // Propose -> confirm -> completed -> refreshes /load -> pushes revision 2 state.
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'propose',
+      correlationId: 'req-1',
+      payload: { action: 'explainVariance', input: { quarter: 'Q4' } },
+    });
+    await flush();
+    await ctrl.confirmProposal();
+    await flush();
+    await flush();
+
+    const completedMsg = fromShell.find((m) => m.type === 'completed');
+    expect(completedMsg?.payload).toEqual({});
+
+    const stateMsgs2 = fromShell.filter((m) => m.type === 'state');
+    expect(stateMsgs2).toHaveLength(2);
+    expect(stateMsgs2[1].payload).toEqual({
+      revision: 2,
+      state: { done: true, title: 'Updated' },
+    });
+    // Ensure private result prose never appears in any Shell->Frame message.
+    expect(JSON.stringify(fromShell)).not.toContain('Private prose never sent to iframe');
+
+    ctrl.destroy();
+  });
 });
 
 describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {

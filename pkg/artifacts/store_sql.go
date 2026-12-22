@@ -91,6 +91,7 @@ var migrations = []migration{
 	{name: migrationHTMLDiscussion, sqlite: sqliteHTMLDiscussion, postgres: postgresHTMLDiscussion},
 	{name: migrationArtifactApps, sqlite: sqliteArtifactApps, postgres: postgresArtifactApps},
 	{name: migrationArtifactAppHandlers, sqlite: sqliteArtifactAppHandlers, postgres: postgresArtifactAppHandlers},
+	{name: migrationArtifactAppState, sqlite: sqliteArtifactAppState, postgres: postgresArtifactAppState},
 }
 
 const ledgerSQLite = `CREATE TABLE IF NOT EXISTS artifact_migrations (

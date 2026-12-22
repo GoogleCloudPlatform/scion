@@ -295,7 +295,7 @@ func TestMultiReplica_CompetingDispatchersLeaseRecoveryAndYield(t *testing.T) {
 			defer respWG.Done()
 			<-startResp
 			resJSON := fmt.Sprintf(`{"explanation":"answer-%d"}`, idx)
-			digest := artifacts.ComputeAppResponseDigest(resJSON, "")
+			digest := artifacts.ComputeAppResponseDigest(resJSON, "", "")
 			_, replayed, err := st.RespondAppRequest(ctx, artID, reqLease.ID, "agent-1", resJSON, "", digest, getNow())
 			switch {
 			case err == nil && !replayed:

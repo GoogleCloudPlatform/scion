@@ -358,7 +358,7 @@ func TestAppStore_OwnershipChangesMoveAndDeletionRaces(t *testing.T) {
 					<-start
 					if c, err := st.ClaimNextAppRequest(ctx, "agent-orig", "run-1", "broker-1", AppRequestLeaseTTL, now.Add(time.Second)); err == nil && c != nil {
 						_, _, _ = st.ReserveAppRequestRelay(ctx, c.ID, c.DeliveryID, c.LeaseID, "broker-1", "run-1", now.Add(time.Second))
-						_, _, _ = st.RespondAppRequest(ctx, artID, c.ID, "agent-orig", `{"explanation":"race"}`, "", ComputeAppResponseDigest(`{"explanation":"race"}`, ""), now.Add(time.Second))
+						_, _, _ = st.RespondAppRequest(ctx, artID, c.ID, "agent-orig", `{"explanation":"race"}`, "", ComputeAppResponseDigest(`{"explanation":"race"}`, "", ""), now.Add(time.Second))
 					}
 				}()
 
@@ -598,7 +598,7 @@ func TestAppStore_OwnershipChangesMoveAndDeletionRaces(t *testing.T) {
 					<-start
 					if c, err := st.ClaimNextAppRequest(ctx, "agent-del", "run-1", "broker-1", AppRequestLeaseTTL, now.Add(time.Second)); err == nil && c != nil {
 						_, _, _ = st.ReserveAppRequestRelay(ctx, c.ID, c.DeliveryID, c.LeaseID, "broker-1", "run-1", now.Add(time.Second))
-						_, _, _ = st.RespondAppRequest(ctx, artID, c.ID, "agent-del", `{"explanation":"race"}`, "", ComputeAppResponseDigest(`{"explanation":"race"}`, ""), now.Add(time.Second))
+						_, _, _ = st.RespondAppRequest(ctx, artID, c.ID, "agent-del", `{"explanation":"race"}`, "", ComputeAppResponseDigest(`{"explanation":"race"}`, "", ""), now.Add(time.Second))
 					}
 				}()
 
@@ -730,7 +730,7 @@ func TestAppStore_MultiConnSQLiteWriteIntentPreLock(t *testing.T) {
 				}()
 				go func() {
 					defer inner.Done()
-					_, _, err := st.RespondAppRequest(ctx, sd.artID, claimed.ID, sd.agentID, `{"explanation":"ok"}`, "", ComputeAppResponseDigest(`{"explanation":"ok"}`, ""), now)
+					_, _, err := st.RespondAppRequest(ctx, sd.artID, claimed.ID, sd.agentID, `{"explanation":"ok"}`, "", ComputeAppResponseDigest(`{"explanation":"ok"}`, "", ""), now)
 					recordErr("RespondAppRequest", err)
 				}()
 				inner.Wait()
@@ -783,7 +783,7 @@ func TestAppHTTP_FlagDisablementScrub410AndReenableRecheck(t *testing.T) {
 			if _, err := st.ClaimNextAppRequest(ctx, "agent-flag", "run-1", "broker-1", AppRequestLeaseTTL, now); err != nil {
 				t.Fatalf("claim reqDone: %v", err)
 			}
-			if _, _, err := st.RespondAppRequest(ctx, artID, reqDone.ID, "agent-flag", `{"explanation":"20 seats"}`, "", ComputeAppResponseDigest(`{"explanation":"20 seats"}`, ""), now); err != nil {
+			if _, _, err := st.RespondAppRequest(ctx, artID, reqDone.ID, "agent-flag", `{"explanation":"20 seats"}`, "", ComputeAppResponseDigest(`{"explanation":"20 seats"}`, "", ""), now); err != nil {
 				t.Fatalf("respond reqDone: %v", err)
 			}
 
