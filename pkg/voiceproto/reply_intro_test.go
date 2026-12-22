@@ -250,3 +250,58 @@ func TestReplyIntro_OutOfOrderOnlyForSameRecipient(t *testing.T) {
 		t.Fatalf("cross-recipient request marked out of order: %q", got)
 	}
 }
+
+func TestReplyIntro_DenseRequestLabelFallsBackToSenderOnly(t *testing.T) {
+	cases := []struct{ name, request, dense string }{
+		{"short hash", "Please check 4fbeb6db", "4fbeb6db"},
+		{"absolute path", "Please check /scion-volumes/scratchpad/projects/voice-mode/live", "/scion-volumes"},
+		{"iso timestamp", "Please check 2026-12-22T11:35:40Z", "2026-12-22"},
+		{"url", "Please check https://github.com/ptone/scion/issues/12540", "github.com"},
+		{"uuid control", "Please check " + testJokeID, "11111111"},
+	}
+	const body = "All clean, nothing to report."
+	const wantIntro = "Here's what designer said. "
+	for _, tc := range cases {
+		for _, mode := range []string{"initial", "replay"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				sess, epoch := activeSession(t)
+				noteSent(sess, testJokeID, "designer", "voice", tc.request)
+				reply := IncomingReply{
+					MessageID: "m_dense", ReplyToMessageID: testJokeID, Sender: "designer", Project: "voice", Summary: body, FrameCount: 2,
+				}
+				if err := sess.DeliverDelayedReply(context.Background(), reply); err != nil {
+					t.Fatal(err)
+				}
+				caption := replyCaptionFor(t, sess, "m_dense")
+				if mode == "replay" {
+					finishReplyPlayback(t, sess, epoch)
+					if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+						V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch, MessageID: "m_dense", Action: CardActionSelected,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					caption = replyCaptionFor(t, sess, "m_dense")
+				}
+				if want := wantIntro + body; caption != want {
+					t.Fatalf("caption = %q, want %q", caption, want)
+				}
+				if strings.Contains(caption, tc.dense) || strings.Contains(caption, "request") {
+					t.Fatalf("caption quotes dense request: %q", caption)
+				}
+				rec := sess.replies["m_dense"]
+				if rec.IncomingReply != reply {
+					t.Fatalf("written card changed: %+v", rec.IncomingReply)
+				}
+			})
+		}
+	}
+}
+
+func TestRequestLabel_RejectsDenseAndKeepsOrdinary(t *testing.T) {
+	if got := requestLabel("Please check https://example.com/a/b now"); got != "" {
+		t.Fatalf("url label = %q", got)
+	}
+	if got := requestLabel("Tell me a joke"); got != "Tell me a joke" {
+		t.Fatalf("label = %q", got)
+	}
+}
