@@ -255,12 +255,12 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
       return {
         render(markdown: string, options?: MarkdownRenderOptions): string {
           if (!options?.sameOriginImagesOnly) {
-            return purify.sanitize(
-              toRawHtml(markdown, options),
-              options?.allowScionAttachmentLinks
-                ? { ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP }
-                : undefined
-            );
+            const rawHtml = toRawHtml(markdown, options);
+            return options?.allowScionAttachmentLinks
+              ? purify.sanitize(rawHtml, {
+                  ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP,
+                })
+              : purify.sanitize(rawHtml);
           }
           // Serialize from an inert template, so no kept image is requested
           // before the caller shows the result.
