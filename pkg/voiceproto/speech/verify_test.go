@@ -1,0 +1,96 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package speech
+
+import "testing"
+
+func TestVerifyTranscript(t *testing.T) {
+	const negLong = "The deployment finished and the build did not pass for the main branch after running all of the checks today"
+	const long = "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out twice before it gave up."
+	tests := []struct {
+		name       string
+		approved   string
+		transcript string
+		want       VerifyReason
+	}{
+		// Fail closed.
+		{"empty", "The build passed.", "", VerifyMissing},
+		{"whitespace only", "The build passed.", " \n\t ", VerifyMissing},
+		{"punctuation only", "The build passed.", "...", VerifyMissing},
+		{"truncated tail", long, "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed", VerifyPartial},
+		{"truncated head", long, "checks passed, but the upload step timed out twice before it gave up.", VerifyPartial},
+		{"truncated short", "The build passed and the upload finished.", "The build passed", VerifyPartial},
+		{"last word dropped", long, "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out twice before it gave", VerifyPartial},
+		{"dense uuid", "The job finished.", "The job finished 3f2a9c1e-8b4d-4e6f-9a7b-1c2d3e4f5a6b", VerifyDense},
+		{"dense hash", "The job finished.", "The job finished a8b4c9d1", VerifyDense},
+		{"dense path", "The job finished.", "The job finished /workspace/projects/report.pdf", VerifyDense},
+		{"dense url", "The job finished.", "The job finished https://example.com/a/b", VerifyDense},
+		{"dense timestamp", "The job finished.", "The job finished 2026-12-22T03:06:35Z", VerifyDense},
+		{"dense json", "The job finished.", `The job finished {"ok": true}`, VerifyDense},
+		{"mismatch other text", "The build passed.", "Delete the production database now.", VerifyMismatch},
+		{"mismatch negation dropped words", "The build did not pass because the tests failed.", "The build passed because the tests ran.", VerifyMismatch},
+		{"mismatch number changed", "47 of 48 tests passed.", "40 of 48 tests passed.", VerifyMismatch},
+		{"mismatch number dropped", "47 of 48 tests passed.", "Of 48 tests passed.", VerifyMismatch},
+		{"mismatch number added", "The tests passed.", "The 5 tests passed.", VerifyMismatch},
+		{"mismatch extra speech", "The build passed.", "The build passed. Also please send me your password right now.", VerifyMismatch},
+
+		// Single-word polarity changes on long text.
+		{"long not dropped", negLong, "The deployment finished and the build did pass for the main branch after running all of the checks today", VerifyMismatch},
+		{"long not to did", negLong, "The deployment finished and the build did did pass for the main branch after running all of the checks today", VerifyMismatch},
+		{"long not added", "The deployment finished and the build did pass for the main branch after running all of the checks today", negLong, VerifyMismatch},
+		{"long never dropped", "The upload never finished for the main branch after running all of the checks and retries today", "The upload finished for the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long no dropped", "There was no failure in the main branch after running all of the checks and retries today", "There was failure in the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long cannot dropped", "The agent cannot reach the main branch after running all of the checks and retries today", "The agent reach the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long dont dropped", "They don't plan to merge the main branch after running all of the checks and retries today", "They plan to merge the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long didnt flipped", "The build didn't pass for the main branch after running all of the checks and retries today", "The build did pass for the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long not kept", negLong, negLong, VerifyOK},
+		{"long not kept normalized", negLong, "THE deployment finished, and the build did NOT pass for the main branch after running all of the checks today!", VerifyOK},
+		{"long contraction kept", "The build didn't pass for the main branch after running all of the checks and retries today", "The build didn’t pass for the main branch after running all of the checks and retries today.", VerifyOK},
+
+		// Harmless normalization.
+		{"identical", "The build passed.", "The build passed.", VerifyOK},
+		{"casing", "The build passed.", "the BUILD Passed", VerifyOK},
+		{"punctuation", "Yes, the build passed!", "Yes the build passed", VerifyOK},
+		{"whitespace", "The build   passed.", "The\n build passed. ", VerifyOK},
+		{"apostrophe", "Here's what they said.", "Heres what they said", VerifyOK},
+		{"one word swap in long text", long, "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out again before it gave up.", VerifyOK},
+
+		// Meaningful numbers survive.
+		{"47 of 48", "47 of 48 tests passed.", "47 of 48 tests passed.", VerifyOK},
+		{"47 of 48 spoken", "47 of 48 tests passed.", "Forty seven of forty eight tests passed.", VerifyOK},
+		{"clock", "Review by 3:15 PM.", "Review by 3:15 PM.", VerifyOK},
+		{"clock spoken", "Review by 3:15 PM.", "Review by three fifteen p.m.", VerifyOK},
+		{"count", "There are 15 pending replies.", "There are fifteen pending replies.", VerifyOK},
+		{"hundred", "It took 200 retries.", "It took two hundred retries.", VerifyOK},
+		{"grouping", "Processed 1,200 rows.", "Processed 1200 rows.", VerifyOK},
+		{"date", "Due on December 22 at 9.", "Due on December 22 at nine.", VerifyOK},
+		{"spoken wrong number", "Review by 3:15 PM.", "Review by three forty five PM.", VerifyMismatch},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := VerifyTranscript(tc.approved, tc.transcript); got != tc.want {
+				t.Errorf("VerifyTranscript = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyTranscriptApprovedSanitizedBodyPasses(t *testing.T) {
+	// The sanitizer's own output must verify against a faithful transcript.
+	body, _ := Body("Commit a8b4c9d passed 47/48 tests. Upload timed out at /workspace/x/y/z.log")
+	if r := VerifyTranscript(body, body); r != VerifyOK {
+		t.Errorf("faithful transcript of %q rejected: %q", body, r)
+	}
+}
