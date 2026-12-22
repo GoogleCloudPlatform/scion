@@ -39,8 +39,8 @@ import {
   type AudioFormat,
   type AudioFrame,
   type CardActionKind,
+  type ClientDraftActionKind,
   type ClientVoiceMessage,
-  type DraftActionKind,
   type InputDisposition,
   type InputEndReason,
   type InputTrigger,
@@ -875,26 +875,22 @@ export class VoiceWSClient {
   }
 
   sendDraftAction(params: {
-    draftId?: string;
-    revision?: number;
+    draftId: string;
+    revision: number;
     token?: string;
     actionId: string;
-    action: DraftActionKind;
-    agentId?: string;
-    body?: string;
+    action: ClientDraftActionKind;
   }): boolean {
     if (!this.isReady() || !this.draft) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'draft.action',
       epoch: this.epoch,
-      ...(params.draftId !== undefined ? { draft_id: params.draftId } : {}),
-      ...(params.revision !== undefined ? { revision: params.revision } : {}),
+      draft_id: params.draftId,
+      revision: params.revision,
       ...(params.token !== undefined ? { token: params.token } : {}),
       action_id: params.actionId,
       action: params.action,
-      ...(params.agentId !== undefined ? { agent_id: params.agentId } : {}),
-      ...(params.body !== undefined ? { body: params.body } : {}),
     });
   }
 

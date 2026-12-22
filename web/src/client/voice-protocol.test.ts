@@ -761,8 +761,8 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(oldPeer).not.toHaveProperty('recall');
   });
 
-  it('encodes draft.action and decodes draft.update only when draft is granted (B19)', () => {
-    const sendFrame = JSON.parse(
+  it('encodes only cancel/dismiss draft.action and decodes draft.update only when draft is granted (B19)', () => {
+    const cancelFrame = JSON.parse(
       encodeClientMessage({
         v: 1,
         type: 'draft.action',
@@ -771,10 +771,10 @@ describe('voice-protocol JSON control envelopes', () => {
         revision: 1,
         token: 'tok_1',
         action_id: 'act_1',
-        action: 'send',
+        action: 'cancel',
       })
     );
-    expect(sendFrame).toEqual({
+    expect(cancelFrame).toEqual({
       v: 1,
       type: 'draft.action',
       epoch: 1,
@@ -782,7 +782,7 @@ describe('voice-protocol JSON control envelopes', () => {
       revision: 1,
       token: 'tok_1',
       action_id: 'act_1',
-      action: 'send',
+      action: 'cancel',
     });
 
     expect(() =>
@@ -792,12 +792,26 @@ describe('voice-protocol JSON control envelopes', () => {
         epoch: 1,
         draft_id: 'dr_1',
         revision: 1,
-        token: 'tok_1',
-        action_id: 'act_2',
-        action: 'edit',
-        body: '   ',
+        action_id: 'act_cancel_notok',
+        action: 'cancel',
       })
-    ).toThrow(/non-empty body/);
+    ).toThrow(/requires non-empty token/);
+
+    // Removed client actions (send, edit, check_status, compose) are rejected on encode.
+    for (const removed of ['send', 'edit', 'check_status', 'compose'] as const) {
+      expect(() =>
+        encodeClientMessage({
+          v: 1,
+          type: 'draft.action',
+          epoch: 1,
+          draft_id: 'dr_1',
+          revision: 1,
+          token: 'tok_1',
+          action_id: `act_${removed}`,
+          action: removed as unknown as 'cancel',
+        })
+      ).toThrow(/Unsupported client draft\.action kind/);
+    }
 
     const rawDraft = JSON.stringify({
       v: 1,
@@ -830,39 +844,6 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     );
     expect(correlatedReceipt).toMatchObject({ type: 'tool.result', action_id: 'act_1' });
-
-    const composeFrame = JSON.parse(
-      encodeClientMessage({
-        v: 1,
-        type: 'draft.action',
-        epoch: 1,
-        action_id: 'act_compose_1',
-        action: 'compose',
-        agent_id: '11111111-1111-1111-1111-111111111111',
-        body: 'Check deployment status',
-      })
-    );
-    expect(composeFrame).toEqual({
-      v: 1,
-      type: 'draft.action',
-      epoch: 1,
-      action_id: 'act_compose_1',
-      action: 'compose',
-      agent_id: '11111111-1111-1111-1111-111111111111',
-      body: 'Check deployment status',
-    });
-
-    expect(() =>
-      encodeClientMessage({
-        v: 1,
-        type: 'draft.action',
-        epoch: 1,
-        action_id: 'act_compose_bad',
-        action: 'compose',
-        agent_id: '',
-        body: 'Hello',
-      })
-    ).toThrow(/agent_id/);
 
     const composerOffer = decodeServerMessage(
       JSON.stringify({
@@ -922,48 +903,5 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     );
     expect(dismissWithoutToken).not.toHaveProperty('token');
-
-    // UTF-8 byte cap: 4096 bytes exact succeeds verbatim; >4096 bytes (ASCII or CJK) throws instead of truncating
-    const exactAscii = 'a'.repeat(4096);
-    expect(
-      JSON.parse(
-        encodeClientMessage({
-          v: 1,
-          type: 'draft.action',
-          epoch: 1,
-          action_id: 'act_ok_4096',
-          action: 'compose',
-          agent_id: '11111111-1111-1111-1111-111111111111',
-          body: exactAscii,
-        })
-      ).body
-    ).toBe(exactAscii);
-
-    expect(() =>
-      encodeClientMessage({
-        v: 1,
-        type: 'draft.action',
-        epoch: 1,
-        action_id: 'act_over_ascii',
-        action: 'compose',
-        agent_id: '11111111-1111-1111-1111-111111111111',
-        body: 'a'.repeat(4097),
-      })
-    ).toThrow(/4096 UTF-8 bytes/);
-
-    // 1366 CJK characters = 4098 UTF-8 bytes (exceeds 4096 bytes even though length < 4000)
-    expect(() =>
-      encodeClientMessage({
-        v: 1,
-        type: 'draft.action',
-        epoch: 1,
-        draft_id: 'dr_1',
-        revision: 1,
-        token: 'tok_1',
-        action_id: 'act_over_cjk',
-        action: 'edit',
-        body: '漢'.repeat(1366),
-      })
-    ).toThrow(/4096 UTF-8 bytes/);
   });
 });

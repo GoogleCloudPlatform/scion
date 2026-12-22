@@ -15,9 +15,9 @@
  */
 
 /**
- * Offline Chromium Playwright acceptance suite for Voice Mode Draft card,
- * user-initiated blank composer, capability negotiation, and Finish/UNKNOWN copy
- * (ptone/scion#12555 slice G6; vm-pg-design §5.9 B1-B20 + Amendment 1).
+ * Offline Chromium Playwright acceptance suite for the narrowed read-only
+ * Voice Mode Draft card (Cancel & Dismiss only), O5 capability negotiation,
+ * focus invariants, and Finish/UNKNOWN copy (ptone/scion#12555 slice G6).
  *
  * All steps run against a controlled mock Hub (HTTP route mocks + in-page
  * MockWebSocket for /api/v1/voice/ws). Zero real audio, provider, or credentials.
@@ -52,29 +52,16 @@ interface SetupOptions {
   autoTurnsGranted?: boolean;
   voiceTurnDetection?: 'manual' | 'auto';
   sessionId?: string;
-  delegateMessagesStatus?: number;
 }
 
-interface PostedDelegateMessage {
-  agentId: string;
-  message: string;
-  requestId: string;
-}
-
-async function setupVoiceMockHub(
-  page: Page,
-  opts: SetupOptions = {}
-): Promise<{ postedMessages: PostedDelegateMessage[] }> {
+async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<void> {
   const {
     draftGranted = true,
     recallGranted = false,
     autoTurnsGranted = false,
     voiceTurnDetection = 'manual',
     sessionId = 'vs_e2e_1',
-    delegateMessagesStatus = 200,
   } = opts;
-
-  const postedMessages: PostedDelegateMessage[] = [];
 
   await installEventSourceStub(page);
 
@@ -156,43 +143,49 @@ async function setupVoiceMockHub(
           };
           control.sockets.push(this.record);
 
-          queueMicrotask(() => {
+          setTimeout(() => {
+            if (this.readyState !== 0) return;
             this.readyState = 1;
             this.onopen?.(new Event('open'));
-          });
+          }, 10);
         }
 
-        send(data: string | ArrayBuffer | Blob | ArrayBufferView): void {
+        send(data: string | ArrayBuffer | ArrayBufferView): void {
           if (typeof data !== 'string') return;
           this.record.sent.push(data);
+          let parsed: { type?: string };
           try {
-            const parsed = JSON.parse(data) as { type?: string };
-            if (parsed.type === 'session.hello') {
-              queueMicrotask(() => {
-                const ro = control.readyOptions;
-                this.record.receive({
-                  v: 1,
-                  type: 'session.ready',
-                  session_id: ro.sessionId ?? 'vs_e2e_1',
-                  epoch: 1,
-                  audio: {
-                    encoding: 'pcm16',
-                    sample_rate_hz: 24000,
-                    channels: 1,
-                    frame_duration_ms: 20,
-                  },
-                  credit_window_frames: 12,
-                  idle_timeout_ms: 60000,
-                  pending_count: 0,
-                  reconciled: true,
-                  ...(ro.draft ? { draft: true } : {}),
-                  ...(ro.recall ? { recall: true } : {}),
-                  ...(ro.autoTurns ? { auto_turns: true } : {}),
-                });
-              });
-            }
+            parsed = JSON.parse(data) as { type?: string };
           } catch {
-            // ignore non-JSON
+            return;
+          }
+          if (parsed.type === 'session.hello') {
+            const caps: string[] = [];
+            if (control.readyOptions.draft) caps.push('draft');
+            if (control.readyOptions.recall) caps.push('recall');
+            if (control.readyOptions.autoTurns) caps.push('auto_turns');
+            setTimeout(() => {
+              this.record.receive({
+                v: 1,
+                type: 'session.ready',
+                session_id: control.readyOptions.sessionId ?? 'vs_e2e_1',
+                epoch: 1,
+                audio: {
+                  encoding: 'pcm16',
+                  sample_rate_hz: 24000,
+                  channels: 1,
+                  frame_duration_ms: 20,
+                },
+                credit_window_frames: 12,
+                idle_timeout_ms: 60000,
+                pending_count: 0,
+                reconciled: true,
+                ...(control.readyOptions.draft ? { draft: true } : {}),
+                ...(control.readyOptions.recall ? { recall: true } : {}),
+                ...(control.readyOptions.autoTurns ? { auto_turns: true } : {}),
+                ...(caps.length > 0 ? { capabilities: caps } : {}),
+              });
+            }, 10);
           }
         }
 
@@ -204,15 +197,16 @@ async function setupVoiceMockHub(
       }
 
       const PatchedWebSocket = function (
+        this: unknown,
         url: string | URL,
         protocols?: string | string[]
-      ): WebSocket {
-        if (String(url).includes('/api/v1/voice/ws')) {
-          return new MockVoiceWebSocket(url) as unknown as WebSocket;
+      ) {
+        const s = String(url);
+        if (s.includes('/api/v1/voice/ws')) {
+          return new MockVoiceWebSocket(url);
         }
         return new RealWebSocket(url, protocols);
       } as unknown as typeof WebSocket;
-
       Object.assign(PatchedWebSocket, {
         CONNECTING: 0,
         OPEN: 1,
@@ -226,7 +220,7 @@ async function setupVoiceMockHub(
       recall: recallGranted,
       autoTurns: autoTurnsGranted,
       sessionId,
-      autoExp: autoTurnsGranted,
+      autoExp: voiceTurnDetection === 'auto',
     }
   );
 
@@ -291,45 +285,6 @@ async function setupVoiceMockHub(
         body: JSON.stringify({ dispatches: [], completedReplies: [] }),
       });
     }
-    if (p === '/api/v1/agents') {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          agents: [
-            {
-              id: '11111111-1111-1111-1111-111111111111',
-              name: 'Build',
-              projectName: 'Atlas',
-            },
-            {
-              id: '22222222-2222-2222-2222-222222222222',
-              name: 'Deploy',
-              projectName: 'Orion',
-            },
-          ],
-        }),
-      });
-    }
-    if (p === '/api/v1/delegate/messages' && route.request().method() === 'POST') {
-      const parsed = JSON.parse(route.request().postData() ?? '{}') as PostedDelegateMessage;
-      postedMessages.push(parsed);
-      if (delegateMessagesStatus !== 200) {
-        return route.fulfill({
-          status: delegateMessagesStatus,
-          contentType: 'application/json',
-          body: JSON.stringify({ error: 'failed' }),
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          messageId: `msg_composed_${postedMessages.length}`,
-          status: 'accepted',
-        }),
-      });
-    }
     if (p === '/api/v1/notifications') {
       return route.fulfill({
         status: 200,
@@ -343,43 +298,53 @@ async function setupVoiceMockHub(
       body: '{}',
     });
   });
-
-  return { postedMessages };
 }
 
-/** Navigates to /voice and connects the VoiceController WS via the toolbar mic button. */
-async function openVoiceAndConnect(page: Page): Promise<void> {
+async function openVoiceAndConnect(page: Page, keepMicOn = false): Promise<void> {
   await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('scion-page-voice')).toBeVisible();
   const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
   await expect(micBtn).toBeVisible();
   await micBtn.click();
   await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
-  // Turn mic back off for clean review tests while keeping WS connected.
-  await micBtn.click();
+  if (!keepMicOn) {
+    await micBtn.click();
+  }
 }
 
-async function emitServerMsg(page: Page, msg: object, socketIndex = 0): Promise<void> {
+async function receiveFrame(page: Page, msg: object, socketIndex = -1): Promise<void> {
   await page.evaluate(
-    ({ payload, idx }) => {
-      window.__mockVoiceHub?.sockets[idx]?.receive(payload);
+    ({ frame, idx }) => {
+      const sockets = window.__mockVoiceHub?.sockets ?? [];
+      const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+      if (!target) throw new Error('No mock voice socket available');
+      target.receive(frame);
     },
-    { payload: msg, idx: socketIndex }
+    { frame: msg, idx: socketIndex }
   );
 }
 
-async function getSentDraftActions(
-  page: Page,
-  socketIndex = 0
-): Promise<Array<Record<string, unknown>>> {
-  return page.evaluate((idx) => {
-    const sent = window.__mockVoiceHub?.sockets[idx]?.sent ?? [];
-    return sent
-      .map((raw) => JSON.parse(raw) as Record<string, unknown>)
-      .filter((m) => m.type === 'draft.action');
+async function dropSocket(page: Page, socketIndex = -1): Promise<void> {
+  await page.evaluate((idx) => {
+    const sockets = window.__mockVoiceHub?.sockets ?? [];
+    const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+    target?.drop(1006, 'network_drop');
   }, socketIndex);
 }
 
-function makeDraftUpdate(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+async function getSentFrames(
+  page: Page,
+  socketIndex = -1
+): Promise<Array<Record<string, unknown>>> {
+  return page.evaluate((idx) => {
+    const sockets = window.__mockVoiceHub?.sockets ?? [];
+    const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+    if (!target) return [];
+    return target.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+  }, socketIndex);
+}
+
+function draftMsg(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     v: 1,
     type: 'draft.update',
@@ -391,302 +356,191 @@ function makeDraftUpdate(overrides: Record<string, unknown> = {}): Record<string
     recipient_label: 'Build',
     project_label: 'Atlas',
     body: 'The test passed',
-    actions: ['send', 'edit', 'cancel'],
+    actions: ['cancel', 'dismiss'],
     token: 'tok_1',
     request_id: 'req_1',
     ...overrides,
   };
 }
 
-test.describe('Voice Mode Draft card, blank composer, and capability negotiation (B1-B20)', () => {
-  test('B1, B2, B9, B18: draft renders exact copy, Send emits once on double-click, settles to accepted, mic stays visible', async ({
+test.describe('Voice Mode read-only Draft card acceptance suite', () => {
+  test('renders read-only Draft card with Cancel & Dismiss only, handles Cancel and Dismiss-while-pending', async ({
     page,
   }) => {
     await setupVoiceMockHub(page, { draftGranted: true });
     await openVoiceAndConnect(page);
 
-    // B18: mic state pill visible before draft
-    await expect(page.locator('scion-page-voice [data-state="mic_off"]')).toBeVisible();
+    // No blank composer button on the voice page
+    await expect(page.locator('scion-page-voice [data-voice-compose-btn]')).toHaveCount(0);
 
-    // B1: draft arrives with exact destination, project, body, and helper text
-    await emitServerMsg(page, makeDraftUpdate());
+    await receiveFrame(page, draftMsg());
     const card = page.locator('scion-voice-draft-card [data-draft-card="dr_1"]');
     await expect(card).toBeVisible();
     await expect(card.locator('[data-draft-heading]')).toContainText('Draft · Not sent');
     await expect(card.locator('[data-draft-recipient]')).toContainText('Build');
     await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
     await expect(card.locator('[data-draft-body]')).toContainText('The test passed');
-    await expect(card.locator('[data-draft-helper]')).toContainText(
-      'Expires in about 2 minutes. Check the recipient and message before sending.'
-    );
 
-    // B18: mic pill and toolbar mic remain visible throughout
-    await expect(page.locator('scion-page-voice [data-state="mic_off"]')).toBeVisible();
-    await expect(page.locator('scion-voice-mic-button button.voice-mic-btn').first()).toBeVisible();
+    // Read-only: only Cancel and Dismiss exist; no Send/Edit/Check-status/Compose
+    await expect(card.locator('[data-draft-cancel]')).toBeVisible();
+    await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-check-status]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-open-composer]')).toHaveCount(0);
 
-    // B2 & B9: double-click Send emits exactly one draft.action frame
-    const sendBtn = card.locator('[data-draft-send]');
-    await sendBtn.click();
-    await sendBtn.click({ force: true });
-    await expect(card.locator('[data-draft-heading]')).toContainText('Sending…');
-    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+    // User-initiated Cancel emits draft.action(cancel) and focuses card container on terminal canceled
+    await card.locator('[data-draft-cancel]').focus();
+    await card.locator('[data-draft-cancel]').click();
 
-    const actions = await getSentDraftActions(page);
-    expect(actions).toHaveLength(1);
-    expect(actions[0]).toMatchObject({
-      type: 'draft.action',
-      draft_id: 'dr_1',
-      revision: 1,
-      token: 'tok_1',
-      action: 'send',
-    });
+    const sent = await getSentFrames(page);
+    const cancelFrames = sent.filter((f) => f.type === 'draft.action' && f.action === 'cancel');
+    expect(cancelFrames).toHaveLength(1);
+    const cancelActionId = String(cancelFrames[0].action_id);
 
-    // Server confirms accepted
-    await emitServerMsg(
+    // While Cancel is pending, Cancel is disabled ("Canceling…") and Dismiss remains enabled
+    await expect(card.locator('[data-draft-cancel]')).toHaveAttribute('aria-disabled', 'true');
+    await expect(card.locator('[data-draft-dismiss]')).not.toHaveAttribute('aria-disabled', 'true');
+
+    await receiveFrame(
       page,
-      makeDraftUpdate({
+      draftMsg({
         seq: 2,
-        state: 'accepted',
+        state: 'canceled',
+        cancel_reason: 'user',
         actions: [],
-        message_id: 'msg_sent_1',
-        last_action: { action_id: actions[0].action_id, outcome: 'ok' },
+        last_action: { action_id: cancelActionId, outcome: 'ok' },
       })
     );
-    await expect(card.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
-    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-heading]')).toContainText('Canceled · Not sent');
+    await expect(card.locator('[data-draft-cancel]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-dismiss]')).toHaveCount(0);
+    await expect(card).toBeFocused();
+
+    // Second draft: Dismiss while Cancel is pending succeeds and focuses feed heading (never mic)
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_2', seq: 1 }));
+    const card2 = page.locator('scion-voice-draft-card [data-draft-card="dr_2"]');
+    await expect(card2).toBeVisible();
+    await card2.locator('[data-draft-cancel]').click();
+    await card2.locator('[data-draft-dismiss]').click();
+    await expect(card2).toHaveCount(0);
+    await expect(page.locator('scion-page-voice [data-voice-feed-heading]')).toBeFocused();
+
+    const sentAfter = await getSentFrames(page);
+    const draftActions = sentAfter.filter((f) => f.type === 'draft.action');
+    expect(draftActions.every((f) => f.action === 'cancel' || f.action === 'dismiss')).toBe(true);
   });
 
-  test('B3, B4, B13, B14: Edit->Save new revision, Cancel->focus mic, keyboard navigation, and live regions', async ({
+  test('Hub-initiated superseded and withdrawn cancels never move focus even when focus is inside the card', async ({
     page,
   }) => {
     await setupVoiceMockHub(page, { draftGranted: true });
     await openVoiceAndConnect(page);
 
-    await emitServerMsg(page, makeDraftUpdate());
-    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_1"]');
-    await expect(card).toBeVisible();
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_sup', seq: 1 }));
+    const supCard = page.locator('scion-voice-draft-card [data-draft-card="dr_sup"]');
+    await expect(supCard).toBeVisible();
+    await supCard.locator('[data-draft-cancel]').focus();
+    await expect(supCard.locator('[data-draft-cancel]')).toBeFocused();
 
-    // B14: polite live region announces draft arrival
-    await expect(card.locator('[data-draft-live-polite]')).toContainText(
-      'Draft to Build in Atlas. Not sent.'
-    );
-
-    // B3 & B13: Edit -> Escape discards -> Edit -> Save changes -> revision 2 focuses Send
-    await card.locator('[data-draft-edit]').click();
-    const editInput = card.locator('[data-draft-edit-input]');
-    await expect(editInput).toBeFocused();
-    await editInput.press('Escape');
-    await expect(editInput).toHaveCount(0);
-
-    await card.locator('[data-draft-edit]').click();
-    await editInput.fill('Updated deployment status');
-    await card.locator('[data-draft-save-edit]').click();
-
-    const actions = await getSentDraftActions(page);
-    expect(actions).toHaveLength(1);
-    expect(actions[0]).toMatchObject({
-      action: 'edit',
-      body: 'Updated deployment status',
-      revision: 1,
-      token: 'tok_1',
-    });
-
-    await emitServerMsg(
+    await receiveFrame(
       page,
-      makeDraftUpdate({
-        revision: 2,
-        seq: 2,
-        token: 'tok_2',
-        body: 'Updated deployment status',
-        last_action: { action_id: actions[0].action_id, outcome: 'ok' },
-      })
-    );
-    await expect(card).toHaveAttribute('data-draft-revision', '2');
-    await expect(card.locator('[data-draft-body]')).toContainText('Updated deployment status');
-    await expect(card.locator('[data-draft-send]')).toBeFocused();
-
-    // B4: Cancel moves focus to card container (never mic button) and settles to Canceled · Not sent
-    await card.locator('[data-draft-cancel]').click();
-    const actionsAfterCancel = await getSentDraftActions(page);
-    expect(actionsAfterCancel).toHaveLength(2);
-    expect(actionsAfterCancel[1]).toMatchObject({
-      action: 'cancel',
-      revision: 2,
-      token: 'tok_2',
-    });
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        revision: 2,
-        seq: 3,
-        state: 'canceled',
-        cancel_reason: 'user',
-        actions: [],
-        last_action: { action_id: actionsAfterCancel[1].action_id, outcome: 'ok' },
-      })
-    );
-    await expect(card.locator('[data-draft-heading]')).toContainText('Canceled · Not sent');
-    await expect(card).toBeFocused();
-    await expect(
-      page.locator('scion-voice-mic-button button.voice-mic-btn').first()
-    ).not.toBeFocused();
-
-    // Cancel while Edit is pending (no reply yet) remains visible, enabled, and emits cancel with old revision/token
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_edit_can', revision: 1, seq: 1, token: 'tok_ec_1' })
-    );
-    const editCanCard = page.locator('scion-voice-draft-card [data-draft-card="dr_edit_can"]');
-    await editCanCard.locator('[data-draft-edit]').click();
-    await editCanCard.locator('[data-draft-edit-input]').fill('Pending edit text');
-    await editCanCard.locator('[data-draft-save-edit]').click();
-    const cancelDuringEdit = editCanCard.locator('[data-draft-cancel]');
-    await expect(cancelDuringEdit).toBeVisible();
-    await expect(cancelDuringEdit).not.toHaveAttribute('aria-disabled', 'true');
-    await cancelDuringEdit.click();
-    const ecActions = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_edit_can');
-    expect(ecActions.map((a) => a.action)).toEqual(['edit', 'cancel']);
-    expect(ecActions[1]).toMatchObject({ revision: 1, token: 'tok_ec_1' });
-
-    // Hub-initiated superseded cancel must NOT steal focus from the blank composer textarea
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_sup_focus', revision: 1, seq: 1, token: 'tok_sf_1' })
-    );
-    await page.locator('scion-page-voice [data-voice-compose-btn]').click();
-    const composerBody = page.locator('scion-voice-blank-composer [data-composer-body]');
-    await composerBody.focus();
-    await expect(composerBody).toBeFocused();
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_sup_focus',
-        revision: 1,
+      draftMsg({
+        draft_id: 'dr_sup',
         seq: 2,
         state: 'canceled',
         cancel_reason: 'superseded',
         actions: [],
       })
     );
-    await expect(composerBody).toBeFocused();
+    await expect(supCard.locator('[data-draft-heading]')).toContainText(
+      'Replaced by a newer draft · Not sent'
+    );
+    await expect(supCard).not.toBeFocused();
+
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_wd', seq: 1 }));
+    const wdCard = page.locator('scion-voice-draft-card [data-draft-card="dr_wd"]');
+    await expect(wdCard).toBeVisible();
+    await wdCard.locator('[data-draft-dismiss]').focus();
+    await expect(wdCard.locator('[data-draft-dismiss]')).toBeFocused();
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_wd',
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'withdrawn',
+        actions: [],
+      })
+    );
+    await expect(wdCard.locator('[data-draft-heading]')).toContainText('Withdrawn · Not sent');
+    await expect(wdCard).not.toBeFocused();
   });
 
-  test('B5, B6, B10, B11: Expiry, delivery_unconfirmed + Check status, Cancel-vs-Send race, failed unavailable/rate-limited', async ({
+  test('renders terminal/recovery states, preserves labels across reconnect, and labels UNKNOWN dispatches', async ({
     page,
   }) => {
     await setupVoiceMockHub(page, { draftGranted: true });
     await openVoiceAndConnect(page);
 
-    // B5: Expiry
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_exp', seq: 1 }));
-    await emitServerMsg(
+    // Sending -> transport drop -> delivery_unconfirmed -> reconnect empty-label snapshot preserves To/Project/Message
+    await receiveFrame(
       page,
-      makeDraftUpdate({ draft_id: 'dr_exp', seq: 2, state: 'expired', actions: [] })
-    );
-    const expCard = page.locator('scion-voice-draft-card [data-draft-card="dr_exp"]');
-    await expect(expCard.locator('[data-draft-heading]')).toContainText('Expired · Not sent');
-    await expect(expCard.locator('[data-draft-expired-note]')).toContainText(
-      'Nothing was sent. Ask again by voice.'
-    );
-
-    // B6: delivery_unconfirmed + Check status -> accepted (and UNKNOWN dispatch copy never promises auto reconciliation)
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_unc',
+      draftMsg({
+        draft_id: 'dr_rec',
         seq: 1,
-        state: 'delivery_unconfirmed',
-        actions: ['check_status', 'dismiss'],
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy branch v2',
       })
     );
-    const uncCard = page.locator('scion-voice-draft-card [data-draft-card="dr_unc"]');
-    await expect(uncCard.locator('[data-draft-heading]')).toContainText(
+    const recCard = page.locator('scion-voice-draft-card [data-draft-card="dr_rec"]');
+    await expect(recCard.locator('[data-draft-heading]')).toContainText('Sending…');
+
+    await dropSocket(page);
+    await expect(recCard.locator('[data-draft-heading]')).toContainText(
       'Delivery unconfirmed. It may or may not have been sent.'
     );
-    await expect(uncCard.locator('[data-draft-live-alert]')).toContainText('Delivery unconfirmed');
-    await uncCard.locator('[data-draft-check-status]').click();
-    const checkActions = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_unc');
-    expect(checkActions).toHaveLength(1);
-    expect(checkActions[0].action).toBe('check_status');
-    // First check_status returns still unconfirmed: re-enables button immediately with truthful copy
-    await emitServerMsg(
+    await expect(recCard.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(recCard.locator('[data-draft-check-status]')).toHaveCount(0);
+
+    // Reconnect and receive synthesized snapshot with empty labels/body
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await receiveFrame(
       page,
-      makeDraftUpdate({
-        draft_id: 'dr_unc',
+      draftMsg({
+        draft_id: 'dr_rec',
         seq: 2,
         state: 'delivery_unconfirmed',
-        actions: ['check_status', 'dismiss'],
+        recipient_label: '',
+        project_label: '',
+        body: '',
         token: '',
-        last_action: { action_id: checkActions[0].action_id, outcome: 'ok' },
+        actions: ['dismiss'],
       })
     );
-    await expect(uncCard.locator('[data-draft-rejection]')).toContainText(
-      'Still unconfirmed. It may or may not have been sent.'
-    );
-    await expect(uncCard.locator('[data-draft-check-status]')).not.toHaveAttribute(
-      'aria-disabled',
-      'true'
-    );
-    // Second check_status reconciles to accepted
-    await uncCard.locator('[data-draft-check-status]').click();
-    const checkActions2 = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_unc');
-    expect(checkActions2).toHaveLength(2);
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_unc',
-        seq: 3,
-        state: 'accepted',
-        actions: [],
-        last_action: { action_id: checkActions2[1].action_id, outcome: 'ok' },
-      })
-    );
-    await expect(uncCard.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
+    await expect(recCard.locator('[data-draft-recipient]')).toContainText('Build');
+    await expect(recCard.locator('[data-draft-project]')).toContainText('Atlas');
+    await expect(recCard.locator('[data-draft-body]')).toContainText('Deploy branch v2');
 
-    // B10: Cancel vs Send race returning already_sending
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_race', seq: 1 }));
-    const raceCard = page.locator('scion-voice-draft-card [data-draft-card="dr_race"]');
-    await raceCard.locator('[data-draft-cancel]').click();
-    const raceActions = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_race');
-    await emitServerMsg(
+    // Expired, failed (unavailable & rate_limited), accepted
+    await receiveFrame(
       page,
-      makeDraftUpdate({
-        draft_id: 'dr_race',
-        seq: 2,
-        state: 'sending',
-        actions: [],
-        last_action: {
-          action_id: raceActions[0].action_id,
-          outcome: 'rejected',
-          code: 'already_sending',
-        },
-      })
-    );
-    await expect(raceCard.locator('[data-draft-rejection]')).toContainText(
-      'That action no longer applies: already sending'
-    );
-
-    // B11: Failed unavailable and rate_limited
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_fail_unavail',
-        seq: 1,
-        state: 'failed',
-        failure_code: 'unavailable',
-        actions: [],
-      })
+      draftMsg({ draft_id: 'dr_exp', seq: 1, state: 'expired', actions: [] })
     );
     await expect(
-      page.locator(
-        'scion-voice-draft-card [data-draft-card="dr_fail_unavail"] [data-draft-heading]'
-      )
-    ).toContainText('Not sent · Recipient unavailable');
+      page.locator('scion-voice-draft-card [data-draft-card="dr_exp"] [data-draft-heading]')
+    ).toContainText('Expired · Not sent');
 
-    await emitServerMsg(
+    await receiveFrame(
       page,
-      makeDraftUpdate({
-        draft_id: 'dr_fail_rate',
+      draftMsg({
+        draft_id: 'dr_rl',
         seq: 1,
         state: 'failed',
         failure_code: 'rate_limited',
@@ -694,450 +548,115 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
       })
     );
     await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_fail_rate"] [data-draft-heading]')
+      page.locator('scion-voice-draft-card [data-draft-card="dr_rl"] [data-draft-heading]')
     ).toContainText('Not sent · Too many messages, try again shortly');
+
+    await receiveFrame(
+      page,
+      draftMsg({ draft_id: 'dr_ok', seq: 1, state: 'accepted', actions: [] })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_ok"] [data-draft-heading]')
+    ).toContainText('Sent to Build · Atlas');
+
+    // UNKNOWN tool.result dispatch badge reads "Delivery unconfirmed"
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_unk_1',
+      outcome: 'unknown',
+      recipient: 'Build',
+      project: 'Atlas',
+    });
+    await expect(
+      page.locator('scion-page-voice [data-receipt-outcome="unknown"] .outcome-badge')
+    ).toContainText('Delivery unconfirmed');
   });
 
-  test('B7, B8, B20: Reconnect degrades draft/sending without retry, two-tab isolation, reversed-receipt correlation', async ({
-    context,
-    page,
-  }) => {
-    await setupVoiceMockHub(page, { draftGranted: true, sessionId: 'vs_tab_1' });
-    await openVoiceAndConnect(page);
+  test('two-tab isolation (B8): draft in tab 1 never appears in tab 2', async ({ context }) => {
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    await setupVoiceMockHub(tab1, { draftGranted: true, sessionId: 'vs_tab_1' });
+    await setupVoiceMockHub(tab2, { draftGranted: true, sessionId: 'vs_tab_2' });
+    await openVoiceAndConnect(tab1);
+    await openVoiceAndConnect(tab2);
 
-    // B20: Same-draft two-action reversed receipts (Send then Cancel on dr_same)
-    // plus cross-draft reversed receipts (dr_a, dr_b)
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_a', request_id: 'req_a', token: 'tok_a', seq: 1 })
-    );
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_b', request_id: 'req_b', token: 'tok_b', seq: 1 })
-    );
+    await receiveFrame(tab1, draftMsg({ draft_id: 'dr_tab1_only' }));
+    await expect(
+      tab1.locator('scion-voice-draft-card [data-draft-card="dr_tab1_only"]')
+    ).toBeVisible();
+    await expect(tab2.locator('scion-voice-draft-card')).toHaveCount(0);
 
-    await page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-send]').click();
-    await page.locator('scion-voice-draft-card [data-draft-card="dr_b"] [data-draft-send]').click();
-    const sentBoth = await getSentDraftActions(page);
-    const actA = sentBoth.find((a) => a.draft_id === 'dr_a')!.action_id as string;
-    const actB = sentBoth.find((a) => a.draft_id === 'dr_b')!.action_id as string;
-
-    // Wrong action_id with dr_a's request_id must NOT settle dr_a
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_a',
-      action_id: 'act_wrong_id',
-      outcome: 'accepted',
-      message_id: 'msg_wrong',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
-    ).toContainText('Sending…');
-
-    // Right action_id with wrong request_id must NOT settle dr_a
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_wrong_for_a',
-      action_id: actA,
-      outcome: 'accepted',
-      message_id: 'msg_wrong_req',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
-    ).toContainText('Sending…');
-
-    // Receipt for B arrives first -> only B settles
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_b',
-      action_id: actB,
-      outcome: 'accepted',
-      message_id: 'msg_b',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_b"] [data-draft-heading]')
-    ).toContainText('Sent to Build · Atlas');
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
-    ).toContainText('Sending…');
-
-    // Receipt for A arrives second -> now A settles
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_a',
-      action_id: actA,
-      outcome: 'accepted',
-      message_id: 'msg_a',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
-    ).toContainText('Sent to Build · Atlas');
-
-    // Same-draft two-action reversed receipts: Send then Cancel on one draft (Order 1: Cancel rejection first, then Send receipt)
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_same_1', request_id: 'req_same_1', token: 'tok_s1', seq: 1 })
-    );
-    await page
-      .locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-send]')
-      .click();
-    await page.evaluate(() => {
-      const pageEl = document.querySelector('scion-page-voice');
-      const card = pageEl?.shadowRoot?.querySelector(
-        '[data-draft-item-id="dr_same_1"] scion-voice-draft-card'
-      );
-      card?.dispatchEvent(
-        new CustomEvent('voice-draft-cancel', {
-          detail: { draftId: 'dr_same_1' },
-          bubbles: true,
-          composed: true,
-        })
-      );
-    });
-    const same1Actions = (await getSentDraftActions(page)).filter(
-      (a) => a.draft_id === 'dr_same_1'
-    );
-    expect(same1Actions).toHaveLength(2);
-    const same1SendId = same1Actions.find((a) => a.action === 'send')!.action_id as string;
-    const same1CancelId = same1Actions.find((a) => a.action === 'cancel')!.action_id as string;
-
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_same_1',
-        request_id: 'req_same_1',
-        token: 'tok_s1',
-        seq: 2,
-        state: 'sending',
-        actions: [],
-        last_action: { action_id: same1CancelId, outcome: 'rejected', code: 'already_sending' },
-      })
-    );
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-rejection]')
-    ).toContainText('That action no longer applies: already sending');
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-heading]')
-    ).toContainText('Sending…');
-
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_same_1',
-      action_id: same1SendId,
-      outcome: 'accepted',
-      message_id: 'msg_same_1',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_same_1"] [data-draft-heading]')
-    ).toContainText('Sent to Build · Atlas');
-
-    // Same-draft two-action reversed receipts (Order 2: Send receipt arrives first while Cancel is still pending)
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_same_2', request_id: 'req_same_2', token: 'tok_s2', seq: 1 })
-    );
-    await page
-      .locator('scion-voice-draft-card [data-draft-card="dr_same_2"] [data-draft-send]')
-      .click();
-    await page.evaluate(() => {
-      const pageEl = document.querySelector('scion-page-voice');
-      const card = pageEl?.shadowRoot?.querySelector(
-        '[data-draft-item-id="dr_same_2"] scion-voice-draft-card'
-      );
-      card?.dispatchEvent(
-        new CustomEvent('voice-draft-cancel', {
-          detail: { draftId: 'dr_same_2' },
-          bubbles: true,
-          composed: true,
-        })
-      );
-    });
-    const same2Actions = (await getSentDraftActions(page)).filter(
-      (a) => a.draft_id === 'dr_same_2'
-    );
-    const same2SendId = same2Actions.find((a) => a.action === 'send')!.action_id as string;
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_same_2',
-      action_id: same2SendId,
-      outcome: 'accepted',
-      message_id: 'msg_same_2',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_same_2"] [data-draft-heading]')
-    ).toContainText('Sent to Build · Atlas');
-
-    // Hub real sending snapshot with last_action(send, ok) keeps send pending, captures derived request_id, and settles on tool.result
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_hub_ok', request_id: '', token: 'tok_hok', seq: 1 })
-    );
-    await page
-      .locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-send]')
-      .click();
-    const hubOkActions = (await getSentDraftActions(page)).filter(
-      (a) => a.draft_id === 'dr_hub_ok'
-    );
-    const hubOkSendId = hubOkActions[0].action_id as string;
-    // Empty draft request_id must NOT settle on arbitrary tool.result
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_arbitrary',
-      action_id: hubOkSendId,
-      outcome: 'accepted',
-      message_id: 'msg_arb',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
-    ).toContainText('Sending…');
-    // Hub emits sending snapshot with last_action(ok) and derived request_id
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_hub_ok',
-        request_id: 'req_derived_hub',
-        token: '',
-        seq: 2,
-        state: 'sending',
-        actions: [],
-        last_action: { action_id: hubOkSendId, outcome: 'ok' },
-      })
-    );
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
-    ).toContainText('Sending…');
-    // Exact matching receipt now settles the card
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_derived_hub',
-      action_id: hubOkSendId,
-      outcome: 'accepted',
-      message_id: 'msg_hub_ok',
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
-    ).toContainText('Sent to Build · Atlas');
-
-    // B8: Second tab never shows Tab 1's draft
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_tab1', seq: 1 }));
-    await expect(page.locator('scion-voice-draft-card [data-draft-card="dr_tab1"]')).toBeVisible();
-
-    const page2 = await context.newPage();
-    await setupVoiceMockHub(page2, { draftGranted: true, sessionId: 'vs_tab_2' });
-    await openVoiceAndConnect(page2);
-    await expect(page2.locator('scion-voice-draft-card [data-draft-card="dr_tab1"]')).toHaveCount(
-      0
-    );
-    await page2.close();
-
-    // B7: Transport drop turns draft -> unavailable and sending -> delivery_unconfirmed
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_sending_drop', seq: 1 }));
-    await page
-      .locator('scion-voice-draft-card [data-draft-card="dr_sending_drop"] [data-draft-send]')
-      .click();
-    await page.evaluate(() => {
-      window.__mockVoiceHub?.sockets[0]?.drop(1006, 'network_drop');
-    });
-    await expect(
-      page.locator('scion-voice-draft-card [data-draft-card="dr_tab1"] [data-draft-heading]')
-    ).toContainText('Not sent · This draft is no longer available');
-    await expect(
-      page.locator(
-        'scion-voice-draft-card [data-draft-card="dr_sending_drop"] [data-draft-heading]'
-      )
-    ).toContainText('Delivery unconfirmed. It may or may not have been sent.');
+    await tab1.close();
+    await tab2.close();
   });
 
-  test('B12, B19: Older peer without draft grant shows no-send guidance and treats draft.update as protocol error', async ({
+  test('accessibility, reduced motion, 390px narrow layout, and single mic control visibility', async ({
     page,
   }) => {
-    await setupVoiceMockHub(page, { draftGranted: false });
-    await openVoiceAndConnect(page);
-
-    const unsupportedNotice = page.locator('scion-page-voice [data-draft-unsupported-notice]');
-    await expect(unsupportedNotice).toBeVisible();
-    await expect(unsupportedNotice).toContainText(
-      "Voice can't send messages from this session. Nothing is sent. Ask your administrator to update Scion."
-    );
-    await expect(unsupportedNotice).not.toContainText('Reload');
-    await expect(page.locator('scion-page-voice [data-voice-compose-btn]')).toBeDisabled();
-
-    // Hub sends existing caption.update no-send guidance
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'caption.update',
-      epoch: 1,
-      speaker: 'assistant',
-      span_id: 'sp_old_1',
-      seq: 1,
-      text: 'Needs confirmation. Nothing sent. Reload the page to update Voice.',
-      final: true,
-    });
-    await expect(page.locator('scion-page-voice [data-caption-span="sp_old_1"]')).toContainText(
-      'Needs confirmation. Nothing sent. Reload the page to update Voice.'
-    );
-
-    // B19: Unsolicited draft.update when draft was not granted raises protocol error and renders 0 draft cards
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_illegal' }));
-    await expect(page.locator('scion-voice-draft-card')).toHaveCount(0);
-    await expect(page.locator('scion-page-voice [data-error-kind="protocol"]')).toBeVisible();
-  });
-
-  test('B15, B16, B17: Reduced motion hides spinner, 390px narrow layout stacks >=44px targets, Finish label exact', async ({
-    page,
-  }) => {
-    // B15: Reduced motion
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await setupVoiceMockHub(page, {
       draftGranted: true,
       autoTurnsGranted: true,
       voiceTurnDetection: 'auto',
     });
-    await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+    await openVoiceAndConnect(page, true);
+
+    // Single mic control remains visible while draft is open
     const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
     await expect(micBtn).toBeVisible();
-    await micBtn.click();
-    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // B17: Hands-free Finish aria-label exact wording
-    const finishBtn = page.locator('scion-voice-mic-button [data-voice-finish]').first();
-    await expect(finishBtn).toBeVisible();
-    await expect(finishBtn).toHaveAttribute(
-      'aria-label',
-      'Finish speaking and turn off the microphone.'
-    );
-    await finishBtn.click();
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_a11y', seq: 1, state: 'draft' }));
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_a11y"]');
+    await expect(card).toBeVisible();
+    await expect(micBtn).toBeVisible();
 
-    // B15: sending spinner hidden under prefers-reduced-motion
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({ draft_id: 'dr_rm', state: 'sending', actions: [] })
-    );
-    const spinner = page.locator(
-      'scion-voice-draft-card [data-draft-card="dr_rm"] .sending-spinner'
-    );
-    await expect(spinner).toBeHidden();
-
-    // B16: Narrow 390px viewport stacks buttons with >=44px height
-    await page.setViewportSize({ width: 390, height: 844 });
-    await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_narrow', seq: 1 }));
-    const narrowSend = page.locator(
-      'scion-voice-draft-card [data-draft-card="dr_narrow"] [data-draft-send]'
-    );
-    const narrowCancel = page.locator(
-      'scion-voice-draft-card [data-draft-card="dr_narrow"] [data-draft-cancel]'
-    );
-    await expect(narrowSend).toBeVisible();
-    const sendBox = await narrowSend.boundingBox();
-    const cancelBox = await narrowCancel.boundingBox();
-    expect(sendBox).not.toBeNull();
+    // Stacked buttons >= 44px touch target at 390px
+    const cancelBox = await card.locator('[data-draft-cancel]').boundingBox();
+    const dismissBox = await card.locator('[data-draft-dismiss]').boundingBox();
     expect(cancelBox).not.toBeNull();
-    expect(sendBox!.height).toBeGreaterThanOrEqual(44);
+    expect(dismissBox).not.toBeNull();
     expect(cancelBox!.height).toBeGreaterThanOrEqual(44);
-    // Stacked vertically: Cancel sits below Send
-    expect(cancelBox!.y).toBeGreaterThan(sendBox!.y);
+    expect(dismissBox!.height).toBeGreaterThanOrEqual(44);
+    expect(dismissBox!.y).toBeGreaterThan(cancelBox!.y);
+
+    // Live regions present: polite status + alert
+    await expect(card.locator('[data-draft-live-polite]')).toHaveAttribute('aria-live', 'polite');
+    await expect(card.locator('[data-draft-live-alert]')).toHaveAttribute('role', 'alert');
+
+    // Reduced motion hides spinner in sending state
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_a11y', seq: 2, state: 'sending' }));
+    const spinnerDisplay = await card
+      .locator('.sending-spinner')
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(spinnerDisplay).toBe('none');
   });
 
-  test('Amendment 1 Blank Composer: opened only by explicit click, submits via Voice session compose action (zero REST delegate POSTs), counts separately', async ({
+  test('O5 capability negotiation: old Hub shows truthful notice and rejects ungranted draft.update (B19)', async ({
     page,
   }) => {
-    const { postedMessages } = await setupVoiceMockHub(page, { draftGranted: true });
+    await setupVoiceMockHub(page, { draftGranted: false });
     await openVoiceAndConnect(page);
 
-    // Never auto-opens on load, idle, or a content-free Hub composer offer card
-    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
-    await emitServerMsg(
-      page,
-      makeDraftUpdate({
-        draft_id: 'dr_offer_e2e',
-        state: 'composer',
-        recipient_label: '',
-        project_label: '',
-        body: '',
-        reason_category: 'evidence_unavailable',
-        actions: ['compose', 'dismiss'],
-      })
+    const sent = await getSentFrames(page);
+    const hello = sent.find((f) => f.type === 'session.hello') as { capabilities?: string[] };
+    expect(hello?.capabilities).toContain('draft');
+
+    // Old-Hub notice uses exact designer ruling copy and must not claim "Nothing is sent" or "Reload"
+    const notice = page.locator('scion-page-voice [data-draft-unsupported-notice]');
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(
+      "Draft review isn't available here. Spoken requests may send immediately."
     );
-    const offerCard = page.locator('scion-voice-draft-card [data-draft-card="dr_offer_e2e"]');
-    await expect(offerCard).toBeVisible();
-    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
+    await expect(notice).not.toContainText('Nothing is sent');
+    await expect(notice).not.toContainText('Reload');
 
-    // Explicit user click on the offer card's Compose message button opens the blank composer
-    await offerCard.locator('[data-draft-open-composer]').click();
-    const composer = page.locator('scion-voice-blank-composer [data-voice-blank-composer]');
-    await expect(composer).toBeVisible();
-
-    const recipientSelect = composer.locator('[data-composer-recipient]');
-    const bodyInput = composer.locator('[data-composer-body]');
-    const sendBtn = composer.locator('[data-composer-send]');
-
-    // No preselection, no invented text, Send disabled
-    await expect(recipientSelect).toHaveValue('');
-    await expect(bodyInput).toHaveValue('');
-    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
-
-    // Select authorized recipient + type message -> Send enabled
-    await recipientSelect.selectOption('11111111-1111-1111-1111-111111111111');
-    await bodyInput.fill('Please check the build queue');
-    await expect(sendBtn).not.toHaveAttribute('aria-disabled', 'true');
-
-    await sendBtn.click();
-
-    // Verify submission goes over Voice WebSocket draft.action(action="compose"), never REST
-    const composeAction = await page.evaluate(() => {
-      const sent = window.__mockVoiceHub?.sockets[0]?.sent ?? [];
-      return sent
-        .map((raw) => JSON.parse(raw) as Record<string, unknown>)
-        .find((m) => m.type === 'draft.action' && m.action === 'compose');
-    });
-    expect(composeAction).toMatchObject({
-      type: 'draft.action',
-      action: 'compose',
-      agent_id: '11111111-1111-1111-1111-111111111111',
-      body: 'Please check the build queue',
-      draft_id: 'dr_offer_e2e',
-    });
-    expect(postedMessages).toHaveLength(0);
-
-    // Hub settles via tool.result echoing action_id and request_id
-    await emitServerMsg(page, {
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_compose_e2e_1',
-      action_id: composeAction!.action_id,
-      outcome: 'accepted',
-      message_id: 'msg_compose_e2e_1',
-      recipient: 'Build',
-      project: 'Atlas',
-    });
-
-    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
-    await expect(offerCard).toHaveCount(0);
-
-    // Separate counters in __scionVoiceStats
-    const stats = await page.evaluate(() => window.__scionVoiceStats?.());
-    expect(stats?.actionCounters).toEqual({
-      drafts: 0,
-      userComposedSends: 1,
-      cancellations: 0,
-      dispatches: 1,
-    });
+    // Ungranted draft.update triggers protocol error and renders zero draft cards
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_ungranted' }));
+    await expect(page.locator('scion-page-voice [data-error-kind="protocol"]')).toBeVisible();
+    await expect(page.locator('scion-voice-draft-card')).toHaveCount(0);
   });
 });

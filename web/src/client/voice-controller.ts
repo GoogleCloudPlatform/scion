@@ -99,10 +99,7 @@ import {
   createInitialVoiceDraftMachineState,
   reduceVoiceDraftState,
   selectActionCounters,
-  type ComposedSendFailureCode,
-  type ComposedSendResult,
   type VoiceActionCounters,
-  type VoiceComposerState,
   type VoiceDraftEffect,
   type VoiceDraftEvent,
   type VoiceDraftMachineState,
@@ -142,12 +139,7 @@ export type {
 };
 
 export { PENDING_ACTION_TIMEOUT_MS };
-export type {
-  ComposedSendFailureCode,
-  ComposedSendResult,
-  VoiceActionCounters,
-  VoiceComposerState,
-};
+export type { VoiceActionCounters };
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -274,9 +266,7 @@ export interface VoiceControllerState {
   readonly draftGranted: boolean;
   /** Session-scoped draft cards (never restored across reconnect/reload). */
   readonly drafts: readonly VoiceDraftRecord[];
-  /** Authoritative blank-composer state from the pure draft reducer. */
-  readonly composer: VoiceComposerState;
-  /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
+  /** Separate counts for drafts, cancellations, and dispatches. */
   readonly actionCounters: VoiceActionCounters;
 }
 
@@ -403,7 +393,6 @@ export class VoiceController {
   private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private draftMachine: VoiceDraftMachineState = createInitialVoiceDraftMachineState();
   private nextActionCounter = 1;
-  private composeResolvers = new Map<string, (result: ComposedSendResult) => void>();
   private draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
@@ -611,7 +600,6 @@ export class VoiceController {
       longMessageWarning: this.longMessageWarning,
       draftGranted: this.wsClient.draftGranted,
       drafts: this.draftMachine.drafts,
-      composer: this.draftMachine.composer,
       actionCounters: this.getActionCounters(),
       error: this.error,
       replyCards: this.replyCards,
@@ -2293,44 +2281,7 @@ export class VoiceController {
         }
         break;
       }
-      case 'resolve_compose': {
-        const resolve = this.composeResolvers.get(effect.actionId);
-        if (resolve) {
-          this.composeResolvers.delete(effect.actionId);
-          resolve(effect.result);
-        }
-        break;
-      }
     }
-  }
-
-  /** Sends a draft.action("send") at most once per active draft revision. */
-  sendDraft(draftId: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.send',
-      draftId,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /** Submits an edited message body for an active draft, creating a new server revision. */
-  editDraft(draftId: string, body: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.edit',
-      draftId,
-      body,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
   }
 
   /**
@@ -2350,21 +2301,7 @@ export class VoiceController {
     return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
   }
 
-  /** Triggers read-only status reconciliation for a delivery_unconfirmed draft. */
-  checkDraftStatus(draftId: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.check_status',
-      draftId,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /** Dismisses a delivery_unconfirmed draft or content-free composer offer card. */
+  /** Dismisses a non-terminal draft card and clears any pending actions on it. */
   dismissDraft(draftId: string): void {
     this.dispatchDraftEvent({
       kind: 'user.dismiss',
@@ -2372,54 +2309,6 @@ export class VoiceController {
       actionId: this.nextActionId(),
       connected: this.connectionState === 'connected',
       draftGranted: this.wsClient.draftGranted,
-    });
-  }
-
-  /** Explicitly opens the blank composer (never called automatically). */
-  openComposer(offerDraftId = ''): void {
-    this.dispatchDraftEvent({
-      kind: 'user.composer_open',
-      offerDraftId,
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-  }
-
-  /** Cancels or stops waiting on the blank composer truthfully. */
-  cancelComposer(): void {
-    this.dispatchDraftEvent({ kind: 'user.composer_cancel' });
-  }
-
-  /**
-   * Submits a user-initiated blank-composer message over the Voice session via
-   * draft.action(action="compose") so the Hub enforces live authorization, rate
-   * limits, guardedSend (origin ui_gesture), and separate user-composed counts.
-   */
-  async submitComposedMessage(params: {
-    agentId: string;
-    body: string;
-    recipientLabel: string;
-    projectLabel?: string;
-    offerDraftId?: string;
-  }): Promise<ComposedSendResult> {
-    if (this.connectionState !== 'connected') {
-      await this.connect();
-    }
-    const actionId = this.nextActionId();
-    return new Promise<ComposedSendResult>((resolve) => {
-      this.composeResolvers.set(actionId, resolve);
-      this.dispatchDraftEvent({
-        kind: 'user.composer_submit',
-        actionId,
-        agentId: params.agentId,
-        body: params.body,
-        recipientLabel: params.recipientLabel,
-        ...(params.projectLabel ? { projectLabel: params.projectLabel } : {}),
-        ...(params.offerDraftId ? { offerDraftId: params.offerDraftId } : {}),
-        nowMs: Date.now(),
-        connected: this.connectionState === 'connected',
-        draftGranted: this.wsClient.draftGranted,
-      });
     });
   }
 
@@ -2467,7 +2356,6 @@ export class VoiceController {
       this.cardPlayStates = {};
       this.cardPlayAnnouncement = null;
       this.dispatchDraftEvent({ kind: 'session.teardown' });
-      this.composeResolvers.clear();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;

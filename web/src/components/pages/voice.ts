@@ -65,10 +65,6 @@ import {
   voiceDebugTranscriptEnabled,
 } from '../../utils/feature-flags.js';
 import type { DraftActionDetail } from '../shared/voice-draft-card.js';
-import type {
-  BlankComposerSubmitParams,
-  ScionVoiceBlankComposer,
-} from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
@@ -151,17 +147,8 @@ export class ScionPageVoice extends LitElement {
     },
     draftGranted: false,
     drafts: [],
-    composer: {
-      phase: 'closed',
-      offerDraftId: '',
-      activeActionId: null,
-      agentId: null,
-      recipientLabel: null,
-      lastNotice: null,
-    },
     actionCounters: {
       drafts: 0,
-      userComposedSends: 0,
       cancellations: 0,
       dispatches: 0,
     },
@@ -199,18 +186,7 @@ export class ScionPageVoice extends LitElement {
   @state()
   private draftCardLoaded = false;
 
-  @state()
-  private composerOpen = false;
-
-  @state()
-  private composerOfferDraftId = '';
-
-  @state()
-  private composerLoaded = false;
-
   private draftCardLoadPromise: Promise<void> | null = null;
-  private composerLoadPromise: Promise<void> | null = null;
-
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -981,7 +957,7 @@ export class ScionPageVoice extends LitElement {
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
       this.updateAnnouncement(next);
-      if (next.drafts.length > 0 && !this.draftCardLoaded) {
+      if ((next.drafts?.length ?? 0) > 0 && !this.draftCardLoaded) {
         void this.ensureDraftCardLoaded();
       }
       for (const card of next.replyCards) {
@@ -1779,61 +1755,6 @@ export class ScionPageVoice extends LitElement {
     return this.draftCardLoadPromise;
   }
 
-  private ensureComposerLoaded(): Promise<void> {
-    if (this.composerLoaded) return Promise.resolve();
-    if (!this.composerLoadPromise) {
-      this.composerLoadPromise = import('../shared/voice-blank-composer.js').then(() => {
-        this.composerLoaded = true;
-      });
-    }
-    return this.composerLoadPromise;
-  }
-
-  /** Opens the blank message composer ONLY on explicit user action. */
-  private openBlankComposer(offerDraftId = ''): void {
-    this.activeController().openComposer(offerDraftId);
-    this.composerOfferDraftId = offerDraftId;
-    this.composerOpen = true;
-    void this.ensureComposerLoaded().then(() => {
-      void this.updateComplete.then(() => {
-        const composer = this.shadowRoot?.querySelector<ScionVoiceBlankComposer>(
-          'scion-voice-blank-composer'
-        );
-        composer?.focusRecipientPicker();
-      });
-    });
-  }
-
-  private readonly handleOpenComposer = (): void => {
-    if (this.voiceState.connectionState === 'connected' && !this.voiceState.draftGranted) {
-      return;
-    }
-    this.openBlankComposer('');
-  };
-
-  private readonly handleComposerSubmit = (
-    params: BlankComposerSubmitParams
-  ): ReturnType<VoiceController['submitComposedMessage']> => {
-    return this.activeController().submitComposedMessage(params);
-  };
-
-  private readonly handleComposerSent = (): void => {
-    this.composerOpen = false;
-    this.composerOfferDraftId = '';
-    void this.updateComplete.then(() => {
-      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
-    });
-  };
-
-  private readonly handleComposerCancel = (): void => {
-    this.activeController().cancelComposer();
-    this.composerOpen = false;
-    this.composerOfferDraftId = '';
-    void this.updateComplete.then(() => {
-      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
-    });
-  };
-
   private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
     const ctrl = this.activeController();
     return html`
@@ -1842,25 +1763,16 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <scion-voice-draft-card
                 .draft=${item.draft}
-                @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.sendDraft(e.detail.draftId);
-                }}
-                @voice-draft-edit=${(e: CustomEvent<DraftActionDetail>): void => {
-                  if (e.detail.body !== undefined) {
-                    ctrl.editDraft(e.detail.draftId, e.detail.body);
-                  }
-                }}
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);
                 }}
-                @voice-draft-open-composer=${(e: CustomEvent<DraftActionDetail>): void => {
-                  this.openBlankComposer(e.detail.draftId);
-                }}
-                @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.checkDraftStatus(e.detail.draftId);
-                }}
                 @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.dismissDraft(e.detail.draftId);
+                  void this.updateComplete.then(() => {
+                    this.shadowRoot
+                      ?.querySelector<HTMLElement>('[data-voice-feed-heading]')
+                      ?.focus();
+                  });
                 }}
               ></scion-voice-draft-card>
             `
@@ -2294,17 +2206,6 @@ export class ScionPageVoice extends LitElement {
               ></sl-icon>
               ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
             </button>
-            <button
-              type="button"
-              class="secondary-button"
-              data-voice-compose-btn
-              ?disabled=${connectionState === 'connected' && !this.voiceState.draftGranted}
-              aria-expanded=${this.composerOpen ? 'true' : 'false'}
-              @click=${this.handleOpenComposer}
-            >
-              <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
-              Compose message
-            </button>
           </div>
 
           <p class="hint-text">
@@ -2314,15 +2215,7 @@ export class ScionPageVoice extends LitElement {
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">
-                  Voice can't send messages from this session. Nothing is sent. Ask your
-                  administrator to update Scion.
-                </p>
-              `
-            : nothing}
-          ${this.voiceState.composer.lastNotice && !this.composerOpen
-            ? html`
-                <p class="hint-text" data-composer-stopped-notice role="status">
-                  ${this.voiceState.composer.lastNotice}
+                  Draft review isn't available here. Spoken requests may send immediately.
                 </p>
               `
             : nothing}
@@ -2394,18 +2287,6 @@ export class ScionPageVoice extends LitElement {
             : nothing}
         </section>
 
-        ${this.composerOpen
-          ? this.composerLoaded
-            ? html`
-                <scion-voice-blank-composer
-                  .submitMessage=${this.handleComposerSubmit}
-                  .offerDraftId=${this.composerOfferDraftId}
-                  @voice-composer-sent=${this.handleComposerSent}
-                  @voice-composer-cancel=${this.handleComposerCancel}
-                ></scion-voice-blank-composer>
-              `
-            : html`<p class="empty-note" role="status">Loading composer…</p>`
-          : nothing}
         ${error
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
@@ -2460,7 +2341,7 @@ export class ScionPageVoice extends LitElement {
         </div>
 
         <section class="voice-card" aria-label="Interaction feed">
-          <h2 class="section-heading" tabindex="-1" data-feed-heading>
+          <h2 class="section-heading" tabindex="-1" data-feed-heading data-voice-feed-heading>
             Interaction Feed
             <span class="section-note">Dispatches, live captions, and correlated replies</span>
           </h2>

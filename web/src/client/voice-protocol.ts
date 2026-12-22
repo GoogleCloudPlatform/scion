@@ -404,6 +404,9 @@ export type DraftState =
 
 export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
 
+/** Subset of draft actions the narrowed read-only client is permitted to emit. */
+export type ClientDraftActionKind = 'cancel' | 'dismiss';
+
 export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
 
 export type DraftCancelReason = 'user' | 'superseded' | 'withdrawn';
@@ -426,13 +429,11 @@ export interface DraftActionMessage {
   v: 1;
   type: 'draft.action';
   epoch: number;
-  draft_id?: string;
-  revision?: number;
+  draft_id: string;
+  revision: number;
   token?: string;
   action_id: string;
-  action: DraftActionKind;
-  agent_id?: string;
-  body?: string;
+  action: ClientDraftActionKind;
 }
 
 export interface InputStartMessage {
@@ -985,34 +986,8 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.epoch < 1 || !msg.action_id) {
         throw new Error('Invalid draft.action parameters');
       }
-      if (!VALID_DRAFT_ACTIONS.has(msg.action)) {
-        throw new Error(`Invalid draft.action kind: ${String(msg.action)}`);
-      }
-      if (msg.action === 'compose') {
-        const agentId = typeof msg.agent_id === 'string' ? msg.agent_id.trim() : '';
-        const trimmed = typeof msg.body === 'string' ? msg.body.trim() : '';
-        if (!agentId) {
-          throw new Error('draft.action compose requires non-empty agent_id');
-        }
-        if (!trimmed) {
-          throw new Error('draft.action compose requires non-empty body');
-        }
-        if (utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES) {
-          throw new Error(
-            `draft.action compose body exceeds max ${MAX_DRAFT_BODY_BYTES} UTF-8 bytes`
-          );
-        }
-        const out: DraftActionMessage = {
-          v: VOICE_PROTOCOL_VERSION,
-          type: 'draft.action',
-          epoch: msg.epoch,
-          action_id: trimId(msg.action_id),
-          action: 'compose',
-          agent_id: trimId(agentId),
-          body: trimmed,
-        };
-        if (msg.draft_id) out.draft_id = trimId(msg.draft_id);
-        return JSON.stringify(out);
+      if (!CLIENT_EMITTABLE_DRAFT_ACTIONS.has(msg.action)) {
+        throw new Error(`Unsupported client draft.action kind: ${String(msg.action)}`);
       }
       if (
         !msg.draft_id ||
@@ -1022,10 +997,8 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       ) {
         throw new Error('Invalid draft.action parameters');
       }
-      const requiresToken =
-        msg.action === 'send' || msg.action === 'edit' || msg.action === 'cancel';
-      if (requiresToken && !msg.token) {
-        throw new Error(`draft.action ${msg.action} requires non-empty token`);
+      if (msg.action === 'cancel' && !msg.token) {
+        throw new Error('draft.action cancel requires non-empty token');
       }
       const out: DraftActionMessage = {
         v: VOICE_PROTOCOL_VERSION,
@@ -1037,16 +1010,6 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         action_id: trimId(msg.action_id),
         action: msg.action,
       };
-      if (msg.action === 'edit') {
-        const trimmed = typeof msg.body === 'string' ? msg.body.trim() : '';
-        if (!trimmed) {
-          throw new Error('draft.action edit requires non-empty body');
-        }
-        if (utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES) {
-          throw new Error(`draft.action edit body exceeds max ${MAX_DRAFT_BODY_BYTES} UTF-8 bytes`);
-        }
-        out.body = trimmed;
-      }
       return JSON.stringify(out);
     }
     case 'activity.update': {
@@ -1109,6 +1072,8 @@ const VALID_DRAFT_ACTIONS = new Set<string>([
   'dismiss',
   'compose',
 ]);
+
+const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>(['cancel', 'dismiss']);
 
 const VALID_DRAFT_FAILURE_CODES = new Set<string>([
   'unavailable',

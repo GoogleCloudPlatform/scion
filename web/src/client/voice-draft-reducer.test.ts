@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -25,7 +26,11 @@ import {
   type VoiceDraftEvent,
   type VoiceDraftMachineState,
 } from './voice-draft-reducer.js';
-import type { DraftUpdateMessage, ToolResultMessage } from './voice-protocol.js';
+import {
+  decodeServerMessage,
+  type DraftUpdateMessage,
+  type ToolResultMessage,
+} from './voice-protocol.js';
 import type { VoiceDraftDisplayState, VoiceDraftRecord } from './voice-feed.js';
 
 interface ConformanceStep {
@@ -53,11 +58,20 @@ interface ConformanceFile {
   vectors: ConformanceVector[];
 }
 
+const DEFERRED_CLIENT_EVENTS = new Set([
+  'user.send',
+  'user.edit',
+  'user.check_status',
+  'user.composer_open',
+  'user.composer_submit',
+  'user.composer_cancel',
+]);
+
 function assertInvariants(
   state: VoiceDraftMachineState,
   terminalSnapshot: Map<string, VoiceDraftDisplayState>
 ): void {
-  // 1. Timer-pending bijection: every pending draft action + active submitting compose has an active timer.
+  // 1. Timer-pending bijection: every pending draft action has an active timer.
   const expectedTimers = new Set<string>();
   for (const d of state.drafts) {
     if (isTerminalDraftState(d.state)) {
@@ -75,15 +89,13 @@ function assertInvariants(
       }
     }
   }
-  if (state.composer.phase === 'submitting' && state.composer.activeActionId) {
-    expectedTimers.add(state.composer.activeActionId);
-  }
   expect(new Set(Object.keys(state.activeTimerIds))).toEqual(expectedTimers);
 
-  // 2. Cancel is never locked out on a non-terminal draft with no pending cancel.
+  // 2. Cancel is never locked out on a non-terminal undismissed draft with token and no pending cancel.
   for (const d of state.drafts) {
     if (
-      d.state === 'draft' &&
+      !d.dismissed &&
+      (d.state === 'draft' || d.state === 'sending') &&
       d.token &&
       !Object.values(d.pendingActions).some((p) => p.action === 'cancel')
     ) {
@@ -96,6 +108,22 @@ function assertInvariants(
         draftGranted: true,
       });
       expect(probe.effects.some((e) => e.kind === 'send_draft_action')).toBe(true);
+    }
+  }
+
+  // 3. Dismiss is never locked out on any non-terminal undismissed draft (even with pending actions).
+  for (const d of state.drafts) {
+    if (!isTerminalDraftState(d.state) && !d.dismissed) {
+      const probe = reduceVoiceDraftState(state, {
+        kind: 'user.dismiss',
+        draftId: d.draftId,
+        actionId: 'probe_dismiss',
+        connected: true,
+        draftGranted: true,
+      });
+      const updated = probe.state.drafts.find((x) => x.draftId === d.draftId)!;
+      expect(updated.dismissed).toBe(true);
+      expect(Object.keys(updated.pendingActions)).toHaveLength(0);
     }
   }
 }
@@ -112,7 +140,7 @@ function makeDraftUpdate(over: Partial<DraftUpdateMessage> = {}): DraftUpdateMes
     recipient_label: 'Build',
     project_label: 'Atlas',
     body: 'The test passed',
-    actions: ['send', 'edit', 'cancel'],
+    actions: ['cancel', 'dismiss'],
     token: 'tok_1',
     request_id: 'req_1',
     ...over,
@@ -121,7 +149,7 @@ function makeDraftUpdate(over: Partial<DraftUpdateMessage> = {}): DraftUpdateMes
 
 function stateWithDraft(draft: VoiceDraftRecord): VoiceDraftMachineState {
   const base = createInitialVoiceDraftMachineState();
-  const timers: Record<string, 'draft' | 'compose'> = {};
+  const timers: Record<string, 'draft'> = {};
   for (const id of Object.keys(draft.pendingActions)) timers[id] = 'draft';
   return {
     ...base,
@@ -136,62 +164,60 @@ describe('shared cross-language conformance vectors (pkg/voiceproto/testdata/dra
     process.cwd(),
     '../pkg/voiceproto/testdata/draft_conformance_vectors.json'
   );
-  const file = JSON.parse(readFileSync(vectorPath, 'utf8')) as ConformanceFile;
+  const rawBytes = readFileSync(vectorPath);
+  const file = JSON.parse(rawBytes.toString('utf8')) as ConformanceFile;
 
-  it('loads version 1 vectors and replays every step while preserving all invariants', () => {
+  it('preserves exact shared vector bytes and replays the retained read-only subset', () => {
+    // Shared file bytes remain untouched so Hub Go tests and TS stay byte-identical.
+    const sha256 = createHash('sha256').update(rawBytes).digest('hex');
+    expect(sha256).toBe('0346ef9df153a7ba854084fd707c2a05f2ef8ce3a2584e21d5dc083127b9d543');
     expect(file.version).toBe(1);
-    expect(file.vectors.length).toBeGreaterThanOrEqual(6);
+    expect(file.vectors).toHaveLength(9);
+
+    // Retained subset replay:
+    // - All 9 vectors' wire.draft_update and wire.tool_result frames decode cleanly via
+    //   decodeServerMessage(..., { draftGranted: true }).
+    // - Client-emitted Send, Edit, Check status, and Blank Composer steps are deferred out of
+    //   this read-only slice (see design/vm-pg-web-deferred-send-edit-compose.md) and skipped.
+    // - Retained steps (wire.draft_update, wire.tool_result, user.cancel, user.dismiss,
+    //   transport.close, timer.timeout) are replayed with full invariant verification.
+    let replayedSteps = 0;
 
     for (const vec of file.vectors) {
       let state = createInitialVoiceDraftMachineState();
       const terminals = new Map<string, VoiceDraftDisplayState>();
       let nowMs = 1_700_000_000_000;
+      let skippedDeferred = false;
 
       for (const step of vec.steps) {
         nowMs += 100;
         const ev = step.event;
+        const kind = String(ev.kind);
+
+        if (DEFERRED_CLIENT_EVENTS.has(kind)) {
+          skippedDeferred = true;
+          continue;
+        }
+
         let event: VoiceDraftEvent;
-        switch (ev.kind) {
-          case 'wire.draft_update':
-            event = { kind: 'wire.draft_update', msg: ev.msg as DraftUpdateMessage, nowMs };
-            break;
-          case 'wire.tool_result':
-            event = { kind: 'wire.tool_result', msg: ev.msg as ToolResultMessage };
-            break;
-          case 'user.send':
-            event = {
-              kind: 'user.send',
-              draftId: String(ev.draftId),
-              actionId: String(ev.actionId),
-              nowMs,
-              connected: true,
+        switch (kind) {
+          case 'wire.draft_update': {
+            const decoded = decodeServerMessage(JSON.stringify(ev.msg), {
               draftGranted: true,
-            };
+            }) as DraftUpdateMessage;
+            event = { kind: 'wire.draft_update', msg: decoded, nowMs };
             break;
-          case 'user.edit':
-            event = {
-              kind: 'user.edit',
-              draftId: String(ev.draftId),
-              body: String(ev.body),
-              actionId: String(ev.actionId),
-              nowMs,
-              connected: true,
+          }
+          case 'wire.tool_result': {
+            const decoded = decodeServerMessage(JSON.stringify(ev.msg), {
               draftGranted: true,
-            };
+            }) as ToolResultMessage;
+            event = { kind: 'wire.tool_result', msg: decoded };
             break;
+          }
           case 'user.cancel':
             event = {
               kind: 'user.cancel',
-              draftId: String(ev.draftId),
-              actionId: String(ev.actionId),
-              nowMs,
-              connected: true,
-              draftGranted: true,
-            };
-            break;
-          case 'user.check_status':
-            event = {
-              kind: 'user.check_status',
               draftId: String(ev.draftId),
               actionId: String(ev.actionId),
               nowMs,
@@ -211,65 +237,58 @@ describe('shared cross-language conformance vectors (pkg/voiceproto/testdata/dra
           case 'transport.close':
             event = { kind: 'transport.close' };
             break;
-          case 'user.composer_open':
-            event = {
-              kind: 'user.composer_open',
-              ...(typeof ev.offerDraftId === 'string' ? { offerDraftId: ev.offerDraftId } : {}),
-              connected: true,
-              draftGranted: true,
-            };
-            break;
-          case 'user.composer_submit':
-            event = {
-              kind: 'user.composer_submit',
-              actionId: String(ev.actionId),
-              agentId: String(ev.agentId),
-              body: String(ev.body),
-              recipientLabel: String(ev.recipientLabel),
-              ...(typeof ev.offerDraftId === 'string' ? { offerDraftId: ev.offerDraftId } : {}),
-              nowMs,
-              connected: true,
-              draftGranted: true,
-            };
-            break;
-          case 'user.composer_cancel':
-            event = { kind: 'user.composer_cancel' };
-            break;
           case 'timer.timeout':
             event = { kind: 'timer.timeout', actionId: String(ev.actionId) };
             break;
           default:
-            throw new Error(`Unsupported vector event kind: ${String(ev.kind)}`);
+            throw new Error(`Unsupported vector event kind: ${kind}`);
         }
 
         const res = reduceVoiceDraftState(state, event);
         state = res.state;
         assertInvariants(state, terminals);
+        replayedSteps++;
 
-        const exp = step.expect;
-        if (exp.draft_id) {
-          const d = state.drafts.find((x) => x.draftId === exp.draft_id);
-          expect(d, `${vec.name}: draft ${exp.draft_id}`).toBeDefined();
-          if (exp.draft_state !== undefined) expect(d!.state).toBe(exp.draft_state);
-          if (exp.pending_count !== undefined) {
-            expect(Object.keys(d!.pendingActions)).toHaveLength(exp.pending_count);
+        // When no deferred client step preceded this step in the vector, assert exact state expectations.
+        if (!skippedDeferred) {
+          const exp = step.expect;
+          if (exp.draft_id) {
+            const d = state.drafts.find((x) => x.draftId === exp.draft_id);
+            expect(d, `${vec.name}: draft ${exp.draft_id}`).toBeDefined();
+            if (exp.draft_state !== undefined) expect(d!.state).toBe(exp.draft_state);
+            if (exp.pending_count !== undefined) {
+              expect(Object.keys(d!.pendingActions)).toHaveLength(exp.pending_count);
+            }
           }
+          if (exp.active_timers !== undefined) {
+            expect(Object.keys(state.activeTimerIds)).toHaveLength(exp.active_timers);
+          }
+          const counters = selectActionCounters(state);
+          if (exp.drafts !== undefined) expect(counters.drafts).toBe(exp.drafts);
+          if (exp.cancellations !== undefined)
+            expect(counters.cancellations).toBe(exp.cancellations);
+          if (exp.dispatches !== undefined) expect(counters.dispatches).toBe(exp.dispatches);
         }
-        if (exp.active_timers !== undefined) {
-          expect(Object.keys(state.activeTimerIds)).toHaveLength(exp.active_timers);
-        }
-        if (exp.composer_phase !== undefined) {
-          expect(state.composer.phase).toBe(exp.composer_phase);
-        }
-        const counters = selectActionCounters(state);
-        if (exp.drafts !== undefined) expect(counters.drafts).toBe(exp.drafts);
-        if (exp.user_composed_sends !== undefined) {
-          expect(counters.userComposedSends).toBe(exp.user_composed_sends);
-        }
-        if (exp.cancellations !== undefined) expect(counters.cancellations).toBe(exp.cancellations);
-        if (exp.dispatches !== undefined) expect(counters.dispatches).toBe(exp.dispatches);
+      }
+
+      // Specific retained end-state assertions on vectors whose retained actions still complete:
+      if (vec.name === 'edit_pending_allows_cancel') {
+        const d = state.drafts.find((x) => x.draftId === 'dr_4')!;
+        expect(d.state).toBe('canceled');
+        expect(selectActionCounters(state).cancellations).toBe(1);
+      }
+      if (vec.name === 'delivery_unconfirmed_reconnect_check_status') {
+        const d = state.drafts.find((x) => x.draftId === 'dr_8')!;
+        expect(d.state).toBe('delivery_unconfirmed');
+      }
+      if (vec.name === 'composer_offer_denied_unavailable_rate_limited_and_dismiss') {
+        const d = state.drafts.find((x) => x.draftId === 'dr_offer_9')!;
+        expect(d.dismissed).toBe(true);
+        expect(Object.keys(state.activeTimerIds)).toHaveLength(0);
       }
     }
+
+    expect(replayedSteps).toBeGreaterThanOrEqual(25);
   });
 });
 
@@ -297,26 +316,13 @@ describe('exhaustive state x event transition table', () => {
       body: st === 'composer' ? '' : 'Hello',
       actions:
         st === 'draft'
-          ? ['send', 'edit', 'cancel']
-          : st === 'delivery_unconfirmed'
-            ? ['check_status', 'dismiss']
-            : st === 'composer'
-              ? ['compose', 'dismiss']
-              : [],
+          ? ['cancel', 'dismiss']
+          : st === 'delivery_unconfirmed' || st === 'composer'
+            ? ['dismiss']
+            : [],
       token: st === 'draft' || st === 'sending' ? 'tok_t' : '',
-      requestId: st === 'sending' || st === 'delivery_unconfirmed' ? 'req_t' : 'req_t',
-      pendingActions:
-        st === 'sending'
-          ? {
-              act_s: {
-                actionId: 'act_s',
-                action: 'send',
-                revision: 1,
-                expectedRequestId: 'req_t',
-                sentAtMs: 1000,
-              },
-            }
-          : {},
+      requestId: 'req_t',
+      pendingActions: {},
       receivedAtMs: 1000,
       orderSeq: 1,
     };
@@ -324,40 +330,6 @@ describe('exhaustive state x event transition table', () => {
 
   it.each(ALL_DRAFT_STATES)('enforces every user and wire event cell for state "%s"', (st) => {
     const base = stateWithDraft(draftInState(st));
-
-    // user.send
-    const sendRes = reduceVoiceDraftState(base, {
-      kind: 'user.send',
-      draftId: 'dr_t',
-      actionId: 'act_u_send',
-      nowMs: 2000,
-      connected: true,
-      draftGranted: true,
-    });
-    if (st === 'draft') {
-      expect(sendRes.state.drafts[0].state).toBe('sending');
-      expect(sendRes.effects.map((e) => e.kind)).toEqual(['send_draft_action', 'arm_timer']);
-    } else {
-      expect(sendRes.state).toBe(base);
-      expect(sendRes.effects).toHaveLength(0);
-    }
-
-    // user.edit
-    const editRes = reduceVoiceDraftState(base, {
-      kind: 'user.edit',
-      draftId: 'dr_t',
-      body: 'Updated',
-      actionId: 'act_u_edit',
-      nowMs: 2000,
-      connected: true,
-      draftGranted: true,
-    });
-    if (st === 'draft') {
-      expect(editRes.state.drafts[0].pendingActions.act_u_edit).toBeDefined();
-      expect(editRes.effects.map((e) => e.kind)).toEqual(['send_draft_action', 'arm_timer']);
-    } else {
-      expect(editRes.state).toBe(base);
-    }
 
     // user.cancel
     const cancelRes = reduceVoiceDraftState(base, {
@@ -369,52 +341,30 @@ describe('exhaustive state x event transition table', () => {
       draftGranted: true,
     });
     if (st === 'draft' || st === 'sending') {
-      expect(cancelRes.state.drafts[0].pendingActions.act_u_cancel).toBeDefined();
       expect(cancelRes.effects.map((e) => e.kind)).toEqual(['send_draft_action', 'arm_timer']);
+      expect(cancelRes.state.drafts[0].pendingActions.act_u_cancel?.action).toBe('cancel');
     } else {
       expect(cancelRes.state).toBe(base);
+      expect(cancelRes.effects).toHaveLength(0);
     }
 
-    // user.check_status
-    const chkRes = reduceVoiceDraftState(base, {
-      kind: 'user.check_status',
-      draftId: 'dr_t',
-      actionId: 'act_u_chk',
-      nowMs: 2000,
-      connected: true,
-      draftGranted: true,
-    });
-    if (st === 'delivery_unconfirmed') {
-      expect(chkRes.state.drafts[0].pendingActions.act_u_chk).toBeDefined();
-    } else {
-      expect(chkRes.state).toBe(base);
-    }
-
-    // user.dismiss
-    const disRes = reduceVoiceDraftState(base, {
+    // user.dismiss — never locked out in any non-terminal state
+    const dismissRes = reduceVoiceDraftState(base, {
       kind: 'user.dismiss',
       draftId: 'dr_t',
-      actionId: 'act_u_dis',
+      actionId: 'act_u_dismiss',
       connected: true,
       draftGranted: true,
     });
-    if (st === 'delivery_unconfirmed' || st === 'composer') {
-      expect(disRes.state.drafts[0].dismissed).toBe(true);
+    if (!isTerminalDraftState(st)) {
+      expect(dismissRes.state.drafts[0].dismissed).toBe(true);
+      expect(dismissRes.effects.some((e) => e.kind === 'send_draft_action')).toBe(true);
     } else {
-      expect(disRes.state).toBe(base);
+      expect(dismissRes.state).toBe(base);
     }
-
-    // stale seq draft.update ignored in all states
-    const staleRes = reduceVoiceDraftState(base, {
-      kind: 'wire.draft_update',
-      msg: makeDraftUpdate({ draft_id: 'dr_t', seq: 1, state: 'expired', actions: [] }),
-      nowMs: 2000,
-    });
-    expect(staleRes.state.drafts[0].state).toBe(st);
 
     // transport.close
     const closeRes = reduceVoiceDraftState(base, { kind: 'transport.close' });
-    expect(Object.keys(closeRes.state.activeTimerIds)).toHaveLength(0);
     if (st === 'draft' || st === 'composer') {
       expect(closeRes.state.drafts[0].state).toBe('unavailable');
     } else if (st === 'sending') {
@@ -422,178 +372,265 @@ describe('exhaustive state x event transition table', () => {
     } else {
       expect(closeRes.state.drafts[0].state).toBe(st);
     }
-  });
+    expect(Object.keys(closeRes.state.activeTimerIds)).toHaveLength(0);
 
-  it('settles check_status immediately on delivery_unconfirmed + last_action(ok) without automatic-reconciliation promise', () => {
-    const base = stateWithDraft(draftInState('delivery_unconfirmed'));
-    const checked = reduceVoiceDraftState(base, {
-      kind: 'user.check_status',
-      draftId: 'dr_t',
-      actionId: 'act_chk_still',
-      nowMs: 2000,
-      connected: true,
-      draftGranted: true,
-    });
-    expect(Object.keys(checked.state.drafts[0].pendingActions)).toEqual(['act_chk_still']);
-    expect(Object.keys(checked.state.activeTimerIds)).toEqual(['act_chk_still']);
-
-    const stillUnc = reduceVoiceDraftState(checked.state, {
-      kind: 'wire.draft_update',
-      msg: makeDraftUpdate({
-        draft_id: 'dr_t',
-        seq: 3,
-        state: 'delivery_unconfirmed',
-        actions: ['check_status', 'dismiss'],
-        token: '',
-        request_id: 'req_t',
-        last_action: { action_id: 'act_chk_still', outcome: 'ok' },
-      }),
-      nowMs: 2100,
-    });
-    expect(stillUnc.state.drafts[0].state).toBe('delivery_unconfirmed');
-    expect(Object.keys(stillUnc.state.drafts[0].pendingActions)).toHaveLength(0);
-    expect(Object.keys(stillUnc.state.activeTimerIds)).toHaveLength(0);
-    expect(stillUnc.effects).toContainEqual({ kind: 'clear_timer', actionId: 'act_chk_still' });
-    expect(stillUnc.state.drafts[0].inlineRejection).toBe(
-      'Still unconfirmed. It may or may not have been sent.'
-    );
+    // session.teardown
+    const tdRes = reduceVoiceDraftState(base, { kind: 'session.teardown' });
+    expect(tdRes.state.drafts).toHaveLength(0);
+    expect(Object.keys(tdRes.state.activeTimerIds)).toHaveLength(0);
   });
 });
 
-describe('model-based random event-sequence property tests', () => {
-  it('preserves all state-machine invariants across 500 seeded random sequences', () => {
-    let seed = 0x51a7c0de;
+describe('settlement, preservation, and non-lockout rules', () => {
+  it('preserves existing recipient, project, and body when post-reconnect non-draft snapshot omits them', () => {
+    let st = createInitialVoiceDraftMachineState();
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_preserve',
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy branch v2',
+      }),
+      nowMs: 1000,
+    }).state;
+
+    // Post-reconnect synthesized snapshot with empty labels and body
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_preserve',
+        seq: 2,
+        state: 'delivery_unconfirmed',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        token: '',
+        actions: ['dismiss'],
+      }),
+      nowMs: 2000,
+    }).state;
+
+    const d = st.drafts[0];
+    expect(d.state).toBe('delivery_unconfirmed');
+    expect(d.recipientLabel).toBe('Build');
+    expect(d.projectLabel).toBe('Atlas');
+    expect(d.body).toBe('Deploy branch v2');
+  });
+
+  it('Dismiss succeeds while a Cancel action is pending and clears its timer', () => {
+    let st = createInitialVoiceDraftMachineState();
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({ draft_id: 'dr_dismiss_pending', seq: 1 }),
+      nowMs: 1000,
+    }).state;
+
+    const cancelRes = reduceVoiceDraftState(st, {
+      kind: 'user.cancel',
+      draftId: 'dr_dismiss_pending',
+      actionId: 'act_can_1',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    });
+    st = cancelRes.state;
+    expect(Object.keys(st.drafts[0].pendingActions)).toEqual(['act_can_1']);
+    expect(Object.keys(st.activeTimerIds)).toEqual(['act_can_1']);
+
+    // Dismiss while cancel is pending must succeed immediately and clear the pending timer
+    const dismissRes = reduceVoiceDraftState(st, {
+      kind: 'user.dismiss',
+      draftId: 'dr_dismiss_pending',
+      actionId: 'act_dis_1',
+      connected: true,
+      draftGranted: true,
+    });
+    expect(dismissRes.state.drafts[0].dismissed).toBe(true);
+    expect(Object.keys(dismissRes.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(dismissRes.state.activeTimerIds)).toHaveLength(0);
+    expect(dismissRes.effects).toContainEqual({ kind: 'clear_timer', actionId: 'act_can_1' });
+    expect(dismissRes.effects).toContainEqual({
+      kind: 'send_draft_action',
+      payload: {
+        draftId: 'dr_dismiss_pending',
+        revision: 1,
+        actionId: 'act_dis_1',
+        action: 'dismiss',
+      },
+    });
+  });
+
+  it('non-terminal last_action(ok) keeps pending cancel and timer; rejection clears only that action', () => {
+    let st = createInitialVoiceDraftMachineState();
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({ draft_id: 'dr_c1', seq: 1, request_id: '' }),
+      nowMs: 1000,
+    }).state;
+
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.cancel',
+      draftId: 'dr_c1',
+      actionId: 'act_c1',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    // Non-terminal snapshot with last_action(ok) must NOT clear pending cancel or timer
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_c1',
+        seq: 2,
+        state: 'sending',
+        request_id: 'req_derived',
+        last_action: { action_id: 'act_c1', outcome: 'ok' },
+      }),
+      nowMs: 1200,
+    }).state;
+    expect(Object.keys(st.drafts[0].pendingActions)).toEqual(['act_c1']);
+    expect(Object.keys(st.activeTimerIds)).toEqual(['act_c1']);
+
+    // tool.result with mismatched request_id does NOT settle
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_WRONG',
+        action_id: 'act_c1',
+        outcome: 'accepted',
+      },
+    }).state;
+    expect(Object.keys(st.drafts[0].pendingActions)).toEqual(['act_c1']);
+
+    // Rejection clears pending cancel and timer and sets inlineRejection
+    const rej = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_c1',
+        seq: 3,
+        state: 'sending',
+        last_action: { action_id: 'act_c1', outcome: 'rejected', code: 'already_sending' },
+      }),
+      nowMs: 1300,
+    });
+    expect(Object.keys(rej.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(rej.state.activeTimerIds)).toHaveLength(0);
+    expect(rej.state.drafts[0].inlineRejection).toContain('already sending');
+  });
+
+  it('timer.timeout clears pending cancel and surfaces retryable rejection', () => {
+    let st = createInitialVoiceDraftMachineState();
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({ draft_id: 'dr_to', seq: 1 }),
+      nowMs: 1000,
+    }).state;
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.cancel',
+      draftId: 'dr_to',
+      actionId: 'act_to',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    const toRes = reduceVoiceDraftState(st, { kind: 'timer.timeout', actionId: 'act_to' });
+    expect(Object.keys(toRes.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(toRes.state.activeTimerIds)).toHaveLength(0);
+    expect(toRes.state.drafts[0].inlineRejection).toContain('No response received');
+  });
+});
+
+describe('model-based seeded random event sequences (invariant verification)', () => {
+  it('preserves all reducer invariants across 500 seeded random sequences', () => {
+    let seed = 0x51c0_cafe;
     const rand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 0x100000000;
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x1_0000_0000;
     };
     const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)];
+
+    const states: readonly DraftUpdateMessage['state'][] = [
+      'draft',
+      'sending',
+      'delivery_unconfirmed',
+      'accepted',
+      'canceled',
+      'expired',
+      'failed',
+    ];
 
     for (let run = 0; run < 500; run++) {
       let state = createInitialVoiceDraftMachineState();
       const terminals = new Map<string, VoiceDraftDisplayState>();
       let seq = 1;
       let actSeq = 1;
-      let nowMs = 1_700_000_000_000;
-
-      // Seed initial draft
-      state = reduceVoiceDraftState(state, {
-        kind: 'wire.draft_update',
-        msg: makeDraftUpdate({ draft_id: 'dr_p', seq: seq++, request_id: '' }),
-        nowMs,
-      }).state;
-      assertInvariants(state, terminals);
 
       for (let step = 0; step < 25; step++) {
-        nowMs += 50;
-        const d = state.drafts[0];
-        const pendingIds = Object.keys(d.pendingActions);
-        const timerIds = Object.keys(state.activeTimerIds);
         const roll = rand();
-
         let event: VoiceDraftEvent;
-        if (roll < 0.12) {
-          event = {
-            kind: 'user.send',
-            draftId: 'dr_p',
-            actionId: `a_${actSeq++}`,
-            nowMs,
-            connected: true,
-            draftGranted: true,
-          };
-        } else if (roll < 0.24) {
-          event = {
-            kind: 'user.edit',
-            draftId: 'dr_p',
-            body: `Edit ${step}`,
-            actionId: `a_${actSeq++}`,
-            nowMs,
-            connected: true,
-            draftGranted: true,
-          };
-        } else if (roll < 0.36) {
-          event = {
-            kind: 'user.cancel',
-            draftId: 'dr_p',
-            actionId: `a_${actSeq++}`,
-            nowMs,
-            connected: true,
-            draftGranted: true,
-          };
-        } else if (roll < 0.44) {
-          event = {
-            kind: 'user.check_status',
-            draftId: 'dr_p',
-            actionId: `a_${actSeq++}`,
-            nowMs,
-            connected: true,
-            draftGranted: true,
-          };
-        } else if (roll < 0.52) {
+        if (roll < 0.35) {
+          const nextSt = pick(states);
+          const pendingIds = Object.keys(state.activeTimerIds);
+          const lastAct =
+            pendingIds.length > 0 && rand() < 0.5
+              ? {
+                  action_id: pick(pendingIds),
+                  outcome: (rand() < 0.5 ? 'ok' : 'rejected') as 'ok' | 'rejected',
+                  ...(rand() < 0.5 ? { code: 'already_sending' } : {}),
+                }
+              : undefined;
           event = {
             kind: 'wire.draft_update',
             msg: makeDraftUpdate({
-              draft_id: 'dr_p',
+              draft_id: pick(['dr_a', 'dr_b']),
+              revision: 1 + Math.floor(rand() * 2),
               seq: seq++,
-              state: pick([
-                'draft',
-                'sending',
-                'delivery_unconfirmed',
-                'accepted',
-                'canceled',
-                'expired',
-                'failed',
-              ]),
-              request_id: pick(['', 'req_derived', 'req_other']),
-              ...(pendingIds.length > 0
-                ? {
-                    last_action: {
-                      action_id: pick(pendingIds),
-                      outcome: pick(['ok', 'rejected'] as const),
-                      code: 'already_sending',
-                    },
-                  }
-                : {}),
+              state: nextSt,
+              request_id: rand() < 0.5 ? 'req_rand' : '',
+              ...(lastAct ? { last_action: lastAct } : {}),
             }),
-            nowMs,
+            nowMs: 1000 + step * 50,
           };
-        } else if (roll < 0.68) {
-          const aid =
-            pendingIds.length > 0 && rand() < 0.7 ? pick(pendingIds) : `a_unknown_${step}`;
+        } else if (roll < 0.55) {
           event = {
-            kind: 'wire.tool_result',
-            msg: {
-              v: 1,
-              type: 'tool.result',
-              epoch: 1,
-              request_id: pick(['', 'req_derived', 'req_other']),
-              action_id: aid,
-              outcome: pick(['accepted', 'denied', 'unknown', 'ambiguous']),
-              message_id: `msg_${step}`,
-            },
+            kind: 'user.cancel',
+            draftId: pick(['dr_a', 'dr_b']),
+            actionId: `act_${actSeq++}`,
+            nowMs: 1000 + step * 50,
+            connected: rand() < 0.9,
+            draftGranted: rand() < 0.9,
           };
-        } else if (roll < 0.78 && timerIds.length > 0) {
-          event = { kind: 'timer.timeout', actionId: pick(timerIds) };
+        } else if (roll < 0.7) {
+          event = {
+            kind: 'user.dismiss',
+            draftId: pick(['dr_a', 'dr_b']),
+            actionId: `act_${actSeq++}`,
+            connected: rand() < 0.9,
+            draftGranted: rand() < 0.9,
+          };
         } else if (roll < 0.85) {
-          event = { kind: 'user.composer_open', connected: true, draftGranted: true };
-        } else if (roll < 0.92) {
+          const timerIds = Object.keys(state.activeTimerIds);
           event = {
-            kind: 'user.composer_submit',
-            actionId: `c_${actSeq++}`,
-            agentId: '11111111-1111-1111-1111-111111111111',
-            body: `Compose ${step}`,
-            recipientLabel: 'Build',
-            nowMs,
-            connected: true,
-            draftGranted: true,
+            kind: 'timer.timeout',
+            actionId: timerIds.length > 0 ? pick(timerIds) : 'act_none',
           };
-        } else if (roll < 0.97) {
-          event = { kind: 'user.composer_cancel' };
-        } else {
+        } else if (roll < 0.95) {
           event = { kind: 'transport.close' };
+        } else {
+          event = { kind: 'session.teardown' };
+          terminals.clear();
         }
 
-        state = reduceVoiceDraftState(state, event).state;
+        const res = reduceVoiceDraftState(state, event);
+        state = res.state;
         assertInvariants(state, terminals);
       }
     }

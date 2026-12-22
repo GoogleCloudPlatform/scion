@@ -15,24 +15,21 @@
  */
 
 /**
- * Lazy-loaded Voice Mode Draft confirmation card (<scion-voice-draft-card>).
+ * Lazy-loaded read-only Voice Mode Draft card (<scion-voice-draft-card>).
  *
  * Loaded dynamically from <scion-page-voice> on first draft so assets/main.js
- * never grows. Implements the exact copy, state machine presentation, keyboard
- * focus rules, live regions, reduced-motion, and narrow-width layout from
- * vm-pg-design §5.
+ * never grows. Displays exact destination, project, and message body from Hub
+ * draft.update snapshots with Cancel and Dismiss controls only.
  */
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { VoiceDraftRecord } from '../../client/voice-feed.js';
-import { MAX_DRAFT_BODY_BYTES, utf8ByteLength } from '../../client/voice-protocol.js';
 
 const SLOW_SEND_MS = 10_000;
 
 export interface DraftActionDetail {
   readonly draftId: string;
-  readonly body?: string;
 }
 
 function isTerminalState(state: VoiceDraftRecord['state']): boolean {
@@ -51,12 +48,6 @@ export class ScionVoiceDraftCard extends LitElement {
   draft!: VoiceDraftRecord;
 
   @state()
-  private editing = false;
-
-  @state()
-  private editBody = '';
-
-  @state()
   private slowSending = false;
 
   @state()
@@ -66,7 +57,6 @@ export class ScionVoiceDraftCard extends LitElement {
   private alertAnnouncement = '';
 
   private slowTimer: ReturnType<typeof setTimeout> | null = null;
-  private awaitingEditSaveFocus = false;
   private userInitiatedCancel = false;
   private focusWasInsideBeforeUpdate = false;
 
@@ -155,33 +145,6 @@ export class ScionVoiceDraftCard extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    .edit-field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
-
-    .edit-label {
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--scion-text);
-    }
-
-    .edit-textarea {
-      width: 100%;
-      min-height: 5rem;
-      box-sizing: border-box;
-      padding: 0.625rem 0.75rem;
-      border-radius: var(--scion-radius-sm);
-      border: 1px solid var(--scion-border);
-      background: var(--scion-surface);
-      color: var(--scion-text);
-      font: inherit;
-      font-size: 0.875rem;
-      line-height: 1.45;
-      resize: vertical;
-    }
-
     .draft-actions {
       display: flex;
       flex-wrap: wrap;
@@ -203,12 +166,6 @@ export class ScionVoiceDraftCard extends LitElement {
       font-size: 0.875rem;
       font-weight: 500;
       cursor: pointer;
-    }
-
-    .action-btn-primary {
-      border-color: var(--scion-primary);
-      background: var(--scion-primary);
-      color: var(--scion-surface);
     }
 
     .action-btn[aria-disabled='true'] {
@@ -302,9 +259,6 @@ export class ScionVoiceDraftCard extends LitElement {
     const next = this.draft;
 
     if (prev?.state !== next.state || prev?.revision !== next.revision) {
-      if (this.editing && (next.state !== 'draft' || next.revision !== prev?.revision)) {
-        this.editing = false;
-      }
       this.syncAnnouncement(prev, next);
       this.syncSlowTimer(next);
     } else if (prev?.inlineRejection !== next.inlineRejection && next.inlineRejection) {
@@ -317,36 +271,32 @@ export class ScionVoiceDraftCard extends LitElement {
     const prev = changed.get('draft');
     const next = this.draft;
 
-    // Focus transitions (§5.4): never focus on initial arrival; never leave focus on a removed node.
+    // Never steal focus on initial arrival; never move focus on Hub-initiated cancel/supersede/withdraw.
     const focusInside = this.focusWasInsideBeforeUpdate || this.isFocusInsideCard();
-    if (
-      this.awaitingEditSaveFocus &&
-      prev &&
-      next.revision > prev.revision &&
-      next.state === 'draft'
-    ) {
-      this.awaitingEditSaveFocus = false;
-      this.focusSelector('[data-draft-send]');
-    } else if (
-      next.inlineRejection &&
-      prev?.inlineRejection !== next.inlineRejection &&
-      focusInside
-    ) {
-      this.focusSelector('[data-draft-rejection]');
-    } else if (
-      prev &&
-      prev.state !== 'canceled' &&
-      next.state === 'canceled' &&
-      focusInside &&
-      (this.userInitiatedCancel ||
-        next.cancelReason === 'user' ||
-        Object.values(prev.pendingActions).some((a) => a.action === 'cancel'))
-    ) {
+    if (next.inlineRejection && prev?.inlineRejection !== next.inlineRejection) {
       this.userInitiatedCancel = false;
-      this.focusSelector('[data-draft-container]');
-    } else if (prev && prev.state !== next.state && isTerminalState(next.state) && focusInside) {
+      if (focusInside) {
+        this.focusSelector('[data-draft-rejection]');
+      }
+      return;
+    }
+
+    if (prev && prev.state !== next.state && isTerminalState(next.state)) {
+      if (next.state === 'canceled') {
+        const isUserCancel =
+          this.userInitiatedCancel ||
+          next.cancelReason === 'user' ||
+          Object.values(prev.pendingActions).some((a) => a.action === 'cancel');
+        this.userInitiatedCancel = false;
+        if (focusInside && isUserCancel) {
+          this.focusSelector('[data-draft-container]');
+        }
+        return;
+      }
       this.userInitiatedCancel = false;
-      this.focusSelector('[data-draft-container]');
+      if (focusInside) {
+        this.focusSelector('[data-draft-container]');
+      }
     }
   }
 
@@ -360,19 +310,8 @@ export class ScionVoiceDraftCard extends LitElement {
     el?.focus();
   }
 
-  private hasAnyPending(draft: VoiceDraftRecord): boolean {
-    return Object.keys(draft.pendingActions).length > 0;
-  }
-
   private hasPendingKind(draft: VoiceDraftRecord, kind: string): boolean {
     return Object.values(draft.pendingActions).some((a) => a.action === kind);
-  }
-
-  private pendingSendTimestamp(draft: VoiceDraftRecord): number | undefined {
-    for (const action of Object.values(draft.pendingActions)) {
-      if (action.action === 'send') return action.sentAtMs;
-    }
-    return undefined;
   }
 
   private syncSlowTimer(draft: VoiceDraftRecord): void {
@@ -381,20 +320,13 @@ export class ScionVoiceDraftCard extends LitElement {
       this.slowSending = false;
       return;
     }
-    const sendStart = this.pendingSendTimestamp(draft);
-    const elapsed = sendStart ? Date.now() - sendStart : 0;
-    const remaining = Math.max(0, SLOW_SEND_MS - elapsed);
-    if (remaining === 0) {
-      this.slowSending = true;
-      return;
-    }
     this.slowSending = false;
     this.slowTimer = setTimeout(() => {
       this.slowTimer = null;
       if (this.draft?.state === 'sending') {
         this.slowSending = true;
       }
-    }, remaining);
+    }, SLOW_SEND_MS);
   }
 
   private clearSlowTimer(): void {
@@ -406,13 +338,12 @@ export class ScionVoiceDraftCard extends LitElement {
 
   private syncAnnouncement(prev: VoiceDraftRecord | undefined, next: VoiceDraftRecord): void {
     if (!prev && next.state === 'draft') {
-      this.politeAnnouncement = `Draft to ${next.recipientLabel} in ${next.projectLabel}. Not sent. Send, Edit or Cancel available. Press Tab to review.`;
+      this.politeAnnouncement = `Draft to ${next.recipientLabel} in ${next.projectLabel}. Not sent. Cancel or Dismiss available. Press Tab to review.`;
       this.alertAnnouncement = '';
       return;
     }
     if (!prev && next.state === 'composer') {
-      this.politeAnnouncement =
-        'Nothing sent. Choose Compose message to pick an authorized recipient and write your message.';
+      this.politeAnnouncement = 'Nothing sent.';
       this.alertAnnouncement = '';
       return;
     }
@@ -421,7 +352,7 @@ export class ScionVoiceDraftCard extends LitElement {
         break;
       case 'draft':
         if (prev && next.revision > prev.revision) {
-          this.politeAnnouncement = `Draft updated. Ready to send to ${next.recipientLabel} in ${next.projectLabel}.`;
+          this.politeAnnouncement = `Draft updated for ${next.recipientLabel} in ${next.projectLabel}.`;
         }
         break;
       case 'sending':
@@ -434,7 +365,12 @@ export class ScionVoiceDraftCard extends LitElement {
         this.alertAnnouncement = 'Delivery unconfirmed. It may or may not have been sent.';
         break;
       case 'canceled':
-        this.politeAnnouncement = 'Canceled. Nothing sent.';
+        this.politeAnnouncement =
+          next.cancelReason === 'superseded'
+            ? 'Replaced by a newer draft. Nothing sent.'
+            : next.cancelReason === 'withdrawn'
+              ? 'Draft withdrawn. Nothing sent.'
+              : 'Canceled. Nothing sent.';
         break;
       case 'expired':
         this.politeAnnouncement = 'Draft expired. Nothing sent.';
@@ -460,15 +396,12 @@ export class ScionVoiceDraftCard extends LitElement {
     icon: string;
     tone: 'default' | 'warning' | 'danger' | 'muted';
   } {
-    if (this.editing && draft.state === 'draft') {
-      return { label: 'Draft · Not sent (editing)', icon: 'pencil-square', tone: 'warning' };
-    }
     switch (draft.state) {
       case 'composer':
         return {
-          label: 'Compose a message · Nothing sent',
+          label: 'Nothing sent',
           icon: 'chat-square-text',
-          tone: 'default',
+          tone: 'muted',
         };
       case 'draft':
         return { label: 'Draft · Not sent', icon: 'pencil-square', tone: 'warning' };
@@ -480,7 +413,9 @@ export class ScionVoiceDraftCard extends LitElement {
         };
       case 'accepted':
         return {
-          label: `Sent to ${draft.recipientLabel} · ${draft.projectLabel}`,
+          label: draft.projectLabel
+            ? `Sent to ${draft.recipientLabel} · ${draft.projectLabel}`
+            : `Sent to ${draft.recipientLabel}`,
           icon: 'check-circle',
           tone: 'default',
         };
@@ -495,7 +430,9 @@ export class ScionVoiceDraftCard extends LitElement {
           label:
             draft.cancelReason === 'superseded'
               ? 'Replaced by a newer draft · Not sent'
-              : 'Canceled · Not sent',
+              : draft.cancelReason === 'withdrawn'
+                ? 'Withdrawn · Not sent'
+                : 'Canceled · Not sent',
           icon: 'x-circle',
           tone: 'muted',
         };
@@ -512,79 +449,31 @@ export class ScionVoiceDraftCard extends LitElement {
     }
   }
 
-  private emitAction(name: string, body?: string): void {
+  private emitAction(name: string): void {
     this.dispatchEvent(
       new CustomEvent<DraftActionDetail>(name, {
-        detail: { draftId: this.draft.draftId, ...(body !== undefined ? { body } : {}) },
+        detail: { draftId: this.draft.draftId },
         bubbles: true,
         composed: true,
       })
     );
   }
 
-  private readonly handleSendClick = (): void => {
-    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
-    this.emitAction('voice-draft-send');
-    void this.updateComplete.then(() => this.focusSelector('[data-draft-container]'));
-  };
-
-  private readonly handleEditClick = (): void => {
-    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
-    this.editing = true;
-    this.editBody = this.draft.body;
-    this.politeAnnouncement = 'Editing message.';
-    void this.updateComplete.then(() => this.focusSelector('[data-draft-edit-input]'));
-  };
-
   private readonly handleCancelClick = (): void => {
-    // Cancel is allowed on draft even while editing or while an Edit is pending; blocked only if sending or a Cancel is already in flight.
-    if (this.draft.state !== 'draft' || this.hasPendingKind(this.draft, 'cancel')) {
-      return;
-    }
-    this.userInitiatedCancel = true;
-    this.editing = false;
-    this.emitAction('voice-draft-cancel');
-  };
-
-  private readonly handleSaveEdit = (): void => {
-    const trimmed = this.editBody.trim();
     if (
-      !trimmed ||
-      utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES ||
-      this.draft.state !== 'draft' ||
-      this.hasAnyPending(this.draft)
+      (this.draft.state !== 'draft' && this.draft.state !== 'sending') ||
+      !this.draft.token ||
+      this.hasPendingKind(this.draft, 'cancel')
     ) {
       return;
     }
-    this.awaitingEditSaveFocus = true;
-    this.emitAction('voice-draft-edit', trimmed);
-  };
-
-  private readonly handleDiscardEdit = (): void => {
-    this.editing = false;
-    this.editBody = this.draft.body;
-    void this.updateComplete.then(() => this.focusSelector('[data-draft-edit]'));
-  };
-
-  private readonly handleEditKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      this.handleDiscardEdit();
-    }
-  };
-
-  private readonly handleCheckStatusClick = (): void => {
-    if (this.draft.state !== 'delivery_unconfirmed' || this.hasAnyPending(this.draft)) return;
-    this.emitAction('voice-draft-check-status');
+    this.userInitiatedCancel = true;
+    this.emitAction('voice-draft-cancel');
   };
 
   private readonly handleDismissClick = (): void => {
+    if (isTerminalState(this.draft.state)) return;
     this.emitAction('voice-draft-dismiss');
-  };
-
-  private readonly handleOpenComposerClick = (): void => {
-    this.emitAction('voice-draft-open-composer');
   };
 
   override render(): TemplateResult {
@@ -595,8 +484,9 @@ export class ScionVoiceDraftCard extends LitElement {
     const headingId = `draft-heading-${draft.draftId}`;
     const isSending = draft.state === 'sending';
     const isComposerOffer = draft.state === 'composer';
-    const actionsDisabled = isSending || this.hasAnyPending(draft);
-    const showDraftControls = (draft.state === 'draft' && !this.editing) || isSending;
+    const isTerminal = isTerminalState(draft.state);
+    const showCancel = (draft.state === 'draft' || isSending) && Boolean(draft.token);
+    const cancelPending = this.hasPendingKind(draft, 'cancel');
 
     return html`
       <div
@@ -617,31 +507,7 @@ export class ScionVoiceDraftCard extends LitElement {
         </div>
 
         ${isComposerOffer
-          ? html`
-              <p class="draft-helper" data-draft-composer-offer-note>
-                Nothing was sent. Open the blank composer to select an authorized recipient and
-                write your message.
-              </p>
-              <div class="draft-actions">
-                <button
-                  type="button"
-                  class="action-btn action-btn-primary"
-                  data-draft-open-composer
-                  @click=${this.handleOpenComposerClick}
-                >
-                  <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
-                  Compose message
-                </button>
-                <button
-                  type="button"
-                  class="action-btn"
-                  data-draft-dismiss
-                  @click=${this.handleDismissClick}
-                >
-                  Dismiss
-                </button>
-              </div>
-            `
+          ? html`<p class="draft-helper" data-draft-composer-offer-note>Nothing was sent.</p>`
           : html`
               <div class="draft-meta">
                 <span data-draft-recipient>
@@ -654,123 +520,26 @@ export class ScionVoiceDraftCard extends LitElement {
                 </span>
               </div>
 
-              ${this.editing && draft.state === 'draft'
-                ? (() => {
-                    const editBytes = utf8ByteLength(this.editBody.trim());
-                    const editTooLong = editBytes > MAX_DRAFT_BODY_BYTES;
-                    return html`
-                      <div class="edit-field">
-                        <label class="edit-label" for=${`draft-body-${draft.draftId}`}
-                          >Message</label
-                        >
-                        <textarea
-                          id=${`draft-body-${draft.draftId}`}
-                          class="edit-textarea"
-                          data-draft-edit-input
-                          .value=${this.editBody}
-                          @input=${(e: Event): void => {
-                            this.editBody = (e.target as HTMLTextAreaElement).value;
-                          }}
-                          @keydown=${this.handleEditKeyDown}
-                        ></textarea>
-                        <p class="draft-helper" data-draft-edit-byte-count>
-                          ${editBytes} / ${MAX_DRAFT_BODY_BYTES} bytes
-                        </p>
-                        ${editTooLong
-                          ? html`<p class="draft-rejection" role="alert" data-draft-edit-too-long>
-                              Message exceeds the ${MAX_DRAFT_BODY_BYTES}-byte limit (${editBytes} /
-                              ${MAX_DRAFT_BODY_BYTES} bytes). Shorten the message before saving.
-                            </p>`
-                          : nothing}
-                      </div>
-                      <div class="draft-actions">
-                        <button
-                          type="button"
-                          class="action-btn action-btn-primary"
-                          data-draft-save-edit
-                          aria-disabled=${!this.editBody.trim() || editTooLong || actionsDisabled
-                            ? 'true'
-                            : nothing}
-                          @click=${this.handleSaveEdit}
-                        >
-                          Save changes
-                        </button>
-                        <button
-                          type="button"
-                          class="action-btn"
-                          data-draft-discard-edit
-                          @click=${this.handleDiscardEdit}
-                        >
-                          Discard changes
-                        </button>
-                        <button
-                          type="button"
-                          class="action-btn"
-                          data-draft-cancel
-                          aria-disabled=${this.hasPendingKind(draft, 'cancel') ? 'true' : nothing}
-                          @click=${this.handleCancelClick}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    `;
-                  })()
-                : html`
-                    <p class="draft-body" data-draft-body>
-                      <span class="draft-field-label">Message:</span> ${draft.body}
-                    </p>
-                  `}
+              <p class="draft-body" data-draft-body>
+                <span class="draft-field-label">Message:</span> ${draft.body}
+              </p>
             `}
-        ${showDraftControls
+        ${!isTerminal
           ? html`
               <div class="draft-actions">
-                <button
-                  type="button"
-                  class="action-btn action-btn-primary"
-                  data-draft-send
-                  aria-disabled=${actionsDisabled ? 'true' : nothing}
-                  @click=${this.handleSendClick}
-                >
-                  <sl-icon name="send" aria-hidden="true"></sl-icon>
-                  Send
-                </button>
-                <button
-                  type="button"
-                  class="action-btn"
-                  data-draft-edit
-                  aria-disabled=${actionsDisabled ? 'true' : nothing}
-                  @click=${this.handleEditClick}
-                >
-                  <sl-icon name="pencil" aria-hidden="true"></sl-icon>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  class="action-btn"
-                  data-draft-cancel
-                  aria-disabled=${isSending || this.hasPendingKind(draft, 'cancel')
-                    ? 'true'
-                    : nothing}
-                  @click=${this.handleCancelClick}
-                >
-                  Cancel
-                </button>
-              </div>
-            `
-          : nothing}
-        ${draft.state === 'delivery_unconfirmed'
-          ? html`
-              <div class="draft-actions">
-                <button
-                  type="button"
-                  class="action-btn action-btn-primary"
-                  data-draft-check-status
-                  aria-disabled=${this.hasAnyPending(draft) ? 'true' : nothing}
-                  @click=${this.handleCheckStatusClick}
-                >
-                  <sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
-                  Check status
-                </button>
+                ${showCancel
+                  ? html`
+                      <button
+                        type="button"
+                        class="action-btn"
+                        data-draft-cancel
+                        aria-disabled=${cancelPending ? 'true' : nothing}
+                        @click=${this.handleCancelClick}
+                      >
+                        ${cancelPending ? 'Canceling…' : 'Cancel'}
+                      </button>
+                    `
+                  : nothing}
                 <button
                   type="button"
                   class="action-btn"
@@ -785,7 +554,7 @@ export class ScionVoiceDraftCard extends LitElement {
         ${draft.state === 'draft'
           ? html`
               <p class="draft-helper" data-draft-helper>
-                Expires in about 2 minutes. Check the recipient and message before sending.
+                Expires in about 2 minutes. Cancel if you do not want this draft.
               </p>
             `
           : nothing}

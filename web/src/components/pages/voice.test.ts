@@ -266,7 +266,7 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 0,
       inputMeter: null,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
+      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
         currentAttempt: null,
@@ -298,7 +298,7 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 1,
       inputMeter: null,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
+      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
       },
@@ -924,6 +924,9 @@ describe('<scion-page-voice>', () => {
       longMessageWarning: false,
       cardPlayStates: {},
       cardPlayAnnouncement: null,
+      draftGranted: false,
+      drafts: [],
+      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
     };
 
     const fakeController = {
