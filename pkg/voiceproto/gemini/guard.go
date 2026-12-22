@@ -379,8 +379,8 @@ func isKnownOrSimpleRole(word string, roleWords map[string]bool) bool {
 // derived strictly from the Hub receipt (rather than an open-ended denylist).
 //
 // Hard invariants enforced:
-//   - ToolOutcomeAccepted: permits only constrained canonical "sent" forms bound
-//     to the exact receipt.Recipient and receipt.Project; NEVER permits wrong
+//   - ToolOutcomeAccepted: permits short conversational send confirmations. Any
+//     named target must match the exact recipient and project. NEVER permits wrong
 //     recipients, "read"/"saw" claims, or arbitrary appended clauses/questions.
 //   - ToolOutcomeDenied: permits only constrained canonical refusal forms bound
 //     to receipt.Recipient; rejects all paraphrases and false-success claims.
@@ -466,6 +466,8 @@ const (
 	InvariantReasonUnsupportedOutcome InvariantReason = "unsupported_outcome"
 )
 
+var acknowledgmentPrefix = regexp.MustCompile(`^(okay|ok|sure|got it|all right|alright)[,.!]? +`)
+
 var acceptedLeads = []string{
 	"sent to ",
 	"message sent to ",
@@ -533,6 +535,15 @@ func matchesAcceptedCanonical(receipt voiceproto.ToolResultMessage, providerText
 	proj := strings.ToLower(strings.TrimSpace(receipt.Project))
 	if recip == "" {
 		return false
+	}
+	// The card identifies the destination. A brief acknowledgment may omit
+	// both labels, but never infer a recipient from part of a name.
+	norm = acknowledgmentPrefix.ReplaceAllString(norm, "")
+	switch strings.ReplaceAll(norm, "’", "'") {
+	case "sent", "sent it", "message sent", "your message is sent", "your message was sent",
+		"i sent it", "i sent your message", "i've sent it", "i've sent your message",
+		"i just sent it", "i just sent your message", "i've sent it along", "i sent it along":
+		return true
 	}
 	var allowed []string
 	if proj != "" {

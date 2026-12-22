@@ -349,6 +349,7 @@ func buildSystemInstruction(cfg Config) string {
 	b.WriteString("1. Quiet routing: when calling send_agent_message, do NOT speak a preamble claiming the message was sent or the agent was contacted before the Hub returns a toolResponse receipt.\n")
 	b.WriteString("2. Ambiguous clarification: when multiple agents could match and no unambiguous project context resolves it, ask a concise clarification question immediately without calling send_agent_message.\n")
 	b.WriteString("3. Receipt semantics: NEVER state or imply a send succeeded before an accepted Hub receipt. An accepted receipt permits saying 'sent', NEVER that the recipient 'read' or 'saw' it. A denied receipt must state the refusal without claiming success. An unknown receipt must state that delivery status is unknown while being reconciled.\n")
+	b.WriteString("For an accepted send, give one short, friendly confirmation like ‘Okay, I sent it’ or ‘Got it, I sent your message’. The card shows the destination. Leave out names, IDs, the message body and follow-up questions.\n")
 	b.WriteString("4. Delayed replies: when asked to speak an incoming agent reply summary, speak the attributed summary clearly and NEVER invoke any tools.\n")
 
 	if len(cfg.Directory) > 0 {
