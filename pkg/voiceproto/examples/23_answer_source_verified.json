@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "type": "answer.source",
+  "epoch": 1,
+  "utterance_id": "utt_01JANS00000000000000000001",
+  "request_id": "req_01JANS00000000000000000001",
+  "state": "verified",
+  "answer_kind": "recall",
+  "sources": [
+    {
+      "ref": "s1",
+      "kind": "reply",
+      "label": "Designer · Alpha",
+      "agent": "designer",
+      "project": "alpha",
+      "recorded_at": "2026-12-22T22:10:00Z",
+      "mentions": ["by three"],
+      "heard": "played",
+      "verified_link": true,
+      "card_ref": {
+        "message_id": "msg_01JANS00000000000000000009",
+        "kind": "reply"
+      }
+    }
+  ],
+  "ask_update": {
+    "action_id": "act_01JANS00000000000000000001",
+    "label": "Designer · Alpha"
+  },
+  "as_of": "2026-12-22T22:41:00Z"
+}

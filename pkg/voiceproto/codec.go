@@ -94,6 +94,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeSessionError:
 		var m SessionErrorMessage
 		return decodeAndValidate(data, &m)
+	case TypeAnswerSource:
+		var m AnswerSourceMessage
+		return decodeAndValidate(data, &m)
 	default:
 		return nil, fmt.Errorf("unknown message type %q", hdr.Type)
 	}
