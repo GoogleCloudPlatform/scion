@@ -184,16 +184,16 @@ func durationMinutes(phrase string) (int, bool) {
 		p = strings.TrimSuffix(p, w)
 	}
 	p = strings.TrimSpace(p)
-	switch {
-	case p == "half an hour" || p == "half a hour":
+	switch p {
+	case "half an hour", "half a hour":
 		return 30, true
-	case p == "an hour" || p == "a hour":
+	case "an hour", "a hour":
 		return 60, true
-	case p == "an hour and a half":
+	case "an hour and a half":
 		return 90, true
-	case p == "a minute" || p == "an minute":
+	case "a minute", "an minute":
 		return 1, true
-	case p == "a day":
+	case "a day":
 		return 24 * 60, true
 	}
 	fields := strings.Fields(p)

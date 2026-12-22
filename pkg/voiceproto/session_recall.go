@@ -126,13 +126,12 @@ func (s *Session) allowRecallReadLocked() bool {
 
 // recallOutcome is the decided presentation of one recall turn.
 type recallOutcome struct {
-	state    AnswerSourceState
-	text     string
-	speak    bool
-	frames   int
-	cites    []recall.Fact
-	asOf     time.Time
-	spokenOK bool
+	state  AnswerSourceState
+	text   string
+	speak  bool
+	frames int
+	cites  []recall.Fact
+	asOf   time.Time
 }
 
 // runRecallTurnLocked runs one bounded read round trip. It is entered with s.mu
