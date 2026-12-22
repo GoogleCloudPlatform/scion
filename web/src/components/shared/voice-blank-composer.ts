@@ -344,6 +344,8 @@ export class ScionVoiceBlankComposer extends LitElement {
         this.submitError = 'Not sent · Recipient unavailable';
       } else if (result.code === 'unsupported') {
         this.submitError = 'Not sent · Voice cannot send messages from this session.';
+      } else if (result.code === 'stopped_waiting') {
+        return;
       } else {
         this.unconfirmed = true;
         this.submitError = 'Delivery unconfirmed. It may or may not have been sent.';
@@ -489,9 +491,14 @@ export class ScionVoiceBlankComposer extends LitElement {
             ${this.submitting ? 'Sending…' : 'Send'}
           </button>
           <button type="button" class="action-btn" data-composer-cancel @click=${this.handleCancel}>
-            ${this.unconfirmed ? 'Dismiss' : 'Cancel'}
+            ${this.submitting ? 'Stop waiting' : this.unconfirmed ? 'Dismiss' : 'Cancel'}
           </button>
         </div>
+        ${this.submitting
+          ? html`<p class="composer-note" data-composer-submitting-note role="status">
+              Sending… Selecting Stop waiting closes this form, but the message may still be sent.
+            </p>`
+          : nothing}
 
         <span class="sr-only" role="status" aria-live="polite" data-composer-live>
           ${this.liveStatus}

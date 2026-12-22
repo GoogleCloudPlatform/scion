@@ -151,6 +151,14 @@ export class ScionPageVoice extends LitElement {
     },
     draftGranted: false,
     drafts: [],
+    composer: {
+      phase: 'closed',
+      offerDraftId: '',
+      activeActionId: null,
+      agentId: null,
+      recipientLabel: null,
+      lastNotice: null,
+    },
     actionCounters: {
       drafts: 0,
       userComposedSends: 0,
@@ -1783,6 +1791,7 @@ export class ScionPageVoice extends LitElement {
 
   /** Opens the blank message composer ONLY on explicit user action. */
   private openBlankComposer(offerDraftId = ''): void {
+    this.activeController().openComposer(offerDraftId);
     this.composerOfferDraftId = offerDraftId;
     this.composerOpen = true;
     void this.ensureComposerLoaded().then(() => {
@@ -1817,6 +1826,7 @@ export class ScionPageVoice extends LitElement {
   };
 
   private readonly handleComposerCancel = (): void => {
+    this.activeController().cancelComposer();
     this.composerOpen = false;
     this.composerOfferDraftId = '';
     void this.updateComplete.then(() => {
@@ -2335,6 +2345,13 @@ export class ScionPageVoice extends LitElement {
                 <p class="hint-text" data-draft-unsupported-notice role="status">
                   Voice can't send messages from this session. Nothing is sent. Reload the page to
                   update Voice.
+                </p>
+              `
+            : nothing}
+          ${this.voiceState.composer.lastNotice && !this.composerOpen
+            ? html`
+                <p class="hint-text" data-composer-stopped-notice role="status">
+                  ${this.voiceState.composer.lastNotice}
                 </p>
               `
             : nothing}

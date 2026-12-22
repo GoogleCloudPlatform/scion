@@ -814,6 +814,61 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
       page.locator('scion-voice-draft-card [data-draft-card="dr_same_2"] [data-draft-heading]')
     ).toContainText('Sent to Build · Atlas');
 
+    // Hub real sending snapshot with last_action(send, ok) keeps send pending, captures derived request_id, and settles on tool.result
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({ draft_id: 'dr_hub_ok', request_id: '', token: 'tok_hok', seq: 1 })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-send]')
+      .click();
+    const hubOkActions = (await getSentDraftActions(page)).filter(
+      (a) => a.draft_id === 'dr_hub_ok'
+    );
+    const hubOkSendId = hubOkActions[0].action_id as string;
+    // Empty draft request_id must NOT settle on arbitrary tool.result
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_arbitrary',
+      action_id: hubOkSendId,
+      outcome: 'accepted',
+      message_id: 'msg_arb',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
+    ).toContainText('Sending…');
+    // Hub emits sending snapshot with last_action(ok) and derived request_id
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({
+        draft_id: 'dr_hub_ok',
+        request_id: 'req_derived_hub',
+        token: '',
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        last_action: { action_id: hubOkSendId, outcome: 'ok' },
+      })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
+    ).toContainText('Sending…');
+    // Exact matching receipt now settles the card
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_derived_hub',
+      action_id: hubOkSendId,
+      outcome: 'accepted',
+      message_id: 'msg_hub_ok',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_hub_ok"] [data-draft-heading]')
+    ).toContainText('Sent to Build · Atlas');
+
     // B8: Second tab never shows Tab 1's draft
     await emitServerMsg(page, makeDraftUpdate({ draft_id: 'dr_tab1', seq: 1 }));
     await expect(page.locator('scion-voice-draft-card [data-draft-card="dr_tab1"]')).toBeVisible();

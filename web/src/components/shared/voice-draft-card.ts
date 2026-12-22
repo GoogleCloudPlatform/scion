@@ -351,6 +351,10 @@ export class ScionVoiceDraftCard extends LitElement {
     return Object.keys(draft.pendingActions).length > 0;
   }
 
+  private hasPendingKind(draft: VoiceDraftRecord, kind: string): boolean {
+    return Object.values(draft.pendingActions).some((a) => a.action === kind);
+  }
+
   private pendingSendTimestamp(draft: VoiceDraftRecord): number | undefined {
     for (const action of Object.values(draft.pendingActions)) {
       if (action.action === 'send') return action.sentAtMs;
@@ -520,7 +524,8 @@ export class ScionVoiceDraftCard extends LitElement {
   };
 
   private readonly handleCancelClick = (): void => {
-    if (this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) {
+    // Cancel is allowed on draft even while an Edit is pending; blocked only if sending or a Cancel is already in flight.
+    if (this.draft.state !== 'draft' || this.hasPendingKind(this.draft, 'cancel')) {
       return;
     }
     this.editing = false;
@@ -720,7 +725,9 @@ export class ScionVoiceDraftCard extends LitElement {
                   type="button"
                   class="action-btn"
                   data-draft-cancel
-                  aria-disabled=${actionsDisabled ? 'true' : nothing}
+                  aria-disabled=${isSending || this.hasPendingKind(draft, 'cancel')
+                    ? 'true'
+                    : nothing}
                   @click=${this.handleCancelClick}
                 >
                   Cancel

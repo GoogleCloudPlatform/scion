@@ -51,6 +51,8 @@ export interface VoicePendingDraftAction {
   readonly actionId: string;
   readonly action: DraftActionKind;
   readonly revision: number;
+  /** Non-empty derived request_id expected on tool.result; empty string never matches any receipt. */
+  readonly expectedRequestId: string;
   readonly sentAtMs: number;
 }
 
