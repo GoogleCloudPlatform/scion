@@ -243,6 +243,7 @@ type Session struct {
 	maxUtteranceBytes  int64
 	feedCorrelation    bool
 	browserTimeZone    string
+	recall             recallState
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -1072,6 +1073,12 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			ElapsedSinceInputEnd: elapsed,
 			InputEndReason:       t.Reason,
 		}
+	}
+
+	if plan.ReadCall != nil {
+		// Read-only recall: never combined with a send. runRecallTurnLocked
+		// releases s.mu.
+		return s.runRecallTurnLocked(turnCtx, in, turnEpoch, turnID, plan)
 	}
 
 	if plan.ToolCall != nil {

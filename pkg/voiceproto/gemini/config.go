@@ -212,6 +212,11 @@ type Config struct {
 	// truthful visible Hub status.
 	CanonicalSynthesizer CanonicalSynthesizer
 
+	// RecallEnabled declares the read-only read_context tool and its rules to
+	// the model. Set only for connections that negotiated the recall
+	// subprotocol; otherwise the tool is never declared.
+	RecallEnabled bool
+
 	// TurnTimeout bounds individual WebSocket turn exchanges.
 	// Defaults to DefaultTurnTimeout.
 	TurnTimeout time.Duration

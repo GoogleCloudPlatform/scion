@@ -123,6 +123,9 @@ type Fact struct {
 	Verified bool
 	// MessageID is the card reference for the client. It never reaches the model.
 	MessageID string
+	// AgentID is the Hub id of the speaking agent, used only to re-authorize
+	// the source before playback. It never reaches the model or the client.
+	AgentID string
 }
 
 // Candidate is a label-only routing option for an ambiguous or unscoped read.
