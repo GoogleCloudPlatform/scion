@@ -37,6 +37,7 @@ import (
 type fakeDeps struct {
 	mu          sync.Mutex
 	enabled     bool
+	autoTurns   bool
 	standing    map[string]StandingResult
 	checkOrigin func(r *http.Request) bool
 	admit       func(r *http.Request) AdmitResult
@@ -48,6 +49,12 @@ func newFakeDeps() *fakeDeps {
 		enabled:  true,
 		standing: make(map[string]StandingResult),
 	}
+}
+
+func (d *fakeDeps) AutoTurnsEnabled() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.autoTurns
 }
 
 func (d *fakeDeps) ExperimentEnabled() bool {

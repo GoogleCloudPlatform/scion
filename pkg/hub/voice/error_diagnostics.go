@@ -47,6 +47,12 @@ const (
 
 var errTurnBusy = errors.New("voice turn already in progress")
 
+// Execution-time denials of an already admitted turn.
+var (
+	errTurnStandingDenied = errors.New("voice turn dropped: account standing no longer allows it")
+	errTurnEpochChanged   = errors.New("voice turn dropped: session epoch changed")
+)
+
 func sanitizeProviderStage(stage voiceproto.ErrorStage) string {
 	if stage.Valid() {
 		return string(stage)

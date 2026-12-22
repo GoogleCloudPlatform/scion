@@ -677,6 +677,14 @@ const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 // endpoints and delegate DM routing fail closed.
 const VoiceMode = "hub.voice_mode"
 
+// VoiceAutoTurnDetection gates hands-free turn detection for Voice Mode
+// (ptone/scion#12464): the Hub grants the auto_turns session capability so one
+// listening session can commit several turns. Requires hub.voice_mode to be
+// enabled as well. Default off: while off, the Hub does not grant the
+// capability, keeps the single pending-turn slot and legacy error shapes, and
+// the web client stays in manual turn mode.
+const VoiceAutoTurnDetection = "hub.voice_auto_turn_detection"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2132,6 +2140,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12179",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-19",
+	},
+	{
+		Name:        VoiceAutoTurnDetection,
+		Title:       "Voice Mode automatic turn detection",
+		Description: "Lets Voice Mode keep one listening session open across several spoken turns, with turn boundaries detected automatically from silence (ptone/scion#12464). Requires `hub.voice_mode`. While off, the Hub does not grant the auto_turns session capability and Voice Mode keeps its manual and push-to-talk turn behavior.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12464",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-22",
 	},
 }
 

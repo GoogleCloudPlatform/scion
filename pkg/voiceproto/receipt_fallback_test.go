@@ -230,7 +230,7 @@ func TestReceiptFallback_NoCueWhenCaptureActive(t *testing.T) {
 	}
 }
 
-func TestReceiptFallback_AwayDuringTurnEmitsNothingLate(t *testing.T) {
+func TestReceiptFallback_AwayDuringTurnStillCompletesWithTextOnly(t *testing.T) {
 	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
 		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
 			_ = h.sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
@@ -239,12 +239,16 @@ func TestReceiptFallback_AwayDuringTurnEmitsNothingLate(t *testing.T) {
 			return SpokenResponse{}, ErrUnexpectedToolCall
 		}
 	}, nil)
-	if err := h.turn(t, "u1", 1, "req_fb"); err != nil {
-		t.Fatalf("superseded turn returned %v, want nil", err)
+	// Presence changes never cancel a committed turn: it completes and its
+	// outcome is shown as text, with no cue or speech while away.
+	err := h.turn(t, "u1", 1, "req_fb")
+	var stageErr *ProviderStageError
+	if !errors.As(err, &stageErr) || !stageErr.Handled {
+		t.Fatalf("turn returned %v, want handled receipt fallback", err)
 	}
 	c := countFallback(h.sess.OutboundMessages())
-	if c.fallbackCaptions != 0 || c.cues != 0 || c.errors != 0 {
-		t.Fatalf("captions/cues/errors = %d/%d/%d, want 0/0/0", c.fallbackCaptions, c.cues, c.errors)
+	if c.fallbackCaptions != 1 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("captions/cues/errors = %d/%d/%d, want 1/0/0", c.fallbackCaptions, c.cues, c.errors)
 	}
 }
 

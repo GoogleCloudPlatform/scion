@@ -264,6 +264,7 @@ type integratedHubDeps struct {
 	delegateH     *hubdelegate.Handlers
 	mu            sync.Mutex
 	enabled       bool
+	autoTurns     bool
 	standing      map[string]StandingResult
 	allowed       map[string]map[string]bool // userID -> agentID -> bool
 	wakeSubs      map[string][]chan ReplyWake
@@ -385,6 +386,8 @@ func (d *integratedDelegateDeps) PublishReplyWake(ownerUserID string, evt hubdel
 }
 
 // Implement voice.Deps on *integratedHubDeps.
+func (d *integratedHubDeps) AutoTurnsEnabled() bool { return d.autoTurns }
+
 func (d *integratedHubDeps) ExperimentEnabled() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

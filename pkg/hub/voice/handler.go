@@ -412,6 +412,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxRetainedReplies: h.cfg.MaxRetainedReplies,
 				MaxUtteranceBytes:  h.cfg.MaxUtteranceBytes,
 				FeedCorrelation:    feedCorrelation,
+				MaxQueuedTurns:     h.cfg.MaxQueuedTurns,
+				MaxQueuedTurnBytes: h.cfg.MaxQueuedTurnBytes,
 			})
 		},
 	)
@@ -432,6 +434,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
 	rec.Session.SetFeedCorrelation(feedCorrelation)
+	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
 	if prevSupersede != nil {
 		prevSupersede()
 	}
@@ -456,7 +459,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
-	commitCh := make(chan voiceproto.InputEndMessage, 1)
 	cleanClose := false
 	defer func() {
 		unregisterOutbound()
@@ -518,38 +520,33 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	workerWG.Add(1)
 	go func() {
 		defer workerWG.Done()
+		execGate := func(ctx context.Context, t *voiceproto.CommittedTurn) error {
+			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
+				closeForStanding(t.Epoch, res)
+				return errTurnStandingDenied
+			}
+			if rec.Session.Epoch() != t.Epoch {
+				return errTurnEpochChanged
+			}
+			return nil
+		}
+		onResult := func(t *voiceproto.CommittedTurn, err error) {
+			if err != nil {
+				var stageErr *voiceproto.ProviderStageError
+				if errors.As(err, &stageErr) {
+					h.logProviderStageError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr)
+				}
+			}
+			_ = flushOutbound(rec)
+		}
+		ready := rec.Session.TurnReady()
 		for {
 			select {
 			case <-connCtx.Done():
 				return
-			case m := <-commitCh:
-				if err := rec.Session.HandleInputEnd(connCtx, m); err != nil {
-					if voiceproto.IsUnmatchedInputEnd(err) {
-						h.logger().Warn("voice input.end commit unmatched",
-							"session_id", rec.SessionID,
-							"user_id", snap.UserID,
-							"epoch", m.Epoch,
-							"disposition", string(m.Disposition),
-							"reason", string(m.Reason),
-							"has_active_input", rec.Session.HasActiveInput(),
-						)
-						_ = flushOutbound(rec)
-						_ = writeText(voiceproto.SessionErrorMessage{
-							V:           voiceproto.ProtocolVersion,
-							Type:        voiceproto.TypeSessionError,
-							Epoch:       m.Epoch,
-							Code:        voiceproto.ErrCodeInvalidMessage,
-							Message:     "voice input did not match an active recording",
-							Recoverable: true,
-						})
-						continue
-					}
-					var stageErr *voiceproto.ProviderStageError
-					if errors.As(err, &stageErr) {
-						h.logProviderStageError(rec.SessionID, snap.UserID, rec.Session.Epoch(), stageErr)
-					}
-				}
-				_ = flushOutbound(rec)
+			case <-ready:
+				// Signals coalesce: drain until the queue is empty.
+				rec.Session.RunQueuedTurns(connCtx, execGate, onResult)
 			}
 		}
 	}()
@@ -743,22 +740,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						}
 						utterance.Reset()
 					}
-					select {
-					case commitCh <- m:
-					default:
-						if matchesActive {
-							rec.Session.DiscardActiveInput()
-						}
+					res, err := rec.Session.AdmitCommit(connCtx, m)
+					switch {
+					case voiceproto.IsUnmatchedInputEnd(err):
+						h.logger().Warn("voice input.end commit unmatched",
+							"session_id", rec.SessionID,
+							"user_id", snap.UserID,
+							"epoch", m.Epoch,
+							"disposition", string(m.Disposition),
+							"reason", string(m.Reason),
+							"has_active_input", rec.Session.HasActiveInput(),
+						)
+						_ = flushOutbound(rec)
+						_ = writeText(h.turnError(rec, m.Epoch, voiceproto.ErrCodeInvalidMessage, "", "voice input did not match an active recording", "", m.UtteranceID))
+					case err != nil:
+						_ = flushOutbound(rec)
+					case res.Outcome == voiceproto.AdmitRejectedBusy:
 						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), voiceproto.ErrorStageTurnBusy, errTurnBusy)
-						_ = writeText(voiceproto.SessionErrorMessage{
-							V:           voiceproto.ProtocolVersion,
-							Type:        voiceproto.TypeSessionError,
-							Epoch:       rec.Session.Epoch(),
-							Code:        voiceproto.ErrCodeProviderError,
-							Stage:       voiceproto.ErrorStageTurnBusy,
-							Message:     "voice turn already in progress",
-							Recoverable: true,
-						})
+						_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageTurnBusy, "voice turn already in progress", res.RequestID, res.UtteranceID))
 					}
 					continue
 				}
@@ -865,6 +864,26 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			return
 		}
 	}
+}
+
+// turnError builds a turn-scoped session.error. utterance_id is included only
+// when the session negotiated auto_turns, so strict legacy decoders never see
+// the additive field.
+func (h *Handler) turnError(rec *SessionRecord, epoch uint64, code voiceproto.ErrorCode, stage voiceproto.ErrorStage, message, requestID, utteranceID string) voiceproto.SessionErrorMessage {
+	msg := voiceproto.SessionErrorMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeSessionError,
+		Epoch:       epoch,
+		Code:        code,
+		Stage:       stage,
+		Message:     message,
+		Recoverable: true,
+		RequestID:   requestID,
+	}
+	if rec.Session.AutoTurnsNegotiated() {
+		msg.UtteranceID = utteranceID
+	}
+	return msg
 }
 
 func writeJSONError(w http.ResponseWriter, status int, code, message string) {

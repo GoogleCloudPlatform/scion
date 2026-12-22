@@ -137,6 +137,9 @@ type AdmitResult struct {
 // creating an import cycle back to pkg/hub.
 type Deps interface {
 	ExperimentEnabled() bool
+	// AutoTurnsEnabled reports whether the auto_turns session capability may be
+	// granted (hub.voice_auto_turn_detection, which requires voice mode).
+	AutoTurnsEnabled() bool
 	CheckOrigin(r *http.Request) bool
 	AdmitRequest(r *http.Request) AdmitResult
 	RecheckStanding(ctx context.Context, snap AuthSnapshot) StandingResult
@@ -186,10 +189,14 @@ type Config struct {
 	MaxConcurrentProviderTurns  int
 	MaxUtteranceDuration        time.Duration
 	MaxUtteranceBytes           int64
-	MaxTimelineEvents           int
-	MaxRetainedReplies          int
-	Clock                       func() time.Time
-	SessionFactory              func(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session
+	// MaxQueuedTurns and MaxQueuedTurnBytes bound committed turns waiting
+	// behind the running turn on a session that negotiated auto_turns.
+	MaxQueuedTurns     int
+	MaxQueuedTurnBytes int64
+	MaxTimelineEvents  int
+	MaxRetainedReplies int
+	Clock              func() time.Time
+	SessionFactory     func(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session
 }
 
 // DefaultConfig returns the locked Phase 1 production bounds.
@@ -217,6 +224,8 @@ func DefaultConfig() Config {
 		MaxConcurrentProviderTurns:  16,
 		MaxUtteranceDuration:        120 * time.Second,
 		MaxUtteranceBytes:           12 * 1024 * 1024,
+		MaxQueuedTurns:              voiceproto.DefaultMaxQueuedTurns,
+		MaxQueuedTurnBytes:          voiceproto.DefaultMaxQueuedTurnBytes,
 		MaxTimelineEvents:           256,
 		MaxRetainedReplies:          128,
 		Clock:                       time.Now,
@@ -287,6 +296,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxUtteranceBytes <= 0 {
 		c.MaxUtteranceBytes = d.MaxUtteranceBytes
+	}
+	if c.MaxQueuedTurns <= 0 {
+		c.MaxQueuedTurns = d.MaxQueuedTurns
+	}
+	if c.MaxQueuedTurnBytes <= 0 {
+		c.MaxQueuedTurnBytes = d.MaxQueuedTurnBytes
 	}
 	if c.MaxTimelineEvents <= 0 {
 		c.MaxTimelineEvents = d.MaxTimelineEvents
