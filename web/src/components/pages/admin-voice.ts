@@ -168,6 +168,8 @@ export class ScionPageAdminVoice extends LitElement {
   @state() private catalogRateLimited = false;
   @state() private voiceSearchQuery = '';
   private catalogRequestSeq = 0;
+  private catalogLoadSeq = 0;
+  private catalogRefreshSeq = 0;
 
   static override styles = css`
     ${keyboardSafeDialogStyles}
@@ -454,6 +456,10 @@ export class ScionPageAdminVoice extends LitElement {
     this.pendingReplaceKey = '';
     this.pendingSaveNeedsSecretConfirm = false;
     this.catalogRequestSeq++;
+    this.catalogLoadSeq++;
+    this.catalogRefreshSeq++;
+    this.catalogLoading = false;
+    this.catalogRefreshing = false;
   }
 
   private async loadAll(): Promise<void> {
@@ -583,8 +589,11 @@ export class ScionPageAdminVoice extends LitElement {
 
   private syncCatalogForDraftProvider(): void {
     const cfg = this.voiceConfig;
+    this.catalogRefreshSeq++;
+    this.catalogRefreshing = false;
     if (!cfg || !isConfiguredProvider(this.provider)) {
       this.catalogRequestSeq++;
+      this.catalogLoadSeq++;
       this.catalogLoading = false;
       this.voiceCatalog = null;
       this.catalogError = null;
@@ -597,6 +606,7 @@ export class ScionPageAdminVoice extends LitElement {
       void this.loadVoiceCatalog(this.provider);
     } else {
       this.catalogRequestSeq++;
+      this.catalogLoadSeq++;
       this.catalogLoading = false;
       this.voiceCatalog = null;
       this.catalogError = null;
@@ -607,6 +617,9 @@ export class ScionPageAdminVoice extends LitElement {
 
   private async loadVoiceCatalog(targetProvider: ConfiguredVoiceProvider): Promise<void> {
     const seq = ++this.catalogRequestSeq;
+    const loadSeq = ++this.catalogLoadSeq;
+    this.catalogRefreshSeq++;
+    this.catalogRefreshing = false;
     this.catalogLoading = true;
     this.catalogError = null;
     this.catalogRateLimited = false;
@@ -645,7 +658,7 @@ export class ScionPageAdminVoice extends LitElement {
       this.catalogError =
         err instanceof Error ? err.message : 'Unable to load preset voices from provider.';
     } finally {
-      if (seq === this.catalogRequestSeq) {
+      if (loadSeq === this.catalogLoadSeq) {
         this.catalogLoading = false;
       }
     }
@@ -657,6 +670,7 @@ export class ScionPageAdminVoice extends LitElement {
     }
     const targetProvider = this.provider;
     const seq = ++this.catalogRequestSeq;
+    const refreshSeq = ++this.catalogRefreshSeq;
     this.catalogRefreshing = true;
     this.catalogError = null;
     this.catalogRateLimited = false;
@@ -698,7 +712,7 @@ export class ScionPageAdminVoice extends LitElement {
       this.catalogError =
         err instanceof Error ? err.message : 'Unable to refresh preset voices from provider.';
     } finally {
-      if (seq === this.catalogRequestSeq) {
+      if (refreshSeq === this.catalogRefreshSeq) {
         this.catalogRefreshing = false;
       }
     }

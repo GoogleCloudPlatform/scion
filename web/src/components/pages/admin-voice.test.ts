@@ -1051,4 +1051,169 @@ describe('scion-page-admin-voice', () => {
     });
     expect(el.shadowRoot?.textContent).not.toContain('Configure and save a Gemini API key');
   });
+
+  it('clears refresh loading state when a refresh is superseded by a provider switch and allows a subsequent refresh', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+
+    let resolveStaleGeminiRefresh!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveStaleGeminiRefresh = resolve;
+      })
+    );
+
+    const refreshBtn = el.shadowRoot?.querySelector(
+      '[data-action="refresh-voice-catalog"]'
+    ) as HTMLElement;
+    expect(refreshBtn).toBeTruthy();
+    refreshBtn.click();
+    await el.updateComplete;
+
+    expect(refreshBtn.hasAttribute('loading')).toBe(true);
+    expect(refreshBtn.hasAttribute('disabled')).toBe(true);
+
+    // Switch draft provider to OpenAI while the Gemini refresh is still in flight.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option').length).toBe(
+        11
+      );
+    });
+
+    // Resolve the superseded Gemini refresh late.
+    resolveStaleGeminiRefresh(
+      new Response(JSON.stringify(SAMPLE_GEMINI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    const openaiRefreshBtn = el.shadowRoot?.querySelector(
+      '[data-action="refresh-voice-catalog"]'
+    ) as HTMLElement;
+    expect(openaiRefreshBtn.hasAttribute('loading')).toBe(false);
+    expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(false);
+
+    // OpenAI voices were not overwritten by the stale Gemini refresh response.
+    const voiceValues = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(voiceValues).toEqual(['', ...OPENAI_VOICE_IDS]);
+
+    // Triggering a fresh refresh on OpenAI succeeds cleanly.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    openaiRefreshBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+    });
+    const [url, init] = fetchMock.mock.calls[5] as [string, RequestInit];
+    expect(url).toBe('/api/v1/admin/voice/voices/refresh');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ provider: 'openai' });
+
+    await vi.waitFor(() => {
+      expect(openaiRefreshBtn.hasAttribute('loading')).toBe(false);
+      expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(false);
+    });
+  });
+
+  it('does not let a late superseded refresh clear the loading state of a newer provider refresh', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+
+    let resolveStaleGeminiRefresh!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveStaleGeminiRefresh = resolve;
+      })
+    );
+
+    const geminiRefreshBtn = el.shadowRoot?.querySelector(
+      '[data-action="refresh-voice-catalog"]'
+    ) as HTMLElement;
+    geminiRefreshBtn.click();
+    await el.updateComplete;
+    expect(geminiRefreshBtn.hasAttribute('loading')).toBe(true);
+
+    // Switch to OpenAI and let its initial catalog load complete.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option').length).toBe(
+        11
+      );
+    });
+
+    // Start a new refresh on OpenAI while the stale Gemini refresh is still pending.
+    let resolveOpenAIRefresh!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveOpenAIRefresh = resolve;
+      })
+    );
+    const openaiRefreshBtn = el.shadowRoot?.querySelector(
+      '[data-action="refresh-voice-catalog"]'
+    ) as HTMLElement;
+    expect(openaiRefreshBtn.hasAttribute('loading')).toBe(false);
+    openaiRefreshBtn.click();
+    await el.updateComplete;
+    expect(openaiRefreshBtn.hasAttribute('loading')).toBe(true);
+    expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(true);
+
+    // Resolve the stale Gemini refresh while OpenAI's refresh is still in flight.
+    resolveStaleGeminiRefresh(
+      new Response(JSON.stringify(SAMPLE_GEMINI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    // The active OpenAI refresh must remain in loading/disabled state.
+    expect(openaiRefreshBtn.hasAttribute('loading')).toBe(true);
+    expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(true);
+
+    // Resolving OpenAI's refresh clears loading/disabled cleanly.
+    resolveOpenAIRefresh(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(openaiRefreshBtn.hasAttribute('loading')).toBe(false);
+      expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(false);
+    });
+  });
 });
