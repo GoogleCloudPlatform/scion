@@ -1,0 +1,956 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package ground
+
+import (
+	"sync"
+	"testing"
+)
+
+func testDirectory() []DirectoryEntry {
+	return []DirectoryEntry{
+		{
+			AgentID:     "agent-build-atlas",
+			ProjectID:   "proj-atlas",
+			ProjectName: "Atlas",
+			DisplayName: "Build",
+			Slug:        "build",
+			Role:        "builder",
+			Allowed:     true,
+		},
+		{
+			AgentID:     "agent-deploy-atlas",
+			ProjectID:   "proj-atlas",
+			ProjectName: "Atlas",
+			DisplayName: "Deploy",
+			Slug:        "deploy",
+			Role:        "deployer",
+			Allowed:     true,
+		},
+		{
+			AgentID:     "agent-build-red",
+			ProjectID:   "proj-red",
+			ProjectName: "Red",
+			DisplayName: "Build Red",
+			Slug:        "build-red",
+			Role:        "builder",
+			Allowed:     true,
+		},
+	}
+}
+
+func resolvedBuildAtlas(matchKind MatchKind) ResolvedTarget {
+	return ResolvedTarget{
+		Status:      ResolutionResolved,
+		AgentID:     "agent-build-atlas",
+		ProjectID:   "proj-atlas",
+		ProjectName: "Atlas",
+		DisplayName: "Build",
+		Slug:        "build",
+		MatchKind:   matchKind,
+		Fingerprint: "fp-build-atlas",
+	}
+}
+
+func ambiguousBuildTarget() ResolvedTarget {
+	return ResolvedTarget{
+		Status: ResolutionAmbiguous,
+		Candidates: []Candidate{
+			{
+				AgentID:     "agent-build-atlas",
+				ProjectID:   "proj-atlas",
+				ProjectName: "Atlas",
+				DisplayName: "Build",
+				Slug:        "build",
+			},
+			{
+				AgentID:     "agent-build-beacon",
+				ProjectID:   "proj-beacon",
+				ProjectName: "Beacon",
+				DisplayName: "Build",
+				Slug:        "build",
+			},
+		},
+	}
+}
+
+func finalEvidence(text string) *SealedEvidence {
+	return &SealedEvidence{
+		TurnKey: TurnKey{Epoch: 1, UtteranceID: "utt-1", StreamID: 1},
+		ItemID:  "item-1",
+		Source:  SourceSimulator,
+		Text:    text,
+		Final:   true,
+	}
+}
+
+func TestDecide_Corpus(t *testing.T) {
+	dir := testDirectory()
+
+	tests := []struct {
+		name           string
+		in             Input
+		wantKind       VerdictKind
+		wantReason     Reason
+		wantCandidates int
+	}{
+		// --- Positive clear requests ---
+		{
+			name: "clear_grounded_send_with_project",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_token_match_number_words_folded",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build twelve tests passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "12 tests passed"},
+				Resolved:  resolvedBuildAtlas(MatchToken),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_let_know_construction",
+			in: Input{
+				Evidence:  finalEvidence("Let Build in Atlas know that the deploy is not ready"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the deploy is not ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_contraction_equals_not",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the deploy isn't ready"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the deploy is not ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_quoted_body_unquoted_recipient",
+			in: Input{
+				Evidence:  finalEvidence(`Tell Build in Atlas "the test passed"`),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_two_paired_clauses_matching",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Build passed, Deploy failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_project_before_verb",
+			in: Input{
+				Evidence:  finalEvidence("In Atlas, tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_hyphenated_slug_spoken_as_words",
+			in: Input{
+				Evidence: finalEvidence("Message Build Red the build is green"),
+				Call:     ProposedCall{TargetHint: "build-red", Body: "the build is green"},
+				Resolved: ResolvedTarget{
+					Status:      ResolutionResolved,
+					AgentID:     "agent-build-red",
+					ProjectID:   "proj-red",
+					ProjectName: "Red",
+					DisplayName: "Build Red",
+					Slug:        "build-red",
+					MatchKind:   MatchExact,
+				},
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+
+		// --- Bidirectional relationship-preserving negative controls (binding rulings & §3.2) ---
+		{
+			name: "swapped_subject_outcome_pairing_comma",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Build failed, Deploy passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "swapped_subject_outcome_pairing_conjunction",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas Build passed and Deploy failed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Build failed and Deploy passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "omitted_negation",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the deploy is not ready"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the deploy is ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "invented_negation",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the deploy is ready"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the deploy is not ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "omitted_amount",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build it took 40 minutes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "it took a while"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "changed_number",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build tests 12 passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "tests 21 passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "dropped_second_item",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the build passed and the deploy failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the build passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "invented_second_item",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the build passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the build passed and the deploy failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "meridiem_flip_pm_to_am",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the release is at 3 p.m."),
+				Call:      ProposedCall{TargetHint: "build", Body: "the release is at 3 am"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "temporal_order_flip_before_to_after",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build deploy before noon"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy after noon"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "run_on_unextractable_pairing_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build passed failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "passed failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialUncertain,
+		},
+		{
+			name: "dropped_material_content_word",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build check the staging logs"),
+				Call:      ProposedCall{TargetHint: "build", Body: "check the logs"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+
+		// --- Recipient inside quoted / reported speech ---
+		{
+			name: "recipient_only_inside_double_quoted_content",
+			in: Input{
+				Evidence:  finalEvidence(`Send a message saying "tell Build the test passed"`),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientInQuote,
+		},
+		{
+			name: "recipient_only_inside_single_quoted_content",
+			in: Input{
+				Evidence:  finalEvidence(`Send a message saying 'ask Build about the release'`),
+				Call:      ProposedCall{TargetHint: "build", Body: "about the release"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientInQuote,
+		},
+		{
+			name: "recipient_only_inside_reported_speech_after_outer_intent",
+			in: Input{
+				Evidence:  finalEvidence("Tell someone that he said Build passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "Build passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientInQuote,
+		},
+		{
+			name: "reported_speech_whole_utterance_quiet",
+			in: Input{
+				Evidence:  finalEvidence("He said tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "say_quoted_example_quiet",
+			in: Input{
+				Evidence:  finalEvidence(`say 'ask Build'`),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+
+		// --- Quoted examples, hypotheticals, withdrawals, no-intent ---
+		{
+			name: "quoted_example_say_something_like_quiet",
+			in: Input{
+				Evidence:  finalEvidence("say something like the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "for_example_quiet",
+			in: Input{
+				Evidence:  finalEvidence("for example tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "hypothetical_what_if_quiet",
+			in: Input{
+				Evidence:  finalEvidence("what if I tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "withdrawal_after_intent_in_same_utterance",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed, never mind"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonWithdrawn,
+		},
+		{
+			name: "withdrawal_dont_send",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build hello, actually don't send that"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonWithdrawn,
+		},
+		{
+			name: "unrelated_speech_no_intent_quiet",
+			in: Input{
+				Evidence:  finalEvidence("what a nice day"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "unrelated_yes_no_intent_quiet",
+			in: Input{
+				Evidence:  finalEvidence("yes"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "deliberate_commit_no_intent_notice_nothing_sent",
+			in: Input{
+				Evidence:         finalEvidence("what a nice day"),
+				Call:             ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:         resolvedBuildAtlas(MatchExact),
+				Directory:        dir,
+				Origin:           OriginSpeech,
+				DeliberateCommit: true,
+			},
+			wantKind:   VerdictNoticeNothingSent,
+			wantReason: ReasonNoIntent,
+		},
+
+		// --- No-intent precedence over ambiguous-directory suggestions (binding ruling) ---
+		{
+			name: "no_intent_beats_ambiguous_directory_no_candidates",
+			in: Input{
+				Evidence:  finalEvidence("what a nice day"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:  ambiguousBuildTarget(),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:       VerdictQuiet,
+			wantReason:     ReasonNoIntent,
+			wantCandidates: 0,
+		},
+		{
+			name: "quoted_example_beats_ambiguous_directory_no_candidates",
+			in: Input{
+				Evidence:  finalEvidence("for example tell Build hello"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:  ambiguousBuildTarget(),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:       VerdictQuiet,
+			wantReason:     ReasonQuotedOrExample,
+			wantCandidates: 0,
+		},
+		{
+			name: "missing_evidence_beats_ambiguous_directory_no_candidates",
+			in: Input{
+				Evidence:  nil,
+				Call:      ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:  ambiguousBuildTarget(),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:       VerdictQuiet,
+			wantReason:     ReasonMissingEvidence,
+			wantCandidates: 0,
+		},
+		{
+			name: "ambiguous_directory_with_grounded_intent_lists_candidates",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  ambiguousBuildTarget(),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:       VerdictAskRecipient,
+			wantReason:     ReasonRecipientAmbiguous,
+			wantCandidates: 2,
+		},
+		{
+			name: "ambiguous_directory_without_grounded_name_hides_candidates",
+			in: Input{
+				Evidence:  finalEvidence("Ask about the deadline"),
+				Call:      ProposedCall{TargetHint: "build", Body: "about the deadline"},
+				Resolved:  ambiguousBuildTarget(),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:       VerdictAskRecipient,
+			wantReason:     ReasonRecipientNotGrounded,
+			wantCandidates: 0,
+		},
+
+		// --- Missing / ungrounded / conflicting recipient ---
+		{
+			name: "ask_about_the_deadline_missing_recipient",
+			in: Input{
+				Evidence:  finalEvidence("Ask about the deadline"),
+				Call:      ProposedCall{TargetHint: "build", Body: "about the deadline"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientNotGrounded,
+		},
+		{
+			name: "recipient_mismatch_other_agent_in_addressing_slot",
+			in: Input{
+				Evidence:  finalEvidence("Tell Deploy about the Build failure"),
+				Call:      ProposedCall{TargetHint: "build", Body: "about the Build failure"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
+		},
+		{
+			name: "project_hint_not_in_transcript_not_grounded",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientNotGrounded,
+		},
+		{
+			name: "partial_token_not_whole_contiguous_token",
+			in: Input{
+				Evidence:  finalEvidence("Tell Builder the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientNotGrounded,
+		},
+		{
+			name: "conflicting_evidence_bucket",
+			in: Input{
+				Evidence:  &SealedEvidence{Conflicting: true},
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonConflictingEvidence,
+		},
+		{
+			name: "canceled_evidence_bucket",
+			in: Input{
+				Evidence:  &SealedEvidence{Canceled: true},
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonCanceledEvidence,
+		},
+
+		// --- Wording uncertainty, self-correction, and substring-only match -> Draft (never Send) ---
+		{
+			name: "self_correction_matching_corrected_body_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed, no wait, failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonSelfCorrection,
+		},
+		{
+			name: "self_correction_stale_pre_correction_body_ask_body",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed, no wait, failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "hedged_wording_maybe_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build maybe the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+		{
+			name: "hedged_wording_or_something_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed or something"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+		{
+			name: "substring_only_match_never_auto_sends",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchSubstring),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonSubstringMatchOnly,
+		},
+
+		{
+			name: "clear_grounded_send_two_paired_clauses_reordered_same_pairing",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Deploy failed, Build passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "clear_grounded_send_tail_recipient_to_build",
+			in: Input{
+				Evidence:  finalEvidence("Send the test passed to Build in Atlas"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonGrounded,
+		},
+		{
+			name: "identifier_mismatch_v2_1_vs_v2_2",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build release v2.1 failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "release v2.2 failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "negated_send_verb_is_not_send_intent",
+			in: Input{
+				Evidence:  finalEvidence("I didn't tell Build the test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "empty_body_ask_body",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "   "},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonEmptyBody,
+		},
+		{
+			name: "deliberate_commit_missing_evidence_notice_nothing_sent",
+			in: Input{
+				Evidence:         nil,
+				Call:             ProposedCall{TargetHint: "build", Body: "hello"},
+				Resolved:         resolvedBuildAtlas(MatchExact),
+				Directory:        dir,
+				Origin:           OriginSpeech,
+				DeliberateCommit: true,
+			},
+			wantKind:   VerdictNoticeNothingSent,
+			wantReason: ReasonMissingEvidence,
+		},
+		{
+			name: "unknown_origin_fails_closed",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas the test passed"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    Origin("bogus"),
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonUnknownOrigin,
+		},
+
+		// --- Non-speech origins (ui_gesture, draft_confirmed) ---
+		{
+			name: "ui_gesture_skips_speech_matcher",
+			in: Input{
+				Evidence: nil,
+				Call:     ProposedCall{Body: "Can you share a status update?"},
+				Resolved: resolvedBuildAtlas(MatchExact),
+				Origin:   OriginUIGesture,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonUIGesture,
+		},
+		{
+			name: "draft_confirmed_skips_speech_matcher",
+			in: Input{
+				Evidence: nil,
+				Call:     ProposedCall{Body: "User-edited message body"},
+				Resolved: resolvedBuildAtlas(MatchExact),
+				Origin:   OriginDraftConfirmed,
+			},
+			wantKind:   VerdictSend,
+			wantReason: ReasonDraftConfirmed,
+		},
+		{
+			name: "draft_confirmed_denied_target_fails_closed",
+			in: Input{
+				Evidence: nil,
+				Call:     ProposedCall{Body: "User-edited message body"},
+				Resolved: ResolvedTarget{Status: ResolutionDenied},
+				Origin:   OriginDraftConfirmed,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientDenied,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Decide(tc.in)
+			if got.Kind != tc.wantKind {
+				t.Errorf("Decide().Kind = %q (reason=%q), want %q (reason=%q)", got.Kind, got.Reason, tc.wantKind, tc.wantReason)
+			}
+			if tc.wantReason != "" && got.Reason != tc.wantReason {
+				t.Errorf("Decide().Reason = %q, want %q", got.Reason, tc.wantReason)
+			}
+			if len(got.Candidates) != tc.wantCandidates {
+				t.Errorf("len(Decide().Candidates) = %d, want %d (candidates=%+v)", len(got.Candidates), tc.wantCandidates, got.Candidates)
+			}
+		})
+	}
+}
+
+// TestDecide_PairedAB verifies design §6.2 at the pure ground layer: identical
+// ToolCall arguments produce Send when grounded in user evidence (A) and zero
+// send / no draft when evidence is absent or unrelated (B).
+func TestDecide_PairedAB(t *testing.T) {
+	call := ProposedCall{
+		TargetHint:  "build",
+		ProjectHint: "atlas",
+		Body:        "the test passed",
+	}
+	resolved := resolvedBuildAtlas(MatchExact)
+	dir := testDirectory()
+
+	verdictA := Decide(Input{
+		Evidence:  finalEvidence("Tell Build in Atlas the test passed"),
+		Call:      call,
+		Resolved:  resolved,
+		Directory: dir,
+		Origin:    OriginSpeech,
+	})
+	if verdictA.Kind != VerdictSend {
+		t.Fatalf("Paired A verdict = %+v, want Send", verdictA)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ev   *SealedEvidence
+	}{
+		{"absent_evidence", nil},
+		{"empty_evidence", finalEvidence("")},
+		{"unrelated_evidence", finalEvidence("what a nice day")},
+		{"partial_only", &SealedEvidence{PartialOnly: true}},
+	} {
+		t.Run("B_"+tc.name, func(t *testing.T) {
+			verdictB := Decide(Input{
+				Evidence:  tc.ev,
+				Call:      call,
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if verdictB.Kind == VerdictSend || verdictB.Kind == VerdictDraft {
+				t.Fatalf("Paired B (%s) verdict = %+v, must never Send or Draft", tc.name, verdictB)
+			}
+			if len(verdictB.Candidates) != 0 {
+				t.Fatalf("Paired B (%s) leaked candidates: %+v", tc.name, verdictB.Candidates)
+			}
+		})
+	}
+}
+
+func TestIsWithdrawal(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"never mind", true},
+		{"Tell Build hi, nevermind", true},
+		{"don't send that", true},
+		{"do not send", true},
+		{"cancel that", true},
+		{"scratch that", true},
+		{"forget it", true},
+		{"Tell Build the test passed", false},
+		{"Ask Build about the deadline", false},
+	}
+	for _, tc := range tests {
+		if got := IsWithdrawal(tc.text); got != tc.want {
+			t.Errorf("IsWithdrawal(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestDecide_ConcurrentRaceClean(t *testing.T) {
+	in := Input{
+		Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
+		Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Build passed, Deploy failed"},
+		Resolved:  resolvedBuildAtlas(MatchExact),
+		Directory: testDirectory(),
+		Origin:    OriginSpeech,
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if v := Decide(in); v.Kind != VerdictSend {
+					t.Errorf("concurrent Decide() = %+v, want Send", v)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
