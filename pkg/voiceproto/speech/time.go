@@ -165,7 +165,7 @@ func calendarDays(a, now time.Time) int {
 	ny, nm, nd := now.Date()
 	da := time.Date(ay, am, ad, 0, 0, 0, 0, time.UTC)
 	dn := time.Date(ny, nm, nd, 0, 0, 0, 0, time.UTC)
-	return int(dn.Sub(da).Hours() / 24)
+	return int(dn.Sub(da) / (24 * time.Hour))
 }
 
 func dayPhrase(local, now time.Time) string {
@@ -173,7 +173,7 @@ func dayPhrase(local, now time.Time) string {
 	days := calendarDays(local, now)
 	switch {
 	case days == 0 && part == partNight:
-		if local.Hour() < 5 {
+		if local.Hour() < 5 && now.Hour() >= 5 {
 			return " last night"
 		}
 		return " tonight"

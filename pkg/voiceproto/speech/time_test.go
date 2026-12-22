@@ -196,3 +196,16 @@ func TestContextZeroValueConservative(t *testing.T) {
 		t.Fatal("zero context has no clock")
 	}
 }
+
+func TestEventTimeJustAfterMidnightSameDay(t *testing.T) {
+	la := mustLoad(t, "America/Los_Angeles")
+	event := utc(t, "2026-12-22T08:15:00Z") // Dec 22 00:15 local
+	soon := Context{Zone: la, Now: fixedClock(utc(t, "2026-12-22T08:30:00Z"))}
+	if got, _ := soon.EventTime(event); got != "twelve fifteen tonight" {
+		t.Errorf("now 00:30: %q", got)
+	}
+	later := Context{Zone: la, Now: fixedClock(utc(t, "2026-12-22T14:30:00Z"))}
+	if got, _ := later.EventTime(event); got != "twelve fifteen last night" {
+		t.Errorf("now 06:30: %q", got)
+	}
+}
