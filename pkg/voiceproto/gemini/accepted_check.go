@@ -44,7 +44,7 @@ var (
 
 	// futureNotifyRe matches a promise to report later ("I'll let you know when
 	// they reply / read it"), which is not a claim that it already happened.
-	futureNotifyRe = regexp.MustCompile(`\bi(?:'ll| will| shall) (?:let you know|tell you|notify you|update you)(?: (?:when|once|if|as soon as))? (?:they|he|she|it|the agent|someone)\b[^.!?;]*`)
+	futureNotifyRe = regexp.MustCompile(`\bi(?:'ll| will| shall) (?:let you know|tell you|notify you|update you) (?:when|once|as soon as|if) (?:they|he|she|it|the agent|someone) (?:reply|replies|read|reads|respond|responds|get back|gets back|see|sees)(?: it| that| this)?\b`)
 
 	projectClauseRe = regexp.MustCompile(`\bin (?:the )?project ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?)(?:$|[,.;!?]| (?:and|with|about|for|so|but|now|right)\b)|\bin the ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?) project\b`)
 	// targetClauseRe captures the words after "to" up to a boundary word.

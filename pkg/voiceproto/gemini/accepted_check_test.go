@@ -93,6 +93,10 @@ func TestAcceptedConfirmation_TargetedRejections(t *testing.T) {
 		// False outcome claims.
 		{"I couldn't send that to the designer.", InvariantReasonFalseOutcomeClaim},
 		{"They replied.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it. I'll let you know it failed.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it. I'll tell you it was not sent.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it. I'll let you know they replied.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it. I'll let you know when they reply, but it failed.", InvariantReasonFalseOutcomeClaim},
 		{"I sent it. They read it.", InvariantReasonFalseOutcomeClaim},
 		{"I sent it, they read it.", InvariantReasonFalseOutcomeClaim},
 		{"I sent it and they replied.", InvariantReasonFalseOutcomeClaim},
