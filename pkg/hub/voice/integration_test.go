@@ -441,15 +441,76 @@ func (d *integratedHubDeps) ListAuthorizedDirectory(ctx context.Context, snap Au
 	}
 	return out, nil
 }
+func (d *integratedHubDeps) ResolveDelegateTarget(ctx context.Context, snap AuthSnapshot, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	if d.RecheckStanding(ctx, snap) != StandingAllowed {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "revoked"}, nil
+	}
+	caller := snap.Identity.(principal.Identity)
+	var (
+		resolved *hubdelegate.TargetResolution
+		err      error
+	)
+	if req.PinnedAgentID != "" {
+		resolved, err = d.delegateH.VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+	} else {
+		resolved, err = d.delegateH.ResolveAuthorizedTargetWithOptions(ctx, caller, req.TargetHint, req.ProjectHint, hubdelegate.ResolveOptions{Voice: true})
+	}
+	if err != nil || resolved == nil {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "unable to resolve target agent"}, nil
+	}
+	mk := voiceproto.MatchKind(resolved.MatchKind)
+	if resolved.StaleDestination {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeStaleDestination, MatchKind: mk, Reason: resolved.Reason}, nil
+	}
+	if resolved.Denied {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, MatchKind: mk, Reason: resolved.Reason}, nil
+	}
+	cands := make([]voiceproto.RecipientCandidate, 0, len(resolved.Candidates))
+	for _, c := range resolved.Candidates {
+		cands = append(cands, voiceproto.RecipientCandidate{AgentID: c.Agent.Slug, Project: c.ProjectSlug, DisplayName: c.Agent.Name})
+	}
+	if resolved.Ambiguous {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeAmbiguous, MatchKind: mk, Candidates: cands, Reason: resolved.Reason}, nil
+	}
+	if resolved.Target == nil {
+		return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeSubstringOnly, MatchKind: mk, Candidates: cands, Reason: resolved.Reason}, nil
+	}
+	t := resolved.Target
+	return voiceproto.ResolveTargetResult{
+		Outcome:   voiceproto.ResolveOutcomeResolved,
+		MatchKind: mk,
+		Target: &voiceproto.ResolvedTarget{
+			AgentID:     t.Agent.ID,
+			AgentSlug:   t.Agent.Slug,
+			DisplayName: t.Agent.Name,
+			ProjectID:   t.Agent.ProjectID,
+			ProjectSlug: t.ProjectSlug,
+			ProjectName: t.ProjectName,
+			MatchKind:   mk,
+			Fingerprint: resolved.Fingerprint,
+		},
+	}, nil
+}
 func (d *integratedHubDeps) DispatchDelegate(ctx context.Context, snap AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	d.mu.Lock()
 	d.dispatchSnaps = append(d.dispatchSnaps, snap)
 	d.mu.Unlock()
+	if !req.Authorization.Valid() || req.RequestID == "" || req.Authorization.RequestID() != req.RequestID || req.Authorization.AgentID() != req.PinnedAgentID {
+		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "dispatch authorization required"}, nil
+	}
 	if d.RecheckStanding(ctx, snap) != StandingAllowed {
 		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "revoked"}, nil
 	}
 	caller := snap.Identity.(principal.Identity)
-	resolved, err := d.delegateH.ResolveAuthorizedTarget(ctx, caller, req.TargetHint, req.ProjectHint)
+	var (
+		resolved *hubdelegate.TargetResolution
+		err      error
+	)
+	if req.PinnedAgentID != "" {
+		resolved, err = d.delegateH.VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+	} else {
+		resolved, err = d.delegateH.ResolveAuthorizedTargetWithOptions(ctx, caller, req.TargetHint, req.ProjectHint, hubdelegate.ResolveOptions{Voice: true})
+	}
 	if err != nil || resolved.Denied {
 		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Recipient: req.TargetHint, Project: req.ProjectHint, Reason: "no accessible agent matched request"}, nil
 	}
@@ -459,6 +520,9 @@ func (d *integratedHubDeps) DispatchDelegate(ctx context.Context, snap AuthSnaps
 			cands = append(cands, voiceproto.RecipientCandidate{AgentID: c.Agent.Slug, Project: c.ProjectSlug, DisplayName: c.Agent.Name})
 		}
 		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeAmbiguous, Candidates: cands, Reason: resolved.Reason}, nil
+	}
+	if resolved.Target == nil {
+		return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Recipient: req.TargetHint, Project: req.ProjectHint, Reason: resolved.Reason}, nil
 	}
 	res, sendErr := d.delegateH.SendMessage(ctx, hubdelegate.SendInput{
 		Caller: caller, AgentID: resolved.Target.Agent.ID, Message: req.Body, RequestID: req.RequestID,

@@ -148,6 +148,10 @@ func (d *gatedDispatcher) observedCtxErrs() []error {
 	return append([]error(nil), d.ctxErrs...)
 }
 
+func (d *gatedDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return d.inner.ResolveTarget(ctx, req)
+}
+
 func (d *gatedDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	d.mu.Lock()
 	d.calls++

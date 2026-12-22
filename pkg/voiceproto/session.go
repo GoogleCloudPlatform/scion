@@ -1100,11 +1100,20 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			}
 		}
 
+		auth, authErr := s.mintDispatchAuthorization(AuthoritySpeech, reqID, "")
+		if authErr != nil {
+			s.mu.Lock()
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to authorize voice dispatch", true, reqID)
+			s.mu.Unlock()
+			return &ProviderStageError{Stage: ErrorStageDispatch, Err: authErr}
+		}
+
 		rec, dispatchErr := dispatcher.Dispatch(turnCtx, DispatchRequest{
-			RequestID:   reqID,
-			TargetHint:  tc.TargetHint,
-			ProjectHint: tc.ProjectHint,
-			Body:        tc.Body,
+			RequestID:     reqID,
+			TargetHint:    tc.TargetHint,
+			ProjectHint:   tc.ProjectHint,
+			Body:          tc.Body,
+			Authorization: auth,
 		})
 		if dispatchErr != nil {
 			// When delivery status cannot be confirmed, emit a structured unknown

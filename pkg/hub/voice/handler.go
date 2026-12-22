@@ -220,10 +220,7 @@ func (h *Handler) buildSession(
 			}
 			return snap
 		}
-		disp := &delegateDispatcher{
-			deps:     h.deps,
-			snapshot: getSnap,
-		}
+		disp := newDelegateDispatcher(h.deps, getSnap, sessionID)
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
 			sess.Close()

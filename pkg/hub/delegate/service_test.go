@@ -518,3 +518,223 @@ func TestOnBehalfOf_SurvivesOwnerRename(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, row.OnBehalfOf)
 }
+
+func TestResolveAuthorizedTarget_NonVoiceUnchanged_SubstringStillResolves(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, proj, ag := seedUserProjectAgent(t, st, aliceID, "atlas", "build-runner")
+	deps := &testDelegateDeps{st: st, experimentOn: true, allowSend: true}
+	h := NewHandlers(deps)
+	alice := newTestUser(aliceID, "member")
+
+	// Non-Voice callers preserve permissive unique-substring resolution.
+	res, err := h.ResolveAuthorizedTarget(ctx, alice, "uild", proj.Slug)
+	require.NoError(t, err)
+	require.NotNil(t, res.Target)
+	assert.Equal(t, ag.ID, res.Target.Agent.ID)
+	assert.Equal(t, MatchKindSubstring, res.MatchKind)
+	assert.NotEmpty(t, res.Fingerprint)
+	assert.False(t, res.Denied)
+	assert.False(t, res.Ambiguous)
+}
+
+func TestResolveAuthorizedTargetWithOptions_VoiceStrict(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, pAtlas, agBuildRed := seedUserProjectAgent(t, st, aliceID, "atlas-proj", "build-red")
+	agBuildRed.Name = "Build Red"
+	require.NoError(t, st.UpdateAgent(ctx, agBuildRed))
+
+	agDeploy := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "deploy-bot",
+		Name:        "Deploy Bot",
+		ProjectID:   pAtlas.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	require.NoError(t, st.CreateAgent(ctx, agDeploy))
+
+	// Two projects with the same display name "Atlas" to verify project-name collision.
+	pAtlasEast := &store.Project{ID: uuid.NewString(), Slug: "atlas-east", Name: "Atlas"}
+	pAtlasWest := &store.Project{ID: uuid.NewString(), Slug: "atlas-west", Name: "Atlas"}
+	require.NoError(t, st.CreateProject(ctx, pAtlasEast))
+	require.NoError(t, st.CreateProject(ctx, pAtlasWest))
+
+	agEast := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "ops-east",
+		Name:        "Ops",
+		ProjectID:   pAtlasEast.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	agWest := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "ops-west",
+		Name:        "Ops",
+		ProjectID:   pAtlasWest.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	require.NoError(t, st.CreateAgent(ctx, agEast))
+	require.NoError(t, st.CreateAgent(ctx, agWest))
+
+	// Spoken separator collision: "qa-check" vs "qa_check" in the same project.
+	agQADash := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "qa-check",
+		Name:        "qa-check",
+		ProjectID:   pAtlas.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	agQAUnderscore := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "qa_check",
+		Name:        "qa_check",
+		ProjectID:   pAtlas.ID,
+		MessageMode: store.MessageModeDirect,
+	}
+	require.NoError(t, st.CreateAgent(ctx, agQADash))
+	require.NoError(t, st.CreateAgent(ctx, agQAUnderscore))
+
+	allowedIDs := map[string]bool{
+		agBuildRed.ID:     true,
+		agDeploy.ID:       true,
+		agEast.ID:         true,
+		agWest.ID:         true,
+		agQADash.ID:       true,
+		agQAUnderscore.ID: true,
+	}
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+		authzFn: func(_ context.Context, _ principal.Identity, target *store.Agent) (bool, string) {
+			return allowedIDs[target.ID], "denied"
+		},
+	}
+	h := NewHandlers(deps)
+	alice := newTestUser(aliceID, "member")
+	voiceOpts := ResolveOptions{Voice: true}
+
+	// Exact spoken-normalized match ("build red" -> "build-red", "atlas proj" -> "atlas-proj").
+	res, err := h.ResolveAuthorizedTargetWithOptions(ctx, alice, "build red", "atlas proj", voiceOpts)
+	require.NoError(t, err)
+	require.NotNil(t, res.Target)
+	assert.Equal(t, agBuildRed.ID, res.Target.Agent.ID)
+	assert.Equal(t, MatchKindExact, res.MatchKind)
+	assert.Equal(t, TargetFingerprint(*res.Target), res.Fingerprint)
+
+	// Whole-token contiguous match ("deploy" -> "deploy-bot").
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "deploy", pAtlas.Slug, voiceOpts)
+	require.NoError(t, err)
+	require.NotNil(t, res.Target)
+	assert.Equal(t, agDeploy.ID, res.Target.Agent.ID)
+	assert.Equal(t, MatchKindToken, res.MatchKind)
+
+	// Substring-only match in Voice mode returns Candidates only, never Target.
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "epl", pAtlas.Slug, voiceOpts)
+	require.NoError(t, err)
+	assert.Nil(t, res.Target, "substring-only match must never populate Target in voice mode")
+	assert.False(t, res.Denied)
+	assert.False(t, res.Ambiguous)
+	assert.Equal(t, MatchKindSubstring, res.MatchKind)
+	require.Len(t, res.Candidates, 1)
+	assert.Equal(t, agDeploy.ID, res.Candidates[0].Agent.ID)
+
+	// Cross-project spoken-name collision ("Ops" in Atlas East & Atlas West) -> Ambiguous.
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "ops", "", voiceOpts)
+	require.NoError(t, err)
+	assert.Nil(t, res.Target)
+	assert.True(t, res.Ambiguous)
+	assert.Len(t, res.Candidates, 2)
+
+	// Project display-name collision ("Atlas" matches both atlas-east & atlas-west) -> Ambiguous.
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "ops", "Atlas", voiceOpts)
+	require.NoError(t, err)
+	assert.Nil(t, res.Target)
+	assert.True(t, res.Ambiguous)
+	assert.Len(t, res.Candidates, 2)
+
+	// Disambiguated by unique project slug -> Exact.
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "ops", "atlas-west", voiceOpts)
+	require.NoError(t, err)
+	require.NotNil(t, res.Target)
+	assert.Equal(t, agWest.ID, res.Target.Agent.ID)
+
+	// Spoken separator collision ("qa check" matches both qa-check and qa_check) -> Ambiguous.
+	res, err = h.ResolveAuthorizedTargetWithOptions(ctx, alice, "qa check", pAtlas.Slug, voiceOpts)
+	require.NoError(t, err)
+	assert.Nil(t, res.Target)
+	assert.True(t, res.Ambiguous)
+	assert.Len(t, res.Candidates, 2)
+
+	// Live revocation: revoking access immediately denies resolution with identical reason to missing.
+	allowedIDs[agDeploy.ID] = false
+	revokedRes, err := h.ResolveAuthorizedTargetWithOptions(ctx, alice, agDeploy.Slug, pAtlas.Slug, voiceOpts)
+	require.NoError(t, err)
+	missingRes, err := h.ResolveAuthorizedTargetWithOptions(ctx, alice, "no-such-agent", pAtlas.Slug, voiceOpts)
+	require.NoError(t, err)
+	assert.True(t, revokedRes.Denied)
+	assert.Nil(t, revokedRes.Target)
+	assert.Equal(t, missingRes.Reason, revokedRes.Reason)
+}
+
+func TestVerifyPinnedTarget_ValidRevokedDeletedAndStale(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, proj, ag := seedUserProjectAgent(t, st, aliceID, "proj-pin", "pinned-agent")
+	ag.Name = "Pinned Agent"
+	require.NoError(t, st.UpdateAgent(ctx, ag))
+
+	allow := true
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+		authzFn: func(_ context.Context, _ principal.Identity, _ *store.Agent) (bool, string) {
+			return allow, "denied"
+		},
+	}
+	h := NewHandlers(deps)
+	alice := newTestUser(aliceID, "member")
+
+	resolved, err := h.ResolveAuthorizedTargetWithOptions(ctx, alice, ag.Slug, proj.Slug, ResolveOptions{Voice: true})
+	require.NoError(t, err)
+	require.NotNil(t, resolved.Target)
+	fp := resolved.Fingerprint
+	require.NotEmpty(t, fp)
+
+	// Valid pinned verification.
+	pinned, err := h.VerifyPinnedTarget(ctx, alice, ag.ID, fp)
+	require.NoError(t, err)
+	require.NotNil(t, pinned.Target)
+	assert.Equal(t, ag.ID, pinned.Target.Agent.ID)
+	assert.Equal(t, fp, pinned.Fingerprint)
+	assert.False(t, pinned.Denied)
+	assert.False(t, pinned.StaleDestination)
+
+	// Rename agent -> fingerprint mismatch -> StaleDestination.
+	ag.Name = "Renamed Agent"
+	require.NoError(t, st.UpdateAgent(ctx, ag))
+	stale, err := h.VerifyPinnedTarget(ctx, alice, ag.ID, fp)
+	require.NoError(t, err)
+	assert.Nil(t, stale.Target)
+	assert.True(t, stale.Denied)
+	assert.True(t, stale.StaleDestination)
+
+	// Revoked access -> Denied, identical reason to non-existent (no existence leak).
+	allow = false
+	revoked, err := h.VerifyPinnedTarget(ctx, alice, ag.ID, fp)
+	require.NoError(t, err)
+	missing, err := h.VerifyPinnedTarget(ctx, alice, "nonexistent-id", fp)
+	require.NoError(t, err)
+	assert.Nil(t, revoked.Target)
+	assert.True(t, revoked.Denied)
+	assert.False(t, revoked.StaleDestination)
+	assert.Equal(t, missing.Reason, revoked.Reason)
+}

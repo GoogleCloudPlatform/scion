@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
@@ -87,17 +88,82 @@ func isLocalCueRef(refID, text string) bool {
 	return false
 }
 
+// maxConsumedAuthNonces caps the per-session consumed-nonce set. Once reached,
+// further dispatches fail closed rather than evicting prior nonces, ensuring a
+// previously consumed token can never become valid again within a session.
+const maxConsumedAuthNonces = 4096
+
 // delegateDispatcher bridges voiceproto.Dispatcher to the Hub's live-authorized
 // personal delegate service via hubvoice.Deps, reading the session's current
-// AuthSnapshot dynamically on every Dispatch and Reconcile call so same-user
-// reconnects immediately reflect refreshed credentials and session caveats.
+// AuthSnapshot dynamically on every ResolveTarget, Dispatch, and Reconcile call
+// so same-user reconnects immediately reflect refreshed credentials and session
+// caveats.
+//
+// Trust boundary: Dispatch refuses any request lacking a valid, unconsumed,
+// session-bound voiceproto.DispatchAuthorization matching the bound sessionID,
+// req.RequestID, and req.PinnedAgentID before invoking Deps.DispatchDelegate.
 type delegateDispatcher struct {
-	deps     Deps
-	snapshot func() AuthSnapshot
+	deps      Deps
+	snapshot  func() AuthSnapshot
+	sessionID string
+
+	mu            sync.Mutex
+	consumedNonce map[[16]byte]struct{}
+}
+
+func newDelegateDispatcher(deps Deps, snapshot func() AuthSnapshot, sessionID string) *delegateDispatcher {
+	return &delegateDispatcher{
+		deps:          deps,
+		snapshot:      snapshot,
+		sessionID:     sessionID,
+		consumedNonce: make(map[[16]byte]struct{}),
+	}
+}
+
+func (d *delegateDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return d.deps.ResolveDelegateTarget(ctx, d.snapshot(), req)
 }
 
 func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	if !d.consumeAuthorization(req) {
+		return voiceproto.DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   voiceproto.ToolOutcomeDenied,
+			Reason:    "dispatch authorization required",
+		}, nil
+	}
 	return d.deps.DispatchDelegate(ctx, d.snapshot(), req)
+}
+
+func (d *delegateDispatcher) consumeAuthorization(req voiceproto.DispatchRequest) bool {
+	auth := req.Authorization
+	if !auth.Valid() {
+		return false
+	}
+	if d.sessionID == "" || auth.SessionID() != d.sessionID {
+		return false
+	}
+	if req.RequestID == "" || auth.RequestID() != req.RequestID {
+		return false
+	}
+	if auth.AgentID() != req.PinnedAgentID {
+		return false
+	}
+	nonce := auth.Nonce()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.consumedNonce == nil {
+		d.consumedNonce = make(map[[16]byte]struct{})
+	}
+	if _, used := d.consumedNonce[nonce]; used {
+		return false
+	}
+	if len(d.consumedNonce) >= maxConsumedAuthNonces {
+		return false
+	}
+	d.consumedNonce[nonce] = struct{}{}
+	return true
 }
 
 func (d *delegateDispatcher) Reconcile(ctx context.Context, requestID string) (voiceproto.DispatchReceipt, error) {

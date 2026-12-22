@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
 func TestVoiceDeps_CheckVoiceOrigin(t *testing.T) {
@@ -443,5 +444,45 @@ func TestVoiceDeps_ResolveCredentialMeta_SystemSecretAndInvalidation(t *testing.
 	meta3 := resolveVoiceCredentialMeta(ctx, srv, snap, 5)
 	if meta3.Configured || meta3.Source != "unconfigured" {
 		t.Fatalf("expected cleared system_secret to return unconfigured, got %+v", meta3)
+	}
+}
+
+func TestVoiceDeps_DispatchDelegate_RefusesMissingAuthorization(t *testing.T) {
+	ctx := context.Background()
+	srv := &Server{}
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	deps := voiceDeps{s: srv}
+
+	for _, tc := range []struct {
+		name string
+		req  voiceproto.DispatchRequest
+	}{
+		{
+			name: "nil_authorization",
+			req: voiceproto.DispatchRequest{
+				RequestID:  "req-nil",
+				TargetHint: "agent-a",
+				Body:       "hello",
+			},
+		},
+		{
+			name: "zero_value_authorization",
+			req: voiceproto.DispatchRequest{
+				RequestID:     "req-zero",
+				TargetHint:    "agent-a",
+				Body:          "hello",
+				Authorization: &voiceproto.DispatchAuthorization{},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, err := deps.DispatchDelegate(ctx, hubvoice.AuthSnapshot{UserID: "u-1"}, tc.req)
+			if err != nil {
+				t.Fatalf("DispatchDelegate(%s): unexpected err: %v", tc.name, err)
+			}
+			if rec.Outcome != voiceproto.ToolOutcomeDenied || rec.MessageID != "" {
+				t.Fatalf("DispatchDelegate(%s) = %+v, want denied with empty MessageID", tc.name, rec)
+			}
+		})
 	}
 }

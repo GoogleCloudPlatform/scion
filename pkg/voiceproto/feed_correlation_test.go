@@ -106,6 +106,10 @@ type scriptedFeedDispatcher struct {
 	dispatchFn func(req DispatchRequest) DispatchReceipt
 }
 
+func (d *scriptedFeedDispatcher) ResolveTarget(_ context.Context, _ ResolveTargetRequest) (ResolveTargetResult, error) {
+	return ResolveTargetResult{Outcome: ResolveOutcomeDenied, Reason: "not implemented"}, nil
+}
+
 func (d *scriptedFeedDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
 	if d.dispatchFn != nil {
 		return d.dispatchFn(req), nil
