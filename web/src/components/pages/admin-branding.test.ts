@@ -1159,12 +1159,18 @@ describe('scion-page-admin-branding', () => {
     );
   });
 
-  it('toggles and saves agent_harness_badge and agent_model_badge independently on the Appearance page', async () => {
+  it('toggles and saves agent_harness_badge and agent_model_badge independently inside the Agent Badges card', async () => {
     const handler = createHandler();
     element = await mountPage(handler);
 
-    const harnessGroup = query<HTMLInputElement>(element, '[data-field="agent_harness_badge"]');
-    const modelGroup = query<HTMLInputElement>(element, '[data-field="agent_model_badge"]');
+    const badgesSection = query(element, '[data-agent-badges-section]');
+    expect(badgesSection).not.toBeNull();
+    const harnessGroup = badgesSection?.querySelector<HTMLInputElement>(
+      '[data-field="agent_harness_badge"]'
+    );
+    const modelGroup = badgesSection?.querySelector<HTMLInputElement>(
+      '[data-field="agent_model_badge"]'
+    );
     expect(harnessGroup?.value).toBe('off');
     expect(modelGroup?.value).toBe('off');
 
@@ -1517,7 +1523,9 @@ describe('scion-page-admin-branding', () => {
     });
     element = await mountPage(handler);
 
-    expect(query(element, '[data-custom-harness-icons-section]')).not.toBeNull();
+    const badgesSection = query(element, '[data-agent-badges-section]');
+    expect(badgesSection).not.toBeNull();
+    expect(badgesSection?.querySelector('[data-custom-harness-icons-section]')).not.toBeNull();
     expect(query(element, '[data-harness-icons-empty]')).not.toBeNull();
 
     // Open "Add custom harness icon" dialog.
@@ -1623,5 +1631,61 @@ describe('scion-page-admin-branding', () => {
         },
       },
     });
+  });
+
+  it('groups badge toggles at the top of the Agent Badges card and custom badge images under Custom Images', async () => {
+    const handler = createHandler();
+    element = await mountPage(handler);
+
+    // Agent Avatars section no longer contains the badge toggles.
+    const avatarsSection = query(element, 'section[aria-labelledby="branding-avatars-heading"]');
+    expect(avatarsSection).not.toBeNull();
+    expect(avatarsSection?.querySelector('[data-field="agent_avatars"]')).not.toBeNull();
+    expect(avatarsSection?.querySelector('[data-field="agent_avatar_motion"]')).not.toBeNull();
+    expect(avatarsSection?.querySelector('[data-field="agent_harness_badge"]')).toBeNull();
+    expect(avatarsSection?.querySelector('[data-field="agent_model_badge"]')).toBeNull();
+
+    // Agent Badges card has updated heading, ID, and accessibility label.
+    const badgesSection = query(
+      element,
+      'section[data-agent-badges-section][aria-labelledby="branding-agent-badges-heading"]'
+    );
+    expect(badgesSection).not.toBeNull();
+    const cardHeading = badgesSection?.querySelector('h2#branding-agent-badges-heading');
+    expect(cardHeading?.textContent?.trim()).toBe('Agent Badges');
+
+    // Both badge toggles live inside the Agent Badges card, outside Custom Images.
+    const harnessToggle = badgesSection?.querySelector('[data-field="agent_harness_badge"]');
+    const modelToggle = badgesSection?.querySelector('[data-field="agent_model_badge"]');
+    expect(harnessToggle).not.toBeNull();
+    expect(modelToggle).not.toBeNull();
+
+    // Custom Images subsection lives below the toggles inside the Agent Badges card.
+    const customImagesSection = badgesSection?.querySelector(
+      '[data-custom-harness-icons-section][aria-labelledby="branding-custom-badge-images-heading"]'
+    );
+    expect(customImagesSection).not.toBeNull();
+    const subHeading = customImagesSection?.querySelector(
+      'h3#branding-custom-badge-images-heading'
+    );
+    expect(subHeading?.textContent?.trim()).toBe('Custom Images');
+    expect(customImagesSection?.contains(harnessToggle!)).toBe(false);
+    expect(customImagesSection?.contains(modelToggle!)).toBe(false);
+    expect(customImagesSection?.querySelector('[data-add-harness-icon-btn]')).not.toBeNull();
+    expect(customImagesSection?.querySelector('[data-harness-icons-empty]')).not.toBeNull();
+
+    // Toggles precede Custom Images in DOM order.
+    expect(
+      Boolean(
+        harnessToggle!.compareDocumentPosition(customImagesSection!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true);
+    expect(
+      Boolean(
+        modelToggle!.compareDocumentPosition(customImagesSection!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true);
   });
 });

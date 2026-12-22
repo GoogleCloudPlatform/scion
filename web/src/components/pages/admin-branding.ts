@@ -1042,6 +1042,30 @@ export class ScionPageAdminBranding extends LitElement {
       margin-top: 1rem;
     }
 
+    .badge-subsection {
+      margin-top: 1.25rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--scion-border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .badge-subsection-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .badge-subsection-title {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
     .harness-icons-list {
       display: flex;
       flex-direction: column;
@@ -3585,74 +3609,6 @@ export class ScionPageAdminBranding extends LitElement {
               'agent_avatar_motion'
             )}
           </div>
-
-          <div class="form-field">
-            <div class="field-label-row">
-              <span class="field-label-text">Harness Badge</span>
-              ${this.renderPerKeyReset(
-                'Harness Badge',
-                this.draft.agent_harness_badge !== 'off',
-                () => this.updateField('agent_harness_badge', 'off')
-              )}
-            </div>
-            <sl-radio-group
-              class="sr-control-label"
-              label="Harness Badge"
-              data-field="agent_harness_badge"
-              .value=${this.draft.agent_harness_badge}
-              @sl-change=${(e: Event) =>
-                this.updateField(
-                  'agent_harness_badge',
-                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
-                )}
-            >
-              <sl-radio-button value="off" ?disabled=${!this.canEdit || this.saving}>
-                Off
-              </sl-radio-button>
-              <sl-radio-button value="on" ?disabled=${!this.canEdit || this.saving}>
-                On
-              </sl-radio-button>
-            </sl-radio-group>
-            <span class="hint">
-              Show a harness vendor mark on agent cards, table rows, and graph nodes.
-            </span>
-            ${renderFieldErrorMessages(
-              this.fieldErrors('agent_harness_badge'),
-              'agent_harness_badge'
-            )}
-          </div>
-
-          <div class="form-field">
-            <div class="field-label-row">
-              <span class="field-label-text">Model Badge</span>
-              ${this.renderPerKeyReset('Model Badge', this.draft.agent_model_badge !== 'off', () =>
-                this.updateField('agent_model_badge', 'off')
-              )}
-            </div>
-            <sl-radio-group
-              class="sr-control-label"
-              label="Model Badge"
-              data-field="agent_model_badge"
-              .value=${this.draft.agent_model_badge}
-              @sl-change=${(e: Event) =>
-                this.updateField(
-                  'agent_model_badge',
-                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
-                )}
-            >
-              <sl-radio-button value="off" ?disabled=${!this.canEdit || this.saving}>
-                Off
-              </sl-radio-button>
-              <sl-radio-button value="on" ?disabled=${!this.canEdit || this.saving}>
-                On
-              </sl-radio-button>
-            </sl-radio-group>
-            <span class="hint">
-              Show the configured model size (S, M, L, XL) on agent cards, table rows, and graph
-              nodes.
-            </span>
-            ${renderFieldErrorMessages(this.fieldErrors('agent_model_badge'), 'agent_model_badge')}
-          </div>
         </div>
 
         ${this.renderPortableAvatarPacks()}
@@ -3694,8 +3650,8 @@ export class ScionPageAdminBranding extends LitElement {
         </div>
       </section>
 
-      <!-- Custom harness badge images -->
-      ${this.renderCustomHarnessIconsSection()}
+      <!-- Agent Badges -->
+      ${this.renderAgentBadgesSection()}
 
       <!-- Group 4: Colors -->
       <section class="section" aria-labelledby="branding-colors-heading">
@@ -3983,7 +3939,7 @@ export class ScionPageAdminBranding extends LitElement {
     `;
   }
 
-  private renderCustomHarnessIconsSection(): TemplateResult {
+  private renderAgentBadgesSection(): TemplateResult {
     const entries = Object.entries(this.draft.harness_icons).sort(([a], [b]) => a.localeCompare(b));
     const disabled = !this.canEdit || this.saving;
     const atCap = entries.length >= MAX_BRAND_HARNESS_ICONS;
@@ -3991,48 +3947,176 @@ export class ScionPageAdminBranding extends LitElement {
     return html`
       <section
         class="section"
-        aria-labelledby="branding-harness-icons-heading"
-        data-custom-harness-icons-section
+        aria-labelledby="branding-agent-badges-heading"
+        data-agent-badges-section
       >
         <div class="section-header">
-          <h2 id="branding-harness-icons-heading" class="section-title">
-            Custom harness badge images
-          </h2>
-          <sl-button
-            variant="default"
-            size="small"
-            data-add-harness-icon-btn
-            ?disabled=${disabled || atCap}
-            @click=${() => this.openHarnessIconDialog()}
-          >
-            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-            Add custom harness icon
-          </sl-button>
+          <h2 id="branding-agent-badges-heading" class="section-title">Agent Badges</h2>
         </div>
-        <span class="hint">
-          Upload custom badge icons for built-in or custom harnesses (up to
-          ${MAX_BRAND_HARNESS_ICONS} entries, counted toward the 512 KiB embedded asset budget).
-          Custom icons replace the default single-letter vendor mark wherever agent badges appear.
-        </span>
-        ${renderFieldErrorMessages(this.fieldErrors('harness_icons'), 'harness_icons')}
-        ${entries.length === 0
-          ? html`<p class="hint" data-harness-icons-empty>No custom harness icons configured.</p>`
-          : html`
-              <div class="harness-icons-list" data-harness-icons-list>
-                ${entries.map(([key, dataUrl]) => {
-                  const info = parseDataUriInfo(dataUrl);
-                  const hasPkgDefault = Object.prototype.hasOwnProperty.call(
-                    this.packageHarnessDefaults,
-                    key
-                  );
+
+        <div class="form-grid">
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Harness Badge</span>
+              ${this.renderPerKeyReset(
+                'Harness Badge',
+                this.draft.agent_harness_badge !== 'off',
+                () => this.updateField('agent_harness_badge', 'off')
+              )}
+            </div>
+            <sl-radio-group
+              class="sr-control-label"
+              label="Harness Badge"
+              data-field="agent_harness_badge"
+              .value=${this.draft.agent_harness_badge}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'agent_harness_badge',
+                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
+                )}
+            >
+              <sl-radio-button value="off" ?disabled=${disabled}>Off</sl-radio-button>
+              <sl-radio-button value="on" ?disabled=${disabled}>On</sl-radio-button>
+            </sl-radio-group>
+            <span class="hint">
+              Show a harness vendor mark on agent cards, table rows, and graph nodes.
+            </span>
+            ${renderFieldErrorMessages(
+              this.fieldErrors('agent_harness_badge'),
+              'agent_harness_badge'
+            )}
+          </div>
+
+          <div class="form-field">
+            <div class="field-label-row">
+              <span class="field-label-text">Model Badge</span>
+              ${this.renderPerKeyReset('Model Badge', this.draft.agent_model_badge !== 'off', () =>
+                this.updateField('agent_model_badge', 'off')
+              )}
+            </div>
+            <sl-radio-group
+              class="sr-control-label"
+              label="Model Badge"
+              data-field="agent_model_badge"
+              .value=${this.draft.agent_model_badge}
+              @sl-change=${(e: Event) =>
+                this.updateField(
+                  'agent_model_badge',
+                  (e.target as HTMLInputElement).value === 'on' ? 'on' : 'off'
+                )}
+            >
+              <sl-radio-button value="off" ?disabled=${disabled}>Off</sl-radio-button>
+              <sl-radio-button value="on" ?disabled=${disabled}>On</sl-radio-button>
+            </sl-radio-group>
+            <span class="hint">
+              Show the configured model size (S, M, L, XL) on agent cards, table rows, and graph
+              nodes.
+            </span>
+            ${renderFieldErrorMessages(this.fieldErrors('agent_model_badge'), 'agent_model_badge')}
+          </div>
+        </div>
+
+        <section
+          class="badge-subsection"
+          aria-labelledby="branding-custom-badge-images-heading"
+          data-custom-harness-icons-section
+        >
+          <div class="badge-subsection-header">
+            <h3 id="branding-custom-badge-images-heading" class="badge-subsection-title">
+              Custom Images
+            </h3>
+            <sl-button
+              variant="default"
+              size="small"
+              data-add-harness-icon-btn
+              ?disabled=${disabled || atCap}
+              @click=${() => this.openHarnessIconDialog()}
+            >
+              <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+              Add custom harness icon
+            </sl-button>
+          </div>
+          <span class="hint">
+            Upload custom badge icons for built-in or custom harnesses (up to
+            ${MAX_BRAND_HARNESS_ICONS} entries, counted toward the 512 KiB embedded asset budget).
+            Custom icons replace the default single-letter vendor mark wherever agent badges appear.
+          </span>
+          ${renderFieldErrorMessages(this.fieldErrors('harness_icons'), 'harness_icons')}
+          ${entries.length === 0
+            ? html`<p class="hint" data-harness-icons-empty>No custom harness icons configured.</p>`
+            : html`
+                <div class="harness-icons-list" data-harness-icons-list>
+                  ${entries.map(([key, dataUrl]) => {
+                    const info = parseDataUriInfo(dataUrl);
+                    const hasPkgDefault = Object.prototype.hasOwnProperty.call(
+                      this.packageHarnessDefaults,
+                      key
+                    );
+                    return html`
+                      <div class="harness-icon-row" data-harness-icon-row=${key}>
+                        <div class="harness-icon-row-main">
+                          ${info
+                            ? html`
+                                <img
+                                  class="harness-icon-preview"
+                                  src=${dataUrl}
+                                  width="24"
+                                  height="24"
+                                  referrerpolicy="no-referrer"
+                                  alt=${harnessDisplayName(key)}
+                                />
+                              `
+                            : nothing}
+                          <div class="harness-icon-meta">
+                            <span class="harness-icon-label">${harnessDisplayName(key)}</span>
+                            <span class="harness-icon-sub">
+                              <code>${key}</code>${info ? ` · ${formatKiB(info.decodedBytes)}` : ''}
+                              ${hasPkgDefault
+                                ? html` ·
+                                    <span data-overrides-package-default=${key}
+                                      >Overrides package default</span
+                                    >`
+                                : nothing}
+                            </span>
+                          </div>
+                        </div>
+                        <sl-button
+                          variant="danger"
+                          outline
+                          size="small"
+                          data-delete-harness-icon=${key}
+                          ?disabled=${disabled}
+                          @click=${() => this.removeHarnessIcon(key)}
+                        >
+                          ${hasPkgDefault ? 'Reset to package default' : 'Delete'}
+                        </sl-button>
+                      </div>
+                    `;
+                  })}
+                </div>
+              `}
+          ${(() => {
+            const nonOverridden = Object.entries(this.packageHarnessDefaults)
+              .filter(
+                ([k]) =>
+                  Object.prototype.hasOwnProperty.call(this.packageHarnessDefaults, k) &&
+                  !Object.prototype.hasOwnProperty.call(this.draft.harness_icons, k)
+              )
+              .sort(([a], [b]) => a.localeCompare(b));
+            if (nonOverridden.length === 0) return nothing;
+            return html`
+              <div class="harness-icons-list" data-package-harness-defaults-section>
+                <h4 class="section-subtitle">Package-supplied defaults</h4>
+                ${nonOverridden.map(([key, def]) => {
+                  const safeUrl = isSafeHarnessIconUrl(def.url) ? def.url : '';
                   return html`
-                    <div class="harness-icon-row" data-harness-icon-row=${key}>
+                    <div class="harness-icon-row" data-package-harness-default-row=${key}>
                       <div class="harness-icon-row-main">
-                        ${info
+                        ${safeUrl
                           ? html`
                               <img
                                 class="harness-icon-preview"
-                                src=${dataUrl}
+                                src=${safeUrl}
                                 width="24"
                                 height="24"
                                 referrerpolicy="no-referrer"
@@ -4043,86 +4127,30 @@ export class ScionPageAdminBranding extends LitElement {
                         <div class="harness-icon-meta">
                           <span class="harness-icon-label">${harnessDisplayName(key)}</span>
                           <span class="harness-icon-sub">
-                            <code>${key}</code>${info ? ` · ${formatKiB(info.decodedBytes)}` : ''}
-                            ${hasPkgDefault
-                              ? html` ·
-                                  <span data-overrides-package-default=${key}
-                                    >Overrides package default</span
-                                  >`
-                              : nothing}
+                            <code>${key}</code> · Supplied by
+                            <a href="/settings/harness-configs/${encodeURIComponent(def.configId)}"
+                              >${def.configName}</a
+                            >
+                            (${def.logoPath})
                           </span>
                         </div>
                       </div>
                       <sl-button
-                        variant="danger"
-                        outline
+                        variant="default"
                         size="small"
-                        data-delete-harness-icon=${key}
-                        ?disabled=${disabled}
-                        @click=${() => this.removeHarnessIcon(key)}
+                        data-override-package-default=${key}
+                        ?disabled=${disabled || atCap}
+                        @click=${() => this.openHarnessIconDialog(key)}
                       >
-                        ${hasPkgDefault ? 'Reset to package default' : 'Delete'}
+                        Override
                       </sl-button>
                     </div>
                   `;
                 })}
               </div>
-            `}
-        ${(() => {
-          const nonOverridden = Object.entries(this.packageHarnessDefaults)
-            .filter(
-              ([k]) =>
-                Object.prototype.hasOwnProperty.call(this.packageHarnessDefaults, k) &&
-                !Object.prototype.hasOwnProperty.call(this.draft.harness_icons, k)
-            )
-            .sort(([a], [b]) => a.localeCompare(b));
-          if (nonOverridden.length === 0) return nothing;
-          return html`
-            <div class="harness-icons-list" data-package-harness-defaults-section>
-              <h3 class="section-subtitle">Package-supplied defaults</h3>
-              ${nonOverridden.map(([key, def]) => {
-                const safeUrl = isSafeHarnessIconUrl(def.url) ? def.url : '';
-                return html`
-                  <div class="harness-icon-row" data-package-harness-default-row=${key}>
-                    <div class="harness-icon-row-main">
-                      ${safeUrl
-                        ? html`
-                            <img
-                              class="harness-icon-preview"
-                              src=${safeUrl}
-                              width="24"
-                              height="24"
-                              referrerpolicy="no-referrer"
-                              alt=${harnessDisplayName(key)}
-                            />
-                          `
-                        : nothing}
-                      <div class="harness-icon-meta">
-                        <span class="harness-icon-label">${harnessDisplayName(key)}</span>
-                        <span class="harness-icon-sub">
-                          <code>${key}</code> · Supplied by
-                          <a href="/settings/harness-configs/${encodeURIComponent(def.configId)}"
-                            >${def.configName}</a
-                          >
-                          (${def.logoPath})
-                        </span>
-                      </div>
-                    </div>
-                    <sl-button
-                      variant="default"
-                      size="small"
-                      data-override-package-default=${key}
-                      ?disabled=${disabled || atCap}
-                      @click=${() => this.openHarnessIconDialog(key)}
-                    >
-                      Override
-                    </sl-button>
-                  </div>
-                `;
-              })}
-            </div>
-          `;
-        })()}
+            `;
+          })()}
+        </section>
       </section>
     `;
   }
