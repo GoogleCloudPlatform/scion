@@ -1597,18 +1597,17 @@ func TestIntegration_OperatorSelection_BrowserProtocolParityAndProviderSwitchEvi
 	for {
 		mt, raw, err := gemConn.ReadMessage()
 		if err != nil {
-			sawEvictErr = true
 			break
 		}
 		if mt == websocket.TextMessage {
 			if m, uerr := voiceproto.UnmarshalMessage(raw); uerr == nil {
-				if se, ok := m.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeProviderError {
+				if se, ok := m.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeConfigChanged {
 					sawEvictErr = true
 				}
 			}
 		}
 	}
-	assert.True(t, sawEvictErr, "active Gemini session must be evicted on provider switch to OpenAI")
+	assert.True(t, sawEvictErr, "active Gemini session must receive voice_config_changed error on provider switch to OpenAI")
 
 	// 3. Same Hub Handler + same browser protocol now drives OpenAI with identical user-visible result.
 	oaConn, oaReady := dialVoiceWS(t, wsSrv.URL, aliceID)

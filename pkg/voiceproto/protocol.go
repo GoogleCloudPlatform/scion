@@ -360,6 +360,7 @@ const (
 	ErrCodeCreditExceeded     ErrorCode = "credit_exceeded"
 	ErrCodeIdleTimeout        ErrorCode = "idle_timeout"
 	ErrCodeProviderError      ErrorCode = "provider_error"
+	ErrCodeConfigChanged      ErrorCode = "voice_config_changed"
 	ErrCodeSpeechFailed       ErrorCode = "speech_failed"
 	ErrCodeSessionNotFound    ErrorCode = "session_not_found"
 	ErrCodePolicyViolation    ErrorCode = "policy_violation"

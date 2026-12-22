@@ -750,7 +750,7 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		validated.OpenAIModel != cur.OpenAIModel ||
 		secretAction != "none"
 	if egressOrCredentialChanged {
-		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
+		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged),
 			"voice session closed because hub voice configuration changed")
 	}
 
@@ -845,7 +845,7 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
+		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged),
 			"voice session closed because hub voice configuration was reset")
 	}
 

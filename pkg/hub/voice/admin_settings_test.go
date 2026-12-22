@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/gorilla/websocket"
 )
 
 type fakeAdminDeps struct {
@@ -49,13 +50,15 @@ type fakeAdminDeps struct {
 		before   string
 		after    string
 	}
-	updateErr     error
-	expEnabled    bool
-	configChanged int
-	rejectTestAdm bool
-	csrfStatus    int
-	csrfCode      string
-	csrfMsg       string
+	updateErr       error
+	expEnabled      bool
+	configChanged   int
+	lastEvictWSCode int
+	lastEvictCode   string
+	rejectTestAdm   bool
+	csrfStatus      int
+	csrfCode        string
+	csrfMsg         string
 }
 
 func (f *fakeAdminDeps) ReadStoredSettings() (opsettings.VoiceSettings, int64, bool) {
@@ -134,8 +137,10 @@ func (f *fakeAdminDeps) ExperimentEnabled() bool {
 	return f.expEnabled
 }
 
-func (f *fakeAdminDeps) OnConfigChanged(_ int, _, _ string) {
+func (f *fakeAdminDeps) OnConfigChanged(wsCode int, errCode, _ string) {
 	f.configChanged++
+	f.lastEvictWSCode = wsCode
+	f.lastEvictCode = errCode
 }
 
 func (f *fakeAdminDeps) RejectTestAdminWrite(w http.ResponseWriter, _ *http.Request) bool {
@@ -743,6 +748,9 @@ func TestAdminSettingsHandler_OpenAILifecycleIsolationAndEviction(t *testing.T) 
 	if deps.configChanged != 1 {
 		t.Fatalf("provider+key switch must trigger OnConfigChanged once, got %d", deps.configChanged)
 	}
+	if deps.lastEvictWSCode != websocket.CloseGoingAway || deps.lastEvictCode != string(voiceproto.ErrCodeConfigChanged) {
+		t.Fatalf("OnConfigChanged args = (%d, %q), want (%d, %q)", deps.lastEvictWSCode, deps.lastEvictCode, websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged))
+	}
 	if len(deps.auditCalls) != 1 || strings.Contains(deps.auditCalls[0].after, oaKey1) || !strings.Contains(deps.auditCalls[0].after, `openai_credential_source="system_secret"`) {
 		t.Fatalf("unexpected audit call: %+v", deps.auditCalls)
 	}
@@ -803,11 +811,16 @@ func TestAdminSettingsHandler_OpenAILifecycleIsolationAndEviction(t *testing.T) 
 	}
 
 	// 7. DELETE resets provider/openai_model/openai_voice while preserving system secrets.
+	deps.lastEvictWSCode = 0
+	deps.lastEvictCode = ""
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/voice", bytes.NewBufferString(`{"expected_revision":8}`))
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE status = %d, want 200", rr.Code)
+	}
+	if deps.lastEvictWSCode != websocket.CloseGoingAway || deps.lastEvictCode != string(voiceproto.ErrCodeConfigChanged) {
+		t.Fatalf("DELETE OnConfigChanged args = (%d, %q), want (%d, %q)", deps.lastEvictWSCode, deps.lastEvictCode, websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged))
 	}
 	if deps.stored.Provider != "" || deps.stored.OpenAIModel != "" || deps.stored.OpenAIVoice != "" {
 		t.Fatalf("DELETE did not reset OpenAI fields: %+v", deps.stored)
