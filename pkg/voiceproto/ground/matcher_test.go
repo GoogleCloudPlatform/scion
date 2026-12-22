@@ -1085,6 +1085,66 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonWordingUncertain,
 		},
 		{
+			name: "unicode_kelvin_U212A_self_correction_exact_slice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build KKKK no wait the test failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonSelfCorrection,
+		},
+		{
+			name: "unicode_long_s_U017F_and_ligatures_exact_slice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build ſpecial ﬁle ﬃx ready"),
+				Call:      ProposedCall{TargetHint: "build", Body: "ſpecial ﬁle ﬃx ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
+		},
+		{
+			name: "unicode_smart_quotes_reported_speech_no_offset_drift",
+			in: Input{
+				Evidence:  finalEvidence("“foo” ‘bar’ he said tell Build hi"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hi"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "unicode_combining_emoji_nbsp_exact_slice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build cafe\u0301\u00a0🚀\u00a0ready"),
+				Call:      ProposedCall{TargetHint: "build", Body: "cafe\u0301\u00a0🚀\u00a0ready"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
+		},
+		{
+			name: "unicode_smart_quoted_body_exact_slice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build “the test passed”"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
+		},
+		{
 			name: "self_correction_stale_pre_correction_body_ask_body",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the test passed, no wait, failed"),

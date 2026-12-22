@@ -24,7 +24,7 @@ import (
 
 // assertExactDraftSpan verifies the structural Draft invariant: for EVERY
 // VerdictDraft, DraftBody must equal Evidence.Text[DraftBodyStart:DraftBodyEnd]
-// byte-for-byte with valid UTF-8 and valid bounds.
+// byte-for-byte with valid UTF-8, valid bounds, and valid rune boundaries.
 func assertExactDraftSpan(t testing.TB, rawEvidence string, v Verdict) {
 	t.Helper()
 	if v.Kind != VerdictDraft {
@@ -35,6 +35,12 @@ func assertExactDraftSpan(t testing.TB, rawEvidence string, v Verdict) {
 	}
 	if v.DraftBodyStart < 0 || v.DraftBodyEnd > len(rawEvidence) || v.DraftBodyStart >= v.DraftBodyEnd {
 		t.Fatalf("VerdictDraft invalid offsets [%d:%d] for evidence len=%d (ev=%q)", v.DraftBodyStart, v.DraftBodyEnd, len(rawEvidence), rawEvidence)
+	}
+	if !utf8.RuneStart(rawEvidence[v.DraftBodyStart]) {
+		t.Fatalf("VerdictDraft DraftBodyStart=%d is not a UTF-8 rune boundary in %q", v.DraftBodyStart, rawEvidence)
+	}
+	if v.DraftBodyEnd < len(rawEvidence) && !utf8.RuneStart(rawEvidence[v.DraftBodyEnd]) {
+		t.Fatalf("VerdictDraft DraftBodyEnd=%d is not a UTF-8 rune boundary in %q", v.DraftBodyEnd, rawEvidence)
 	}
 	if got := rawEvidence[v.DraftBodyStart:v.DraftBodyEnd]; got != v.DraftBody {
 		t.Fatalf("VerdictDraft DraftBody %q != Evidence.Text[%d:%d] %q", v.DraftBody, v.DraftBodyStart, v.DraftBodyEnd, got)
@@ -209,6 +215,61 @@ func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 	}
 }
 
+// TestDecide_Property_ArbitraryUTF8NeverPanicsAndDraftOffsetsRuneValid verifies
+// that Decide never panics on arbitrary valid or invalid UTF-8 containing
+// length-changing Unicode code points, never returns VerdictSend for speech,
+// and always returns rune-boundary-valid byte-exact DraftBody offsets.
+func TestDecide_Property_ArbitraryUTF8NeverPanicsAndDraftOffsetsRuneValid(t *testing.T) {
+	dir := testDirectory()
+	resolved := resolvedBuildAtlas(MatchExact)
+
+	pieces := []string{
+		"Ⱥ", "ȺȺȺȺȺȺȺȺ", "İ", "İİİİ", "K", "KKK", "ſ",
+		"“", "”", "‘", "’", "ﬁ", "ﬃ", "e\u0301", "🚀", "👨‍👩‍👧‍👦", "\u00a0",
+		"Tell Build ", "he said ", "for example ", "no wait ", "actually ", "maybe ", "i think ",
+		"the test failed", "\x80", "\xff", "\xc3\x28", "\xe2\x82", "\uFFFD",
+	}
+	rng := rand.New(rand.NewPCG(12555, 9))
+
+	for iter := 0; iter < 600; iter++ {
+		var eb, bb strings.Builder
+		n := 2 + rng.IntN(6)
+		for i := 0; i < n; i++ {
+			eb.WriteString(pieces[rng.IntN(len(pieces))])
+			if rng.IntN(2) == 0 {
+				eb.WriteByte(' ')
+			}
+		}
+		m := 1 + rng.IntN(3)
+		for i := 0; i < m; i++ {
+			bb.WriteString(pieces[rng.IntN(len(pieces))])
+		}
+		ev := eb.String()
+		body := bb.String()
+
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("Decide panicked on ev=%q body=%q: %v", ev, body, r)
+				}
+			}()
+			v := Decide(Input{
+				Evidence:  finalEvidence(ev),
+				Call:      ProposedCall{TargetHint: "build", Body: body},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if v.Kind == VerdictSend {
+				t.Fatalf("Decide returned VerdictSend for ev=%q body=%q", ev, body)
+			}
+			if v.Kind == VerdictDraft {
+				assertExactDraftSpan(t, ev, v)
+			}
+		}()
+	}
+}
+
 func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 	seeds := []struct {
 		ev   string
@@ -253,6 +314,14 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 		{"Tell Build use Über", "use über"},
 		{"Tell Build meet at 5 p.m.", "meet at 5 pm"},
 		{"Tell Build maybe the test passed", "the test passed"},
+		{"ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ he said tell Build hi", "hi"},
+		{"Tell Build İİ no wait the test failed", "the test failed"},
+		{"Tell Build ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ maybe", "ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ"},
+		{"Tell Build KKKK no wait the test failed", "the test failed"},
+		{"Tell Build ſpecial ﬁle ﬃx ready", "ſpecial ﬁle ﬃx ready"},
+		{"“foo” ‘bar’ he said tell Build hi", "hi"},
+		{"Tell Build cafe\u0301\u00a0🚀\u00a0ready", "cafe\u0301\u00a0🚀\u00a0ready"},
+		{"Tell Build “the test passed”", "the test passed"},
 	}
 	for _, s := range seeds {
 		f.Add(s.ev, s.body)

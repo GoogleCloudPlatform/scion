@@ -519,7 +519,7 @@ func validateGrammarBody(raw string, start, end int, projectMatched bool, resolv
 	// Trim a single trailing '.' or '!' from the exact slice (never '?').
 	if end > start && (raw[end-1] == '.' || raw[end-1] == '!') {
 		// Keep trailing '.' when it closes "a.m." or "p.m.".
-		low := strings.ToLower(raw[start:end])
+		low := asciiLowerPreserveBytes(raw[start:end])
 		if !strings.HasSuffix(low, "a.m.") && !strings.HasSuffix(low, "p.m.") {
 			end--
 			start, end = trimOuterSpaceOffsets(raw, start, end)

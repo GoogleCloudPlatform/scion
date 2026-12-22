@@ -378,18 +378,22 @@ func findWholePhraseIndex(lower, phrase string) int {
 			return -1
 		}
 		abs := offset + idx
-		leftOK := abs == 0 || !isWordByte(lower[abs-1])
+		leftOK := true
+		if abs > 0 {
+			r, _ := utf8.DecodeLastRuneInString(lower[:abs])
+			leftOK = !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}
 		end := abs + len(phrase)
-		rightOK := end == len(lower) || !isWordByte(lower[end])
+		rightOK := true
+		if end < len(lower) {
+			r, _ := utf8.DecodeRuneInString(lower[end:])
+			rightOK = !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}
 		if leftOK && rightOK {
 			return abs
 		}
 		offset = abs + 1
 	}
-}
-
-func isWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 type parsedIntent struct {
