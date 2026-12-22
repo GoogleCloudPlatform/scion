@@ -1577,3 +1577,193 @@ func TestConcurrentSend_LastActionAttributionMatchesWinner(t *testing.T) {
 		}
 	}
 }
+
+// TestDraftTokenComparison_SendEditCancel independently tests the per-revision
+// secret token comparison for send, edit, and cancel using the current valid
+// draft_id and revision with wrong, truncated, other-draft, and empty tokens,
+// then verifies that the exact same call with the valid token succeeds.
+func TestDraftTokenComparison_SendEditCancel(t *testing.T) {
+	actions := []struct {
+		name   string
+		action DraftActionKind
+		body   string
+	}{
+		{"send", DraftActionSend, ""},
+		{"edit", DraftActionEdit, "updated message body"},
+		{"cancel", DraftActionCancel, ""},
+	}
+
+	for _, act := range actions {
+		t.Run(act.name, func(t *testing.T) {
+			sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+			// Create a prior draft to obtain a genuinely formatted other-draft token.
+			other := createTestDraft(t, sess, "req_tok_other_"+act.name, "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+			d := createTestDraft(t, sess, "req_tok_target_"+act.name, "deploy", "atlas", "deploy is ready", "Tell Deploy in Atlas deploy is ready")
+
+			// Empty token must fail wire validation before reaching the handler.
+			emptyMsg := DraftActionMessage{
+				V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+				DraftID: d.DraftID, Revision: d.Revision, Token: "",
+				ActionID: "act_empty_" + act.name, Action: act.action, Body: act.body,
+			}
+			if err := sess.HandleDraftAction(context.Background(), emptyMsg); err == nil {
+				t.Fatalf("%s with empty token: expected validation error, got nil", act.name)
+			}
+
+			badTokens := []struct {
+				label string
+				token string
+			}{
+				{"wrong_random", "tok_0000000000000000000000000000dead"},
+				{"truncated", d.Token[:len(d.Token)-1]},
+				{"other_draft_token", other.Token},
+			}
+			for _, bt := range badTokens {
+				t.Run(bt.label, func(t *testing.T) {
+					aid := "act_bad_" + act.name + "_" + bt.label
+					err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+						V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+						DraftID: d.DraftID, Revision: d.Revision, Token: bt.token,
+						ActionID: aid, Action: act.action, Body: act.body,
+					})
+					if err != nil {
+						t.Fatalf("%s(%s): unexpected error: %v", act.name, bt.label, err)
+					}
+					msgs, _ := sess.DrainOutbound()
+					updates := collectDraftUpdates(msgs)
+					if len(updates) != 1 || updates[0].LastAction == nil ||
+						updates[0].LastAction.ActionID != aid ||
+						updates[0].LastAction.Outcome != DraftActionOutcomeRejected ||
+						updates[0].LastAction.Code != DraftRejectStaleRevision {
+						t.Fatalf("%s(%s): expected rejected(stale_revision), got %+v", act.name, bt.label, updates)
+					}
+					if updates[0].State != DraftStateDraft || updates[0].Revision != d.Revision || updates[0].Body != d.Body {
+						t.Fatalf("%s(%s): draft state/revision/body mutated on bad token: %+v", act.name, bt.label, updates[0])
+					}
+					if disp.dispatchCount.Load() != 0 {
+						t.Fatalf("%s(%s): bad token produced %d dispatches, want 0", act.name, bt.label, disp.dispatchCount.Load())
+					}
+				})
+			}
+
+			// Positive control: the exact same call with the valid token must succeed.
+			okAID := "act_ok_" + act.name
+			if err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+				V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+				DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+				ActionID: okAID, Action: act.action, Body: act.body,
+			}); err != nil {
+				t.Fatalf("%s with valid token: %v", act.name, err)
+			}
+			msgs, _ := sess.DrainOutbound()
+			updates := collectDraftUpdates(msgs)
+			if len(updates) == 0 {
+				t.Fatalf("%s with valid token emitted no draft.update", act.name)
+			}
+			last := updates[len(updates)-1]
+			if last.LastAction == nil || last.LastAction.ActionID != okAID || last.LastAction.Outcome != DraftActionOutcomeOK {
+				t.Fatalf("%s with valid token: expected last_action(ok), got %+v", act.name, last)
+			}
+			switch act.action {
+			case DraftActionSend:
+				if last.State != DraftStateAccepted || disp.dispatchCount.Load() != 1 {
+					t.Fatalf("send with valid token: state=%q dispatches=%d, want accepted/1", last.State, disp.dispatchCount.Load())
+				}
+			case DraftActionEdit:
+				if last.State != DraftStateDraft || last.Revision != d.Revision+1 || last.Body != act.body || last.Token == d.Token {
+					t.Fatalf("edit with valid token: unexpected update %+v", last)
+				}
+			case DraftActionCancel:
+				if last.State != DraftStateCanceled || last.CancelReason != DraftCancelUser || disp.dispatchCount.Load() != 0 {
+					t.Fatalf("cancel with valid token: unexpected update %+v", last)
+				}
+			}
+		})
+	}
+}
+
+// TestConsumeDraft_ExpiryInsideCASWindowZeroDispatch deterministically advances
+// the injected clock past the draft TTL inside onBeforeConsumeDraft (after
+// HandleDraftAction's top-level sweep has already run, immediately before
+// ConsumeDraft acquires s.mu) and verifies that an expired draft is never
+// consumed or dispatched.
+func TestConsumeDraft_ExpiryInsideCASWindowZeroDispatch(t *testing.T) {
+	t.Run("via_handle_draft_action_pre_cas_expiry", func(t *testing.T) {
+		clk := newDraftTestClock()
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, clk)
+		d := createTestDraft(t, sess, "req_cas_exp", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		// Advance clock past TTL strictly after HandleDraftAction's entry sweep
+		// and right before ConsumeDraft acquires s.mu.
+		sess.onBeforeConsumeDraft = func() {
+			clk.Advance(121 * time.Second)
+		}
+
+		if err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_cas_exp", Action: DraftActionSend,
+		}); err != nil {
+			t.Fatalf("HandleDraftAction(send): %v", err)
+		}
+
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("expired draft inside CAS window produced %d dispatches, want 0", disp.dispatchCount.Load())
+		}
+		c := sess.DraftCounters()
+		if c.DraftsExpired != 1 || c.DraftsSent != 0 || c.Dispatches != 0 {
+			t.Fatalf("unexpected counters after consume-time expiry: %+v", c)
+		}
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		var sawExpired bool
+		for _, u := range updates {
+			if u.State == DraftStateSending || u.State == DraftStateAccepted {
+				t.Fatalf("expired draft must never emit %q: %+v", u.State, u)
+			}
+			if u.State == DraftStateExpired {
+				sawExpired = true
+			}
+		}
+		if !sawExpired {
+			t.Fatalf("expected DraftStateExpired snapshot, got %+v", updates)
+		}
+	})
+
+	t.Run("direct_guarded_send_without_prior_sweep", func(t *testing.T) {
+		clk := newDraftTestClock()
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, clk)
+		d := createTestDraft(t, sess, "req_direct_exp", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		res, _ := disp.ResolveTarget(context.Background(), ResolveTargetRequest{PinnedAgentID: "build"})
+		derivedReq := DeriveDraftRequestID("user_alice", d.DraftID, d.Revision)
+
+		// Advance clock past TTL without invoking SweepExpiredDrafts or HandleDraftAction.
+		clk.Advance(121 * time.Second)
+
+		in, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         sess.Epoch(),
+			RequestID:         derivedReq,
+			ActionID:          "act_direct_exp",
+			DraftRef:          DraftRef{DraftID: d.DraftID, SessionID: "vs_draft_test", RequestID: derivedReq, Revision: d.Revision},
+			PinnedAgentID:     res.Target.AgentID,
+			PinnedFingerprint: res.Target.Fingerprint,
+			Body:              d.Body,
+		})
+		if err != nil {
+			t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+		}
+		out, err := sess.GuardedSend(context.Background(), in)
+		if err != nil {
+			t.Fatalf("GuardedSend: %v", err)
+		}
+		if out.Kind != SendOutcomeBlocked || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("expected blocked/denied on direct expired consume, got %+v", out)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("direct expired consume produced %d dispatches, want 0", disp.dispatchCount.Load())
+		}
+		if sess.DraftCounters().DraftsExpired != 1 {
+			t.Fatalf("DraftsExpired = %d, want 1", sess.DraftCounters().DraftsExpired)
+		}
+	})
+}
