@@ -1409,7 +1409,12 @@ func TestTIWebIAP_DriverPrincipalArtifactView(t *testing.T) {
 			assert.NotContains(t, csp, "allow-same-origin", "%s %s", method, name)
 			assert.Nil(t, tiWebSetCookie(rec, webSessionName), "no session created on %s %s", method, name)
 			if method == http.MethodGet {
-				assert.Equal(t, want.body, rec.Body.String(), name)
+				if strings.HasSuffix(name, ".html") {
+					assert.True(t, strings.HasPrefix(rec.Body.String(), want.body), "%s: body=%q", name, rec.Body.String())
+					assert.Contains(t, rec.Body.String(), "scion.links.v1", name)
+				} else {
+					assert.Equal(t, want.body, rec.Body.String(), name)
+				}
 			} else {
 				assert.Empty(t, rec.Body.String(), "HEAD %s", name)
 			}
