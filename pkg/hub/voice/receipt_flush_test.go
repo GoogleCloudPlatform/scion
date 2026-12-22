@@ -438,7 +438,7 @@ func (p *fallbackCueProvider) RespondToReceipt(context.Context, string, voicepro
 	return voiceproto.SpokenResponse{Text: "  "}, nil
 }
 
-func TestVoiceWS_FallbackCueAckProducesNoSessionError(t *testing.T) {
+func TestVoiceWS_SpokenFallbackAckProducesNoSessionError(t *testing.T) {
 	prov := &fallbackCueProvider{newBlockingReceiptProvider()}
 	deps := newFakeDeps()
 	cfg := DefaultConfig()
@@ -466,9 +466,8 @@ func TestVoiceWS_FallbackCueAckProducesNoSessionError(t *testing.T) {
 	startBlockedReceiptTurn(t, conn, ready.Epoch, prov.blockingReceiptProvider)
 
 	var cueStart *voiceproto.PlaybackStartMessage
-	ended := false
 	frames := 0
-	for cueStart == nil || !ended || frames < cueStart.TotalFrames {
+	for cueStart == nil || frames < min(cueStart.TotalFrames, 12) {
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -486,19 +485,17 @@ func TestVoiceWS_FallbackCueAckProducesNoSessionError(t *testing.T) {
 		case voiceproto.SessionErrorMessage:
 			t.Fatalf("unexpected session.error before ack: %+v", v)
 		case voiceproto.PlaybackStartMessage:
-			if v.Kind == voiceproto.PlaybackKindCue {
+			if v.Kind == voiceproto.PlaybackKindReceipt {
 				cp := v
 				cueStart = &cp
 			}
-		case voiceproto.PlaybackEndMessage:
-			ended = true
 		}
 	}
 
 	writeControl(t, conn, voiceproto.PlaybackAckMessage{
 		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: ready.Epoch,
-		PlaybackID: cueStart.PlaybackID, Generation: cueStart.Generation, Seq: 0,
-		Status: voiceproto.PlaybackAckCompleted, CreditGrant: 1,
+		PlaybackID: cueStart.PlaybackID, Generation: cueStart.Generation, Seq: int64(frames - 1),
+		Status: voiceproto.PlaybackAckProgress, CreditGrant: 1,
 	})
 
 	// No session.error may follow the ack.

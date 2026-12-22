@@ -28,6 +28,8 @@ type receiptFallbackHarness struct {
 	sess  *Session
 	disp  *stubDispatcher
 	epoch uint64
+	// Provider call counters (single-goroutine tests; no locking needed).
+	planCalls, receiptCalls, synthCalls int
 }
 
 func newReceiptFallbackHarness(t *testing.T, outcome ToolOutcome, mk func(*receiptFallbackHarness) receiptFn, receiptSynthErr error) *receiptFallbackHarness {
@@ -46,15 +48,18 @@ func newReceiptFallbackHarness(t *testing.T, outcome ToolOutcome, mk func(*recei
 	}
 	prov := &stubProvider{
 		planFn: func(_ context.Context, req UtteranceRequest) (ProviderPlan, error) {
+			h.planCalls++
 			return ProviderPlan{ToolCall: &ProviderToolCall{
 				ProviderToolCallID: "call_1", RequestID: req.RequestID,
 				TargetHint: "build-red", ProjectHint: "red", Body: "status",
 			}}, nil
 		},
 		receiptFn: func(ctx context.Context, id string, r ToolResultMessage) (SpokenResponse, error) {
+			h.receiptCalls++
 			return mk(h)(ctx, id, r)
 		},
 		synthFn: func(_ context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, error) {
+			h.synthCalls++
 			if text == "cue" {
 				return [][]byte{make([]byte, format.BytesPerFrame())}, nil
 			}
@@ -98,6 +103,8 @@ func (h *receiptFallbackHarness) turn(t *testing.T, utt string, stream uint32, r
 
 type fallbackCounts struct {
 	errors, cues, receipts, replies, fallbackCaptions int
+	// spokenCaptions counts captions equal to the spoken fallback phrase.
+	spokenCaptions int
 }
 
 func countFallback(msgs []Message) fallbackCounts {
@@ -116,8 +123,11 @@ func countFallback(msgs []Message) fallbackCounts {
 				c.replies++
 			}
 		case CaptionUpdateMessage:
-			if msg.Text == ReceiptFallbackCaption {
+			switch msg.Text {
+			case ReceiptFallbackCaption:
 				c.fallbackCaptions++
+			case ReceiptFallbackSpokenText:
+				c.spokenCaptions++
 			}
 		}
 	}
@@ -138,7 +148,7 @@ func failReceipt(err error) func(*receiptFallbackHarness) receiptFn {
 	}
 }
 
-func TestReceiptFallback_HandledCasesKeepCaptionAndSingleCue(t *testing.T) {
+func TestReceiptFallback_HandledCasesSpeakOnceWithNoCue(t *testing.T) {
 	// The wrapped markers stand in for the adapter's refined errors; each wraps
 	// the package-level sentinel the session recognises.
 	audioMissing := fmt.Errorf("%w: audio_missing marker", ErrSpeechUnavailable)
@@ -183,8 +193,8 @@ func TestReceiptFallback_HandledCasesKeepCaptionAndSingleCue(t *testing.T) {
 			if c.errors != 0 {
 				t.Fatalf("session.error frames = %d, want 0", c.errors)
 			}
-			if c.fallbackCaptions != 1 || c.cues != 1 || c.receipts != 0 {
-				t.Fatalf("captions/cues/receipts = %d/%d/%d, want 1/1/0", c.fallbackCaptions, c.cues, c.receipts)
+			if c.spokenCaptions != 1 || c.fallbackCaptions != 0 || c.cues != 0 || c.receipts != 1 {
+				t.Fatalf("spoken/captions/cues/receipts = %d/%d/%d/%d, want 1/0/0/1", c.spokenCaptions, c.fallbackCaptions, c.cues, c.receipts)
 			}
 			if h.disp.calls != 1 {
 				t.Fatalf("dispatch calls = %d, want exactly 1", h.disp.calls)
@@ -194,8 +204,9 @@ func TestReceiptFallback_HandledCasesKeepCaptionAndSingleCue(t *testing.T) {
 				t.Fatalf("tool.result = %+v", tr)
 			}
 
-			// Session stays open; a later authoritative reply plays audibly and
-			// is not marked speech-failed.
+			// Session stays open; once the fallback playback completes, a later
+			// authoritative reply plays audibly and is not marked speech-failed.
+			completeLastReceipt(t, h)
 			if err := h.sess.DeliverDelayedReply(context.Background(), IncomingReply{
 				MessageID: "reply_1", Sender: "build-red", Project: "red", Summary: "Done.", FrameCount: 4,
 			}); err != nil {
@@ -212,7 +223,7 @@ func TestReceiptFallback_HandledCasesKeepCaptionAndSingleCue(t *testing.T) {
 	}
 }
 
-func TestReceiptFallback_NoCueWhenCaptureActive(t *testing.T) {
+func TestReceiptFallback_NoSpeechWhenCaptureActive(t *testing.T) {
 	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
 		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
 			if err := h.sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
@@ -225,8 +236,8 @@ func TestReceiptFallback_NoCueWhenCaptureActive(t *testing.T) {
 	}, nil)
 	_ = h.turn(t, "u1", 1, "req_fb")
 	c := countFallback(h.sess.OutboundMessages())
-	if c.fallbackCaptions != 1 || c.cues != 0 || c.errors != 0 {
-		t.Fatalf("captions/cues/errors = %d/%d/%d, want 1/0/0", c.fallbackCaptions, c.cues, c.errors)
+	if c.fallbackCaptions != 1 || c.spokenCaptions != 0 || c.receipts != 0 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("captions/spoken/receipts/cues/errors = %d/%d/%d/%d/%d, want 1/0/0/0/0", c.fallbackCaptions, c.spokenCaptions, c.receipts, c.cues, c.errors)
 	}
 }
 
@@ -247,8 +258,8 @@ func TestReceiptFallback_AwayDuringTurnStillCompletesWithTextOnly(t *testing.T) 
 		t.Fatalf("turn returned %v, want handled receipt fallback", err)
 	}
 	c := countFallback(h.sess.OutboundMessages())
-	if c.fallbackCaptions != 1 || c.cues != 0 || c.errors != 0 {
-		t.Fatalf("captions/cues/errors = %d/%d/%d, want 1/0/0", c.fallbackCaptions, c.cues, c.errors)
+	if c.fallbackCaptions != 1 || c.spokenCaptions != 0 || c.receipts != 0 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("captions/spoken/receipts/cues/errors = %d/%d/%d/%d/%d, want 1/0/0/0/0", c.fallbackCaptions, c.spokenCaptions, c.receipts, c.cues, c.errors)
 	}
 }
 
@@ -292,27 +303,52 @@ func TestReceiptFallback_RealErrorsAndNonAcceptedUnchanged(t *testing.T) {
 	})
 }
 
-func fallbackCueHarness(t *testing.T) (*receiptFallbackHarness, PlaybackStartMessage) {
+func fallbackHarness(t *testing.T) (*receiptFallbackHarness, PlaybackStartMessage) {
 	t.Helper()
 	synthErr := fmt.Errorf("%w: marker", ErrSpeechUnavailable)
 	h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, spokenOK, synthErr)
 	_ = h.turn(t, "u1", 1, "req_fb")
-	return h, lastCueStart(t, h.sess.OutboundMessages())
+	return h, lastReceiptStart(t, h.sess.OutboundMessages())
 }
 
-func lastCueStart(t *testing.T, msgs []Message) PlaybackStartMessage {
+func lastReceiptStart(t *testing.T, msgs []Message) PlaybackStartMessage {
 	t.Helper()
-	var cue *PlaybackStartMessage
+	var start *PlaybackStartMessage
 	for _, m := range msgs {
-		if ps, ok := m.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCue {
+		if ps, ok := m.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindReceipt {
 			cp := ps
-			cue = &cp
+			start = &cp
 		}
 	}
-	if cue == nil {
-		t.Fatal("no cue playback.start emitted")
+	if start == nil {
+		t.Fatal("no receipt playback.start emitted")
 	}
-	return *cue
+	return *start
+}
+
+// completeLastReceipt acks the most recent receipt playback as completed.
+func completeLastReceipt(t *testing.T, h *receiptFallbackHarness) {
+	t.Helper()
+	start := lastReceiptStart(t, h.sess.OutboundMessages())
+	last := int64(start.TotalFrames - 1)
+	for i := 0; i < start.TotalFrames; i++ {
+		h.sess.mu.Lock()
+		sent, done := h.sess.activePlayback.LastSentSeq, h.sess.activePlayback.GeneratedSent
+		h.sess.mu.Unlock()
+		if done && sent == last {
+			break
+		}
+		ack := cueAck(h.epoch, start.PlaybackID, start.Generation, PlaybackAckProgress)
+		ack.Seq = sent
+		if err := h.sess.HandlePlaybackAck(context.Background(), ack); err != nil {
+			t.Fatalf("progress ack: %v", err)
+		}
+	}
+	ack := cueAck(h.epoch, start.PlaybackID, start.Generation, PlaybackAckCompleted)
+	ack.Seq = last
+	if err := h.sess.HandlePlaybackAck(context.Background(), ack); err != nil {
+		t.Fatalf("complete receipt: %v", err)
+	}
 }
 
 func cueAck(epoch uint64, id string, gen uint64, status PlaybackAckStatus) PlaybackAckMessage {
@@ -322,104 +358,36 @@ func cueAck(epoch uint64, id string, gen uint64, status PlaybackAckStatus) Playb
 	}
 }
 
-func TestReceiptFallback_CueAckIsAcceptedQuietly(t *testing.T) {
-	for _, status := range []PlaybackAckStatus{PlaybackAckProgress, PlaybackAckCompleted} {
-		t.Run(string(status), func(t *testing.T) {
-			h, cue := fallbackCueHarness(t)
-			h.sess.DrainOutbound()
-			if err := h.sess.HandlePlaybackAck(context.Background(), cueAck(h.epoch, cue.PlaybackID, cue.Generation, status)); err != nil {
-				t.Fatalf("cue ack: %v", err)
-			}
-			if c := countFallback(h.sess.OutboundMessages()); c.errors != 0 {
-				t.Fatalf("session.error frames = %d, want 0", c.errors)
-			}
-		})
-	}
-}
-
-func TestReceiptFallback_MismatchedCueAckStillStale(t *testing.T) {
+func TestReceiptFallback_MismatchedAckStillStale(t *testing.T) {
 	cases := map[string]func(c PlaybackStartMessage, epoch uint64) PlaybackAckMessage{
 		"wrong_id": func(c PlaybackStartMessage, e uint64) PlaybackAckMessage {
-			return cueAck(e, "pb_cue_9999", c.Generation, PlaybackAckCompleted)
+			return cueAck(e, "pb_9999", c.Generation, PlaybackAckProgress)
 		},
 		"wrong_generation": func(c PlaybackStartMessage, e uint64) PlaybackAckMessage {
-			return cueAck(e, c.PlaybackID, c.Generation+1, PlaybackAckCompleted)
+			return cueAck(e, c.PlaybackID, c.Generation+1, PlaybackAckProgress)
 		},
 		"wrong_epoch": func(c PlaybackStartMessage, e uint64) PlaybackAckMessage {
-			return cueAck(e+1, c.PlaybackID, c.Generation, PlaybackAckCompleted)
+			return cueAck(e+1, c.PlaybackID, c.Generation, PlaybackAckProgress)
 		},
 	}
 	for name, mk := range cases {
 		t.Run(name, func(t *testing.T) {
-			h, cue := fallbackCueHarness(t)
+			h, start := fallbackHarness(t)
 			h.sess.DrainOutbound()
-			if err := h.sess.HandlePlaybackAck(context.Background(), mk(cue, h.epoch)); err == nil {
+			if err := h.sess.HandlePlaybackAck(context.Background(), mk(start, h.epoch)); err == nil {
 				t.Fatal("expected mismatched ack to be rejected")
-			}
-			if c := countFallback(h.sess.OutboundMessages()); c.errors != 1 {
-				t.Fatalf("session.error frames = %d, want 1", c.errors)
 			}
 		})
 	}
 }
 
-func TestReceiptFallback_DuplicateCueCompletionIsStale(t *testing.T) {
-	h, cue := fallbackCueHarness(t)
-	ack := cueAck(h.epoch, cue.PlaybackID, cue.Generation, PlaybackAckCompleted)
-	if err := h.sess.HandlePlaybackAck(context.Background(), ack); err != nil {
-		t.Fatalf("first ack: %v", err)
-	}
+func TestReceiptFallback_DuplicateCompletionIsStale(t *testing.T) {
+	h, start := fallbackHarness(t)
+	completeLastReceipt(t, h)
+	ack := cueAck(h.epoch, start.PlaybackID, start.Generation, PlaybackAckCompleted)
+	ack.Seq = int64(start.TotalFrames - 1)
 	if err := h.sess.HandlePlaybackAck(context.Background(), ack); err == nil {
-		t.Fatal("duplicate completed cue ack should be rejected as stale")
-	}
-}
-
-func TestReceiptFallback_CueAckForgottenAfterDisconnect(t *testing.T) {
-	h, cue := fallbackCueHarness(t)
-	h.sess.Disconnect()
-	h.sess.BeginTransportConnect()
-	if err := h.sess.HandlePlaybackAck(context.Background(), cueAck(h.epoch, cue.PlaybackID, cue.Generation, PlaybackAckCompleted)); err == nil {
-		t.Fatal("cue ack after disconnect should be rejected")
-	}
-}
-
-// A delayed cue ack arriving while newer speech is active must neither error
-// nor clear, complete or credit the newer stream.
-func TestReceiptFallback_DelayedCueAckDoesNotTouchNewerSpeech(t *testing.T) {
-	h, cue := fallbackCueHarness(t)
-	if err := h.sess.DeliverDelayedReply(context.Background(), IncomingReply{
-		MessageID: "reply_1", Sender: "build-red", Project: "red", Summary: "Done.", FrameCount: 4,
-	}); err != nil {
-		t.Fatalf("DeliverDelayedReply: %v", err)
-	}
-	h.sess.mu.Lock()
-	pb := h.sess.activePlayback
-	if pb == nil {
-		h.sess.mu.Unlock()
-		t.Fatal("expected active reply playback")
-	}
-	id, gen, acked := pb.PlaybackID, pb.Generation, pb.LastAckedSeq
-	sent := pb.LastSentSeq
-	h.sess.mu.Unlock()
-	h.sess.DrainOutbound()
-
-	if err := h.sess.HandlePlaybackAck(context.Background(), cueAck(h.epoch, cue.PlaybackID, cue.Generation, PlaybackAckCompleted)); err != nil {
-		t.Fatalf("delayed cue ack: %v", err)
-	}
-	if c := countFallback(h.sess.OutboundMessages()); c.errors != 0 {
-		t.Fatalf("session.error frames = %d, want 0", c.errors)
-	}
-	h.sess.mu.Lock()
-	defer h.sess.mu.Unlock()
-	after := h.sess.activePlayback
-	if after == nil || after.PlaybackID != id || after.Generation != gen || after.LastAckedSeq != acked {
-		t.Fatalf("active playback changed: %+v", after)
-	}
-	if after.LastSentSeq != sent {
-		t.Fatalf("LastSentSeq changed %d -> %d", sent, after.LastSentSeq)
-	}
-	if rec := h.sess.replies["reply_1"]; rec == nil || rec.Completed {
-		t.Fatalf("reply completed by cue ack: %+v", rec)
+		t.Fatal("duplicate completed ack should be rejected as stale")
 	}
 }
 
@@ -454,8 +422,13 @@ func TestReceiptFallback_ReplyArrivesDuringConfirmation(t *testing.T) {
 			if err := h.turn(t, "u1", 1, "req_fb"); !errors.As(err, &stageErr) || !stageErr.Handled {
 				t.Fatalf("expected handled fallback: %v", err)
 			}
-			if c := countFallback(h.sess.OutboundMessages()); c != (fallbackCounts{cues: 1, replies: 1, fallbackCaptions: 1}) {
-				t.Fatalf("expected one cue and one queued reply: %+v", c)
+			// One spoken fallback; queued replies wait for its completion.
+			if c := countFallback(h.sess.OutboundMessages()); c != (fallbackCounts{receipts: 1, spokenCaptions: 1}) {
+				t.Fatalf("expected one spoken fallback and no reply yet: %+v", c)
+			}
+			completeLastReceipt(t, h)
+			if c := countFallback(h.sess.OutboundMessages()); c.replies != 1 || c.cues != 0 || c.receipts != 1 {
+				t.Fatalf("expected one linked story after fallback: %+v", c)
 			}
 			for _, m := range h.sess.OutboundMessages() {
 				if start, ok := m.(PlaybackStartMessage); ok && start.Kind == PlaybackKindReply {

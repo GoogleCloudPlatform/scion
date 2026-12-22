@@ -179,6 +179,9 @@ type cueStreamState struct {
 }
 
 type activePlaybackState struct {
+	// LocalFallback marks the embedded "Okay, I sent it" receipt fallback; no
+	// arrival cue precedes the queued reply that follows it.
+	LocalFallback bool
 	PlaybackID    string
 	StreamID      uint32
 	Generation    uint64
@@ -1541,6 +1544,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		s.recordTimelineLocked(TimelineCompletion, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_playback_completed")
 		finishedKind := pb.Kind
 		finishedMsgIDs := pb.MessageIDs
+		finishedLocalFallback := pb.LocalFallback
 		s.activePlayback = nil
 
 		// Only genuine completion of a reply's own playback consumes the reply card.
@@ -1589,6 +1593,14 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		// For offer playbacks, wait for explicit user action rather than auto-playing
 		// queued items. Otherwise, play next eligible queued reply if present and quiet.
 		if finishedKind != PlaybackKindCatchupOffer && finishedKind != PlaybackKindRemainderOffer && s.canEmitAudioLocked() {
+			if finishedLocalFallback {
+				// The spoken fallback already marked the transition; play the
+				// next reply directly without an extra arrival cue.
+				if rec := s.nextPlayableReplyLocked(); rec != nil && s.activePlayback == nil && s.activeSynthID == 0 {
+					s.playReplyLocked(ctx, rec)
+				}
+				return nil
+			}
 			s.maybeStartNextPendingReplyLocked(ctx)
 		}
 		return nil
@@ -2261,48 +2273,49 @@ func (s *Session) emitPendingCardsLocked() {
 }
 
 // ReceiptFallbackCaption is the fixed, Hub-authored caption shown when an
-// accepted receipt cannot be spoken. It never contains provider text.
+// accepted receipt cannot be spoken at all. It never contains provider text.
 const ReceiptFallbackCaption = "Message sent. Spoken confirmation unavailable."
 
-// finishReceiptFallbackLocked recovers an accepted receipt whose spoken
-// confirmation is unavailable: it emits the authoritative caption and, only
-// when output is idle, one local success cue. It emits no provider_error frame
-// and never retries dispatch. The returned error is marked Handled so the Hub
-// can still log the sanitized trigger. s.mu is held on entry and released
-// before return.
+// finishReceiptFallbackLocked recovers an accepted receipt whose provider
+// spoken confirmation is unavailable. When output is idle it plays the
+// embedded local "Okay, I sent it" speech through the normal receipt playback
+// pipeline (so interruption, acks and queue draining behave as for any
+// receipt), captioned with the same words. Otherwise it emits only the
+// authoritative caption. It never emits a separate cue, provider_error frame,
+// provider call, or dispatch retry. Only verified accepted receipts reach this
+// path. The returned error is marked Handled so the Hub can still log the
+// sanitized trigger. s.mu is held on entry and released before return.
 func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, utteranceID string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
-	s.nextCaptionSeq++
-	captionMsg := CaptionUpdateMessage{
-		V:       ProtocolVersion,
-		Type:    TypeCaptionUpdate,
-		Epoch:   s.epoch,
-		Speaker: CaptionSpeakerAssistant,
-		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
-		Seq:     s.nextCaptionSeq,
-		Text:    ReceiptFallbackCaption,
-		Final:   true,
-	}
-	if s.feedCorrelation {
-		captionMsg.RequestID = reqID
-		captionMsg.UtteranceID = utteranceID
-	}
-	_ = s.emitMessageLocked(captionMsg)
+	corr := captionCorrelation{RequestID: reqID, UtteranceID: utteranceID}
+	spoke := false
 	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
-		epoch, turn := s.epoch, s.inFlightTurnID
-		_ = s.emitCueLocked(ctx, "receipt_cue_"+reqID)
-
-		// Cue acknowledgments never drain the queue. Recheck eligibility after
-		// cue synthesis dropped the lock, and reuse the cue for the first reply.
-		if s.isTurnCurrentLocked(epoch, turn, ctx) && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
-			if s.catchupAfterNextTurn && s.pendingCountLocked() > 0 {
-				s.startCatchupOfferLocked(ctx)
-			} else if rec := s.nextPlayableReplyLocked(); rec != nil {
-				s.playReplyLocked(ctx, rec)
+		if frames := receiptFallbackFrames(s.audioFormat); len(frames) > 0 {
+			spoke = s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, ReceiptFallbackSpokenText, frames, corr) == nil
+			if spoke && s.activePlayback != nil {
+				s.activePlayback.LocalFallback = true
 			}
 		}
+	}
+	if !spoke {
+		s.nextCaptionSeq++
+		captionMsg := CaptionUpdateMessage{
+			V:       ProtocolVersion,
+			Type:    TypeCaptionUpdate,
+			Epoch:   s.epoch,
+			Speaker: CaptionSpeakerAssistant,
+			SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
+			Seq:     s.nextCaptionSeq,
+			Text:    ReceiptFallbackCaption,
+			Final:   true,
+		}
+		if s.feedCorrelation {
+			captionMsg.RequestID = reqID
+			captionMsg.UtteranceID = utteranceID
+		}
+		_ = s.emitMessageLocked(captionMsg)
 	}
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}

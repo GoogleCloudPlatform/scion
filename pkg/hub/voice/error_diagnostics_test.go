@@ -576,7 +576,7 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 			})
 
 			var sawTool, sawCaption, sawCue bool
-			for !sawCue {
+			for !sawCue || !sawCaption {
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				mt, data, err := conn.ReadMessage()
 				if err != nil {
@@ -593,15 +593,18 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 				case voiceproto.ToolResultMessage:
 					sawTool = true
 				case voiceproto.CaptionUpdateMessage:
-					sawCaption = m.Text == voiceproto.ReceiptFallbackCaption
+					sawCaption = m.Text == voiceproto.ReceiptFallbackSpokenText
 				case voiceproto.PlaybackStartMessage:
-					sawCue = m.Kind == voiceproto.PlaybackKindCue
+					if m.Kind == voiceproto.PlaybackKindCue {
+						t.Fatalf("fallback must not emit a cue: %#v", m)
+					}
+					sawCue = m.Kind == voiceproto.PlaybackKindReceipt
 				case voiceproto.SessionErrorMessage:
 					t.Fatalf("handled fallback must not emit provider_error: %#v", m)
 				}
 			}
 			if !sawTool || !sawCaption {
-				t.Fatalf("tool=%v caption=%v, want both before cue", sawTool, sawCaption)
+				t.Fatalf("tool=%v caption=%v, want both", sawTool, sawCaption)
 			}
 			if n := dispatches.Load(); n != 1 {
 				t.Fatalf("dispatch calls = %d, want 1", n)
