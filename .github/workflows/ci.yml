@@ -139,7 +139,9 @@ jobs:
           #     (pkg/wsprotocol/testdata/pty_close_codes.json,
           #     pkg/artifacts/testdata/remote_image_urls.json,
           #     pkg/artifacts/critic/testdata/corpus.json,
-          #     pkg/hub/testdata/*-body.json); tsc type-checks the JSON
+          #     pkg/hub/testdata/*-body.json); the Voice Mode wire
+          #     fixtures in pkg/voiceproto/examples/ are read the same way;
+          #     tsc type-checks the JSON
           #     imports among them.
           #   - web/src/shared/harness-utils.test.ts compares against the
           #     harnesses/ directory (harnesses/*/config.yaml).
@@ -149,7 +151,7 @@ jobs:
           #     docs-site/src/content/docs/reference/filter-queries.md.
           # Keep this regex in sync when web/ starts reading anything else
           # outside web/.
-          if grep -qE '^(web/|harnesses/|pkg/(.+/)?testdata/|pkg/config/schemas/|docs-site/src/content/docs/reference/filter-queries\.md$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+          if grep -qE '^(web/|harnesses/|pkg/(.+/)?testdata/|pkg/voiceproto/examples/|pkg/config/schemas/|docs-site/src/content/docs/reference/filter-queries\.md$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             echo "web_checks=true" >> "$GITHUB_OUTPUT"
           else
             echo "web_checks=false" >> "$GITHUB_OUTPUT"
