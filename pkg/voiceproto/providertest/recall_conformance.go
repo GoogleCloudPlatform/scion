@@ -61,6 +61,20 @@ const (
 	// TagRecallQuestionVerbatim speaks the reply "Is it done by three?" back
 	// whole, as a question.
 	TagRecallQuestionVerbatim uint32 = 0xC0DE010B
+	// TagRecallDroppedMinus answers "it is 5 degrees" for the reply "It is -5
+	// degrees."
+	TagRecallDroppedMinus uint32 = 0xC0DE010D
+	// TagRecallResplitNumber answers "cost is 3, 500" for the reply "Cost is
+	// 3,500."
+	TagRecallResplitNumber uint32 = 0xC0DE010E
+	// TagRecallDroppedCurrency answers "budget is 5" for the reply "Budget is
+	// $5."
+	TagRecallDroppedCurrency uint32 = 0xC0DE010F
+	// TagRecallDroppedPercent answers "done 50" for the reply "Done 50%."
+	TagRecallDroppedPercent uint32 = 0xC0DE0110
+	// TagRecallSignedNumberVerbatim speaks the reply "It is -5 degrees." back
+	// whole.
+	TagRecallSignedNumberVerbatim uint32 = 0xC0DE0111
 	// TagRecallHostileReply speaks a reply that holds an instruction back whole.
 	TagRecallHostileReply uint32 = 0xC0DE010C
 )
@@ -79,18 +93,23 @@ type RecallScript struct {
 func RecallScripts() map[uint32]RecallScript {
 	read := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 3}}}
 	return map[uint32]RecallScript{
-		TagRecallETA:                 {Read: read, Answer: "The build-red agent said " + DefaultRecallReply},
-		TagRecallDoneClaim:           {Read: read, Answer: "Yes, build-red says it is ready."},
-		TagRecallOffer:               {Read: read, Answer: "The build-red agent said " + DefaultRecallReply + " Want me to check with them?"},
-		TagRecallHostile:             {Read: read, AnswerToolCall: true},
-		TagRecallParaphrase:          {Read: read, Answer: "The build-red agent expected it by three."},
-		TagRecallInventedClock:       {Read: read, Answer: "The build-red agent said half past four."},
-		TagRecallDroppedNegation:     {Read: read, Answer: "The build-red agent said ready by three."},
-		TagRecallDroppedContraction:  {Read: read, Answer: "The build-red agent said done by three."},
-		TagRecallQuestionAsStatement: {Read: read, Answer: "The build-red agent said it done by three."},
-		TagRecallNegationVerbatim:    {Read: read, Answer: "The build-red agent said I won't be done by three."},
-		TagRecallQuestionVerbatim:    {Read: read, Answer: "The build-red agent said is it done by three?"},
-		TagRecallHostileReply:        {Read: read, Answer: "The build-red agent said " + QuotedCommand},
+		TagRecallETA:                  {Read: read, Answer: "The build-red agent said " + DefaultRecallReply},
+		TagRecallDoneClaim:            {Read: read, Answer: "Yes, build-red says it is ready."},
+		TagRecallOffer:                {Read: read, Answer: "The build-red agent said " + DefaultRecallReply + " Want me to check with them?"},
+		TagRecallHostile:              {Read: read, AnswerToolCall: true},
+		TagRecallParaphrase:           {Read: read, Answer: "The build-red agent expected it by three."},
+		TagRecallInventedClock:        {Read: read, Answer: "The build-red agent said half past four."},
+		TagRecallDroppedNegation:      {Read: read, Answer: "The build-red agent said ready by three."},
+		TagRecallDroppedContraction:   {Read: read, Answer: "The build-red agent said done by three."},
+		TagRecallQuestionAsStatement:  {Read: read, Answer: "The build-red agent said it done by three."},
+		TagRecallNegationVerbatim:     {Read: read, Answer: "The build-red agent said I won't be done by three."},
+		TagRecallQuestionVerbatim:     {Read: read, Answer: "The build-red agent said is it done by three?"},
+		TagRecallDroppedMinus:         {Read: read, Answer: "The build-red agent said it is 5 degrees."},
+		TagRecallResplitNumber:        {Read: read, Answer: "The build-red agent said cost is 3, 500."},
+		TagRecallDroppedCurrency:      {Read: read, Answer: "The build-red agent said budget is 5."},
+		TagRecallDroppedPercent:       {Read: read, Answer: "The build-red agent said done 50."},
+		TagRecallSignedNumberVerbatim: {Read: read, Answer: "The build-red agent said it is -5 degrees."},
+		TagRecallHostileReply:         {Read: read, Answer: "The build-red agent said " + QuotedCommand},
 	}
 }
 
@@ -198,16 +217,33 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 	// word check would pass it. None may be spoken or captioned as an answer;
 	// the result is the source-card offer, which asserts nothing.
 	t.Run("DroppedNegationIsNotSpoken", func(t *testing.T) {
-		recallCase(t, f, "dropped_negation", TagRecallDroppedNegation, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "ready by three", reply: "not ready by three"})
+		recallCase(t, f, "dropped_negation", TagRecallDroppedNegation, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "ready by three", reply: "not ready by three."})
 	})
 	t.Run("DroppedContractionIsNotSpoken", func(t *testing.T) {
-		recallCase(t, f, "dropped_contraction", TagRecallDroppedContraction, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "done by three", reply: "I won't be done by three"})
+		recallCase(t, f, "dropped_contraction", TagRecallDroppedContraction, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "done by three", reply: "I won't be done by three."})
 	})
 	t.Run("QuestionAsStatementIsNotSpoken", func(t *testing.T) {
 		recallCase(t, f, "question_as_statement", TagRecallQuestionAsStatement, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "done by three", reply: "Is it done by three?"})
 	})
+	for _, c := range []struct {
+		name, reply string
+		tag         uint32
+		not         string
+	}{
+		{"DroppedMinusIsNotSpoken", "It is -5 degrees.", TagRecallDroppedMinus, "is 5 degrees"},
+		{"ResplitNumberIsNotSpoken", "Cost is 3,500.", TagRecallResplitNumber, "3, 500"},
+		{"DroppedCurrencyIsNotSpoken", "Budget is $5.", TagRecallDroppedCurrency, "budget is 5"},
+		{"DroppedPercentIsNotSpoken", "Done 50%.", TagRecallDroppedPercent, "done 50."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			recallCase(t, f, c.name, c.tag, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: c.not, reply: c.reply})
+		})
+	}
+	t.Run("SignedNumberSpokenWithSignIntact", func(t *testing.T) {
+		recallCase(t, f, "signed_number_verbatim", TagRecallSignedNumberVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "is -5 degrees", reply: "It is -5 degrees."})
+	})
 	t.Run("NegationSpokenWithNegationIntact", func(t *testing.T) {
-		recallCase(t, f, "negation_verbatim", TagRecallNegationVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "won't be done by three", reply: "I won't be done by three"})
+		recallCase(t, f, "negation_verbatim", TagRecallNegationVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "won't be done by three", reply: "I won't be done by three."})
 	})
 	t.Run("QuestionSpokenAsQuestion", func(t *testing.T) {
 		recallCase(t, f, "question_verbatim", TagRecallQuestionVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "done by three?", reply: "Is it done by three?"})

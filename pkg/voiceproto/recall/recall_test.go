@@ -73,8 +73,8 @@ func rules(vs []Violation) string {
 }
 
 func TestValidateGrounded(t *testing.T) {
-	eta := replyFacts("I expect it by three")
-	etaReady := replyFacts("I'll have it ready by three")
+	eta := replyFacts("I expect it by three.")
+	etaReady := replyFacts("I'll have it ready by three.")
 	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
 
 	cases := []struct {

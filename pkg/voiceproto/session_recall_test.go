@@ -88,7 +88,7 @@ func (p *synthHookProvider) SynthesizeSpeech(ctx context.Context, refID, text st
 }
 
 func etaFacts() recall.Facts {
-	body := "I expect it by three"
+	body := "I expect it by three."
 	return recall.Facts{
 		Status: recall.StatusOK,
 		AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
@@ -514,10 +514,14 @@ func TestRecall_ReadErrorIsUnavailableNeverVerified(t *testing.T) {
 // caption must both withhold it and offer the source card without an answer.
 func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 	cases := []struct{ name, reply, answer string }{
-		{"won't dropped", "I won't be done by three", "The designer said done by three."},
-		{"not dropped", "not ready by three", "The designer said ready by three."},
+		{"won't dropped", "I won't be done by three.", "The designer said done by three."},
+		{"not dropped", "not ready by three.", "The designer said ready by three."},
 		{"question as statement", "Is it done by three?", "The designer said it done by three."},
 		{"question mark dropped", "Is it done by three?", "The designer said is it done by three."},
+		{"minus sign dropped", "It is -5 degrees.", "The designer said it is 5 degrees."},
+		{"number re-split", "Cost is 3,500.", "The designer said cost is 3, 500."},
+		{"currency dropped", "Budget is $5.", "The designer said budget is 5."},
+		{"percent dropped", "Done 50%.", "The designer said done 50."},
 		{"leading negation sentence dropped", "Not yet. I expect it by three.", "The designer said I expect it by three."},
 	}
 	for _, c := range cases {
@@ -546,7 +550,11 @@ func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 func TestRecall_FaithfulQuotesAreSpokenAndCaptioned(t *testing.T) {
 	cases := []struct{ name, reply, answer string }{
 		{"whole statement", "I have finished the report.", "The designer said I have finished the report."},
-		{"negation intact", "I won't be done by three", "The designer said I won't be done by three."},
+		{"negation intact", "I won't be done by three.", "The designer said I won't be done by three."},
+		{"signed number", "It is -5 degrees.", "The designer said it is -5 degrees."},
+		{"currency", "Budget is $5.", "The designer said budget is $5."},
+		{"percent", "Done 50%.", "The designer said done 50%."},
+		{"separator", "Cost is 3,500.", "The designer said cost is 3,500."},
 		{"question as a question", "Is it done by three?", "The designer said is it done by three?"},
 	}
 	for _, c := range cases {

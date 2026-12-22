@@ -17,7 +17,6 @@ package recall
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -57,64 +56,22 @@ var (
 		`\b(?:message|request)\s+(?:was\s+|has\s+been\s+)?sent\b`)
 
 	urlRE = regexp.MustCompile(`(?i)(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|ai|app)\b)`)
-
-	// wordRE splits folded text into words: letters, digits and marks, with
-	// inner apostrophes ("i'll"). Everything else separates words.
-	wordRE = regexp.MustCompile(`[\p{L}\p{N}\p{M}]+(?:'[\p{L}\p{M}]+)*`)
-
-	// meridiemDotsRE folds "p.m." and "a.m." to "pm" and "am".
-	meridiemDotsRE = regexp.MustCompile(`\b([ap])\.m\b\.?`)
 )
-
-// apostropheReplacer straightens typographic apostrophes.
-var apostropheReplacer = strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02bc", "'")
 
 // attributionVerbs are the verbs that may follow a speaker label in the
 // attribution frame ("The designer said ...").
-var attributionVerbs = setOf("said", "says", "replied", "replies", "wrote", "writes")
+var attributionVerbs = []string{"said", "says", "replied", "replies", "wrote", "writes"}
 
 // offerFrame is the one sentence an answer may add after the quote. It makes
 // no claim: it offers a check the user must ask for.
-var offerFrame = []string{"want", "me", "to", "check", "with", "them", "?"}
+const offerFrame = "want me to check with them?"
 
-func setOf(words ...string) map[string]bool {
-	m := make(map[string]bool, len(words))
-	for _, w := range words {
-		m[w] = true
-	}
-	return m
-}
-
-// foldWords normalizes text and returns its words: NFKC (so fullwidth and
-// compatibility forms fold to plain characters), lower case, typographic
-// apostrophes straightened, and dotted meridiems joined.
-func foldWords(s string) []string {
-	return strings.Fields(foldTokens(s, false))
-}
-
-// foldTokens returns the folded words of s separated by single spaces. With
-// questions set, a "?" token follows every word that ends a question, so a
-// reply's question form is part of what an answer must repeat.
-func foldTokens(s string, questions bool) string {
-	s = norm.NFKC.String(s)
-	s = strings.ToLower(apostropheReplacer.Replace(s))
-	s = meridiemDotsRE.ReplaceAllString(s, "${1}m")
-	idx := wordRE.FindAllStringIndex(s, -1)
-	var b strings.Builder
-	for i, loc := range idx {
-		if b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(s[loc[0]:loc[1]])
-		end := len(s)
-		if i+1 < len(idx) {
-			end = idx[i+1][0]
-		}
-		if questions && strings.Contains(s[loc[1]:end], "?") {
-			b.WriteString(" ?")
-		}
-	}
-	return b.String()
+// foldExact is the whole normalization used to compare an answer with a reply:
+// NFKC, runs of whitespace collapsed to one space, and case folded. No rune is
+// dropped or re-split, so signs, currency, percent, separators and every
+// punctuation mark are part of what an answer must repeat.
+func foldExact(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFKC.String(s)), " "))
 }
 
 // ungroundedRune finds a rune that is not a letter, number, mark, space or one
@@ -187,7 +144,7 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 	if r, bad := ungroundedRune(text, facts); bad {
 		out = append(out, Violation{"V1", "symbol not in the cited reply " + fmt.Sprintf("%q", r)})
 	}
-	if !isAttributedQuote(foldTokens(text, true), facts) {
+	if !isAttributedQuote(foldExact(text), facts) {
 		out = append(out, Violation{"V1", "answer is not an attributed quote of the whole cited reply"})
 	}
 
@@ -230,54 +187,54 @@ func containsWord(haystack, needle string) bool {
 }
 
 // isAttributedQuote reports whether the folded answer is one or more
-// "<speaker> said <whole reply>" segments, optionally followed by the offer.
+// "<speaker> said <whole reply>" segments separated by single spaces,
+// optionally followed by the offer.
 func isAttributedQuote(answer string, facts Facts) bool {
-	toks := strings.Fields(answer)
-	segments := 0
-	for len(toks) > 0 {
-		rest, ok := consumeSegment(toks, facts)
+	rest, segments := answer, 0
+	for rest != "" {
+		next, ok := consumeSegment(rest, facts)
 		if !ok {
 			break
 		}
-		toks, segments = rest, segments+1
+		rest, segments = next, segments+1
+		if rest != "" {
+			rest = strings.TrimPrefix(rest, " ")
+		}
 	}
-	if segments == 0 {
-		return false
-	}
-	return len(toks) == 0 || slices.Equal(toks, offerFrame)
+	return segments > 0 && (rest == "" || rest == offerFrame)
 }
 
 // consumeSegment removes one attribution frame and the whole reply of one cited
-// fact from the front of toks.
-func consumeSegment(toks []string, facts Facts) ([]string, bool) {
+// fact from the front of s, and returns what follows (which then starts with a
+// space, or is empty).
+func consumeSegment(s string, facts Facts) (string, bool) {
 	for _, f := range facts.Facts {
-		quote := strings.Fields(foldTokens(f.QuotedText, true))
-		speaker := foldWords(f.Speaker)
-		if f.Kind != FactReply || f.Truncated || len(quote) == 0 || len(speaker) == 0 {
+		quote, speaker := foldExact(f.QuotedText), foldExact(f.Speaker)
+		if f.Kind != FactReply || f.Truncated || quote == "" || speaker == "" {
 			continue
 		}
-		rest := toks
-		if len(rest) > 0 && rest[0] == "the" {
-			rest = rest[1:]
-		}
-		if !hasPrefix(rest, speaker) {
+		rest := strings.TrimPrefix(s, "the ")
+		if !strings.HasPrefix(rest, speaker) {
 			continue
 		}
-		rest = rest[len(speaker):]
-		if len(rest) > 0 && rest[0] == "agent" {
-			rest = rest[1:]
+		rest = strings.TrimPrefix(rest[len(speaker):], " agent")
+		rest = strings.TrimPrefix(rest, " ")
+		verb := ""
+		for _, v := range attributionVerbs {
+			if strings.HasPrefix(rest, v) {
+				verb = v
+				break
+			}
 		}
-		if len(rest) == 0 || !attributionVerbs[rest[0]] {
+		if verb == "" {
 			continue
 		}
-		rest = rest[1:]
-		if hasPrefix(rest, quote) {
+		rest = strings.TrimPrefix(rest[len(verb):], ":")
+		rest = strings.TrimPrefix(rest, ",")
+		rest = strings.TrimPrefix(rest, " ")
+		if rest == quote || strings.HasPrefix(rest, quote+" ") {
 			return rest[len(quote):], true
 		}
 	}
-	return nil, false
-}
-
-func hasPrefix(s, prefix []string) bool {
-	return len(s) >= len(prefix) && slices.Equal(s[:len(prefix)], prefix)
+	return "", false
 }
