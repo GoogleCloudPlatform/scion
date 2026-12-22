@@ -102,7 +102,7 @@ func TestNonEntTableCoverage_SQLite(t *testing.T) {
 	}
 
 	const wantWebchatCount = 18
-	const wantArtifactCount = 22
+	const wantArtifactCount = 23
 	if len(webchatTables) != wantWebchatCount {
 		t.Errorf("webchat_* table count = %d, want %d; found: %v", len(webchatTables), wantWebchatCount, webchatTables)
 	}
