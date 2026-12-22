@@ -946,3 +946,152 @@ func TestOpenAIEvidence_EmptyCompletedFailsClosed(t *testing.T) {
 		t.Fatalf("Evidence = %+v, want Final=false and EmptyFinal=1", plan.Evidence)
 	}
 }
+
+// TestOpenAIEvidence_FloodedReaderResetCloseNoDeadlockAndNoLeak verifies that
+// flooding more than maxReaderQueue unread events onto a live connection never
+// deadlocks Close() or ctx cancellation, and joins the reader goroutine cleanly.
+func TestOpenAIEvidence_FloodedReaderResetCloseNoDeadlockAndNoLeak(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x13572468, voiceproto.DefaultAudioFormat(), 2)
+
+	startFloodServer := func(t *testing.T, floodCount int) string {
+		t.Helper()
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				var evType string
+				_ = json.Unmarshal(raw["type"], &evType)
+				switch evType {
+				case "session.update":
+					_ = conn.WriteJSON(map[string]any{
+						"type": "session.updated",
+						"session": map[string]any{
+							"type": "realtime",
+							"audio": map[string]any{
+								"input": map[string]any{
+									"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+									"turn_detection": nil,
+								},
+							},
+						},
+					})
+				case "input_audio_buffer.commit":
+					_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_flood"})
+				case "response.create":
+					argsJSON := `{"target_hint":"build","project_hint":"atlas","body":"hello"}`
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_f"}})
+					_ = conn.WriteJSON(map[string]any{
+						"type": "response.done",
+						"response": map[string]any{
+							"id": "resp_f", "status": "completed",
+							"output": []map[string]any{{
+								"id": "item_fc", "type": "function_call", "call_id": "call_f",
+								"name": sendAgentMessageToolName, "arguments": argsJSON,
+							}},
+						},
+					})
+					// Flood unread transcription deltas (> maxReaderQueue) after response.done.
+					for i := range floodCount {
+						if err := conn.WriteJSON(map[string]any{
+							"type":    "conversation.item.input_audio_transcription.delta",
+							"item_id": "item_flood",
+							"delta":   fmt.Sprintf("tok%d ", i),
+						}); err != nil {
+							return
+						}
+					}
+				}
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return "ws" + strings.TrimPrefix(srv.URL, "http")
+	}
+
+	t.Run("flood_then_close_no_deadlock", func(t *testing.T) {
+		wsURL := startFloodServer(t, 120)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_f1", RequestID: "r_f1", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+
+		closed := make(chan error, 1)
+		go func() { closed <- adapter.Close() }()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatalf("Close error: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close deadlocked on flooded connReader")
+		}
+	})
+
+	t.Run("flood_then_concurrent_respond_and_close_no_deadlock", func(t *testing.T) {
+		wsURL := startFloodServer(t, 120)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_f2", RequestID: "r_f2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil || plan.ToolCall == nil {
+			t.Fatalf("PlanUtterance: plan=%+v err=%v", plan, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = adapter.RespondToReceipt(ctx, plan.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+				RequestID: "r_f2", Outcome: voiceproto.ToolOutcomeAccepted,
+				MessageID: "m_f2", Recipient: "build", Project: "atlas",
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(5 * time.Millisecond)
+			_ = adapter.Close()
+		}()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent RespondToReceipt + Close deadlocked on flooded connReader")
+		}
+	})
+}

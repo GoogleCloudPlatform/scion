@@ -742,6 +742,118 @@ func TestGeminiEvidence_CrossTurnIsolationPreservesConnectionReuse(t *testing.T)
 			t.Fatalf("connection count = %d, want 1 (reused connection when evidence wait is disabled)", gotConns)
 		}
 	})
+
+	t.Run("delayed_late_input_transcription_arriving_after_turn2_starts_marks_turn2_unavailable", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		var mu sync.Mutex
+		connCount := 0
+		turnCount := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+
+			mu.Lock()
+			connCount++
+			mu.Unlock()
+
+			var writeMu sync.Mutex
+			writeJSON := func(v any) {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_ = conn.WriteJSON(v)
+			}
+
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				if _, ok := raw["setup"]; ok {
+					writeJSON(map[string]any{"setupComplete": map[string]any{}})
+					continue
+				}
+				rtRaw, ok := raw["realtimeInput"]
+				if !ok {
+					continue
+				}
+				var rt realtimeInputPayload
+				if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
+					continue
+				}
+				mu.Lock()
+				turnCount++
+				turn := turnCount
+				mu.Unlock()
+
+				if turn == 1 {
+					// Turn 1: DirectReply with NO inputTranscription yet; emit
+					// Turn 1's delayed inputTranscription AFTER Turn 2 starts.
+					writeJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Which agent should I contact?", true))
+					go func() {
+						time.Sleep(25 * time.Millisecond)
+						writeJSON(map[string]any{
+							"serverContent": map[string]any{
+								"inputTranscription": map[string]any{
+									"text":     "Tell Build in Atlas delayed from turn 1",
+									"finished": true,
+								},
+							},
+						})
+					}()
+				} else {
+					// Turn 2: wait long enough for Turn 1's delayed transcript to arrive
+					// inside Turn 2's window before emitting toolCall.
+					time.Sleep(45 * time.Millisecond)
+					writeJSON(map[string]any{
+						"toolCall": map[string]any{
+							"functionCalls": []map[string]any{{
+								"id":   "fc_t2_delayed",
+								"name": sendAgentMessageToolName,
+								"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "the test passed"},
+							}},
+						},
+					})
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm1, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("turn 1 PlanUtterance: %v", err)
+		}
+
+		// Turn 2 starts immediately before Turn 1's delayed transcription arrives.
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("turn 2 PlanUtterance: %v", err)
+		}
+		if plan2.Evidence == nil || !plan2.Evidence.Unavailable || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+			t.Fatalf("turn 2 Evidence = %+v, want Unavailable=true Final=false Text='' (fail closed, never attribute delayed turn 1 text)", plan2.Evidence)
+		}
+		mu.Lock()
+		gotConns := connCount
+		mu.Unlock()
+		if gotConns != 1 {
+			t.Fatalf("connection count = %d, want 1 (reused connection, fail-closed Unavailable without reconnect)", gotConns)
+		}
+	})
 }
 
 // TestGeminiEvidence_DrainTimeoutPreservesRespondToReceipt verifies that when
@@ -851,18 +963,23 @@ func TestGeminiEvidence_DrainTimeoutPreservesRespondToReceipt(t *testing.T) {
 		t.Fatalf("connections after RespondToReceipt = %d, want 1 (same live session)", connsAfterReceipt)
 	}
 
-	// Next PlanUtterance resets the unsettled connection so no late turn-1 event can leak.
-	_, err = adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+	// Next PlanUtterance reuses the connection (no unconditional reconnect)
+	// and marks its evidence Unavailable (fail closed) because Turn 1 timed out
+	// without a final transcription.
+	plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
 		UtteranceID: "u_drain2", RequestID: "r_drain2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
 	})
 	if err != nil {
 		t.Fatalf("PlanUtterance turn 2: %v", err)
 	}
+	if plan2.Evidence == nil || !plan2.Evidence.Unavailable || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+		t.Fatalf("turn 2 Evidence = %+v, want Unavailable=true Final=false Text=''", plan2.Evidence)
+	}
 	mu.Lock()
 	connsAfterTurn2 := connCount
 	mu.Unlock()
-	if connsAfterTurn2 != 2 {
-		t.Fatalf("connections after turn 2 = %d, want 2 (reset only on unsettled prior turn)", connsAfterTurn2)
+	if connsAfterTurn2 != 1 {
+		t.Fatalf("connections after turn 2 = %d, want 1 (reused connection with fail-closed Unavailable)", connsAfterTurn2)
 	}
 }
 
@@ -922,6 +1039,143 @@ func TestGeminiEvidence_EmptyAndIncrementalFragmentFinals(t *testing.T) {
 		}
 		if plan.Evidence == nil || !plan.Evidence.Final || plan.Evidence.Text != "Tell Build in Atlas the test passed" {
 			t.Fatalf("Evidence = %+v, want Final=true full accumulated text", plan.Evidence)
+		}
+	})
+}
+
+// TestGeminiEvidence_FloodedReaderResetCloseNoDeadlockAndNoLeak verifies that
+// flooding more than maxReaderQueue unread envelopes onto a live connection
+// never deadlocks Close() or concurrent RespondToReceipt + Close, and joins
+// the reader goroutine cleanly.
+func TestGeminiEvidence_FloodedReaderResetCloseNoDeadlockAndNoLeak(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x13572468, voiceproto.DefaultAudioFormat(), 2)
+
+	startFloodServer := func(t *testing.T, floodCount int) string {
+		t.Helper()
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				if _, ok := raw["setup"]; ok {
+					_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+					continue
+				}
+				rtRaw, ok := raw["realtimeInput"]
+				if !ok {
+					continue
+				}
+				var rt realtimeInputPayload
+				if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
+					continue
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"toolCall": map[string]any{
+						"functionCalls": []map[string]any{{
+							"id":   "fc_flood",
+							"name": sendAgentMessageToolName,
+							"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "hello"},
+						}},
+					},
+				})
+				for range floodCount {
+					if err := conn.WriteJSON(map[string]any{
+						"serverContent": map[string]any{
+							"inputTranscription": map[string]any{"text": "chunk ", "finished": false},
+						},
+					}); err != nil {
+						return
+					}
+				}
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return "ws" + strings.TrimPrefix(srv.URL, "http")
+	}
+
+	t.Run("flood_then_close_no_deadlock", func(t *testing.T) {
+		wsURL := startFloodServer(t, 120)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_f1", RequestID: "r_f1", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+
+		closed := make(chan error, 1)
+		go func() { closed <- adapter.Close() }()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatalf("Close error: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close deadlocked on flooded connReader")
+		}
+	})
+
+	t.Run("flood_then_concurrent_respond_and_close_no_deadlock", func(t *testing.T) {
+		wsURL := startFloodServer(t, 120)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_f2", RequestID: "r_f2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil || plan.ToolCall == nil {
+			t.Fatalf("PlanUtterance: plan=%+v err=%v", plan, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = adapter.RespondToReceipt(ctx, plan.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+				RequestID: "r_f2", Outcome: voiceproto.ToolOutcomeAccepted,
+				MessageID: "m_f2", Recipient: "build", Project: "atlas",
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(5 * time.Millisecond)
+			_ = adapter.Close()
+		}()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent RespondToReceipt + Close deadlocked on flooded connReader")
 		}
 	})
 }

@@ -197,4 +197,17 @@ func TestEvidenceBucket_SealingLateWrongItemCancelAndConflicting(t *testing.T) {
 			t.Fatalf("incremental snap = %+v, want Final=true full accumulated text", snap)
 		}
 	})
+
+	t.Run("mark_unavailable_fails_closed_and_drops_inputs", func(t *testing.T) {
+		b := NewEvidenceBucket(key, "gemini_input_transcription")
+		_ = b.AddInput(key, "", "Tell Build", false, now)
+		b.MarkUnavailable()
+		if r := b.AddInput(key, "", "Tell Build in Atlas the test passed", true, now.Add(5*time.Millisecond)); r != EvidenceDropUnavailable {
+			t.Fatalf("unavailable drop = %q, want %q", r, EvidenceDropUnavailable)
+		}
+		snap := b.Seal(now.Add(10 * time.Millisecond))
+		if !snap.Unavailable || snap.Final || snap.Text != "" || snap.Dropped.Unavailable != 1 {
+			t.Fatalf("unavailable snap = %+v, want Unavailable=true Final=false Text='' Dropped.Unavailable=1", snap)
+		}
+	})
 }

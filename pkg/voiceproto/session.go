@@ -1074,31 +1074,22 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	}
 	var sealedEv *SealedEvidence
 	if plan.Evidence != nil {
-		b := NewEvidenceBucket(evKey, plan.Evidence.Source)
-		if plan.Evidence.ItemID != "" {
-			b.SetCommittedItemID(plan.Evidence.ItemID)
+		snap := SealedEvidence{
+			TurnKey:             evKey,
+			ItemID:              plan.Evidence.ItemID,
+			Source:              plan.Evidence.Source,
+			Text:                plan.Evidence.Text,
+			Final:               plan.Evidence.Final && !plan.Evidence.Conflicting && !plan.Evidence.Unavailable,
+			Conflicting:         plan.Evidence.Conflicting,
+			Unavailable:         plan.Evidence.Unavailable,
+			SealedAt:            s.clock(),
+			ProposalToFinalWait: plan.Evidence.ProposalToFinalWait,
+			Dropped:             plan.Evidence.Dropped,
 		}
-		if plan.Evidence.ProposalToFinalWait > 0 {
-			b.SetProposalToFinalWait(plan.Evidence.ProposalToFinalWait)
-		}
-		if plan.Evidence.Conflicting {
-			_ = b.AddInput(evKey, plan.Evidence.ItemID, "a", true, plan.Evidence.ArrivedAt)
-			_ = b.AddInput(evKey, plan.Evidence.ItemID, "b", true, plan.Evidence.ArrivedAt)
-		} else if plan.Evidence.Text != "" || plan.Evidence.Final {
-			_ = b.AddInput(evKey, plan.Evidence.ItemID, plan.Evidence.Text, plan.Evidence.Final, plan.Evidence.ArrivedAt)
-		}
-		snap := b.Seal(s.clock())
-		// Preserve adapter-observed drop counts (wrong_item, late, etc.).
-		snap.Dropped.Late += plan.Evidence.Dropped.Late
-		snap.Dropped.WrongTurn += plan.Evidence.Dropped.WrongTurn
-		snap.Dropped.WrongItem += plan.Evidence.Dropped.WrongItem
-		snap.Dropped.AfterCancel += plan.Evidence.Dropped.AfterCancel
-		snap.Dropped.Conflicting += plan.Evidence.Dropped.Conflicting
 		sealedEv = &snap
 		defer func() {
 			plan.Evidence.Clear()
 			sealedEv.Clear()
-			b.Zero()
 		}()
 	}
 

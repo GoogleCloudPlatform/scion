@@ -32,6 +32,11 @@ type InputEvidence struct {
 	// Conflicting is true when multiple distinct final transcriptions arrived
 	// for the same turn/item before sealing.
 	Conflicting bool
+	// Unavailable is true when the turn's evidence window was ambiguous or
+	// compromised (for example an out-of-window transcription frame, a prior
+	// non-final turn on an itemless connection, or reader queue overflow).
+	// Downstream gates fail closed on Unavailable.
+	Unavailable bool
 	// ArrivedAt records when the latest accepted input evidence chunk arrived.
 	ArrivedAt time.Time
 	// ProposalToFinalWait records the duration from tool proposal (or
@@ -88,6 +93,7 @@ const (
 	EvidenceDropAfterCancel EvidenceDropReason = "after_cancel"
 	EvidenceDropConflicting EvidenceDropReason = "conflicting_final"
 	EvidenceDropEmptyFinal  EvidenceDropReason = "empty_final"
+	EvidenceDropUnavailable EvidenceDropReason = "evidence_unavailable"
 )
 
 // EvidenceDropCounts holds content-free drop counters per bucket.
@@ -98,6 +104,7 @@ type EvidenceDropCounts struct {
 	AfterCancel int
 	Conflicting int
 	EmptyFinal  int
+	Unavailable int
 }
 
 // SealedEvidence is the immutable snapshot produced by sealing an
@@ -109,6 +116,7 @@ type SealedEvidence struct {
 	Text                string
 	Final               bool
 	Conflicting         bool
+	Unavailable         bool
 	Canceled            bool
 	SealedAt            time.Time
 	ProposalToFinalWait time.Duration
@@ -144,6 +152,7 @@ type EvidenceBucket struct {
 	finalText           string
 	hasFinal            bool
 	conflicting         bool
+	unavailable         bool
 	arrivedAt           time.Time
 	proposalToFinalWait time.Duration
 	sealed              *SealedEvidence
@@ -186,6 +195,23 @@ func (b *EvidenceBucket) SetIncrementalChunks(enabled bool) {
 		return
 	}
 	b.incrementalChunks = enabled
+}
+
+// MarkUnavailable marks the turn's evidence window as unavailable (fail
+// closed). Buffered text is cleared and any subsequent AddInput calls are
+// dropped as evidence_unavailable so ambiguous text is never attributed to the
+// turn.
+func (b *EvidenceBucket) MarkUnavailable() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state != EvidenceBucketOpen {
+		return
+	}
+	b.unavailable = true
+	b.partialBuf.Reset()
+	b.finalText = ""
+	b.hasFinal = false
+	b.conflicting = false
 }
 
 // SetCommittedItemID binds the bucket to the provider's committed buffer item
@@ -249,6 +275,10 @@ func (b *EvidenceBucket) AddInput(key EvidenceTurnKey, itemID, text string, fina
 	case EvidenceBucketSealed:
 		b.dropped.Late++
 		return EvidenceDropLate
+	}
+	if b.unavailable {
+		b.dropped.Unavailable++
+		return EvidenceDropUnavailable
 	}
 
 	if key != b.key {
@@ -340,21 +370,24 @@ func (b *EvidenceBucket) Seal(now time.Time) SealedEvidence {
 
 	b.state = EvidenceBucketSealed
 	text := ""
-	if b.hasFinal && !b.conflicting {
-		text = b.finalText
-	} else if !b.hasFinal {
-		// Retain partial text only as non-final diagnostic input inside the
-		// sealed snapshot; Final remains strictly false so downstream gates
-		// treat partial-only at deadline as missing (never promoted to final).
-		text = strings.TrimSpace(b.partialBuf.String())
+	if !b.unavailable {
+		if b.hasFinal && !b.conflicting {
+			text = b.finalText
+		} else if !b.hasFinal {
+			// Retain partial text only as non-final diagnostic input inside the
+			// sealed snapshot; Final remains strictly false so downstream gates
+			// treat partial-only at deadline as missing (never promoted to final).
+			text = strings.TrimSpace(b.partialBuf.String())
+		}
 	}
 	snap := SealedEvidence{
 		TurnKey:             b.key,
 		ItemID:              b.committedItemID,
 		Source:              b.source,
 		Text:                text,
-		Final:               b.hasFinal && !b.conflicting,
-		Conflicting:         b.conflicting,
+		Final:               !b.unavailable && b.hasFinal && !b.conflicting,
+		Conflicting:         !b.unavailable && b.conflicting,
+		Unavailable:         b.unavailable,
 		SealedAt:            now,
 		ProposalToFinalWait: b.proposalToFinalWait,
 		Dropped:             b.dropped,
@@ -398,6 +431,7 @@ func (s SealedEvidence) ToInputEvidence() *InputEvidence {
 		Source:              s.Source,
 		ItemID:              s.ItemID,
 		Conflicting:         s.Conflicting,
+		Unavailable:         s.Unavailable,
 		ArrivedAt:           s.SealedAt,
 		ProposalToFinalWait: s.ProposalToFinalWait,
 		Dropped:             s.Dropped,

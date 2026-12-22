@@ -54,39 +54,114 @@ type Metrics struct {
 	DelayedRepliesSpoken int
 }
 
-type eventReadResult struct {
-	ev  serverEvent
-	err error
-}
+const maxReaderQueue = 64
 
-// connReader owns all ReadJSON calls for one primary WebSocket connection so
-// callers can wait with per-operation timers or evidence drain timeouts via
-// channel select without setting a read deadline on the underlying gorilla
-// WebSocket (which would poison the connection on timeout).
+// connReader owns all ReadJSON calls for one primary WebSocket connection using
+// mutex-guarded bounded state (never a blocking channel send) so stopAndJoin on
+// resetConnLocked/Close can never deadlock even under a flooded unread backlog,
+// and evidence drain timeouts never set a read deadline on the WebSocket.
 type connReader struct {
-	conn *websocket.Conn
-	ch   chan eventReadResult
-	done chan struct{}
+	conn   *websocket.Conn
+	mu     sync.Mutex
+	notify chan struct{}
+	done   chan struct{}
+
+	stopped    bool
+	err        error
+	queue      []serverEvent
+	overflowed bool
 }
 
 func startConnReader(conn *websocket.Conn) *connReader {
 	r := &connReader{
-		conn: conn,
-		ch:   make(chan eventReadResult, 32),
-		done: make(chan struct{}),
+		conn:   conn,
+		notify: make(chan struct{}, 1),
+		done:   make(chan struct{}),
 	}
 	go func() {
 		defer close(r.done)
 		for {
 			var ev serverEvent
 			err := conn.ReadJSON(&ev)
-			r.ch <- eventReadResult{ev: ev, err: err}
-			if err != nil {
+			r.mu.Lock()
+			if r.stopped {
+				r.mu.Unlock()
 				return
 			}
+			if err != nil {
+				r.err = err
+				r.signalLocked()
+				r.mu.Unlock()
+				return
+			}
+			if len(r.queue) >= maxReaderQueue {
+				// Tail-drop excess unread frames without blocking so earlier
+				// control frames at the head (e.g. response.done) are preserved
+				// and stopAndJoin never deadlocks under a flood.
+				r.overflowed = true
+			} else {
+				r.queue = append(r.queue, ev)
+			}
+			r.signalLocked()
+			r.mu.Unlock()
 		}
 	}()
 	return r
+}
+
+func (r *connReader) signalLocked() {
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (r *connReader) stopAndJoin() {
+	r.mu.Lock()
+	r.stopped = true
+	r.queue = nil
+	r.signalLocked()
+	r.mu.Unlock()
+	_ = r.conn.Close()
+	<-r.done
+}
+
+func (r *connReader) consumeOverflow() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ov := r.overflowed
+	r.overflowed = false
+	return ov
+}
+
+func (r *connReader) readNext(ctx context.Context, timerC <-chan time.Time) (serverEvent, error, bool) {
+	for {
+		r.mu.Lock()
+		if len(r.queue) > 0 {
+			ev := r.queue[0]
+			r.queue = r.queue[1:]
+			r.mu.Unlock()
+			return ev, nil, false
+		}
+		if r.err != nil {
+			err := r.err
+			r.mu.Unlock()
+			return serverEvent{}, err, false
+		}
+		if r.stopped {
+			r.mu.Unlock()
+			return serverEvent{}, errors.New("connection is not open"), false
+		}
+		r.mu.Unlock()
+
+		select {
+		case <-r.notify:
+		case <-ctx.Done():
+			return serverEvent{}, ctx.Err(), false
+		case <-timerC:
+			return serverEvent{}, nil, true
+		}
+	}
 }
 
 // Adapter implements voiceproto.Provider against the OpenAI Realtime GA
@@ -193,12 +268,14 @@ func (a *Adapter) Close() error {
 	if a.conn == nil {
 		return nil
 	}
+	if a.reader != nil {
+		a.reader.stopAndJoin()
+		a.reader = nil
+		a.conn = nil
+		return nil
+	}
 	err := a.conn.Close()
 	a.conn = nil
-	if a.reader != nil {
-		<-a.reader.done
-		a.reader = nil
-	}
 	return err
 }
 
@@ -294,6 +371,9 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		currentItemID    string
 	)
 	evBucket.RequireItemBinding()
+	if a.reader != nil && a.reader.consumeOverflow() {
+		evBucket.MarkUnavailable()
+	}
 	defer func() {
 		if currentItemID != "" {
 			a.priorItemIDs[currentItemID] = true
@@ -1294,13 +1374,15 @@ func (a *Adapter) resetConnLocked() {
 	clear(a.priorResponseIDs)
 	clear(a.priorItemIDs)
 	a.clearCaches()
+	if a.reader != nil {
+		a.reader.stopAndJoin()
+		a.reader = nil
+		a.conn = nil
+		return
+	}
 	if a.conn != nil {
 		_ = a.conn.Close()
 		a.conn = nil
-	}
-	if a.reader != nil {
-		<-a.reader.done
-		a.reader = nil
 	}
 }
 
@@ -1385,24 +1467,20 @@ func (a *Adapter) readEventLocked(ctx context.Context) (serverEvent, error) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
-	select {
-	case res := <-a.reader.ch:
-		if res.err != nil {
-			a.resetConnLocked()
-			return serverEvent{}, classifyIOError(ctx, res.err, fromCtx)
-		}
-		return res.ev, nil
-	case <-ctx.Done():
-		a.resetConnLocked()
-		return serverEvent{}, ctx.Err()
-	case <-timer.C:
+	ev, err, timedOut := a.reader.readNext(ctx, timer.C)
+	if timedOut {
 		a.resetConnLocked()
 		return serverEvent{}, context.DeadlineExceeded
 	}
+	if err != nil {
+		a.resetConnLocked()
+		return serverEvent{}, classifyIOError(ctx, err, fromCtx)
+	}
+	return ev, nil
 }
 
 // drainInputEvidenceLocked reads trailing events after response.done via the
-// per-connection reader channel until conversation.item.input_audio_transcription.completed
+// non-blocking per-connection reader until conversation.item.input_audio_transcription.completed
 // for the committed item arrives or EvidenceWaitTimeout elapses. Because no
 // read deadline is set on the WebSocket, a drain timeout keeps the connection
 // and pendingToolCallID intact so RespondToReceipt succeeds normally.
@@ -1429,41 +1507,8 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 	defer timer.Stop()
 
 	for !bucket.HasFinal() {
-		select {
-		case res := <-a.reader.ch:
-			if res.err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					bucket.Cancel()
-					a.resetConnLocked()
-					return ctxErr
-				}
-				a.resetConnLocked()
-				return nil
-			}
-			ev := res.ev
-			evRespID := eventResponseID(ev)
-			if evRespID != "" && a.priorResponseIDs[evRespID] {
-				continue
-			}
-			switch ev.Type {
-			case "input_audio_buffer.committed":
-				if ev.ItemID != "" && !a.priorItemIDs[ev.ItemID] {
-					bucket.SetCommittedItemID(ev.ItemID)
-				}
-			case "conversation.item.input_audio_transcription.delta":
-				_ = bucket.AddInput(evKey, ev.ItemID, ev.Delta, false, time.Now())
-			case "conversation.item.input_audio_transcription.completed":
-				_ = bucket.AddInput(evKey, ev.ItemID, ev.Transcript, true, time.Now())
-				if bucket.HasFinal() {
-					bucket.SetProposalToFinalWait(time.Since(responseDoneAt))
-					return nil
-				}
-			}
-		case <-ctx.Done():
-			bucket.Cancel()
-			a.resetConnLocked()
-			return ctx.Err()
-		case <-timer.C:
+		ev, err, timedOut := a.reader.readNext(ctx, timer.C)
+		if timedOut {
 			if fromCtx {
 				bucket.Cancel()
 				a.resetConnLocked()
@@ -1472,6 +1517,33 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 			// Normal drain timeout: keep a.conn and pendingToolCallID alive so
 			// RespondToReceipt can complete cleanly on the same connection.
 			return nil
+		}
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				bucket.Cancel()
+				a.resetConnLocked()
+				return ctxErr
+			}
+			a.resetConnLocked()
+			return nil
+		}
+		evRespID := eventResponseID(ev)
+		if evRespID != "" && a.priorResponseIDs[evRespID] {
+			continue
+		}
+		switch ev.Type {
+		case "input_audio_buffer.committed":
+			if ev.ItemID != "" && !a.priorItemIDs[ev.ItemID] {
+				bucket.SetCommittedItemID(ev.ItemID)
+			}
+		case "conversation.item.input_audio_transcription.delta":
+			_ = bucket.AddInput(evKey, ev.ItemID, ev.Delta, false, time.Now())
+		case "conversation.item.input_audio_transcription.completed":
+			_ = bucket.AddInput(evKey, ev.ItemID, ev.Transcript, true, time.Now())
+			if bucket.HasFinal() {
+				bucket.SetProposalToFinalWait(time.Since(responseDoneAt))
+				return nil
+			}
 		}
 	}
 	return nil
