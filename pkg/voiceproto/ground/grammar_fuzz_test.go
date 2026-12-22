@@ -18,6 +18,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -40,14 +41,32 @@ func assertExactDraftSpan(t testing.TB, rawEvidence string, v Verdict) {
 	}
 }
 
+// oracleNormalizeBody is an independent normalization helper (not calling any
+// production normalizer) used by independentVerbatimOracle.
+func oracleNormalizeBody(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.NewReplacer("’", "'", "‘", "'", "“", "\"", "”", "\"").Replace(s)
+	if len(s) >= 2 && s[0] == s[len(s)-1] && (s[0] == '"' || s[0] == '\'') {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") {
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // independentVerbatimOracle checks invariants that MUST hold whenever Decide
 // marks a speech input as a clear verbatim match (VerdictDraft /
-// ReasonVerbatimMatch), without calling internal span extractors.
-func independentVerbatimOracle(t testing.TB, rawEvidence, body string, resolved ResolvedTarget) {
+// ReasonVerbatimMatch), using the reported byte offsets directly rather than
+// first-occurrence substring search so short bodies like "B" or "bu" inside
+// "Tell Build B" are checked at their true frame-consistent span.
+func independentVerbatimOracle(t testing.TB, rawEvidence, body string, resolved ResolvedTarget, v Verdict) {
 	t.Helper()
 
-	if !utf8.ValidString(rawEvidence) || !utf8.ValidString(body) {
-		t.Fatalf("ReasonVerbatimMatch on invalid UTF-8: evidence=%q body=%q", rawEvidence, body)
+	assertExactDraftSpan(t, rawEvidence, v)
+
+	if !utf8.ValidString(body) {
+		t.Fatalf("ReasonVerbatimMatch on invalid UTF-8 body=%q", body)
 	}
 	if strings.ContainsRune(rawEvidence, utf8.RuneError) || strings.ContainsRune(body, utf8.RuneError) {
 		t.Fatalf("ReasonVerbatimMatch on U+FFFD: evidence=%q body=%q", rawEvidence, body)
@@ -59,32 +78,30 @@ func independentVerbatimOracle(t testing.TB, rawEvidence, body string, resolved 
 		t.Fatalf("ReasonVerbatimMatch on terminal '?' evidence %q (body=%q)", rawEvidence, body)
 	}
 
-	normEv := collapseASCIIWhitespace(strings.TrimSpace(normalizeQuotes(rawEvidence)))
-	normBody := normalizeStrictVerbatim(body)
-	if normBody == "" {
-		t.Fatalf("ReasonVerbatimMatch on empty body (evidence=%q)", rawEvidence)
-	}
-
-	idx := strings.Index(normEv, normBody)
-	if idx < 0 {
-		t.Fatalf("ReasonVerbatimMatch body %q is not a verbatim substring of evidence %q", normBody, normEv)
-	}
-
-	if idx > 0 {
-		prev := normEv[idx-1]
-		if prev != ' ' && prev != '"' && prev != '\'' {
-			t.Fatalf("ReasonVerbatimMatch body %q starts inside glued token in evidence %q (prev=%q)", normBody, normEv, prev)
+	// Independent boundary check at the reported byte offsets in rawEvidence.
+	if v.DraftBodyStart > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(rawEvidence[:v.DraftBodyStart])
+		if !unicode.IsSpace(prev) && prev != '"' && prev != '\'' && prev != '“' && prev != '‘' {
+			t.Fatalf("ReasonVerbatimMatch span [%d:%d] (%q) starts inside glued token in %q (prev=%q)",
+				v.DraftBodyStart, v.DraftBodyEnd, v.DraftBody, rawEvidence, prev)
 		}
 	}
-	end := idx + len(normBody)
-	if end < len(normEv) {
-		next := normEv[end]
-		if next != ' ' && next != '"' && next != '\'' && next != '.' && next != '!' {
-			t.Fatalf("ReasonVerbatimMatch body %q ends inside glued token in evidence %q (next=%q)", normBody, normEv, next)
+	if v.DraftBodyEnd < len(rawEvidence) {
+		next, _ := utf8.DecodeRuneInString(rawEvidence[v.DraftBodyEnd:])
+		if !unicode.IsSpace(next) && next != '"' && next != '\'' && next != '”' && next != '’' && next != '.' && next != '!' {
+			t.Fatalf("ReasonVerbatimMatch span [%d:%d] (%q) ends inside glued token in %q (next=%q)",
+				v.DraftBodyStart, v.DraftBodyEnd, v.DraftBody, rawEvidence, next)
 		}
 	}
 
-	outside := strings.TrimSpace(normEv[:idx] + " " + normEv[end:])
+	// Independent verbatim check between the reported DraftBody and Call.Body.
+	if got, want := oracleNormalizeBody(v.DraftBody), oracleNormalizeBody(body); got == "" || got != want {
+		t.Fatalf("ReasonVerbatimMatch DraftBody %q (norm=%q) != Call.Body %q (norm=%q)", v.DraftBody, got, body, want)
+	}
+
+	// Resolved recipient must appear as a standalone whitespace-bounded token
+	// outside the body span in rawEvidence.
+	outside := strings.TrimSpace(rawEvidence[:v.DraftBodyStart] + " " + rawEvidence[v.DraftBodyEnd:])
 	ws := strings.Fields(outside)
 	foundRecipient := false
 	wantName := strings.ToLower(resolved.DisplayName)
@@ -96,17 +113,15 @@ func independentVerbatimOracle(t testing.TB, rawEvidence, body string, resolved 
 		}
 	}
 	if !foundRecipient {
-		t.Fatalf("ReasonVerbatimMatch recipient %q not a standalone token outside body in evidence %q (outside=%q)", resolved.DisplayName, rawEvidence, outside)
+		t.Fatalf("ReasonVerbatimMatch recipient %q not a standalone token outside span [%d:%d] in %q (outside=%q)",
+			resolved.DisplayName, v.DraftBodyStart, v.DraftBodyEnd, rawEvidence, outside)
 	}
-}
-
-func collapseASCIIWhitespace(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 // TestDecide_Property_RandomizedMutationsNeverAutoSend asserts both that
 // Decide NEVER returns VerdictSend for any speech input and that any
-// VerdictDraft/ReasonVerbatimMatch satisfies the independent verbatim oracle.
+// VerdictDraft satisfies the exact byte-slice invariant (and the independent
+// verbatim oracle when Reason == ReasonVerbatimMatch).
 func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 	dir := testDirectory()
 	resolved := resolvedBuildAtlas(MatchExact)
@@ -121,12 +136,14 @@ func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 		{"Please tell Build in Atlas check US servers", "check US servers", "atlas"},
 		{"Send the test passed to Build in Atlas", "the test passed", "atlas"},
 		{`Tell Build "ask Deploy to restart"`, "ask Deploy to restart", ""},
+		{"Tell Build B", "B", ""},
+		{"Tell Build bu", "bu", ""},
 	}
 
 	punctInsertions := []string{",", ":", ";", ".", "!", "?", "-", "—", "–", "\n", "\r\n", "،", "。", "\x80"}
 	tokenInsertions := []string{"not", "never", "don't", "$", "%", "/", "#", "Tell Deploy to wait.", "but only on Friday", "in Red"}
 
-	rng := rand.New(rand.NewPCG(12555, 6))
+	rng := rand.New(rand.NewPCG(12555, 8))
 
 	for iter := 0; iter < 500; iter++ {
 		base := bases[rng.IntN(len(bases))]
@@ -187,7 +204,7 @@ func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 			assertExactDraftSpan(t, ev, v)
 		}
 		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
-			independentVerbatimOracle(t, ev, body, resolved)
+			independentVerbatimOracle(t, ev, body, resolved, v)
 		}
 	}
 }
@@ -198,6 +215,12 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 		body string
 	}{
 		{"Tell Build in Atlas the test passed", "the test passed"},
+		{"Tell Build B", "B"},
+		{"Tell Build bu", "bu"},
+		{"Tell Build ill", "ill"},
+		{"Tell Build Build", "Build"},
+		{"Tell Build T", "T"},
+		{"Tell Build B B", "B B"},
 		{"Tell Build \x800", "\uFFFD0"},
 		{"Tell Build \x800", "\x810"},
 		{"Tell Build in Red to deploy", "in Red to deploy"},
@@ -253,7 +276,7 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 			assertExactDraftSpan(t, ev, v)
 		}
 		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
-			independentVerbatimOracle(t, ev, body, resolved)
+			independentVerbatimOracle(t, ev, body, resolved, v)
 		}
 	})
 }
