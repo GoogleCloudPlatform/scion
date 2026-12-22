@@ -63,13 +63,34 @@ type HubClient interface {
 
 // CommandHandler processes bot commands from incoming Telegram messages.
 type CommandHandler struct {
-	store          Store
-	api            *TelegramAPIClient
-	hubClient      HubClient
-	botUsername    string
-	log            *slog.Logger
+	store       Store
+	api         *TelegramAPIClient
+	hubClient   HubClient
+	botUsername string
+	log         *slog.Logger
+
+	// bgCtx is the parent of background work (/new creates); Shutdown
+	// cancels it. startBackground registers that work: track, when set,
+	// is the broker's hook that holds the configuration (and its store)
+	// open until the work finishes; otherwise bg counts it.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bg       sync.WaitGroup
+	track    func() (done func())
+	// rememberDM records the user's DM as the chat of a created agent. The
+	// broker sets it; nil skips it.
+	rememberDM     func(ctx context.Context, store Store, telegramUserID, projectID, agentSlug string) error
 	cachedProjects []ProjectOption
 	projectsMu     sync.Mutex // guards cachedProjects
+
+	// templateBrokers is the template_brokers plugin config value
+	// ("template=broker,..."); empty falls back to the environment.
+	templateBrokers string
+
+	// mode and leadTemplates select the /new bot mode (plugin config keys
+	// mode, lead_templates); empty falls back to the environment.
+	mode          string
+	leadTemplates string
 
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
@@ -117,7 +138,10 @@ func NewCommandHandler(store Store, api *TelegramAPIClient, hubClient HubClient,
 	if log == nil {
 		log = slog.Default()
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &CommandHandler{
+		bgCtx:       bgCtx,
+		bgCancel:    bgCancel,
 		store:       store,
 		api:         api,
 		hubClient:   hubClient,
@@ -125,6 +149,24 @@ func NewCommandHandler(store Store, api *TelegramAPIClient, hubClient HubClient,
 		log:         log,
 	}
 }
+
+// startBackground registers a unit of background work and returns the function
+// that marks it finished.
+func (h *CommandHandler) startBackground() (done func()) {
+	if h.track != nil {
+		return h.track()
+	}
+	h.bg.Add(1)
+	return h.bg.Done
+}
+
+// waitBackground waits for background work started without the broker's
+// track hook (used by tests).
+func (h *CommandHandler) waitBackground() { h.bg.Wait() }
+
+// Shutdown cancels background work, e.g. creates in flight, so it ends
+// promptly while the broker closes.
+func (h *CommandHandler) Shutdown() { h.bgCancel() }
 
 // SetProjects updates the cached project list used to display project names
 // (e.g. in /status). It is not offered in setup pickers.
@@ -196,6 +238,12 @@ func (h *CommandHandler) HandleCommand(msg *TGMessage) bool {
 		return true
 	case "/restart":
 		h.handleRestart(msg)
+		return true
+	case "/new":
+		h.handleNew(msg)
+		return true
+	case "/projects":
+		h.handleProjects(msg)
 		return true
 	case "/unlink":
 		h.handleUnlink(msg)
@@ -487,6 +535,7 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/default — Set the default agent\n" +
 			"/agents — List agents in the linked project\n" +
 			"/restart &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
+			"/new &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent as your Scion account\n" +
 			"/terminal &lt;agent&gt; — Get the web terminal URL for an agent\n" +
 			"/settings — Configure group settings\n" +
 			"/unlink — Unlink this group from its project\n" +
@@ -498,6 +547,8 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/register — Link your Telegram account to your scion hub identity\n" +
 			"/unregister — Remove your Telegram account link\n" +
 			"/restart &lt;project&gt; &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
+			"/projects — List the projects you can use\n" +
+			"/new &lt;project&gt; &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent; it talks to you here\n" +
 			"/status — Show linked groups and registration status\n" +
 			"/notifications — Manage per-agent notification subscriptions\n" +
 			"/help — Show this help message\n\n" +

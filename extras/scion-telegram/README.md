@@ -159,6 +159,7 @@ The hub will discover and launch `scion-plugin-telegram` as a managed subprocess
 | `/setup` | Link this group to a Scion project |
 | `/agents` | List agents in the linked project with real-time state |
 | `/restart <agent>` | Restart an agent as your linked Scion account; its workspace is kept and its tools reconnect |
+| `/new <name> [template=<t>] <task>` | Create an agent in the linked project as your linked Scion account; the agent talks to you in a direct message |
 | `/default` | Set or clear the default agent for unaddressed messages |
 | `/settings` | Configure group settings (see below) |
 | `/unlink` | Unlink this group from its project |
@@ -171,6 +172,8 @@ The hub will discover and launch `scion-plugin-telegram` as a managed subprocess
 | `/register` | Link your Telegram account to your Scion hub identity |
 | `/unregister` | Remove your Telegram account link |
 | `/restart <project> <agent>` | Restart an agent as your linked Scion account; its workspace is kept and its tools reconnect |
+| `/projects` | List the projects you can use |
+| `/new <project> <name> [template=<t>] <task>` | Create an agent in a project as your linked Scion account; it talks to you in this chat (see [Talking to Agents in a Direct Message](#talking-to-agents-in-a-direct-message)) |
 | `/status` | Show linked groups and registration status |
 | `/notifications` | Manage per-agent notification subscriptions |
 | `/help` | Show available commands |
@@ -202,6 +205,12 @@ A linked user can also talk to agents in a direct message with the bot, without 
 | `message` | Routes to the agent you talked to last (kept in memory until the plugin restarts) |
 
 An agent's message to a linked user who has no remembered chat for that agent is sent to the user's direct message, as long as the user can read the agent's project. If the user already talked to the agent in a group, the message goes to that group chat as before.
+
+### Creating Agents
+
+`/new` creates the agent as your linked Scion account, so the Hub applies your own permissions (`agent:create`) and the agent is yours. The task is optional text after the name. `template=<name>` selects a template; without it the project's default template is used. The creator is subscribed to the agent's state changes.
+
+To give a project its own default template and runtime broker for `/new`, set `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` in the plugin's environment (see [Hub Environment Variables](#hub-environment-variables)). An explicit `template=` always wins.
 
 ### Receiving Messages from Agents
 
@@ -336,6 +345,10 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `send_min_delay` | No | `50ms` | Minimum delay between sends (rate-limit protection) |
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
 | `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
+| `bot_token_file` | No | — | Path to a file holding the bot token. When set, the file wins over `bot_token`, and an unreadable or empty file stops the plugin at startup. Use it to run a second bot instance with its own token |
+| `mode` | No | — | `/new` bot mode: `main` refuses lead templates and never requests the `full` role; `lead` only starts the project's lead agent (`/new <project> <question>`) with the `full` role. Unset keeps the generic `/new`. Falls back to `SCION_TELEGRAM_MODE` |
+| `lead_templates` | No | — | Lead template and runtime broker per project, as `project=template:broker` pairs separated by commas. Used by `mode` `main` and `lead`. Falls back to `SCION_TELEGRAM_LEAD_TEMPLATES` |
+| `template_brokers` | No | — | Runtime broker per template for `/new`, as `template=broker` pairs separated by commas (see `SCION_TELEGRAM_TEMPLATE_BROKERS`) |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
@@ -343,6 +356,9 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | Variable | Value | Description |
 |----------|-------|-------------|
 | `SCION_TELEGRAM_V1` | `1` | Optional. Falls back to the legacy v1 broker (v2 is the default). In hub-managed plugin mode, also add `SCION_TELEGRAM_V1` to `server.plugins.broker.telegram.env_allowlist` in `settings.yaml` so the Hub forwards it to the plugin subprocess. |
+| `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` | e.g., `alpha=dev-template:broker-1,beta=:broker-2` | Optional. Per-project defaults for `/new`, as `project=template:broker-id` pairs separated by commas (`project` is the project slug, matched case-insensitively). `template` is used when the command has no `template=`; `broker-id` is the id of the runtime broker that runs the new agent. Either part may be empty |
+| `SCION_TELEGRAM_TEMPLATE_BROKERS` | e.g., `lead=broker-1` | Optional. Runtime broker (id, name or slug, resolved by the Hub) for agents created from a template with `/new`, as `template=broker` pairs separated by commas. Overrides the project default broker; the plugin config key `template_brokers` takes precedence over this variable. The retired `SCION_TELEGRAM_TEMPLATE_PROFILES` variable and `template_profiles` config key stop the plugin at startup |
+| `SCION_TELEGRAM_TEMPLATE_ROLES` | e.g., `lead=full` | Optional. Hub agent role (`none`, `readonly`, `baseline`, `full`) requested for agents created from a template with `/new`, as `template=role` pairs separated by commas. The Hub caps it by the project maximum |
 | `SCION_MAINTENANCE_REPO_BRANCH` | e.g., `scion/chat-tee` | Optional. Use a development branch for hub provisioning |
 
 ### Example settings.yaml (Complete)

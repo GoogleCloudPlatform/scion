@@ -220,6 +220,7 @@ func TestHelp_HasOnlyTelegramHTMLTags(t *testing.T) {
 			assert.True(t, allowed[strings.ToLower(m[1])], "chat %d: unsupported HTML tag %s in help", chat.ID, m[0])
 		}
 		assert.Contains(t, text, "/restart &lt;")
+		assert.Contains(t, text, "/new &lt;")
 	}
 }
 
