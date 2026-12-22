@@ -18,8 +18,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
 func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
@@ -120,15 +118,24 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 			if len(proposals) != 1 || proposals[0].Target.AgentID != "build" || proposals[0].Body != "the test passed" {
 				t.Fatalf("DraftSink proposals = %+v, want 1 draft to build with body 'the test passed'", proposals)
 			}
-			confirmOut, err := sess.GuardedSend(context.Background(), SendInput{
-				Origin:            ground.OriginDraftConfirmed,
-				TurnEpoch:         epoch,
-				RequestID:         "req_ab_confirm",
-				ActionID:          "act_ab_confirm",
-				Call:              ground.ProposedCall{TargetHint: proposals[0].Target.AgentID, ProjectHint: proposals[0].Target.ProjectID, Body: proposals[0].Body},
+			confirmIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+				TurnEpoch: epoch,
+				RequestID: "req_ab_confirm",
+				ActionID:  "act_ab_confirm",
+				DraftRef: DraftRef{
+					DraftID:   "draft_0001",
+					SessionID: "vs_sim_ab",
+					RequestID: "req_ab_confirm",
+					Revision:  1,
+				},
 				PinnedAgentID:     proposals[0].Target.AgentID,
 				PinnedFingerprint: proposals[0].Target.Fingerprint,
+				Body:              proposals[0].Body,
 			})
+			if err != nil {
+				t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+			}
+			confirmOut, err := sess.GuardedSend(context.Background(), confirmIn)
 			if err != nil {
 				t.Fatalf("GuardedSend(draft_confirmed): %v", err)
 			}

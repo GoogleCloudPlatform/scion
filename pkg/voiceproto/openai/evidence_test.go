@@ -30,7 +30,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
-	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
 )
 
@@ -496,6 +495,21 @@ func (s openaiTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.
 	return fmt.Sprintf("draft_%d", len(*s.dst)), nil
 }
 
+func (s openaiTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+	for i, p := range *s.dst {
+		if fmt.Sprintf("draft_%d", i+1) == ref.DraftID &&
+			p.SessionID == sessionID &&
+			ref.SessionID == sessionID &&
+			ref.RequestID == requestID &&
+			ref.Revision == 1 &&
+			p.Target.AgentID == pinnedAgentID &&
+			p.Target.Fingerprint == pinnedFingerprint {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid draft ref %q", ref.DraftID)
+}
+
 func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 	dir := []voiceproto.DirectoryAgent{
 		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
@@ -611,15 +625,24 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 				t.Fatalf("drafts = %+v, want 1 draft to build with body 'the test passed'", *drafts)
 			}
 			p := (*drafts)[0]
-			out, err := sess.GuardedSend(context.Background(), voiceproto.SendInput{
-				Origin:            ground.OriginDraftConfirmed,
-				TurnEpoch:         epoch,
-				RequestID:         "req_ab_confirm",
-				ActionID:          "act_ab_confirm",
-				Call:              ground.ProposedCall{TargetHint: p.Target.AgentID, ProjectHint: p.Target.ProjectID, Body: p.Body},
+			confirmIn, err := voiceproto.NewDraftConfirmedSendInput(voiceproto.DraftConfirmedSendRequest{
+				TurnEpoch: epoch,
+				RequestID: "req_ab_confirm",
+				ActionID:  "act_ab_confirm",
+				DraftRef: voiceproto.DraftRef{
+					DraftID:   "draft_1",
+					SessionID: "vs_openai_ab",
+					RequestID: "req_ab_confirm",
+					Revision:  1,
+				},
 				PinnedAgentID:     p.Target.AgentID,
 				PinnedFingerprint: p.Target.Fingerprint,
+				Body:              p.Body,
 			})
+			if err != nil {
+				t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+			}
+			out, err := sess.GuardedSend(context.Background(), confirmIn)
 			if err != nil || out.Kind != voiceproto.SendOutcomeDispatched {
 				t.Fatalf("draft_confirmed send failed: out=%+v err=%v", out, err)
 			}

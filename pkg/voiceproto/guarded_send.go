@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
+
+// ErrInvalidSendInput indicates a non-speech guarded send request is missing a
+// mandatory pinned destination, fingerprint, body, or draft binding field.
+var ErrInvalidSendInput = errors.New("invalid guarded send input")
 
 // Safe deterministic captions emitted by Session.guardedSend when pre-send
 // grounding blocks or clarifies a proposed speech send. None of these strings
@@ -39,9 +44,13 @@ const (
 const maxWithdrawnTurns = 256
 
 // DraftRef identifies a consumed draft revision for OriginDraftConfirmed sends.
+// All fields are mandatory and validated against the session's DraftSink before
+// dispatch.
 type DraftRef struct {
-	DraftID  string
-	Revision int
+	DraftID   string
+	SessionID string
+	RequestID string
+	Revision  int
 }
 
 // DraftProposal is the server-authoritative draft payload handed to DraftSink
@@ -61,12 +70,124 @@ type DraftProposal struct {
 }
 
 // DraftSink is the narrow seam implemented by slice G3b (draft store + wire
-// protocol) to receive grounded Draft verdicts from Session.guardedSend.
+// protocol) to receive grounded Draft verdicts from Session.guardedSend and
+// validate draft_confirmed bindings at dispatch time.
 // Under draft-confirm-only (vm-pg design amendment 1), speech verdicts never
 // auto-dispatch and always route through DraftSink (or emit safe no-send
 // guidance when DraftSink is nil).
 type DraftSink interface {
 	CreateDraft(ctx context.Context, proposal DraftProposal) (draftID string, err error)
+	ValidateDraftRef(ctx context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint string) error
+}
+
+// UIGestureSendRequest carries the mandatory fields for an explicit
+// user-selected UI gesture send (such as recall S6 ask_update or the G3b
+// user-initiated blank composer). Non-speech sends never resolve from hints.
+type UIGestureSendRequest struct {
+	TurnEpoch         uint64
+	TurnKey           EvidenceTurnKey
+	RequestID         string
+	ActionID          string
+	PinnedAgentID     string
+	PinnedFingerprint string
+	Body              string
+	ExecGate          func(context.Context) error
+}
+
+// NewUIGestureSendInput validates req and returns a SendInput for
+// ground.OriginUIGesture. Any missing request_id, pinned agent ID, pinned
+// fingerprint, or body fails closed with ErrInvalidSendInput.
+func NewUIGestureSendInput(req UIGestureSendRequest) (SendInput, error) {
+	reqID := strings.TrimSpace(req.RequestID)
+	pinnedID := strings.TrimSpace(req.PinnedAgentID)
+	pinnedFP := strings.TrimSpace(req.PinnedFingerprint)
+	if reqID == "" {
+		return SendInput{}, fmt.Errorf("%w: request_id is required", ErrInvalidSendInput)
+	}
+	if pinnedID == "" {
+		return SendInput{}, fmt.Errorf("%w: pinned_agent_id is required for ui_gesture", ErrInvalidSendInput)
+	}
+	if pinnedFP == "" {
+		return SendInput{}, fmt.Errorf("%w: pinned_fingerprint is required for ui_gesture", ErrInvalidSendInput)
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		return SendInput{}, fmt.Errorf("%w: body is required for ui_gesture", ErrInvalidSendInput)
+	}
+	return SendInput{
+		Origin:            ground.OriginUIGesture,
+		TurnEpoch:         req.TurnEpoch,
+		TurnKey:           req.TurnKey,
+		RequestID:         reqID,
+		ActionID:          strings.TrimSpace(req.ActionID),
+		Call:              ground.ProposedCall{Body: req.Body},
+		PinnedAgentID:     pinnedID,
+		PinnedFingerprint: pinnedFP,
+		ExecGate:          req.ExecGate,
+	}, nil
+}
+
+// DraftConfirmedSendRequest carries the mandatory fields for confirming a
+// previously drafted voice message (G3b draft.action send). Non-speech sends
+// never resolve from hints.
+type DraftConfirmedSendRequest struct {
+	TurnEpoch         uint64
+	TurnKey           EvidenceTurnKey
+	RequestID         string
+	ActionID          string
+	DraftRef          DraftRef
+	PinnedAgentID     string
+	PinnedFingerprint string
+	Body              string
+	ExecGate          func(context.Context) error
+}
+
+// NewDraftConfirmedSendInput validates req and returns a SendInput for
+// ground.OriginDraftConfirmed. Any missing request_id, DraftRef fields,
+// pinned agent ID, pinned fingerprint, or body fails closed with
+// ErrInvalidSendInput.
+func NewDraftConfirmedSendInput(req DraftConfirmedSendRequest) (SendInput, error) {
+	reqID := strings.TrimSpace(req.RequestID)
+	pinnedID := strings.TrimSpace(req.PinnedAgentID)
+	pinnedFP := strings.TrimSpace(req.PinnedFingerprint)
+	draftID := strings.TrimSpace(req.DraftRef.DraftID)
+	draftSession := strings.TrimSpace(req.DraftRef.SessionID)
+	draftReq := strings.TrimSpace(req.DraftRef.RequestID)
+	if reqID == "" {
+		return SendInput{}, fmt.Errorf("%w: request_id is required", ErrInvalidSendInput)
+	}
+	if draftID == "" || draftSession == "" || draftReq == "" || req.DraftRef.Revision < 1 {
+		return SendInput{}, fmt.Errorf("%w: valid draft_ref (draft_id, session_id, request_id, revision>=1) is required for draft_confirmed", ErrInvalidSendInput)
+	}
+	if draftReq != reqID {
+		return SendInput{}, fmt.Errorf("%w: draft_ref.request_id must match request_id", ErrInvalidSendInput)
+	}
+	if pinnedID == "" {
+		return SendInput{}, fmt.Errorf("%w: pinned_agent_id is required for draft_confirmed", ErrInvalidSendInput)
+	}
+	if pinnedFP == "" {
+		return SendInput{}, fmt.Errorf("%w: pinned_fingerprint is required for draft_confirmed", ErrInvalidSendInput)
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		return SendInput{}, fmt.Errorf("%w: body is required for draft_confirmed", ErrInvalidSendInput)
+	}
+	ref := DraftRef{
+		DraftID:   draftID,
+		SessionID: draftSession,
+		RequestID: draftReq,
+		Revision:  req.DraftRef.Revision,
+	}
+	return SendInput{
+		Origin:            ground.OriginDraftConfirmed,
+		TurnEpoch:         req.TurnEpoch,
+		TurnKey:           req.TurnKey,
+		RequestID:         reqID,
+		ActionID:          strings.TrimSpace(req.ActionID),
+		Call:              ground.ProposedCall{Body: req.Body},
+		PinnedAgentID:     pinnedID,
+		PinnedFingerprint: pinnedFP,
+		DraftRef:          &ref,
+		ExecGate:          req.ExecGate,
+	}, nil
 }
 
 // SendInput describes a proposed message send routed through the single choke
@@ -242,26 +363,37 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		}, nil
 	}
 
-	// Fail closed on pinned dispatch with an empty fingerprint (amendment 1).
-	if strings.TrimSpace(in.PinnedAgentID) != "" && strings.TrimSpace(in.PinnedFingerprint) == "" {
-		toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, "pinned destination missing fingerprint")
-		notify := s.onOutboundReady
-		s.mu.Unlock()
-		if notify != nil {
-			notify()
+	// Fail closed on non-speech origin authority invariants: non-speech sends
+	// never resolve a destination from hints. ui_gesture requires an explicit
+	// pinned agent ID + fingerprint; draft_confirmed additionally requires a
+	// valid DraftRef bound to this session and request plus a configured DraftSink.
+	pinnedID := strings.TrimSpace(in.PinnedAgentID)
+	pinnedFP := strings.TrimSpace(in.PinnedFingerprint)
+	if in.Origin == ground.OriginUIGesture || in.Origin == ground.OriginDraftConfirmed {
+		if pinnedID == "" || pinnedFP == "" {
+			return s.denyNonSpeechAndUnlockLocked(in, "pinned destination and fingerprint required")
 		}
-		if emitErr != nil {
-			return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, emitErr
+		if strings.TrimSpace(in.Call.Body) == "" {
+			return s.denyNonSpeechAndUnlockLocked(in, "message body is required")
 		}
-		return SendOutcome{
-			Kind:       SendOutcomeBlocked,
-			RequestID:  in.RequestID,
-			ActionID:   in.ActionID,
-			Verdict:    ground.Verdict{Kind: ground.VerdictAskRecipient, Reason: ground.ReasonRecipientDenied},
-			ToolResult: &toolMsg,
-		}, nil
+		if in.Origin == ground.OriginDraftConfirmed {
+			if in.DraftRef == nil ||
+				strings.TrimSpace(in.DraftRef.DraftID) == "" ||
+				in.DraftRef.Revision < 1 ||
+				strings.TrimSpace(in.DraftRef.SessionID) != s.sessionID ||
+				strings.TrimSpace(in.DraftRef.RequestID) != in.RequestID {
+				return s.denyNonSpeechAndUnlockLocked(in, "invalid or unbound draft confirmation reference")
+			}
+			if s.draftSink == nil {
+				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation unavailable on this session")
+			}
+		}
+	} else if pinnedID != "" && pinnedFP == "" {
+		// Fail closed on any pinned dispatch with an empty fingerprint.
+		return s.denyNonSpeechAndUnlockLocked(in, "pinned destination missing fingerprint")
 	}
 
+	sessionID := s.sessionID
 	dispatcher := s.dispatcher
 	enforce := s.enforcePreSendGround
 	draftSink := s.draftSink
@@ -302,15 +434,33 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			}
 		}
 
+		// For draft_confirmed, validate the DraftRef binding (session, request,
+		// revision, pinned destination) against DraftSink before resolving.
+		if in.Origin == ground.OriginDraftConfirmed {
+			if err := draftSink.ValidateDraftRef(ctx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP); err != nil {
+				s.mu.Lock()
+				if !s.connected || !s.reconciled || s.epoch != turnEpoch {
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_draft_validate")
+					s.mu.Unlock()
+					return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Stale: true}, nil
+				}
+				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation binding rejected")
+			}
+		}
+
 		var res ResolveTargetResult
 		if !skipResolve {
+			resolveReq := ResolveTargetRequest{
+				PinnedAgentID:     pinnedID,
+				PinnedFingerprint: pinnedFP,
+			}
+			// Non-speech origins never resolve from hints; only speech passes hints.
+			if in.Origin == ground.OriginSpeech {
+				resolveReq.TargetHint = in.Call.TargetHint
+				resolveReq.ProjectHint = in.Call.ProjectHint
+			}
 			var resolveErr error
-			res, resolveErr = dispatcher.ResolveTarget(ctx, ResolveTargetRequest{
-				TargetHint:        in.Call.TargetHint,
-				ProjectHint:       in.Call.ProjectHint,
-				PinnedAgentID:     in.PinnedAgentID,
-				PinnedFingerprint: in.PinnedFingerprint,
-			})
+			res, resolveErr = dispatcher.ResolveTarget(ctx, resolveReq)
 			if resolveErr != nil {
 				s.mu.Lock()
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to resolve voice target", true, in.RequestID)
@@ -452,10 +602,16 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	}()
 
 	// Step 6: Single production Dispatcher.Dispatch call site (s.mu released).
+	dispatchTargetHint := in.Call.TargetHint
+	dispatchProjectHint := in.Call.ProjectHint
+	if in.Origin != ground.OriginSpeech {
+		dispatchTargetHint = ""
+		dispatchProjectHint = ""
+	}
 	rec, dispatchErr := dispatcher.Dispatch(ctx, DispatchRequest{
 		RequestID:         in.RequestID,
-		TargetHint:        in.Call.TargetHint,
-		ProjectHint:       in.Call.ProjectHint,
+		TargetHint:        dispatchTargetHint,
+		ProjectHint:       dispatchProjectHint,
 		Body:              in.Call.Body,
 		PinnedAgentID:     pinnedAgentID,
 		PinnedFingerprint: pinnedFingerprint,
@@ -467,8 +623,8 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		rec = DispatchReceipt{
 			RequestID: in.RequestID,
 			Outcome:   ToolOutcomeUnknown,
-			Recipient: in.Call.TargetHint,
-			Project:   in.Call.ProjectHint,
+			Recipient: dispatchTargetHint,
+			Project:   dispatchProjectHint,
 			Reason:    "delivery status unknown; pending hub reconciliation",
 		}
 	} else if rec.RequestID == "" {
@@ -748,6 +904,25 @@ func (s *Session) emitSafeCaptionLocked(requestID, utteranceID, text, detail str
 	}
 	_ = s.emitMessageLocked(captionMsg)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", detail)
+}
+
+func (s *Session) denyNonSpeechAndUnlockLocked(in SendInput, reason string) (SendOutcome, error) {
+	toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, reason)
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	if emitErr != nil {
+		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, emitErr
+	}
+	return SendOutcome{
+		Kind:       SendOutcomeBlocked,
+		RequestID:  in.RequestID,
+		ActionID:   in.ActionID,
+		Verdict:    ground.Verdict{Kind: ground.VerdictAskRecipient, Reason: ground.ReasonRecipientDenied},
+		ToolResult: &toolMsg,
+	}, nil
 }
 
 func (s *Session) emitGateToolResultLocked(

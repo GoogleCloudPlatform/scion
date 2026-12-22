@@ -62,6 +62,23 @@ func (s *hubTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.Dr
 	return id, nil
 }
 
+func (s *hubTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, p := range s.proposals {
+		if fmt.Sprintf("draft_%04d", i+1) == ref.DraftID &&
+			p.SessionID == sessionID &&
+			ref.SessionID == sessionID &&
+			ref.RequestID == requestID &&
+			ref.Revision == 1 &&
+			p.Target.AgentID == pinnedAgentID &&
+			p.Target.Fingerprint == pinnedFingerprint {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid draft ref %q", ref.DraftID)
+}
+
 func (s *hubTestDraftSink) Proposals() []voiceproto.DraftProposal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -395,15 +412,22 @@ func TestFirstProofAndPairedAB_HubOpenAI(t *testing.T) {
 
 			// Explicit draft confirmation -> exactly 1 Hub dispatch.
 			sess := lookupTestSession(t, handler, ready.SessionID)
-			out, err := sess.GuardedSend(context.Background(), voiceproto.SendInput{
-				Origin:            ground.OriginDraftConfirmed,
-				TurnEpoch:         ready.Epoch,
-				RequestID:         "req_oa_confirm_1",
-				ActionID:          "act_oa_confirm_1",
-				Call:              ground.ProposedCall{TargetHint: proposal.Target.AgentSlug, ProjectHint: proposal.Target.ProjectSlug, Body: proposal.Body},
+			confirmIn, err := voiceproto.NewDraftConfirmedSendInput(voiceproto.DraftConfirmedSendRequest{
+				TurnEpoch: ready.Epoch,
+				RequestID: "req_oa_confirm_1",
+				ActionID:  "act_oa_confirm_1",
+				DraftRef: voiceproto.DraftRef{
+					DraftID:   "draft_0001",
+					SessionID: ready.SessionID,
+					RequestID: "req_oa_confirm_1",
+					Revision:  1,
+				},
 				PinnedAgentID:     proposal.Target.AgentID,
 				PinnedFingerprint: proposal.Target.Fingerprint,
+				Body:              proposal.Body,
 			})
+			require.NoError(t, err)
+			out, err := sess.GuardedSend(context.Background(), confirmIn)
 			require.NoError(t, err)
 			assert.Equal(t, voiceproto.SendOutcomeDispatched, out.Kind)
 			require.NotNil(t, out.ToolResult)

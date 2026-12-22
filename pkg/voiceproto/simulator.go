@@ -419,7 +419,27 @@ func (d *SimDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Dispat
 		return rec, nil
 	}
 
-	matches := d.matchAgents(req.TargetHint, req.ProjectHint)
+	var matches []DirectoryAgent
+	if pinnedID := strings.TrimSpace(req.PinnedAgentID); pinnedID != "" {
+		if strings.TrimSpace(req.PinnedFingerprint) == "" {
+			rec := DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   ToolOutcomeDenied,
+				Reason:    "pinned destination missing fingerprint",
+			}
+			d.recordReceiptLocked(req.RequestID, rec)
+			d.pruneHistoryLocked()
+			return rec, nil
+		}
+		for _, a := range d.agents {
+			if a.Allowed && a.AgentID == pinnedID && computeSimFingerprint(a) == req.PinnedFingerprint {
+				matches = append(matches, a)
+				break
+			}
+		}
+	} else {
+		matches = d.matchAgents(req.TargetHint, req.ProjectHint)
+	}
 	if len(matches) == 0 {
 		rec := DispatchReceipt{
 			RequestID: req.RequestID,

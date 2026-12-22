@@ -31,10 +31,16 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
+type memDraftRecord struct {
+	proposal DraftProposal
+	revision int
+}
+
 // memDraftSink is an in-memory test double for DraftSink (G3a seam for G3b).
 type memDraftSink struct {
 	mu        sync.Mutex
 	proposals []DraftProposal
+	byID      map[string]*memDraftRecord
 	nextID    int
 }
 
@@ -42,8 +48,45 @@ func (m *memDraftSink) CreateDraft(_ context.Context, proposal DraftProposal) (s
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextID++
+	id := fmt.Sprintf("draft_%04d", m.nextID)
 	m.proposals = append(m.proposals, proposal)
-	return fmt.Sprintf("draft_%04d", m.nextID), nil
+	if m.byID == nil {
+		m.byID = make(map[string]*memDraftRecord)
+	}
+	m.byID[id] = &memDraftRecord{proposal: proposal, revision: 1}
+	return id, nil
+}
+
+func (m *memDraftSink) BumpRevision(draftID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec, ok := m.byID[draftID]; ok {
+		rec.revision++
+		return rec.revision
+	}
+	return 0
+}
+
+func (m *memDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.byID[ref.DraftID]
+	if !ok {
+		return fmt.Errorf("unknown draft %q", ref.DraftID)
+	}
+	if rec.proposal.SessionID != sessionID || ref.SessionID != sessionID {
+		return fmt.Errorf("draft session mismatch")
+	}
+	if ref.RequestID != requestID {
+		return fmt.Errorf("draft request mismatch")
+	}
+	if rec.revision != ref.Revision {
+		return fmt.Errorf("stale draft revision %d (current %d)", ref.Revision, rec.revision)
+	}
+	if rec.proposal.Target.AgentID != pinnedAgentID || rec.proposal.Target.Fingerprint != pinnedFingerprint {
+		return fmt.Errorf("draft pinned destination mismatch")
+	}
+	return nil
 }
 
 func (m *memDraftSink) Proposals() []DraftProposal {
@@ -215,17 +258,25 @@ func TestGuardedSend_DraftConfirmOnly_SpeechDraftsThenConfirmedSends(t *testing.
 		t.Fatalf("draft body = %q, want %q", p.Body, "the test passed")
 	}
 
-	// Step 2: Explicit confirmation via OriginDraftConfirmed -> exactly 1 dispatch.
-	confirmOut, err := sess.GuardedSend(context.Background(), SendInput{
-		Origin:            ground.OriginDraftConfirmed,
-		TurnEpoch:         epoch,
-		RequestID:         "req_confirm_1",
-		ActionID:          "act_confirm_1",
-		Call:              ground.ProposedCall{TargetHint: p.Target.AgentID, ProjectHint: p.Target.ProjectID, Body: p.Body},
+	// Step 2: Explicit confirmation via NewDraftConfirmedSendInput -> exactly 1 dispatch.
+	confirmIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+		TurnEpoch: epoch,
+		RequestID: "req_confirm_1",
+		ActionID:  "act_confirm_1",
+		DraftRef: DraftRef{
+			DraftID:   out.DraftID,
+			SessionID: "vs_guarded_test",
+			RequestID: "req_confirm_1",
+			Revision:  1,
+		},
 		PinnedAgentID:     p.Target.AgentID,
 		PinnedFingerprint: p.Target.Fingerprint,
-		DraftRef:          &DraftRef{DraftID: out.DraftID, Revision: 1},
+		Body:              p.Body,
 	})
+	if err != nil {
+		t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+	}
+	confirmOut, err := sess.GuardedSend(context.Background(), confirmIn)
 	if err != nil {
 		t.Fatalf("GuardedSend(draft_confirmed): %v", err)
 	}
@@ -475,9 +526,19 @@ func TestGuardedSend_MR_ReversedReceiptsSettleOwnActionIDs(t *testing.T) {
 		enteredHold:   make(chan struct{}),
 		releaseHold:   make(chan struct{}),
 	}
-	sess, epoch := newTestEnforcedSession(t, dir, ctrl, nil)
+	sink := &memDraftSink{}
+	sess, epoch := newTestEnforcedSession(t, dir, ctrl, sink)
 	fpRed := computeSimFingerprint(dir[0])
 	fpBlue := computeSimFingerprint(dir[1])
+	draftBlueID, err := sink.CreateDraft(context.Background(), DraftProposal{
+		SessionID: "vs_guarded_test",
+		RequestID: "req_mr_2_draft",
+		Target:    ResolvedTarget{AgentID: "build-blue", ProjectID: "blue", Fingerprint: fpBlue},
+		Body:      "Ship it",
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft: %v", err)
+	}
 
 	var wg sync.WaitGroup
 	var out1, out2 SendOutcome
@@ -486,15 +547,19 @@ func TestGuardedSend_MR_ReversedReceiptsSettleOwnActionIDs(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		out1, err1 = sess.GuardedSend(context.Background(), SendInput{
-			Origin:            ground.OriginUIGesture,
+		in1, buildErr := NewUIGestureSendInput(UIGestureSendRequest{
 			TurnEpoch:         epoch,
 			RequestID:         "req_mr_1",
 			ActionID:          "act_mr_1",
-			Call:              ground.ProposedCall{TargetHint: "build-red", ProjectHint: "red", Body: "Any update?"},
 			PinnedAgentID:     "build-red",
 			PinnedFingerprint: fpRed,
+			Body:              "Any update?",
 		})
+		if buildErr != nil {
+			err1 = buildErr
+			return
+		}
+		out1, err1 = sess.GuardedSend(context.Background(), in1)
 	}()
 
 	select {
@@ -505,15 +570,24 @@ func TestGuardedSend_MR_ReversedReceiptsSettleOwnActionIDs(t *testing.T) {
 
 	// Launch action 2 while action 1 is still blocked inside Dispatch; action 2
 	// completes and emits its tool.result BEFORE action 1 is released.
-	out2, err2 = sess.GuardedSend(context.Background(), SendInput{
-		Origin:            ground.OriginDraftConfirmed,
-		TurnEpoch:         epoch,
-		RequestID:         "req_mr_2",
-		ActionID:          "act_mr_2",
-		Call:              ground.ProposedCall{TargetHint: "build-blue", ProjectHint: "blue", Body: "Ship it"},
+	in2, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+		TurnEpoch: epoch,
+		RequestID: "req_mr_2",
+		ActionID:  "act_mr_2",
+		DraftRef: DraftRef{
+			DraftID:   draftBlueID,
+			SessionID: "vs_guarded_test",
+			RequestID: "req_mr_2",
+			Revision:  1,
+		},
 		PinnedAgentID:     "build-blue",
 		PinnedFingerprint: fpBlue,
+		Body:              "Ship it",
 	})
+	if err != nil {
+		t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+	}
+	out2, err2 = sess.GuardedSend(context.Background(), in2)
 	if err2 != nil {
 		t.Fatalf("action 2 failed: %v", err2)
 	}
@@ -564,22 +638,38 @@ func TestGuardedSend_ConcurrentDuplicateRequestIDDispatchesOnce(t *testing.T) {
 		enteredHold:   make(chan struct{}),
 		releaseHold:   make(chan struct{}),
 	}
-	sess, epoch := newTestEnforcedSession(t, dir, ctrl, nil)
+	sink := &memDraftSink{}
+	sess, epoch := newTestEnforcedSession(t, dir, ctrl, sink)
 	fp := computeSimFingerprint(dir[0])
+	draftID, err := sink.CreateDraft(context.Background(), DraftProposal{
+		SessionID: "vs_guarded_test",
+		RequestID: "req_dup_cas_draft",
+		Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fp},
+		Body:      "deploy",
+	})
+	if err != nil {
+		t.Fatalf("CreateDraft: %v", err)
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = sess.GuardedSend(context.Background(), SendInput{
-			Origin:            ground.OriginDraftConfirmed,
-			TurnEpoch:         epoch,
-			RequestID:         "req_dup_cas",
-			ActionID:          "act_1",
-			Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "deploy"},
+		in, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch: epoch,
+			RequestID: "req_dup_cas",
+			ActionID:  "act_1",
+			DraftRef: DraftRef{
+				DraftID:   draftID,
+				SessionID: "vs_guarded_test",
+				RequestID: "req_dup_cas",
+				Revision:  1,
+			},
 			PinnedAgentID:     "build",
 			PinnedFingerprint: fp,
+			Body:              "deploy",
 		})
+		_, _ = sess.GuardedSend(context.Background(), in)
 	}()
 
 	<-ctrl.enteredHold
@@ -591,15 +681,21 @@ func TestGuardedSend_ConcurrentDuplicateRequestIDDispatchesOnce(t *testing.T) {
 	for i := range dupes {
 		go func(idx int) {
 			defer dupWG.Done()
-			out, err := sess.GuardedSend(context.Background(), SendInput{
-				Origin:            ground.OriginDraftConfirmed,
-				TurnEpoch:         epoch,
-				RequestID:         "req_dup_cas",
-				ActionID:          fmt.Sprintf("act_dup_%d", idx),
-				Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "deploy"},
+			in, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+				TurnEpoch: epoch,
+				RequestID: "req_dup_cas",
+				ActionID:  fmt.Sprintf("act_dup_%d", idx),
+				DraftRef: DraftRef{
+					DraftID:   draftID,
+					SessionID: "vs_guarded_test",
+					RequestID: "req_dup_cas",
+					Revision:  1,
+				},
 				PinnedAgentID:     "build",
 				PinnedFingerprint: fp,
+				Body:              "deploy",
 			})
+			out, err := sess.GuardedSend(context.Background(), in)
 			if err != nil {
 				t.Errorf("dup %d err: %v", idx, err)
 			}
@@ -632,5 +728,450 @@ func TestToGroundSealedEvidence(t *testing.T) {
 	final := toGroundSealedEvidence(&SealedEvidence{Final: true, Text: "Tell Build the test passed", Source: "openai_input_transcription"})
 	if final == nil || !final.Final || final.PartialOnly || final.Text != "Tell Build the test passed" {
 		t.Fatalf("Final -> %+v, want Final=true with exact text", final)
+	}
+}
+
+// TestGuardedSend_NonSpeechOriginRequiresPinAndDraftRef verifies that
+// non-speech origins (ui_gesture and draft_confirmed) never resolve from hints
+// and fail closed on every missing or invalid pin/DraftRef combination, while
+// valid pinned inputs dispatch exactly once.
+func TestGuardedSend_NonSpeechOriginRequiresPinAndDraftRef(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
+	}
+	fpBuild := computeSimFingerprint(dir[0])
+	fpCanary := computeSimFingerprint(dir[1])
+
+	makeLiveSession := func(t *testing.T, withSink bool) (*Session, uint64, *SimDispatcher, *memDraftSink, string) {
+		t.Helper()
+		disp := NewSimDispatcher(dir)
+		var sink *memDraftSink
+		var sinkIface DraftSink
+		if withSink {
+			sink = &memDraftSink{}
+			sinkIface = sink
+		}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sinkIface)
+		draftID := ""
+		if sink != nil {
+			var err error
+			draftID, err = sink.CreateDraft(context.Background(), DraftProposal{
+				SessionID: "vs_guarded_test",
+				RequestID: "req_speech_seed",
+				Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fpBuild},
+				Body:      "hello",
+			})
+			if err != nil {
+				t.Fatalf("CreateDraft: %v", err)
+			}
+		}
+		return sess, epoch, disp, sink, draftID
+	}
+
+	negCases := []struct {
+		name     string
+		withSink bool
+		build    func(epoch uint64, sink *memDraftSink, draftID string) SendInput
+	}{
+		{
+			name:     "draft_confirmed_hints_only_no_pin_no_draft_ref",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:    ground.OriginDraftConfirmed,
+					TurnEpoch: epoch,
+					RequestID: "r_neg",
+					ActionID:  "a_neg",
+					Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_pinned_nil_draft_ref",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          nil,
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_empty_draft_id",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: "", SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_zero_revision",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 0},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_wrong_session_draft_ref",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_other_session", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_wrong_request_draft_ref",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_other", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_unknown_draft_id",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: "draft_unknown", SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_stale_revision",
+			withSink: true,
+			build: func(epoch uint64, sink *memDraftSink, draftID string) SendInput {
+				sink.BumpRevision(draftID) // stored is now revision 2
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_fingerprint_mismatch",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpCanary,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_missing_pinned_agent_id",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedAgentID:     "",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_empty_body",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, draftID string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "   "},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "draft_confirmed_nil_draft_sink",
+			withSink: false,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginDraftConfirmed,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+					DraftRef:          &DraftRef{DraftID: "draft_0001", SessionID: "vs_guarded_test", RequestID: "r_neg", Revision: 1},
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_hints_only_no_pin",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:    ground.OriginUIGesture,
+					TurnEpoch: epoch,
+					RequestID: "r_neg",
+					ActionID:  "a_neg",
+					Call:      ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_missing_pinned_agent_id",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginUIGesture,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedFingerprint: fpBuild,
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_missing_pinned_fingerprint",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:        ground.OriginUIGesture,
+					TurnEpoch:     epoch,
+					RequestID:     "r_neg",
+					ActionID:      "a_neg",
+					Call:          ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedAgentID: "build",
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_empty_body",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginUIGesture,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{Body: ""},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_unknown_agent_id",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginUIGesture,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedAgentID:     "nonexistent-agent",
+					PinnedFingerprint: fpBuild,
+				}
+			},
+		},
+		{
+			name:     "ui_gesture_fingerprint_mismatch",
+			withSink: true,
+			build: func(epoch uint64, _ *memDraftSink, _ string) SendInput {
+				return SendInput{
+					Origin:            ground.OriginUIGesture,
+					TurnEpoch:         epoch,
+					RequestID:         "r_neg",
+					ActionID:          "a_neg",
+					Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpCanary,
+				}
+			},
+		},
+	}
+
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, epoch, disp, sink, draftID := makeLiveSession(t, tc.withSink)
+			out, err := sess.GuardedSend(context.Background(), tc.build(epoch, sink, draftID))
+			if err != nil {
+				t.Fatalf("GuardedSend unexpected error: %v", err)
+			}
+			if out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+				t.Fatalf("outcome = %+v, want denied tool.result", out)
+			}
+			if out.ToolResult.ActionID != "a_neg" {
+				t.Fatalf("tool.result.ActionID = %q, want a_neg", out.ToolResult.ActionID)
+			}
+			if len(disp.SentDMs()) != 0 {
+				t.Fatalf("dispatched %d times, want 0", len(disp.SentDMs()))
+			}
+			assertNoNameInOutboundFrames(t, sess.OutboundMessages(), "build", "atlas", "canary-zebra", "nonexistent-agent")
+		})
+	}
+
+	// Positive controls: properly constructed ui_gesture and draft_confirmed
+	// inputs each dispatch exactly once.
+	t.Run("positive_ui_gesture", func(t *testing.T) {
+		sess, epoch, disp, _, _ := makeLiveSession(t, true)
+		in, err := NewUIGestureSendInput(UIGestureSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "r_pos_ui",
+			ActionID:          "a_pos_ui",
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			Body:              "Any update?",
+		})
+		if err != nil {
+			t.Fatalf("NewUIGestureSendInput: %v", err)
+		}
+		out, err := sess.GuardedSend(context.Background(), in)
+		if err != nil || out.Kind != SendOutcomeDispatched || len(disp.SentDMs()) != 1 {
+			t.Fatalf("positive ui_gesture failed: out=%+v err=%v dms=%d", out, err, len(disp.SentDMs()))
+		}
+	})
+
+	t.Run("positive_draft_confirmed", func(t *testing.T) {
+		sess, epoch, disp, _, draftID := makeLiveSession(t, true)
+		in, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch: epoch,
+			RequestID: "r_pos_draft",
+			ActionID:  "a_pos_draft",
+			DraftRef: DraftRef{
+				DraftID:   draftID,
+				SessionID: "vs_guarded_test",
+				RequestID: "r_pos_draft",
+				Revision:  1,
+			},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			Body:              "hello",
+		})
+		if err != nil {
+			t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+		}
+		out, err := sess.GuardedSend(context.Background(), in)
+		if err != nil || out.Kind != SendOutcomeDispatched || len(disp.SentDMs()) != 1 {
+			t.Fatalf("positive draft_confirmed failed: out=%+v err=%v dms=%d", out, err, len(disp.SentDMs()))
+		}
+	})
+}
+
+// TestNewNonSpeechSendInputConstructors verifies that typed constructors reject
+// every missing required field with ErrInvalidSendInput and never populate hints.
+func TestNewNonSpeechSendInputConstructors(t *testing.T) {
+	if _, err := NewUIGestureSendInput(UIGestureSendRequest{PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing RequestID")
+	}
+	if _, err := NewUIGestureSendInput(UIGestureSendRequest{RequestID: "r", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing PinnedAgentID")
+	}
+	if _, err := NewUIGestureSendInput(UIGestureSendRequest{RequestID: "r", PinnedAgentID: "b", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing PinnedFingerprint")
+	}
+	if _, err := NewUIGestureSendInput(UIGestureSendRequest{RequestID: "r", PinnedAgentID: "b", PinnedFingerprint: "fp"}); err == nil {
+		t.Fatal("expected error for missing Body")
+	}
+	uiIn, err := NewUIGestureSendInput(UIGestureSendRequest{RequestID: "r", ActionID: "a", PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"})
+	if err != nil {
+		t.Fatalf("valid NewUIGestureSendInput failed: %v", err)
+	}
+	if uiIn.Origin != ground.OriginUIGesture || uiIn.Call.TargetHint != "" || uiIn.Call.ProjectHint != "" {
+		t.Fatalf("unexpected uiIn: %+v", uiIn)
+	}
+
+	validRef := DraftRef{DraftID: "d1", SessionID: "s1", RequestID: "r1", Revision: 1}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{DraftRef: validRef, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing RequestID")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: DraftRef{SessionID: "s1", RequestID: "r1", Revision: 1}, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing DraftID")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: DraftRef{DraftID: "d1", RequestID: "r1", Revision: 1}, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing DraftRef.SessionID")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: DraftRef{DraftID: "d1", SessionID: "s1", RequestID: "r_other", Revision: 1}, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for mismatched DraftRef.RequestID")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: DraftRef{DraftID: "d1", SessionID: "s1", RequestID: "r1", Revision: 0}, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for zero Revision")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: validRef, PinnedFingerprint: "fp", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing PinnedAgentID")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: validRef, PinnedAgentID: "b", Body: "hi"}); err == nil {
+		t.Fatal("expected error for missing PinnedFingerprint")
+	}
+	if _, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", DraftRef: validRef, PinnedAgentID: "b", PinnedFingerprint: "fp"}); err == nil {
+		t.Fatal("expected error for missing Body")
+	}
+	dcIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{RequestID: "r1", ActionID: "a1", DraftRef: validRef, PinnedAgentID: "b", PinnedFingerprint: "fp", Body: "hi"})
+	if err != nil {
+		t.Fatalf("valid NewDraftConfirmedSendInput failed: %v", err)
+	}
+	if dcIn.Origin != ground.OriginDraftConfirmed || dcIn.DraftRef == nil || dcIn.Call.TargetHint != "" || dcIn.Call.ProjectHint != "" {
+		t.Fatalf("unexpected dcIn: %+v", dcIn)
 	}
 }
