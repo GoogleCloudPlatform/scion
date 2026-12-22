@@ -681,7 +681,7 @@ func (s *Server) reconcileMissingAgents(ctx context.Context, brokerID string, pr
 		s.reconcileBrokerQuotaAfterPhaseWrite(ctx, updated, a.Phase, updated.Phase)
 		s.reconcileProjectQuotaAfterPhaseWrite(ctx, updated, a.Phase, updated.Phase)
 		s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
-		s.events.PublishAgentStatus(ctx, updated)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, a.Activity), updated)
 		if updated.Phase == string(state.PhaseHalted) {
 			// This write halted the agent; the CAS would otherwise have
 			// stored error.
@@ -767,5 +767,5 @@ func (s *Server) reconcileExecAgentNotFound(ctx context.Context, observed *store
 	s.reconcileBrokerQuotaAfterPhaseWrite(ctx, updated, string(state.PhaseRunning), updated.Phase)
 	s.reconcileProjectQuotaAfterPhaseWrite(ctx, updated, string(state.PhaseRunning), updated.Phase)
 	s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
-	s.events.PublishAgentStatus(ctx, updated)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, observed.Activity), updated)
 }

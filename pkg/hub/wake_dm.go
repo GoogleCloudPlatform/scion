@@ -244,16 +244,18 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			}
 			s.messageLog.Warn("wake: refused, GCP identity assignment is not admissible",
 				"agent_id", agent.ID, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+			var statusResult store.AgentStatusResult
 			if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 				Phase:   string(state.PhaseError),
 				Message: refusal.Message,
+				Result:  &statusResult,
 			}); uerr != nil {
 				s.messageLog.Warn("wake: failed to record GCP identity refusal on agent",
 					"agent_id", agent.ID, "error", uerr)
 			} else {
 				agent.Phase = string(state.PhaseError)
 				agent.Message = refusal.Message
-				s.publishAgentStatusFresh(ctx, agent)
+				s.publishAgentStatusFresh(ctx, agent, statusResult.PriorActivity)
 			}
 			return nil, &AgentDMError{
 				Code:       refusal.Code,
@@ -360,6 +362,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			if deleteWon("resume") {
 				return nil
 			}
+			preWakeActivity := agent.Activity
 			agent.Phase = string(state.PhaseStarting)
 			agent.Activity = ""
 			// The dispatch leg is over. End the lifecycle op so the
@@ -373,7 +376,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			st.EndOp()
 			// Publish from a re-read: a delete that claimed the row meanwhile
 			// must not be painted over (design ptone/scion#2483 note F).
-			s.publishAgentStatusFresh(ctx, agent)
+			s.publishAgentStatusFresh(ctx, agent, preWakeActivity)
 			// Wait for the agent to report its first activity (readiness signal).
 			wait := wakeReadyTimeout
 			if hasCallerDeadline {
@@ -580,7 +583,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 		// re-read: a delete that claimed the row meanwhile
 		// must not be painted over (design ptone/scion#2483 note F). On the
 		// launch context: a sender that left must not suppress it.
-		s.publishAgentStatusFresh(launchCtx, agent)
+		s.publishAgentStatusFresh(launchCtx, agent, "")
 		s.onAgentResumedForMessage(launchCtx, agent, wakeResumeCauseFromContext(ctx))
 
 		return &WakeResult{Outcome: WakeResumed, StillInitializing: stillInitializing}, nil

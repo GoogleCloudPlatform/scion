@@ -221,7 +221,7 @@ func (d substrateSnapshotsDeps) FinalizeSuspendedAfterSnapshotOp(ctx context.Con
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionSuspend) {
 		d.s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionSuspend, opName)
 	}
-	d.s.events.PublishAgentStatus(ctx, agent)
+	d.s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 	return nil
 }
 

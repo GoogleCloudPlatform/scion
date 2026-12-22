@@ -2389,8 +2389,15 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 						s.clearNotReadyBackoff(updated.ID)
 						s.scheduleHeldMessageRedrive(updated.ID)
 					}
+					// Note: handleBrokerHeartbeat only writes Activity when
+					// agentHB.Activity != agent.Activity and guards non-terminal
+					// phases with IfPhase = agent.Phase, so any heartbeat that
+					// leaves waiting_for_input already differs from pre-read
+					// agent in Activity or Phase (agentStatusVisiblyChanged is
+					// true), and statusResult.PriorActivity carries the locked
+					// row's prior waiting_for_input activity to PublishAgentStatus.
 					if agentStatusVisiblyChanged(agent, updated) {
-						publishCtx := ctx
+						publishCtx := withPriorAgentActivity(ctx, statusResult.PriorActivity)
 						if shouldSuppressIdleSuspendStoppedNotification(statusResult, updated) {
 							publishCtx = withSuppressIdleSuspendStopped(publishCtx)
 						}

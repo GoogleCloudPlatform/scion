@@ -544,8 +544,10 @@ func (s *Server) reloadGuardedColumns(ctx context.Context, a *store.Agent) error
 // publishAgentStatusFresh publishes a's status from a re-read of its row
 // (design note F): a status write that raced a delete must not publish the
 // phase it intended over the delete's stopping/deleted. Nothing is published
-// when the row is gone or soft-deleted.
-func (s *Server) publishAgentStatusFresh(ctx context.Context, a *store.Agent) {
+// when the row is gone or soft-deleted. priorActivity is the agent's activity
+// before the caller's transition so cross-replica leave-waiting inbox hints
+// fire reliably.
+func (s *Server) publishAgentStatusFresh(ctx context.Context, a *store.Agent, priorActivity string) {
 	if err := s.reloadGuardedColumns(ctx, a); err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.agentLifecycleLog.Warn("failed to re-read agent before status publish",
@@ -556,7 +558,7 @@ func (s *Server) publishAgentStatusFresh(ctx context.Context, a *store.Agent) {
 	if !a.DeletedAt.IsZero() {
 		return
 	}
-	s.events.PublishAgentStatus(ctx, a)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), a)
 }
 
 // claimStopStopping CASes an active-phase agent to phase=stopping before broker

@@ -403,7 +403,7 @@ func TestStatusUpdateIsEmpty_EveryFieldCounts(t *testing.T) {
 	statusUpdatePreconditionFields := map[string]bool{"IfPhase": true, "IfNotTerminalPhase": true, "IfRunID": true, "IfIdleSuspendCommit": true, "IfIdleSuspendRecover": true,
 		"IfNoStartClaim": true, "IfNoActiveIdleClaim": true, "IfAutoWakeReason": true, "StartWrite": true, "SkipContainerStatusIfDeleteHeld": true, "GuardReincarnation": true,
 		"ContainerStatusIf": true, "RuntimeStateIf": true,
-		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true,
+		"ReportSource": true, "ReportRunID": true, "ReportAgentToken": true, "Restore": true, "Result": true, "CapturePriorAgent": true,
 		"SuspendReason": true, "RetainedActivity": true, "RetainedMessage": true, "BackgroundLivenessCaps": true, "PreserveLastSeen": true}
 
 	typ := reflect.TypeOf(store.AgentStatusUpdate{})

@@ -417,11 +417,12 @@ var asyncStartPhaseReadAllowlist = map[string]int{
 	"handlers_agent_lifecycle.go:handleAgentLifecycle: statusUpdate.Phase = agent.Phase":                                    1,
 	"handlers_agent_lifecycle.go:handleStopAllAgents: if agent.Phase != string(state.PhaseRunning) && !wasIdleSuspending {": 1,
 	"handlers_agent_lifecycle.go:handleStopAllAgents: if startInFlightPhase(agent.Phase) {":                                 1,
-	// Pre-action snapshots for third-party notice dedup (ptone/scion#8695)
-	// and forced-suspend audit; not start-path selectors.
-	"handlers_agent_lifecycle.go:handleAgentLifecycle: preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason":                            1,
-	"handlers_agent_lifecycle.go:queueOfflineStop: preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason":                                1,
-	"handlers_agent_lifecycle.go:suspendAgent: preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity": 1,
+	// Pre-action snapshots for third-party notice dedup (ptone/scion#8695),
+	// forced-suspend audit, and leave-waiting inbox hints (ptone/scion#12489);
+	// not start-path selectors.
+	"handlers_agent_lifecycle.go:handleAgentLifecycle: preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity": 1,
+	"handlers_agent_lifecycle.go:queueOfflineStop: preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity":     1,
+	"handlers_agent_lifecycle.go:suspendAgent: preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity":         1,
 	// Post-dispatch broker echo normalization inside createUnderClaim PersistSync (ptone/scion#2028 F1).
 	"start_claim.go:createUnderClaim: if agent.Phase == \"\" {":          1,
 	"start_claim.go:createUnderClaim: switch state.Phase(agent.Phase) {": 1,

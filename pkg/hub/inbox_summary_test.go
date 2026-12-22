@@ -1203,18 +1203,19 @@ func TestUserMeInboxSummary_WaitingStatusHints(t *testing.T) {
 	drainNoEvent(otherCh, "non-member on leave")
 	assert.Equal(t, int32(1), memberCounter.listMembers.Load(), "leaving waiting_for_input should resolve project members once")
 
-	// Non-waiting -> non-waiting transitions must NOT query project members or fan out
-	// to teammates, while still delivering the unconditional owner hint.
+	// Non-waiting -> non-waiting transitions must NOT query project members or emit
+	// waiting inbox hints to either the owner or teammates (ptone/scion#12489).
 	memberCounter.listMembers.Store(0)
 	agent.Activity = string(state.ActivityExecuting)
 	pub.PublishAgentStatus(ctx, agent)
-	expectWaitingHint(ownerCh, ownerID, agent.ID, string(state.ActivityExecuting))
+	drainNoEvent(ownerCh, "non-waiting transition owner")
 	drainNoEvent(teammateCh, "non-waiting transition teammate")
 	assert.Equal(t, int32(0), memberCounter.listMembers.Load(), "non-waiting -> non-waiting must not query project members")
 
 	// Fresh publisher (simulating a hub restart or another replica that did not observe
-	// the prior waiting_for_input publish): leaving waiting_for_input still delivers the
-	// owner hint without querying project members.
+	// the prior waiting_for_input publish): when prior activity is waiting_for_input on
+	// ctx, leaving waiting_for_input still delivers the owner hint and content-free
+	// member hint without relying on process-local state.
 	pub2 := NewChannelEventPublisher()
 	defer pub2.Close()
 	srv.SetEventPublisher(pub2)
@@ -1225,10 +1226,25 @@ func TestUserMeInboxSummary_WaitingStatusHints(t *testing.T) {
 
 	memberCounter.listMembers.Store(0)
 	agent.Activity = string(state.ActivityThinking)
-	pub2.PublishAgentStatus(ctx, agent)
+	pub2.PublishAgentStatus(withPriorAgentActivity(ctx, string(state.ActivityWaitingForInput)), agent)
 	expectWaitingHint(ownerCh2, ownerID, agent.ID, string(state.ActivityThinking))
-	drainNoEvent(teammateCh2, "fresh publisher leave teammate")
+	expectContentFreeWaitingHint(teammateCh2, teammateID)
+	assert.Equal(t, int32(1), memberCounter.listMembers.Load(), "cross-replica leave-waiting should resolve project members once")
+
+	// Fresh publisher routine non-waiting transition (with non-waiting prior or no prior)
+	// must NOT emit any waiting inbox hint or query project members.
+	memberCounter.listMembers.Store(0)
+	agent.Activity = string(state.ActivityExecuting)
+	pub2.PublishAgentStatus(withPriorAgentActivity(ctx, string(state.ActivityThinking)), agent)
+	drainNoEvent(ownerCh2, "fresh publisher non-waiting owner")
+	drainNoEvent(teammateCh2, "fresh publisher non-waiting teammate")
 	assert.Equal(t, int32(0), memberCounter.listMembers.Load(), "fresh publisher non-waiting publish must not query project members")
+
+	memberCounter.listMembers.Store(0)
+	pub2.PublishAgentStatus(ctx, agent)
+	drainNoEvent(ownerCh2, "fresh publisher no-prior non-waiting owner")
+	drainNoEvent(teammateCh2, "fresh publisher no-prior non-waiting teammate")
+	assert.Equal(t, int32(0), memberCounter.listMembers.Load(), "fresh publisher no-prior non-waiting publish must not query project members")
 
 	// Restore pub and verify PublishAgentDeleted sends no inbox hint (§5.2) and clears tracked state.
 	srv.SetEventPublisher(pub)

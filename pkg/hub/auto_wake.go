@@ -847,7 +847,7 @@ func (s *Server) convertHubSuspendToUser(ctx context.Context, w http.ResponseWri
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionSuspend) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionSuspend, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(ctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 	writeOK(agent)
 	return true
 }

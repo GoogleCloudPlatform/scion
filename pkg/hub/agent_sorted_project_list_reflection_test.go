@@ -209,6 +209,10 @@ var reflectFillStoreAgentSkipFields = map[string]bool{
 	// it from the row's own phase and activity and ignores the caller's
 	// value, so a reflection-filled value cannot round-trip.
 	"ActivitySince": true,
+	// PriorActivity is a transient, non-persisted carrier populated by bulk
+	// status-transition methods (e.g. MarkStaleAgentsOffline) for event
+	// publishing; it is never stored or serialized.
+	"PriorActivity": true,
 	// suspend_reason is written only by UpdateAgentStatus with the suspended
 	// phase (ptone/scion#7826); UpdateAgent never writes it, and any other
 	// phase write clears it, so it cannot round-trip here.

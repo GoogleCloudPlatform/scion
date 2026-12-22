@@ -625,14 +625,16 @@ func (s *Server) refuseDispatchForInadmissibleGCPSA(ctx context.Context, agent *
 	}
 	s.agentLifecycleLog.Warn("reconcile: dispatch refused, GCP identity assignment is not admissible; not dispatched",
 		"id", dispatchID, "agent_id", agent.ID, "action", action, "sa_id", refusal.ServiceAccountID, "reason", refusal.Reason)
+	var statusResult store.AgentStatusResult
 	if uerr := s.store.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
 		Phase:   string(state.PhaseError),
 		Message: refusal.Message,
+		Result:  &statusResult,
 	}); uerr != nil {
 		s.agentLifecycleLog.Warn("reconcile: failed to record GCP identity refusal on agent",
 			"id", dispatchID, "agent_id", agent.ID, "error", uerr)
 	} else {
-		s.publishAgentStatusFresh(ctx, agent)
+		s.publishAgentStatusFresh(ctx, agent, statusResult.PriorActivity)
 	}
 	return refusal
 }

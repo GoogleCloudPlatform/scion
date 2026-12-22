@@ -18,7 +18,15 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +34,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 )
 
 // Status event cadence (ptone/scion#5233): heartbeats that change nothing a
@@ -102,14 +113,146 @@ func TestAgentStatus_HeartbeatOnlyPublishesNothing(t *testing.T) {
 	// A real change publishes, as trigger=change.
 	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWorking)})
 	assert.Equal(t, 1, probe.drain())
-	// A heartbeat that carries a field still publishes.
+	// A heartbeat that carries a field still publishes, but does not emit a
+	// waiting inbox hint because neither old nor new activity is waiting_for_input.
 	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Heartbeat: true, TaskSummary: "reading"})
 	assert.Equal(t, 1, probe.drain())
 	assert.Equal(t, map[string]int64{
 		"agent.status/change":         2,
 		"project.agent.status/change": 2,
-		"user.inbox/change":           2,
+		"user.inbox/change":           1,
 	}, probe.counts())
+}
+
+func TestAgentStatus_NoOpUpdatePublishesNothing(t *testing.T) {
+	srv, s := testServer(t)
+	setInboxDashboardExperiment(t, srv, true)
+	ctx := context.Background()
+	project := &store.Project{ID: tid("project-noop"), Name: "NoOp", Slug: "noop"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	ownerID := tid("owner-noop")
+	createTestUserWithProjectRole(t, s, ownerID, "owner-noop@test.com", project.ID, store.ProjectRoleOwner)
+
+	agent := &store.Agent{
+		ID: tid("agent-noop"), Slug: "agent-noop", Name: "agent-noop", ProjectID: project.ID,
+		OwnerID: ownerID, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+		Message: "busy", TaskSummary: "doing work", ContainerStatus: "Up 1 minute",
+		LastSeen: time.Now().Add(-time.Hour),
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	probe := newStatusEventProbe(t, srv, agent.ID)
+
+	// Guarded-field no-ops (same phase, same phase+message) and ContainerStatus-only
+	// updates must not publish any status event or inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)})
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Message: "busy"})
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{ContainerStatus: "Up 2 minutes"})
+	assert.Equal(t, 0, probe.drain(), "no-op status updates must publish no status event")
+	assert.Empty(t, probe.counts(), "no-op status updates must not emit any events")
+
+	// Visible non-waiting change publishes status event, but NO waiting inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Message: "still busy"})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         1,
+		"project.agent.status/change": 1,
+	}, probe.counts(), "non-waiting update must not emit waiting inbox hint")
+
+	// Entering waiting_for_input publishes status event AND waiting inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWaitingForInput)})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         2,
+		"project.agent.status/change": 2,
+		"user.inbox/change":           1,
+	}, probe.counts(), "entering waiting_for_input must emit waiting inbox hint")
+
+	// Leaving waiting_for_input publishes status event AND waiting inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWorking)})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         3,
+		"project.agent.status/change": 3,
+		"user.inbox/change":           2,
+	}, probe.counts(), "leaving waiting_for_input must emit waiting inbox hint")
+
+	// Routine non-waiting -> non-waiting transition publishes status event, but NO inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityThinking)})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         4,
+		"project.agent.status/change": 4,
+		"user.inbox/change":           2,
+	}, probe.counts(), "routine non-waiting transition must not emit waiting inbox hint")
+}
+
+func TestAgentStatus_CrossReplicaLeaveWaitingEmitsInboxHint(t *testing.T) {
+	srv, s := testServer(t)
+	setInboxDashboardExperiment(t, srv, true)
+	ctx := context.Background()
+	project := &store.Project{ID: tid("project-xrep"), Name: "XRep", Slug: "xrep"}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	ownerID := tid("owner-xrep")
+	teammateID := tid("teammate-xrep")
+	createTestUserWithProjectRole(t, s, ownerID, "owner-xrep@test.com", project.ID, store.ProjectRoleOwner)
+	createTestUserWithProjectRole(t, s, teammateID, "teammate-xrep@test.com", project.ID, store.ProjectRoleMember)
+
+	// Seed agent already in waiting_for_input in the store without ever publishing
+	// that state to pub — simulating a different Hub replica or a Hub restart.
+	agent := &store.Agent{
+		ID: tid("agent-xrep"), Slug: "agent-xrep", Name: "agent-xrep", ProjectID: project.ID,
+		OwnerID: ownerID, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput),
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	srv.SetEventPublisher(pub)
+
+	ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+	t.Cleanup(unsubOwner)
+	teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+	t.Cleanup(unsubTeammate)
+
+	// Leaving waiting_for_input on a fresh replica must clear the hint for BOTH
+	// the owner and project members.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWorking)})
+
+	select {
+	case evt := <-ownerCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Equal(t, agent.ID, hint.AgentID)
+		assert.Equal(t, string(state.ActivityWorking), hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for cross-replica leave-waiting owner inbox hint")
+	}
+
+	select {
+	case evt := <-teammateCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Empty(t, hint.AgentID)
+		assert.Empty(t, hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for cross-replica leave-waiting teammate inbox hint")
+	}
+
+	// Subsequent routine transition (working -> thinking) emits no inbox hint.
+	postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityThinking)})
+	select {
+	case evt := <-ownerCh:
+		t.Fatalf("unexpected owner inbox hint on routine transition: %s", string(evt.Data))
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case evt := <-teammateCh:
+		t.Fatalf("unexpected teammate inbox hint on routine transition: %s", string(evt.Data))
+	case <-time.After(50 * time.Millisecond):
+	}
 }
 
 func TestBrokerHeartbeat_PublishesOnlyVisibleChanges(t *testing.T) {
@@ -234,5 +377,729 @@ func TestAgentStatusEventIgnoresHeartbeatConfigWrites(t *testing.T) {
 		require.Equal(t, "kubernetes", written.Runtime, "%s: the writes took effect", name)
 		require.Equal(t, "p2", written.AppliedConfig.Profile, "%s: the writes took effect", name)
 		assert.False(t, agentStatusVisiblyChanged(base(), written), name)
+	}
+}
+
+func TestAgentStatus_AgentIdentityNoOpPublishesNothing(t *testing.T) {
+	srv, s := testServer(t)
+	setInboxDashboardExperiment(t, srv, true)
+	ctx := context.Background()
+	project := &store.Project{ID: tid("project-agid-noop"), Name: "AgIDNoOp", Slug: "agid-noop"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	ownerID := tid("owner-agid-noop")
+	createTestUserWithProjectRole(t, s, ownerID, "owner-agid-noop@test.com", project.ID, store.ProjectRoleOwner)
+
+	agent := &store.Agent{
+		ID: tid("agent-agid-noop"), Slug: "agent-agid-noop", Name: "agent-agid-noop", ProjectID: project.ID,
+		OwnerID: ownerID, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+		Message: "busy", TaskSummary: "reading", ToolName: "Read", ContainerStatus: "Up 1 minute",
+		LastSeen: time.Now().Add(-time.Hour),
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	token, err := srv.issueAgentTokenForTest(ctx, agent)
+	require.NoError(t, err)
+
+	postAsAgent := func(su store.AgentStatusUpdate) {
+		t.Helper()
+		rec := doRequestWithAgentToken(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status", su, token)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	probe := newStatusEventProbe(t, srv, agent.ID)
+
+	// Unguarded-field no-ops from an AgentIdentity caller must publish nothing
+	// (no status event and no inbox hint).
+	postAsAgent(store.AgentStatusUpdate{ContainerStatus: "Up 2 minutes"})
+	postAsAgent(store.AgentStatusUpdate{TaskSummary: "reading"})
+	postAsAgent(store.AgentStatusUpdate{ToolName: "Read"})
+	postAsAgent(store.AgentStatusUpdate{ContainerStatus: "Up 3 minutes", TaskSummary: "reading", ToolName: "Read"})
+	// Guarded-field no-op from an AgentIdentity caller must also publish nothing.
+	postAsAgent(store.AgentStatusUpdate{Phase: string(state.PhaseRunning), Message: "busy"})
+	assert.Equal(t, 0, probe.drain(), "AgentIdentity no-op status updates must publish no status event")
+	assert.Empty(t, probe.counts(), "AgentIdentity no-op status updates must not emit any events")
+
+	// Visible unguarded-field change publishes a status event, but NO inbox hint.
+	postAsAgent(store.AgentStatusUpdate{TaskSummary: "writing"})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         1,
+		"project.agent.status/change": 1,
+	}, probe.counts(), "non-waiting AgentIdentity update must not emit waiting inbox hint")
+
+	// Entering and leaving waiting_for_input emit status events + waiting inbox hints.
+	// A no-op while in waiting_for_input must still publish nothing.
+	postAsAgent(store.AgentStatusUpdate{Activity: string(state.ActivityWaitingForInput)})
+	assert.Equal(t, 1, probe.drain())
+	postAsAgent(store.AgentStatusUpdate{ContainerStatus: "Up 4 minutes"})
+	assert.Equal(t, 0, probe.drain(), "no-op while waiting_for_input must publish nothing")
+	postAsAgent(store.AgentStatusUpdate{Activity: string(state.ActivityWorking)})
+	assert.Equal(t, 1, probe.drain())
+	assert.Equal(t, map[string]int64{
+		"agent.status/change":         3,
+		"project.agent.status/change": 3,
+		"user.inbox/change":           2,
+	}, probe.counts())
+}
+
+// TestAgentStatus_CrossReplicaLeaveWaitingAllTransitions verifies that every
+// Hub lifecycle/timeout/recovery path that transitions an agent out of
+// waiting_for_input delivers the leave-waiting inbox hint to both the owner
+// and project members on a fresh publisher (simulating a different Hub replica
+// or Hub restart where in-memory waitingAgents is empty).
+func TestAgentStatus_CrossReplicaLeaveWaitingAllTransitions(t *testing.T) {
+	setupWaitingFixture := func(t *testing.T, suffix string, mutate func(*store.Agent)) (*Server, store.Store, *store.Project, *store.Agent, <-chan Event, <-chan Event) {
+		t.Helper()
+		srv, s := testServer(t)
+		setInboxDashboardExperiment(t, srv, true)
+		ctx := context.Background()
+		project := &store.Project{ID: tid("proj-lw-" + suffix), Name: "LW-" + suffix, Slug: "lw-" + suffix}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		ownerID := tid("owner-lw-" + suffix)
+		teammateID := tid("mate-lw-" + suffix)
+		createTestUserWithProjectRole(t, s, ownerID, "owner-lw-"+suffix+"@test.com", project.ID, store.ProjectRoleOwner)
+		createTestUserWithProjectRole(t, s, teammateID, "mate-lw-"+suffix+"@test.com", project.ID, store.ProjectRoleMember)
+
+		agent := &store.Agent{
+			ID:        tid("agent-lw-" + suffix),
+			Slug:      "agent-lw-" + suffix,
+			Name:      "agent-lw-" + suffix,
+			ProjectID: project.ID,
+			OwnerID:   ownerID,
+			Phase:     string(state.PhaseRunning),
+			Activity:  string(state.ActivityWaitingForInput),
+			RunID:     "run-lw-" + suffix,
+			LastSeen:  time.Now(),
+		}
+		if mutate != nil {
+			mutate(agent)
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+		_, err := s.SetAgentRunID(ctx, agent.ID, agent.RunID, nil)
+		require.NoError(t, err)
+		// Re-read so agent reflects persisted fields (e.g. RunID).
+		persisted, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+
+		pub := NewChannelEventPublisher()
+		t.Cleanup(pub.Close)
+		srv.SetEventPublisher(pub)
+
+		ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+		t.Cleanup(unsubOwner)
+		teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+		t.Cleanup(unsubTeammate)
+
+		return srv, s, project, persisted, ownerCh, teammateCh
+	}
+
+	assertLeaveWaitingHints := func(t *testing.T, agentID, wantActivity string, ownerCh, teammateCh <-chan Event) {
+		t.Helper()
+		select {
+		case evt := <-ownerCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Equal(t, agentID, hint.AgentID)
+			assert.Equal(t, wantActivity, hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for cross-replica leave-waiting owner inbox hint")
+		}
+		select {
+		case evt := <-teammateCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Empty(t, hint.AgentID)
+			assert.Empty(t, hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for cross-replica leave-waiting teammate inbox hint")
+		}
+	}
+
+	t.Run("heartbeat_timeout", func(t *testing.T) {
+		srv, _, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "hbto", func(a *store.Agent) {
+			a.LastSeen = time.Now().Add(-10 * time.Minute)
+		})
+		srv.agentHeartbeatTimeoutHandler()(context.Background())
+		assertLeaveWaitingHints(t, agent.ID, string(state.ActivityOffline), ownerCh, teammateCh)
+	})
+
+	t.Run("stop_all", func(t *testing.T) {
+		srv, _, project, agent, ownerCh, teammateCh := setupWaitingFixture(t, "stopall", nil)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents/stop-all", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("restart_stopped", func(t *testing.T) {
+		srv, _, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "restart", nil)
+		ok := srv.recordRestartStopped(context.Background(), agent.ID, agent.RunID)
+		require.True(t, ok)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("held_agent_stop", func(t *testing.T) {
+		srv, s, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "held", func(a *store.Agent) {
+			a.RuntimeBrokerID = tid("broker-lw-held")
+		})
+		broker := &store.RuntimeBroker{ID: agent.RuntimeBrokerID, Name: "Broker Held", Slug: "broker-lw-held", Status: store.BrokerStatusOnline}
+		require.NoError(t, s.CreateRuntimeBroker(context.Background(), broker))
+		srv.SetDispatcher(&createAgentDispatcher{})
+		require.NoError(t, srv.stopHeldAgent(context.Background(), agent.ID, 1))
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("budget_suspend", func(t *testing.T) {
+		srv, _, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "budget", nil)
+		require.NoError(t, srv.budgetSuspendAgent(context.Background(), agent, false))
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("idle_suspend_recovery", func(t *testing.T) {
+		srv, s, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "idlerec", func(a *store.Agent) {
+			a.Activity = string(state.ActivityIdle)
+		})
+		ctx := context.Background()
+		db := s.(*entadapter.CompositeStore).DB()
+		pastActivity := time.Now().Add(-20 * time.Minute).UTC()
+		_, err := db.ExecContext(ctx, "UPDATE agents SET activity_since = ? WHERE id = ?", pastActivity, agent.ID)
+		require.NoError(t, err)
+		freshIdle, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		cond := store.IdleSuspendCondition{
+			RunID:            freshIdle.RunID,
+			Activity:         freshIdle.Activity,
+			ActivitySince:    *freshIdle.ActivitySince,
+			IdleSuspendAfter: 15 * time.Minute,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         time.Minute,
+		}
+		_, _, _, err = s.ClaimIdleSuspend(ctx, freshIdle.ID, cond)
+		require.NoError(t, err)
+		// Expire the claim (shifting run_intent_at with it so IdleSuspendIntentIsOwn
+		// stays true), move to stopping (which preserves activity while satisfying
+		// checkIdleSuspendRecover), and place the row in waiting_for_input so
+		// recovery transitions out of waiting.
+		expired := time.Now().Add(-time.Minute).UTC()
+		_, err = db.ExecContext(ctx, "UPDATE agents SET phase = ?, idle_suspend_claim_until = ?, run_intent_at = ?, activity = ? WHERE id = ?",
+			string(state.PhaseStopping), expired, expired.Add(-time.Minute), string(state.ActivityWaitingForInput), agent.ID)
+		require.NoError(t, err)
+		fresh, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		srv.recoverIdleSuspendClaim(ctx, fresh)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("limits_exceeded_stop", func(t *testing.T) {
+		srv, s, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "limits", func(a *store.Agent) {
+			a.RuntimeBrokerID = tid("broker-lw-limits")
+		})
+		ctx := context.Background()
+		broker := &store.RuntimeBroker{ID: agent.RuntimeBrokerID, Name: "Broker Limits", Slug: "broker-lw-limits", Status: store.BrokerStatusOnline}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		srv.SetDispatcher(&createAgentDispatcher{})
+		ok := srv.stopCurrentRun(ctx, agent.ID, agent.RunID, "limits_exceeded stop")
+		require.True(t, ok)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("managed_agent_message_delivery", func(t *testing.T) {
+		srv, _, project, agent, ownerCh, teammateCh := setupWaitingFixture(t, "managed-msg", func(a *store.Agent) {
+			a.Runtime = ManagedRuntimePrefix + "stub"
+		})
+		managedBackendMu.Lock()
+		prevBackend := managedBackendInst
+		managedBackendInst = stubManagedAgentBackend{}
+		managedBackendMu.Unlock()
+		t.Cleanup(func() {
+			managedBackendMu.Lock()
+			managedBackendInst = prevBackend
+			managedBackendMu.Unlock()
+		})
+
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/projects/"+project.ID+"/agents/"+agent.Slug+"/message",
+			MessageRequest{
+				StructuredMessage: &messages.StructuredMessage{
+					Version:   messages.Version,
+					Timestamp: time.Now().UTC().Format(time.RFC3339),
+					Sender:    "user:dev",
+					SenderID:  agent.OwnerID,
+					Recipient: "agent:" + agent.Slug,
+					Msg:       "wake up managed agent",
+					Type:      messages.TypeInstruction,
+				},
+			})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertLeaveWaitingHints(t, agent.ID, string(state.ActivityWorking), ownerCh, teammateCh)
+	})
+
+	t.Run("reincarnation_stopping_step", func(t *testing.T) {
+		srv, _, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "reinc-stop", nil)
+		ctx := context.Background()
+		updated, err := srv.updateReincarnationStep(ctx, agent.ID, reincarnationStepUpdate{
+			reincarnationState: store.ReincarnationStateStopping,
+			phase:              string(state.PhaseStopping),
+			activity:           reincarnateStrPtr(""),
+			message:            reincarnateStrPtr("reincarnating to generation 2"),
+			clearExit:          true,
+			now:                time.Now(),
+		}, reincarnationStepMaxAttempts)
+		require.NoError(t, err)
+		srv.publishReincarnationStepStatus(ctx, updated)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("restart_start_unconfirmed", func(t *testing.T) {
+		srv, s, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "restart-unconf", func(a *store.Agent) {
+			a.RuntimeBrokerID = tid("broker-lw-restart-unconf")
+			// ContainerStatus="created" + zero LastSeen causes beginStartDispatch
+			// to mark PhaseStarting so startUnconfirmed rolls back to PhaseStopped
+			// (clearing Activity) before handlers_agent_lifecycle.go calls publishAgentRow.
+			a.ContainerStatus = "created"
+			a.LastSeen = time.Time{}
+		})
+		ctx := context.Background()
+		broker := &store.RuntimeBroker{ID: agent.RuntimeBrokerID, Name: "Broker Restart Unconf", Slug: "broker-lw-restart-unconf", Status: store.BrokerStatusOnline}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		setBrokerAgentCeiling(t, s, 3)
+		srv.SetDispatcher(&ambiguousStartDispatcher{})
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/restart", nil)
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		persisted, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		require.Equal(t, string(state.PhaseStopped), persisted.Phase)
+		require.Empty(t, persisted.Activity)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+
+	t.Run("reconcile_inadmissible_gcp_sa", func(t *testing.T) {
+		srv, s, _, agent, ownerCh, teammateCh := setupWaitingFixture(t, "reconcile-gcp", func(a *store.Agent) {
+			a.RuntimeBrokerID = tid("broker-lw-reconcile-gcp")
+		})
+		ctx := context.Background()
+		broker := &store.RuntimeBroker{ID: agent.RuntimeBrokerID, Name: "Broker Reconcile GCP", Slug: "broker-lw-reconcile-gcp", Status: store.BrokerStatusOnline}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		assignAgentGCPSA(t, s, agent, "lw-reconcile-gcp", false, store.GCPVerificationUnverified)
+		persisted, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+
+		refusalErr := srv.refuseDispatchForInadmissibleGCPSA(ctx, persisted, "restart", tid("disp-lw-reconcile-gcp"))
+		require.Error(t, refusalErr)
+		assertLeaveWaitingHints(t, agent.ID, "", ownerCh, teammateCh)
+	})
+}
+
+type ambiguousStartDispatcher struct {
+	createAgentDispatcher
+}
+
+func (d *ambiguousStartDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+	return errors.New("simulated ambiguous start timeout")
+}
+
+func TestAgentStatus_ConcurrentLeaveWaitingSameSecondEmitsHint(t *testing.T) {
+	t.Run("updateAgentStatus", func(t *testing.T) {
+		ctx := context.Background()
+		var injected atomic.Bool
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpdateAgentStatus: func(uctx context.Context, id string, su store.AgentStatusUpdate) error {
+					// Simulate Request A committing working -> waiting_for_input
+					// after Request B read before=working and before Request B
+					// locked the row inside UpdateAgentStatus.
+					if injected.CompareAndSwap(false, true) {
+						if err := inner.UpdateAgentStatus(uctx, id, store.AgentStatusUpdate{
+							Activity: string(state.ActivityWaitingForInput),
+						}); err != nil {
+							return err
+						}
+					}
+					return inner.UpdateAgentStatus(uctx, id, su)
+				},
+			}
+		})
+		setInboxDashboardExperiment(t, srv, true)
+
+		project := &store.Project{ID: tid("proj-race-lw"), Name: "RaceLW", Slug: "race-lw"}
+		require.NoError(t, s.CreateProject(ctx, project))
+		ownerID := tid("owner-race-lw")
+		teammateID := tid("mate-race-lw")
+		createTestUserWithProjectRole(t, s, ownerID, "owner-race-lw@test.com", project.ID, store.ProjectRoleOwner)
+		createTestUserWithProjectRole(t, s, teammateID, "mate-race-lw@test.com", project.ID, store.ProjectRoleMember)
+
+		agent := &store.Agent{
+			ID: tid("agent-race-lw"), Slug: "agent-race-lw", Name: "agent-race-lw", ProjectID: project.ID,
+			OwnerID: ownerID, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+			LastActivityEvent: time.Now(),
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		pub := NewChannelEventPublisher()
+		t.Cleanup(pub.Close)
+		srv.SetEventPublisher(pub)
+		ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+		t.Cleanup(unsubOwner)
+		teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+		t.Cleanup(unsubTeammate)
+
+		// Request B reads before=(working, LastActivityEvent=now), then Request A
+		// moves the row to waiting_for_input, then Request B writes working in
+		// the same second. The leave-waiting hint must NOT be suppressed.
+		fault.Arm()
+		postAgentStatus(t, srv, agent.ID, store.AgentStatusUpdate{Activity: string(state.ActivityWorking)})
+		require.True(t, injected.Load(), "concurrent transition hook must have fired")
+
+		select {
+		case evt := <-ownerCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Equal(t, agent.ID, hint.AgentID)
+			assert.Equal(t, string(state.ActivityWorking), hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for owner inbox hint on concurrent same-second leave-waiting")
+		}
+		select {
+		case evt := <-teammateCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Empty(t, hint.AgentID)
+			assert.Empty(t, hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for teammate inbox hint on concurrent same-second leave-waiting")
+		}
+	})
+
+	t.Run("brokerHeartbeat", func(t *testing.T) {
+		f := newReconcileFixture(t)
+		setInboxDashboardExperiment(t, f.srv, true)
+		ownerID := tid("owner-hb-race")
+		teammateID := tid("mate-hb-race")
+		createTestUserWithProjectRole(t, f.s, ownerID, "owner-hb-race@test.com", f.projectID, store.ProjectRoleOwner)
+		createTestUserWithProjectRole(t, f.s, teammateID, "mate-hb-race@test.com", f.projectID, store.ProjectRoleMember)
+
+		var injected atomic.Bool
+		_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: sw,
+				OnUpdateAgentStatus: func(uctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if injected.CompareAndSwap(false, true) {
+						if err := inner.UpdateAgentStatus(uctx, id, store.AgentStatusUpdate{
+							Activity: string(state.ActivityWaitingForInput),
+						}); err != nil {
+							return err
+						}
+					}
+					return inner.UpdateAgentStatus(uctx, id, su)
+				},
+			}
+		})
+
+		// Seed ActivityThinking while the broker heartbeat reports ActivityWorking
+		// and a concurrent writer injects ActivityWaitingForInput between pre-read
+		// and UpdateAgentStatus. handleBrokerHeartbeat only writes Activity when
+		// agentHB.Activity != agent.Activity, so a heartbeat leaving waiting_for_input
+		// always differs from pre-read agent; this verifies that statusResult.PriorActivity
+		// (from the locked row, not stale pre-read ActivityThinking) is passed to
+		// withPriorAgentActivity so cross-replica leave-waiting hints still fire.
+		a := f.addAgent("hb-race-1", string(state.PhaseRunning), string(state.ActivityThinking), func(a *store.Agent) {
+			a.OwnerID = ownerID
+			a.ContainerStatus = "running"
+			a.LastActivityEvent = time.Now()
+		})
+
+		pub := NewChannelEventPublisher()
+		t.Cleanup(pub.Close)
+		f.srv.SetEventPublisher(pub)
+		ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+		t.Cleanup(unsubOwner)
+		teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+		t.Cleanup(unsubTeammate)
+
+		fault.Arm()
+		f.send(brokerHeartbeatRequest{
+			Status:    store.BrokerStatusOnline,
+			Inventory: completeInventory(),
+			Projects: []brokerProjectHeartbeat{{ProjectID: f.projectID, Agents: []brokerAgentHeartbeat{{
+				Slug: a.Slug, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking), ContainerStatus: "running", RuntimeTarget: "docker",
+			}}}},
+		})
+		require.True(t, injected.Load(), "concurrent transition hook must have fired")
+
+		select {
+		case evt := <-ownerCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Equal(t, a.ID, hint.AgentID)
+			assert.Equal(t, string(state.ActivityWorking), hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for owner inbox hint on concurrent same-second broker heartbeat leave-waiting")
+		}
+		select {
+		case evt := <-teammateCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Empty(t, hint.AgentID)
+			assert.Empty(t, hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for teammate inbox hint on concurrent same-second broker heartbeat leave-waiting")
+		}
+	})
+}
+
+// publishAgentStatusNoLeaveWaitingAllowlist lists every production
+// PublishAgentStatus call site in pkg/hub/*.go that intentionally does NOT
+// attach withPriorAgentActivity because it can never transition an agent out
+// of waiting_for_input (or is a deletion-path publish governed by design §5.2).
+// Any new PublishAgentStatus call site in pkg/hub/*.go must either pass
+// withPriorAgentActivity or be explicitly audited and added here.
+var publishAgentStatusNoLeaveWaitingAllowlist = map[string]string{
+	"agent_delete_engine.go:publishStatus":                    "deletion engine publish; design §5.2 emits no waiting hint on deletion",
+	"agent_delete_guards.go:claimStopStopping":                "sets phase=stopping without clearing activity; terminal stop/suspend clears waiting",
+	"agent_delete_guards.go:rollbackStopStopping":             "rolls back stopping -> priorPhase; never leaves waiting_for_input",
+	"agent_delete_hold.go:retryHeldLiveAgent":                 "deletion hold snapshot; design §5.2",
+	"agent_delete_indoubt.go:finalizeInDoubtDelete":           "deletion in-doubt snapshot; design §5.2",
+	"agent_delete_indoubt.go:recheckInDoubt":                  "deletion in-doubt snapshot; design §5.2",
+	"fixture_purge.go:purgeFixtureAgent":                      "fixture purge deletion snapshot; design §5.2",
+	"handlers_agent_launch_report.go:handleAgentLaunchReport": "async create/start/restart launch report (waiting already cleared at launch begin)",
+	"handlers_agents_core.go:performAgentDelete":              "agent deletion snapshot; design §5.2",
+	"idle_suspend_recovery.go:abandonStuckIdleSuspends":       "abandoned idle suspend; agent stays running with unchanged activity",
+	"launch_reaper_handler.go:launchReaperTickHandler":        "reaps timed-out provisioning/starting launches",
+	"user_deletion_reconciler.go:claimUserDeletionAgent":      "user deletion reconciler snapshot; design §5.2",
+}
+
+func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
+	// pkgmove:scan-covers guardScanSubdirs
+	// Reason: PublishAgentStatus call sites in pkg/hub or moved area subpackages must declare prior activity.
+	entries, err := readGuardScanDirs(".")
+	require.NoError(t, err)
+
+	fset := token.NewFileSet()
+	seenAllowlisted := map[string]bool{}
+
+	cloneScope := func(m map[string]bool) map[string]bool {
+		out := make(map[string]bool, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+
+	var exprCarriesPrior func(expr ast.Expr, scope map[string]bool) bool
+	exprCarriesPrior = func(expr ast.Expr, scope map[string]bool) bool {
+		switch e := expr.(type) {
+		case *ast.Ident:
+			return scope[e.Name]
+		case *ast.CallExpr:
+			if ident, ok := e.Fun.(*ast.Ident); ok {
+				if ident.Name == "withPriorAgentActivity" {
+					return true
+				}
+				if ident.Name == "withSuppressIdleSuspendStopped" && len(e.Args) >= 1 {
+					return exprCarriesPrior(e.Args[0], scope)
+				}
+			}
+		}
+		return false
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		require.NoError(t, err, "parse %s", name)
+
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+
+			var checkExpr func(expr ast.Expr, scope map[string]bool)
+			var walkBlock func(block *ast.BlockStmt, scope map[string]bool)
+			var walkStmt func(stmt ast.Stmt, scope map[string]bool)
+
+			checkExpr = func(expr ast.Expr, scope map[string]bool) {
+				if expr == nil {
+					return
+				}
+				ast.Inspect(expr, func(n ast.Node) bool {
+					switch node := n.(type) {
+					case *ast.FuncLit:
+						walkBlock(node.Body, cloneScope(scope))
+						return false
+					case *ast.CallExpr:
+						sel, ok := node.Fun.(*ast.SelectorExpr)
+						if !ok || sel.Sel.Name != "PublishAgentStatus" || len(node.Args) < 1 {
+							return true
+						}
+						key := name + ":" + fn.Name.Name
+						if exprCarriesPrior(node.Args[0], scope) {
+							if _, inAllow := publishAgentStatusNoLeaveWaitingAllowlist[key]; inAllow {
+								t.Errorf("site %s is wired with withPriorAgentActivity and should be removed from publishAgentStatusNoLeaveWaitingAllowlist", key)
+							}
+							return true
+						}
+						if _, ok := publishAgentStatusNoLeaveWaitingAllowlist[key]; !ok {
+							pos := fset.Position(node.Pos())
+							t.Errorf("%s:%d (%s): PublishAgentStatus call does not pass withPriorAgentActivity and is not in publishAgentStatusNoLeaveWaitingAllowlist",
+								name, pos.Line, fn.Name.Name)
+						} else {
+							seenAllowlisted[key] = true
+						}
+					}
+					return true
+				})
+			}
+
+			walkBlock = func(block *ast.BlockStmt, scope map[string]bool) {
+				if block == nil {
+					return
+				}
+				local := cloneScope(scope)
+				for _, stmt := range block.List {
+					walkStmt(stmt, local)
+				}
+			}
+
+			walkStmt = func(stmt ast.Stmt, scope map[string]bool) {
+				if stmt == nil {
+					return
+				}
+				switch s := stmt.(type) {
+				case *ast.BlockStmt:
+					walkBlock(s, scope)
+				case *ast.AssignStmt:
+					for _, rhs := range s.Rhs {
+						checkExpr(rhs, scope)
+					}
+					for i, lhs := range s.Lhs {
+						id, ok := lhs.(*ast.Ident)
+						if !ok {
+							continue
+						}
+						if len(s.Rhs) == len(s.Lhs) && exprCarriesPrior(s.Rhs[i], scope) {
+							scope[id.Name] = true
+						} else {
+							delete(scope, id.Name)
+						}
+					}
+				case *ast.DeclStmt:
+					gd, ok := s.Decl.(*ast.GenDecl)
+					if !ok {
+						return
+					}
+					for _, spec := range gd.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						for _, val := range vs.Values {
+							checkExpr(val, scope)
+						}
+						for i, id := range vs.Names {
+							if len(vs.Values) == len(vs.Names) && exprCarriesPrior(vs.Values[i], scope) {
+								scope[id.Name] = true
+							} else {
+								delete(scope, id.Name)
+							}
+						}
+					}
+				case *ast.ExprStmt:
+					checkExpr(s.X, scope)
+				case *ast.GoStmt:
+					checkExpr(s.Call, scope)
+				case *ast.DeferStmt:
+					checkExpr(s.Call, scope)
+				case *ast.ReturnStmt:
+					for _, r := range s.Results {
+						checkExpr(r, scope)
+					}
+				case *ast.SendStmt:
+					checkExpr(s.Chan, scope)
+					checkExpr(s.Value, scope)
+				case *ast.IfStmt:
+					ifScope := cloneScope(scope)
+					walkStmt(s.Init, ifScope)
+					checkExpr(s.Cond, ifScope)
+					walkBlock(s.Body, ifScope)
+					walkStmt(s.Else, ifScope)
+				case *ast.ForStmt:
+					forScope := cloneScope(scope)
+					walkStmt(s.Init, forScope)
+					checkExpr(s.Cond, forScope)
+					walkStmt(s.Post, forScope)
+					walkBlock(s.Body, forScope)
+				case *ast.RangeStmt:
+					rangeScope := cloneScope(scope)
+					checkExpr(s.X, rangeScope)
+					walkBlock(s.Body, rangeScope)
+				case *ast.SwitchStmt:
+					swScope := cloneScope(scope)
+					walkStmt(s.Init, swScope)
+					checkExpr(s.Tag, swScope)
+					for _, clause := range s.Body.List {
+						cc, ok := clause.(*ast.CaseClause)
+						if !ok {
+							continue
+						}
+						for _, e := range cc.List {
+							checkExpr(e, swScope)
+						}
+						caseScope := cloneScope(swScope)
+						for _, cs := range cc.Body {
+							walkStmt(cs, caseScope)
+						}
+					}
+				case *ast.TypeSwitchStmt:
+					swScope := cloneScope(scope)
+					walkStmt(s.Init, swScope)
+					walkStmt(s.Assign, swScope)
+					for _, clause := range s.Body.List {
+						cc, ok := clause.(*ast.CaseClause)
+						if !ok {
+							continue
+						}
+						caseScope := cloneScope(swScope)
+						for _, cs := range cc.Body {
+							walkStmt(cs, caseScope)
+						}
+					}
+				case *ast.SelectStmt:
+					for _, clause := range s.Body.List {
+						cc, ok := clause.(*ast.CommClause)
+						if !ok {
+							continue
+						}
+						caseScope := cloneScope(scope)
+						walkStmt(cc.Comm, caseScope)
+						for _, cs := range cc.Body {
+							walkStmt(cs, caseScope)
+						}
+					}
+				case *ast.LabeledStmt:
+					walkStmt(s.Stmt, scope)
+				}
+			}
+
+			walkBlock(fn.Body, map[string]bool{})
+		}
+	}
+
+	for key := range publishAgentStatusNoLeaveWaitingAllowlist {
+		if !seenAllowlisted[key] {
+			t.Errorf("stale entry in publishAgentStatusNoLeaveWaitingAllowlist: %s no longer has an unwired PublishAgentStatus call", key)
+		}
 	}
 }

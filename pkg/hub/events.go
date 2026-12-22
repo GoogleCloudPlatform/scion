@@ -566,10 +566,11 @@ type eventBuilder struct {
 	// conversation ID for PublishUserMessage / PublishChatMemberMessage.
 	conversationResolver atomic.Pointer[func(ctx context.Context, conversationID string) (kind, chatKey string)]
 	// waitingMu guards waitingAgents, which tracks agent IDs whose last
-	// published status had activity == waiting_for_input so PublishAgentStatus
-	// resolves project members and fans out waiting hints whenever the current
-	// or previously published status is waiting_for_input (entering, leaving,
-	// or updating while waiting), while the owner hint remains unconditional.
+	// published status had activity == waiting_for_input as a fallback when a
+	// caller does not supply the pre-transition activity via
+	// withPriorAgentActivity. When prior activity is supplied on ctx,
+	// PublishAgentStatus uses it directly so leave-waiting hints are stateless
+	// and safe across Hub restarts and multi-replica Hubs.
 	waitingMu     sync.Mutex
 	waitingAgents map[string]struct{}
 }
@@ -1237,6 +1238,24 @@ func agentStatusVisiblyChanged(before, after *store.Agent) bool {
 	return errA != nil || errB != nil || !bytes.Equal(a, b)
 }
 
+type priorAgentActivityKey struct{}
+
+// withPriorAgentActivity attaches the agent's pre-transition activity to ctx
+// so PublishAgentStatus can determine whether the transition left
+// waiting_for_input without relying on process-local memory (safe across Hub
+// restarts and multi-replica Hubs).
+func withPriorAgentActivity(ctx context.Context, activity string) context.Context {
+	return context.WithValue(ctx, priorAgentActivityKey{}, activity)
+}
+
+func priorAgentActivityFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	v, ok := ctx.Value(priorAgentActivityKey{}).(string)
+	return v, ok
+}
+
 type suppressIdleSuspendStoppedKey struct{}
 
 // withSuppressIdleSuspendStopped marks a PublishAgentStatus call as an
@@ -1293,29 +1312,28 @@ func (p *eventBuilder) PublishAgentStatus(ctx context.Context, agent *store.Agen
 		p.sink("project."+agent.ProjectID+".agent.status", evt)
 	}
 	isWaiting := agent.Activity == string(state.ActivityWaitingForInput)
-	wasWaiting := p.trackAgentWaiting(agent.ID, isWaiting)
-	if p.shouldEmitInboxHint() {
+	trackedWasWaiting := p.trackAgentWaiting(agent.ID, isWaiting)
+	priorActivity, hasPrior := priorAgentActivityFromContext(ctx)
+	wasWaiting := trackedWasWaiting
+	if hasPrior {
+		wasWaiting = priorActivity == string(state.ActivityWaitingForInput)
+	}
+	if p.shouldEmitInboxHint() && (isWaiting || wasWaiting) {
 		ownerHint := InboxHint{
 			Category: InboxCategoryWaiting,
 			AgentID:  agent.ID,
 			Activity: agent.Activity,
 		}
-		if isWaiting || wasWaiting {
-			// Project members receive a content-free invalidation hint (no
-			// agentId or activity) so a member denied read on this agent never
-			// learns agent IDs or transitions from the hint stream.
-			memberHint := InboxHint{Category: InboxCategoryWaiting}
-			for _, uid := range p.resolveInboxWaitingRecipients(ctx, agent.ProjectID, agent.OwnerID) {
-				if uid == agent.OwnerID {
-					p.PublishUserInboxHint(ctx, uid, ownerHint)
-				} else {
-					p.PublishUserInboxHint(ctx, uid, memberHint)
-				}
+		// Project members receive a content-free invalidation hint (no
+		// agentId or activity) so a member denied read on this agent never
+		// learns agent IDs or transitions from the hint stream.
+		memberHint := InboxHint{Category: InboxCategoryWaiting}
+		for _, uid := range p.resolveInboxWaitingRecipients(ctx, agent.ProjectID, agent.OwnerID) {
+			if uid == agent.OwnerID {
+				p.PublishUserInboxHint(ctx, uid, ownerHint)
+			} else {
+				p.PublishUserInboxHint(ctx, uid, memberHint)
 			}
-		} else if agent.OwnerID != "" {
-			// Always deliver the owner hint so a hub restart or cross-replica
-			// leave transition never drops the owner's live refresh.
-			p.PublishUserInboxHint(ctx, agent.OwnerID, ownerHint)
 		}
 	}
 }

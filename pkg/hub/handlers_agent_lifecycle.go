@@ -36,6 +36,11 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 
+	// before is the row as read ahead of the write, for the
+	// limits_exceeded stop, error phase log, and visible-change publish check
+	// below; nil when neither authorization nor the guards read it.
+	var before *store.Agent
+
 	// Every identity kind is handled explicitly; there is no fall-through.
 	// Agents may update only their own status and need the status scope.
 	// Any other caller must be authorized to update the agent itself.
@@ -63,6 +68,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
 			return
 		}
+		before = agent
 	}
 
 	// The body is a store.AgentStatusUpdate plus sshHostKey, which is
@@ -125,10 +131,6 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	status.ReportSource = store.StatusReportSourceAgent
 	status.ReportRunID = presentedAgentTokenRunID(ctx)
 	_, status.ReportAgentToken = identity.(AgentIdentity)
-	// before is the row as read ahead of the write, for the
-	// limits_exceeded stop and error phase log below; nil when the
-	// guards did not run.
-	var before *store.Agent
 	if statusUpdateTouchesGuardedFields(status) {
 		agent, err := s.store.GetAgent(ctx, id)
 		if err != nil {
@@ -242,6 +244,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	}
 	var result store.AgentStatusResult
 	status.Result = &result
+	status.CapturePriorAgent = true
 	if err := s.store.UpdateAgentStatus(ctx, id, status); err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -279,13 +282,22 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	// Publish status event (best-effort: fetch agent for ProjectID). A
 	// soft-deleted row publishes nothing: its deletion was already announced,
 	// and a late report from its container must not resurrect it in clients.
+	// Only a write that changed a field subscribers see publishes, matching
+	// broker heartbeat handling (ptone/scion#12489).
 	if agent, err := s.store.GetAgent(ctx, id); err == nil {
 		if agent.DeletedAt.IsZero() {
-			publishCtx := ctx
-			if shouldSuppressIdleSuspendStoppedNotification(result, agent) {
-				publishCtx = withSuppressIdleSuspendStopped(publishCtx)
+			prior := result.PriorAgent
+			if prior == nil {
+				prior = before
 			}
-			s.events.PublishAgentStatus(publishCtx, agent)
+			if agentStatusVisiblyChanged(prior, agent) ||
+				(result.PriorActivity == string(state.ActivityWaitingForInput) && agent.Activity != string(state.ActivityWaitingForInput)) {
+				publishCtx := withPriorAgentActivity(ctx, result.PriorActivity)
+				if shouldSuppressIdleSuspendStoppedNotification(result, agent) {
+					publishCtx = withSuppressIdleSuspendStopped(publishCtx)
+				}
+				s.events.PublishAgentStatus(publishCtx, agent)
+			}
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
 			if agentShouldRedriveOnStatusChange(before, agent) {
 				s.clearNotReadyBackoff(agent.ID)
@@ -846,7 +858,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionSuspend) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionSuspend, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(ctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 	return nil
 }
 
@@ -1023,7 +1035,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason
+	preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity
 
 	// Start gate (design ptone/scion#2483 §2.1). Authz already ran in the
 	// caller. This runs before the managed-runtime branch so managed agents
@@ -1591,7 +1603,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 					// status is replaced: the stop leg stopped the old
 					// container, so the queued stop is done.
 					s.replaceQueuedStop(ctx, agent, "stopped")
-					s.publishAgentRow(context.WithoutCancel(ctx), agent.ID)
+					s.publishAgentRow(context.WithoutCancel(ctx), agent.ID, preActionActivity)
 				} else {
 					// The start leg only runs after the stop leg succeeded
 					// or reported no running instance (any other stop error
@@ -1845,7 +1857,7 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionStop) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionStop, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(ctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 
 	respAgent := *agent
 	respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(agent.AppliedConfig, agent.PendingConfig, canViewAgentEnv(ctx, s, agent))
@@ -1906,7 +1918,7 @@ func (s *Server) queueOfflineStop(ctx context.Context, w http.ResponseWriter, ag
 	s.agentLifecycleLog.Info("Stop queued for offline broker",
 		"agent_id", agent.ID, "broker_id", agent.RuntimeBrokerID, "dispatch_id", dispatch.ID)
 
-	preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason
+	preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity
 	agent.Phase = newPhase
 	agent.ContainerStatus = containerStatusStopQueued
 	agent.Activity = ""
@@ -1915,7 +1927,7 @@ func (s *Server) queueOfflineStop(ctx context.Context, w http.ResponseWriter, ag
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionStop) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionStop, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(ctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
 
 	// The broker may have reconnected after the reachability check, in which
 	// case its reconnect drain already ran and missed this row.
@@ -2008,10 +2020,12 @@ func restartStoppedRecordable(runID string) bool {
 
 func (s *Server) recordRestartStopped(ctx context.Context, id, runID string) bool {
 	zero := 0
+	var result store.AgentStatusResult
 	recorded, err := s.recordStopStatus(lifecycleRestartFailed(ctx), id, runID, "restart", store.AgentStatusUpdate{
 		Phase:           string(state.PhaseStopped),
 		ContainerStatus: "stopped",
 		ExitCode:        &zero,
+		Result:          &result,
 	})
 	if err != nil {
 		slog.Warn("Restart: failed to record stopped state after start leg failed",
@@ -2028,7 +2042,7 @@ func (s *Server) recordRestartStopped(ctx context.Context, id, runID string) boo
 		return true
 	}
 	if stored.DeletedAt.IsZero() {
-		s.events.PublishAgentStatus(ctx, stored)
+		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, result.PriorActivity), stored)
 	}
 	return true
 }
@@ -2414,6 +2428,8 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 					Activity:        "",
 					ExitCode:        &zero,
 				}
+				var stopResult store.AgentStatusResult
+				statusUpdate.Result = &stopResult
 				recorded, updateErr := s.recordStopStatus(ctx, agent.ID, stopRunID, "stop-all", statusUpdate)
 				if updateErr != nil {
 					res.Status = "error"
@@ -2446,7 +2462,7 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 					// soft-finished meanwhile gets no stale stopped status.
 					if agent.DeletedAt.IsZero() {
 						s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionStop, stopReason)
-						s.events.PublishAgentStatus(ctx, agent)
+						s.events.PublishAgentStatus(withPriorAgentActivity(ctx, stopResult.PriorActivity), agent)
 					}
 				}
 			}

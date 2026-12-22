@@ -239,6 +239,7 @@ func (s *Server) recoverIdleSuspendClaim(ctx context.Context, agent *store.Agent
 
 	stamp := *agent.IdleSuspendClaimUntil
 	claimReason := agent.EffectiveAutoSuspendClaimReason()
+	var stopResult store.AgentStatusResult
 	upd := store.AgentStatusUpdate{
 		Phase:                string(state.PhaseSuspended),
 		ContainerStatus:      "stopped",
@@ -247,6 +248,7 @@ func (s *Server) recoverIdleSuspendClaim(ctx context.Context, agent *store.Agent
 		SuspendReason:        string(claimReason),
 		IfRunID:              agent.RunID,
 		IfIdleSuspendRecover: &stamp,
+		Result:               &stopResult,
 	}
 	recorded, err := s.recordStopStatus(rctx, agent.ID, agent.RunID, "auto-suspend recovery", upd)
 	if err != nil {
@@ -263,7 +265,7 @@ func (s *Server) recoverIdleSuspendClaim(ctx context.Context, agent *store.Agent
 	// function returned by tryBegin is idempotent (sync.Once), so calling it
 	// here and again at return never decrements the tracker twice.
 	endLifecycleOp()
-	s.events.PublishAgentStatus(rctx, agent)
+	s.events.PublishAgentStatus(withPriorAgentActivity(rctx, stopResult.PriorActivity), agent)
 }
 
 // recoverExpiredIdleClaimOnDemand is called by a delivery wait that finds an

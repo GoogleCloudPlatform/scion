@@ -2138,6 +2138,10 @@ type AgentStatusUpdate struct {
 	// with what the write did (see AgentStatusResult). The caller owns it;
 	// it is left as it was on error. Internal to the hub — json:"-".
 	Result *AgentStatusResult `json:"-"`
+	// CapturePriorAgent, when true alongside Result != nil, populates
+	// Result.PriorAgent with the locked row's pre-write snapshot (zero extra
+	// store reads). Internal to the hub — json:"-".
+	CapturePriorAgent bool `json:"-"`
 }
 
 // ProjectStore defines project-related persistence operations.
