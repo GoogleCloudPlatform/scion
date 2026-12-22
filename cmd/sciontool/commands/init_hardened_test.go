@@ -360,7 +360,7 @@ func TestRunInit_HardenedProfileNeutralizesSudoBeforeChild(t *testing.T) {
 		var pass2SawHardened bool
 		var pass2LM *hooks.LifecycleManager
 		var pass2LMSawRequireDrop bool
-		var pass2TokenOwnerEnforced bool
+		var pass2TokenOwnerChecksArg *bool
 		inPass2 := false
 
 		origNewLM := runNewLifecycleManager
@@ -369,11 +369,20 @@ func TestRunInit_HardenedProfileNeutralizesSudoBeforeChild(t *testing.T) {
 			if inPass2 {
 				pass2LM = lm
 				pass2LMSawRequireDrop = requirePrivilegeDrop
-				pass2TokenOwnerEnforced = enforce
 			}
 			return lm, enforce
 		}
 		t.Cleanup(func() { runNewLifecycleManager = origNewLM })
+
+		origEnforceTokenChecks := runEnforceTokenFileOwnerChecks
+		runEnforceTokenFileOwnerChecks = func(enabled bool) {
+			if inPass2 {
+				v := enabled
+				pass2TokenOwnerChecksArg = &v
+			}
+			origEnforceTokenChecks(enabled)
+		}
+		t.Cleanup(func() { runEnforceTokenFileOwnerChecks = origEnforceTokenChecks })
 
 		childEnvMarker := filepath.Join(t.TempDir(), "child-env.txt")
 		origReExec := reExecWithCleanEnv
@@ -421,8 +430,8 @@ func TestRunInit_HardenedProfileNeutralizesSudoBeforeChild(t *testing.T) {
 		if pass2LM == nil || !pass2LM.EnforcePrivilegeDrop {
 			t.Errorf("Pass 2 LifecycleManager.EnforcePrivilegeDrop = %v (pass2LM=%v), want true so $HOME/.scion/hooks cannot execute as UID 0", pass2LM != nil && pass2LM.EnforcePrivilegeDrop, pass2LM != nil)
 		}
-		if !pass2TokenOwnerEnforced {
-			t.Error("Pass 2 expected EnforceTokenFileOwnerChecks=true under hardened root-drop mode")
+		if pass2TokenOwnerChecksArg == nil || *pass2TokenOwnerChecksArg {
+			t.Errorf("Pass 2 runEnforceTokenFileOwnerChecks = %v, want false on hardened Docker (Substrate-only check)", pass2TokenOwnerChecksArg)
 		}
 		if _, present := os.LookupEnv(envpolicy.HardenedEnvVar); present {
 			t.Errorf("%s must be unset after Pass 2 RunInit completes", envpolicy.HardenedEnvVar)
@@ -474,6 +483,64 @@ func TestRunInit_HardenedProfileNeutralizesSudoBeforeChild(t *testing.T) {
 			if strings.Contains(string(scionEnvRaw), envpolicy.HardenedEnvVar) {
 				t.Errorf("rootless scion-env leaked %s: %s", envpolicy.HardenedEnvVar, string(scionEnvRaw))
 			}
+		}
+	})
+
+	t.Run("hardened Docker preserves project pre-start hook abort-on-failure and leaves token owner checks off", func(t *testing.T) {
+		home := t.TempDir()
+		setupRunInitAsRootlessScion(t, home)
+		stubRunInitSideEffects(t)
+		t.Cleanup(func() { hub.EnforceTokenFileOwnerChecks(false) })
+
+		stubUID, stubGID := nonRootTestUIDGID()
+		runInitGeteuid = func() int { return 0 }
+		runInitGetegid = func() int { return 0 }
+		runSetupHostUser = func(bool) (int, int, bool) { return stubUID, stubGID, true }
+		runHardenSudoInRoot = func(string) (bool, bool) { return true, true }
+
+		var gotTokenOwnerChecks *bool
+		origEnforceTokenChecks := runEnforceTokenFileOwnerChecks
+		runEnforceTokenFileOwnerChecks = func(enabled bool) {
+			v := enabled
+			gotTokenOwnerChecks = &v
+			origEnforceTokenChecks(enabled)
+		}
+		t.Cleanup(func() { runEnforceTokenFileOwnerChecks = origEnforceTokenChecks })
+
+		// Stage a failing Docker project pre-start hook at the standard
+		// $HOME/.scion/hooks/pre-start.d/30-project-custom path. Hardened
+		// Docker must still detect it as projectHookStaged and abort startup
+		// before launching the child (not look only in hooks.EnforcedHooksDir).
+		hookPath := resolveProjectHookPath(home, false)
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hookPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Record whether RunInit reached harness launch (via pre-start failure
+		// abort check: when projectHookStaged is true, RunInit returns 1 BEFORE
+		// launching harness and writes PhaseError to agent-info.json).
+		t.Setenv(envpolicy.HardenedEnvVar, "1")
+		childRan := filepath.Join(t.TempDir(), "child-ran")
+		rc := RunInit([]string{"/bin/sh", "-c", `touch "$1"`, "sh", childRan}, InitRunOptions{
+			DisableReExec:               true,
+			DisableTermSignalForwarding: true,
+			DisablePortForwarding:       true,
+		})
+		if rc != 1 {
+			t.Fatalf("RunInit exit code = %d, want 1 (failing project pre-start hook must abort hardened Docker startup)", rc)
+		}
+		if gotTokenOwnerChecks == nil || *gotTokenOwnerChecks {
+			t.Errorf("runEnforceTokenFileOwnerChecks = %v, want false on hardened Docker", gotTokenOwnerChecks)
+		}
+		infoRaw, err := os.ReadFile(filepath.Join(home, "agent-info.json"))
+		if err != nil {
+			t.Fatalf("expected agent-info.json failure record from pre-start abort: %v", err)
+		}
+		if !strings.Contains(string(infoRaw), "pre-start") {
+			t.Errorf("agent-info.json = %s, want pre-start hook failure reason (not harness launch failure)", string(infoRaw))
 		}
 	})
 }

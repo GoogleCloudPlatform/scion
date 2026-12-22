@@ -189,6 +189,47 @@ func TestBuildCommonRunArgs_DockerHardened_RefusesGCSFUSE(t *testing.T) {
 	}
 }
 
+func TestBuildCommonRunArgs_DockerHardened_SubstitutesNonZeroHostOwnerIDs(t *testing.T) {
+	origHostOwnerIDs := hostOwnerIDsFn
+	t.Cleanup(func() { hostOwnerIDsFn = origHostOwnerIDs })
+
+	cases := []struct {
+		name     string
+		hardened bool
+		hostUID  int
+		hostGID  int
+		wantUID  string
+		wantGID  string
+	}{
+		{name: "hardened root host substitutes 1000:1000", hardened: true, hostUID: 0, hostGID: 0, wantUID: "1000", wantGID: "1000"},
+		{name: "hardened zero uid substitutes 1000", hardened: true, hostUID: 0, hostGID: 2000, wantUID: "1000", wantGID: "2000"},
+		{name: "hardened zero gid substitutes 1000", hardened: true, hostUID: 2000, hostGID: 0, wantUID: "2000", wantGID: "1000"},
+		{name: "hardened negative windows ids substitute 1000:1000", hardened: true, hostUID: -1, hostGID: -1, wantUID: "1000", wantGID: "1000"},
+		{name: "hardened non-zero host ids preserved", hardened: true, hostUID: 1234, hostGID: 5678, wantUID: "1234", wantGID: "5678"},
+		{name: "non-hardened root host preserves 0:0", hardened: false, hostUID: 0, hostGID: 0, wantUID: "0", wantGID: "0"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hostOwnerIDsFn = func() (int, int) { return tc.hostUID, tc.hostGID }
+			cfg := minimalRunConfig()
+			cfg.RuntimeName = "docker"
+			cfg.Hardened = tc.hardened
+
+			args, err := buildCommonRunArgs(cfg)
+			if err != nil {
+				t.Fatalf("buildCommonRunArgs: %v", err)
+			}
+			if got := collectEnvEntries(args, "SCION_HOST_UID"); !slices.Equal(got, []string{"SCION_HOST_UID=" + tc.wantUID}) {
+				t.Errorf("SCION_HOST_UID entries = %v, want [SCION_HOST_UID=%s]", got, tc.wantUID)
+			}
+			if got := collectEnvEntries(args, "SCION_HOST_GID"); !slices.Equal(got, []string{"SCION_HOST_GID=" + tc.wantGID}) {
+				t.Errorf("SCION_HOST_GID entries = %v, want [SCION_HOST_GID=%s]", got, tc.wantGID)
+			}
+		})
+	}
+}
+
 func TestDockerRuntime_Run_Hardened(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("shell mock script requires unix")

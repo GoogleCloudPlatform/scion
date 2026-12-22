@@ -6131,6 +6131,14 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 			return reloadColocatedBrokerRuntime(runtime.GetRuntimeWithRecord, rhSrv, hubSrv)
 		})
 	}
+	if overlayInstalled {
+		// Reconcile the broker's default runtime against the Hub DB settings
+		// overlay installed above (resolveBrokerDefaultRuntime ran pre-overlay)
+		// so DB-stored settings such as runtimes.docker.hardened: true take
+		// effect immediately at boot instead of serving a stale pre-overlay
+		// default runtime.
+		reloadColocatedBrokerRuntime(runtime.GetRuntimeWithRecord, rhSrv, hubSrv)
+	}
 
 	if webSrv != nil {
 		webSrv.SetBrokerHealthProvider(func(ctx context.Context) interface{} {

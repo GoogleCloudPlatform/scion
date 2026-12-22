@@ -817,4 +817,23 @@ profiles:
 	)
 	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
 	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Boot-time overlay reconciliation (ADV-02a): when pre-overlay startup
+	// resolved an unhardened file-based DockerRuntime and the DB overlay is
+	// then installed with hardened: true, a startup reload immediately swaps
+	// rhSrv to the hardened runtime before serving requests.
+	config.SetGlobalSettingsOverlay(nil)
+	preOverlayRT, preOverlayRec := scionruntime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
+	bootSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(preOverlayRT), preOverlayRT, preOverlayRec)
+	assert.Equal(t, "docker", bootSrv.RuntimeIdentity())
+
+	bootOverlay := config.NewSettingsOverlay()
+	bootOverlay.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: true}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	config.SetGlobalSettingsOverlay(bootOverlay)
+	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, bootSrv, nil))
+	assert.Equal(t, "docker|hardened=true", bootSrv.RuntimeIdentity())
 }

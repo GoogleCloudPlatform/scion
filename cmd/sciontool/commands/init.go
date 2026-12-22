@@ -544,25 +544,26 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Info("nfs shared-dir groups granted: umask %04o (was %04o)", current, previous)
 	}
 
-	// When the runtime opted into hardened container mode (SCION_HARDENED=1),
-	// neutralize sudo (strip setuid bits and remove /etc/sudoers.d grants).
-	// Keep SCION_HARDENED=1 intact until after reExecWithCleanEnv below so
-	// hardened mode survives the environ-purge re-exec on hub-connected starts;
-	// defer unsetting it so early-return paths also leave the env clean. When
-	// running as root (euid == 0) in hardened mode, enable full
-	// opts.RequirePrivilegeDrop so setupHostUser, fail-closed UID/GID checks,
-	// lifecycle hooks ($HOME/.scion/hooks), sidecar services, git/file helpers,
-	// and the harness supervisor all enforce non-root privilege separation.
+	// Keep Substrate's explicit --require-privilege-drop flag distinct from
+	// hardened Docker's root-drop enforcement: both enforce full privilege
+	// drop across user setup, lifecycle hooks ($HOME/.scion/hooks), sidecar
+	// services, symlink-safe root helpers, Conduit PTY/exec, and the harness
+	// supervisor, while Substrate-only behaviors (redirecting the project
+	// pre-start hook path to hooks.EnforcedHooksDir and hub token-file owner
+	// checks) stay scoped to substratePrivilegeDrop so hardened Docker keeps
+	// its standard $HOME/.scion/hooks/pre-start.d/30-project-custom abort-on-
+	// failure policy and host/staged token compatibility.
+	substratePrivilegeDrop := opts.RequirePrivilegeDrop
 	hardenedActive := applyHardenedContainerSudoHardening()
 	if hardenedActive {
 		defer func() { _ = os.Unsetenv(envpolicy.HardenedEnvVar) }()
 	}
-	if hardenedActive && runInitGeteuid() == 0 {
-		opts.RequirePrivilegeDrop = true
-	}
+	hardenedDockerDrop := hardenedActive && runInitGeteuid() == 0
+	enforcePrivilegeDrop := substratePrivilegeDrop || hardenedDockerDrop
+	opts.RequirePrivilegeDrop = enforcePrivilegeDrop
 
 	// Set up scion user UID/GID to match host user
-	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
+	targetUID, targetGID, rootless := runSetupHostUser(enforcePrivilegeDrop)
 	euid, egid := runInitGeteuid(), runInitGetegid()
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
 
@@ -581,7 +582,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// container mode when PID 1 is root). No secrets in this error:
 	// setupHostUser's own preceding log lines carry the specific reason
 	// (missing capability, unmapped UID, etc.).
-	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop); err != nil {
+	if err := requirePrivilegeDropOrFail(targetUID, targetGID, enforcePrivilegeDrop); err != nil {
 		log.Error("%v", err)
 		// Report the failure the same way the git-clone failure path below
 		// does (local agent-info state to PhaseError, plus a best-effort
@@ -969,9 +970,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// sync. Still runs before any ReadTokenFile/ChownTokenFile call in the
 	// rest of RunInit — see EnforceTokenFileOwnerChecks's own doc comment
 	// for why every other caller leaves this at its default.
-	lifecycleManager, enforceTokenOwnerChecks := runNewLifecycleManager(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop)
+	lifecycleManager, enforceTokenOwnerChecks := runNewLifecycleManager(agentHome, targetUID, targetGID, enforcePrivilegeDrop)
 	if lifecycleManager != nil {
 		lifecycleManager.Withheld = initEnvPolicy.Withheld
+	}
+	if hardenedDockerDrop && !substratePrivilegeDrop {
+		// Token-file owner checks are Substrate-specific (see
+		// hub.EnforceTokenFileOwnerChecks); hardened Docker stages/mounts
+		// tokens under standard Docker ownership and must keep them off.
+		enforceTokenOwnerChecks = false
 	}
 	runEnforceTokenFileOwnerChecks(enforceTokenOwnerChecks)
 
@@ -1030,7 +1037,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// Detect whether a project pre-start hook was staged by the broker.
 	// The presence of this file means the operator explicitly configured a hook
 	// and startup should be aborted if it fails (abort-on-failure policy).
-	projectHookPath := resolveProjectHookPath(agentHome, opts.RequirePrivilegeDrop)
+	// Only Substrate redirects broker-staged hooks into hooks.EnforcedHooksDir;
+	// hardened Docker stages 30-project-custom under $HOME/.scion/hooks/pre-start.d.
+	projectHookPath := resolveProjectHookPath(agentHome, substratePrivilegeDrop)
 	_, projectHookStatErr := os.Stat(projectHookPath)
 	projectHookStaged := projectHookStatErr == nil
 

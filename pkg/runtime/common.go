@@ -987,8 +987,19 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	// N1-5: branch on workspace backend — NFS needs a stable, node-independent
 	// UID/GID (default 1000:1000) so files written by agents on different nodes
 	// have consistent ownership on the shared filesystem. The local backend
-	// continues to use the broker's host UID/GID (today's behavior, unchanged).
+	// continues to use the broker's host UID/GID (today's behavior, unchanged),
+	// except in hardened Docker mode where UID/GID 0 (e.g. root-executed
+	// broker/CLI) would cause sciontool init's fail-closed privilege drop to
+	// abort startup; substitute the default non-zero workload ID (1000).
 	uid, gid := AdvertisedHostOwnerIDs(config.WorkspaceBackendName, config.NFSUID, config.NFSGID)
+	if config.RuntimeName == "docker" && config.Hardened {
+		if uid <= 0 {
+			uid = provision.DefaultOwnerID(0)
+		}
+		if gid <= 0 {
+			gid = provision.DefaultOwnerID(0)
+		}
+	}
 	addEnv("SCION_HOST_UID", fmt.Sprintf("%d", uid))
 	addEnv("SCION_HOST_GID", fmt.Sprintf("%d", gid))
 
@@ -3339,6 +3350,13 @@ func ExitCodeFromContainerStatus(status string) (int, bool) {
 	return code, true
 }
 
+// hostOwnerIDsFn returns the current process's UID/GID for
+// AdvertisedHostOwnerIDs. Overridden only in unit tests to simulate
+// root-executed or non-Unix host processes.
+var hostOwnerIDsFn = func() (int, int) {
+	return os.Getuid(), os.Getgid()
+}
+
 // AdvertisedHostOwnerIDs returns the uid and gid the runtime advertises
 // to an agent container as SCION_HOST_UID and SCION_HOST_GID, which
 // sciontool init realigns the container's scion user (and so the harness)
@@ -3350,7 +3368,7 @@ func AdvertisedHostOwnerIDs(workspaceBackendName string, nfsUID, nfsGID int) (in
 	if workspaceBackendName == "nfs" {
 		return nfsOwnerIDs(nfsUID, nfsGID)
 	}
-	return os.Getuid(), os.Getgid()
+	return hostOwnerIDsFn()
 }
 
 // nfsOwnerIDs returns the stable uid and gid for an NFS workspace: each
