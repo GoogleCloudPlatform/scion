@@ -107,7 +107,7 @@ export class ScionPageVoice extends LitElement {
   private announcement = '';
 
   /** Utterances already announced; seeded on mount so restored answers stay silent. */
-  private announcedAnswers = new Set<string>();
+  private announcedAnswers = new Map<string, string>();
   private announcedChecking = new Set<string>();
   private firstSnapshot = true;
 
@@ -583,7 +583,7 @@ export class ScionPageVoice extends LitElement {
       const id = item.answer.utteranceId;
       const msg = item.answer.message;
       if (this.firstSnapshot) {
-        if (msg.state !== 'checking') this.announcedAnswers.add(id);
+        if (msg.state !== 'checking') this.announcedAnswers.set(id, msg.state);
         else this.announcedChecking.add(id);
         continue;
       }
@@ -594,10 +594,17 @@ export class ScionPageVoice extends LitElement {
         }
         continue;
       }
-      if (this.announcedAnswers.has(id)) continue;
+      if (this.announcedAnswers.has(id)) {
+        // Access withdrawn after an announcement: replace the stale text.
+        if (msg.state === 'access_changed' && this.announcedAnswers.get(id) !== 'access_changed') {
+          this.announcedAnswers.set(id, 'access_changed');
+          this.announcement = this.stateCopy(msg);
+        }
+        continue;
+      }
       const caption = this.answerCaptionText(item.captions, msg);
       if (caption === null && msg.state !== 'access_changed') continue;
-      this.announcedAnswers.add(id);
+      this.announcedAnswers.set(id, msg.state);
       const sources = (msg.sources ?? []).map((src) => this.sourceSummary(src)).filter(Boolean);
       const parts = [
         caption ? `Answer: ${caption}.` : '',
