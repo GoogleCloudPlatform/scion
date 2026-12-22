@@ -441,3 +441,97 @@ func TestReadRecall_AuthorizationMatchesInteractions(t *testing.T) {
 	assert.True(t, httpVisible["designer"])
 	assert.False(t, httpVisible["revoked"] || httpVisible["foreign"] || httpVisible["deleted"])
 }
+
+// failingRecallStore fails the recall reads on demand.
+type failingRecallStore struct {
+	store.Store
+	failList, failGetMessage bool
+}
+
+func (f *failingRecallStore) ListDelegateRepliesForRecall(ctx context.Context, d, s string, since time.Time, n int) ([]store.DelegatePendingReply, error) {
+	if f.failList {
+		return nil, assert.AnError
+	}
+	return f.Store.ListDelegateRepliesForRecall(ctx, d, s, since, n)
+}
+
+func (f *failingRecallStore) GetMessage(ctx context.Context, id string) (*store.Message, error) {
+	if f.failGetMessage {
+		return nil, assert.AnError
+	}
+	return f.Store.GetMessage(ctx, id)
+}
+
+func TestReadRecall_StoreFailureIsAnErrorNotAnEmptyResult(t *testing.T) {
+	e := newRecallEnv(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	e.reply(replySeed{conv: uuid.NewString(), agent: e.designer, body: "ready by three", at: now.Add(-time.Hour)})
+
+	// Permitted case first: the same query returns the fact.
+	got, err := e.read(replies("designer"))
+	require.NoError(t, err)
+	require.Len(t, got.Facts, 1)
+
+	fs := &failingRecallStore{Store: e.st}
+	e.deps.st = fs
+
+	fs.failList = true
+	_, err = e.read(replies("designer"))
+	require.Error(t, err, "list failure must not read as verified empty")
+	_, err = e.read(recall.FactRequest{Kind: recall.KindReplies, Limit: 3})
+	require.Error(t, err, "candidate list failure must not read as an empty needs_target")
+
+	fs.failList, fs.failGetMessage = false, true
+	_, err = e.read(replies("designer"))
+	require.Error(t, err, "message read failure must not read as verified empty")
+
+	fs.failGetMessage = false
+	got, err = e.read(replies("designer"))
+	require.NoError(t, err)
+	require.Len(t, got.Facts, 1)
+}
+
+func TestReadRecall_RowWithoutProjectOrConversationEvidenceIsHidden(t *testing.T) {
+	e := newRecallEnv(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	conv := uuid.NewString()
+	e.reply(replySeed{conv: conv, agent: e.designer, body: "good one", at: now.Add(-time.Hour)})
+	got, err := e.read(replies("designer"))
+	require.NoError(t, err)
+	require.Len(t, got.Facts, 1)
+
+	// Message rows lacking evidence: empty project, empty conversation.
+	for name, mutate := range map[string]func(*store.Message){
+		"empty project":      func(m *store.Message) { m.ProjectID = "" },
+		"empty conversation": func(m *store.Message) { m.ConversationID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := e.reply(replySeed{conv: conv, agent: e.designer, body: "hidden " + name, at: now.Add(-30 * time.Minute)})
+			// reply() persists a complete message; rewrite it through a store
+			// wrapper that returns the degraded row.
+			e.deps.st = &mutatingMessageStore{Store: e.st, id: rep.MessageID, mutate: mutate}
+			defer func() { e.deps.st = e.st }()
+			got, err := e.read(replies("designer"))
+			require.NoError(t, err)
+			for _, f := range got.Facts {
+				assert.NotContains(t, f.QuotedText, "hidden "+name)
+			}
+		})
+	}
+}
+
+type mutatingMessageStore struct {
+	store.Store
+	id     string
+	mutate func(*store.Message)
+}
+
+func (m *mutatingMessageStore) GetMessage(ctx context.Context, id string) (*store.Message, error) {
+	msg, err := m.Store.GetMessage(ctx, id)
+	if err == nil && id == m.id {
+		c := *msg
+		m.mutate(&c)
+		return &c, nil
+	}
+	return msg, err
+}
