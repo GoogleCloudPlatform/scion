@@ -17,7 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultAudioFormat, type DraftUpdateMessage } from '../../client/voice-protocol.js';
 import type { VoiceAudioEngine } from '../../client/voice-audio.js';
-import { VoiceController } from '../../client/voice-controller.js';
+import { VoiceController, PENDING_ACTION_TIMEOUT_MS } from '../../client/voice-controller.js';
 import type { VoiceDraftRecord } from '../../client/voice-feed.js';
 import { resetVoiceEventsStateForTests } from '../../client/voice-events.js';
 import './voice-draft-card.js';
@@ -293,6 +293,72 @@ describe('<scion-voice-blank-composer>', () => {
       },
     ]);
   });
+
+  it('blocks multibyte messages exceeding 4096 UTF-8 bytes and allows Cancel while submitting', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: [
+                {
+                  id: '11111111-1111-1111-1111-111111111111',
+                  name: 'Build',
+                  projectName: 'Atlas',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        )
+      )
+    );
+
+    const submitSpy = vi.fn(() => new Promise<never>(() => {}));
+    const el = document.createElement('scion-voice-blank-composer') as ScionVoiceBlankComposer;
+    el.submitMessage = submitSpy;
+    document.body.appendChild(el);
+    mounted.push(el);
+    let canceled = 0;
+    el.addEventListener('voice-composer-cancel', () => {
+      canceled++;
+    });
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length).toBe(2);
+    });
+
+    const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-composer-recipient]')!;
+    const textarea = el.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
+    const sendBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-send]')!;
+    const cancelBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-cancel]')!;
+
+    select.value = '11111111-1111-1111-1111-111111111111';
+    select.dispatchEvent(new Event('change'));
+
+    // 1366 CJK chars = 4098 UTF-8 bytes -> blocked with explicit error, zero submission
+    textarea.value = '漢'.repeat(1366);
+    textarea.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(sendBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(el.shadowRoot!.querySelector('[data-composer-length-error]')?.textContent).toContain(
+      '4096-byte limit'
+    );
+    sendBtn.click();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Shorten to valid message, start sending, then Cancel while in-flight
+    textarea.value = 'Short message';
+    textarea.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    sendBtn.click();
+    await el.updateComplete;
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(cancelBtn.getAttribute('aria-disabled')).toBeNull();
+    cancelBtn.click();
+    expect(canceled).toBe(1);
+  });
 });
 
 describe('VoiceController draft lifecycle, reconnect, and reversed-receipt correlation', () => {
@@ -557,5 +623,210 @@ describe('VoiceController draft lifecycle, reconnect, and reversed-receipt corre
       cancellations: 0,
       dispatches: 1,
     });
+  });
+
+  it('rejects mismatched request_id, ignores replayed receipts, handles late post-cancel receipt, and supports check_status + rate-limit copy', async () => {
+    const { ctrl, sockets } = makeController({ draft: true });
+    await ctrl.connect();
+
+    // 1. Right action_id + wrong request_id must NOT settle
+    sockets[0].receive(
+      serverDraft({ draft_id: 'dr_req_guard', request_id: 'req_expected', token: 'tok_rg' })
+    );
+    const sendAct = ctrl.sendDraft('dr_req_guard')!;
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_wrong',
+      action_id: sendAct,
+      outcome: 'accepted',
+      message_id: 'msg_wrong_req',
+    });
+    expect(ctrl.getState().drafts[0].state).toBe('sending');
+    expect(ctrl.getActionCounters().dispatches).toBe(0);
+
+    // Matching request_id + action_id settles; replayed receipt does NOT double-count
+    const goodReceipt = {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_expected',
+      action_id: sendAct,
+      outcome: 'accepted',
+      message_id: 'msg_ok_req',
+    };
+    sockets[0].receive(goodReceipt);
+    sockets[0].receive(goodReceipt);
+    expect(ctrl.getState().drafts[0].state).toBe('accepted');
+    expect(ctrl.getActionCounters().dispatches).toBe(1);
+
+    // 2. Replayed compose receipt must NOT double-count userComposedSends
+    const composePromise = ctrl.submitComposedMessage({
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body: 'Hello once',
+      recipientLabel: 'Build',
+    });
+    const composeFrame = sockets[0].sent
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find((m) => m.type === 'draft.action' && m.action === 'compose')!;
+    const composeReceipt = {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_comp_replay',
+      action_id: composeFrame.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_comp_replay',
+    };
+    sockets[0].receive(composeReceipt);
+    sockets[0].receive(composeReceipt);
+    await composePromise;
+    expect(ctrl.getActionCounters().userComposedSends).toBe(1);
+
+    // 3. Send receipt arriving after terminal cancel does not flip canceled back to accepted
+    sockets[0].receive(
+      serverDraft({ draft_id: 'dr_late', request_id: 'req_late', token: 'tok_late' })
+    );
+    const lateSendAct = ctrl.sendDraft('dr_late')!;
+    sockets[0].receive(
+      serverDraft({
+        draft_id: 'dr_late',
+        request_id: 'req_late',
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'user',
+        actions: [],
+      })
+    );
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_late',
+      action_id: lateSendAct,
+      outcome: 'accepted',
+      message_id: 'msg_late',
+    });
+    expect(ctrl.getState().drafts.find((d) => d.draftId === 'dr_late')?.state).toBe('canceled');
+
+    // 4. Cancel-then-Send: Send is refused while Cancel is pending
+    sockets[0].receive(
+      serverDraft({ draft_id: 'dr_cts', request_id: 'req_cts', token: 'tok_cts' })
+    );
+    expect(ctrl.cancelDraft('dr_cts')).toBeTruthy();
+    expect(ctrl.sendDraft('dr_cts')).toBeNull();
+
+    // 5. check_status accepted receipt settles delivery_unconfirmed -> accepted, and delegate rate-limit text maps to rate_limited
+    sockets[0].receive(
+      serverDraft({
+        draft_id: 'dr_chk',
+        request_id: 'req_chk',
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+      })
+    );
+    const chkAct = ctrl.checkDraftStatus('dr_chk')!;
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_chk',
+      action_id: chkAct,
+      outcome: 'accepted',
+      message_id: 'msg_chk_ok',
+    });
+    expect(ctrl.getState().drafts.find((d) => d.draftId === 'dr_chk')?.state).toBe('accepted');
+
+    const rlPromise = ctrl.submitComposedMessage({
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body: 'Rate limited',
+      recipientLabel: 'Build',
+    });
+    const rlFrame = sockets[0].sent
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .filter((m) => m.type === 'draft.action' && m.action === 'compose')
+      .pop()!;
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_rl',
+      action_id: rlFrame.action_id,
+      outcome: 'denied',
+      reason: 'delegate send rate limited',
+    });
+    expect(await rlPromise).toEqual({ ok: false, code: 'rate_limited' });
+  });
+
+  it('settles compose rejection via draft.update.last_action and bounds unanswered compose/draft actions via fake timers', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctrl, sockets } = makeController({ draft: true });
+      const connectP = ctrl.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await connectP;
+
+      // 1. Compose rejected via draft.update.last_action resolves immediately
+      const rejP = ctrl.submitComposedMessage({
+        agentId: '11111111-1111-1111-1111-111111111111',
+        body: 'Rejected compose',
+        recipientLabel: 'Build',
+      });
+      const rejFrame = sockets[0].sent
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .find((m) => m.type === 'draft.action' && m.action === 'compose')!;
+      sockets[0].receive(
+        serverDraft({
+          draft_id: 'dr_rej_c',
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          last_action: {
+            action_id: rejFrame.action_id as string,
+            outcome: 'rejected',
+            code: 'invalid_body',
+          },
+        })
+      );
+      expect(await rejP).toEqual({ ok: false, code: 'unavailable' });
+
+      // 2. Unanswered compose times out to delivery_unconfirmed with zero extra frames
+      const sentBeforeTimeout = sockets[0].sent.length;
+      const timeoutComposeP = ctrl.submitComposedMessage({
+        agentId: '11111111-1111-1111-1111-111111111111',
+        body: 'Unanswered compose',
+        recipientLabel: 'Build',
+      });
+      expect(sockets[0].sent.length).toBe(sentBeforeTimeout + 1);
+      await vi.advanceTimersByTimeAsync(PENDING_ACTION_TIMEOUT_MS);
+      expect(await timeoutComposeP).toEqual({ ok: false, code: 'delivery_unconfirmed' });
+      expect(sockets[0].sent.length).toBe(sentBeforeTimeout + 1);
+
+      // 3. Unanswered draft send times out to delivery_unconfirmed; unanswered edit clears pending
+      sockets[0].receive(
+        serverDraft({ draft_id: 'dr_to_send', request_id: 'req_to_send', token: 'tok_ts' })
+      );
+      ctrl.sendDraft('dr_to_send');
+      await vi.advanceTimersByTimeAsync(PENDING_ACTION_TIMEOUT_MS);
+      expect(ctrl.getState().drafts.find((d) => d.draftId === 'dr_to_send')?.state).toBe(
+        'delivery_unconfirmed'
+      );
+
+      sockets[0].receive(
+        serverDraft({ draft_id: 'dr_to_edit', request_id: 'req_to_edit', token: 'tok_te' })
+      );
+      ctrl.editDraft('dr_to_edit', 'Edited text');
+      await vi.advanceTimersByTimeAsync(PENDING_ACTION_TIMEOUT_MS);
+      const editedDraft = ctrl.getState().drafts.find((d) => d.draftId === 'dr_to_edit')!;
+      expect(Object.keys(editedDraft.pendingActions)).toHaveLength(0);
+      expect(editedDraft.inlineRejection).toContain('No response received');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -40,7 +40,15 @@ export const MAX_ID_LENGTH = 128;
 export const MAX_REASON_LENGTH = 512;
 export const MAX_HELLO_CAPABILITIES = 8;
 export const MAX_CAPABILITY_LENGTH = 32;
-export const MAX_DRAFT_BODY_LENGTH = 4000;
+/** Matches the Hub wire contract maximum body size in UTF-8 bytes. */
+export const MAX_DRAFT_BODY_BYTES = 4096;
+
+const utf8Encoder = new TextEncoder();
+
+/** Returns the UTF-8 byte length of a string (matching Hub byte-limit validation). */
+export function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
 
 export const DEFAULT_CREDIT_WINDOW_FRAMES = 12;
 export const MIN_CREDIT_WINDOW_FRAMES = 1;
@@ -989,6 +997,11 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         if (!trimmed) {
           throw new Error('draft.action compose requires non-empty body');
         }
+        if (utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES) {
+          throw new Error(
+            `draft.action compose body exceeds max ${MAX_DRAFT_BODY_BYTES} UTF-8 bytes`
+          );
+        }
         const out: DraftActionMessage = {
           v: VOICE_PROTOCOL_VERSION,
           type: 'draft.action',
@@ -996,27 +1009,23 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
           action_id: trimId(msg.action_id),
           action: 'compose',
           agent_id: trimId(agentId),
-          body: trimmed.slice(0, MAX_DRAFT_BODY_LENGTH),
+          body: trimmed,
         };
         if (msg.draft_id) out.draft_id = trimId(msg.draft_id);
-        if (
-          typeof msg.revision === 'number' &&
-          Number.isInteger(msg.revision) &&
-          msg.revision >= 1
-        ) {
-          out.revision = msg.revision;
-        }
-        if (msg.token) out.token = trimId(msg.token);
         return JSON.stringify(out);
       }
       if (
         !msg.draft_id ||
         typeof msg.revision !== 'number' ||
         !Number.isInteger(msg.revision) ||
-        msg.revision < 1 ||
-        !msg.token
+        msg.revision < 1
       ) {
         throw new Error('Invalid draft.action parameters');
+      }
+      const requiresToken =
+        msg.action === 'send' || msg.action === 'edit' || msg.action === 'cancel';
+      if (requiresToken && !msg.token) {
+        throw new Error(`draft.action ${msg.action} requires non-empty token`);
       }
       const out: DraftActionMessage = {
         v: VOICE_PROTOCOL_VERSION,
@@ -1024,7 +1033,7 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         epoch: msg.epoch,
         draft_id: trimId(msg.draft_id),
         revision: msg.revision,
-        token: trimId(msg.token),
+        ...(msg.token ? { token: trimId(msg.token) } : {}),
         action_id: trimId(msg.action_id),
         action: msg.action,
       };
@@ -1033,7 +1042,10 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         if (!trimmed) {
           throw new Error('draft.action edit requires non-empty body');
         }
-        out.body = trimmed.slice(0, MAX_DRAFT_BODY_LENGTH);
+        if (utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES) {
+          throw new Error(`draft.action edit body exceeds max ${MAX_DRAFT_BODY_BYTES} UTF-8 bytes`);
+        }
+        out.body = trimmed;
       }
       return JSON.stringify(out);
     }
@@ -1204,6 +1216,7 @@ export function decodeServerMessage(
     }
     case 'draft.update': {
       const m = obj as unknown as DraftUpdateMessage;
+      const strOrUndef = (v: unknown): boolean => v === undefined || typeof v === 'string';
       if (
         typeof m.draft_id !== 'string' ||
         !m.draft_id ||
@@ -1215,15 +1228,22 @@ export function decodeServerMessage(
         m.seq < 1 ||
         typeof m.state !== 'string' ||
         !VALID_DRAFT_STATES.has(m.state) ||
-        typeof m.recipient_label !== 'string' ||
-        typeof m.project_label !== 'string' ||
-        typeof m.body !== 'string' ||
-        typeof m.token !== 'string' ||
-        typeof m.request_id !== 'string' ||
-        !Array.isArray(m.actions) ||
-        !m.actions.every((a) => typeof a === 'string' && VALID_DRAFT_ACTIONS.has(a))
+        !strOrUndef(m.recipient_label) ||
+        !strOrUndef(m.project_label) ||
+        !strOrUndef(m.body) ||
+        !strOrUndef(m.token) ||
+        !strOrUndef(m.request_id) ||
+        !strOrUndef(m.reason_category) ||
+        !strOrUndef(m.expires_at) ||
+        !strOrUndef(m.message_id) ||
+        (m.actions !== undefined &&
+          (!Array.isArray(m.actions) ||
+            !m.actions.every((a) => typeof a === 'string' && VALID_DRAFT_ACTIONS.has(a))))
       ) {
         throw new Error('draft.update missing or invalid required fields');
+      }
+      if (m.state === 'draft' && (!m.token || !m.recipient_label || !m.body)) {
+        throw new Error('draft.update in draft state requires recipient_label, body, and token');
       }
       if (m.failure_code !== undefined && !VALID_DRAFT_FAILURE_CODES.has(m.failure_code)) {
         throw new Error(`draft.update invalid failure_code: ${String(m.failure_code)}`);
@@ -1236,12 +1256,21 @@ export function decodeServerMessage(
           !m.last_action ||
           typeof m.last_action !== 'object' ||
           typeof m.last_action.action_id !== 'string' ||
-          (m.last_action.outcome !== 'ok' && m.last_action.outcome !== 'rejected')
+          (m.last_action.outcome !== 'ok' && m.last_action.outcome !== 'rejected') ||
+          !strOrUndef(m.last_action.code)
         ) {
           throw new Error('draft.update invalid last_action');
         }
       }
-      return m;
+      return {
+        ...m,
+        recipient_label: m.recipient_label ?? '',
+        project_label: m.project_label ?? '',
+        body: m.body ?? '',
+        token: m.token ?? '',
+        request_id: m.request_id ?? '',
+        actions: m.actions ?? [],
+      };
     }
     case 'tool.result': {
       const m = obj as unknown as ToolResultMessage;

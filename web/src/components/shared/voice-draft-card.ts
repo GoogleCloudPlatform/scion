@@ -26,6 +26,7 @@
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { VoiceDraftRecord } from '../../client/voice-feed.js';
+import { MAX_DRAFT_BODY_BYTES, utf8ByteLength } from '../../client/voice-protocol.js';
 
 const SLOW_SEND_MS = 10_000;
 
@@ -528,7 +529,14 @@ export class ScionVoiceDraftCard extends LitElement {
 
   private readonly handleSaveEdit = (): void => {
     const trimmed = this.editBody.trim();
-    if (!trimmed || this.draft.state !== 'draft' || this.hasAnyPending(this.draft)) return;
+    if (
+      !trimmed ||
+      utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES ||
+      this.draft.state !== 'draft' ||
+      this.hasAnyPending(this.draft)
+    ) {
+      return;
+    }
     this.awaitingEditSaveFocus = true;
     this.emitAction('voice-draft-edit', trimmed);
   };
@@ -628,40 +636,57 @@ export class ScionVoiceDraftCard extends LitElement {
               </div>
 
               ${this.editing && draft.state === 'draft'
-                ? html`
-                    <div class="edit-field">
-                      <label class="edit-label" for=${`draft-body-${draft.draftId}`}>Message</label>
-                      <textarea
-                        id=${`draft-body-${draft.draftId}`}
-                        class="edit-textarea"
-                        data-draft-edit-input
-                        .value=${this.editBody}
-                        @input=${(e: Event): void => {
-                          this.editBody = (e.target as HTMLTextAreaElement).value;
-                        }}
-                        @keydown=${this.handleEditKeyDown}
-                      ></textarea>
-                    </div>
-                    <div class="draft-actions">
-                      <button
-                        type="button"
-                        class="action-btn action-btn-primary"
-                        data-draft-save-edit
-                        aria-disabled=${!this.editBody.trim() || actionsDisabled ? 'true' : nothing}
-                        @click=${this.handleSaveEdit}
-                      >
-                        Save changes
-                      </button>
-                      <button
-                        type="button"
-                        class="action-btn"
-                        data-draft-discard-edit
-                        @click=${this.handleDiscardEdit}
-                      >
-                        Discard changes
-                      </button>
-                    </div>
-                  `
+                ? (() => {
+                    const editBytes = utf8ByteLength(this.editBody.trim());
+                    const editTooLong = editBytes > MAX_DRAFT_BODY_BYTES;
+                    return html`
+                      <div class="edit-field">
+                        <label class="edit-label" for=${`draft-body-${draft.draftId}`}
+                          >Message</label
+                        >
+                        <textarea
+                          id=${`draft-body-${draft.draftId}`}
+                          class="edit-textarea"
+                          data-draft-edit-input
+                          .value=${this.editBody}
+                          @input=${(e: Event): void => {
+                            this.editBody = (e.target as HTMLTextAreaElement).value;
+                          }}
+                          @keydown=${this.handleEditKeyDown}
+                        ></textarea>
+                        <p class="draft-helper" data-draft-edit-byte-count>
+                          ${editBytes} / ${MAX_DRAFT_BODY_BYTES} bytes
+                        </p>
+                        ${editTooLong
+                          ? html`<p class="draft-rejection" role="alert" data-draft-edit-too-long>
+                              Message exceeds the ${MAX_DRAFT_BODY_BYTES}-byte limit (${editBytes} /
+                              ${MAX_DRAFT_BODY_BYTES} bytes). Shorten the message before saving.
+                            </p>`
+                          : nothing}
+                      </div>
+                      <div class="draft-actions">
+                        <button
+                          type="button"
+                          class="action-btn action-btn-primary"
+                          data-draft-save-edit
+                          aria-disabled=${!this.editBody.trim() || editTooLong || actionsDisabled
+                            ? 'true'
+                            : nothing}
+                          @click=${this.handleSaveEdit}
+                        >
+                          Save changes
+                        </button>
+                        <button
+                          type="button"
+                          class="action-btn"
+                          data-draft-discard-edit
+                          @click=${this.handleDiscardEdit}
+                        >
+                          Discard changes
+                        </button>
+                      </div>
+                    `;
+                  })()
                 : html`
                     <p class="draft-body" data-draft-body>
                       <span class="draft-field-label">Message:</span> ${draft.body}

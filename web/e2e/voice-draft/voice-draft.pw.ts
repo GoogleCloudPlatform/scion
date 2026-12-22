@@ -671,6 +671,20 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
       page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
     ).toContainText('Sending…');
 
+    // Right action_id with wrong request_id must NOT settle dr_a
+    await emitServerMsg(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_wrong_for_a',
+      action_id: actA,
+      outcome: 'accepted',
+      message_id: 'msg_wrong_req',
+    });
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_a"] [data-draft-heading]')
+    ).toContainText('Sending…');
+
     // Receipt for B arrives first -> only B settles
     await emitServerMsg(page, {
       v: 1,
@@ -836,7 +850,12 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     await setupVoiceMockHub(page, { draftGranted: false });
     await openVoiceAndConnect(page);
 
-    await expect(page.locator('scion-page-voice [data-draft-unsupported-notice]')).toBeVisible();
+    const unsupportedNotice = page.locator('scion-page-voice [data-draft-unsupported-notice]');
+    await expect(unsupportedNotice).toBeVisible();
+    await expect(unsupportedNotice).toContainText(
+      "Voice can't send messages from this session. Nothing is sent. Reload the page to update Voice."
+    );
+    await expect(page.locator('scion-page-voice [data-voice-compose-btn]')).toBeDisabled();
 
     // Hub sends existing caption.update no-send guidance
     await emitServerMsg(page, {

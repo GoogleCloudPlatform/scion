@@ -1796,6 +1796,9 @@ export class ScionPageVoice extends LitElement {
   }
 
   private readonly handleOpenComposer = (): void => {
+    if (this.voiceState.connectionState === 'connected' && !this.voiceState.draftGranted) {
+      return;
+    }
     this.openBlankComposer('');
   };
 
@@ -2314,6 +2317,7 @@ export class ScionPageVoice extends LitElement {
               type="button"
               class="secondary-button"
               data-voice-compose-btn
+              ?disabled=${connectionState === 'connected' && !this.voiceState.draftGranted}
               aria-expanded=${this.composerOpen ? 'true' : 'false'}
               @click=${this.handleOpenComposer}
             >
@@ -2329,8 +2333,8 @@ export class ScionPageVoice extends LitElement {
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">
-                  Draft confirmations are not enabled on this server session. Use Compose message to
-                  send directly.
+                  Voice can't send messages from this session. Nothing is sent. Reload the page to
+                  update Voice.
                 </p>
               `
             : nothing}

@@ -873,13 +873,8 @@ describe('voice-protocol JSON control envelopes', () => {
         revision: 1,
         seq: 1,
         state: 'composer',
-        recipient_label: '',
-        project_label: '',
-        body: '',
         reason_category: 'evidence_unavailable',
         actions: ['compose', 'dismiss'],
-        token: 'tok_offer_1',
-        request_id: 'req_offer_1',
       }),
       { draftGranted: true }
     );
@@ -889,6 +884,86 @@ describe('voice-protocol JSON control envelopes', () => {
       recipient_label: '',
       project_label: '',
       body: '',
+      token: '',
     });
+
+    const sendingWithoutToken = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'The test passed',
+        request_id: 'req_1',
+      }),
+      { draftGranted: true }
+    );
+    expect(sendingWithoutToken).toMatchObject({
+      type: 'draft.update',
+      state: 'sending',
+      token: '',
+      actions: [],
+    });
+
+    const dismissWithoutToken = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_offer_1',
+        revision: 1,
+        action_id: 'act_dismiss_1',
+        action: 'dismiss',
+      })
+    );
+    expect(dismissWithoutToken).not.toHaveProperty('token');
+
+    // UTF-8 byte cap: 4096 bytes exact succeeds verbatim; >4096 bytes (ASCII or CJK) throws instead of truncating
+    const exactAscii = 'a'.repeat(4096);
+    expect(
+      JSON.parse(
+        encodeClientMessage({
+          v: 1,
+          type: 'draft.action',
+          epoch: 1,
+          action_id: 'act_ok_4096',
+          action: 'compose',
+          agent_id: '11111111-1111-1111-1111-111111111111',
+          body: exactAscii,
+        })
+      ).body
+    ).toBe(exactAscii);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_over_ascii',
+        action: 'compose',
+        agent_id: '11111111-1111-1111-1111-111111111111',
+        body: 'a'.repeat(4097),
+      })
+    ).toThrow(/4096 UTF-8 bytes/);
+
+    // 1366 CJK characters = 4098 UTF-8 bytes (exceeds 4096 bytes even though length < 4000)
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_over_cjk',
+        action: 'edit',
+        body: '漢'.repeat(1366),
+      })
+    ).toThrow(/4096 UTF-8 bytes/);
   });
 });

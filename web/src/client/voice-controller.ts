@@ -72,27 +72,29 @@ import {
   type VoiceCloseInfo,
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
-import type {
-  AnswerSourceMessage,
-  AudioFrame,
-  CaptionUpdateMessage,
-  CompletedReplyView,
-  DraftUpdateMessage,
-  InputDisposition,
-  InputEndReason,
-  InputTrigger,
-  ListInteractionsResponse,
-  OfferKind,
-  PendingReplyParentView,
-  PendingReplyView,
-  PlaybackCursor,
-  PlaybackEndMessage,
-  PlaybackStartMessage,
-  RecapStatus,
-  ReplyCardMessage,
-  ServerVoiceMessage,
-  ToolResultMessage,
-  VoiceSessionCapability,
+import {
+  MAX_DRAFT_BODY_BYTES,
+  utf8ByteLength,
+  type AnswerSourceMessage,
+  type AudioFrame,
+  type CaptionUpdateMessage,
+  type CompletedReplyView,
+  type DraftUpdateMessage,
+  type InputDisposition,
+  type InputEndReason,
+  type InputTrigger,
+  type ListInteractionsResponse,
+  type OfferKind,
+  type PendingReplyParentView,
+  type PendingReplyView,
+  type PlaybackCursor,
+  type PlaybackEndMessage,
+  type PlaybackStartMessage,
+  type RecapStatus,
+  type ReplyCardMessage,
+  type ServerVoiceMessage,
+  type ToolResultMessage,
+  type VoiceSessionCapability,
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
@@ -140,7 +142,8 @@ export type ComposedSendFailureCode =
   | 'unavailable'
   | 'rate_limited'
   | 'delivery_unconfirmed'
-  | 'unsupported';
+  | 'unsupported'
+  | 'too_long';
 
 export type ComposedSendResult =
   | { readonly ok: true; readonly requestId: string; readonly messageId: string }
@@ -152,8 +155,12 @@ interface PendingComposeAction {
   readonly recipientLabel: string;
   readonly projectLabel?: string;
   readonly offerDraftId?: string;
+  readonly timer: ReturnType<typeof setTimeout>;
   readonly resolve: (result: ComposedSendResult) => void;
 }
+
+/** Bounded wait before an unanswered draft/compose action settles cleanly with an escape path. */
+export const PENDING_ACTION_TIMEOUT_MS = 30_000;
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -333,6 +340,12 @@ const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
 const IDLE_TIMEOUT_RECONNECT_TEXT =
   'Voice session timed out while idle. Select the microphone to reconnect.';
 
+function isRateLimitReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const norm = reason.toLowerCase();
+  return norm === 'rate_limited' || norm.includes('rate limit');
+}
+
 function formatDraftRejectionReason(code: string | undefined): string {
   switch (code) {
     case 'already_sending':
@@ -433,6 +446,7 @@ export class VoiceController {
   private userComposedSendsCount = 0;
   private settledActionIds = new Map<string, { outcome: string; code?: string }>();
   private pendingComposeActions = new Map<string, PendingComposeAction>();
+  private pendingDraftActionTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
   private captureToken = 0;
@@ -2297,6 +2311,56 @@ export class VoiceController {
     return entries.some((a) => a.action === kind);
   }
 
+  private clearDraftActionTimer(actionId: string): void {
+    const timer = this.pendingDraftActionTimers.get(actionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.pendingDraftActionTimers.delete(actionId);
+    }
+  }
+
+  private clearAllDraftActionTimers(): void {
+    for (const timer of this.pendingDraftActionTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingDraftActionTimers.clear();
+  }
+
+  private armDraftActionTimer(
+    draftId: string,
+    actionId: string,
+    action: VoicePendingDraftAction['action']
+  ): void {
+    this.clearDraftActionTimer(actionId);
+    const timer = setTimeout(() => {
+      this.pendingDraftActionTimers.delete(actionId);
+      const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+      if (idx < 0) return;
+      const draft = this.drafts[idx];
+      if (!Object.prototype.hasOwnProperty.call(draft.pendingActions, actionId)) return;
+      const remaining: Record<string, VoicePendingDraftAction> = { ...draft.pendingActions };
+      delete remaining[actionId];
+      const next = [...this.drafts];
+      if (action === 'send' && draft.state === 'sending') {
+        next[idx] = {
+          ...draft,
+          state: 'delivery_unconfirmed',
+          actions: ['check_status', 'dismiss'],
+          pendingActions: remaining,
+        };
+      } else {
+        next[idx] = {
+          ...draft,
+          pendingActions: remaining,
+          inlineRejection: 'No response received. You can try again.',
+        };
+      }
+      this.drafts = next;
+      this.notify();
+    }, PENDING_ACTION_TIMEOUT_MS);
+    this.pendingDraftActionTimers.set(actionId, timer);
+  }
+
   /** Sends a draft.action("send") at most once per active draft revision. */
   sendDraft(draftId: string): string | null {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
@@ -2334,6 +2398,7 @@ export class VoiceController {
       inlineRejection: undefined,
     };
     this.drafts = next;
+    this.armDraftActionTimer(draft.draftId, actionId, 'send');
     this.notify();
     return actionId;
   }
@@ -2341,7 +2406,7 @@ export class VoiceController {
   /** Submits an edited message body for an active draft, creating a new server revision. */
   editDraft(draftId: string, body: string): string | null {
     const trimmed = body.trim();
-    if (!trimmed) return null;
+    if (!trimmed || utf8ByteLength(trimmed) > MAX_DRAFT_BODY_BYTES) return null;
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return null;
     const draft = this.drafts[idx];
@@ -2377,6 +2442,7 @@ export class VoiceController {
       inlineRejection: undefined,
     };
     this.drafts = next;
+    this.armDraftActionTimer(draft.draftId, actionId, 'edit');
     this.notify();
     return actionId;
   }
@@ -2419,6 +2485,7 @@ export class VoiceController {
       inlineRejection: undefined,
     };
     this.drafts = next;
+    this.armDraftActionTimer(draft.draftId, actionId, 'cancel');
     this.notify();
     return actionId;
   }
@@ -2439,7 +2506,6 @@ export class VoiceController {
     const sent = this.wsClient.sendDraftAction({
       draftId: draft.draftId,
       revision: draft.revision,
-      token: draft.token,
       actionId,
       action: 'check_status',
     });
@@ -2459,6 +2525,7 @@ export class VoiceController {
       inlineRejection: undefined,
     };
     this.drafts = next;
+    this.armDraftActionTimer(draft.draftId, actionId, 'check_status');
     this.notify();
     return actionId;
   }
@@ -2468,11 +2535,13 @@ export class VoiceController {
     const idx = this.drafts.findIndex((d) => d.draftId === draftId);
     if (idx < 0) return;
     const draft = this.drafts[idx];
+    for (const id of Object.keys(draft.pendingActions)) {
+      this.clearDraftActionTimer(id);
+    }
     if (this.wsClient.draftGranted) {
       this.wsClient.sendDraftAction({
         draftId: draft.draftId,
         revision: draft.revision,
-        token: draft.token,
         actionId: this.nextActionId(),
         action: 'dismiss',
       });
@@ -2504,6 +2573,9 @@ export class VoiceController {
     if (!agentId || !body) {
       return { ok: false, code: 'unavailable' };
     }
+    if (utf8ByteLength(body) > MAX_DRAFT_BODY_BYTES) {
+      return { ok: false, code: 'too_long' };
+    }
 
     if (this.connectionState !== 'connected') {
       await this.connect();
@@ -2521,12 +2593,20 @@ export class VoiceController {
     const actionId = this.nextActionId();
 
     return new Promise<ComposedSendResult>((resolve) => {
+      const timer = setTimeout(() => {
+        const pending = this.pendingComposeActions.get(actionId);
+        if (!pending) return;
+        this.pendingComposeActions.delete(actionId);
+        pending.resolve({ ok: false, code: 'delivery_unconfirmed' });
+      }, PENDING_ACTION_TIMEOUT_MS);
+
       this.pendingComposeActions.set(actionId, {
         actionId,
         agentId,
         recipientLabel: params.recipientLabel,
         ...(params.projectLabel ? { projectLabel: params.projectLabel } : {}),
         ...(offer ? { offerDraftId: offer.draftId } : {}),
+        timer,
         resolve,
       });
 
@@ -2535,9 +2615,10 @@ export class VoiceController {
         action: 'compose',
         agentId,
         body,
-        ...(offer ? { draftId: offer.draftId, revision: offer.revision, token: offer.token } : {}),
+        ...(offer ? { draftId: offer.draftId } : {}),
       });
       if (!sent) {
+        clearTimeout(timer);
         this.pendingComposeActions.delete(actionId);
         resolve({ ok: false, code: 'delivery_unconfirmed' });
       }
@@ -2593,7 +2674,9 @@ export class VoiceController {
       this.countedDispatchedDraftIds.clear();
       this.userComposedSendsCount = 0;
       this.settledActionIds.clear();
+      this.clearAllDraftActionTimers();
       for (const pending of this.pendingComposeActions.values()) {
+        clearTimeout(pending.timer);
         pending.resolve({ ok: false, code: 'delivery_unconfirmed' });
       }
       this.pendingComposeActions.clear();
@@ -2691,6 +2774,7 @@ export class VoiceController {
           // 1. Settle a matching user-composed send strictly by action_id.
           const pendingCompose = this.pendingComposeActions.get(msg.action_id);
           if (pendingCompose) {
+            clearTimeout(pendingCompose.timer);
             this.pendingComposeActions.delete(msg.action_id);
             if (msg.outcome === 'accepted') {
               this.userComposedSendsCount++;
@@ -2709,7 +2793,7 @@ export class VoiceController {
             } else if (msg.outcome === 'denied') {
               pendingCompose.resolve({
                 ok: false,
-                code: msg.reason === 'rate_limited' ? 'rate_limited' : 'unavailable',
+                code: isRateLimitReason(msg.reason) ? 'rate_limited' : 'unavailable',
               });
             } else if (msg.outcome === 'unknown') {
               pendingCompose.resolve({ ok: false, code: 'delivery_unconfirmed' });
@@ -2725,6 +2809,7 @@ export class VoiceController {
               (!d.requestId || d.requestId === msg.request_id)
           );
           if (matchingIdx >= 0) {
+            this.clearDraftActionTimer(msg.action_id);
             const draft = this.drafts[matchingIdx];
             const settledPending = draft.pendingActions[msg.action_id];
             const remainingPending: Record<string, VoicePendingDraftAction> = {
@@ -2746,7 +2831,7 @@ export class VoiceController {
               } else if (msg.outcome === 'denied') {
                 nextState = 'failed';
                 nextActions = [];
-                nextFailureCode = msg.reason === 'rate_limited' ? 'rate_limited' : 'unavailable';
+                nextFailureCode = isRateLimitReason(msg.reason) ? 'rate_limited' : 'unavailable';
               } else if (msg.outcome === 'unknown') {
                 nextState = 'delivery_unconfirmed';
                 nextActions = ['check_status', 'dismiss'];
@@ -2755,6 +2840,11 @@ export class VoiceController {
                 nextActions = [];
                 nextFailureCode = 'stale_destination';
               }
+            } else if (settledPending.action === 'check_status' && msg.outcome === 'accepted') {
+              nextState = 'accepted';
+              nextActions = [];
+              if (msg.message_id) nextMessageId = msg.message_id;
+              this.countedDispatchedDraftIds.add(draft.draftId);
             }
 
             const nextDrafts = [...this.drafts];
@@ -3083,6 +3173,20 @@ export class VoiceController {
             );
           }
           this.syncAutoSession();
+        }
+
+        if (
+          this.pendingComposeActions.size > 0 &&
+          (msg.code === 'invalid_message' ||
+            msg.code === 'policy_violation' ||
+            msg.code === 'forbidden' ||
+            msg.code === 'unauthorized')
+        ) {
+          for (const pending of this.pendingComposeActions.values()) {
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, code: 'unavailable' });
+          }
+          this.pendingComposeActions.clear();
         }
 
         if (
@@ -3644,6 +3748,16 @@ export class VoiceController {
         outcome: msg.last_action.outcome,
         ...(msg.last_action.code ? { code: msg.last_action.code } : {}),
       });
+      // Settle any pending compose action rejected via draft.update.last_action.
+      const pendingCompose = this.pendingComposeActions.get(msg.last_action.action_id);
+      if (pendingCompose && msg.last_action.outcome === 'rejected') {
+        clearTimeout(pendingCompose.timer);
+        this.pendingComposeActions.delete(msg.last_action.action_id);
+        pendingCompose.resolve({
+          ok: false,
+          code: isRateLimitReason(msg.last_action.code) ? 'rate_limited' : 'unavailable',
+        });
+      }
     }
 
     // Settle only the exact action_id named by last_action (or actions targeting
@@ -3654,10 +3768,12 @@ export class VoiceController {
       msg.state === 'expired' ||
       msg.state === 'failed';
     const nextPending: Record<string, VoicePendingDraftAction> = {};
-    if (existing && !isTerminal) {
+    if (existing) {
       for (const [id, pending] of Object.entries(existing.pendingActions)) {
-        if (msg.last_action?.action_id === id) continue;
-        if (msg.revision > pending.revision) continue;
+        if (isTerminal || msg.last_action?.action_id === id || msg.revision > pending.revision) {
+          this.clearDraftActionTimer(id);
+          continue;
+        }
         nextPending[id] = pending;
       }
     }
@@ -3755,8 +3871,10 @@ export class VoiceController {
       ])
     );
     // Unsettled in-flight compose actions become delivery_unconfirmed (never retried).
+    this.clearAllDraftActionTimers();
     if (this.pendingComposeActions.size > 0) {
       for (const pending of this.pendingComposeActions.values()) {
+        clearTimeout(pending.timer);
         pending.resolve({ ok: false, code: 'delivery_unconfirmed' });
       }
       this.pendingComposeActions.clear();
