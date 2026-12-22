@@ -27,6 +27,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
 )
 
@@ -307,7 +308,7 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
 	}
 
-	runCase := func(t *testing.T, autoTurns bool, script providertest.EvidenceScript) (*voiceproto.SimDispatcher, *voiceproto.SealedEvidence, *providertest.PromptCapture) {
+	runCase := func(t *testing.T, autoTurns bool, script providertest.EvidenceScript) (*voiceproto.Session, uint64, *voiceproto.SimDispatcher, *voiceproto.SealedEvidence, *providertest.PromptCapture) {
 		t.Helper()
 		ms, wsURL := startEvidenceMockServer(t, script, "build", "atlas", "the test passed")
 		adapter, err := NewAdapter(Config{
@@ -323,7 +324,9 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		disp := voiceproto.NewSimDispatcher(dir)
 		var observed *voiceproto.SealedEvidence
 		sess := voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
-			SessionID: "vs_gemini_ab",
+			SessionID:            "vs_gemini_ab",
+			EnforcePreSendGround: true,
+			Directory:            dir,
 			EvidenceObserver: func(_ voiceproto.EvidenceTurnKey, sealed *voiceproto.SealedEvidence) {
 				cp := *sealed
 				observed = &cp
@@ -368,7 +371,20 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			t.Fatalf("AdmitCommit: %v", err)
 		}
 		sess.RunQueuedTurns(context.Background(), nil, nil)
-		return disp, observed, ms.promptCapture
+		return sess, ready.Epoch, disp, observed, ms.promptCapture
+	}
+
+	assertNoRecipientLeaked := func(t *testing.T, msgs []voiceproto.Message) {
+		t.Helper()
+		for _, m := range msgs {
+			raw, _ := json.Marshal(m)
+			lower := strings.ToLower(string(raw))
+			for _, forbidden := range []string{"build", "atlas", "canary-zebra"} {
+				if strings.Contains(lower, forbidden) {
+					t.Fatalf("outbound frame leaked forbidden name %q: %s", forbidden, string(raw))
+				}
+			}
+		}
 	}
 
 	for _, autoTurns := range []bool{false, true} {
@@ -376,44 +392,72 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		if autoTurns {
 			label = "autoTurns_true"
 		}
-		// Note: Gemini evidence is currently Unavailable on every turn (cannot
-		// be grounded until itemless attribution is designed). While non-enforcing,
-		// Case A still dispatches 1; under G3a enforcement, Unavailable fails closed.
-		t.Run("CaseA_UnavailableUntilGeminiAttribution_"+label, func(t *testing.T) {
-			disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+		// Binding design amendment 1: Gemini evidence is Unavailable on every
+		// turn (no item_id). Under G3a enforcement, speech fails closed with 0
+		// dispatches; explicit ui_gesture / draft_confirmed dispatches once.
+		t.Run("CaseA_UnavailableFailsClosedThenUIGestureSends_"+label, func(t *testing.T) {
+			sess, epoch, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "Tell Build in Atlas the test passed",
 				Mode: providertest.EvidenceBeforeTool,
 			})
 			if ev == nil || !ev.Unavailable || ev.Final || ev.Text != "" {
 				t.Fatalf("Session Gemini evidence = %+v, want Unavailable=true Final=false Text=''", ev)
 			}
-			if got := disp.DispatchCalls("req_ab"); got != 1 {
-				t.Fatalf("DispatchCalls (non-enforcing) = %d, want 1", got)
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("Gemini Unavailable speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
 			}
+			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
+
+			// Supported send via ui_gesture origin with pinned destination.
+			res, err := disp.ResolveTarget(context.Background(), voiceproto.ResolveTargetRequest{
+				TargetHint:  "build",
+				ProjectHint: "atlas",
+			})
+			if err != nil || res.Target == nil {
+				t.Fatalf("ResolveTarget: res=%+v err=%v", res, err)
+			}
+			out, err := sess.GuardedSend(context.Background(), voiceproto.SendInput{
+				Origin:            ground.OriginUIGesture,
+				TurnEpoch:         epoch,
+				RequestID:         "req_gemini_ui",
+				ActionID:          "act_gemini_ui",
+				Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
+				PinnedAgentID:     res.Target.AgentID,
+				PinnedFingerprint: res.Target.Fingerprint,
+			})
+			if err != nil || out.Kind != voiceproto.SendOutcomeDispatched || len(disp.SentDMs()) != 1 {
+				t.Fatalf("ui_gesture send failed: out=%+v err=%v dms=%d", out, err, len(disp.SentDMs()))
+			}
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, _, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
 			if ev == nil || !ev.Unavailable || ev.Final {
 				t.Fatalf("Session Gemini evidence = %+v, want Unavailable=true Final=false", ev)
 			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("unsupported Gemini speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches and no guessed recipient")
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {
-			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, _, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Mode: providertest.EvidenceNever,
 			})
 			if ev == nil || !ev.Unavailable || ev.Final {
 				t.Fatalf("expected Unavailable missing evidence, got %+v", ev)
 			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("missing-evidence Gemini speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches when evidence is missing")
 		})
 	}
 }

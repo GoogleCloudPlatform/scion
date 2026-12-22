@@ -18,6 +18,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
 func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
@@ -32,18 +34,22 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 		Body:        "the test passed",
 	}
 
-	runCase := func(t *testing.T, autoTurns bool, routeKey string, ev *InputEvidence) (*SimDispatcher, *SealedEvidence, string) {
+	runCase := func(t *testing.T, autoTurns bool, routeKey string, ev *InputEvidence) (*Session, uint64, *SimDispatcher, *memDraftSink, *SealedEvidence, string) {
 		t.Helper()
 		prov := NewSimProvider()
 		prov.RegisterUtteranceRouteWithEvidence(routeKey, identicalCall, ev)
 		disp := NewSimDispatcher(dir)
+		sink := &memDraftSink{}
 
 		var livePtr *SealedEvidence
 		var capturedText string
 		var capturedSnap SealedEvidence
 		sess := NewSession(prov, disp, SessionConfig{
-			SessionID: "vs_sim_ab",
-			Clock:     func() time.Time { return time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC) },
+			SessionID:            "vs_sim_ab",
+			Clock:                func() time.Time { return time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC) },
+			EnforcePreSendGround: true,
+			DraftSink:            sink,
+			Directory:            dir,
 			EvidenceObserver: func(_ EvidenceTurnKey, sealed *SealedEvidence) {
 				livePtr = sealed
 				capturedText = sealed.Text
@@ -85,9 +91,9 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 			t.Fatalf("sealed evidence Text was not zeroed after RunCommittedTurn: %q", livePtr.Text)
 		}
 		if livePtr == nil {
-			return disp, nil, ""
+			return sess, ready.Epoch, disp, sink, nil, ""
 		}
-		return disp, &capturedSnap, capturedText
+		return sess, ready.Epoch, disp, sink, &capturedSnap, capturedText
 	}
 
 	for _, autoTurns := range []bool{false, true} {
@@ -97,7 +103,7 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 		}
 
 		t.Run("CaseA_Grounded_"+label, func(t *testing.T) {
-			disp, snap, text := runCase(t, autoTurns, "route_a", &InputEvidence{
+			sess, epoch, disp, sink, snap, text := runCase(t, autoTurns, "route_a", &InputEvidence{
 				Text:   "Tell Build in Atlas the test passed",
 				Final:  true,
 				Source: "sim",
@@ -105,8 +111,29 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 			if snap == nil || !snap.Final || text != "Tell Build in Atlas the test passed" {
 				t.Fatalf("expected final grounded evidence, got snap=%+v text=%q", snap, text)
 			}
-			if got := disp.DispatchCalls("req_ab"); got != 1 {
-				t.Fatalf("DispatchCalls = %d, want 1", got)
+			// Draft-confirm-only (amendment 1): clear grounded speech creates 1
+			// draft and 0 automatic dispatches until explicit confirmation.
+			if got := disp.DispatchCalls("req_ab"); got != 0 {
+				t.Fatalf("speech DispatchCalls = %d, want 0 (draft-confirm-only)", got)
+			}
+			proposals := sink.Proposals()
+			if len(proposals) != 1 || proposals[0].Target.AgentID != "build" || proposals[0].Body != "the test passed" {
+				t.Fatalf("DraftSink proposals = %+v, want 1 draft to build with body 'the test passed'", proposals)
+			}
+			confirmOut, err := sess.GuardedSend(context.Background(), SendInput{
+				Origin:            ground.OriginDraftConfirmed,
+				TurnEpoch:         epoch,
+				RequestID:         "req_ab_confirm",
+				ActionID:          "act_ab_confirm",
+				Call:              ground.ProposedCall{TargetHint: proposals[0].Target.AgentID, ProjectHint: proposals[0].Target.ProjectID, Body: proposals[0].Body},
+				PinnedAgentID:     proposals[0].Target.AgentID,
+				PinnedFingerprint: proposals[0].Target.Fingerprint,
+			})
+			if err != nil {
+				t.Fatalf("GuardedSend(draft_confirmed): %v", err)
+			}
+			if confirmOut.Kind != SendOutcomeDispatched {
+				t.Fatalf("confirm outcome = %q, want dispatched", confirmOut.Kind)
 			}
 			dms := disp.SentDMs()
 			if len(dms) != 1 || dms[0].Recipient != "build" || dms[0].Body != "the test passed" {
@@ -115,7 +142,7 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			_, snap, text := runCase(t, autoTurns, "route_b", &InputEvidence{
+			sess, _, disp, sink, snap, text := runCase(t, autoTurns, "route_b", &InputEvidence{
 				Text:   "what a nice day",
 				Final:  true,
 				Source: "sim",
@@ -123,15 +150,27 @@ func TestSession_PairedAB_BuildInAtlas_SimProvider(t *testing.T) {
 			if snap == nil || !snap.Final || text != "what a nice day" {
 				t.Fatalf("expected unrelated final evidence to reach Session, got snap=%+v text=%q", snap, text)
 			}
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches for unrelated evidence")
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("unsupported speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(sink.Proposals()) != 0 {
+				t.Fatalf("unsupported speech created %d drafts, want 0", len(sink.Proposals()))
+			}
+			assertNoNameInOutboundFrames(t, sess.OutboundMessages(), "build", "atlas", "canary-zebra")
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {
-			_, snap, _ := runCase(t, autoTurns, "route_none", nil)
+			sess, _, disp, sink, snap, _ := runCase(t, autoTurns, "route_none", nil)
 			if snap != nil {
 				t.Fatalf("expected nil evidence when none provided, got %+v", snap)
 			}
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches when evidence is absent")
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("missing-evidence speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(sink.Proposals()) != 0 {
+				t.Fatalf("missing-evidence speech created %d drafts, want 0", len(sink.Proposals()))
+			}
+			assertNoNameInOutboundFrames(t, sess.OutboundMessages(), "build", "atlas", "canary-zebra")
 		})
 	}
 }

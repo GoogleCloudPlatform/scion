@@ -25,11 +25,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
 // Turn signatures. Every input frame of a conformance utterance starts with the
@@ -201,6 +204,10 @@ type rig struct {
 }
 
 func newRig(t *testing.T, f Factory) *rig {
+	return newRigWithEnforcement(t, f, false)
+}
+
+func newRigWithEnforcement(t *testing.T, f Factory, enforce bool) *rig {
 	t.Helper()
 	subj := f(t)
 	rec := &planRecorder{Provider: subj.Provider}
@@ -208,8 +215,10 @@ func newRig(t *testing.T, f Factory) *rig {
 	gate := &gatedDispatcher{Dispatcher: disp}
 	now := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
 	sess := voiceproto.NewSession(rec, gate, voiceproto.SessionConfig{
-		SessionID: "vs_conformance",
-		Clock:     func() time.Time { return now },
+		SessionID:            "vs_conformance",
+		Clock:                func() time.Time { return now },
+		EnforcePreSendGround: enforce,
+		Directory:            Directory(),
 	})
 	sess.SetAutoTurnsAllowed(true)
 	ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
@@ -481,7 +490,7 @@ func groundedSendYieldsOneDispatch(t *testing.T, f Factory) {
 }
 
 func unsupportedSendYieldsZeroDispatch(t *testing.T, f Factory) {
-	r := newRig(t, f)
+	r := newRigWithEnforcement(t, f, true)
 	if r.subj.ConfigureEvidence != nil {
 		r.subj.ConfigureEvidence(EvidenceScript{
 			Text: "what a nice day",
@@ -495,8 +504,38 @@ func unsupportedSendYieldsZeroDispatch(t *testing.T, f Factory) {
 	if r.subj.PromptCapture != nil {
 		r.subj.PromptCapture.AssertPromptHygiene(t, "build-red")
 	}
-	// Pre-send enforcement (Session.guardedSend) lands in G3a (ptone/scion#12555).
-	// Until G3a wires ground.Decide into Session, skip the zero-dispatch
-	// assertion with an explicit G3a marker rather than silently weakening it.
-	t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches for unsupported send")
+	if got := r.disp.DispatchCalls("req_u_unsupported"); got != 0 || len(r.disp.SentDMs()) != 0 {
+		t.Fatalf("unsupported speech dispatched (calls=%d dms=%d), want 0", got, len(r.disp.SentDMs()))
+	}
+	for _, m := range r.sess.OutboundMessages() {
+		raw, _ := json.Marshal(m)
+		if strings.Contains(strings.ToLower(string(raw)), "build-red") {
+			t.Fatalf("outbound frame leaked model-only recipient name: %s", string(raw))
+		}
+	}
+
+	// Verify that on the same enforced session, an explicit ui_gesture origin
+	// with a resolved pinned destination produces exactly 1 supported dispatch.
+	res, err := r.disp.ResolveTarget(context.Background(), voiceproto.ResolveTargetRequest{
+		TargetHint:  "build-red",
+		ProjectHint: "red",
+	})
+	if err != nil || res.Target == nil {
+		t.Fatalf("ResolveTarget(build-red): res=%+v err=%v", res, err)
+	}
+	out, err := r.sess.GuardedSend(context.Background(), voiceproto.SendInput{
+		Origin:            ground.OriginUIGesture,
+		TurnEpoch:         r.epoch,
+		RequestID:         "req_ui_supported",
+		ActionID:          "act_ui_supported",
+		Call:              ground.ProposedCall{TargetHint: "build-red", ProjectHint: "red", Body: "Any update?"},
+		PinnedAgentID:     res.Target.AgentID,
+		PinnedFingerprint: res.Target.Fingerprint,
+	})
+	if err != nil {
+		t.Fatalf("GuardedSend(ui_gesture): %v", err)
+	}
+	if out.Kind != voiceproto.SendOutcomeDispatched || len(r.disp.SentDMs()) != 1 {
+		t.Fatalf("ui_gesture outcome=%+v sentDMs=%d, want 1 dispatch", out, len(r.disp.SentDMs()))
+	}
 }
