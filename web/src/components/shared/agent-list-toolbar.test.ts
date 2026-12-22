@@ -230,6 +230,7 @@ describe('Hub-wide agents page toolbar (scion-page-agents)', () => {
     document.body.appendChild(el);
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-testid="agent-list-toolbar"]')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('.agents-initial-loading')).toBeNull();
     });
     return el;
   }
@@ -447,6 +448,7 @@ describe('Project agents toolbar (scion-page-project-detail)', () => {
     document.body.appendChild(el);
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-testid="agent-list-toolbar"]')).not.toBeNull();
+      expect(el.shadowRoot?.querySelector('.agents-initial-loading')).toBeNull();
     });
     return el;
   }

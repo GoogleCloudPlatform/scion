@@ -4333,16 +4333,19 @@ export class ScionPageProjectDetail extends LitElement {
         <h2>Agents</h2>
       </div>
 
+      ${this.hasAgentsResult &&
+      !this.agentsLoadError &&
+      this.agentStats.total === 0 &&
+      !this.hasActiveDialectFilter
+        ? nothing
+        : this.renderFilterBar()}
       ${this.agentsLoadError
         ? this.renderAgentsLoadError()
         : !this.hasAgentsResult
           ? html`<div class="empty-filter-state agents-initial-loading">Loading agents…</div>`
           : this.agentStats.total === 0 && !this.hasActiveDialectFilter
             ? html`${this.renderAgentWindowBanner()}${this.renderEmptyAgents()}`
-            : html`
-                ${this.renderFilterBar()} ${this.renderAgentWindowBanner()}
-                ${this.renderAgentRows()}
-              `}
+            : html`${this.renderAgentWindowBanner()}${this.renderAgentRows()}`}
       ${this.project?.cloudLogging ? this.renderMessagesSection() : nothing}
       ${this.shouldShowFilesSection()
         ? this.filesSectionVisible
