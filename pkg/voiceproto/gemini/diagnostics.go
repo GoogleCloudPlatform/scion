@@ -27,7 +27,7 @@ import (
 
 // ErrConnectFailed is the sanitized cause for dial/setup failures that do not
 // map onto a more specific typed cause. It carries no provider text.
-var ErrConnectFailed = errors.New("gemini live: connection failed")
+var ErrConnectFailed = voiceproto.ErrConnectFailed
 
 // sanitizedIOError keeps its (already secret-redacted) message for Error() but
 // exposes only a closed, content-free typed cause through Unwrap, so callers

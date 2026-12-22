@@ -1,0 +1,418 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package openai implements a turn-based OpenAI Realtime GA WebSocket provider
+// adapter behind the frozen v1 pkg/voiceproto.Provider boundary.
+//
+// All OpenAI-specific wire types, WebSocket framing, PCM resampling, and
+// credential handling remain strictly inside this package so vendor details
+// never cross the client-facing voiceproto contract.
+package openai
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+const (
+	// DefaultEndpointURL is the canonical OpenAI Realtime GA WebSocket endpoint.
+	// Credentials are supplied strictly via the Authorization: Bearer header,
+	// never in URL query parameters.
+	DefaultEndpointURL = "wss://api.openai.com/v1/realtime"
+
+	// CanonicalHost is the canonical OpenAI Realtime API host.
+	CanonicalHost = "api.openai.com"
+
+	// DefaultModel is the GA OpenAI Realtime model identifier.
+	DefaultModel = "gpt-realtime-2.1"
+
+	// DefaultVoice omits any voice override unless configured via operator or
+	// user preset settings.
+	DefaultVoice = ""
+
+	// DefaultCredentialEnvVar is the server-side environment variable used by
+	// EnvCredentialLookup when no custom env var name is supplied.
+	DefaultCredentialEnvVar = "OPENAI_API_KEY"
+
+	// MaxModelLength caps configured OpenAI Realtime model identifiers.
+	MaxModelLength = 128
+
+	// MaxVoiceNameLength caps OpenAI preset voice identifiers.
+	MaxVoiceNameLength = 64
+
+	// DefaultTurnTimeout bounds a single turn-based provider round-trip.
+	DefaultTurnTimeout = 30 * time.Second
+
+	// DefaultMaxWSReadBytes caps individual WebSocket messages read from upstream.
+	DefaultMaxWSReadBytes int64 = 4 * 1024 * 1024
+
+	// DefaultMaxTurnAudioBytes caps total decoded PCM16 audio accumulated per turn.
+	DefaultMaxTurnAudioBytes = 8 * 1024 * 1024
+
+	// DefaultMaxTextBytes caps accumulated planning text per turn.
+	DefaultMaxTextBytes = 16 * 1024
+
+	// DefaultMaxAudioCacheEntries caps entries retained in audioCache.
+	DefaultMaxAudioCacheEntries = 16
+
+	// DefaultMaxAudioCacheBytes caps total PCM16 bytes retained in audioCache.
+	DefaultMaxAudioCacheBytes = 8 * 1024 * 1024
+
+	// DefaultMaxMissingAudioEntries caps entries retained in missingAudio.
+	DefaultMaxMissingAudioEntries = 64
+
+	// DefaultMaxConcurrentSyntheses caps concurrent isolated synthesis connections.
+	DefaultMaxConcurrentSyntheses = 2
+
+	// DefaultAudioChunkBytes is the bounded PCM16 chunk size (sample-aligned)
+	// used when streaming committed audio via input_audio_buffer.append.
+	DefaultAudioChunkBytes = 32 * 1024
+)
+
+// CredentialLookup resolves a server-side OpenAI API credential at connect time.
+// Credentials must never originate from clients.
+type CredentialLookup func(ctx context.Context) (string, error)
+
+// EnvCredentialLookup returns a server-side CredentialLookup that reads from
+// the named environment variable (defaulting to DefaultCredentialEnvVar).
+// Fails closed with voiceproto.ErrMissingCredentials when unset or blank.
+func EnvCredentialLookup(envVar string) CredentialLookup {
+	name := strings.TrimSpace(envVar)
+	if name == "" {
+		name = DefaultCredentialEnvVar
+	}
+	return func(_ context.Context) (string, error) {
+		val := strings.TrimSpace(os.Getenv(name))
+		if val == "" {
+			return "", fmt.Errorf("%w (env %s not set)", voiceproto.ErrMissingCredentials, name)
+		}
+		return val, nil
+	}
+}
+
+// StaticCredentialLookup returns a CredentialLookup backed by an in-memory
+// value, intended for server-side secret injection and offline loopback tests.
+// Fails closed with voiceproto.ErrMissingCredentials if empty or whitespace.
+func StaticCredentialLookup(secret string) CredentialLookup {
+	trimmed := strings.TrimSpace(secret)
+	return func(_ context.Context) (string, error) {
+		if trimmed == "" {
+			return "", voiceproto.ErrMissingCredentials
+		}
+		return trimmed, nil
+	}
+}
+
+// WaitingCueHook is invoked when quiet routing suppresses pre-receipt speech
+// and WaitingCueEnabled is true.
+type WaitingCueHook func(ctx context.Context, requestID string, cuePCM []byte)
+
+// CanonicalSynthesizer optionally synthesizes speech audio for an approved
+// canonical receipt caption when provider audio was discarded or missing.
+type CanonicalSynthesizer func(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error)
+
+// Config configures the OpenAI Realtime GA turn-based provider adapter.
+type Config struct {
+	// EndpointURL is the OpenAI Realtime WebSocket URL (ws:// or wss://).
+	// Defaults to DefaultEndpointURL. Must not contain embedded credentials or
+	// credential query parameters.
+	EndpointURL string
+
+	// Model is the OpenAI Realtime model ID (defaults to DefaultModel).
+	Model string
+
+	// VoiceName is an optional OpenAI preset voice identifier (e.g., "alloy").
+	// Empty string omits any voice override.
+	VoiceName string
+
+	// CredentialLookup resolves server-side credentials. Required; nil fails closed.
+	CredentialLookup CredentialLookup
+
+	// Directory lists the agents the user may route to.
+	Directory []voiceproto.DirectoryAgent
+
+	// DefaultProject optionally identifies the user's active project context.
+	DefaultProject string
+
+	// AudioFormat sets the expected PCM16 framing format (defaults to 24kHz mono 20ms).
+	AudioFormat voiceproto.AudioFormat
+
+	// WaitingCueEnabled enables emitting a short non-verbal waiting cue when
+	// quiet routing enters tool dispatch.
+	WaitingCueEnabled bool
+
+	// OnWaitingCue is called when WaitingCueEnabled is true and a routing turn
+	// enters tool dispatch.
+	OnWaitingCue WaitingCueHook
+
+	// CanonicalSynthesizer optionally renders speech for canonical receipt text
+	// when provider audio was overridden or absent.
+	CanonicalSynthesizer CanonicalSynthesizer
+
+	// TurnTimeout bounds individual WebSocket turn exchanges (defaults to DefaultTurnTimeout).
+	TurnTimeout time.Duration
+
+	// RequireTLS rejects plaintext ws:// endpoints (including loopback) and
+	// enforces dial-time SSRF protection via ssrfclient.NewTransport with
+	// Proxy disabled. Production Hub wiring sets this to true; offline loopback
+	// tests leave it false.
+	RequireTLS bool
+
+	// MaxWSReadBytes caps upstream WebSocket message size (defaults to DefaultMaxWSReadBytes).
+	MaxWSReadBytes int64
+
+	// MaxTurnAudioBytes caps decoded PCM16 bytes accumulated in a single turn.
+	MaxTurnAudioBytes int
+
+	// MaxTextBytes caps accumulated planning text per turn.
+	MaxTextBytes int
+
+	// MaxAudioCacheEntries caps entries in the per-session audio cache.
+	MaxAudioCacheEntries int
+
+	// MaxAudioCacheBytes caps total bytes in the per-session audio cache.
+	MaxAudioCacheBytes int
+
+	// MaxMissingAudioEntries caps entries in the missing-audio marker map.
+	MaxMissingAudioEntries int
+
+	// MaxConcurrentSyntheses caps concurrent isolated synthesis connections.
+	MaxConcurrentSyntheses int
+
+	// AudioChunkBytes caps per-frame PCM16 append chunk size (sample-aligned).
+	AudioChunkBytes int
+}
+
+func isLoopbackHost(host string) bool {
+	h := host
+	if splitHost, _, err := net.SplitHostPort(host); err == nil {
+		h = splitHost
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), "]"), "[")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ValidateModel checks that a non-empty OpenAI Realtime model identifier uses
+// only safe identifier characters ([A-Za-z0-9._:-]) and fits within MaxModelLength.
+func ValidateModel(model string) error {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > MaxModelLength {
+		return fmt.Errorf("%w: model length %d exceeds maximum %d", voiceproto.ErrInvalidConfig, len(trimmed), MaxModelLength)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':' {
+			continue
+		}
+		return fmt.Errorf("%w: model contains invalid character %q", voiceproto.ErrInvalidConfig, c)
+	}
+	return nil
+}
+
+// ValidateVoiceName checks that a non-empty OpenAI preset voice identifier
+// matches ^[A-Za-z0-9._-]{1,64}$. Empty string is valid (omits override).
+func ValidateVoiceName(name string) error {
+	trimmed := strings.Trim(name, " ")
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > MaxVoiceNameLength {
+		return fmt.Errorf("%w: voice name length %d exceeds maximum %d", voiceproto.ErrInvalidConfig, len(trimmed), MaxVoiceNameLength)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return fmt.Errorf("%w: voice name contains invalid character %q", voiceproto.ErrInvalidConfig, c)
+	}
+	return nil
+}
+
+func hasCredentialQueryParam(q url.Values) bool {
+	for k := range q {
+		if strings.EqualFold(k, "key") || strings.EqualFold(k, "api_key") || strings.EqualFold(k, "authorization") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCanonicalEndpointURL reports whether rawURL is a valid wss:// URL targeting
+// the canonical OpenAI Realtime host with no embedded credentials or query keys.
+func IsCanonicalEndpointURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "wss" || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if hasCredentialQueryParam(parsed.Query()) {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), CanonicalHost)
+}
+
+func (c Config) normalized() (Config, error) {
+	out := c
+	if out.CredentialLookup == nil {
+		return Config{}, voiceproto.ErrMissingCredentials
+	}
+	out.EndpointURL = strings.TrimSpace(out.EndpointURL)
+	if out.EndpointURL == "" {
+		out.EndpointURL = DefaultEndpointURL
+	}
+	parsed, err := url.Parse(out.EndpointURL)
+	if err != nil {
+		return Config{}, fmt.Errorf("%w: parse endpoint url: %v", voiceproto.ErrInvalidConfig, err)
+	}
+	if parsed.Scheme != "ws" && parsed.Scheme != "wss" {
+		return Config{}, fmt.Errorf("%w: endpoint url scheme %q must be ws or wss", voiceproto.ErrInvalidConfig, parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return Config{}, fmt.Errorf("%w: endpoint url missing host", voiceproto.ErrInvalidConfig)
+	}
+	if parsed.Scheme == "ws" {
+		if out.RequireTLS || !isLoopbackHost(parsed.Host) {
+			return Config{}, fmt.Errorf("%w: plaintext ws:// endpoint is not permitted for host %q", voiceproto.ErrInvalidConfig, parsed.Host)
+		}
+	}
+	if parsed.User != nil {
+		return Config{}, fmt.Errorf("%w: endpoint url must not contain embedded user credentials", voiceproto.ErrInvalidConfig)
+	}
+	if hasCredentialQueryParam(parsed.Query()) {
+		return Config{}, fmt.Errorf("%w: endpoint url must not pass credentials in query parameters", voiceproto.ErrInvalidConfig)
+	}
+	if out.RequireTLS {
+		hostname := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+		if hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") {
+			return Config{}, fmt.Errorf("%w: loopback host %q is not permitted when TLS is required", voiceproto.ErrInvalidConfig, hostname)
+		}
+		if ip := net.ParseIP(hostname); ip != nil && ssrfclient.IsBlockedPrivateOrLocal(ip) {
+			return Config{}, fmt.Errorf("%w: endpoint host %q is in a blocked private, loopback, or link-local range", voiceproto.ErrInvalidConfig, hostname)
+		}
+	}
+
+	out.Model = strings.TrimSpace(out.Model)
+	if err := ValidateModel(out.Model); err != nil {
+		return Config{}, err
+	}
+	if out.Model == "" {
+		out.Model = DefaultModel
+	}
+	out.VoiceName = strings.Trim(out.VoiceName, " ")
+	if err := ValidateVoiceName(out.VoiceName); err != nil {
+		return Config{}, err
+	}
+	if out.AudioFormat == (voiceproto.AudioFormat{}) {
+		out.AudioFormat = voiceproto.DefaultAudioFormat()
+	}
+	if err := out.AudioFormat.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%w: audio format: %v", voiceproto.ErrInvalidConfig, err)
+	}
+	if out.TurnTimeout <= 0 {
+		out.TurnTimeout = DefaultTurnTimeout
+	}
+	if out.MaxWSReadBytes <= 0 {
+		out.MaxWSReadBytes = DefaultMaxWSReadBytes
+	}
+	if out.MaxTurnAudioBytes <= 0 {
+		out.MaxTurnAudioBytes = DefaultMaxTurnAudioBytes
+	}
+	if out.MaxTextBytes <= 0 {
+		out.MaxTextBytes = DefaultMaxTextBytes
+	}
+	if out.MaxAudioCacheEntries <= 0 {
+		out.MaxAudioCacheEntries = DefaultMaxAudioCacheEntries
+	}
+	if out.MaxAudioCacheBytes <= 0 {
+		out.MaxAudioCacheBytes = DefaultMaxAudioCacheBytes
+	}
+	if out.MaxMissingAudioEntries <= 0 {
+		out.MaxMissingAudioEntries = DefaultMaxMissingAudioEntries
+	}
+	if out.MaxConcurrentSyntheses <= 0 {
+		out.MaxConcurrentSyntheses = DefaultMaxConcurrentSyntheses
+	}
+	if out.AudioChunkBytes <= 0 {
+		out.AudioChunkBytes = DefaultAudioChunkBytes
+	}
+	if out.AudioChunkBytes%2 != 0 {
+		out.AudioChunkBytes--
+	}
+	if out.AudioChunkBytes < 2 {
+		out.AudioChunkBytes = 2
+	}
+	if len(c.Directory) > 0 {
+		out.Directory = make([]voiceproto.DirectoryAgent, len(c.Directory))
+		copy(out.Directory, c.Directory)
+	}
+	return out, nil
+}
+
+func (c Config) dialURL() string {
+	parsed, err := url.Parse(c.EndpointURL)
+	if err != nil {
+		return c.EndpointURL
+	}
+	q := parsed.Query()
+	if !q.Has("model") {
+		q.Set("model", c.Model)
+		parsed.RawQuery = q.Encode()
+	}
+	return parsed.String()
+}
+
+func (c Config) resolveCredential(ctx context.Context) (string, error) {
+	if c.CredentialLookup == nil {
+		return "", voiceproto.ErrMissingCredentials
+	}
+	secret, err := c.CredentialLookup(ctx)
+	if err != nil {
+		if errors.Is(err, voiceproto.ErrMissingCredentials) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", voiceproto.ErrMissingCredentials, err)
+	}
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return "", voiceproto.ErrMissingCredentials
+	}
+	return secret, nil
+}
+
+func redactSecret(s, secret string) string {
+	if secret == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[REDACTED]")
+}

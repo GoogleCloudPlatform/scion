@@ -453,6 +453,9 @@ const (
 	EnvelopeKindUsageMetadata           EnvelopeKind = "usage_metadata"
 	EnvelopeKindSessionResumptionUpdate EnvelopeKind = "session_resumption_update"
 	EnvelopeKindSetupComplete           EnvelopeKind = "setup_complete"
+	EnvelopeKindError                   EnvelopeKind = "error"
+	EnvelopeKindResponseDone            EnvelopeKind = "response_done"
+	EnvelopeKindInputCommitted          EnvelopeKind = "input_committed"
 	EnvelopeKindMixed                   EnvelopeKind = "mixed"
 	EnvelopeKindUnknown                 EnvelopeKind = "unknown"
 	EnvelopeKindEmpty                   EnvelopeKind = "empty"
@@ -463,7 +466,8 @@ func (k EnvelopeKind) Valid() bool {
 	switch k {
 	case "", EnvelopeKindServerContent, EnvelopeKindToolCall, EnvelopeKindToolCallCancellation,
 		EnvelopeKindGoAway, EnvelopeKindUsageMetadata, EnvelopeKindSessionResumptionUpdate,
-		EnvelopeKindSetupComplete, EnvelopeKindMixed, EnvelopeKindUnknown, EnvelopeKindEmpty:
+		EnvelopeKindSetupComplete, EnvelopeKindError, EnvelopeKindResponseDone,
+		EnvelopeKindInputCommitted, EnvelopeKindMixed, EnvelopeKindUnknown, EnvelopeKindEmpty:
 		return true
 	}
 	return false

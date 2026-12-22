@@ -371,11 +371,15 @@ func (d *SimDispatcher) matchAgents(targetHint, projectHint string) []DirectoryA
 		if pNorm != "" && strings.ToLower(a.Project) != pNorm {
 			continue
 		}
-		if strings.ToLower(a.AgentID) == tNorm {
+		idLower := strings.ToLower(a.AgentID)
+		dispLower := strings.ToLower(strings.TrimSpace(a.DisplayName))
+		if tNorm != "" && (idLower == tNorm || (dispLower != "" && dispLower == tNorm)) {
 			exact = append(exact, a)
 			continue
 		}
-		if tNorm != "" && (strings.Contains(strings.ToLower(a.Role), tNorm) || strings.Contains(strings.ToLower(a.AgentID), tNorm)) {
+		if tNorm != "" && (strings.Contains(strings.ToLower(a.Role), tNorm) ||
+			strings.Contains(idLower, tNorm) ||
+			(dispLower != "" && strings.Contains(dispLower, tNorm))) {
 			roleMatches = append(roleMatches, a)
 		}
 	}

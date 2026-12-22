@@ -1177,6 +1177,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 
 		s.mu.Lock()
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			discardLocalSpeech(provider, reqID)
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, rec.MessageID, "", "stale_receipt_response")
 			s.mu.Unlock()
 			return nil
@@ -1205,17 +1206,21 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		if !s.speechAllowedForTurnLocked() {
 			// Speech is gated (user speaking, away, or another turn queued):
+			// invalidate any unused cached receipt audio immediately and
 			// surface the outcome as text; never queue a spoken confirmation.
+			discardLocalSpeech(provider, reqID)
 			s.inFlightReceiptRequest = ""
 			s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
 			s.mu.Unlock()
 			return nil
 		}
 		s.inFlightReceiptRequest = reqID
-		if err := s.startPlaybackWithCorrelationLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
+		receiptCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeReceipt)
+		if err := s.startPlaybackWithCorrelationLocked(receiptCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
 			RequestID:   reqID,
 			UtteranceID: in.UtteranceID,
 		}); err != nil {
+			discardLocalSpeech(provider, reqID)
 			if errors.Is(err, errPlaybackSuperseded) {
 				// Speech was pre-empted (for example by new user input) while
 				// synthesizing: keep the outcome visible as text.
@@ -1239,13 +1244,16 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 
 	if strings.TrimSpace(plan.DirectReply) != "" {
 		if !s.speechAllowedForTurnLocked() {
+			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
 			s.mu.Unlock()
 			return nil
 		}
-		if err := s.startPlaybackWithCorrelationLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
+		clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
+		if err := s.startPlaybackWithCorrelationLocked(clarifyCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
 			UtteranceID: in.UtteranceID,
 		}); err != nil {
+			discardLocalSpeech(provider, in.UtteranceID)
 			if errors.Is(err, errPlaybackSuperseded) {
 				s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
 				s.mu.Unlock()
@@ -1915,7 +1923,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 }
 
 func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
-	frames, err := s.synthesizeLocked(ctx, refID, "cue", 1)
+	frames, err := s.synthesizeLocked(WithSynthesisPurpose(ctx, SynthesisPurposeCue), refID, "cue", 1)
 	if err != nil {
 		return err
 	}
@@ -1996,7 +2004,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	}
 	var cueFrames [][]byte
 	if cueRefID != "" {
-		cf, cerr := s.synthesizeLocked(ctx, cueRefID, "cue", 1)
+		cf, cerr := s.synthesizeLocked(WithSynthesisPurpose(ctx, SynthesisPurposeCue), cueRefID, "cue", 1)
 		if cerr != nil {
 			if errors.Is(cerr, errPlaybackSuperseded) {
 				rec.PlaybackState = CardPlaybackQueued
@@ -2013,7 +2021,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	if frameCount <= 0 {
 		frameCount = 16
 	}
-	replyFrames, transcript, checked, err := s.synthesizeVerifiedLocked(ctx, rec.MessageID, summaryText, frameCount, true)
+	replyFrames, transcript, checked, err := s.synthesizeVerifiedLocked(WithSynthesisPurpose(ctx, SynthesisPurposeDelayedReply), rec.MessageID, summaryText, frameCount, true)
 	if err != nil {
 		if errors.Is(err, errPlaybackSuperseded) {
 			rec.PlaybackState = CardPlaybackQueued
@@ -2122,6 +2130,20 @@ func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind P
 	}
 	if s.activePlayback != nil {
 		return fmt.Errorf("active playback %s (generation %d) must be stopped before starting new playback", s.activePlayback.PlaybackID, s.activePlayback.Generation)
+	}
+	if SynthesisPurposeFromContext(ctx) == SynthesisPurposeUnspecified {
+		switch kind {
+		case PlaybackKindReply:
+			ctx = WithSynthesisPurpose(ctx, SynthesisPurposeDelayedReply)
+		case PlaybackKindCue:
+			ctx = WithSynthesisPurpose(ctx, SynthesisPurposeCue)
+		case PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:
+			ctx = WithSynthesisPurpose(ctx, SynthesisPurposeOffer)
+		case PlaybackKindClarification:
+			ctx = WithSynthesisPurpose(ctx, SynthesisPurposeClarification)
+		case PlaybackKindReceipt:
+			ctx = WithSynthesisPurpose(ctx, SynthesisPurposeReceipt)
+		}
 	}
 	if s.provider == nil {
 		return errors.New("voice provider is not configured")
