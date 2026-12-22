@@ -27,9 +27,6 @@ const MaxMentionBytes = 80
 // three", "tomorrow morning", "in an hour"); it is never resolved to an
 // instant, so no time zone or day is guessed.
 func ExtractMentions(body string) []string {
-	// timeSpans is the one recognizer the grounding guard also uses. Spans it
-	// cannot parse are kept: they are exactly the phrases a reader must see
-	// verbatim.
 	spans := timeSpans(body)
 
 	var out []string

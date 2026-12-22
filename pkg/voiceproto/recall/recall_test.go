@@ -91,7 +91,7 @@ func TestValidateGrounded(t *testing.T) {
 		want   string
 	}{
 		{"grounded mention", "The designer expected it by three.", eta, ""},
-		{"digit form of mention", "They said around 3 PM.", eta, ""},
+		{"digit form is not the same word as the mention", "They said around 3 PM.", eta, "V1"},
 		{"invented time", "The designer expected it by four.", eta, "V1"},
 		{"reply time is not speakable without a zone", "They wrote that at 10:10 PM.", eta, "V1"},
 		{"invented day", "They said it would be ready tomorrow.", eta, "V1,V3"},
@@ -99,7 +99,7 @@ func TestValidateGrounded(t *testing.T) {
 		{"eta with ready stem", "The designer says it is ready.", etaReady, "V3"},
 		{"eta with done stem", "They're done.", etaDone, "V3"},
 		{"done with a time mention is a log line, not support", "They said it's done.", doneShipped, "V3"},
-		{"finished supported", "Yes, the designer said they finished.", done, ""},
+		{"completion is never supported in S1", "Yes, the designer said they finished.", done, "V3"},
 		{"completion stem differs", "It is delivered.", done, "V3"},
 		{"wrong name", "The builder expected it by three.", eta, "V2"},
 		{"participant name ok", "The designer in alpha expected it by three.", eta, ""},
@@ -109,7 +109,7 @@ func TestValidateGrounded(t *testing.T) {
 		{"url", "See https://example.com for details.", eta, "V6"},
 		{"code fence", "Here: ```by three```", eta, "V6"},
 		{"too long", strings.Repeat("They said by three. ", 30), eta, "V6"},
-		{"difference computed", "That is an hour later.", two, ""},
+		{"no derived durations", "That is an hour later.", two, "V1"},
 		{"wrong difference", "That is two hours later.", two, "V1"},
 		{"empty evidence times", "They said by three.", empty, "V1"},
 		{"empty evidence ok", "I don't have a reply I can share for that.", empty, ""},
@@ -125,23 +125,19 @@ func TestValidateGrounded(t *testing.T) {
 	}
 }
 
-func TestValidateGroundedRecordedTimeWithZone(t *testing.T) {
+// S1 derives no time: the reply's recorded time is not speakable even when a
+// listener zone is supplied, and the search window is not speakable either.
+func TestValidateGroundedDerivesNoTime(t *testing.T) {
 	zone := time.FixedZone("PST", -8*3600)
 	f := replyFacts("working on it")
 	gc := GroundingContext{Zone: zone, Now: time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)}
 	// 22:10 UTC is 2:10 PM PST on the same local day.
-	if v := ValidateGrounded("They replied at 2:10 PM today.", f, gc); len(v) != 0 {
-		t.Fatalf("unexpected violations: %v", v)
+	if v := ValidateGrounded("They replied at 2:10 PM today.", f, gc); rules(v) != "V1" {
+		t.Fatalf("recorded time must not be spoken, got %v", v)
 	}
-	if v := ValidateGrounded("They replied at 2:10 PM yesterday.", f, gc); rules(v) != "V1" {
-		t.Fatalf("yesterday should be rejected, got %v", v)
-	}
-}
-
-func TestValidateGroundedWindowLimited(t *testing.T) {
-	f := Facts{Status: StatusEmpty, Notes: []string{WindowLimitedNote}}
-	if v := ValidateGrounded("I only look back seven days and found nothing.", f, GroundingContext{}); len(v) != 0 {
-		t.Fatalf("unexpected: %v", v)
+	w := Facts{Status: StatusEmpty, Notes: []string{WindowLimitedNote}}
+	if v := ValidateGrounded("I only look back seven days and found nothing.", w, GroundingContext{}); rules(v) != "V1" {
+		t.Fatalf("window length must not be spoken, got %v", v)
 	}
 }
 
