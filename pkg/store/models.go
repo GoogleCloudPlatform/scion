@@ -2333,6 +2333,9 @@ const (
 	VoiceModeToggleTalk = "toggle_talk"
 	VoiceModeHotword    = "hotword"
 
+	VoiceTurnDetectionManual = "manual"
+	VoiceTurnDetectionAuto   = "auto"
+
 	VoiceMaxHotwordPhrases     = 16
 	VoiceMaxHotwordPhraseRunes = 64
 	VoiceMaxPresetProviders    = 8
@@ -2353,6 +2356,10 @@ type UserPreferences struct {
 	// VoiceHotwordPhrases stores the user's bounded list of hotword phrases
 	// (preserved across mode changes; consumed by local hotword detection).
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
+	// VoiceTurnDetection selects how toggle-talk turn boundaries are decided:
+	// "manual" (default when absent) or "auto" (hands-free; only takes effect
+	// while the hub.voice_auto_turn_detection experiment is enabled).
+	VoiceTurnDetection string `json:"voiceTurnDetection,omitempty"`
 	// VoicePresets maps a voice provider identifier (closed allowlist, e.g.
 	// "gemini") to the user's preferred preset voice ID for that provider.
 	// Absent key or empty string means "Use Hub default".

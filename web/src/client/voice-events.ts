@@ -74,6 +74,8 @@ export interface VoiceChromeSnapshot {
   readonly pendingTurns?: number | undefined;
   /** Why the microphone stopped on its own (hidden tab, idle, connection loss...); null otherwise. */
   readonly micOffReason?: string | null | undefined;
+  /** True once the current message is long enough that recording will soon stop unsent. */
+  readonly longMessageWarning?: boolean | undefined;
 }
 
 export const VOICE_STATE_CHANGED_EVENT = 'scion:voice-state-changed';
@@ -163,6 +165,7 @@ export function hydrateVoicePreferences(
   raw?: {
     voiceMode?: string | undefined;
     voiceHotwordPhrases?: readonly string[] | undefined;
+    voiceTurnDetection?: string | undefined;
   } | null
 ): void {
   const mode: VoiceActivationMode =
@@ -175,6 +178,8 @@ export function hydrateVoicePreferences(
     ? raw.voiceHotwordPhrases.filter((p): p is string => typeof p === 'string')
     : [];
   setVoicePreferences({ mode, hotwordPhrases });
+  // setVoiceTurnDetection maps anything but 'auto' to 'manual'.
+  setVoiceTurnDetection(raw?.voiceTurnDetection as VoiceTurnDetection);
 }
 
 let turnDetection: VoiceTurnDetection = 'manual';

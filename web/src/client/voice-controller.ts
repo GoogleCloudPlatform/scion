@@ -1051,7 +1051,11 @@ export class VoiceController {
     // The Hub is told the mic is off only after every committed turn has been written.
     if (this.micOffNoticePending && !this.autoListening && (outbox?.isEmpty ?? true)) {
       this.micOffNoticePending = false;
-      this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
+      this.wsClient.sendActivityUpdate(
+        this.awayWhileHidden ? 'away' : 'active',
+        'mic_off',
+        this.currentRoutePath()
+      );
     }
 
     const needed =
@@ -1966,6 +1970,7 @@ export class VoiceController {
       turnPhase: snapshot.turnPhase,
       pendingTurns: snapshot.pendingTurns,
       micOffReason: snapshot.micOffReason,
+      longMessageWarning: snapshot.longMessageWarning,
     });
     for (const listener of this.listeners) {
       listener(snapshot);

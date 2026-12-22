@@ -408,9 +408,38 @@ func TestUpdateUser_Preferences_VoiceSettings(t *testing.T) {
 	assert.Equal(t, store.VoiceModeToggleTalk, u.Preferences.VoiceMode)
 	assert.Equal(t, []string{"Hey Scion", "Scion"}, u.Preferences.VoiceHotwordPhrases)
 
+	// Turn detection persists, is preserved across mode changes, and clears on "".
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voiceTurnDetection": " auto "},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceTurnDetectionAuto, u.Preferences.VoiceTurnDetection)
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voiceMode": "push_to_talk"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceTurnDetectionAuto, u.Preferences.VoiceTurnDetection)
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voiceTurnDetection": ""},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Empty(t, u.Preferences.VoiceTurnDetection)
+	// Cross-user writes are refused like the other voice preferences.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voiceTurnDetection": "auto"},
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
 	// Validation rejects invalid mode, empty/duplicate/control/overlong/excess phrases.
 	badPayloads := []map[string]any{
 		{"voiceMode": "always_on"},
+		{"voiceTurnDetection": "continuous"},
 		{"voiceHotwordPhrases": []string{"   "}},
 		{"voiceHotwordPhrases": []string{"Hey Scion", "hey scion"}},
 		{"voiceHotwordPhrases": []string{"bad\nphrase"}},

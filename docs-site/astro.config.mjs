@@ -53,6 +53,7 @@ const hostedUserGuide = {
 		{ label: 'Working with GitHub', slug: 'hosted/user/github' },
 		{ label: 'GitHub Triggers Reference', slug: 'hosted/user/github-triggers' },
 		{ label: 'Scheduled Chat Messages', slug: 'hosted/user/scheduled-send' },
+		{ label: 'Voice Mode Hands-Free Turns (Experimental)', slug: 'hosted/user/voice-hands-free' },
 		{ label: 'External Channels', slug: 'hosted/user/external-channels' },
 		{ label: 'A2A Protocol Bridge', slug: 'hosted/user/a2a-bridge' },
 		{ label: 'MCP Server (Experimental)', slug: 'hosted/user/mcp-server' },

@@ -65,6 +65,60 @@ export interface VoiceToolbarPresentation {
   readonly meterStatus: string | null;
   /** Content-free accessible meter status text; empty when nothing should be announced. */
   readonly meterText: string;
+  /** Hands-free listening is active: Finish and Cancel are offered next to the mic. */
+  readonly handsFree: boolean;
+  /** Short visible status next to the mic (listening / hearing / processing / why it stopped). */
+  readonly turnLabel: string;
+  /** Visible warning for a message that will soon be stopped unsent; empty when none. */
+  readonly longMessageText: string;
+}
+
+/** Shown from 90 s of continuous speech; the controller stops, unsent, at 110 s (1:50). */
+export const VOICE_LONG_MESSAGE_TEXT =
+  'Long message \u2014 finish to send; recording stops at 1:50';
+
+/**
+ * Derives the polite live-region announcement for a snapshot transition, or ''
+ * when nothing should be spoken. Announces only meaningful transitions (listening
+ * started, a turn is processing, processing finished, long-message warning, mic
+ * stopped and why) so a hands-free session is not narrated per utterance.
+ */
+export function getVoiceTurnAnnouncement(
+  prev: VoiceChromeSnapshot,
+  next: VoiceChromeSnapshot
+): string {
+  const wasOn = prev.micState !== 'mic_off';
+  const isOn = next.micState !== 'mic_off';
+  const handsFree = (s: VoiceChromeSnapshot): boolean =>
+    s.micState !== 'mic_off' && (s.turnPhase ?? 'idle') !== 'idle';
+  if (wasOn && !isOn && (next.turnPhase ?? 'idle') === 'idle') {
+    if (next.micOffReason) return next.micOffReason;
+    if (handsFree(prev)) return 'Microphone off';
+  }
+  if (next.longMessageWarning && !prev.longMessageWarning && handsFree(next)) {
+    return VOICE_LONG_MESSAGE_TEXT;
+  }
+  const prevPending = prev.pendingTurns ?? 0;
+  const nextPending = next.pendingTurns ?? 0;
+  if (nextPending > prevPending && (isOn || wasOn)) return 'Processing your request';
+  if (prevPending > 0 && nextPending === 0) return 'Finished processing';
+  if (isOn && !handsFree(prev) && handsFree(next)) {
+    return 'Listening. Pause to send, or use Finish.';
+  }
+  return '';
+}
+
+/** Short visible status text for the hands-free state; '' outside hands-free use. */
+function turnLabelFor(snapshot: VoiceChromeSnapshot): string {
+  const phase = snapshot.turnPhase ?? 'idle';
+  const pending = snapshot.pendingTurns ?? 0;
+  if (snapshot.micState === 'mic_off') {
+    if (snapshot.micOffReason) return snapshot.micOffReason;
+    return pending > 0 ? 'Processing' : '';
+  }
+  if (phase === 'idle') return '';
+  if (phase === 'hearing' || phase === 'finalizing') return 'Hearing you';
+  return pending > 0 ? 'Processing' : 'Listening';
 }
 
 const definitive = (status: string): boolean => status === 'muted' || status === 'ended';
@@ -100,8 +154,13 @@ export function getVoiceToolbarPresentation(
   if (capturing) {
     const stateText =
       snapshot.micState === 'sending' ? 'Voice microphone sending' : 'Voice microphone capturing';
+    const handsFreeNow = (snapshot.turnPhase ?? 'idle') !== 'idle';
     const actionText =
-      effectiveMode === 'toggle_talk' ? 'Click or press Space to stop' : 'Release to send';
+      effectiveMode === 'toggle_talk'
+        ? handsFreeNow
+          ? 'Hands-free: pauses end your message. Click or press Space to finish and stop'
+          : 'Click or press Space to stop'
+        : 'Release to send';
     text = `${stateText} (${connText}). ${actionText}`;
   } else if (unavailable) {
     const modeLabel =
@@ -139,6 +198,14 @@ export function getVoiceToolbarPresentation(
     meterLevel: meter ? meter.level : null,
     meterStatus: meter && !(meter.warmingUp && !definitive(meter.status)) ? meter.status : null,
     meterText,
+    handsFree: snapshot.micState !== 'mic_off' && (snapshot.turnPhase ?? 'idle') !== 'idle',
+    turnLabel: turnLabelFor(snapshot),
+    longMessageText:
+      snapshot.longMessageWarning &&
+      snapshot.micState !== 'mic_off' &&
+      (snapshot.turnPhase ?? 'idle') !== 'idle'
+        ? VOICE_LONG_MESSAGE_TEXT
+        : '',
   };
 }
 
@@ -157,6 +224,10 @@ export class ScionVoiceMicButton extends LitElement {
 
   /** Unique per instance so clip-path references never collide across shadow roots. */
   private readonly capsuleClipId = `voice-mic-capsule-${++micCapsuleSeq}`;
+
+  /** Polite live-region text for the most recent hands-free transition. */
+  @state()
+  private turnAnnouncement = '';
 
   private activePointerId: number | null = null;
   private keyHeld = false;
@@ -244,6 +315,34 @@ export class ScionVoiceMicButton extends LitElement {
       white-space: nowrap;
     }
 
+    .voice-turn-label {
+      font-size: var(--scion-font-size-xs);
+      color: var(--scion-text-muted);
+      max-width: 14rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .voice-turn-label[data-warning='true'] {
+      color: var(--scion-warning-600, var(--scion-text));
+      font-weight: 600;
+    }
+
+    .voice-turn-btn {
+      padding: 0.125rem 0.5rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-full);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: var(--scion-font-size-xs);
+      cursor: pointer;
+    }
+
+    .voice-turn-btn:hover {
+      background: var(--scion-bg-subtle);
+    }
+
     .voice-status-dot {
       display: inline-block;
       width: 0.5rem;
@@ -319,7 +418,22 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handleVoiceStateChanged = (event: Event): void => {
     const detail = (event as CustomEvent<VoiceChromeSnapshot>).detail;
-    if (detail) this.voiceChrome = detail;
+    if (!detail) return;
+    const announcement = getVoiceTurnAnnouncement(this.voiceChrome, detail);
+    if (announcement) this.turnAnnouncement = announcement;
+    this.voiceChrome = detail;
+  };
+
+  private readonly handleFinishClick = (e: MouseEvent): void => {
+    e.stopPropagation();
+    if (!this.canInteract()) return;
+    void getLoadedVoiceControllerModule()?.getVoiceController().toggleTalk();
+  };
+
+  private readonly handleCancelClick = (e: MouseEvent): void => {
+    e.stopPropagation();
+    if (!this.canInteract()) return;
+    getLoadedVoiceControllerModule()?.getVoiceController().cancelActiveInput('cancel');
   };
 
   private readonly handleVoiceConfigChanged = (): void => {
@@ -571,6 +685,44 @@ export class ScionVoiceMicButton extends LitElement {
             : this.renderMicGlyph(p.meterLevel)}
         </button>
         <span class="voice-meter-status" role="status" data-voice-meter-status>${p.meterText}</span>
+        <span
+          class="voice-meter-status"
+          role="status"
+          aria-live="polite"
+          data-voice-turn-announcement
+          >${this.turnAnnouncement}</span
+        >
+        ${p.longMessageText
+          ? html`<span class="voice-turn-label" data-voice-long-message data-warning="true"
+              >${p.longMessageText}</span
+            >`
+          : p.turnLabel
+            ? html`<span class="voice-turn-label" data-voice-turn-label title=${p.turnLabel}
+                >${p.turnLabel}</span
+              >`
+            : nothing}
+        ${p.handsFree
+          ? html`
+              <button
+                type="button"
+                class="voice-turn-btn"
+                data-voice-finish
+                aria-label="Finish and stop. Sends what you said, then turns the microphone off"
+                @click=${this.handleFinishClick}
+              >
+                Finish
+              </button>
+              <button
+                type="button"
+                class="voice-turn-btn"
+                data-voice-cancel
+                aria-label="Cancel. Discards what you are saying and turns the microphone off"
+                @click=${this.handleCancelClick}
+              >
+                Cancel
+              </button>
+            `
+          : nothing}
         <span class="voice-status-dot" data-dot-state=${p.dotState} aria-hidden="true"></span>
       </span>
     `;
