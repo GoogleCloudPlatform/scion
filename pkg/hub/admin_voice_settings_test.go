@@ -252,9 +252,9 @@ func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
 	assert.Equal(t, "configured", resp.CredentialStatus)
 	assert.False(t, resp.SystemSecretConfigured)
 
-	_, gcfg := resolveLiveHubVoiceProvider(srv)
-	require.NotNil(t, gcfg.CredentialLookup)
-	resolved, err := gcfg.CredentialLookup(ctx)
+	sel := resolveLiveHubVoiceProvider(srv)
+	require.NotNil(t, sel.Gemini.CredentialLookup)
+	resolved, err := sel.Gemini.CredentialLookup(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, legacyVal, resolved)
 
@@ -270,8 +270,8 @@ func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
 	assert.True(t, resp.SystemSecretConfigured)
 	assert.Equal(t, "VOICE_HUB_KEY", resp.GeminiCredentialRef, "legacy ref preserved read-only")
 
-	_, gcfg = resolveLiveHubVoiceProvider(srv)
-	resolved, err = gcfg.CredentialLookup(ctx)
+	sel = resolveLiveHubVoiceProvider(srv)
+	resolved, err = sel.Gemini.CredentialLookup(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, systemVal, resolved)
 
@@ -285,8 +285,8 @@ func TestAdminVoiceSettings_CredentialRefAndHubScopeOnly(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), rotatedVal)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 
-	_, gcfg = resolveLiveHubVoiceProvider(srv)
-	resolved, err = gcfg.CredentialLookup(ctx)
+	sel = resolveLiveHubVoiceProvider(srv)
+	resolved, err = sel.Gemini.CredentialLookup(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, rotatedVal, resolved)
 
@@ -669,10 +669,10 @@ func TestAdminVoiceSettings_LiveReloadAndActiveSessionEviction(t *testing.T) {
 	assert.True(t, sawError1 || closeErr1 != nil, "active session must be closed promptly on PUT /api/v1/admin/voice")
 
 	// Live provider resolution reflects the new DB config without server restart.
-	mode, gcfg := resolveLiveHubVoiceProvider(srv)
-	assert.Equal(t, hubvoice.ProviderModeGemini, mode)
-	assert.Equal(t, "gemini-live-reloaded", gcfg.Model)
-	assert.NotNil(t, gcfg.CredentialLookup)
+	sel := resolveLiveHubVoiceProvider(srv)
+	assert.Equal(t, hubvoice.ProviderModeGemini, sel.Mode)
+	assert.Equal(t, "gemini-live-reloaded", sel.Gemini.Model)
+	assert.NotNil(t, sel.Gemini.CredentialLookup)
 
 	// 2. Reset to env simulator, open a new WS session, and disable hub.voice_mode -> immediate 4404 close.
 	delRec := doRequestAsUser(t, srv, admin, http.MethodDelete, voiceAdminPath, map[string]any{

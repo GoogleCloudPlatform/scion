@@ -783,7 +783,7 @@ func resolveVoiceGeminiCredential(ctx context.Context, s *Server, snap hubvoice.
 	}
 }
 
-func resolveLiveHubVoiceProvider(s *Server) (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
+func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 	var stored opsettings.VoiceSettings
 	if s != nil {
 		if ops := s.GetOperationalSettings(); ops != nil {
@@ -812,11 +812,14 @@ func resolveLiveHubVoiceProvider(s *Server) (hubvoice.ProviderMode, hubvoice.Gem
 				return resolveVoiceGeminiCredential(ctx, s, resolvedSnap)
 			}
 		}
-		return hubvoice.ProviderModeGemini, gcfg
+		return hubvoice.ProviderSelectionConfig{
+			Mode:   hubvoice.ProviderModeGemini,
+			Gemini: gcfg,
+		}
 	case hubvoice.ProviderModeSimulator:
-		return hubvoice.ProviderModeSimulator, hubvoice.GeminiProviderConfig{}
+		return hubvoice.ProviderSelectionConfig{Mode: hubvoice.ProviderModeSimulator}
 	default:
-		return hubvoice.ProviderModeUnconfigured, hubvoice.GeminiProviderConfig{}
+		return hubvoice.ProviderSelectionConfig{Mode: hubvoice.ProviderModeUnconfigured}
 	}
 }
 
@@ -825,7 +828,7 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 		return *cfg
 	}
 	out := hubvoice.DefaultConfig()
-	out.ProviderConfig = func() (hubvoice.ProviderMode, hubvoice.GeminiProviderConfig) {
+	out.ProviderConfig = func() hubvoice.ProviderSelectionConfig {
 		return resolveLiveHubVoiceProvider(s)
 	}
 	out.ResolveEffectiveVoice = func(ctx context.Context, userID string, provider hubvoice.ProviderMode, model string) hubvoice.EffectiveVoiceResolution {
@@ -1013,11 +1016,11 @@ func initHubVoiceCatalog(s *Server) *hubvoice.VoiceCatalog {
 	fetchers := map[hubvoice.ProviderMode]hubvoice.CatalogFetcher{}
 	client, err := gemini.NewVoiceListClient(gemini.VoiceListClientConfig{
 		CredentialLookup: func(ctx context.Context) (string, error) {
-			mode, gcfg := resolveLiveHubVoiceProvider(s)
-			if mode != hubvoice.ProviderModeGemini || gcfg.CredentialLookup == nil {
+			sel := resolveLiveHubVoiceProvider(s)
+			if sel.Mode != hubvoice.ProviderModeGemini || sel.Gemini.CredentialLookup == nil {
 				return "", gemini.ErrMissingCredentials
 			}
-			return gcfg.CredentialLookup(ctx)
+			return sel.Gemini.CredentialLookup(ctx)
 		},
 		Logger: (voiceDeps{s}).Logger(),
 	})

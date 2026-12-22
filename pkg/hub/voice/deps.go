@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 // ProviderMode explicitly selects the Hub's Voice Mode session backend.
@@ -39,6 +40,9 @@ const (
 	// ProviderModeGemini wires each voice session to a fresh per-session
 	// gemini.Adapter and the live-authorized personal delegate dispatcher.
 	ProviderModeGemini ProviderMode = "gemini"
+	// ProviderModeOpenAI wires each voice session to a fresh per-session
+	// openai.Adapter and the live-authorized personal delegate dispatcher.
+	ProviderModeOpenAI ProviderMode = "openai"
 	// ProviderModeSimulator explicitly selects the deterministic offline
 	// simulator (synthetic dispatch and data only).
 	ProviderModeSimulator ProviderMode = "simulator"
@@ -79,6 +83,26 @@ type GeminiProviderConfig struct {
 	// offline integration tests. Production Hub wiring leaves this false.
 	AllowInsecureLoopbackWS bool
 	TurnTimeout             time.Duration
+}
+
+// OpenAIProviderConfig carries operator-only OpenAI Realtime provider settings.
+type OpenAIProviderConfig struct {
+	EndpointURL      string
+	Model            string
+	VoiceName        string
+	CredentialLookup openai.CredentialLookup
+	// AllowInsecureLoopbackWS permits ws:// loopback endpoints strictly for
+	// offline integration tests. Production Hub wiring leaves this false.
+	AllowInsecureLoopbackWS bool
+	TurnTimeout             time.Duration
+}
+
+// ProviderSelectionConfig carries the resolved effective Voice Mode provider
+// mode and per-provider configuration for a single session.
+type ProviderSelectionConfig struct {
+	Mode   ProviderMode
+	Gemini GeminiProviderConfig
+	OpenAI OpenAIProviderConfig
 }
 
 // SubprotocolV1 is the negotiated WebSocket subprotocol for Voice Mode v1.
@@ -168,10 +192,10 @@ type Deps interface {
 type Config struct {
 	ProviderMode ProviderMode
 	Gemini       GeminiProviderConfig
-	// ProviderConfig, when non-nil, resolves the live effective ProviderMode
-	// and GeminiProviderConfig for each new session instead of freezing the
-	// startup snapshot.
-	ProviderConfig func() (ProviderMode, GeminiProviderConfig)
+	OpenAI       OpenAIProviderConfig
+	// ProviderConfig, when non-nil, resolves the live effective provider
+	// selection for each new session instead of freezing the startup snapshot.
+	ProviderConfig func() ProviderSelectionConfig
 	// ResolveEffectiveVoice, when non-nil, resolves the effective preset voice
 	// for userID once at session creation without blocking on upstream fetches.
 	ResolveEffectiveVoice       func(ctx context.Context, userID string, provider ProviderMode, model string) EffectiveVoiceResolution

@@ -22,7 +22,6 @@ import (
 	"net"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
-	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/gorilla/websocket"
 )
 
@@ -80,14 +79,14 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 	if errors.Is(err, errProviderTurnRateLimited) || errors.Is(err, ErrConcurrencyLimit) || errors.Is(err, errTurnBusy) {
 		return ProviderCauseRateLimited
 	}
-	if errors.Is(err, gemini.ErrMissingCredentials) {
+	if errors.Is(err, voiceproto.ErrMissingCredentials) {
 		return ProviderCauseAuthFailed
 	}
 	// Specific, payload-free receipt/speech triggers precede the generic buckets.
 	switch {
-	case errors.Is(err, gemini.ErrReceiptInvariantSuppressed):
+	case errors.Is(err, voiceproto.ErrReceiptInvariantSuppressed):
 		return ProviderCauseInvariantSuppressed
-	case errors.Is(err, gemini.ErrReceiptAudioMissing):
+	case errors.Is(err, voiceproto.ErrReceiptAudioMissing):
 		return ProviderCauseAudioMissing
 	case errors.Is(err, voiceproto.ErrUnexpectedToolCall):
 		return ProviderCauseUnexpectedToolCall
@@ -104,9 +103,9 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 	}
 	if errors.Is(err, ErrProviderNotConfigured) ||
 		errors.Is(err, voiceproto.ErrProviderUnavailable) ||
-		errors.Is(err, gemini.ErrSpeechUnavailable) ||
-		errors.Is(err, gemini.ErrInvalidConfig) ||
-		errors.Is(err, gemini.ErrConnectFailed) ||
+		errors.Is(err, voiceproto.ErrSpeechUnavailable) ||
+		errors.Is(err, voiceproto.ErrInvalidConfig) ||
+		errors.Is(err, voiceproto.ErrConnectFailed) ||
 		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) {
 		return ProviderCauseProviderUnavailable
@@ -153,7 +152,7 @@ func (h *Handler) logProviderStageError(sessionID, userID string, epoch uint64, 
 	if stage == voiceproto.ErrorStagePlanning {
 		attrs = append(attrs, planningDiagnosticAttrs(e)...)
 	}
-	var invErr *gemini.ReceiptInvariantError
+	var invErr *voiceproto.ReceiptInvariantError
 	if errors.As(err, &invErr) {
 		attrs = append(attrs, "invariant_reason", sanitizeInvariantReason(invErr.Reason))
 	}
@@ -162,15 +161,15 @@ func (h *Handler) logProviderStageError(sessionID, userID string, epoch uint64, 
 
 // sanitizeInvariantReason maps a receipt-invariant reason onto the closed
 // allowlist; anything else is logged as "unknown".
-func sanitizeInvariantReason(r gemini.InvariantReason) string {
+func sanitizeInvariantReason(r voiceproto.InvariantReason) string {
 	switch r {
-	case gemini.InvariantReasonEmptyTranscript,
-		gemini.InvariantReasonRecipientMismatch,
-		gemini.InvariantReasonProjectMismatch,
-		gemini.InvariantReasonLabelSeparatorMismatch,
-		gemini.InvariantReasonFalseOutcomeClaim,
-		gemini.InvariantReasonNonCanonicalText,
-		gemini.InvariantReasonUnsupportedOutcome:
+	case voiceproto.InvariantReasonEmptyTranscript,
+		voiceproto.InvariantReasonRecipientMismatch,
+		voiceproto.InvariantReasonProjectMismatch,
+		voiceproto.InvariantReasonLabelSeparatorMismatch,
+		voiceproto.InvariantReasonFalseOutcomeClaim,
+		voiceproto.InvariantReasonNonCanonicalText,
+		voiceproto.InvariantReasonUnsupportedOutcome:
 		return string(r)
 	}
 	return "unknown"
