@@ -195,7 +195,7 @@ func assertNoSendArtifacts(t *testing.T, r *recallRig, msgs []Message) {
 }
 
 func TestRecall_GroundedAnswerCitesSourceWithZeroSends(t *testing.T) {
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	msgs, frames := r.ask(t, "what did the designer say about the report")
 
 	assertNoSendArtifacts(t, r, msgs)
@@ -208,7 +208,7 @@ func TestRecall_GroundedAnswerCitesSourceWithZeroSends(t *testing.T) {
 		s[0].CardRef == nil || s[0].CardRef.MessageID != "msg-9" || !s[0].VerifiedLink || s[0].Label != "Designer · Alpha" {
 		t.Fatalf("source = %+v", s)
 	}
-	if got := assistantCaptions(msgs); len(got) != 1 || got[0] != "The designer expected it by three." {
+	if got := assistantCaptions(msgs); len(got) != 1 || got[0] != "The designer said I expect it by three." {
 		t.Fatalf("captions = %q", got)
 	}
 	if len(frames) == 0 {
@@ -260,7 +260,7 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 
 	// A grounded answer that distinguishes estimate from completion and only
 	// offers a check is accepted.
-	r2 := newRecallRig(t, etaFacts(), "They expected it by three. Want me to check with them?", true)
+	r2 := newRecallRig(t, etaFacts(), "They said by three. Want me to check with them?", true)
 	msgs2, _ := r2.ask(t, "what did the designer say, is it done")
 	assertNoSendArtifacts(t, r2, msgs2)
 	if s := answerSources(msgs2); len(s) != 1 || s[0].State != AnswerSourceVerified {
@@ -269,7 +269,7 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 }
 
 func TestRecall_RevocationDuringSynthesisSuppressesEverything(t *testing.T) {
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	// Access is revoked while the answer is being synthesized.
 	r.prov.onSynth = func() { r.rec.setAllow(false) }
 	msgs, frames := r.ask(t, "what did the designer say about the report")
@@ -349,7 +349,7 @@ func assertNoSendArtifactsAllowStageError(t *testing.T, r *recallRig, msgs []Mes
 }
 
 func TestRecall_NotNegotiatedNeverReadsOrEmitsAnswerSource(t *testing.T) {
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", false)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", false)
 	msgs, _ := r.ask(t, "what did the designer say")
 	if r.rec.reads != 0 {
 		t.Fatalf("read %d times without negotiation", r.rec.reads)
@@ -391,7 +391,7 @@ func TestRecall_EmptyAndTimeoutAreNonEnumerating(t *testing.T) {
 }
 
 func TestRecall_CheckingOnlyForDelayedReads(t *testing.T) {
-	fast := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	fast := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	fast.sess.SetRecallTuning(0, 200*time.Millisecond, 0)
 	msgs, _ := fast.ask(t, "what did the designer say")
 	for _, a := range answerSources(msgs) {
@@ -400,7 +400,7 @@ func TestRecall_CheckingOnlyForDelayedReads(t *testing.T) {
 		}
 	}
 
-	slow := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	slow := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	slow.rec.readDelay = 80 * time.Millisecond
 	slow.sess.SetRecallTuning(0, 10*time.Millisecond, 0)
 	msgs, _ = slow.ask(t, "what did the designer say")
@@ -411,7 +411,7 @@ func TestRecall_CheckingOnlyForDelayedReads(t *testing.T) {
 }
 
 func TestRecall_ReadRateLimit(t *testing.T) {
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	r.sess.SetRecallTuning(0, time.Hour, 2)
 	for i := 0; i < 2; i++ {
 		msgs, _ := r.ask(t, "what did the designer say")
@@ -429,7 +429,7 @@ func TestRecall_ReadRateLimit(t *testing.T) {
 }
 
 func TestRecall_ExplicitAskAgainStillSendsExactlyOnce(t *testing.T) {
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	r.ask(t, "what did the designer say")
 	if n := len(r.disp.SentDMs()); n != 0 {
 		t.Fatalf("read sent %d", n)
@@ -490,13 +490,13 @@ func commitText(t *testing.T, sess *Session, epoch uint64, utt string, stream ui
 
 func TestRecall_ReadErrorIsUnavailableNeverVerified(t *testing.T) {
 	// Permitted case first: the same rig verifies when the read succeeds.
-	ok := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	ok := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	msgs, _ := ok.ask(t, "what did the designer say")
 	if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceVerified {
 		t.Fatalf("control answer.source = %+v, want verified", s)
 	}
 
-	r := newRecallRig(t, etaFacts(), "The designer expected it by three.", true)
+	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	r.rec.readErr = errors.New("store down")
 	msgs, frames := r.ask(t, "what did the designer say")
 	assertNoSendArtifacts(t, r, msgs)

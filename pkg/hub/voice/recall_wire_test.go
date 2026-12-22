@@ -124,7 +124,7 @@ func askAndCollect(t *testing.T, conn *websocket.Conn) []voiceproto.Message {
 }
 
 func TestRecallWire_NegotiatedAnswerCitesSourceWithZeroSends(t *testing.T) {
-	w := newRecallWire(t, true, "The designer expected it by three.")
+	w := newRecallWire(t, true, "The designer said I expect it by three.")
 	conn := w.dial(t, SubprotocolV1Recall, SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1)
 	if conn.Subprotocol() != SubprotocolV1Recall {
 		t.Fatalf("subprotocol = %q, want %q", conn.Subprotocol(), SubprotocolV1Recall)
@@ -161,7 +161,7 @@ func TestRecallWire_NegotiatedAnswerCitesSourceWithZeroSends(t *testing.T) {
 }
 
 func TestRecallWire_RevocationAtPlaybackSuppressesAnswer(t *testing.T) {
-	w := newRecallWire(t, true, "The designer expected it by three.")
+	w := newRecallWire(t, true, "The designer said I expect it by three.")
 	var mu sync.Mutex
 	revoked := false
 	w.deps.mu.Lock()
@@ -196,7 +196,7 @@ func TestRecallWire_RevocationAtPlaybackSuppressesAnswer(t *testing.T) {
 }
 
 func TestRecallWire_NotNegotiatedNeverReads(t *testing.T) {
-	w := newRecallWire(t, true, "The designer expected it by three.")
+	w := newRecallWire(t, true, "The designer said I expect it by three.")
 	conn := w.dial(t, SubprotocolV1FeedTimeZone, SubprotocolV1)
 	if conn.Subprotocol() != SubprotocolV1FeedTimeZone {
 		t.Fatalf("subprotocol = %q", conn.Subprotocol())

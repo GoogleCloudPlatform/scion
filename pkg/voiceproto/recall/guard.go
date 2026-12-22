@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // MaxAnswerRunes bounds a grounded spoken answer.
@@ -47,11 +49,6 @@ type GroundingContext struct {
 }
 
 var (
-	// completionRE finds a completion claim. S1 never accepts one (V3): support
-	// for completion claims is deferred to the slice that reports delivery
-	// status from durable records (S3).
-	completionRE = regexp.MustCompile(`(?i)\b(finish\w*|complet\w*|done|ready|deliver\w*)\b`)
-
 	sendClaimRE = regexp.MustCompile(`(?i)\bI(?:'ve|\s+have|\s+just|\s+already)?\s+(?:sent|asked|told|messaged|contacted|emailed|notified|forwarded|pinged)\b|` +
 		`\bI(?:'ll|\s+will|\s+am\s+going\s+to)\s+(?:send|ask|tell|message|contact|notify|forward|ping|check\s+with)\b|` +
 		`\b(?:let\s+me|I\s+can)\s+(?:send|ask|tell|message|contact|check\s+with)\b|` +
@@ -59,25 +56,72 @@ var (
 
 	urlRE = regexp.MustCompile(`(?i)(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|ai|app)\b)`)
 
-	// tokenRE splits text into digit runs and ASCII letter runs, so "3pm" is
-	// "3", "pm", "p.m." is "p", "m" and "15:00" is "15", "00". Any non-letter
-	// separator (including no-break spaces) ends a token.
-	tokenRE = regexp.MustCompile(`\p{Nd}+|[a-z]+`)
+	// wordRE splits folded text into words: letters, digits and marks, with
+	// inner apostrophes ("i'll"). Everything else separates words.
+	wordRE = regexp.MustCompile(`[\p{L}\p{N}\p{M}]+(?:'[\p{L}\p{M}]+)*`)
 
-	// timeTokenRE is every token that can carry a time, a day, a count of time
-	// or a number. V1 requires each one in the answer to appear in the cited
-	// text.
-	timeTokenRE = regexp.MustCompile(`^(?:\p{Nd}+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|half|quarter|couple|few|several|dozen|` +
-		`noon|midnight|midday|am|pm|clock|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|weekends?|weekdays?|months?|years?|` +
-		`today|tonight|tomorrow|yesterday|morning|afternoon|evening|night|overnight|lunch|dawn|dusk|eod|eow|cob|soon|shortly|later|earlier|ago|` +
-		`monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|june|july|august|september|october|november|december)$`)
+	// meridiemDotsRE folds "p.m." and "a.m." to "pm" and "am".
+	meridiemDotsRE = regexp.MustCompile(`\b([ap])\.m\b\.?`)
 )
 
+// functionWords is the whole closed list of words an answer may use without
+// the cited reply saying them. It holds only grammar and the frames for
+// attributing a reply ("The designer said ...") and for the one offer the
+// instruction allows ("Want me to check with them?"). It deliberately has no
+// copula or auxiliary of state (is, are, was, be, has, have, had, will): a claim
+// about the state of work needs those words in the reply itself. Every other
+// word, including every time, day, number and status word, must come from the
+// cited reply.
+var functionWords = setOf(
+	// Articles, demonstratives and pronouns.
+	"a", "an", "the", "this", "that", "these", "those", "it", "its", "they", "them", "their",
+	"he", "she", "him", "his", "her", "you", "your",
+	// Attribution frames.
+	"said", "says", "say", "replied", "replies", "reply", "wrote", "writes", "write",
+	"asked", "told", "agent", "project", "yes",
+	// Prepositions and conjunctions.
+	"of", "to", "in", "on", "at", "by", "for", "from", "with", "about", "than", "and", "or", "but", "so",
+	// The offer frame.
+	"want", "me", "check",
+)
+
+func setOf(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
+// foldWords normalizes text and returns its words: NFKC (so fullwidth and
+// compatibility forms fold to plain characters), lower case, typographic
+// apostrophes straightened, and dotted meridiems joined.
+func foldWords(s string) []string {
+	s = norm.NFKC.String(s)
+	s = strings.ToLower(strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02bc", "'").Replace(s))
+	s = meridiemDotsRE.ReplaceAllString(s, "${1}m")
+	return wordRE.FindAllString(s, -1)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateGrounded checks a spoken answer against the facts the Hub built for
-// this turn. It is lexical grounding, not semantic entailment, and it accepts
-// nothing on trust: the answer may speak a time-like or number-like word only if
-// the cited reply says the same word, and may not claim completion at all. An
-// empty result means the answer may be played.
+// this turn. It is extractive and closed: every word of the answer must come
+// from the cited replies and their mentions, from the agent and project labels
+// of the facts, or from functionWords. A word outside those sets, or a word
+// with a non-ASCII character that the reply does not itself contain, breaks V1.
+// There are no deny-lists, so an invented time, date, number, status or name
+// fails because it is not in the reply, however it is spelled. It is lexical
+// grounding, not entailment: an answer built from the reply's own words can
+// still misstate it, which the source chips and the deterministic fallback
+// cover. An empty result means the answer may be played.
 func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violation {
 	var out []Violation
 	text := strings.TrimSpace(answer)
@@ -101,32 +145,47 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 		out = append(out, Violation{"V5", "send claim " + fmt.Sprintf("%q", m)})
 	}
 
-	// V1 literal presence: no time, day, duration, number or number word that
-	// the cited replies (and their mentions) do not contain word for word. No
-	// parsing and no equivalence: "3 pm" does not stand for "three pm" or
-	// "15:00", and "by three" does not license "three or four".
-	var cited []string
+	// V1 extractive words.
+	cited := map[string]bool{}
+	allowed := map[string]bool{}
+	for w := range functionWords {
+		allowed[w] = true
+	}
 	for _, f := range facts.Facts {
-		if f.Kind == FactReply {
-			cited = append(cited, f.QuotedText)
-			cited = append(cited, f.Mentions...)
+		if f.Kind != FactReply {
+			continue
+		}
+		for _, w := range foldWords(f.QuotedText) {
+			cited[w] = true
+		}
+		for _, m := range f.Mentions {
+			for _, w := range foldWords(m) {
+				cited[w] = true
+			}
 		}
 	}
-	citedTokens := map[string]bool{}
-	for _, tok := range tokenRE.FindAllString(strings.ToLower(strings.Join(cited, "\n")), -1) {
-		citedTokens[tok] = true
+	for w := range cited {
+		allowed[w] = true
 	}
-	for _, tok := range tokenRE.FindAllString(strings.ToLower(text), -1) {
-		if timeTokenRE.MatchString(tok) && !citedTokens[tok] {
-			out = append(out, Violation{"V1", "time or number word not in the cited reply " + fmt.Sprintf("%q", tok)})
+	for label := range facts.Participants() {
+		for _, w := range foldWords(label) {
+			if isASCII(w) {
+				allowed[w] = true
+			}
+		}
+	}
+	for _, w := range foldWords(text) {
+		if !isASCII(w) {
+			if !cited[w] {
+				out = append(out, Violation{"V1", "non-ASCII word not in the cited reply " + fmt.Sprintf("%q", w)})
+				break
+			}
+			continue
+		}
+		if !allowed[w] {
+			out = append(out, Violation{"V1", "word not in the cited reply " + fmt.Sprintf("%q", w)})
 			break
 		}
-	}
-
-	// V3 completion claims are not supported in S1: any completion word in the
-	// answer is a violation, whatever the cited reply says.
-	if w := completionRE.FindString(text); w != "" {
-		out = append(out, Violation{"V3", "completion word " + fmt.Sprintf("%q", w)})
 	}
 
 	// V2 names: only participants of the cited facts or candidates.

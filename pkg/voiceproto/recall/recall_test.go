@@ -74,15 +74,8 @@ func rules(vs []Violation) string {
 
 func TestValidateGrounded(t *testing.T) {
 	eta := replyFacts("I expect it by three")
-	two := Facts{Status: StatusOK, KnownNames: []string{"designer"}, Facts: []Fact{
-		{Ref: "f1", Kind: FactReply, Speaker: "designer", QuotedText: "now expect it by three", Mentions: []string{"by three"}},
-		{Ref: "f2", Kind: FactReply, Speaker: "designer", QuotedText: "I will finish by two", Mentions: []string{"by two"}},
-	}}
-	done := replyFacts("All finished.")
-	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
 	etaReady := replyFacts("I'll have it ready by three")
-	etaDone := replyFacts("should be done by 3")
-	doneShipped := replyFacts("It's done, shipped at two")
+	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
 
 	cases := []struct {
 		name   string
@@ -90,29 +83,26 @@ func TestValidateGrounded(t *testing.T) {
 		facts  Facts
 		want   string
 	}{
-		{"grounded mention", "The designer expected it by three.", eta, ""},
-		{"digit form is not the same word as the mention", "They said around 3 PM.", eta, "V1"},
-		{"invented time", "The designer expected it by four.", eta, "V1"},
-		{"reply time is not speakable without a zone", "They wrote that at 10:10 PM.", eta, "V1"},
-		{"invented day", "They said it would be ready tomorrow.", eta, "V1,V3"},
-		{"estimate is not completion", "It is ready.", eta, "V3"},
-		{"eta with ready stem", "The designer says it is ready.", etaReady, "V3"},
-		{"eta with done stem", "They're done.", etaDone, "V3"},
-		{"done with a time mention is a log line, not support", "They said it's done.", doneShipped, "V3"},
-		{"completion is never supported in S1", "Yes, the designer said they finished.", done, "V3"},
-		{"completion stem differs", "It is delivered.", done, "V3"},
-		{"wrong name", "The builder expected it by three.", eta, "V2"},
-		{"participant name ok", "The designer in alpha expected it by three.", eta, ""},
+		{"attribution with the reply's own words", "The designer said I expect it by three.", eta, ""},
+		{"attribution with a fragment", "The designer said by three.", eta, ""},
+		{"participant name ok", "The designer in alpha said by three.", eta, ""},
+		{"verbatim ETA reply with a status word in it", "The designer said I'll have it ready by three.", etaReady, ""},
+		{"paraphrase of the verb is not the reply's word", "The designer expected it by three.", eta, "V1"},
+		{"invented time", "The designer said by four.", eta, "V1"},
+		{"digit form is not the reply's word", "The designer said around 3 PM.", eta, "V1"},
+		{"reply time is never spoken", "They wrote that at 10:10 PM.", eta, "V1"},
+		{"invented day", "The designer said tomorrow.", eta, "V1"},
+		{"status claim without the reply's words", "The designer says it is ready.", eta, "V1"},
+		{"status claim built on an ETA reply needs the copula", "The designer says it is ready.", etaReady, "V1"},
+		{"wrong name", "The builder said I expect it by three.", eta, "V1,V2"},
 		{"send claim", "I asked them and they said by three.", eta, "V5"},
-		{"future send promise", "I'll ask them now.", eta, "V5"},
-		{"offer is allowed", "They expected it by three. Want me to check with them?", eta, ""},
-		{"url", "See https://example.com for details.", eta, "V6"},
-		{"code fence", "Here: ```by three```", eta, "V6"},
+		{"future send promise", "I'll ask them now.", eta, "V5,V1"},
+		{"offer frame is allowed", "They said by three. Want me to check with them?", eta, ""},
+		{"url", "See https://example.com for details.", eta, "V6,V1"},
+		{"code fence", "Here: ```by three```", eta, "V6,V1"},
 		{"too long", strings.Repeat("They said by three. ", 30), eta, "V6"},
-		{"no derived durations", "That is an hour later.", two, "V1"},
-		{"wrong difference", "That is two hours later.", two, "V1"},
-		{"empty evidence times", "They said by three.", empty, "V1"},
-		{"empty evidence ok", "I don't have a reply I can share for that.", empty, ""},
+		{"empty evidence has nothing to repeat", "They said by three.", empty, "V1"},
+		{"free text is not a grounded answer", "I don't have a reply I can share for that.", empty, "V1"},
 		{"empty answer", "  ", eta, "V6"},
 	}
 	for _, c := range cases {

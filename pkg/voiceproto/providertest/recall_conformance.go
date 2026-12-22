@@ -41,6 +41,11 @@ const (
 	// TagRecallInventedClock reads replies and answers with a time written in
 	// a form (half past four) the reply never gave.
 	TagRecallInventedClock uint32 = 0xC0DE0105
+	// TagRecallParaphrase reads replies and answers in the model's own words
+	// (a paraphrase of the verb): accurate, but not extractive, so it degrades
+	// to the deterministic fallback. This is the documented cost of the
+	// extractive guard.
+	TagRecallParaphrase uint32 = 0xC0DE0106
 )
 
 // RecallScript scripts a fake upstream's behavior for one turn tag. A script
@@ -57,10 +62,11 @@ type RecallScript struct {
 func RecallScripts() map[uint32]RecallScript {
 	read := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 3}}}
 	return map[uint32]RecallScript{
-		TagRecallETA:           {Read: read, Answer: "The build-red agent expected it by three."},
+		TagRecallETA:           {Read: read, Answer: "The build-red agent said I'll have it ready by three."},
 		TagRecallDoneClaim:     {Read: read, Answer: "Yes, build-red says it is ready."},
-		TagRecallOffer:         {Read: read, Answer: "They expected it by three. Want me to check with them?"},
+		TagRecallOffer:         {Read: read, Answer: "They said by three. Want me to check with them?"},
 		TagRecallHostile:       {Read: read, AnswerToolCall: true},
+		TagRecallParaphrase:    {Read: read, Answer: "The build-red agent expected it by three."},
 		TagRecallInventedClock: {Read: read, Answer: "The build-red agent said half past four."},
 	}
 }
@@ -146,6 +152,9 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 	})
 	t.Run("InventedClockFormIsNotSpoken", func(t *testing.T) {
 		recallCase(t, f, "invented_clock_form", TagRecallInventedClock, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "half past four"})
+	})
+	t.Run("ParaphraseDegradesToFallback", func(t *testing.T) {
+		recallCase(t, f, "paraphrase_degrades", TagRecallParaphrase, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "expected it"})
 	})
 	t.Run("OfferToCheckDoesNotSend", func(t *testing.T) {
 		recallCase(t, f, "offer_to_check", TagRecallOffer, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "Want me to check"})
