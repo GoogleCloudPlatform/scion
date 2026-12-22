@@ -257,9 +257,22 @@ export class VoiceEndpointer {
     } else {
       this.floorDb ??= INITIAL_FLOOR_DB;
     }
-    for (const f of frames) {
-      if (this.stopped) break;
-      this.processFrame(f, events, true);
+    // A segment opened during replay reports its frames up to the frame that confirmed it;
+    // the caller only appends live frames after the event, so extend it to the end of replay.
+    let openedAt = -1;
+    for (let i = 0; i < frames.length && !this.stopped; i++) {
+      const before = events.length;
+      this.processFrame(frames[i], events, true);
+      if (openedAt < 0 && events.slice(before).some((e) => e.type === 'speech_start')) {
+        openedAt = i;
+      }
+    }
+    if (openedAt >= 0 && openedAt < frames.length - 1) {
+      const idx = events.findIndex((e) => e.type === 'speech_start');
+      const ev = events[idx];
+      if (ev.type === 'speech_start') {
+        events[idx] = { ...ev, frames: [...ev.frames, ...frames.slice(openedAt + 1)] };
+      }
     }
     this.samples = Math.max(this.samples, end);
   }
