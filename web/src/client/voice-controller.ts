@@ -31,11 +31,21 @@ import {
   VOICE_PREFERENCES_CHANGED_EVENT,
   VOICE_REQUEST_MIC_OFF_EVENT,
   getEffectiveVoiceMode,
+  getVoiceTurnDetection,
   publishVoiceChromeSnapshot,
   type VoiceConnectionState,
   type VoiceExperimentChangedDetail,
   type VoiceMicState,
+  type VoiceTurnPhase,
 } from './voice-events.js';
+import { voiceAutoTurnDetectionEnabled } from '../utils/feature-flags.js';
+import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
+import {
+  UtteranceGate,
+  VoiceOutbox,
+  type GateSource,
+  type OutboxOp,
+} from './voice-utterance-gate.js';
 import {
   registerVoiceTeardownHandler,
   type VoiceTeardownReason,
@@ -136,6 +146,14 @@ export interface VoiceControllerState {
   readonly midSpeechUnderruns: number;
   /** Browser-local input meter; null unless a capture is active. Never sent off-device. */
   readonly inputMeter: VoiceInputMeterView | null;
+  /** Hands-free listening phase (`idle` outside automatic turn detection). */
+  readonly turnPhase: VoiceTurnPhase;
+  /** Committed turns that have not produced a receipt yet. */
+  readonly pendingTurns: number;
+  /** Why the microphone stopped on its own; null when the user stopped it or it is on. */
+  readonly micOffReason: string | null;
+  /** True while a long uninterrupted message approaches the recording limit. */
+  readonly longMessageWarning: boolean;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -150,7 +168,29 @@ export type VoiceControllerListener = (state: VoiceControllerState) => void;
 export interface VoiceControllerOptions {
   readonly audioEngine?: VoiceAudioEngine;
   readonly wsOptions?: VoiceWSClientOptions;
+  /** Whether hands-free turn detection may be requested; defaults to the experiment surface. */
+  readonly autoTurnsEnabled?: () => boolean;
 }
+
+/** Listening with no speech at all for this long turns the microphone off. */
+const SILENT_LISTENING_LIMIT_MS = 5 * 60_000;
+/** Recording of one uninterrupted message: warn, then stop unsent below the Hub cap. */
+const LONG_MESSAGE_WARN_MS = 90_000;
+const LONG_MESSAGE_STOP_MS = 110_000;
+/** Longest the keepalive runs for pending turns once the mic is off. */
+const PENDING_ONLY_HEARTBEAT_MAX_MS = 2 * LONG_MESSAGE_STOP_MS;
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const MAX_UNSENT_IDS = 30;
+
+const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
+  hidden: 'Microphone stopped because the tab was hidden. Select the microphone to listen again.',
+  idle: 'Microphone turned off after 5 minutes of silence. Select the microphone to listen again.',
+  too_long: 'Stopped: the message was too long, so nothing was sent.',
+  transport_lost:
+    'Microphone stopped because the voice connection was lost. Select the microphone to listen again.',
+  backlog_overflow:
+    'Microphone stopped because audio could not be sent fast enough. The last message was not sent.',
+};
 
 const MAX_CAPTIONS = 30;
 const MAX_RECEIPTS = 30;
@@ -220,6 +260,26 @@ export class VoiceController {
   private inputSequence = 0;
   private inputStartSent = false;
 
+  // Hands-free turn detection (listening lifetime is separate from each utterance).
+  private readonly autoTurnsEnabled: () => boolean;
+  private autoListening = false;
+  private autoSession = false;
+  private endpointer: VoiceEndpointer | null = null;
+  private gate: UtteranceGate | null = null;
+  private outbox: VoiceOutbox | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private silentListeningTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
+  private micOffReason: string | null = null;
+  private micOffNoticePending = false;
+  private pendingOnlySince: number | null = null;
+  private longMessageWarning = false;
+  private segmentWallStartMs = 0;
+  private lastTurnPhase: VoiceTurnPhase = 'idle';
+  private awayWhileHidden = false;
+  private unsentUtteranceIds: string[] = [];
+
   // Playback cursor tracking
   private lastReadySessionId: string | null = null;
   private activePlaybackId: string | null = null;
@@ -241,6 +301,7 @@ export class VoiceController {
 
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
+    this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceAutoTurnDetectionEnabled;
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {
@@ -252,13 +313,18 @@ export class VoiceController {
             this.resetPlaybackTracking();
           }
           this.lastReadySessionId = ready.session_id;
+          if (Number.isFinite(ready.idle_timeout_ms) && ready.idle_timeout_ms >= 1000) {
+            this.idleTimeoutMs = ready.idle_timeout_ms;
+          }
           this.error = null;
           this.errorIsTransientPlayback = false;
           this.notify();
         },
         getTurnState: () => ({
           uncertainCommit: this.uncertainUtteranceIds.length > 0,
-          unsentCapture: this.inputStartSent && this.activeUtteranceId !== null,
+          unsentCapture:
+            (this.inputStartSent && this.activeUtteranceId !== null) ||
+            (this.gate?.isOpen ?? false),
           acceptedReceipt: this.lastTurnAccepted,
         }),
         onControlMessage: (msg) => this.handleControlMessage(msg),
@@ -274,7 +340,12 @@ export class VoiceController {
           this.notify();
         },
       },
-      options.wsOptions
+      {
+        ...options.wsOptions,
+        getCapabilities:
+          options.wsOptions?.getCapabilities ??
+          (() => (this.autoTurnsEnabled() ? ['auto_turns'] : [])),
+      }
     );
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.attachGlobalListeners();
@@ -311,6 +382,10 @@ export class VoiceController {
       playbackActive: this.playbackActive,
       midSpeechUnderruns: this.midSpeechUnderruns,
       inputMeter: this.inputMeterView,
+      turnPhase: this.currentTurnPhase(),
+      pendingTurns: this.pendingTurnCount(),
+      micOffReason: this.micOffReason,
+      longMessageWarning: this.longMessageWarning,
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -563,6 +638,10 @@ export class VoiceController {
 
   /** Starts toggle-talk capture after explicit user activation. */
   async beginToggleTalk(): Promise<void> {
+    if (this.isAutoTurnMode()) {
+      await this.beginListening();
+      return;
+    }
     await this.beginCapture('toggle');
   }
 
@@ -578,6 +657,12 @@ export class VoiceController {
    * - When still connecting / acquiring mic, cancels and discards incomplete input.
    */
   async toggleTalk(): Promise<void> {
+    if (this.autoListening) {
+      // Hands-free: a click while listening finishes the current speech and stops.
+      if (this.acquiringMic) this.stopListening('cancel');
+      else this.finishListening();
+      return;
+    }
     if (this.micState !== 'mic_off' || this.acquiringMic) {
       if (this.activeTrigger === 'toggle' && this.inputStartSent) {
         this.stopCapture('stop', 'commit');
@@ -624,6 +709,7 @@ export class VoiceController {
     const token = ++this.captureToken;
     const hadError = this.error !== null;
     this.error = null;
+    this.micOffReason = null;
     this.errorIsTransientPlayback = false;
     this.acquiringMic = true;
     this.activeTrigger = trigger;
@@ -798,6 +884,16 @@ export class VoiceController {
    * buffered audio, and releases all MediaStreamTracks.
    */
   stopCapture(reason: InputEndReason, disposition: InputDisposition): void {
+    if (this.autoListening) {
+      if (disposition === 'commit' && reason !== 'cancel' && reason !== 'transport_lost') {
+        this.finishListening();
+      } else {
+        this.stopListening(
+          reason === 'transport_lost' ? 'transport_lost' : reason === 'stop' ? 'mic_off' : 'cancel'
+        );
+      }
+      return;
+    }
     const hadActivity =
       this.micState !== 'mic_off' ||
       this.acquiringMic ||
@@ -844,12 +940,513 @@ export class VoiceController {
         this.newestCommittedUtteranceId = utteranceId;
         this.lastTurnAccepted = false;
       }
-      this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
+      this.wsClient.sendActivityUpdate(
+        this.awayWhileHidden ? 'away' : 'active',
+        'mic_off',
+        this.currentRoutePath()
+      );
     }
 
     if (hadActivity) {
       this.notify();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hands-free turn detection: one listening session, many utterances.
+  // ---------------------------------------------------------------------------
+
+  /** Automatic turn boundaries apply only to toggle-talk with the preference and experiment on. */
+  private isAutoTurnMode(): boolean {
+    return (
+      getEffectiveVoiceMode() === 'toggle_talk' &&
+      getVoiceTurnDetection() === 'auto' &&
+      this.autoTurnsEnabled()
+    );
+  }
+
+  private currentTurnPhase(): VoiceTurnPhase {
+    if (!this.autoListening || this.acquiringMic) return 'idle';
+    if (this.gate?.isOpen) {
+      return (this.endpointer?.trailingSilenceMs ?? 0) > 0 ? 'finalizing' : 'hearing';
+    }
+    return 'listening';
+  }
+
+  private pendingTurnCount(): number {
+    return this.uncertainUtteranceIds.length + (this.outbox?.pendingCommits ?? 0);
+  }
+
+  /** Committed utterances without a receipt whose delivery cannot be ruled out. */
+  get unknownUtteranceIds(): readonly string[] {
+    return this.uncertainUtteranceIds;
+  }
+
+  /** Utterances known not to have been delivered (discarded locally or rejected by the Hub). */
+  get notSentUtteranceIds(): readonly string[] {
+    return this.unsentUtteranceIds;
+  }
+
+  private markUnsent(utteranceId: string): void {
+    this.uncertainUtteranceIds = this.uncertainUtteranceIds.filter((id) => id !== utteranceId);
+    if (!this.unsentUtteranceIds.includes(utteranceId)) {
+      this.unsentUtteranceIds = [...this.unsentUtteranceIds, utteranceId].slice(-MAX_UNSENT_IDS);
+    }
+  }
+
+  private ensureOutbox(): VoiceOutbox {
+    if (this.outbox && this.gate) return this.outbox;
+    const outbox = new VoiceOutbox(
+      {
+        start: (utteranceId, streamId) =>
+          this.wsClient.sendInputStart(utteranceId, streamId, 'toggle'),
+        frame: (streamId, sequence, pcm) =>
+          this.wsClient.sendInputFrame(streamId, sequence, pcm, false),
+        end: (utteranceId, streamId, disposition, reason) =>
+          this.wsClient.sendInputEnd(utteranceId, streamId, disposition, reason),
+      },
+      { now: () => Date.now() }
+    );
+    outbox.onSent = (op) => this.handleOutboxSent(op);
+    outbox.onSendFailure = () => this.handleAutoTransportLoss();
+    this.outbox = outbox;
+    this.gate = new UtteranceGate(outbox, () => ({
+      utteranceId: `utt_${Date.now().toString(36)}_${this.nextUtteranceCounter++}`,
+      streamId: this.nextStreamId++,
+    }));
+    return outbox;
+  }
+
+  private handleOutboxSent(op: OutboxOp): void {
+    if (op.kind === 'end' && op.disposition === 'commit') {
+      this.uncertainUtteranceIds = [...this.uncertainUtteranceIds, op.utteranceId].slice(
+        -MAX_RECEIPTS
+      );
+      this.newestCommittedUtteranceId = op.utteranceId;
+      this.lastTurnAccepted = false;
+      this.notify();
+    }
+  }
+
+  /** Re-arms or clears the drain timer, mic-off notice and heartbeat for the current needs. */
+  private syncAutoSession(): void {
+    const outbox = this.outbox;
+    if (outbox && !outbox.isEmpty) {
+      const delay = outbox.nextDrainDelayMs();
+      if (delay !== null && this.drainTimer === null) {
+        this.drainTimer = setTimeout(
+          () => {
+            this.drainTimer = null;
+            outbox.drain();
+            this.syncAutoSession();
+          },
+          Math.max(1, delay)
+        );
+      }
+    } else if (this.drainTimer !== null) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+
+    // The Hub is told the mic is off only after every committed turn has been written.
+    if (this.micOffNoticePending && !this.autoListening && (outbox?.isEmpty ?? true)) {
+      this.micOffNoticePending = false;
+      this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
+    }
+
+    const needed =
+      this.autoSession &&
+      (this.autoListening || this.uncertainUtteranceIds.length > 0 || !(outbox?.isEmpty ?? true));
+    if (needed && !this.autoListening) {
+      this.pendingOnlySince ??= Date.now();
+    } else {
+      this.pendingOnlySince = null;
+    }
+    if (!needed) {
+      this.autoSession = false;
+      if (this.heartbeatTimer !== null) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
+      return;
+    }
+    if (this.heartbeatTimer === null && this.outbox?.isReady) {
+      this.heartbeatTimer = setInterval(
+        () => this.sendHeartbeat(),
+        Math.max(1000, Math.floor(this.idleTimeoutMs / 3))
+      );
+    }
+  }
+
+  private sendHeartbeat(): void {
+    // Pending work alone (mic off) is only worth a bounded keepalive.
+    if (
+      !this.autoListening &&
+      this.pendingOnlySince !== null &&
+      Date.now() - this.pendingOnlySince >= PENDING_ONLY_HEARTBEAT_MAX_MS
+    ) {
+      if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+      return;
+    }
+    const ok = this.wsClient.sendActivityUpdate(
+      this.awayWhileHidden ? 'away' : this.micState === 'sending' ? 'talking' : 'active',
+      this.micState,
+      this.currentRoutePath()
+    );
+    if (!ok) this.handleAutoTransportLoss();
+  }
+
+  private armSilentListeningTimer(): void {
+    this.clearSilentListeningTimer();
+    this.silentListeningTimer = setTimeout(() => {
+      this.silentListeningTimer = null;
+      this.stopListening('idle');
+    }, SILENT_LISTENING_LIMIT_MS);
+  }
+
+  private clearSilentListeningTimer(): void {
+    if (this.silentListeningTimer !== null) {
+      clearTimeout(this.silentListeningTimer);
+      this.silentListeningTimer = null;
+    }
+  }
+
+  /**
+   * Starts one hands-free listening session after an explicit user gesture.
+   * The microphone stays open across utterances until Finish, Cancel, or an
+   * automatic stop (hidden tab, silence limit, connection loss, overlong message).
+   */
+  private async beginListening(): Promise<void> {
+    if (getEffectiveVoiceMode() === null) return;
+    if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
+
+    const token = ++this.captureToken;
+    const hadError = this.error !== null;
+    this.error = null;
+    this.errorIsTransientPlayback = false;
+    this.micOffReason = null;
+    this.longMessageWarning = false;
+    this.acquiringMic = true;
+    this.autoListening = true;
+    this.autoSession = true;
+    this.activeTrigger = 'toggle';
+    const outbox = this.ensureOutbox();
+    outbox.setReady(false);
+
+    if (this.playbackActive && this.activePlaybackGeneration >= 1) {
+      this.interruptPlayback('user_toggle_barge_in');
+    } else if (hadError) {
+      this.notify();
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await this.audioEngine.acquireMicrophone();
+    } catch (err) {
+      if (token !== this.captureToken) return;
+      this.acquiringMic = false;
+      this.autoListening = false;
+      const audioErr =
+        err instanceof VoiceAudioError
+          ? err
+          : new VoiceAudioError('unsupported_hardware', String(err));
+      this.error = {
+        kind: audioErr.code === 'permission_denied' ? 'permission_denied' : 'unsupported_hardware',
+        message: audioErr.message,
+        recoverable: true,
+      };
+      this.activeTrigger = null;
+      this.micState = 'mic_off';
+      this.syncAutoSession();
+      this.notify();
+      return;
+    }
+
+    // A stop that happened while permission was pending releases the device at once.
+    if (token !== this.captureToken) {
+      this.audioEngine.stopMediaStream(stream);
+      return;
+    }
+    this.acquiringMic = false;
+    this.activeStream = stream;
+    this.attachTrackEndedListeners(stream, token);
+    this.micState = 'on_device';
+    this.endpointer = new VoiceEndpointer({
+      sampleRateHz: this.wsClient.audioFormat.sample_rate_hz,
+      warnMs: LONG_MESSAGE_WARN_MS,
+      stopMs: LONG_MESSAGE_STOP_MS,
+    });
+    this.lastTurnPhase = 'listening';
+    this.notify();
+
+    const connectPromise = this.wsClient.connect(this.buildPlaybackCursor());
+    connectPromise.catch(() => {});
+    this.startInputMeter(stream, token);
+
+    let captureSession: VoiceAudioCaptureSession;
+    try {
+      captureSession = await this.audioEngine.startCaptureWorklet(
+        stream,
+        this.wsClient.audioFormat,
+        (pcm, meta) => {
+          if (token !== this.captureToken) return;
+          this.inputMeter.onFrame(pcm, meta?.sourcePeak);
+          this.processListeningFrame(pcm);
+        }
+      );
+      if (token !== this.captureToken) {
+        captureSession.stop();
+        return;
+      }
+      this.activeCaptureSession = captureSession;
+    } catch (err) {
+      if (token !== this.captureToken) {
+        this.audioEngine.stopMediaStream(stream);
+        return;
+      }
+      this.stopListening('cancel');
+      this.error = {
+        kind: 'unsupported_hardware',
+        message: err instanceof Error ? err.message : 'Failed to initialize audio capture.',
+        recoverable: true,
+      };
+      this.notify();
+      return;
+    }
+    this.armSilentListeningTimer();
+
+    try {
+      await connectPromise;
+    } catch (err) {
+      if (token !== this.captureToken) return;
+      this.stopListening('transport_lost');
+      if (!this.error) {
+        this.error = {
+          kind: 'transport',
+          message: err instanceof Error ? err.message : 'Voice connection unavailable.',
+          recoverable: true,
+        };
+        this.notify();
+      }
+      return;
+    }
+    if (token !== this.captureToken) return;
+
+    if (!this.wsClient.autoTurnsGranted) {
+      // The Hub decides whether automatic turns are allowed; never grant it locally.
+      this.stopListening('cancel');
+      this.error = {
+        kind: 'protocol',
+        message: 'Hands-free turn detection is not available on this Hub.',
+        recoverable: true,
+      };
+      this.notify();
+      return;
+    }
+    outbox.setReady(true);
+    this.syncAutoSession();
+    this.notify();
+  }
+
+  /** Runs one captured frame through the endpointer and the single commit authority. */
+  private processListeningFrame(pcm: Uint8Array): void {
+    const endpointer = this.endpointer;
+    const gate = this.gate;
+    const outbox = this.outbox;
+    if (!endpointer || !gate || !outbox || !this.autoListening) return;
+
+    endpointer.setPlaybackActive(this.playbackActive);
+    const events = endpointer.push(pcm);
+    let startedThisFrame = false;
+    for (const ev of events) {
+      if (ev.type === 'speech_start') {
+        startedThisFrame = true;
+        this.handleSpeechStart(ev);
+      }
+    }
+    if (!startedThisFrame && gate.isOpen && !gate.append(pcm)) {
+      this.failOpenUtterance('backlog_overflow');
+      return;
+    }
+    for (const ev of events) {
+      if (ev.type === 'speech_end') {
+        this.handleSpeechEnd(ev.tooShort);
+      } else if (ev.type === 'long_warning') {
+        this.longMessageWarning = true;
+        this.notify();
+      } else if (ev.type === 'too_long') {
+        this.failOpenUtterance('too_long');
+        return;
+      }
+    }
+    if (gate.isOpen && this.checkWallClockLength()) return;
+    const phase = this.currentTurnPhase();
+    if (phase !== this.lastTurnPhase) {
+      this.lastTurnPhase = phase;
+      this.notify();
+    }
+  }
+
+  private handleSpeechStart(ev: Extract<EndpointerEvent, { type: 'speech_start' }>): void {
+    const gate = this.gate;
+    if (!gate || gate.isOpen) return;
+    this.clearSilentListeningTimer();
+    if (this.playbackActive && this.activePlaybackGeneration >= 1) {
+      this.interruptPlayback('user_barge_in');
+    }
+    gate.begin(ev.frames);
+    this.segmentWallStartMs = Date.now();
+    this.longMessageWarning = false;
+    this.micState = 'sending';
+    this.lastTurnPhase = this.currentTurnPhase();
+    this.notify();
+    if (this.outbox && this.outbox.pendingFrames >= 500) {
+      this.failOpenUtterance('backlog_overflow');
+    }
+  }
+
+  private handleSpeechEnd(tooShort: boolean): void {
+    const gate = this.gate;
+    if (!gate || !gate.isOpen) return;
+    if (tooShort) {
+      this.recordDiscard(gate.discard('too_short'));
+    } else {
+      gate.commit('endpoint');
+    }
+    this.endUtteranceUi();
+  }
+
+  private endUtteranceUi(): void {
+    this.micState = 'on_device';
+    this.longMessageWarning = false;
+    this.lastTurnPhase = this.currentTurnPhase();
+    this.armSilentListeningTimer();
+    this.syncAutoSession();
+    this.notify();
+  }
+
+  private recordDiscard(result: { utteranceId: string; source: GateSource } | null): void {
+    if (result && result.source !== 'too_short') this.markUnsent(result.utteranceId);
+  }
+
+  /** Overlong or unsendable audio: discard it unsent and stop listening with a visible reason. */
+  private failOpenUtterance(source: 'too_long' | 'backlog_overflow'): void {
+    this.stopListening(source);
+  }
+
+  /** Wall clock, buffered audio and transport delay all count against the recording limit. */
+  private checkWallClockLength(): boolean {
+    const media = (this.endpointer?.currentSegmentMs ?? 0) + (this.outbox?.pendingBacklogMs ?? 0);
+    const elapsed = Math.max(Date.now() - this.segmentWallStartMs, media);
+    if (elapsed >= LONG_MESSAGE_STOP_MS) {
+      this.failOpenUtterance('too_long');
+      return true;
+    }
+    if (elapsed >= LONG_MESSAGE_WARN_MS && !this.longMessageWarning) {
+      this.longMessageWarning = true;
+      this.notify();
+    }
+    return false;
+  }
+
+  /**
+   * Finish and stop: commits the current speech exactly once (when it holds
+   * enough voiced audio) and then turns the microphone off.
+   */
+  finishListening(): void {
+    const gate = this.gate;
+    if (!this.autoListening) return;
+    if (gate?.isOpen) {
+      const voicedMs = this.endpointer?.currentVoicedMs ?? 0;
+      if (voicedMs >= (this.endpointer?.minVoicedMs ?? 0)) {
+        gate.commit('stop');
+      } else {
+        this.recordDiscard(gate.discard('too_short'));
+      }
+    }
+    this.stopListening('stop', true);
+  }
+
+  /**
+   * Single teardown for a hands-free listening session. Uncommitted audio is
+   * discarded and every pending callback is invalidated; already committed
+   * turns keep draining so they are not lost.
+   */
+  private stopListening(source: GateSource, afterFinish = false): void {
+    if (!this.autoListening) return;
+    this.captureToken++;
+    this.acquiringMic = false;
+    this.clearTrackEndedListeners();
+    this.clearInputMeter();
+    this.clearSilentListeningTimer();
+
+    const captureSession = this.activeCaptureSession;
+    const stream = this.activeStream;
+    this.activeCaptureSession = null;
+    this.activeStream = null;
+    if (captureSession) {
+      captureSession.stop();
+    } else if (stream) {
+      this.audioEngine.stopMediaStream(stream);
+    }
+
+    if (!afterFinish) {
+      this.recordDiscard(this.gate?.discard(source) ?? null);
+    }
+    // Before the Hub connection is ready nothing queued has been written, and a
+    // later session must never inherit it: settle those commits as not sent.
+    if (source === 'transport_lost' || (this.outbox && !this.outbox.isReady)) {
+      this.dropUnwrittenWork();
+    }
+
+    this.autoListening = false;
+    this.activeTrigger = null;
+    this.micState = 'mic_off';
+    this.endpointer = null;
+    this.longMessageWarning = false;
+    this.lastTurnPhase = 'idle';
+    this.micOffReason = MIC_OFF_REASON_TEXT[source] ?? null;
+    this.micOffNoticePending = source !== 'transport_lost';
+    this.syncAutoSession();
+    this.notify();
+  }
+
+  /** After transport loss nothing can be written: unwritten commits were provably not sent. */
+  private dropUnwrittenWork(): void {
+    const outbox = this.outbox;
+    if (!outbox) return;
+    for (const id of outbox.pendingCommitIds()) this.markUnsent(id);
+    outbox.clear();
+    this.micOffNoticePending = false;
+  }
+
+  /** Connection lost or a write failed: stop visibly, never resume without a new gesture. */
+  private handleAutoTransportLoss(): void {
+    if (this.autoListening) {
+      this.stopListening('transport_lost');
+    } else {
+      this.dropUnwrittenWork();
+      this.syncAutoSession();
+      this.notify();
+    }
+  }
+
+  private resetAutoState(): void {
+    this.outbox?.clear();
+    this.outbox = null;
+    this.gate = null;
+    this.endpointer = null;
+    this.autoListening = false;
+    this.autoSession = false;
+    this.micOffNoticePending = false;
+    this.longMessageWarning = false;
+    this.unsentUtteranceIds = [];
+    if (this.drainTimer !== null) clearTimeout(this.drainTimer);
+    this.drainTimer = null;
+    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    this.clearSilentListeningTimer();
   }
 
   /** Marks a reply card as displayed once when rendered by <scion-page-voice>. */
@@ -891,6 +1488,7 @@ export class VoiceController {
   teardown(reason: VoiceTeardownReason): void {
     this.localListening = false;
     this.stopCapture('stop', 'discard');
+    this.resetAutoState();
     this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
     this.playbackActive = false;
 
@@ -949,6 +1547,7 @@ export class VoiceController {
     if (idx < 0 || this.uncertainUtteranceIds.length === 0) return;
     const settledId = this.uncertainUtteranceIds[idx];
     this.uncertainUtteranceIds = this.uncertainUtteranceIds.filter((_, i) => i !== idx);
+    this.syncAutoSession();
     // Only a receipt for the newest committed turn can speak for "the last message".
     if (settledId === this.newestCommittedUtteranceId) {
       this.lastTurnAccepted = hasMatchingCommittedReceipt(msg.request_id, [msg]);
@@ -1085,6 +1684,23 @@ export class VoiceController {
           break;
         }
 
+        if (msg.utterance_id) {
+          if (
+            msg.stage === 'turn_busy' ||
+            msg.stage === 'turn_not_executed' ||
+            msg.stage === 'planning'
+          ) {
+            // The Hub refused or failed the turn before dispatching it: known not to be sent.
+            this.markUnsent(msg.utterance_id);
+          } else {
+            // A later stage failed: the turn is over, so it no longer counts as pending.
+            this.uncertainUtteranceIds = this.uncertainUtteranceIds.filter(
+              (id) => id !== msg.utterance_id
+            );
+          }
+          this.syncAutoSession();
+        }
+
         this.error = {
           kind: 'protocol',
           message: formatSessionErrorMessage(msg.code, {
@@ -1152,6 +1768,8 @@ export class VoiceController {
 
   private handlePlaybackFrame(frame: AudioFrame): void {
     if (frame.generation < this.activePlaybackGeneration) return;
+    // Nothing is played while the tab is hidden in hands-free mode.
+    if (this.awayWhileHidden) return;
     if (frame.sequence > this.bufferedSeq) {
       this.bufferedSeq = frame.sequence;
     }
@@ -1297,6 +1915,7 @@ export class VoiceController {
     // state), and never auto-restarts.
     this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
+    this.handleAutoTransportLoss();
     if (this.playbackActive) {
       this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
       this.playbackActive = false;
@@ -1344,6 +1963,9 @@ export class VoiceController {
       playbackActive: snapshot.playbackActive,
       errorMessage: snapshot.error?.message ?? null,
       inputMeter: snapshot.inputMeter,
+      turnPhase: snapshot.turnPhase,
+      pendingTurns: snapshot.pendingTurns,
+      micOffReason: snapshot.micOffReason,
     });
     for (const listener of this.listeners) {
       listener(snapshot);
@@ -1358,7 +1980,21 @@ export class VoiceController {
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
+      if (hidden) {
+        // Hands-free: leaving the tab ends capture at once and withholds playback.
+        this.awayWhileHidden = true;
+        if (this.playbackActive) this.interruptPlayback('page_hidden');
+        this.stopListening('hidden');
+        this.wsClient.sendActivityUpdate('away', 'mic_off', this.currentRoutePath());
+      } else if (this.awayWhileHidden) {
+        this.awayWhileHidden = false;
+        this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath());
+      }
+      return;
+    }
+    if (hidden) {
       if (this.micState !== 'mic_off' || this.acquiringMic) {
         this.stopCapture('focus_lost', 'discard');
       }

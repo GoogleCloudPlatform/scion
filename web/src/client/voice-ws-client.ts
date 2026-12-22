@@ -51,6 +51,7 @@ import {
   type SessionErrorCode,
   type SessionReadyMessage,
   type ToolResultMessage,
+  type VoiceSessionCapability,
 } from './voice-protocol.js';
 import type { VoiceConnectionState, VoiceMicState } from './voice-events.js';
 
@@ -100,6 +101,8 @@ export interface VoiceWSClientOptions {
   readonly url?: string;
   readonly requestedCreditWindow?: number;
   readonly preferredAudio?: AudioFormat;
+  /** Session capabilities to request in session.hello; evaluated at each connect. */
+  readonly getCapabilities?: () => VoiceSessionCapability[];
 }
 
 /** Builds the same-origin WebSocket URL for GET /api/v1/voice/ws with zero query params. */
@@ -398,6 +401,9 @@ export class VoiceWSClient {
   private lastCloseProtocolReason: string | undefined;
   private lastFatalError: VoiceCloseErrorContext | undefined;
 
+  private readonly getCapabilities: () => VoiceSessionCapability[];
+  private autoTurns = false;
+
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
   private rejectReady: ((err: Error) => void) | null = null;
@@ -408,6 +414,12 @@ export class VoiceWSClient {
     this.explicitUrl = options.url;
     this.requestedCreditWindow = options.requestedCreditWindow ?? PREFERRED_CREDIT_WINDOW_FRAMES;
     this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
+    this.getCapabilities = options.getCapabilities ?? (() => []);
+  }
+
+  /** True only when the Hub echoed the automatic-turns capability for the current session. */
+  get autoTurnsGranted(): boolean {
+    return this.autoTurns;
   }
 
   get connectionState(): VoiceConnectionState {
@@ -493,6 +505,7 @@ export class VoiceWSClient {
         requested_credit_window: this.requestedCreditWindow,
         ...(this.sessionId ? { session_id: this.sessionId } : {}),
         ...(cursor ? { cursor } : {}),
+        ...(this.getCapabilities().length > 0 ? { capabilities: this.getCapabilities() } : {}),
       };
       this.sendRawControl(hello);
     };
@@ -768,6 +781,7 @@ export class VoiceWSClient {
       this.epoch = msg.epoch;
       this.negotiatedAudio = msg.audio;
       this.creditWindowFrames = msg.credit_window_frames;
+      this.autoTurns = msg.auto_turns === true;
       this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;

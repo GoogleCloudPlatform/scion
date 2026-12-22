@@ -20,6 +20,7 @@ package voiceproto
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -376,6 +377,9 @@ const (
 	ErrorStageReceiptResponse ErrorStage = "receipt_response"
 	ErrorStageSpeechSynthesis ErrorStage = "speech_synthesis"
 	ErrorStageTurnBusy        ErrorStage = "turn_busy"
+	// ErrorStageTurnNotExecuted marks an admitted turn that was dropped before
+	// planning or dispatch because execution-time checks no longer allowed it.
+	ErrorStageTurnNotExecuted ErrorStage = "turn_not_executed"
 )
 
 // Valid reports whether s is a recognized allowlisted ErrorStage.
@@ -385,7 +389,8 @@ func (s ErrorStage) Valid() bool {
 		ErrorStageDispatch,
 		ErrorStageReceiptResponse,
 		ErrorStageSpeechSynthesis,
-		ErrorStageTurnBusy:
+		ErrorStageTurnBusy,
+		ErrorStageTurnNotExecuted:
 		return true
 	default:
 		return false
@@ -592,7 +597,20 @@ type SessionHelloMessage struct {
 	Audio                 AudioFormat     `json:"audio"`
 	RequestedCreditWindow int             `json:"requested_credit_window,omitempty"`
 	Cursor                *PlaybackCursor `json:"cursor,omitempty"`
+	// Capabilities lists optional session capabilities the client requests.
+	// Unknown values are ignored by the Hub.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
+
+// CapabilityAutoTurns is the session capability that lets a client commit
+// several turns over one listening session (automatic turn boundaries).
+const CapabilityAutoTurns = "auto_turns"
+
+// MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
+const (
+	MaxHelloCapabilities = 8
+	MaxCapabilityLen     = 32
+)
 
 func (m SessionHelloMessage) MessageType() MessageType { return TypeSessionHello }
 func (m SessionHelloMessage) Version() int             { return m.V }
@@ -618,7 +636,20 @@ func (m SessionHelloMessage) Validate() error {
 			return fmt.Errorf("cursor: %w", err)
 		}
 	}
+	if len(m.Capabilities) > MaxHelloCapabilities {
+		return fmt.Errorf("capabilities exceeds max count %d", MaxHelloCapabilities)
+	}
+	for _, c := range m.Capabilities {
+		if c == "" || len(c) > MaxCapabilityLen {
+			return fmt.Errorf("capability must be 1-%d bytes", MaxCapabilityLen)
+		}
+	}
 	return nil
+}
+
+// HasCapability reports whether the hello requested the named capability.
+func (m SessionHelloMessage) HasCapability(name string) bool {
+	return slices.Contains(m.Capabilities, name)
 }
 
 // SessionReadyMessage is sent by the Hub after reconciling session.hello.
@@ -634,6 +665,9 @@ type SessionReadyMessage struct {
 	PendingCount       int         `json:"pending_count"`
 	Reconciled         bool        `json:"reconciled"`
 	ResumeFromSeq      int64       `json:"resume_from_seq,omitempty"`
+	// AutoTurns is true only when the client requested and the Hub granted the
+	// auto_turns capability for this session epoch.
+	AutoTurns bool `json:"auto_turns,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -1212,6 +1246,9 @@ type SessionErrorMessage struct {
 	Message     string      `json:"message"`
 	Recoverable bool        `json:"recoverable"`
 	RequestID   string      `json:"request_id,omitempty"`
+	// UtteranceID correlates turn-scoped errors to the client's utterance. It
+	// is emitted only on sessions that negotiated auto_turns.
+	UtteranceID string `json:"utterance_id,omitempty"`
 }
 
 func (m SessionErrorMessage) MessageType() MessageType { return TypeSessionError }
@@ -1232,6 +1269,9 @@ func (m SessionErrorMessage) Validate() error {
 	}
 	if len(m.RequestID) > MaxIdentifierLen {
 		return fmt.Errorf("request_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
 	}
 	return nil
 }

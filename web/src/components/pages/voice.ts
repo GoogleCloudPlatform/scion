@@ -87,6 +87,10 @@ export class ScionPageVoice extends LitElement {
     feedItems: [],
     midSpeechUnderruns: 0,
     inputMeter: null,
+    turnPhase: 'idle',
+    pendingTurns: 0,
+    micOffReason: null,
+    longMessageWarning: false,
   };
 
   private unsubscribe: (() => void) | null = null;

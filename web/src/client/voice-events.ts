@@ -52,6 +52,12 @@ export const VOICE_MIC_STATE_LABELS: Readonly<Record<VoiceMicState, string>> = {
   sending: 'Sending',
 };
 
+/** Listening phase for hands-free turn detection (orthogonal to `VoiceMicState`). */
+export type VoiceTurnPhase = 'idle' | 'listening' | 'hearing' | 'finalizing';
+
+/** How turn boundaries are decided in toggle-talk mode. */
+export type VoiceTurnDetection = 'manual' | 'auto';
+
 /** Compact snapshot published to app-shell chrome (e.g. voice-mic-button.ts). */
 export interface VoiceChromeSnapshot {
   readonly micState: VoiceMicState;
@@ -62,6 +68,12 @@ export interface VoiceChromeSnapshot {
   readonly errorMessage: string | null;
   /** Browser-local capture level for the toolbar mic glyph; null/absent when not capturing. */
   readonly inputMeter?: VoiceInputMeterView | null | undefined;
+  /** Hands-free listening phase; absent or `idle` outside automatic turn detection. */
+  readonly turnPhase?: VoiceTurnPhase | undefined;
+  /** Committed turns that have not yet produced a receipt. */
+  readonly pendingTurns?: number | undefined;
+  /** Why the microphone stopped on its own (hidden tab, idle, connection loss...); null otherwise. */
+  readonly micOffReason?: string | null | undefined;
 }
 
 export const VOICE_STATE_CHANGED_EVENT = 'scion:voice-state-changed';
@@ -165,6 +177,20 @@ export function hydrateVoicePreferences(
   setVoicePreferences({ mode, hotwordPhrases });
 }
 
+let turnDetection: VoiceTurnDetection = 'manual';
+
+/** Saved turn-detection preference. Automatic only takes effect while its experiment is enabled. */
+export function getVoiceTurnDetection(): VoiceTurnDetection {
+  return turnDetection;
+}
+
+export function setVoiceTurnDetection(next: VoiceTurnDetection): void {
+  const value: VoiceTurnDetection = next === 'auto' ? 'auto' : 'manual';
+  if (value === turnDetection) return;
+  turnDetection = value;
+  emit(VOICE_PREFERENCES_CHANGED_EVENT, prefs);
+}
+
 export function getVoiceCapabilities(): VoiceCapabilitiesState {
   return caps;
 }
@@ -210,4 +236,5 @@ export function resetVoiceEventsStateForTests(): void {
   latestSnapshot = DEFAULT_SNAPSHOT;
   prefs = DEFAULT_PREFS;
   caps = DEFAULT_CAPS;
+  turnDetection = 'manual';
 }

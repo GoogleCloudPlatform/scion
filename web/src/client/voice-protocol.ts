@@ -301,7 +301,8 @@ export type SessionErrorStage =
   | 'dispatch'
   | 'receipt_response'
   | 'speech_synthesis'
-  | 'turn_busy';
+  | 'turn_busy'
+  | 'turn_not_executed';
 
 export interface PlaybackCursor {
   playback_id?: string;
@@ -328,7 +329,12 @@ export interface SessionHelloMessage {
   audio: AudioFormat;
   requested_credit_window?: number;
   cursor?: PlaybackCursor;
+  /** Optional session capabilities; only sent when the Hub advertises support. */
+  capabilities?: VoiceSessionCapability[];
 }
+
+/** Session capabilities a client may request in session.hello. */
+export type VoiceSessionCapability = 'auto_turns';
 
 export interface InputStartMessage {
   v: 1;
@@ -417,6 +423,8 @@ export interface SessionReadyMessage {
   pending_count: number;
   reconciled: boolean;
   resume_from_seq?: number;
+  /** True only when the Hub granted the automatic-turns capability for this session. */
+  auto_turns?: boolean;
 }
 
 export interface ToolResultMessage {
@@ -552,6 +560,8 @@ export interface SessionErrorMessage {
   message: string;
   recoverable: boolean;
   request_id?: string;
+  /** Present only on sessions that negotiated automatic turns. */
+  utterance_id?: string;
 }
 
 export type ServerVoiceMessage =
@@ -627,6 +637,9 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         out.requested_credit_window = msg.requested_credit_window;
       }
       if (msg.cursor) out.cursor = sanitizeCursor(msg.cursor);
+      if (msg.capabilities && msg.capabilities.length > 0) {
+        out.capabilities = msg.capabilities.filter((c) => c === 'auto_turns');
+      }
       return JSON.stringify(out);
     }
     case 'input.start': {
@@ -783,6 +796,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
         throw new Error('session.ready invalid epoch');
       }
       validateAudioFormat(m.audio);
+      if (m.auto_turns !== undefined && typeof m.auto_turns !== 'boolean') {
+        throw new Error('session.ready invalid auto_turns');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -877,6 +893,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       if (obj.stage !== undefined && typeof obj.stage !== 'string') {
         throw new Error('session.error invalid stage');
+      }
+      if (obj.utterance_id !== undefined && typeof obj.utterance_id !== 'string') {
+        throw new Error('session.error invalid utterance_id');
       }
       return m;
     }

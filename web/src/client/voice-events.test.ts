@@ -76,3 +76,15 @@ describe('voice-events preference and capability seam', () => {
     }
   });
 });
+
+describe('turn detection preference', () => {
+  it('defaults to manual and resets with the module state', async () => {
+    const events = await import('./voice-events.js');
+    events.resetVoiceEventsStateForTests();
+    expect(events.getVoiceTurnDetection()).toBe('manual');
+    events.setVoiceTurnDetection('auto');
+    expect(events.getVoiceTurnDetection()).toBe('auto');
+    events.resetVoiceEventsStateForTests();
+    expect(events.getVoiceTurnDetection()).toBe('manual');
+  });
+});

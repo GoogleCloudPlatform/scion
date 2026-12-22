@@ -143,6 +143,11 @@ type SessionConfig struct {
 	// caption.update). Must stay false for strict unupgraded v1 clients so
 	// DisallowUnknownFields decoders never reject Hub emissions.
 	FeedCorrelation bool
+	// MaxQueuedTurns and MaxQueuedTurnBytes bound the committed-turn queue of a
+	// session that negotiated auto_turns (<= 0 selects the defaults).
+	// Sessions that did not negotiate keep a single pending slot.
+	MaxQueuedTurns     int
+	MaxQueuedTurnBytes int64
 }
 
 type captionCorrelation struct {
@@ -233,11 +238,30 @@ type Session struct {
 	maxUtteranceBytes  int64
 	feedCorrelation    bool
 
-	epoch               uint64
-	generation          uint64
-	outputFence         uint64
-	turnSeq             uint64
-	inFlightTurnID      uint64
+	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
+	turnQueue        []*CommittedTurn
+	queuedBytes      int64
+	admittedKeys     []turnKey
+	turnNotify       chan struct{}
+	maxQueuedTurns   int
+	maxQueuedBytes   int64
+	autoTurns        bool
+	autoTurnsAllowed bool
+	runnerActive     bool
+	runnerEpoch      uint64
+	runnerToken      uint64
+	runnerSeq        uint64
+
+	epoch          uint64
+	generation     uint64
+	outputFence    uint64
+	turnSeq        uint64
+	inFlightTurnID uint64
+	// runningRequestID/runningUtteranceID identify the turn the serial runner
+	// is executing so its stage errors can carry the utterance on negotiated
+	// sessions.
+	runningRequestID    string
+	runningUtteranceID  string
 	inFlightCancel      context.CancelFunc
 	nextSynthID         uint64
 	activeSynthID       uint64
@@ -331,6 +355,9 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxRetainedReplies: cfg.MaxRetainedReplies,
 		maxUtteranceBytes:  maxUtteranceBytes,
 		feedCorrelation:    cfg.FeedCorrelation,
+		turnNotify:         make(chan struct{}, 1),
+		maxQueuedTurns:     cfg.MaxQueuedTurns,
+		maxQueuedBytes:     cfg.MaxQueuedTurnBytes,
 		userPresent:        true,
 		replies:            make(map[string]*ReplyRecord),
 	}
@@ -485,6 +512,7 @@ func (s *Session) Close() {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
+	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_closed")
 		s.activePlayback = nil
@@ -558,6 +586,7 @@ func (s *Session) Disconnect() {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
+	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "transport_disconnect")
 		s.unackedPlayback = s.activePlayback
@@ -592,9 +621,12 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
+	s.clearTurnQueueLocked()
+	s.admittedKeys = nil
 	s.talking = false
 
 	s.epoch++
+	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -698,6 +730,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		PendingCount:       pendingCount,
 		Reconciled:         true,
 		ResumeFromSeq:      resumeFromSeq,
+		AutoTurns:          s.autoTurns,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -741,7 +774,8 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceAway:
 		s.userPresent = false
 		s.talking = false
-		s.cancelInFlightTurnLocked()
+		// Away never cancels a committed turn: queued and running turns are
+		// untouched. It stops speech and gates output until the user returns.
 		s.cancelInFlightSynthLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     true,
@@ -813,7 +847,8 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 
 	// Route barge-in through the single stop operation before capturing or planning.
 	// If session.cancel already stopped the stream, this is a no-op.
-	s.cancelInFlightTurnLocked()
+	// Committed turns are owned by the turn queue and the runner; a new input
+	// only supersedes speech output and any still-open uncommitted capture.
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -888,53 +923,63 @@ func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	return nil
 }
 
-// HandleInputEnd closes the active input turn with an explicit commit or discard.
-// A later PresenceAway signal takes priority over an old input ending, so
-// HandleInputEnd releases capture without overriding userPresent back to true.
+// HandleInputEnd closes the active input turn with an explicit commit or
+// discard. It is AdmitCommit followed by draining the turn queue inline, for
+// callers that have no dedicated worker. A later PresenceAway signal takes
+// priority over an old input ending, so ending input never overrides
+// userPresent back to true.
+func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error {
+	res, err := s.AdmitCommit(ctx, msg)
+	if err != nil {
+		return err
+	}
+	switch res.Outcome {
+	case AdmitRejectedBusy:
+		s.mu.Lock()
+		s.emitTurnErrorLocked(ErrCodeProviderError, ErrorStageTurnBusy, "voice turn already in progress", res.RequestID, res.UtteranceID)
+		s.mu.Unlock()
+		return nil
+	case AdmitAdmitted:
+	default:
+		return nil
+	}
+	var runErr error
+	s.RunQueuedTurns(ctx, nil, func(t *CommittedTurn, err error) {
+		if t.UtteranceID == msg.UtteranceID && t.StreamID == msg.StreamID {
+			runErr = err
+		}
+	})
+	return runErr
+}
+
+// RunCommittedTurn executes one admitted turn: planning, dispatch and receipt
+// on the turn's own PCM and identifiers. The runner is serial, so no other
+// turn is in flight. gate, when non-nil, is consulted before planning and
+// immediately before dispatch.
 //
 // Provider and dispatcher I/O run with s.mu released under a cancellable turn
 // reservation so concurrent reads, delayed replies, cancellation, and idle
 // checks remain responsive without blocking behind slow upstream turns.
-func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error {
-	if err := msg.Validate(); err != nil {
-		return err
-	}
-	inputEndAt := s.clock()
+func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate ExecGate) error {
+	in := t
+	pcm := t.PCM
+	t.PCM = nil
+	defer clear(pcm)
+	inputEndAt := t.AdmittedAt
 
 	s.mu.Lock()
-	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+	s.runningRequestID, s.runningUtteranceID = t.RequestID, t.UtteranceID
+	defer func() {
+		s.mu.Lock()
+		s.runningRequestID, s.runningUtteranceID = "", ""
 		s.mu.Unlock()
-		return err
-	}
-	s.lastActivity = s.clock()
-
-	in := s.activeInput
-	if in == nil || in.UtteranceID != msg.UtteranceID || in.StreamID != msg.StreamID {
-		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "unmatched_input_end_"+string(msg.Disposition))
-		s.mu.Unlock()
-		return ErrUnmatchedInputEnd
-	}
-	pcm := in.AudioBuf
-	in.AudioBuf = nil
-	s.activeInput = nil
-	s.talking = false
-	defer clear(pcm)
-
-	// If the user started speaking directly from away (and did not subsequently
-	// go away before input ended), run the shared return transition now that
-	// active input has ended.
-	s.handleReturnIfPendingLocked(ctx, true)
-
-	if msg.Disposition == InputDispositionDiscard {
-		// Explicitly discarded input: zero buffered PCM16, zero provider planning, zero dispatch.
-		clear(pcm)
-		if s.canEmitAudioLocked() && s.activePlayback == nil && !s.catchupAfterNextTurn {
-			s.maybeStartNextPendingReplyLocked(ctx)
-		}
+	}()
+	if !s.connected || !s.reconciled || s.epoch != t.Epoch {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_turn_epoch")
+		s.trimAdmittedKeysLocked()
 		s.mu.Unlock()
 		return nil
 	}
-
 	if s.provider == nil {
 		err := fmt.Errorf("%w: voice provider is not configured", ErrProviderUnavailable)
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider is not configured", true, in.RequestID)
@@ -943,9 +988,8 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 	}
 
 	// Reserve a cancellable turn and snapshot state before releasing s.mu.
-	s.cancelInFlightTurnLocked()
-	s.turnSeq++
-	turnID := s.turnSeq
+	// The runner is serial, so a previous turn's reservation is already gone.
+	turnID := t.TurnID
 	turnEpoch := s.epoch
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	s.inFlightTurnID = turnID
@@ -964,8 +1008,15 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			s.inFlightTurnID = 0
 			s.inFlightCancel = nil
 		}
+		s.trimAdmittedKeysLocked()
 		s.mu.Unlock()
 	}()
+
+	if gate != nil {
+		if gerr := gate(turnCtx, t); gerr != nil {
+			return s.rejectTurnNotExecuted(turnCtx, t, gerr)
+		}
+	}
 
 	// Committed turn: run provider planning with s.mu released.
 	plan, err := provider.PlanUtterance(turnCtx, UtteranceRequest{
@@ -993,7 +1044,7 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			Stage:                ErrorStagePlanning,
 			Err:                  err,
 			ElapsedSinceInputEnd: elapsed,
-			InputEndReason:       msg.Reason,
+			InputEndReason:       t.Reason,
 		}
 	}
 
@@ -1016,6 +1067,12 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
 		}
 		s.mu.Unlock()
+
+		if gate != nil {
+			if gerr := gate(turnCtx, t); gerr != nil {
+				return s.rejectTurnNotExecuted(turnCtx, t, gerr)
+			}
+		}
 
 		rec, dispatchErr := dispatcher.Dispatch(turnCtx, DispatchRequest{
 			RequestID:   reqID,
@@ -1119,41 +1176,57 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 		if rec.Outcome == ToolOutcomeAmbiguous {
 			kind = PlaybackKindClarification
 		}
+		if !s.speechAllowedForTurnLocked() {
+			// Speech is gated (user speaking, away, or another turn queued):
+			// surface the outcome as text; never queue a spoken confirmation.
+			s.inFlightReceiptRequest = ""
+			s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
+			s.mu.Unlock()
+			return nil
+		}
 		s.inFlightReceiptRequest = reqID
-		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackWithCorrelationLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
-				RequestID:   reqID,
-				UtteranceID: in.UtteranceID,
-			}); err != nil {
-				if errors.Is(err, errPlaybackSuperseded) {
-					s.mu.Unlock()
-					return nil
+		if err := s.startPlaybackWithCorrelationLocked(turnCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
+			RequestID:   reqID,
+			UtteranceID: in.UtteranceID,
+		}); err != nil {
+			if errors.Is(err, errPlaybackSuperseded) {
+				// Speech was pre-empted (for example by new user input) while
+				// synthesizing: keep the outcome visible as text.
+				if s.inFlightReceiptRequest == reqID {
+					s.inFlightReceiptRequest = ""
 				}
-				if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
-					return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
-				}
-				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
+				s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
 				s.mu.Unlock()
-				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
+				return nil
 			}
+			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
+				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
+			}
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
+			s.mu.Unlock()
+			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
 		}
 		s.mu.Unlock()
 		return nil
 	}
 
 	if strings.TrimSpace(plan.DirectReply) != "" {
-		if s.canEmitAudioLocked() {
-			if err := s.startPlaybackWithCorrelationLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
-				UtteranceID: in.UtteranceID,
-			}); err != nil {
-				if errors.Is(err, errPlaybackSuperseded) {
-					s.mu.Unlock()
-					return nil
-				}
-				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
+		if !s.speechAllowedForTurnLocked() {
+			s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
+			s.mu.Unlock()
+			return nil
+		}
+		if err := s.startPlaybackWithCorrelationLocked(turnCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
+			UtteranceID: in.UtteranceID,
+		}); err != nil {
+			if errors.Is(err, errPlaybackSuperseded) {
+				s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
 				s.mu.Unlock()
-				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
+				return nil
 			}
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
+			s.mu.Unlock()
+			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
 		}
 		s.mu.Unlock()
 		return nil
@@ -1545,11 +1618,12 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 		return IdleTimeoutOutcome{}
 	}
 
-	interruptedInFlightTurn := s.inFlightTurnID != 0 || s.inFlightCancel != nil
+	interruptedInFlightTurn := s.inFlightTurnID != 0 || s.inFlightCancel != nil || len(s.turnQueue) > 0
 
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
+	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "idle_timeout",
@@ -1603,6 +1677,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
+	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "session_close",
@@ -2260,7 +2335,7 @@ func (s *Session) emitErrorWithStageLocked(code ErrorCode, stage ErrorStage, mes
 	if s.epoch == 0 {
 		return
 	}
-	_ = s.emitMessageLocked(SessionErrorMessage{
+	msg := SessionErrorMessage{
 		V:           ProtocolVersion,
 		Type:        TypeSessionError,
 		Epoch:       s.epoch,
@@ -2269,7 +2344,13 @@ func (s *Session) emitErrorWithStageLocked(code ErrorCode, stage ErrorStage, mes
 		Message:     message,
 		Recoverable: recoverable,
 		RequestID:   requestID,
-	})
+	}
+	// Stage errors of the running turn carry its utterance, only on sessions
+	// that negotiated auto_turns, so the client can settle that turn.
+	if s.autoTurns && stage != "" && s.runningRequestID != "" && (requestID == "" || requestID == s.runningRequestID) {
+		msg.UtteranceID = s.runningUtteranceID
+	}
+	_ = s.emitMessageLocked(msg)
 }
 
 func (s *Session) emitMessageLocked(msg Message) error {

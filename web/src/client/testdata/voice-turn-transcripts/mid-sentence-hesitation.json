@@ -1,0 +1,21 @@
+{
+  "scenario": "mid-sentence-hesitation",
+  "description": "A 700 ms pause inside a sentence does not end the turn: one start, one commit.",
+  "events": [
+    {
+      "type": "input.start",
+      "utterance": "u1",
+      "trigger": "toggle"
+    },
+    {
+      "type": "frames",
+      "count": 240
+    },
+    {
+      "type": "input.end",
+      "utterance": "u1",
+      "disposition": "commit",
+      "reason": "eof"
+    }
+  ]
+}

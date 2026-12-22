@@ -46,6 +46,12 @@ func (d voiceDeps) ExperimentEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
+// AutoTurnsEnabled reports whether the Hub may grant the auto_turns session
+// capability: both voice mode and automatic turn detection must be on.
+func (d voiceDeps) AutoTurnsEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceAutoTurnDetection)
+}
+
 func (d voiceDeps) CheckOrigin(r *http.Request) bool {
 	return checkVoiceOrigin(r)
 }
