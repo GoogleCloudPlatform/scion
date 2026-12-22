@@ -544,6 +544,80 @@ describe('VoiceController draft capability negotiation, cancel/dismiss, and reco
 
     controller.destroyForTests();
   });
+
+  it('keeps card non-terminal with Check again and Dismiss enabled when check_status tool.result is denied', async () => {
+    let machine = createInitialVoiceDraftMachineState(1, 'usr_1');
+    machine = reduceVoiceDraftState(machine, {
+      kind: 'wire.draft_update',
+      msg: makeDraftMsg({
+        draft_id: 'dr_denied_card',
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_denied_card',
+      }),
+      nowMs: 1000,
+    }).state;
+
+    const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+    card.draft = machine.drafts[0];
+    document.body.appendChild(card);
+
+    try {
+      await card.updateComplete;
+      const checkBtn = card.shadowRoot?.querySelector<HTMLElement>('[data-draft-check-status]');
+      checkBtn?.focus();
+
+      machine = reduceVoiceDraftState(machine, {
+        kind: 'user.check_status',
+        draftId: 'dr_denied_card',
+        actionId: 'act_chk_denied',
+        nowMs: 1100,
+        connected: true,
+        draftGranted: true,
+      }).state;
+      card.draft = machine.drafts[0];
+      await card.updateComplete;
+      expect(checkBtn?.getAttribute('aria-disabled')).toBe('true');
+
+      machine = reduceVoiceDraftState(machine, {
+        kind: 'wire.tool_result',
+        msg: {
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_denied_card',
+          action_id: 'act_chk_denied',
+          outcome: 'denied',
+          reason: 'rate_limited',
+        },
+      }).state;
+      card.draft = machine.drafts[0];
+      await card.updateComplete;
+
+      expect(
+        card.shadowRoot?.querySelector('[data-draft-card]')?.getAttribute('data-draft-state')
+      ).toBe('delivery_unconfirmed');
+      expect(card.shadowRoot?.querySelector('[data-draft-heading]')?.textContent).not.toContain(
+        'Not sent'
+      );
+      const reEnabledCheck = card.shadowRoot?.querySelector<HTMLElement>(
+        '[data-draft-check-status]'
+      );
+      expect(reEnabledCheck).not.toBeNull();
+      expect(reEnabledCheck?.getAttribute('aria-disabled')).toBeNull();
+      expect(reEnabledCheck?.textContent).toContain('Check again');
+      expect(card.shadowRoot?.querySelector('[data-draft-dismiss]')).not.toBeNull();
+      expect(card.shadowRoot?.querySelector('[data-draft-spinner]')).toBeNull();
+      expect(card.shadowRoot?.querySelector('[data-draft-status-notice]')?.textContent).toContain(
+        'Delivery still unconfirmed.'
+      );
+      expect(card.shadowRoot?.activeElement).toBe(reEnabledCheck);
+    } finally {
+      card.remove();
+    }
+  });
 });
 
 interface RestorationStepExpect {

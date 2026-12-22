@@ -59,6 +59,10 @@ export const PENDING_ACTION_TIMEOUT_MS = 30_000;
 export const STILL_UNCONFIRMED_NOTICE =
   'Delivery still unconfirmed. It may or may not have been sent.';
 export const COLD_UNCONFIRMED_NOTICE = 'Delivery still unconfirmed.';
+export const CHECK_STATUS_RATE_LIMITED_NOTICE =
+  'Delivery still unconfirmed. Too many status checks; you can try again shortly.';
+export const CHECK_STATUS_DENIED_NOTICE =
+  "Delivery still unconfirmed. Couldn't check right now; you can try again.";
 export const NO_RESPONSE_NOTICE = 'No response received. You can try again.';
 
 export interface VoiceActionCounters {
@@ -167,6 +171,8 @@ export function formatDraftRejectionReason(code: string | undefined): string {
       return 'That action no longer applies: draft is no longer available';
     case 'not_allowed':
       return 'That action no longer applies: not allowed';
+    case 'rate_limited':
+      return 'Too many requests. You can try again shortly.';
     default:
       return code ? `That action no longer applies: ${code}` : 'That action no longer applies';
   }
@@ -527,7 +533,7 @@ export function reduceVoiceDraftState(
         };
       }
 
-      // Monotonic seq guard, terminal immutability, and no send-authority regression
+      // Monotonic seq/revision guard, terminal immutability, and no send-authority regression
       // on same-revision status-only responses.
       const regressesSendAuthority =
         existing !== undefined &&
@@ -536,7 +542,10 @@ export function reduceVoiceDraftState(
         msg.revision <= existing.revision;
       if (
         existing &&
-        (msg.seq < existing.seq || isTerminalDraftState(existing.state) || regressesSendAuthority)
+        (msg.seq < existing.seq ||
+          msg.revision < existing.revision ||
+          isTerminalDraftState(existing.state) ||
+          regressesSendAuthority)
       ) {
         if (nextSettled === state.settledActionIds) {
           return { state, effects };
@@ -746,30 +755,27 @@ export function reduceVoiceDraftState(
             inlineRejection: undefined,
             statusNotice: undefined,
           };
-        } else if (pending.action === 'check_status' && msg.outcome === 'denied') {
-          nextTimers = withTimersCleared(nextTimers, Object.keys(draft.pendingActions), effects);
-          updatedDrafts[matchingIdx] = {
-            ...draft,
-            state: 'failed',
-            failureCode: isRateLimitReason(msg.reason) ? 'rate_limited' : 'unavailable',
-            actions: [],
-            token: '',
-            pendingActions: {},
-            inlineRejection: undefined,
-            statusNotice: undefined,
-          };
         } else {
+          // Non-accepted check_status outcomes (denied, unknown, ambiguous) do not prove
+          // non-delivery: clear only this pending check and timer while keeping the card
+          // in delivery_unconfirmed with Check again and Dismiss enabled.
           const remainingPending: Record<string, VoicePendingDraftAction> = {
             ...draft.pendingActions,
           };
           delete remainingPending[actionId];
           nextTimers = withTimersCleared(nextTimers, [actionId], effects);
+          const checkNotice =
+            pending.action !== 'check_status'
+              ? undefined
+              : msg.outcome === 'denied'
+                ? isRateLimitReason(msg.reason)
+                  ? CHECK_STATUS_RATE_LIMITED_NOTICE
+                  : CHECK_STATUS_DENIED_NOTICE
+                : STILL_UNCONFIRMED_NOTICE;
           updatedDrafts[matchingIdx] = {
             ...draft,
             pendingActions: remainingPending,
-            ...(pending.action === 'check_status' && msg.outcome === 'unknown'
-              ? { statusNotice: STILL_UNCONFIRMED_NOTICE, inlineRejection: undefined }
-              : {}),
+            ...(checkNotice ? { statusNotice: checkNotice, inlineRejection: undefined } : {}),
           };
         }
         nextDrafts = updatedDrafts;

@@ -845,6 +845,103 @@ describe('W2 check_status and R3 status-only snapshot preservation', () => {
     expect(staleSeq.state.drafts[0].state).toBe('accepted');
   });
 
+  it('keeps delivery_unconfirmed non-terminal on denied or ambiguous check_status tool.result across all reasons', () => {
+    const cases: Array<{
+      outcome: 'denied' | 'ambiguous' | 'unknown';
+      reason?: string;
+    }> = [
+      { outcome: 'denied', reason: 'rate_limited' },
+      { outcome: 'denied', reason: 'delegate send rate limited' },
+      { outcome: 'denied', reason: 'unavailable' },
+      { outcome: 'denied', reason: 'forbidden' },
+      { outcome: 'denied' },
+      { outcome: 'ambiguous', reason: 'multiple_matches' },
+      { outcome: 'unknown', reason: 'delivery unconfirmed' },
+    ];
+
+    for (const tc of cases) {
+      let st = createInitialVoiceDraftMachineState(1, 'usr_1');
+      st = reduceVoiceDraftState(st, {
+        kind: 'wire.draft_update',
+        msg: makeDraftUpdate({
+          draft_id: 'dr_chk_nonterm',
+          revision: 2,
+          seq: 1,
+          state: 'delivery_unconfirmed',
+          recipient_label: 'Build',
+          project_label: 'Atlas',
+          body: 'Deploy ready',
+          actions: ['check_status', 'dismiss'],
+          token: '',
+          request_id: 'req_chk_nonterm',
+        }),
+        nowMs: 1000,
+      }).state;
+
+      st = reduceVoiceDraftState(st, {
+        kind: 'user.check_status',
+        draftId: 'dr_chk_nonterm',
+        actionId: 'act_chk_nt',
+        nowMs: 1100,
+        connected: true,
+        draftGranted: true,
+      }).state;
+
+      const res = reduceVoiceDraftState(st, {
+        kind: 'wire.tool_result',
+        msg: {
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_chk_nonterm',
+          action_id: 'act_chk_nt',
+          outcome: tc.outcome,
+          ...(tc.reason ? { reason: tc.reason } : {}),
+        },
+      });
+
+      const d = res.state.drafts[0];
+      expect(d.state).toBe('delivery_unconfirmed');
+      expect(d.actions).toEqual(['check_status', 'dismiss']);
+      expect(d.token).toBe('');
+      expect(d.failureCode).toBeUndefined();
+      expect(Object.keys(d.pendingActions)).toHaveLength(0);
+      expect(Object.keys(res.state.activeTimerIds)).toHaveLength(0);
+      expect(res.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_chk_nt' }]);
+      expect(d.statusNotice).toBeTruthy();
+      expect(d.statusNotice).not.toMatch(/not sent|automatically/i);
+      expect(d.recipientLabel).toBe('Build');
+      expect(d.body).toBe('Deploy ready');
+      expect(selectActionCounters(res.state).dispatches).toBe(0);
+
+      // Re-enables check_status immediately without lockout.
+      const retry = reduceVoiceDraftState(res.state, {
+        kind: 'user.check_status',
+        draftId: 'dr_chk_nonterm',
+        actionId: 'act_chk_retry',
+        nowMs: 1200,
+        connected: true,
+        draftGranted: true,
+      });
+      expect(retry.effects.map((e) => e.kind)).toEqual(['send_draft_action', 'arm_timer']);
+
+      // Stale revision draft.update (revision < current) is ignored even with higher seq.
+      const staleRev = reduceVoiceDraftState(res.state, {
+        kind: 'wire.draft_update',
+        msg: makeDraftUpdate({
+          draft_id: 'dr_chk_nonterm',
+          revision: 1,
+          seq: 5,
+          state: 'failed',
+          failure_code: 'unavailable',
+          actions: [],
+        }),
+        nowMs: 1300,
+      });
+      expect(staleRev.state.drafts[0].state).toBe('delivery_unconfirmed');
+    }
+  });
+
   it('R3: preserves display snapshot on same-revision empty status-only update without restoring send authority, and handles cold empty snapshot', () => {
     let st = createInitialVoiceDraftMachineState(1, 'usr_1');
     st = reduceVoiceDraftState(st, {

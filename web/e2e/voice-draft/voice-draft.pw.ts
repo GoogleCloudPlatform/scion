@@ -814,4 +814,70 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     const sent = await getSentFrames(page);
     expect(sent.some((f) => f.type === 'draft.action' && f.action === 'dismiss')).toBe(true);
   });
+
+  test('W2 Check status: denied check_status tool.result keeps card delivery_unconfirmed and re-enables Check again', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w2_denied_e2e',
+        revision: 1,
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy branch v3',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_w2_denied_e2e',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w2_denied_e2e"]');
+    const checkBtn = card.locator('[data-draft-check-status]');
+    const dismissBtn = card.locator('[data-draft-dismiss]');
+    await expect(card).toBeVisible();
+
+    await checkBtn.focus();
+    await checkBtn.click();
+    await expect(checkBtn).toHaveAttribute('aria-disabled', 'true');
+
+    const sent = await getSentFrames(page);
+    const checkFrame = sent.find(
+      (f) => f.type === 'draft.action' && f.action === 'check_status'
+    ) as { action_id: string };
+
+    // Denied check_status tool.result must never mark the card terminal "Not sent".
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w2_denied_e2e',
+      action_id: checkFrame.action_id,
+      outcome: 'denied',
+      reason: 'rate_limited',
+    });
+
+    await expect(card).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(card.locator('[data-draft-heading]')).not.toContainText('Not sent');
+    await expect(card.locator('[data-draft-spinner]')).toHaveCount(0);
+    await expect(checkBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(checkBtn).toContainText('Check again');
+    await expect(dismissBtn).toBeVisible();
+    await expect(card.locator('[data-draft-status-notice]')).toContainText(
+      'Delivery still unconfirmed.'
+    );
+    await expect(card.locator('[data-draft-status-notice]')).not.toContainText('automatically');
+
+    const focusedOnCheck = await page.evaluate(() => {
+      const voice = document.querySelector('scion-page-voice');
+      const cardEl = voice?.shadowRoot?.querySelector('scion-voice-draft-card');
+      return cardEl?.shadowRoot?.activeElement?.hasAttribute('data-draft-check-status') ?? false;
+    });
+    expect(focusedOnCheck).toBe(true);
+  });
 });
