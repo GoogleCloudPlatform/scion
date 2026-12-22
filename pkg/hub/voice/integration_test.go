@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -61,18 +62,23 @@ type mockGeminiServer struct {
 	synthesisToolsSeen []int
 	openConns          atomic.Int32
 	closedConns        atomic.Int32
+	promptCapture      *providertest.PromptCapture
 }
 
 type mockRoute struct {
-	targetHint  string
-	projectHint string
-	body        string
+	targetHint      string
+	projectHint     string
+	body            string
+	inputTranscript string
+	evidenceMode    providertest.EvidenceMode
+	evidenceDelay   time.Duration
 }
 
 func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 	t.Helper()
 	m := &mockGeminiServer{
 		payloadRoutes: make(map[string]mockRoute),
+		promptCapture: &providertest.PromptCapture{},
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +95,12 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 
 		var setup struct {
 			Setup struct {
-				Tools []any `json:"tools"`
+				Tools             []any `json:"tools"`
+				SystemInstruction *struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"systemInstruction"`
 			} `json:"setup"`
 		}
 		if err := conn.ReadJSON(&setup); err != nil {
@@ -100,6 +111,12 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 			m.mu.Lock()
 			m.synthesisToolsSeen = append(m.synthesisToolsSeen, len(setup.Setup.Tools))
 			m.mu.Unlock()
+		} else if setup.Setup.SystemInstruction != nil {
+			for _, p := range setup.Setup.SystemInstruction.Parts {
+				if p.Text != "" {
+					m.promptCapture.RecordSystemInstruction(p.Text)
+				}
+			}
 		}
 		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
 
@@ -187,6 +204,29 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 					if !matched {
 						route = mockRoute{targetHint: "unknown-target", body: "unmatched audio"}
 					}
+					evMode := route.evidenceMode
+					if evMode == "" && route.inputTranscript != "" {
+						evMode = providertest.EvidenceBeforeTool
+					}
+					if evMode == providertest.EvidenceBeforeTool && route.inputTranscript != "" {
+						_ = conn.WriteJSON(map[string]any{
+							"serverContent": map[string]any{
+								"inputTranscription": map[string]any{
+									"text":     route.inputTranscript,
+									"finished": true,
+								},
+							},
+						})
+					} else if evMode == providertest.EvidencePartialOnly && route.inputTranscript != "" {
+						_ = conn.WriteJSON(map[string]any{
+							"serverContent": map[string]any{
+								"inputTranscription": map[string]any{
+									"text":     route.inputTranscript,
+									"finished": false,
+								},
+							},
+						})
+					}
 					_ = conn.WriteJSON(map[string]any{
 						"toolCall": map[string]any{
 							"functionCalls": []map[string]any{
@@ -202,6 +242,19 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 							},
 						},
 					})
+					if evMode == providertest.EvidenceAfterToolInDeadline && route.inputTranscript != "" {
+						if route.evidenceDelay > 0 {
+							time.Sleep(route.evidenceDelay)
+						}
+						_ = conn.WriteJSON(map[string]any{
+							"serverContent": map[string]any{
+								"inputTranscription": map[string]any{
+									"text":     route.inputTranscript,
+									"finished": true,
+								},
+							},
+						})
+					}
 				}
 				continue
 			}
@@ -832,10 +885,33 @@ func TestIntegration_TwoAudioPayloadsBothOrdersDiscardDeniedAmbiguous(t *testing
 	pcmDenied := []byte{0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0x07, 0x08}
 	pcmAmbig := []byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0x09, 0x0A}
 
-	mock.registerPCMRoute(pcmAlpha, mockRoute{targetHint: "agent-alpha", projectHint: "alpha", body: "hello alpha"})
-	mock.registerPCMRoute(pcmBeta, mockRoute{targetHint: "agent-beta", projectHint: "beta", body: "hello beta"})
-	mock.registerPCMRoute(pcmDenied, mockRoute{targetHint: agSecret.Slug, projectHint: "secret", body: "probe secret"})
-	mock.registerPCMRoute(pcmAmbig, mockRoute{targetHint: "builder", body: "ambiguous build"})
+	mock.registerPCMRoute(pcmAlpha, mockRoute{
+		targetHint:      "agent-alpha",
+		projectHint:     "alpha",
+		body:            "hello alpha",
+		inputTranscript: "Tell agent-alpha in alpha hello alpha",
+		evidenceMode:    providertest.EvidenceBeforeTool,
+	})
+	mock.registerPCMRoute(pcmBeta, mockRoute{
+		targetHint:      "agent-beta",
+		projectHint:     "beta",
+		body:            "hello beta",
+		inputTranscript: "Tell agent-beta in beta hello beta",
+		evidenceMode:    providertest.EvidenceBeforeTool,
+	})
+	mock.registerPCMRoute(pcmDenied, mockRoute{
+		targetHint:      agSecret.Slug,
+		projectHint:     "secret",
+		body:            "probe secret",
+		inputTranscript: "Tell secret-agent in secret probe secret",
+		evidenceMode:    providertest.EvidenceBeforeTool,
+	})
+	mock.registerPCMRoute(pcmAmbig, mockRoute{
+		targetHint:      "builder",
+		body:            "ambiguous build",
+		inputTranscript: "Tell builder ambiguous build",
+		evidenceMode:    providertest.EvidenceBeforeTool,
+	})
 
 	cfg := DefaultConfig()
 	cfg.ProviderMode = ProviderModeGemini
