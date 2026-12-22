@@ -568,3 +568,9 @@ func TestRecall_FaithfulQuotesAreSpokenAndCaptioned(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbackText_CapitalizesSpeaker(t *testing.T) {
+	if got := fallbackText(etaFacts()); !strings.Contains(got, "from Designer,") {
+		t.Fatalf("fallbackText = %q", got)
+	}
+}

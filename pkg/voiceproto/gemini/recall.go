@@ -60,7 +60,7 @@ func convertSchemaNode(v any) any {
 			out[k] = convertSchemaNode(child)
 		}
 		return out
-	case []map[string]any:
+	case []any:
 		out := make([]any, 0, len(n))
 		for _, c := range n {
 			out = append(out, convertSchemaNode(c))

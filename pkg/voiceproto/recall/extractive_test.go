@@ -242,3 +242,25 @@ func TestValidateGrounded_TwoReplies(t *testing.T) {
 		t.Fatalf("second reply lost its negation: %v", vs)
 	}
 }
+
+func TestContainsWord(t *testing.T) {
+	for _, c := range []struct {
+		hay, needle string
+		want        bool
+	}{
+		{"ask builder now", "builder", true},
+		{"builder", "builder", true},
+		{"rebuilder builder", "builder", true},
+		{"rebuilder", "builder", false},
+		{"builders", "builder", false},
+		{"builder2", "builder", false},
+		{"x-builder.", "builder", true},
+		{"caf\u00e9 \u00e9t\u00e9", "\u00e9t\u00e9", true},
+		{"caf\u00e9t\u00e9", "\u00e9t\u00e9", false},
+		{"anything", "", false},
+	} {
+		if got := containsWord(c.hay, c.needle); got != c.want {
+			t.Errorf("containsWord(%q,%q) = %v, want %v", c.hay, c.needle, got, c.want)
+		}
+	}
+}

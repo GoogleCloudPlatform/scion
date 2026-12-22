@@ -66,6 +66,9 @@ var (
 	meridiemDotsRE = regexp.MustCompile(`\b([ap])\.m\b\.?`)
 )
 
+// apostropheReplacer straightens typographic apostrophes.
+var apostropheReplacer = strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02bc", "'")
+
 // attributionVerbs are the verbs that may follow a speaker label in the
 // attribution frame ("The designer said ...").
 var attributionVerbs = setOf("said", "says", "replied", "replies", "wrote", "writes")
@@ -94,7 +97,7 @@ func foldWords(s string) []string {
 // reply's question form is part of what an answer must repeat.
 func foldTokens(s string, questions bool) string {
 	s = norm.NFKC.String(s)
-	s = strings.ToLower(strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02bc", "'").Replace(s))
+	s = strings.ToLower(apostropheReplacer.Replace(s))
 	s = meridiemDotsRE.ReplaceAllString(s, "${1}m")
 	idx := wordRE.FindAllStringIndex(s, -1)
 	var b strings.Builder
@@ -204,8 +207,26 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 }
 
 func containsWord(haystack, needle string) bool {
-	re, err := regexp.Compile(`(?:^|[^\p{L}\p{N}])` + regexp.QuoteMeta(needle) + `(?:$|[^\p{L}\p{N}])`)
-	return err == nil && re.MatchString(haystack)
+	if needle == "" {
+		return false
+	}
+	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	for start := 0; start < len(haystack); {
+		idx := strings.Index(haystack[start:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(needle)
+		before, _ := utf8.DecodeLastRuneInString(haystack[:pos])
+		after, _ := utf8.DecodeRuneInString(haystack[end:])
+		if (pos == 0 || !isWordRune(before)) && (end == len(haystack) || !isWordRune(after)) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(haystack[pos:])
+		start = pos + size
+	}
+	return false
 }
 
 // isAttributedQuote reports whether the folded answer is one or more

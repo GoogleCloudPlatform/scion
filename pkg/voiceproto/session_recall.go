@@ -374,7 +374,7 @@ func clarificationText(f recall.Facts) string {
 
 func fallbackText(f recall.Facts) string {
 	if len(f.Facts) > 0 && f.Facts[0].Speaker != "" {
-		return "I found a reply from " + f.Facts[0].Speaker + ", but I can't repeat it reliably. The original is linked below."
+		return "I found a reply from " + title(f.Facts[0].Speaker) + ", but I can't repeat it reliably. The original is linked below."
 	}
 	return "I found a reply, but I can't repeat it reliably. The original is linked below."
 }
@@ -429,13 +429,6 @@ func answerSourcesFromFacts(facts []recall.Fact) []AnswerSource {
 }
 
 func sourceLabel(agent, project string) string {
-	title := func(s string) string {
-		r, size := utf8.DecodeRuneInString(s)
-		if size == 0 {
-			return s
-		}
-		return string(unicode.ToUpper(r)) + s[size:]
-	}
 	switch {
 	case agent != "" && project != "":
 		return title(agent) + " · " + title(project)
@@ -443,4 +436,13 @@ func sourceLabel(agent, project string) string {
 		return title(agent)
 	}
 	return title(project)
+}
+
+// title upper-cases the first rune of s.
+func title(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if size == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[size:]
 }
