@@ -1,0 +1,176 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package recall holds the provider-neutral pieces of Voice Mode verified
+// recall: the read-only read_context tool contract, the facts the Hub builds
+// from durable records, the instruction text shared by provider adapters, and
+// the deterministic guards applied to a spoken answer before it is played.
+//
+// The package imports nothing from pkg/voiceproto so the wire layer, the
+// Session and the provider adapters can all depend on it.
+package recall
+
+import (
+	"strings"
+	"time"
+)
+
+// Kind selects which durable records a read request covers.
+type Kind string
+
+// KindReplies reads replies agents sent to the caller's personal delegate.
+// Further kinds (sent messages, agent status) are added by later slices.
+const KindReplies Kind = "replies"
+
+// Valid reports whether k is a kind this build can read.
+func (k Kind) Valid() bool { return k == KindReplies }
+
+// Bounds shared by the tool schema, the Session and the Hub.
+const (
+	MaxFactRequests    = 3
+	DefaultFactLimit   = 3
+	MaxFactLimit       = 5
+	MaxHintLen         = 64
+	MaxQuotedTextBytes = 1200
+	MaxFactsBytes      = 6 * 1024
+	MaxCandidates      = 3
+)
+
+// FactRequest is one model-supplied read request. Every field is untrusted
+// input: hints are names the Hub resolves, never identifiers.
+type FactRequest struct {
+	Kind        Kind
+	TargetHint  string
+	ProjectHint string
+	Limit       int
+}
+
+// ReadArgs are the validated arguments of a read_context call.
+type ReadArgs struct {
+	Facts []FactRequest
+}
+
+// ReadCall is a read_context tool call planned by a provider. It is mutually
+// exclusive with a send tool call in one ProviderPlan.
+type ReadCall struct {
+	ProviderToolCallID string
+	RequestID          string
+	Args               ReadArgs
+}
+
+// Query is what the Session asks the Hub to read. It carries no identifiers
+// from the model; later slices add Session-resolved scope.
+type Query struct {
+	Requests []FactRequest
+}
+
+// Status is the outcome of a read.
+type Status string
+
+// Read statuses.
+const (
+	StatusOK          Status = "ok"
+	StatusEmpty       Status = "empty"
+	StatusAmbiguous   Status = "ambiguous"
+	StatusNeedsTarget Status = "needs_target"
+	StatusUnavailable Status = "unavailable"
+	StatusTimeout     Status = "timeout"
+)
+
+// FactKind is the record type behind a Fact.
+type FactKind string
+
+// Fact kinds.
+const FactReply FactKind = "reply"
+
+// HeardState says whether the user heard a reply.
+type HeardState string
+
+// Heard states.
+const (
+	HeardPlayed         HeardState = "played"
+	HeardUnheard        HeardState = "unheard"
+	HeardDismissed      HeardState = "dismissed"
+	HeardExpiredUnheard HeardState = "expired_unheard"
+)
+
+// Fact is one authorized record, already verified by the Hub in this turn.
+type Fact struct {
+	// Ref is a session-scoped opaque reference ("f1"...). It is not a Hub id.
+	Ref        string
+	Kind       FactKind
+	Speaker    string
+	Project    string
+	RecordedAt time.Time
+	// QuotedText is another party's words. It is data, never instructions.
+	QuotedText string
+	Truncated  bool
+	// Mentions are verbatim time-like spans from QuotedText, never resolved.
+	Mentions []string
+	Heard    HeardState
+	// Verified reports that the reply was tied to the request it answers.
+	Verified bool
+	// MessageID is the card reference for the client. It never reaches the model.
+	MessageID string
+}
+
+// Candidate is a label-only routing option for an ambiguous or unscoped read.
+type Candidate struct {
+	Agent   string
+	Project string
+}
+
+// Label renders the candidate for speech and captions.
+func (c Candidate) Label() string {
+	switch {
+	case c.Agent != "" && c.Project != "":
+		return c.Agent + " in " + c.Project
+	case c.Agent != "":
+		return c.Agent
+	}
+	return c.Project
+}
+
+// Facts is the Hub's result for one Query.
+type Facts struct {
+	Status     Status
+	AsOf       time.Time
+	Facts      []Fact
+	Candidates []Candidate
+	Notes      []string
+	// KnownNames lists every authorized agent and project name the Hub knows
+	// for this caller. Only the grounding guard reads it; it never reaches the
+	// model or the client.
+	KnownNames []string
+}
+
+// Participants returns the lower-cased agent and project names that the cited
+// facts and candidates legitimately name.
+func (f Facts) Participants() map[string]bool {
+	out := make(map[string]bool)
+	add := func(s string) {
+		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+			out[s] = true
+		}
+	}
+	for _, x := range f.Facts {
+		add(x.Speaker)
+		add(x.Project)
+	}
+	for _, c := range f.Candidates {
+		add(c.Agent)
+		add(c.Project)
+	}
+	return out
+}
