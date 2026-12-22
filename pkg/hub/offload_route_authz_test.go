@@ -529,3 +529,91 @@ func TestScopeProvenanceToDMParties(t *testing.T) {
 
 	scopeProvenanceToDMParties(direct, nil) // no panic
 }
+
+func TestScopeOnBehalfOfToRecipient(t *testing.T) {
+	row := func() *store.Message {
+		return &store.Message{Sender: "delegate:d1", SenderID: "d1", Recipient: "agent:a", RecipientID: "agent-a-id", OnBehalfOf: "user:alice@example.com"}
+	}
+	agentCtx := func(id string) context.Context {
+		return agentContextWithScopes(id, "p1", []AgentTokenScope{ScopeProjectRead})
+	}
+
+	m := row()
+	scopeOnBehalfOfToRecipient(agentCtx("agent-a-id"), m)
+	assert.Equal(t, "user:alice@example.com", m.OnBehalfOf, "addressed agent keeps it")
+
+	m = row()
+	scopeOnBehalfOfToRecipient(agentCtx("agent-other"), m)
+	assert.Empty(t, m.OnBehalfOf, "unrelated agent reader")
+
+	m = row()
+	user := NewAuthenticatedUser("agent-a-id", "u@example.com", "U", "admin", "web")
+	scopeOnBehalfOfToRecipient(contextWithIdentity(context.Background(), user), m)
+	assert.Empty(t, m.OnBehalfOf, "user/admin reader, even with a colliding ID")
+
+	m = row()
+	scopeOnBehalfOfToRecipient(context.Background(), m)
+	assert.Empty(t, m.OnBehalfOf, "no identity")
+
+	scopeOnBehalfOfToRecipient(agentCtx("agent-a-id"), nil) // no panic
+}
+
+// A user reader of a conversation never receives the owner attribution; the
+// addressed agent does, on both read endpoints.
+func TestConvMessages_OnBehalfOfVisibleOnlyToAddressedAgent(t *testing.T) {
+	srv, s, _, agentA, _, _ := routeAuthzSetup(t)
+	ctx := context.Background()
+
+	userID := tid("obo-user")
+	key, err := messages.DMConversationKey("agent", agentA.ID, "user", userID)
+	require.NoError(t, err)
+	conv, err := s.UpsertConversationByExternalRef(ctx, &store.Conversation{
+		Kind: "direct", Surface: "native", ExternalRef: key, DriftState: "active",
+	})
+	require.NoError(t, err)
+	msg := &store.Message{
+		ID: tid("obo-row"), ProjectID: agentA.ProjectID, AgentID: agentA.ID,
+		Sender: "user:" + userID, SenderID: userID,
+		Recipient: "agent:" + agentA.Slug, RecipientID: agentA.ID,
+		Msg: "hi", Type: messages.TypeInstruction, ConversationID: conv.ID,
+		OnBehalfOf: "user:alice@example.com",
+	}
+	require.NoError(t, s.CreateMessage(ctx, msg))
+
+	user := NewAuthenticatedUser(userID, "obo-user@example.com", "U", "member", "cli")
+	agentCtx := agentContextWithScopes(agentA.ID, agentA.ProjectID, []AgentTokenScope{ScopeProjectRead})
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		want string
+	}{
+		"user":  {contextWithIdentity(ctx, user), ""},
+		"agent": {agentCtx, "user:alice@example.com"},
+	} {
+		t.Run(name+"/get", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages/"+msg.ID, nil).WithContext(tc.ctx)
+			rr := httptest.NewRecorder()
+			srv.handleGetConversationMessage(rr, req, conv.ID, msg.ID)
+			require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+			var got store.Message
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+			assert.Equal(t, tc.want, got.OnBehalfOf)
+		})
+		t.Run(name+"/list", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+conv.ID+"/messages", nil).WithContext(tc.ctx)
+			rr := httptest.NewRecorder()
+			srv.handleConvListMessages(rr, req, conv.ID)
+			require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+			var got store.ListResult[store.Message]
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+			found := false
+			for _, it := range got.Items {
+				if it.ID == msg.ID {
+					found = true
+					assert.Equal(t, tc.want, it.OnBehalfOf)
+				}
+			}
+			assert.True(t, found)
+		})
+	}
+}

@@ -654,6 +654,9 @@ func (s *Server) handleConvListMessages(w http.ResponseWriter, r *http.Request, 
 			scopeProvenanceToDMParties(conv, &result.Items[i])
 		}
 	}
+	for i := range result.Items {
+		scopeOnBehalfOfToRecipient(ctx, &result.Items[i])
+	}
 
 	// Populate readable artifact-backed attachments (ptone/scion#9579),
 	// deferred attachment notices (ptone/scion#4596, D15), and legacy
@@ -789,6 +792,7 @@ func (s *Server) handleGetConversationMessage(w http.ResponseWriter, r *http.Req
 	if GetAgentIdentityFromContext(ctx) != nil {
 		scopeProvenanceToDMParties(conv, msg)
 	}
+	scopeOnBehalfOfToRecipient(ctx, msg)
 
 	items := []store.Message{*msg}
 	s.noteMessageAttachments(ctx, items)
@@ -844,6 +848,22 @@ func scopeProvenanceToDMParties(conv *store.Conversation, msg *store.Message) {
 	}
 	msg.SenderProjectID = nil
 	msg.RecipientProjectID = nil
+}
+
+// scopeOnBehalfOfToRecipient keeps the Hub-stamped OnBehalfOf attribution on a
+// row only for the addressed agent. Every other reader of the conversation
+// (users, admins, other agents) sees it cleared, so the owner's address is
+// never exposed beyond the recipient (ptone/scion#12514).
+func scopeOnBehalfOfToRecipient(ctx context.Context, msg *store.Message) {
+	if msg == nil || msg.OnBehalfOf == "" {
+		return
+	}
+	if agent := GetAgentIdentityFromContext(ctx); agent != nil &&
+		msg.RecipientID != "" && agent.ID() == msg.RecipientID &&
+		messages.SenderPrefix(msg.Recipient) == "agent" {
+		return
+	}
+	msg.OnBehalfOf = ""
 }
 
 // handleCreateConversation handles POST /api/v1/conversations.

@@ -608,6 +608,9 @@ func (s *Server) postProcessWatchEvents(ctx context.Context, authorizedConv *sto
 			}
 		}
 	}
+	for i := range events {
+		scopeOnBehalfOfToRecipient(ctx, events[i].Data)
+	}
 	msgs := make([]store.Message, len(events))
 	for i := range events {
 		if events[i].Data != nil {
