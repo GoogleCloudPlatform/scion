@@ -208,6 +208,7 @@ import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-
 import '../shared/code-editor.js';
 import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
 import type { PreviewTarget } from '../shared/chat/chat-file-preview.js';
+import { HtmlLinkBridge } from '../shared/html-link-bridge.js';
 import './not-found.js';
 import { loadReviewEditor, preloadReviewEditor } from '../artifact-review/review-editor-loader.js';
 import { showConfirm } from '../shared/confirm-dialog.js';
@@ -776,6 +777,17 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private dismissRequestError: string | null = null;
   /** The file currently open in the shared file viewer from the Files tab. */
   @state() private previewFile: PreviewTarget | null = null;
+  private htmlLinkBridge = new HtmlLinkBridge({
+    getIframe: () =>
+      this.standaloneView
+        ? null
+        : (this.htmlFrameEl ??
+          (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null)),
+    isPreviewOpen: () => this.previewFile !== null,
+    onOpenAttachment: (id) => {
+      void this.openPreviewTarget({ kind: 'attachment', id });
+    },
+  });
   private previewOpenGen = 0;
   /** Whether the app is running as an installed standalone PWA (ptone/scion#11723). */
   @state() private standaloneMode = false;
@@ -2107,6 +2119,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.htmlLinkBridge.attach();
     this.standaloneMode = isStandaloneMode();
     // Comment notes go in a margin when the viewport is at least 1100px
     // wide, under their reference otherwise (approved mock).
@@ -2489,6 +2502,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.disposeDraftController();
     this.teardownArtifactApp('unmount');
     this.teardownHtmlReview();
+    this.htmlLinkBridge.detach();
     super.disconnectedCallback();
     this.heartbeat?.stop();
     this.heartbeat = null;
@@ -4439,10 +4453,15 @@ export class ScionPageArtifactDetail extends LitElement {
         @chat-file-preview-close=${(): void => {
           this.previewOpenGen++;
           this.previewFile = null;
+          this.htmlLinkBridge.notifyPreviewClosed();
         }}
       ></scion-chat-file-preview>
       <scion-artifact-standalone-view
         .target=${this.standaloneView}
+        @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
+          this.closeStandaloneView();
+          this.onArtifactOpenPreview(e.detail);
+        }}
         @standalone-view-close=${this.closeStandaloneView}
       ></scion-artifact-standalone-view>
     `;

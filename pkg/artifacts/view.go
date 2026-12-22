@@ -411,12 +411,31 @@ const artifactPermissionsPolicy = "accelerometer=(), gyroscope=(), magnetometer=
 	"usb=(), serial=(), hid=(), bluetooth=(), payment=(), " +
 	"publickey-credentials-get=(), publickey-credentials-create=(), clipboard-read=()"
 
+// htmlAttachmentLinkShim is a static, constant ES5 click handler appended at
+// EOF of text/html view responses (excluding ?download=1 and ?raw=1). It
+// intercepts clicks on <a href="scion://attachment/<uuid>"> and posts a
+// unidirectional scion.links.v1 message to window.parent without relaxing
+// sandbox="allow-scripts" or viewCSP. Execution relies on 'unsafe-inline' in
+// viewCSP's script-src; if viewCSP ever drops 'unsafe-inline', update this
+// shim with a matching CSP hash or nonce.
+const htmlAttachmentLinkShim = `<script>(function(){var P=/^scion:\/\/attachment\//i,E=/^scion:\/\/attachment\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!el)return;var r=(el.getAttribute('href')||'').trim();if(!P.test(r))return;e.preventDefault();var m=E.exec(r);if(!m||!window.parent||window.parent===window)return;window.parent.postMessage({protocol:'scion.links.v1',type:'open-attachment',attachmentId:m[1].toLowerCase()},'*');},true);})();</script>`
+
+func wantsRaw(r *http.Request) bool {
+	q := r.URL.Query().Get("raw")
+	return q == "1" || q == "true"
+}
+
 // serveRawView streams the stored file bytes under viewCSP.
 func (s *Service) serveRawView(w http.ResponseWriter, r *http.Request, b backend, capability string, f *File) {
 	ctx := r.Context()
+	injectShim := f.MediaType == mediaTypeHTML && !wantsDownload(r) && !wantsRaw(r)
+	contentLen := f.Size
+	if injectShim {
+		contentLen += int64(len(htmlAttachmentLinkShim))
+	}
 	h := w.Header()
 	h.Set("Content-Type", responseContentType(f.MediaType))
-	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	h.Set("Content-Length", strconv.FormatInt(contentLen, 10))
 	h.Set("Content-Security-Policy", viewCSP(b.viewSourceHost(ctx), capability))
 	h.Set("Permissions-Policy", artifactPermissionsPolicy)
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -440,7 +459,11 @@ func (s *Service) serveRawView(w http.ResponseWriter, r *http.Request, b backend
 	}
 	defer func() { _ = rc.Close() }()
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, rc); err != nil {
+	var body io.Reader = rc
+	if injectShim {
+		body = io.MultiReader(rc, strings.NewReader(htmlAttachmentLinkShim))
+	}
+	if _, err := io.Copy(w, body); err != nil {
 		slog.WarnContext(ctx, "artifacts: blob stream interrupted", "error", err)
 	}
 }

@@ -38,6 +38,8 @@ import {
   type ArtifactAppStateSnapshot,
 } from '../artifact-app/app-loader.js';
 import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
+import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
+import { HtmlLinkBridge } from './html-link-bridge.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from './untrusted-view-frame.js';
 
 export interface StandaloneArtifactAppContext {
@@ -84,6 +86,23 @@ export class ScionArtifactStandaloneView extends LitElement {
   private loadGen = 0;
   private appController: ArtifactAppController | null = null;
   private appMountGen = 0;
+
+  private htmlLinkBridge = new HtmlLinkBridge({
+    getIframe: () =>
+      this.target?.kind === 'html'
+        ? (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null)
+        : null,
+    isPreviewOpen: () => false,
+    onOpenAttachment: (id) => {
+      this.dispatchEvent(
+        new CustomEvent<ArtifactPreviewOpenDetail>('artifact-open-preview', {
+          detail: { kind: 'attachment', id },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    },
+  });
 
   static override styles = [
     untrustedViewFrameStyles,
@@ -269,10 +288,12 @@ export class ScionArtifactStandaloneView extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('keydown', this.onKeyDown);
+    this.htmlLinkBridge.attach();
   }
 
   override disconnectedCallback(): void {
     window.removeEventListener('keydown', this.onKeyDown);
+    this.htmlLinkBridge.detach();
     this.abortController?.abort();
     this.abortController = null;
     this.teardownArtifactApp('unmount');
@@ -286,6 +307,7 @@ export class ScionArtifactStandaloneView extends LitElement {
   }
 
   private syncTarget(): void {
+    this.htmlLinkBridge.reset();
     this.abortController?.abort();
     this.abortController = null;
     this.loadGen++;

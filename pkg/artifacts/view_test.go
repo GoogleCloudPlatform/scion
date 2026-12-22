@@ -75,13 +75,21 @@ func TestViewServesTheBundle(t *testing.T) {
 		"connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; form-action 'none'; " +
 		"base-uri 'none'; frame-ancestors 'self'"
 	// No principal: the capability alone serves every file of the version,
-	// including through relative paths.
+	// including through relative paths. HTML view responses append the static
+	// attachment link shim; non-HTML files are served unmodified.
 	for p, body := range htmlSite {
+		wantBody := body
+		if strings.HasSuffix(p, ".html") || strings.HasSuffix(p, ".htm") {
+			wantBody = append(append([]byte(nil), body...), htmlAttachmentLinkShim...)
+		}
 		rec := f.do(nil, http.MethodGet, base+p, nil, nil)
-		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), body) {
-			t.Fatalf("GET %s: %d", p, rec.Code)
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), wantBody) {
+			t.Fatalf("GET %s: %d (len %d, want %d)", p, rec.Code, rec.Body.Len(), len(wantBody))
 		}
 		h := rec.Header()
+		if gotLen := h.Get("Content-Length"); gotLen != fmt.Sprint(len(wantBody)) {
+			t.Errorf("%s: Content-Length = %q, want %d", p, gotLen, len(wantBody))
+		}
 		for k, want := range map[string]string{
 			"Content-Security-Policy": wantCSP,
 			"X-Content-Type-Options":  "nosniff",
@@ -402,5 +410,65 @@ func TestArtifactPermissionsPolicyDeniesMicrophone(t *testing.T) {
 				t.Errorf("Permissions-Policy missing microphone=(): %q", pp)
 			}
 		})
+	}
+}
+
+func TestViewHTMLAttachmentLinkShim(t *testing.T) {
+	f := newFixture(t, false)
+	f.svc.SetViewKey(testViewKey)
+	f.svc.SetLimits(func(context.Context) Limits { return Limits{PublicOrigin: "https://example.com"} })
+	pub := f.publishBundle(agentA, "/api/v1/artifacts", htmlSite.manifest("index.html"), htmlSite)
+	view, code := f.mintView(&agentA, pub.Artifact.ID, 1)
+	if code != http.StatusOK {
+		t.Fatalf("mint: %d", code)
+	}
+	base := strings.TrimSuffix(view.URL, "index.html")
+	origHTML := htmlSite["index.html"]
+	wantShimmed := append(append([]byte(nil), origHTML...), htmlAttachmentLinkShim...)
+
+	// GET on HTML view appends shim with exact Content-Length.
+	rec := f.do(nil, http.MethodGet, base+"index.html", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET index.html: %d", rec.Code)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), wantShimmed) {
+		t.Errorf("GET index.html body mismatch (got %d bytes, want %d)", rec.Body.Len(), len(wantShimmed))
+	}
+	if got := rec.Header().Get("Content-Length"); got != fmt.Sprint(len(wantShimmed)) {
+		t.Errorf("GET index.html Content-Length = %q, want %d", got, len(wantShimmed))
+	}
+
+	// HEAD on HTML view reports exact shimmed Content-Length with empty body.
+	headRec := f.do(nil, http.MethodHead, base+"index.html", nil, nil)
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("HEAD index.html: %d", headRec.Code)
+	}
+	if headRec.Body.Len() != 0 {
+		t.Errorf("HEAD index.html returned non-empty body (%d bytes)", headRec.Body.Len())
+	}
+	if got := headRec.Header().Get("Content-Length"); got != fmt.Sprint(len(wantShimmed)) {
+		t.Errorf("HEAD index.html Content-Length = %q, want %d", got, len(wantShimmed))
+	}
+
+	// ?download=1, ?download=true, ?raw=1, ?raw=true return exact unmodified bytes.
+	for _, query := range []string{"?download=1", "?download=true", "?raw=1", "?raw=true"} {
+		qRec := f.do(nil, http.MethodGet, base+"index.html"+query, nil, nil)
+		if qRec.Code != http.StatusOK {
+			t.Fatalf("GET index.html%s: %d", query, qRec.Code)
+		}
+		if !bytes.Equal(qRec.Body.Bytes(), origHTML) {
+			t.Errorf("GET index.html%s was modified (len %d, want %d)", query, qRec.Body.Len(), len(origHTML))
+		}
+		if got := qRec.Header().Get("Content-Length"); got != fmt.Sprint(len(origHTML)) {
+			t.Errorf("GET index.html%s Content-Length = %q, want %d", query, got, len(origHTML))
+		}
+	}
+
+	// Non-HTML files remain unmodified.
+	for _, p := range []string{"css/s.css", "img/a.png"} {
+		nRec := f.do(nil, http.MethodGet, base+p, nil, nil)
+		if nRec.Code != http.StatusOK || !bytes.Equal(nRec.Body.Bytes(), htmlSite[p]) {
+			t.Errorf("GET %s modified or failed (%d)", p, nRec.Code)
+		}
 	}
 }

@@ -85,6 +85,7 @@ import type {
   StandaloneArtifactViewTarget,
 } from '../artifact-standalone-view.js';
 import type { ArtifactPreviewOpenDetail } from '../../../client/artifact-preview.js';
+import { HtmlLinkBridge } from '../html-link-bridge.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from '../untrusted-view-frame.js';
 import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.js';
 
@@ -486,6 +487,17 @@ export class ScionChatFilePreview extends LitElement {
 
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
 
+  private htmlLinkBridge = new HtmlLinkBridge({
+    getIframe: () =>
+      this.loadState.artifact?.htmlView && !this.standaloneView
+        ? (this.shadowRoot?.querySelector('.untrusted iframe') as HTMLIFrameElement | null)
+        : null,
+    isPreviewOpen: () => false,
+    onOpenAttachment: (id) => {
+      this.handleNestedPreviewOpen({ kind: 'attachment', id });
+    },
+  });
+
   /**
    * Set when a disconnect invalidated the loaded state (revoked its object
    * URL or aborted its fetch). A keyed `repeat` move detaches and
@@ -496,6 +508,7 @@ export class ScionChatFilePreview extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.htmlLinkBridge.attach();
     this.standaloneMode = isStandaloneMode();
     if (typeof window.matchMedia === 'function') {
       this.standaloneQuery = window.matchMedia(STANDALONE_DISPLAY_QUERY);
@@ -520,6 +533,7 @@ export class ScionChatFilePreview extends LitElement {
       this.standaloneOpenGen++;
       this.standaloneView = null;
       this.teardownArtifactApp('target_change');
+      this.htmlLinkBridge.reset();
       // `copied` is already reset above, so a timer still pending from the
       // previous target no longer has anything of its own to reset — clear
       // it anyway so it doesn't linger as a scheduled callback for a target
@@ -530,6 +544,7 @@ export class ScionChatFilePreview extends LitElement {
   }
 
   override disconnectedCallback(): void {
+    this.htmlLinkBridge.detach();
     this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
     this.standaloneQuery = null;
     this.standaloneOpenGen++;
@@ -1998,6 +2013,11 @@ export class ScionChatFilePreview extends LitElement {
         : nothing}
       <scion-artifact-standalone-view
         .target=${this.standaloneView}
+        @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
+          this.standaloneOpenGen++;
+          this.standaloneView = null;
+          this.handleNestedPreviewOpen(e.detail);
+        }}
         @standalone-view-close=${(): void => {
           this.standaloneOpenGen++;
           this.standaloneView = null;
