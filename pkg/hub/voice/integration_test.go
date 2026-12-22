@@ -109,7 +109,7 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 			}
 
 			if isSynthConn {
-				if _, ok := raw["clientContent"]; ok {
+				if ccRaw, ok := raw["clientContent"]; ok {
 					m.mu.Lock()
 					m.synthesisCalls++
 					fail := m.failSynthesis
@@ -121,17 +121,31 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 						})
 						continue
 					}
+					var cc struct {
+						Turns []struct {
+							Parts []struct {
+								Text string `json:"text"`
+							} `json:"parts"`
+						} `json:"turns"`
+					}
+					_ = json.Unmarshal(ccRaw, &cc)
+					var spokenText string
+					if len(cc.Turns) > 0 && len(cc.Turns[0].Parts) > 0 {
+						spokenText = cc.Turns[0].Parts[0].Text
+					}
 					pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*2)
-					_ = conn.WriteJSON(map[string]any{
-						"serverContent": map[string]any{
-							"modelTurn": map[string]any{
-								"parts": []map[string]any{
-									{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
-								},
+					sc := map[string]any{
+						"modelTurn": map[string]any{
+							"parts": []map[string]any{
+								{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
 							},
-							"turnComplete": true,
 						},
-					})
+						"turnComplete": true,
+					}
+					if spokenText != "" {
+						sc["outputTranscription"] = map[string]any{"text": spokenText}
+					}
+					_ = conn.WriteJSON(map[string]any{"serverContent": sc})
 				}
 				continue
 			}
