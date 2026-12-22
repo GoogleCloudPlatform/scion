@@ -1049,6 +1049,42 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonSelfCorrection,
 		},
 		{
+			name: "unicode_tolower_length_change_reported_speech_no_panic",
+			in: Input{
+				Evidence:  finalEvidence("ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ he said tell Build hi"),
+				Call:      ProposedCall{TargetHint: "build", Body: "hi"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonQuotedOrExample,
+		},
+		{
+			name: "unicode_tolower_length_change_self_correction_exact_slice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build İİ no wait the test failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonSelfCorrection,
+		},
+		{
+			name: "unicode_tolower_length_change_hedge_no_panic",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ maybe"),
+				Call:      ProposedCall{TargetHint: "build", Body: "ȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺȺ"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+		{
 			name: "self_correction_stale_pre_correction_body_ask_body",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the test passed, no wait, failed"),

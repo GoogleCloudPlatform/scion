@@ -335,8 +335,21 @@ func hasExampleOrHypotheticalMarker(toks []string) bool {
 // or reported-speech marker. Everything before the marker remains active;
 // everything from the marker onward is moved into reportedSpans so names inside
 // it cannot ground a recipient.
+// asciiLowerPreserveBytes lowercases only ASCII 'A'..'Z' in place, keeping all
+// other bytes (including multi-byte UTF-8 sequences) identical so byte offsets
+// in the returned string always match s 1-to-1.
+func asciiLowerPreserveBytes(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 func splitReportedSpeech(unquoted string) (active string, reported []string) {
-	lower := strings.ToLower(normalizeQuotes(unquoted))
+	lower := asciiLowerPreserveBytes(unquoted)
 	earliest := -1
 	for _, phrase := range exampleOrHypotheticalPhrases {
 		pat := strings.Join(phrase, " ")
@@ -734,7 +747,7 @@ func hasHedgeMarker(toks []string) bool {
 // no synthesized/altered text ever enters a Draft.
 func resolveExactDraftSpan(raw string, start, end int) (hasCorrection bool, outStart, outEnd int, ok bool) {
 	span := raw[start:end]
-	lower := strings.ToLower(span)
+	lower := asciiLowerPreserveBytes(span)
 	bestIdx := -1
 	bestLen := 0
 	for _, p := range correctionPhrases {
@@ -1317,7 +1330,7 @@ func stripHedgePhrases(s string) string {
 	for _, p := range hedgePhrases {
 		pat := strings.Join(p, " ")
 		for {
-			lower := strings.ToLower(out)
+			lower := asciiLowerPreserveBytes(out)
 			idx := findWholePhraseIndex(lower, pat)
 			if idx < 0 {
 				break
