@@ -223,16 +223,17 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	// Reset only when a prior turn is provably unsettled (an unanswered toolCall
 	// or a timed-out evidence drain on this itemless connection). Settled turns
 	// reuse the existing connection without added setup latency; any stale
-	// envelopes already queued on the reused connection are drained below before
+	// envelopes already queued on a *reused* connection are drained below before
 	// sending the new turn's activityStart.
 	if a.expectTrailingToolTurnComplete || a.unsettledEvidence {
 		a.resetConnLocked()
 	}
 
+	reusedConn := a.conn != nil
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
-	if !a.drainStalePreTurnLocked() {
+	if reusedConn && !a.drainStalePreTurnLocked() {
 		// Stale EOF/error observed on the reused connection; reconnect cleanly.
 		a.resetConnLocked()
 		if err := a.ensureConnectedLocked(ctx); err != nil {
