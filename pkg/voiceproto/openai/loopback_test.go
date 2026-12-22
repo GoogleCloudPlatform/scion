@@ -1797,3 +1797,90 @@ func TestLoopback_TranscriptSynthesizer_LocalCueReturnsEmptyTranscript(t *testin
 		t.Fatalf("local cue opened %d WS connections, want 0", conns)
 	}
 }
+
+func TestLoopback_TranscriptSynthesizer_DonePrecedenceAndDeltaFallback(t *testing.T) {
+	cases := []struct {
+		name           string
+		deltas         []string
+		doneTranscript *string
+		wantTranscript string
+	}{
+		{
+			name:           "done_takes_precedence_over_deltas",
+			deltas:         []string{"partial ", "delta"},
+			doneTranscript: ptrString("  Canonical final transcript.  "),
+			wantTranscript: "Canonical final transcript.",
+		},
+		{
+			name:           "empty_done_falls_back_to_deltas",
+			deltas:         []string{"  Streamed ", "delta transcript.  "},
+			doneTranscript: ptrString("   "),
+			wantTranscript: "Streamed delta transcript.",
+		},
+		{
+			name:           "deltas_only_without_done",
+			deltas:         []string{"Delta ", "only."},
+			doneTranscript: nil,
+			wantTranscript: "Delta only.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				toolFree, err := doGAHandshake(conn)
+				if err != nil || !toolFree {
+					return
+				}
+				if _, err := readSynthesisTextUntilResponseCreate(conn); err != nil {
+					return
+				}
+				pcm := makeDeterministicPCM(0xBEEF0003, voiceproto.DefaultAudioFormat(), 1)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rs"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "rs",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				for _, d := range tc.deltas {
+					_ = conn.WriteJSON(map[string]any{
+						"type":        "response.output_audio_transcript.delta",
+						"response_id": "rs",
+						"delta":       d,
+					})
+				}
+				if tc.doneTranscript != nil {
+					_ = conn.WriteJSON(map[string]any{
+						"type":        "response.output_audio_transcript.done",
+						"response_id": "rs",
+						"transcript":  *tc.doneTranscript,
+					})
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rs", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			ctx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeDelayedReply)
+			frames, transcript, err := adapter.SynthesizeSpeechWithTranscript(ctx, "msg_prec", "Build passed.", voiceproto.DefaultAudioFormat(), 1)
+			if err != nil {
+				t.Fatalf("SynthesizeSpeechWithTranscript: %v", err)
+			}
+			if len(frames) == 0 {
+				t.Fatalf("expected non-empty frames")
+			}
+			if transcript != tc.wantTranscript {
+				t.Fatalf("transcript = %q, want %q", transcript, tc.wantTranscript)
+			}
+		})
+	}
+}
+
+func ptrString(s string) *string { return &s }

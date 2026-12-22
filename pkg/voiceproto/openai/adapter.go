@@ -1095,9 +1095,9 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 		return nil, "", voiceproto.ErrSpeechUnavailable
 	}
 
-	transcript := strings.TrimSpace(transcriptBuf.String())
+	transcript := strings.TrimSpace(transcriptDone)
 	if transcript == "" {
-		transcript = strings.TrimSpace(transcriptDone)
+		transcript = strings.TrimSpace(transcriptBuf.String())
 	}
 
 	a.cacheMu.Lock()
