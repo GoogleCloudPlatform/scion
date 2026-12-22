@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 const sendAgentMessageToolName = "send_agent_message"
@@ -190,6 +191,25 @@ func sendAgentMessageTool() wireTool {
 	}
 }
 
+// planningTools returns the tools declared for planning turns: always the send
+// tool, plus the read-only read_context tool only when recall was negotiated.
+func planningTools(cfg Config) []wireTool {
+	tools := []wireTool{sendAgentMessageTool()}
+	if cfg.RecallEnabled {
+		tools = append(tools, readContextTool())
+	}
+	return tools
+}
+
+func readContextTool() wireTool {
+	return wireTool{
+		Type:        "function",
+		Name:        recall.ToolName,
+		Description: recall.ToolDescription,
+		Parameters:  recall.ToolSchema(),
+	}
+}
+
 func buildSessionUpdate(cfg Config) sessionUpdateEvent {
 	pcmSpec := &audioFormatSpec{Type: "audio/pcm", Rate: openaiSampleRateHz}
 	return sessionUpdateEvent{
@@ -208,23 +228,26 @@ func buildSessionUpdate(cfg Config) sessionUpdateEvent {
 					Voice:  cfg.VoiceName,
 				},
 			},
-			Tools:      []wireTool{sendAgentMessageTool()},
+			Tools:      planningTools(cfg),
 			ToolChoice: "auto",
 		},
 	}
 }
 
-func buildPlanningResponseCreate() responseCreateEvent {
+func buildPlanningResponseCreate(cfg Config) responseCreateEvent {
 	return responseCreateEvent{
 		Type: "response.create",
 		Response: responseCreatePayload{
 			OutputModalities: []string{"text"},
-			Tools:            []wireTool{sendAgentMessageTool()},
+			Tools:            planningTools(cfg),
 			ToolChoice:       "auto",
 		},
 	}
 }
 
+// buildReceiptResponseCreate is the tool-free audio answer turn used for both
+// send receipts and read_context answers: the wire shape is identical, so the
+// read path reuses it rather than forking a builder.
 func buildReceiptResponseCreate() responseCreateEvent {
 	return responseCreateEvent{
 		Type: "response.create",
@@ -319,6 +342,11 @@ func buildSystemInstruction(cfg Config) string {
 	b.WriteString("3. Receipt semantics: NEVER state or imply a send succeeded before an accepted Hub receipt. An accepted receipt permits saying 'sent', NEVER that the recipient 'read' or 'saw' it. A denied receipt must state the refusal without claiming success. An unknown receipt must state that delivery status is unknown while being reconciled.\n")
 	b.WriteString("After an accepted send, give one short, natural spoken confirmation. Prefer naming the verified recipient from the receipt, for example 'Okay, I sent that to the designer.' Say the project too only when needed to tell apart agents with the same name. Use only the recipient and project the receipt gives, never any other name. Never read IDs, hashes or the message body aloud, never claim the recipient read, saw or answered it, and do not ask a follow-up question.\n")
 	b.WriteString("4. Delayed replies: when asked to speak an incoming agent reply summary, speak the attributed summary clearly and NEVER invoke any tools.\n")
+
+	if cfg.RecallEnabled {
+		b.WriteString(recall.Instruction)
+		b.WriteByte('\n')
+	}
 
 	if len(cfg.Directory) > 0 {
 		entries := make([]directoryEntry, 0, len(cfg.Directory))

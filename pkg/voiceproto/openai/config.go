@@ -157,6 +157,11 @@ type Config struct {
 	// AudioFormat sets the expected PCM16 framing format (defaults to 24kHz mono 20ms).
 	AudioFormat voiceproto.AudioFormat
 
+	// RecallEnabled declares the read-only read_context tool and its rules to
+	// the model. Set only for connections that negotiated the recall
+	// subprotocol; otherwise the tool is never declared.
+	RecallEnabled bool
+
 	// WaitingCueEnabled enables emitting a short non-verbal waiting cue when
 	// quiet routing enters tool dispatch.
 	WaitingCueEnabled bool
