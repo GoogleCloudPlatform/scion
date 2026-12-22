@@ -231,6 +231,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.mu.Unlock()
 
+	// Only cited facts are re-authorized here. Candidate labels (ambiguous and
+	// needs_target) and empty outcomes carry no reply content: just agent and
+	// project names the caller was authorized to see at read time, moments ago.
 	if len(out.cites) > 0 && recaller != nil {
 		ok, accessErr := recaller.CheckAccess(ctx, out.cites)
 		if accessErr != nil || !ok {

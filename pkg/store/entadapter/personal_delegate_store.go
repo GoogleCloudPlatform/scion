@@ -421,9 +421,11 @@ func (s *PersonalDelegateStore) ListDelegateCompletedReplies(ctx context.Context
 // ListDelegateRepliesForRecall returns replies for delegateID in every state
 // created at or after since, newest first, optionally narrowed to one sender
 // agent. It performs no writes. It filters on delegate_id (and sender_agent_id)
-// and orders by created_at, so it uses the (delegate_id, state, created_at)
-// index for the delegate prefix and a bounded top-N sort over the retention
-// window (rows older than the 7-day retention are pruned by the sweep).
+// and orders by created_at. Only the delegate_id prefix of the
+// (delegate_id, state, created_at) index applies, because state is not
+// constrained, so created_at ordering is a bounded sort of the delegate's rows
+// in the retention window (rows older than 7 days are pruned by the sweep) and
+// limit.
 func (s *PersonalDelegateStore) ListDelegateRepliesForRecall(ctx context.Context, delegateID, senderAgentID string, since time.Time, limit int) ([]store.DelegatePendingReply, error) {
 	delegateUID, err := parseUUID(delegateID)
 	if err != nil {
