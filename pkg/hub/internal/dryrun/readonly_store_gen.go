@@ -3626,6 +3626,13 @@ func (r *ReadOnlyStore) ListDelegatePendingReplies(p0 context.Context, p1 string
 	return r.inner.ListDelegatePendingReplies(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListDelegateRepliesForRecall(p0 context.Context, p1 string, p2 string, p3 time.Time, p4 int) ([]store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListDelegateRepliesForRecall(p0, p1, p2, p3, p4)
+}
+
 func (r *ReadOnlyStore) ListDelegationAdoptions(p0 context.Context, p1 store.DelegationAdoptionFilter) ([]*store.DelegationAdoption, int, error) {
 	if r == nil || r.inner == nil {
 		return nil, 0, ErrReadOnly

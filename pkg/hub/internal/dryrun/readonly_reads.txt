@@ -311,6 +311,7 @@ ListDecisionAnswersPerProject
 ListDecisionFacets
 ListDelegateCompletedReplies
 ListDelegatePendingReplies
+ListDelegateRepliesForRecall
 ListDelegationAdoptions
 ListDelegationDescendants
 ListDueSchedules

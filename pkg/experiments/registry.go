@@ -685,6 +685,13 @@ const VoiceMode = "hub.voice_mode"
 // the web client stays in manual turn mode.
 const VoiceAutoTurnDetection = "hub.voice_auto_turn_detection"
 
+// VoiceRecall gates verified reply recall for Voice Mode (ptone/scion#12544):
+// the read-only read_context tool, the scion.voice.v1.recall subprotocol, and
+// the Hub read seam behind them. Requires hub.voice_mode to be enabled as
+// well. Default off: while off, the Hub refuses the recall subprotocol, never
+// declares the tool to the provider, and the read seam fails closed.
+const VoiceRecall = "hub.voice_recall"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2151,6 +2158,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12464",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-22",
+	},
+	{
+		Name:        VoiceRecall,
+		Title:       "Voice Mode verified reply recall",
+		Description: "Lets Voice Mode answer questions about earlier agent replies from authorized Hub records, with the answer attributed to a verified source and no message sent (ptone/scion#12544). Requires `hub.voice_mode`. While off, the Hub refuses the recall WebSocket subprotocol, never declares the read-only lookup tool to the provider, and the read seam fails closed.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12544",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-23",
 	},
 }
 
