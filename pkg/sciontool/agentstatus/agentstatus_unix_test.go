@@ -133,7 +133,7 @@ func TestRun_CancelsPendingStatusRelayTimer(t *testing.T) {
 	sockPath := statusrelay.SocketPath(home)
 	relay, err := statusrelay.New(statusrelay.Config{
 		SocketPath: sockPath,
-		Debounce:   80 * time.Millisecond,
+		Debounce:   250 * time.Millisecond,
 		Sender:     client.UpdateStatus,
 	})
 	if err != nil {
@@ -173,6 +173,6 @@ func TestRun_CancelsPendingStatusRelayTimer(t *testing.T) {
 	select {
 	case u := <-received:
 		t.Fatalf("pending executing emitted after blocked: %+v", u)
-	case <-time.After(160 * time.Millisecond):
+	case <-time.After(350 * time.Millisecond):
 	}
 }

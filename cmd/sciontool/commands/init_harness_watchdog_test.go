@@ -965,7 +965,7 @@ func TestHarnessWatchdog_CancelsPendingStatusRelay(t *testing.T) {
 	client := hub.NewClientWithConfig(server.URL, "test-token", "test-agent-id")
 	relay, err := statusrelay.New(statusrelay.Config{
 		DisableSocket: true,
-		Debounce:      60 * time.Millisecond,
+		Debounce:      250 * time.Millisecond,
 		Sender:        client.UpdateStatus,
 	})
 	require.NoError(t, err)
@@ -1020,7 +1020,7 @@ func TestHarnessWatchdog_CancelsPendingStatusRelay(t *testing.T) {
 			select {
 			case u := <-received:
 				t.Fatalf("pending debounced update fired after %s: %+v", tc.name, u)
-			case <-time.After(120 * time.Millisecond):
+			case <-time.After(350 * time.Millisecond):
 			}
 		})
 	}

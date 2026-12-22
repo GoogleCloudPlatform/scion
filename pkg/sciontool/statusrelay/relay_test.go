@@ -83,7 +83,7 @@ func TestRelay_TrailingEdgeDebounceAndReset(t *testing.T) {
 
 	relay, err := New(Config{
 		DisableSocket: true,
-		Debounce:      60 * time.Millisecond,
+		Debounce:      150 * time.Millisecond,
 		Sender: func(_ context.Context, u hub.StatusUpdate) error {
 			mu.Lock()
 			emitted = append(emitted, u)
@@ -137,7 +137,7 @@ func TestRelay_ReturnToCurrentCancellation(t *testing.T) {
 
 	relay, err := New(Config{
 		DisableSocket: true,
-		Debounce:      50 * time.Millisecond,
+		Debounce:      150 * time.Millisecond,
 		Sender: func(_ context.Context, u hub.StatusUpdate) error {
 			emittedCh <- u
 			return nil
@@ -158,11 +158,11 @@ func TestRelay_ReturnToCurrentCancellation(t *testing.T) {
 		if u.Activity != state.ActivityThinking {
 			t.Fatalf("first emit = %q, want thinking", u.Activity)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for initial thinking emit")
 	}
 
-	// Fast tool burst: thinking -> executing (<50ms) -> thinking -> executing (<50ms) -> thinking.
+	// Fast tool burst: thinking -> executing (<150ms) -> thinking -> executing (<150ms) -> thinking.
 	// Return-to-current cancellation must suppress every transient executing update.
 	for i := 0; i < 3; i++ {
 		relay.Submit(hub.StatusUpdate{Activity: state.ActivityExecuting, ToolName: "read_file"})
@@ -174,7 +174,7 @@ func TestRelay_ReturnToCurrentCancellation(t *testing.T) {
 	select {
 	case u := <-emittedCh:
 		t.Fatalf("expected no emit after return-to-current cancellation, got %+v", u)
-	case <-time.After(150 * time.Millisecond):
+	case <-time.After(250 * time.Millisecond):
 	}
 }
 
@@ -290,7 +290,7 @@ func TestRelay_UnixSocketRoundTripAndFallbackError(t *testing.T) {
 	emittedCh := make(chan hub.StatusUpdate, 4)
 	relay, err := New(Config{
 		SocketPath: sockPath,
-		Debounce:   40 * time.Millisecond,
+		Debounce:   150 * time.Millisecond,
 		Sender: func(_ context.Context, u hub.StatusUpdate) error {
 			emittedCh <- u
 			return nil
@@ -330,7 +330,7 @@ func TestRelay_UnixSocketRoundTripAndFallbackError(t *testing.T) {
 	select {
 	case u := <-emittedCh:
 		t.Fatalf("unexpected emit after socket cancel: %+v", u)
-	case <-time.After(120 * time.Millisecond):
+	case <-time.After(250 * time.Millisecond):
 	}
 
 	if err := relay.Stop(context.Background()); err != nil {

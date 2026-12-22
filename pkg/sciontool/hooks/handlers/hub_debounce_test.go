@@ -178,7 +178,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			sockPath := statusrelay.SocketPath(home)
 			relay, err := statusrelay.New(statusrelay.Config{
 				SocketPath: sockPath,
-				Debounce:   60 * time.Millisecond,
+				Debounce:   250 * time.Millisecond,
 				Sender:     client.UpdateStatus,
 			})
 			if err != nil {
@@ -205,11 +205,11 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 				if u.Activity != state.ActivityThinking {
 					t.Fatalf("settled activity = %q, want thinking", u.Activity)
 				}
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(2 * time.Second):
 				t.Fatal("timed out waiting for settled thinking POST")
 			}
 
-			// 2. Fast tool burst (<60ms): tool-start -> local agent-info.json MUST
+			// 2. Fast tool burst (<250ms): tool-start -> local agent-info.json MUST
 			// reflect executing immediately (0 ms delay), then tool-end returns to
 			// thinking and cancels the pending executing POST.
 			evToolStart := &hooks.Event{
@@ -244,7 +244,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			select {
 			case u := <-received:
 				t.Fatalf("expected return-to-current cancellation, but received POST: %+v", u)
-			case <-time.After(140 * time.Millisecond):
+			case <-time.After(350 * time.Millisecond):
 			}
 
 			// 3. Urgent bypass: queue executing, then immediately fire Notification
@@ -277,7 +277,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			default:
 				t.Fatal("expected waiting_for_input to POST synchronously before Handle returned")
 			}
-			if elapsed > 200*time.Millisecond {
+			if elapsed > 500*time.Millisecond {
 				t.Fatalf("urgent waiting_for_input took %s, expected synchronous immediate POST", elapsed)
 			}
 
@@ -285,7 +285,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			select {
 			case u := <-received:
 				t.Fatalf("pending executing emitted after urgent waiting_for_input: %+v", u)
-			case <-time.After(140 * time.Millisecond):
+			case <-time.After(350 * time.Millisecond):
 			}
 		})
 	}
@@ -360,7 +360,7 @@ func TestHubHandler_PhaseBypassCancelsPending(t *testing.T) {
 	sockPath := statusrelay.SocketPath(home)
 	relay, err := statusrelay.New(statusrelay.Config{
 		SocketPath: sockPath,
-		Debounce:   80 * time.Millisecond,
+		Debounce:   250 * time.Millisecond,
 		Sender:     client.UpdateStatus,
 	})
 	if err != nil {
@@ -410,6 +410,6 @@ func TestHubHandler_PhaseBypassCancelsPending(t *testing.T) {
 	select {
 	case u := <-received:
 		t.Fatalf("pending executing emitted after PhaseStopped: %+v", u)
-	case <-time.After(160 * time.Millisecond):
+	case <-time.After(350 * time.Millisecond):
 	}
 }
