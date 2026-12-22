@@ -9230,10 +9230,11 @@ export class ScionPageChat extends LitElement {
   private buildAddParticipantCandidates(conv: V2ConversationState | null): PaletteCandidate[] {
     if (!conv || conv.isDM) return [];
     const existing = this.v2ParticipantAgentIds;
+    if (!existing) return [];
     const candidates: PaletteCandidate[] = [];
     for (const agent of this.v2AgentMembers) {
       if (!agent.id) continue;
-      if (existing?.has(agent.id)) continue;
+      if (existing.has(agent.id)) continue;
       if (conv.projectId && agent.projectId && agent.projectId !== conv.projectId) continue;
       candidates.push(
         buildAgentCandidate(
