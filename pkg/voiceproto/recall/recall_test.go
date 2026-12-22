@@ -78,7 +78,7 @@ func TestValidateGrounded(t *testing.T) {
 		{Ref: "f1", Kind: FactReply, Speaker: "designer", QuotedText: "now expect it by three", Mentions: []string{"by three"}},
 		{Ref: "f2", Kind: FactReply, Speaker: "designer", QuotedText: "I will finish by two", Mentions: []string{"by two"}},
 	}}
-	done := replyFacts("All finished at two")
+	done := replyFacts("All finished.")
 	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
 	etaReady := replyFacts("I'll have it ready by three")
 	etaDone := replyFacts("should be done by 3")
@@ -98,8 +98,8 @@ func TestValidateGrounded(t *testing.T) {
 		{"estimate is not completion", "It is ready.", eta, "V3"},
 		{"eta with ready stem", "The designer says it is ready.", etaReady, "V3"},
 		{"eta with done stem", "They're done.", etaDone, "V3"},
-		{"done at two supported", "They said it's done.", doneShipped, ""},
-		{"finished supported", "Yes, the designer said they finished at two.", done, ""},
+		{"done with a time mention is a log line, not support", "They said it's done.", doneShipped, "V3"},
+		{"finished supported", "Yes, the designer said they finished.", done, ""},
 		{"completion stem differs", "It is delivered.", done, "V3"},
 		{"wrong name", "The builder expected it by three.", eta, "V2"},
 		{"participant name ok", "The designer in alpha expected it by three.", eta, ""},

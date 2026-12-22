@@ -125,71 +125,115 @@ func ValidateGrounded(answer string, facts Facts, gc GroundingContext) []Violati
 }
 
 var (
-	wordRE = regexp.MustCompile(`[\p{L}\p{N}]+(?:['\x{2019}][\p{L}]+)?`)
-	// etaLeadWords, seen shortly before a completion word, make it a forecast.
-	etaLeadWords = map[string]bool{
-		"will": true, "be": true, "get": true, "gets": true, "getting": true,
-		"should": true, "expect": true, "expecting": true, "going": true,
-		"gonna": true, "shall": true, "might": true, "may": true, "could": true,
-		"would": true, "can": true, "aim": true, "aiming": true, "plan": true,
-		"planning": true, "hope": true, "hoping": true, "try": true, "trying": true,
-		"soon": true, "until": true, "once": true, "when": true, "if": true,
-		"not": true, "yet": true, "almost": true, "nearly": true,
-	}
-	// etaTrailWords, right after a completion word, make it a forecast.
-	etaTrailWords = map[string]bool{
-		"by": true, "until": true, "before": true, "tomorrow": true, "soon": true,
-		"later": true, "tonight": true, "eod": true, "shortly": true,
-	}
+	wordRE = regexp.MustCompile(`[\p{L}\p{N}]+(?:'[\p{L}]+)?`)
+
+	// The closed set of sentence forms that state a completed piece of work.
+	// Anything else is not support for a completion claim.
+	completionWord  = `(finished|completed|delivered|done)`
+	subjectWords    = `[a-z][a-z'-]*(?: [a-z][a-z'-]*){0,4}`
+	formBare        = regexp.MustCompile(`^(?:all |yes,? |ok,? |okay,? )?(finished|completed|complete|delivered|done|ready)(?: now| already)?$`)
+	formFirstPerson = regexp.MustCompile(`^(?:i|we|they|he|she)(?:'ve| have| has)? (?:just |now |already )?` + completionWord + `(?: (?:with )?[a-z][a-z'-]*(?: [a-z][a-z'-]*){0,5})?$`)
+	formStatus      = regexp.MustCompile(`^` + subjectWords + `(?:'s| is| was| has been| have been| are| were)(?: now| all| already| finally)? (finished|completed|complete|delivered|done|ready)$`)
+
+	// cueWords make a sentence a forecast, a negation, a failure, a question,
+	// a condition or a hedge rather than a statement that work is complete.
+	cueWords = setOf(
+		"will", "would", "shall", "should", "could", "can", "cannot", "may", "might", "must",
+		"going", "gonna", "soon", "once", "when", "whenever", "if", "unless", "until", "till",
+		"by", "before", "after", "as", "while", "since", "because", "never", "not", "no",
+		"without", "yet", "almost", "nearly", "about", "around", "approximately", "roughly",
+		"still", "then", "next", "later", "tomorrow", "today", "tonight", "tbd", "probably",
+		"maybe", "perhaps", "likely", "think", "say", "wonder", "whether", "who", "what",
+		"which", "how", "why", "where", "do", "does", "did", "need", "needs", "want", "wants",
+		"let", "eta", "due", "deadline", "target", "unable", "in", "within", "for", "after",
+	)
+	cuePrefixes = []string{"expect", "estimat", "fail", "plan", "hop", "aim", "pend", "await", "wait", "block", "unabl", "tentativ", "propos", "schedul", "notif", "remind", "promis"}
 )
 
-// completionSupport returns the completion stems a reply's text states as a
-// fact, ignoring occurrences that sit in an estimate or a negation.
+func setOf(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
+// sentences splits text at . ! ? (followed by space or the end), ; and newlines.
+// A sentence that ends in "?" is reported as a question.
+type sentence struct {
+	text     string
+	question bool
+}
+
+func splitSentences(text string) []sentence {
+	var out []sentence
+	var cur strings.Builder
+	rs := []rune(text)
+	flush := func(q bool) {
+		if t := strings.TrimSpace(cur.String()); t != "" {
+			out = append(out, sentence{text: t, question: q})
+		}
+		cur.Reset()
+	}
+	for i, r := range rs {
+		switch {
+		case r == ';' || r == '\n':
+			flush(false)
+		case (r == '.' || r == '!' || r == '?') && (i+1 == len(rs) || rs[i+1] == ' ' || rs[i+1] == '\n' || rs[i+1] == '?' || rs[i+1] == '!'):
+			if r == '?' {
+				cur.WriteRune(r)
+				flush(true)
+			} else {
+				flush(false)
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush(false)
+	return out
+}
+
+// completionSupport returns the completion stems a reply states as done. It
+// fails closed: only a sentence that is an explicit past or perfect completion
+// statement, with no forecast, negation, failure, question, condition, hedge,
+// number or time in it, supports a claim.
 func completionSupport(quoted string) map[string]bool {
 	out := map[string]bool{}
-	lower := strings.ToLower(quoted)
-	for _, loc := range completionRE.FindAllStringIndex(lower, -1) {
-		stem := completionStem(lower[loc[0]:loc[1]])
-		if stem == "" || out[stem] {
-			continue
-		}
-		// Words of the same sentence only.
-		start := strings.LastIndexAny(lower[:loc[0]], ".!?\n") + 1
-		end := len(lower)
-		if i := strings.IndexAny(lower[loc[1]:], ".!?\n"); i >= 0 {
-			end = loc[1] + i
-		}
-		before := wordRE.FindAllString(lower[start:loc[0]], -1)
-		after := wordRE.FindAllString(lower[loc[1]:end], -1)
-		if len(before) > 4 {
-			before = before[len(before)-4:]
-		}
-		if len(after) > 3 {
-			after = after[:3]
-		}
-		eta := false
-		for i, w := range before {
-			w = strings.ReplaceAll(w, "\u2019", "'")
-			if etaLeadWords[w] || strings.HasSuffix(w, "'ll") || strings.HasSuffix(w, "n't") {
-				eta = true
-			}
-			if w == "have" || w == "having" {
-				// "have it ready" forecasts; "have finished" reports.
-				if i+1 < len(before) && (before[i+1] == "it" || before[i+1] == "them" || before[i+1] == "this" || before[i+1] == "that") {
-					eta = true
-				}
-			}
-		}
-		for _, w := range after {
-			if etaTrailWords[w] {
-				eta = true
-			}
-		}
-		if !eta {
+	for _, s := range splitSentences(quoted) {
+		if stem := statedCompletionStem(s); stem != "" {
 			out[stem] = true
 		}
 	}
 	return out
+}
+
+func statedCompletionStem(s sentence) string {
+	if s.question || strings.ContainsAny(s.text, "?0123456789") {
+		return ""
+	}
+	norm := strings.ToLower(strings.ReplaceAll(s.text, "\u2019", "'"))
+	norm = strings.Join(strings.Fields(norm), " ")
+	norm = strings.TrimRight(norm, " .!")
+	for _, w := range wordRE.FindAllString(norm, -1) {
+		if cueWords[w] || strings.HasSuffix(w, "'ll") || strings.HasSuffix(w, "n't") || strings.HasSuffix(w, "'d") {
+			return ""
+		}
+		for _, p := range cuePrefixes {
+			if strings.HasPrefix(w, p) {
+				return ""
+			}
+		}
+	}
+	if len(timeSpans(s.text)) > 0 {
+		return ""
+	}
+	for _, re := range []*regexp.Regexp{formBare, formFirstPerson, formStatus} {
+		if m := re.FindStringSubmatch(norm); m != nil {
+			return completionStem(m[len(m)-1])
+		}
+	}
+	return ""
 }
 
 func completionStem(word string) string {
