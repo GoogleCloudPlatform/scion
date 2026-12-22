@@ -80,6 +80,12 @@ const (
 	// keys from agent AppliedConfig and terminal reincarnation snapshots
 	// (ptone/scion#11174). See cmd/boot_applied_config_env_cleanup.go.
 	MigrationAppliedConfigEnvCleanup MigrationName = "applied_config_env_cleanup"
+	// MigrationLegacyEmbeddedBrokerLinks is the one-shot boot migration that
+	// carries project provider links (and matching default broker pointers)
+	// from retired Hub-managed legacy embedded Runtime Broker row(s) to the
+	// newly activated co-located flat Runtime Broker on flat-broker upgrade
+	// (ptone/scion#12483). See cmd/boot_legacy_embedded_broker_links.go.
+	MigrationLegacyEmbeddedBrokerLinks MigrationName = "legacy_embedded_broker_links"
 )
 
 // migrationMarker records the completion state of a single migration.
@@ -234,7 +240,8 @@ func isKnownMigration(name MigrationName) bool {
 		MigrationBrokerQuotaBindingsToSettings, MigrationEmptyPerAgentLegacyReport,
 		MigrationUTCTimestampRepair, MigrationRunIntentBackfill,
 		MigrationSAAssignmentLegacyBackfill, MigrationUserSecretAttributionRepair,
-		MigrationTriggerInstallationAgentRoleBackfill, MigrationAppliedConfigEnvCleanup:
+		MigrationTriggerInstallationAgentRoleBackfill, MigrationAppliedConfigEnvCleanup,
+		MigrationLegacyEmbeddedBrokerLinks:
 		return true
 	default:
 		return false
