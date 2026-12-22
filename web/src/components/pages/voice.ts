@@ -1834,32 +1834,6 @@ export class ScionPageVoice extends LitElement {
     });
   };
 
-  private focusToolbarMicButton(): void {
-    // Search across open shadow roots for the global toolbar mic button; fallback to compose button.
-    const findMic = (root: Document | ShadowRoot): HTMLButtonElement | null => {
-      const direct = root.querySelector<HTMLButtonElement>('.voice-mic-btn');
-      if (direct) return direct;
-      const micHost = root.querySelector('scion-voice-mic-button');
-      if (micHost?.shadowRoot) {
-        const btn = micHost.shadowRoot.querySelector<HTMLButtonElement>('.voice-mic-btn');
-        if (btn) return btn;
-      }
-      for (const el of Array.from(root.querySelectorAll('*'))) {
-        if (el.shadowRoot) {
-          const found = findMic(el.shadowRoot);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    const micBtn = typeof document !== 'undefined' ? findMic(document) : null;
-    if (micBtn) {
-      micBtn.focus();
-      return;
-    }
-    this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
-  }
-
   private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
     const ctrl = this.activeController();
     return html`
@@ -1878,9 +1852,6 @@ export class ScionPageVoice extends LitElement {
                 }}
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);
-                }}
-                @voice-draft-canceled=${(): void => {
-                  this.focusToolbarMicButton();
                 }}
                 @voice-draft-open-composer=${(e: CustomEvent<DraftActionDetail>): void => {
                   this.openBlankComposer(e.detail.draftId);
@@ -2343,8 +2314,8 @@ export class ScionPageVoice extends LitElement {
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">
-                  Voice can't send messages from this session. Nothing is sent. Reload the page to
-                  update Voice.
+                  Voice can't send messages from this session. Nothing is sent. Ask your
+                  administrator to update Scion.
                 </p>
               `
             : nothing}

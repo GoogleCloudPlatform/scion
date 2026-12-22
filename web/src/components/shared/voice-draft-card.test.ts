@@ -202,6 +202,84 @@ describe('<scion-voice-draft-card>', () => {
     el.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-save-edit]')!.click();
     expect(edits).toEqual(['Updated body text']);
   });
+
+  it('exposes exact visible/enabled controls per draft state, keeps Cancel enabled during Edit and pending Edit, and never steals focus on Hub cancel', async () => {
+    // 1. Draft idle: Send, Edit, Cancel all visible and enabled
+    const el = await mountCard(makeDraft());
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-draft-send]')?.getAttribute('aria-disabled')).toBeNull();
+    expect(root.querySelector('[data-draft-edit]')?.getAttribute('aria-disabled')).toBeNull();
+    expect(root.querySelector('[data-draft-cancel]')?.getAttribute('aria-disabled')).toBeNull();
+
+    // 2. Editing: Save changes, Discard changes, and Cancel all visible and enabled
+    root.querySelector<HTMLButtonElement>('[data-draft-edit]')!.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-draft-save-edit]')?.getAttribute('aria-disabled')).toBeNull();
+    expect(root.querySelector('[data-draft-discard-edit]')).not.toBeNull();
+    expect(root.querySelector('[data-draft-cancel]')?.getAttribute('aria-disabled')).toBeNull();
+
+    // 3. Pending Edit: Save changes disabled, Cancel stays visible and enabled and emits cancel
+    const canceledIds: string[] = [];
+    el.addEventListener('voice-draft-cancel', (e: Event) => {
+      canceledIds.push((e as CustomEvent<{ draftId: string }>).detail.draftId);
+    });
+    el.draft = makeDraft({
+      pendingActions: {
+        act_edit_1: {
+          actionId: 'act_edit_1',
+          action: 'edit',
+          revision: 1,
+          expectedRequestId: '',
+          sentAtMs: 1000,
+        },
+      },
+    });
+    await el.updateComplete;
+    expect(root.querySelector('[data-draft-save-edit]')?.getAttribute('aria-disabled')).toBe(
+      'true'
+    );
+    const cancelDuringEdit = root.querySelector<HTMLButtonElement>('[data-draft-cancel]')!;
+    expect(cancelDuringEdit).not.toBeNull();
+    expect(cancelDuringEdit.getAttribute('aria-disabled')).toBeNull();
+    cancelDuringEdit.click();
+    expect(canceledIds).toEqual(['dr_1']);
+
+    // 4. Hub-initiated superseded cancel must NOT steal focus from another input
+    const externalInput = document.createElement('input');
+    document.body.appendChild(externalInput);
+    mounted.push(externalInput);
+    externalInput.focus();
+    expect(document.activeElement).toBe(externalInput);
+
+    const hubCard = await mountCard(makeDraft({ draftId: 'dr_hub_sup' }));
+    hubCard.draft = makeDraft({
+      draftId: 'dr_hub_sup',
+      seq: 2,
+      state: 'canceled',
+      cancelReason: 'superseded',
+      actions: [],
+    });
+    await hubCard.updateComplete;
+    expect(document.activeElement).toBe(externalInput);
+
+    // 5. User-initiated cancel with focus inside card moves focus to card container (never mic)
+    const userCard = await mountCard(makeDraft({ draftId: 'dr_user_can' }));
+    const userCancelBtn =
+      userCard.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-cancel]')!;
+    userCancelBtn.focus();
+    userCancelBtn.click();
+    userCard.draft = makeDraft({
+      draftId: 'dr_user_can',
+      seq: 2,
+      state: 'canceled',
+      cancelReason: 'user',
+      actions: [],
+    });
+    await userCard.updateComplete;
+    expect(userCard.shadowRoot!.activeElement).toBe(
+      userCard.shadowRoot!.querySelector('[data-draft-container]')
+    );
+  });
 });
 
 describe('<scion-voice-blank-composer>', () => {

@@ -505,7 +505,7 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     await expect(card.locator('[data-draft-body]')).toContainText('Updated deployment status');
     await expect(card.locator('[data-draft-send]')).toBeFocused();
 
-    // B4: Cancel moves focus to toolbar mic button and settles to Canceled · Not sent
+    // B4: Cancel moves focus to card container (never mic button) and settles to Canceled · Not sent
     await card.locator('[data-draft-cancel]').click();
     const actionsAfterCancel = await getSentDraftActions(page);
     expect(actionsAfterCancel).toHaveLength(2);
@@ -526,7 +526,49 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
       })
     );
     await expect(card.locator('[data-draft-heading]')).toContainText('Canceled · Not sent');
-    await expect(page.locator('scion-voice-mic-button button.voice-mic-btn').first()).toBeFocused();
+    await expect(card).toBeFocused();
+    await expect(
+      page.locator('scion-voice-mic-button button.voice-mic-btn').first()
+    ).not.toBeFocused();
+
+    // Cancel while Edit is pending (no reply yet) remains visible, enabled, and emits cancel with old revision/token
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({ draft_id: 'dr_edit_can', revision: 1, seq: 1, token: 'tok_ec_1' })
+    );
+    const editCanCard = page.locator('scion-voice-draft-card [data-draft-card="dr_edit_can"]');
+    await editCanCard.locator('[data-draft-edit]').click();
+    await editCanCard.locator('[data-draft-edit-input]').fill('Pending edit text');
+    await editCanCard.locator('[data-draft-save-edit]').click();
+    const cancelDuringEdit = editCanCard.locator('[data-draft-cancel]');
+    await expect(cancelDuringEdit).toBeVisible();
+    await expect(cancelDuringEdit).not.toHaveAttribute('aria-disabled', 'true');
+    await cancelDuringEdit.click();
+    const ecActions = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_edit_can');
+    expect(ecActions.map((a) => a.action)).toEqual(['edit', 'cancel']);
+    expect(ecActions[1]).toMatchObject({ revision: 1, token: 'tok_ec_1' });
+
+    // Hub-initiated superseded cancel must NOT steal focus from the blank composer textarea
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({ draft_id: 'dr_sup_focus', revision: 1, seq: 1, token: 'tok_sf_1' })
+    );
+    await page.locator('scion-page-voice [data-voice-compose-btn]').click();
+    const composerBody = page.locator('scion-voice-blank-composer [data-composer-body]');
+    await composerBody.focus();
+    await expect(composerBody).toBeFocused();
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({
+        draft_id: 'dr_sup_focus',
+        revision: 1,
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'superseded',
+        actions: [],
+      })
+    );
+    await expect(composerBody).toBeFocused();
   });
 
   test('B5, B6, B10, B11: Expiry, delivery_unconfirmed + Check status, Cancel-vs-Send race, failed unavailable/rate-limited', async ({
@@ -566,14 +608,37 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     const checkActions = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_unc');
     expect(checkActions).toHaveLength(1);
     expect(checkActions[0].action).toBe('check_status');
+    // First check_status returns still unconfirmed: re-enables button immediately with truthful copy
     await emitServerMsg(
       page,
       makeDraftUpdate({
         draft_id: 'dr_unc',
         seq: 2,
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        last_action: { action_id: checkActions[0].action_id, outcome: 'ok' },
+      })
+    );
+    await expect(uncCard.locator('[data-draft-rejection]')).toContainText(
+      'Still unconfirmed. It may or may not have been sent.'
+    );
+    await expect(uncCard.locator('[data-draft-check-status]')).not.toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    // Second check_status reconciles to accepted
+    await uncCard.locator('[data-draft-check-status]').click();
+    const checkActions2 = (await getSentDraftActions(page)).filter((a) => a.draft_id === 'dr_unc');
+    expect(checkActions2).toHaveLength(2);
+    await emitServerMsg(
+      page,
+      makeDraftUpdate({
+        draft_id: 'dr_unc',
+        seq: 3,
         state: 'accepted',
         actions: [],
-        last_action: { action_id: checkActions[0].action_id, outcome: 'ok' },
+        last_action: { action_id: checkActions2[1].action_id, outcome: 'ok' },
       })
     );
     await expect(uncCard.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
@@ -908,8 +973,9 @@ test.describe('Voice Mode Draft card, blank composer, and capability negotiation
     const unsupportedNotice = page.locator('scion-page-voice [data-draft-unsupported-notice]');
     await expect(unsupportedNotice).toBeVisible();
     await expect(unsupportedNotice).toContainText(
-      "Voice can't send messages from this session. Nothing is sent. Reload the page to update Voice."
+      "Voice can't send messages from this session. Nothing is sent. Ask your administrator to update Scion."
     );
+    await expect(unsupportedNotice).not.toContainText('Reload');
     await expect(page.locator('scion-page-voice [data-voice-compose-btn]')).toBeDisabled();
 
     // Hub sends existing caption.update no-send guidance

@@ -67,6 +67,8 @@ export class ScionVoiceDraftCard extends LitElement {
 
   private slowTimer: ReturnType<typeof setTimeout> | null = null;
   private awaitingEditSaveFocus = false;
+  private userInitiatedCancel = false;
+  private focusWasInsideBeforeUpdate = false;
 
   static override styles = css`
     :host {
@@ -294,6 +296,7 @@ export class ScionVoiceDraftCard extends LitElement {
   }
 
   protected override willUpdate(changed: PropertyValues<this>): void {
+    this.focusWasInsideBeforeUpdate = this.isFocusInsideCard();
     if (!changed.has('draft') || !this.draft) return;
     const prev = changed.get('draft');
     const next = this.draft;
@@ -315,7 +318,7 @@ export class ScionVoiceDraftCard extends LitElement {
     const next = this.draft;
 
     // Focus transitions (§5.4): never focus on initial arrival; never leave focus on a removed node.
-    const focusInside = this.isFocusInsideCard();
+    const focusInside = this.focusWasInsideBeforeUpdate || this.isFocusInsideCard();
     if (
       this.awaitingEditSaveFocus &&
       prev &&
@@ -330,9 +333,19 @@ export class ScionVoiceDraftCard extends LitElement {
       focusInside
     ) {
       this.focusSelector('[data-draft-rejection]');
-    } else if (prev && prev.state !== 'canceled' && next.state === 'canceled') {
-      this.emitAction('voice-draft-canceled');
+    } else if (
+      prev &&
+      prev.state !== 'canceled' &&
+      next.state === 'canceled' &&
+      focusInside &&
+      (this.userInitiatedCancel ||
+        next.cancelReason === 'user' ||
+        Object.values(prev.pendingActions).some((a) => a.action === 'cancel'))
+    ) {
+      this.userInitiatedCancel = false;
+      this.focusSelector('[data-draft-container]');
     } else if (prev && prev.state !== next.state && isTerminalState(next.state) && focusInside) {
+      this.userInitiatedCancel = false;
       this.focusSelector('[data-draft-container]');
     }
   }
@@ -524,10 +537,11 @@ export class ScionVoiceDraftCard extends LitElement {
   };
 
   private readonly handleCancelClick = (): void => {
-    // Cancel is allowed on draft even while an Edit is pending; blocked only if sending or a Cancel is already in flight.
+    // Cancel is allowed on draft even while editing or while an Edit is pending; blocked only if sending or a Cancel is already in flight.
     if (this.draft.state !== 'draft' || this.hasPendingKind(this.draft, 'cancel')) {
       return;
     }
+    this.userInitiatedCancel = true;
     this.editing = false;
     this.emitAction('voice-draft-cancel');
   };
@@ -688,6 +702,15 @@ export class ScionVoiceDraftCard extends LitElement {
                           @click=${this.handleDiscardEdit}
                         >
                           Discard changes
+                        </button>
+                        <button
+                          type="button"
+                          class="action-btn"
+                          data-draft-cancel
+                          aria-disabled=${this.hasPendingKind(draft, 'cancel') ? 'true' : nothing}
+                          @click=${this.handleCancelClick}
+                        >
+                          Cancel
                         </button>
                       </div>
                     `;

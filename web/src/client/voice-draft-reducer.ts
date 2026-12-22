@@ -886,6 +886,7 @@ export function reduceVoiceDraftState(
       const isTerminal = isTerminalDraftState(msg.state);
       const nextPending: Record<string, VoicePendingDraftAction> = {};
       const clearedTimerIds: string[] = [];
+      let checkStatusStillUnconfirmed = false;
 
       if (existing) {
         for (const [id, pending] of Object.entries(existing.pendingActions)) {
@@ -899,12 +900,24 @@ export function reduceVoiceDraftState(
             clearedTimerIds.push(id);
             continue;
           }
+          // Read-only check_status answered with delivery_unconfirmed + last_action(ok) settles
+          // that check_status immediately so the button re-enables with truthful still-unconfirmed copy.
+          if (
+            msg.state === 'delivery_unconfirmed' &&
+            pending.action === 'check_status' &&
+            msg.last_action?.action_id === id &&
+            msg.last_action.outcome === 'ok'
+          ) {
+            clearedTimerIds.push(id);
+            checkStatusStillUnconfirmed = true;
+            continue;
+          }
           // Newer revision supersedes actions targeting older revisions (e.g. completed edit).
           if (msg.revision > pending.revision) {
             clearedTimerIds.push(id);
             continue;
           }
-          // Non-terminal last_action(outcome === "ok") means accepted-not-settled:
+          // Non-terminal last_action(outcome === "ok") on send/cancel means accepted-not-settled:
           // keep pending action and its timer, and capture the derived non-empty request_id.
           const derivedReqId = msg.request_id.trim();
           nextPending[id] =
@@ -919,9 +932,11 @@ export function reduceVoiceDraftState(
       const inlineRejection =
         msg.last_action?.outcome === 'rejected'
           ? formatDraftRejectionReason(msg.last_action.code)
-          : msg.last_action?.outcome === 'ok' || (existing && msg.revision > existing.revision)
-            ? undefined
-            : existing?.inlineRejection;
+          : checkStatusStillUnconfirmed
+            ? 'Still unconfirmed. It may or may not have been sent.'
+            : msg.last_action?.outcome === 'ok' || (existing && msg.revision > existing.revision)
+              ? undefined
+              : existing?.inlineRejection;
 
       const orderSeq = existing?.orderSeq ?? state.nextOrderSeq;
       const nextOrderSeq = existing ? state.nextOrderSeq : state.nextOrderSeq + 1;

@@ -423,6 +423,41 @@ describe('exhaustive state x event transition table', () => {
       expect(closeRes.state.drafts[0].state).toBe(st);
     }
   });
+
+  it('settles check_status immediately on delivery_unconfirmed + last_action(ok) without automatic-reconciliation promise', () => {
+    const base = stateWithDraft(draftInState('delivery_unconfirmed'));
+    const checked = reduceVoiceDraftState(base, {
+      kind: 'user.check_status',
+      draftId: 'dr_t',
+      actionId: 'act_chk_still',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(Object.keys(checked.state.drafts[0].pendingActions)).toEqual(['act_chk_still']);
+    expect(Object.keys(checked.state.activeTimerIds)).toEqual(['act_chk_still']);
+
+    const stillUnc = reduceVoiceDraftState(checked.state, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_t',
+        seq: 3,
+        state: 'delivery_unconfirmed',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_t',
+        last_action: { action_id: 'act_chk_still', outcome: 'ok' },
+      }),
+      nowMs: 2100,
+    });
+    expect(stillUnc.state.drafts[0].state).toBe('delivery_unconfirmed');
+    expect(Object.keys(stillUnc.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(stillUnc.state.activeTimerIds)).toHaveLength(0);
+    expect(stillUnc.effects).toContainEqual({ kind: 'clear_timer', actionId: 'act_chk_still' });
+    expect(stillUnc.state.drafts[0].inlineRejection).toBe(
+      'Still unconfirmed. It may or may not have been sent.'
+    );
+  });
 });
 
 describe('model-based random event-sequence property tests', () => {
