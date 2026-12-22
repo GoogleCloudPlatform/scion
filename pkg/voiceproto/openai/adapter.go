@@ -35,10 +35,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
-// Compile-time checks that Adapter satisfies voiceproto.Provider and LocalSpeechDiscarder.
+// Compile-time checks that Adapter satisfies voiceproto.Provider,
+// LocalSpeechDiscarder, and TranscriptSynthesizer.
 var (
-	_ voiceproto.Provider             = (*Adapter)(nil)
-	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
+	_ voiceproto.Provider              = (*Adapter)(nil)
+	_ voiceproto.LocalSpeechDiscarder  = (*Adapter)(nil)
+	_ voiceproto.TranscriptSynthesizer = (*Adapter)(nil)
 )
 
 const defaultMaxSeenReceiptRefs = 128
@@ -881,10 +883,25 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 // under caller rate-limiter budget when configured for a missing-audio marker,
 // and using an isolated, short-lived, tool-free WebSocket connection only for
 // positively-identified fresh remote work.
-func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
+func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
+	frames, _, err := a.synthesizeSpeech(ctx, refID, text, format, frameCount)
+	return frames, err
+}
+
+// SynthesizeSpeechWithTranscript implements voiceproto.TranscriptSynthesizer.
+// It follows the exact same paths as SynthesizeSpeech (zero extra provider
+// calls) and additionally returns the provider's output audio transcript for
+// isolated remote synthesis. The transcript is empty whenever the provider did
+// not report one (local cues, cached audio, canonical fallback, or an isolated
+// turn without output_audio_transcript); it is never fabricated from input text.
+func (a *Adapter) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	return a.synthesizeSpeech(ctx, refID, text, format, frameCount)
+}
+
+func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
 	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
 	if handled {
-		return frames, err
+		return frames, "", err
 	}
 
 	// Budgeted CanonicalSynthesizer fallback for missing/overridden receipt audio.
@@ -895,34 +912,34 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 		if a.cfg.CanonicalSynthesizer != nil {
 			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
 			if err != nil {
-				return nil, fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
+				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
 			}
 			if len(frames) == 0 {
-				return nil, reason
+				return nil, "", reason
 			}
-			return frames, nil
+			return frames, "", nil
 		}
-		return nil, reason
+		return nil, "", reason
 	}
 
 	// Defense-in-depth: never open an isolated synthesis connection unless
 	// positively identified as fresh remote work.
 	if !voiceproto.SynthesisPurposeFromContext(ctx).IsFreshRemoteWork() {
-		return nil, voiceproto.ErrSpeechUnavailable
+		return nil, "", voiceproto.ErrSpeechUnavailable
 	}
 
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("%w: synthesis text is required", voiceproto.ErrInvalidProviderResponse)
+		return nil, "", fmt.Errorf("%w: synthesis text is required", voiceproto.ErrInvalidProviderResponse)
 	}
 	return a.synthesizeIsolated(ctx, text, format)
 }
 
-func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error) {
+func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, string, error) {
 	a.turnMu.Lock()
 	closed := a.closed
 	a.turnMu.Unlock()
 	if closed {
-		return nil, fmt.Errorf("%w: adapter is closed", voiceproto.ErrProviderUnavailable)
+		return nil, "", fmt.Errorf("%w: adapter is closed", voiceproto.ErrProviderUnavailable)
 	}
 
 	// Link caller ctx with adapter's session-scoped synthCtx so Close() cancels
@@ -936,12 +953,12 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	case a.synthSem <- struct{}{}:
 		defer func() { <-a.synthSem }()
 	case <-synthCtx.Done():
-		return nil, synthCtx.Err()
+		return nil, "", synthCtx.Err()
 	}
 
 	secret, err := a.cfg.resolveCredential(synthCtx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	headers := http.Header{}
@@ -955,7 +972,7 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		return nil, newSanitizedIOError("openai realtime: dial synthesis endpoint: "+redactSecret(err.Error(), secret), err)
+		return nil, "", newSanitizedIOError("openai realtime: dial synthesis endpoint: "+redactSecret(err.Error(), secret), err)
 	}
 	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
@@ -963,27 +980,27 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	// Wait for session.created.
 	createdEv, err := a.readEventConn(synthCtx, conn)
 	if err != nil {
-		return nil, newSanitizedIOError("openai realtime: read synthesis session.created: "+redactSecret(err.Error(), secret), err)
+		return nil, "", newSanitizedIOError("openai realtime: read synthesis session.created: "+redactSecret(err.Error(), secret), err)
 	}
 	if createdEv.Type == "error" || createdEv.Type != "session.created" {
-		return nil, fmt.Errorf("%w: expected session.created on synthesis connection", voiceproto.ErrInvalidProviderResponse)
+		return nil, "", fmt.Errorf("%w: expected session.created on synthesis connection", voiceproto.ErrInvalidProviderResponse)
 	}
 
 	// Configure tool-free audio-only synthesis session.
 	if err := a.writeJSONConn(synthCtx, conn, buildSynthesisSessionUpdate(a.cfg)); err != nil {
-		return nil, fmt.Errorf("openai realtime: send synthesis session.update: %w", err)
+		return nil, "", fmt.Errorf("openai realtime: send synthesis session.update: %w", err)
 	}
 	for {
 		ev, err := a.readEventConn(synthCtx, conn)
 		if err != nil {
-			return nil, fmt.Errorf("openai realtime: read synthesis session.updated: %w", err)
+			return nil, "", fmt.Errorf("openai realtime: read synthesis session.updated: %w", err)
 		}
 		if ev.Type == "error" {
-			return nil, fmt.Errorf("%w: upstream error during synthesis session setup", voiceproto.ErrProviderUnavailable)
+			return nil, "", fmt.Errorf("%w: upstream error during synthesis session setup", voiceproto.ErrProviderUnavailable)
 		}
 		if ev.Type == "session.updated" {
 			if err := validateSessionUpdated(ev); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			break
 		}
@@ -1001,43 +1018,61 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 		},
 	}
 	if err := a.writeJSONConn(synthCtx, conn, itemEv); err != nil {
-		return nil, fmt.Errorf("openai realtime: send synthesis text item: %w", err)
+		return nil, "", fmt.Errorf("openai realtime: send synthesis text item: %w", err)
 	}
 	if err := a.writeJSONConn(synthCtx, conn, buildReceiptResponseCreate()); err != nil {
-		return nil, fmt.Errorf("openai realtime: send synthesis response.create: %w", err)
+		return nil, "", fmt.Errorf("openai realtime: send synthesis response.create: %w", err)
 	}
 
 	var (
-		audioBuf    bytes.Buffer
-		donePayload *serverResponsePayload
+		audioBuf       bytes.Buffer
+		transcriptBuf  strings.Builder
+		transcriptDone string
+		donePayload    *serverResponsePayload
 	)
 	for {
 		ev, err := a.readEventConn(synthCtx, conn)
 		if err != nil {
-			return nil, fmt.Errorf("openai realtime: read synthesis response: %w", err)
+			return nil, "", fmt.Errorf("openai realtime: read synthesis response: %w", err)
 		}
 		switch ev.Type {
 		case "error":
-			return nil, fmt.Errorf("%w: upstream error during speech synthesis", voiceproto.ErrProviderUnavailable)
+			return nil, "", fmt.Errorf("%w: upstream error during speech synthesis", voiceproto.ErrProviderUnavailable)
 
 		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
-			return nil, voiceproto.ErrUnexpectedToolCall
+			return nil, "", voiceproto.ErrUnexpectedToolCall
 
 		case "response.output_item.added", "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
-				return nil, voiceproto.ErrUnexpectedToolCall
+				return nil, "", voiceproto.ErrUnexpectedToolCall
 			}
 
 		case "response.output_audio.delta":
 			if ev.Delta != "" {
 				decoded, err := base64.StdEncoding.DecodeString(ev.Delta)
 				if err != nil {
-					return nil, fmt.Errorf("%w: invalid base64 audio delta in synthesis", voiceproto.ErrInvalidProviderResponse)
+					return nil, "", fmt.Errorf("%w: invalid base64 audio delta in synthesis", voiceproto.ErrInvalidProviderResponse)
 				}
 				if audioBuf.Len()+len(decoded) > a.cfg.MaxTurnAudioBytes {
-					return nil, fmt.Errorf("%w: synthesis audio exceeded per-turn byte limit", voiceproto.ErrInvalidProviderResponse)
+					return nil, "", fmt.Errorf("%w: synthesis audio exceeded per-turn byte limit", voiceproto.ErrInvalidProviderResponse)
 				}
 				_, _ = audioBuf.Write(decoded)
+			}
+
+		case "response.output_audio_transcript.delta":
+			if ev.Delta != "" {
+				if transcriptBuf.Len()+len(ev.Delta) > a.cfg.MaxTextBytes {
+					return nil, "", fmt.Errorf("%w: synthesis transcript exceeded max byte limit", voiceproto.ErrInvalidProviderResponse)
+				}
+				transcriptBuf.WriteString(ev.Delta)
+			}
+
+		case "response.output_audio_transcript.done":
+			if len(ev.Transcript) > a.cfg.MaxTextBytes {
+				return nil, "", fmt.Errorf("%w: synthesis transcript exceeded max byte limit", voiceproto.ErrInvalidProviderResponse)
+			}
+			if ev.Transcript != "" {
+				transcriptDone = ev.Transcript
 			}
 
 		case "response.done":
@@ -1049,22 +1084,31 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	}
 
 	if donePayload == nil || donePayload.Status != "completed" {
-		return nil, fmt.Errorf("%w: synthesis response did not complete cleanly", voiceproto.ErrInvalidProviderResponse)
+		return nil, "", fmt.Errorf("%w: synthesis response did not complete cleanly", voiceproto.ErrInvalidProviderResponse)
 	}
 	for _, item := range donePayload.Output {
 		if item.Type == "function_call" {
-			return nil, voiceproto.ErrUnexpectedToolCall
+			return nil, "", voiceproto.ErrUnexpectedToolCall
 		}
 	}
 	if audioBuf.Len() == 0 {
-		return nil, voiceproto.ErrSpeechUnavailable
+		return nil, "", voiceproto.ErrSpeechUnavailable
+	}
+
+	transcript := strings.TrimSpace(transcriptDone)
+	if transcript == "" {
+		transcript = strings.TrimSpace(transcriptBuf.String())
 	}
 
 	a.cacheMu.Lock()
 	a.metrics.DelayedRepliesSpoken++
 	a.cacheMu.Unlock()
 
-	return FrameOpenAIPCM(audioBuf.Bytes(), format)
+	frames, err := FrameOpenAIPCM(audioBuf.Bytes(), format)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, transcript, nil
 }
 
 // --- Internal helpers (caller must hold a.turnMu) ---

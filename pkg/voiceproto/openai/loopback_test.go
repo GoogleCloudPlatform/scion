@@ -101,6 +101,33 @@ func doGAHandshake(conn *websocket.Conn) (isToolFree bool, err error) {
 	return len(su.Session.Tools) == 0, nil
 }
 
+func readSynthesisTextUntilResponseCreate(conn *websocket.Conn) (string, error) {
+	var text string
+	for {
+		var msg map[string]any
+		if err := conn.ReadJSON(&msg); err != nil {
+			return "", err
+		}
+		if msg["type"] == "conversation.item.create" {
+			if item, ok := msg["item"].(map[string]any); ok {
+				if content, ok := item["content"].([]any); ok {
+					for _, rawPart := range content {
+						if part, ok := rawPart.(map[string]any); ok {
+							if s, ok := part["text"].(string); ok && s != "" {
+								text = s
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+		if msg["type"] == "response.create" {
+			return text, nil
+		}
+	}
+}
+
 func readUntilResponseCreate(conn *websocket.Conn) (map[string]any, error) {
 	for {
 		var msg map[string]any
@@ -888,12 +915,14 @@ func TestLoopback_DelayedReplyArrivingBeforeReceiptPlaybackFinishes(t *testing.T
 		}
 		if toolFree {
 			synthConns.Add(1)
-			if _, err := readUntilResponseCreate(conn); err != nil {
+			spokenText, err := readSynthesisTextUntilResponseCreate(conn)
+			if err != nil {
 				return
 			}
 			pcm := makeDeterministicPCM(0xDEAD0001, voiceproto.DefaultAudioFormat(), 2)
 			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_reply"}})
 			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "resp_reply", "delta": base64.StdEncoding.EncodeToString(pcm)})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "resp_reply", "transcript": spokenText})
 			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_reply", "status": "completed"}})
 			return
 		}
@@ -1524,3 +1553,334 @@ func TestLoopback_Addendum_CanonicalSynthesizerOutsideTryTakeLocalSpeech(t *test
 		t.Fatalf("CanonicalSynthesizer calls = %d, want 1", got)
 	}
 }
+
+func TestLoopback_TranscriptSynthesizer_DelayedReplyVerification(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+	}
+
+	const summary = "Commit a8b4c9d passed 47 of 48 tests. Review by 3:15 PM."
+
+	cases := []struct {
+		name           string
+		emitTranscript func(conn *websocket.Conn, spokenText string)
+		wantPlay       bool
+		wantState      voiceproto.CardPlaybackState
+	}{
+		{
+			name: "matching_delta_releases_audio",
+			emitTranscript: func(conn *websocket.Conn, spokenText string) {
+				mid := len(spokenText) / 2
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.delta",
+					"response_id": "resp_synth",
+					"delta":       spokenText[:mid],
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.delta",
+					"response_id": "resp_synth",
+					"delta":       spokenText[mid:],
+				})
+			},
+			wantPlay:  true,
+			wantState: voiceproto.CardPlaybackPlaying,
+		},
+		{
+			name: "matching_done_fallback_releases_audio",
+			emitTranscript: func(conn *websocket.Conn, spokenText string) {
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.done",
+					"response_id": "resp_synth",
+					"transcript":  spokenText,
+				})
+			},
+			wantPlay:  true,
+			wantState: voiceproto.CardPlaybackPlaying,
+		},
+		{
+			name: "mismatched_transcript_withholds_audio_preserves_card",
+			emitTranscript: func(conn *websocket.Conn, _ string) {
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.delta",
+					"response_id": "resp_synth",
+					"delta":       "Everything failed and the entire deployment was deleted.",
+				})
+			},
+			wantPlay:  false,
+			wantState: voiceproto.CardPlaybackSpeechFailed,
+		},
+		{
+			name:           "missing_transcript_withholds_audio_preserves_card",
+			emitTranscript: func(_ *websocket.Conn, _ string) {},
+			wantPlay:       false,
+			wantState:      voiceproto.CardPlaybackSpeechFailed,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var synthConns atomic.Int32
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				toolFree, err := doGAHandshake(conn)
+				if err != nil || !toolFree {
+					return
+				}
+				synthConns.Add(1)
+				spokenText, err := readSynthesisTextUntilResponseCreate(conn)
+				if err != nil {
+					return
+				}
+				pcm := makeDeterministicPCM(0xBEEF0001, voiceproto.DefaultAudioFormat(), 3)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_synth"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "resp_synth",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				tc.emitTranscript(conn, spokenText)
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_synth", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				Directory:        dir,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			sess, _, _ := newLoopbackSession(t, adapter, dir)
+			if err := sess.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
+				MessageID:  "msg_ts_1",
+				Sender:     "build-red",
+				Project:    "red",
+				Summary:    summary,
+				Link:       "/projects/red/dm/build-red#msg_ts_1",
+				FrameCount: 3,
+			}); err != nil {
+				t.Fatalf("DeliverDelayedReply: %v", err)
+			}
+
+			var cueStarts, replyStarts, replyFrames int
+			var lastCard voiceproto.ReplyCardMessage
+			for _, m := range sess.OutboundMessages() {
+				switch msg := m.(type) {
+				case voiceproto.PlaybackStartMessage:
+					switch msg.Kind {
+					case voiceproto.PlaybackKindCue:
+						cueStarts++
+					case voiceproto.PlaybackKindReply:
+						replyStarts++
+					}
+				case voiceproto.ReplyCardMessage:
+					if msg.MessageID == "msg_ts_1" {
+						lastCard = msg
+					}
+				}
+			}
+			for _, f := range sess.OutboundFrames() {
+				if f.Flags&voiceproto.FrameFlagCue == 0 {
+					replyFrames++
+				}
+			}
+
+			if got := synthConns.Load(); got != 1 {
+				t.Fatalf("isolated synthesis connections = %d, want 1", got)
+			}
+			if cueStarts != 1 {
+				t.Fatalf("cue starts = %d, want 1", cueStarts)
+			}
+			if tc.wantPlay {
+				if replyStarts != 1 || replyFrames == 0 {
+					t.Fatalf("expected reply audio to play: replyStarts=%d replyFrames=%d", replyStarts, replyFrames)
+				}
+			} else {
+				if replyStarts != 0 || replyFrames != 0 {
+					t.Fatalf("expected reply audio to be withheld: replyStarts=%d replyFrames=%d", replyStarts, replyFrames)
+				}
+			}
+			if lastCard.Summary != summary || lastCard.PlaybackState != tc.wantState {
+				t.Fatalf("lastCard = %+v, want Summary=%q PlaybackState=%q", lastCard, summary, tc.wantState)
+			}
+			rec, ok := sess.Reply("msg_ts_1")
+			if !ok || rec.Summary != summary {
+				t.Fatalf("stored reply record = (%+v, %v), want preserved Summary=%q", rec, ok, summary)
+			}
+			if !tc.wantPlay && !rec.CardPreserved {
+				t.Fatalf("expected CardPreserved=true on withheld audio, got %+v", rec)
+			}
+		})
+	}
+}
+
+func TestLoopback_TranscriptSynthesizer_OversizedTranscriptFailsClosed(t *testing.T) {
+	cases := []struct {
+		name      string
+		eventType string
+		field     string
+	}{
+		{"oversized_delta", "response.output_audio_transcript.delta", "delta"},
+		{"oversized_done", "response.output_audio_transcript.done", "transcript"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				toolFree, err := doGAHandshake(conn)
+				if err != nil || !toolFree {
+					return
+				}
+				if _, err := readSynthesisTextUntilResponseCreate(conn); err != nil {
+					return
+				}
+				pcm := makeDeterministicPCM(0xBEEF0002, voiceproto.DefaultAudioFormat(), 1)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rs"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "rs",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        tc.eventType,
+					"response_id": "rs",
+					tc.field:      strings.Repeat("x", 256),
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rs", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				MaxTextBytes:     64,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			ctx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeDelayedReply)
+			frames, transcript, err := adapter.SynthesizeSpeechWithTranscript(ctx, "msg_big", "Build passed.", voiceproto.DefaultAudioFormat(), 1)
+			if !errors.Is(err, voiceproto.ErrInvalidProviderResponse) {
+				t.Fatalf("oversized synthesis transcript: got err=%v, want ErrInvalidProviderResponse", err)
+			}
+			if len(frames) != 0 || transcript != "" {
+				t.Fatalf("oversized synthesis transcript: got frames=%d transcript=%q, want 0 and empty", len(frames), transcript)
+			}
+		})
+	}
+}
+
+func TestLoopback_TranscriptSynthesizer_LocalCueReturnsEmptyTranscript(t *testing.T) {
+	sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+		_, _ = doGAHandshake(conn)
+	})
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      sw.url,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	cueCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeCue)
+	frames, transcript, err := adapter.SynthesizeSpeechWithTranscript(cueCtx, "arrival_cue_1", "cue", voiceproto.DefaultAudioFormat(), 1)
+	if err != nil || len(frames) != 1 || transcript != "" {
+		t.Fatalf("local cue: frames=%d transcript=%q err=%v, want 1 empty nil", len(frames), transcript, err)
+	}
+	sw.mu.Lock()
+	conns := sw.conns
+	sw.mu.Unlock()
+	if conns != 0 {
+		t.Fatalf("local cue opened %d WS connections, want 0", conns)
+	}
+}
+
+func TestLoopback_TranscriptSynthesizer_DonePrecedenceAndDeltaFallback(t *testing.T) {
+	cases := []struct {
+		name           string
+		deltas         []string
+		doneTranscript *string
+		wantTranscript string
+	}{
+		{
+			name:           "done_takes_precedence_over_deltas",
+			deltas:         []string{"partial ", "delta"},
+			doneTranscript: ptrString("  Canonical final transcript.  "),
+			wantTranscript: "Canonical final transcript.",
+		},
+		{
+			name:           "empty_done_falls_back_to_deltas",
+			deltas:         []string{"  Streamed ", "delta transcript.  "},
+			doneTranscript: ptrString("   "),
+			wantTranscript: "Streamed delta transcript.",
+		},
+		{
+			name:           "deltas_only_without_done",
+			deltas:         []string{"Delta ", "only."},
+			doneTranscript: nil,
+			wantTranscript: "Delta only.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				toolFree, err := doGAHandshake(conn)
+				if err != nil || !toolFree {
+					return
+				}
+				if _, err := readSynthesisTextUntilResponseCreate(conn); err != nil {
+					return
+				}
+				pcm := makeDeterministicPCM(0xBEEF0003, voiceproto.DefaultAudioFormat(), 1)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rs"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "rs",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				for _, d := range tc.deltas {
+					_ = conn.WriteJSON(map[string]any{
+						"type":        "response.output_audio_transcript.delta",
+						"response_id": "rs",
+						"delta":       d,
+					})
+				}
+				if tc.doneTranscript != nil {
+					_ = conn.WriteJSON(map[string]any{
+						"type":        "response.output_audio_transcript.done",
+						"response_id": "rs",
+						"transcript":  *tc.doneTranscript,
+					})
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rs", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			ctx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeDelayedReply)
+			frames, transcript, err := adapter.SynthesizeSpeechWithTranscript(ctx, "msg_prec", "Build passed.", voiceproto.DefaultAudioFormat(), 1)
+			if err != nil {
+				t.Fatalf("SynthesizeSpeechWithTranscript: %v", err)
+			}
+			if len(frames) == 0 {
+				t.Fatalf("expected non-empty frames")
+			}
+			if transcript != tc.wantTranscript {
+				t.Fatalf("transcript = %q, want %q", transcript, tc.wantTranscript)
+			}
+		})
+	}
+}
+
+func ptrString(s string) *string { return &s }

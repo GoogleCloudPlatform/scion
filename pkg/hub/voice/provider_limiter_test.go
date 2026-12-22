@@ -16,18 +16,27 @@ package voice
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
-type countingProvider struct{ plans int }
+type countingProvider struct {
+	plans  int
+	synths int
+}
 
 func (p *countingProvider) PlanUtterance(context.Context, voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
 	p.plans++
@@ -39,7 +48,47 @@ func (p *countingProvider) RespondToReceipt(context.Context, string, voiceproto.
 }
 
 func (p *countingProvider) SynthesizeSpeech(context.Context, string, string, voiceproto.AudioFormat, int) ([][]byte, error) {
-	return nil, nil
+	p.synths++
+	return [][]byte{{1, 2, 3, 4}}, nil
+}
+
+type fakeTranscriptProvider struct {
+	localHits   map[string][][]byte
+	cueCalls    int
+	localChecks int
+	remoteCalls int
+	transcript  string
+}
+
+func (f *fakeTranscriptProvider) PlanUtterance(context.Context, voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	return voiceproto.ProviderPlan{}, nil
+}
+
+func (f *fakeTranscriptProvider) RespondToReceipt(context.Context, string, voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	return voiceproto.SpokenResponse{}, nil
+}
+
+func (f *fakeTranscriptProvider) TryTakeLocalSpeech(_ context.Context, refID, _ string, _ voiceproto.AudioFormat) ([][]byte, bool, error) {
+	f.localChecks++
+	if frames, ok := f.localHits[refID]; ok {
+		delete(f.localHits, refID)
+		return frames, true, nil
+	}
+	return nil, false, nil
+}
+
+func (f *fakeTranscriptProvider) SynthesizeSpeech(_ context.Context, refID, text string, _ voiceproto.AudioFormat, _ int) ([][]byte, error) {
+	if voiceproto.IsCueRequest(refID, text) {
+		f.cueCalls++
+		return [][]byte{{0xAA, 0xBB}}, nil
+	}
+	f.remoteCalls++
+	return [][]byte{{0xCC, 0xDD}}, nil
+}
+
+func (f *fakeTranscriptProvider) SynthesizeSpeechWithTranscript(_ context.Context, _ string, _ string, _ voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
+	f.remoteCalls++
+	return [][]byte{{0x11, 0x22}}, f.transcript, nil
 }
 
 // Auto-detected commits above the per-user provider-turn budget fail at
@@ -429,6 +478,196 @@ func TestProviderLimiter_AtomicLocalTakeEvictionDiscardClarificationAndCanonical
 		}
 		if got := canonicalCalls.Load(); got != 1 {
 			t.Fatalf("CanonicalSynthesizer calls = %d, want 1", got)
+		}
+	})
+}
+
+func TestProviderLimiter_TranscriptSynthesizerForwardingAndBudget(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	fmtDefault := voiceproto.DefaultAudioFormat()
+
+	t.Run("forwards_transcript_and_charges_one_token", func(t *testing.T) {
+		reg := NewSessionRegistry(Config{
+			MaxProviderTurnsPerMinute: 60,
+			MaxProviderTurnsBurst:     1,
+			Clock:                     func() time.Time { return now },
+		})
+		inner := &fakeTranscriptProvider{
+			localHits:  map[string][][]byte{"cached_receipt_1": {{0x01, 0x02}}},
+			transcript: "Reply from build-red: build passed.",
+		}
+		var prov voiceproto.Provider = &rateLimitedProvider{
+			inner:    inner,
+			registry: reg,
+			userID:   "user-ts-1",
+		}
+		ts, ok := prov.(voiceproto.TranscriptSynthesizer)
+		if !ok {
+			t.Fatal("rateLimitedProvider does not implement voiceproto.TranscriptSynthesizer")
+		}
+
+		// Local cues (by purpose and by IsCueRequest refID) must consume zero budget.
+		cueCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeCue)
+		for i := range 3 {
+			frames, tr, err := ts.SynthesizeSpeechWithTranscript(cueCtx, "arrival_cue_1", "cue", fmtDefault, 1)
+			if err != nil || len(frames) != 1 || tr != "" {
+				t.Fatalf("cue %d: frames=%d tr=%q err=%v", i, len(frames), tr, err)
+			}
+		}
+		if inner.remoteCalls != 0 {
+			t.Fatalf("local cues triggered %d remote calls, want 0", inner.remoteCalls)
+		}
+
+		// Local cache hit via TryTakeLocalSpeech must consume zero budget and return empty transcript.
+		frames, tr, err := ts.SynthesizeSpeechWithTranscript(context.Background(), "cached_receipt_1", "Sent.", fmtDefault, 1)
+		if err != nil || len(frames) != 1 || tr != "" {
+			t.Fatalf("local cache hit: frames=%d tr=%q err=%v", len(frames), tr, err)
+		}
+		if inner.localChecks != 1 || inner.remoteCalls != 0 {
+			t.Fatalf("localChecks=%d remoteCalls=%d, want 1 and 0", inner.localChecks, inner.remoteCalls)
+		}
+
+		// Remote synthesis consumes the 1 available burst token and forwards the transcript.
+		remoteCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeDelayedReply)
+		frames, tr, err = ts.SynthesizeSpeechWithTranscript(remoteCtx, "msg_1", "Reply from build-red: build passed.", fmtDefault, 1)
+		if err != nil || len(frames) != 1 || tr != inner.transcript {
+			t.Fatalf("remote synthesis: frames=%d tr=%q err=%v, want 1 %q nil", len(frames), tr, err, inner.transcript)
+		}
+		if inner.remoteCalls != 1 {
+			t.Fatalf("remoteCalls = %d, want 1", inner.remoteCalls)
+		}
+
+		// Second remote synthesis exceeds burst=1 and is refused before calling inner.
+		if _, _, err := ts.SynthesizeSpeechWithTranscript(remoteCtx, "msg_2", "Another reply.", fmtDefault, 1); !errors.Is(err, errProviderTurnRateLimited) {
+			t.Fatalf("over-budget remote synthesis: got %v, want errProviderTurnRateLimited", err)
+		}
+		if inner.remoteCalls != 1 {
+			t.Fatalf("over-budget call reached inner: remoteCalls=%d, want 1", inner.remoteCalls)
+		}
+	})
+
+	t.Run("fallback_when_inner_lacks_transcript_synthesizer", func(t *testing.T) {
+		reg := NewSessionRegistry(Config{
+			MaxProviderTurnsPerMinute: 60,
+			MaxProviderTurnsBurst:     1,
+			Clock:                     func() time.Time { return now },
+		})
+		inner := &countingProvider{}
+		wrapped := &rateLimitedProvider{
+			inner:    inner,
+			registry: reg,
+			userID:   "user-ts-fallback",
+		}
+
+		// Local cue still skips budget.
+		if frames, tr, err := wrapped.SynthesizeSpeechWithTranscript(context.Background(), "waiting_cue_1", "cue", fmtDefault, 1); err != nil || len(frames) != 1 || tr != "" {
+			t.Fatalf("fallback cue: frames=%d tr=%q err=%v", len(frames), tr, err)
+		}
+
+		// Remote synthesis falls back to inner.SynthesizeSpeech with empty transcript and charges 1 token.
+		frames, tr, err := wrapped.SynthesizeSpeechWithTranscript(context.Background(), "msg_fb_1", "Hello", fmtDefault, 1)
+		if err != nil || len(frames) != 1 || tr != "" {
+			t.Fatalf("fallback remote: frames=%d tr=%q err=%v, want 1 empty nil", len(frames), tr, err)
+		}
+		if inner.synths != 2 {
+			t.Fatalf("inner.synths = %d, want 2 (1 cue + 1 remote)", inner.synths)
+		}
+
+		// Burst=1 is now exhausted.
+		if _, _, err := wrapped.SynthesizeSpeechWithTranscript(context.Background(), "msg_fb_2", "Hello again", fmtDefault, 1); !errors.Is(err, errProviderTurnRateLimited) {
+			t.Fatalf("fallback over-budget: got %v, want errProviderTurnRateLimited", err)
+		}
+	})
+
+	t.Run("forwards_openai_adapter_transcript", func(t *testing.T) {
+		const wantTranscript = "Reply from build-red: all tests passed."
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
+			var msg map[string]any
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"type": "session.updated",
+				"session": map[string]any{
+					"type": "realtime",
+					"audio": map[string]any{
+						"input": map[string]any{
+							"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+							"turn_detection": nil,
+						},
+					},
+				},
+			})
+			for {
+				if err := conn.ReadJSON(&msg); err != nil {
+					return
+				}
+				if msg["type"] == "response.create" {
+					break
+				}
+			}
+			pcm := make([]byte, fmtDefault.BytesPerFrame())
+			for i := range pcm {
+				pcm[i] = byte(i%200 + 1)
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rs_1"}})
+			_ = conn.WriteJSON(map[string]any{
+				"type":        "response.output_audio.delta",
+				"response_id": "rs_1",
+				"delta":       base64.StdEncoding.EncodeToString(pcm),
+			})
+			_ = conn.WriteJSON(map[string]any{
+				"type":        "response.output_audio_transcript.delta",
+				"response_id": "rs_1",
+				"delta":       wantTranscript,
+			})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rs_1", "status": "completed"}})
+		}))
+		defer srv.Close()
+
+		adapter, err := openai.NewAdapter(openai.Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: openai.StaticCredentialLookup("test-key"),
+		})
+		if err != nil {
+			t.Fatalf("openai.NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		reg := NewSessionRegistry(Config{
+			MaxProviderTurnsPerMinute: 60,
+			MaxProviderTurnsBurst:     1,
+			Clock:                     func() time.Time { return now },
+		})
+		wrapped := &rateLimitedProvider{
+			inner:    adapter,
+			registry: reg,
+			userID:   "user-openai-ts",
+		}
+
+		// Local cue consumes zero budget.
+		cueCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeCue)
+		if frames, tr, err := wrapped.SynthesizeSpeechWithTranscript(cueCtx, "arrival_cue_oa", "cue", fmtDefault, 1); err != nil || len(frames) != 1 || tr != "" {
+			t.Fatalf("openai cue: frames=%d tr=%q err=%v", len(frames), tr, err)
+		}
+
+		// Remote delayed reply forwards OpenAI transcript and charges 1 token.
+		replyCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeDelayedReply)
+		frames, tr, err := wrapped.SynthesizeSpeechWithTranscript(replyCtx, "msg_oa_1", wantTranscript, fmtDefault, 1)
+		if err != nil || len(frames) == 0 || tr != wantTranscript {
+			t.Fatalf("openai remote: frames=%d tr=%q err=%v, want >0 %q nil", len(frames), tr, err, wantTranscript)
+		}
+
+		// Next remote call is rate-limited (burst=1 exhausted).
+		if _, _, err := wrapped.SynthesizeSpeechWithTranscript(replyCtx, "msg_oa_2", wantTranscript, fmtDefault, 1); !errors.Is(err, errProviderTurnRateLimited) {
+			t.Fatalf("openai over-budget: got %v, want errProviderTurnRateLimited", err)
 		}
 	})
 }

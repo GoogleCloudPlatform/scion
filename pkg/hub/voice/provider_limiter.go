@@ -17,13 +17,18 @@ package voice
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
-var errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
+var (
+	errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
+
+	_ voiceproto.Provider              = (*rateLimitedProvider)(nil)
+	_ voiceproto.LocalSpeechDiscarder  = (*rateLimitedProvider)(nil)
+	_ voiceproto.TranscriptSynthesizer = (*rateLimitedProvider)(nil)
+)
 
 // localSpeechTaker is an optional internal interface implemented by provider
 // adapters that can atomically consume local-only speech outcomes (cues,
@@ -32,11 +37,6 @@ var errProviderTurnRateLimited = errors.New("per-user voice provider turn rate l
 type localSpeechTaker interface {
 	TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error)
 }
-
-var (
-	_ voiceproto.Provider             = (*rateLimitedProvider)(nil)
-	_ voiceproto.LocalSpeechDiscarder = (*rateLimitedProvider)(nil)
-)
 
 // rateLimitedProvider wraps a per-session voiceproto.Provider with per-user
 // turn rate limiting and a Hub-wide concurrent provider-turn semaphore.
@@ -77,22 +77,42 @@ func (p *rateLimitedProvider) RespondToReceipt(ctx context.Context, providerTool
 }
 
 func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
-	if taker, ok := p.inner.(localSpeechTaker); ok {
-		frames, handled, err := taker.TryTakeLocalSpeech(ctx, refID, text, format)
-		if handled {
-			return frames, err
+	frames, _, err := p.synthesizeSpeech(ctx, refID, text, format, frameCount, false)
+	return frames, err
+}
+
+// SynthesizeSpeechWithTranscript implements voiceproto.TranscriptSynthesizer,
+// forwarding to an inner TranscriptSynthesizer when available and falling back
+// to SynthesizeSpeech (empty transcript) otherwise, while keeping local cues
+// and local cache hits off the remote turn budget.
+func (p *rateLimitedProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	return p.synthesizeSpeech(ctx, refID, text, format, frameCount, true)
+}
+
+func (p *rateLimitedProvider) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int, withTranscript bool) ([][]byte, string, error) {
+	// Local non-verbal cues do not incur upstream provider calls.
+	if voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeCue || voiceproto.IsCueRequest(refID, text) {
+		frames, err := p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+		return frames, "", err
+	}
+	// Cached local speech or local-only outcomes do not consume remote turn budget.
+	if lt, ok := p.inner.(localSpeechTaker); ok {
+		if frames, handled, err := lt.TryTakeLocalSpeech(ctx, refID, text, format); handled {
+			return frames, "", err
 		}
-	} else if isLocalCueRef(refID, text) {
-		// Local non-verbal cues do not incur upstream provider calls for
-		// providers that do not implement localSpeechTaker.
-		return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 	}
 	release, err := p.acquireTurn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer release()
-	return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if withTranscript {
+		if ts, ok := p.inner.(voiceproto.TranscriptSynthesizer); ok {
+			return ts.SynthesizeSpeechWithTranscript(ctx, refID, text, format, frameCount)
+		}
+	}
+	frames, err := p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	return frames, "", err
 }
 
 // DiscardLocalSpeech forwards Session's skipped-receipt invalidation to the
@@ -102,18 +122,6 @@ func (p *rateLimitedProvider) DiscardLocalSpeech(refID string) {
 	if d, ok := p.inner.(voiceproto.LocalSpeechDiscarder); ok {
 		d.DiscardLocalSpeech(refID)
 	}
-}
-
-func isLocalCueRef(refID, text string) bool {
-	if strings.EqualFold(strings.TrimSpace(text), "cue") {
-		return true
-	}
-	for _, prefix := range []string{"arrival_cue_", "queued_cue_", "return_catchup_cue", "waiting_cue_"} {
-		if strings.HasPrefix(refID, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // maxConsumedAuthNonces caps the per-session consumed-nonce set. Once reached,

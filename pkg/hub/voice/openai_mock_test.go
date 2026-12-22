@@ -134,10 +134,11 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 		}
 
 		var (
-			audioBuf        bytes.Buffer
-			pendingOutput   map[string]any
-			hasPendingOut   bool
-			hasCommittedPCM bool
+			audioBuf         bytes.Buffer
+			pendingOutput    map[string]any
+			hasPendingOut    bool
+			hasCommittedPCM  bool
+			pendingSynthText string
 		)
 
 		for {
@@ -181,6 +182,13 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 					_ = json.Unmarshal([]byte(ev.Item.Output), &parsed)
 					pendingOutput = parsed
 					hasPendingOut = true
+				case "message":
+					for _, c := range ev.Item.Content {
+						if c.Type == "input_text" && c.Text != "" {
+							pendingSynthText = c.Text
+							break
+						}
+					}
 				}
 
 			case "response.create":
@@ -203,7 +211,20 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 							"response_id": respID,
 							"delta":       base64.StdEncoding.EncodeToString(pcm),
 						})
+						if pendingSynthText != "" {
+							_ = conn.WriteJSON(map[string]any{
+								"type":        "response.output_audio_transcript.delta",
+								"response_id": respID,
+								"delta":       pendingSynthText,
+							})
+							_ = conn.WriteJSON(map[string]any{
+								"type":        "response.output_audio_transcript.done",
+								"response_id": respID,
+								"transcript":  pendingSynthText,
+							})
+						}
 					}
+					pendingSynthText = ""
 					_ = conn.WriteJSON(map[string]any{
 						"type": "response.done",
 						"response": map[string]any{
