@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -200,5 +201,52 @@ func TestBuildReplyIntro_ProjectOnlyWhenSenderNamesCollide(t *testing.T) {
 	sess.mu.Unlock()
 	if !strings.Contains(got, "in the red project") {
 		t.Fatalf("collision intro = %q", got)
+	}
+}
+
+func TestReplyIntro_EmbeddedUUIDsNeverSpoken(t *testing.T) {
+	long := regexp.MustCompile(`\d{8,}|[0-9a-f]{12,}`)
+	intro := buildReplyIntro(replyIntroInput{Sender: "agent-" + testJokeID, Project: "p"})
+	if intro != "Here's what an agent said." {
+		t.Fatalf("sender intro = %q", intro)
+	}
+	if got := requestLabel("ask agent-" + testJokeID + " now"); got != "" {
+		t.Fatalf("label = %q, want dropped", got)
+	}
+	spaced := buildReplyIntro(replyIntroInput{Sender: "agent-" + testJokeID})
+	if long.MatchString(strings.ReplaceAll(spaced, " ", "")) || strings.Contains(spaced, "2222") {
+		t.Fatalf("intro leaks digits: %q", spaced)
+	}
+}
+
+func TestReplyIntro_SentRequestsBounded(t *testing.T) {
+	sess, _ := activeSession(t)
+	for i := 0; i < 3*maxSentRequests; i++ {
+		noteSent(sess, fmt.Sprintf("m%d", i), "a", "p", "b")
+	}
+	sess.mu.Lock()
+	n := len(sess.sentRequests)
+	sess.mu.Unlock()
+	if n != maxSentRequests {
+		t.Fatalf("len = %d, want %d", n, maxSentRequests)
+	}
+	noteSent(sess, "newest", "a", "p", "b")
+	sess.mu.Lock()
+	last := sess.sentRequests[len(sess.sentRequests)-1].MessageID
+	sess.mu.Unlock()
+	if last != "newest" {
+		t.Fatalf("newest dropped: %q", last)
+	}
+}
+
+func TestReplyIntro_OutOfOrderOnlyForSameRecipient(t *testing.T) {
+	sess, _ := activeSession(t)
+	noteSent(sess, "a1", "agent-a", "p", "background job")
+	noteSent(sess, "b1", "agent-b", "p", "tell joke")
+	sess.mu.Lock()
+	got := sess.replyIntroLocked(&ReplyRecord{IncomingReply: IncomingReply{MessageID: "r", ReplyToMessageID: "b1", Sender: "agent-b", Project: "p"}})
+	sess.mu.Unlock()
+	if strings.Contains(got, "earlier request") {
+		t.Fatalf("cross-recipient request marked out of order: %q", got)
 	}
 }

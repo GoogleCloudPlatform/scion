@@ -28,6 +28,13 @@ const maxRequestLabelWords = 10
 // tokens that must never be spoken in a reply introduction.
 var idLikeToken = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{12,}|[a-z]{2,8}_[a-z0-9_]*\d[a-z0-9_]*)$`)
 
+// idSubstring matches a UUID or long hex run anywhere in a string, including
+// when embedded in a slug such as "agent-<uuid>".
+var idSubstring = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{12,}`)
+
+// maxSentRequests bounds the per-session linked-request memory.
+const maxSentRequests = 100
+
 // sentRequest is a request this session dispatched and the Hub accepted. It is
 // the only source of linked-request attribution in a spoken reply intro.
 type sentRequest struct {
@@ -84,6 +91,9 @@ func requestLabel(body string) string {
 	if len(fields) == 0 {
 		return ""
 	}
+	if idSubstring.MatchString(body) {
+		return ""
+	}
 	for _, f := range fields {
 		if idLikeToken.MatchString(strings.TrimFunc(f, isEdgePunct)) {
 			return ""
@@ -102,7 +112,7 @@ func isEdgePunct(r rune) bool {
 // spokenName turns a slug such as "voice-mode-designer" into speakable words.
 func spokenName(s string) string {
 	s = strings.TrimSpace(s)
-	if idLikeToken.MatchString(s) {
+	if idLikeToken.MatchString(s) || idSubstring.MatchString(s) {
 		return ""
 	}
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == '_' || unicode.IsSpace(r) }), " ")
@@ -120,6 +130,9 @@ func (s *Session) noteSentRequestLocked(rec DispatchReceipt, body string) {
 		Project:   rec.Project,
 		Label:     requestLabel(body),
 	})
+	if n := len(s.sentRequests); n > maxSentRequests {
+		s.sentRequests = append([]sentRequest(nil), s.sentRequests[n-maxSentRequests:]...)
+	}
 }
 
 // replyIntroLocked builds the spoken introduction for rec from verified session
@@ -139,7 +152,7 @@ func (s *Session) replyIntroLocked(rec *ReplyRecord) string {
 	}
 	if linkedIdx >= 0 {
 		for i := 0; i < linkedIdx; i++ {
-			if !s.requestAnsweredLocked(s.sentRequests[i].MessageID, rec.MessageID) {
+			if strings.EqualFold(s.sentRequests[i].Recipient, rec.Sender) && !s.requestAnsweredLocked(s.sentRequests[i].MessageID, rec.MessageID) {
 				in.OutOfOrder = true
 				break
 			}
