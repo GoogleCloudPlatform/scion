@@ -1164,6 +1164,9 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 		var out []store.DurableQueueRow
 		deadline := time.Now().Add(10 * time.Second)
 		for {
+			if time.Now().After(deadline) {
+				return out, fmt.Errorf("claimer %q exceeded deadline after claiming %d items", owner, len(out))
+			}
 			nudgeFinished := false
 			select {
 			case <-nudgeDone:
@@ -1175,8 +1178,11 @@ func TestDurableQueueNudgeMaxKeysAndConcurrentClaim(t *testing.T) {
 				return out, cerr
 			}
 			out = append(out, batch...)
+			if len(out) > itemCount {
+				return out, fmt.Errorf("claimer %q claimed %d items, exceeding %d", owner, len(out), itemCount)
+			}
 			if len(batch) == 0 {
-				if nudgeFinished || time.Now().After(deadline) {
+				if nudgeFinished {
 					return out, nil
 				}
 				time.Sleep(time.Millisecond)
