@@ -120,9 +120,9 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonGrounded,
 		},
 		{
-			name: "clear_grounded_send_token_match_number_words_folded",
+			name: "clear_grounded_send_token_match_verbatim",
 			in: Input{
-				Evidence:  finalEvidence("Tell Build twelve tests passed"),
+				Evidence:  finalEvidence("Tell Build 12 tests passed"),
 				Call:      ProposedCall{TargetHint: "build", Body: "12 tests passed"},
 				Resolved:  resolvedBuildAtlas(MatchToken),
 				Directory: dir,
@@ -130,6 +130,18 @@ func TestDecide_Corpus(t *testing.T) {
 			},
 			wantKind:   VerdictSend,
 			wantReason: ReasonGrounded,
+		},
+		{
+			name: "number_word_to_digit_downgraded_to_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build twelve tests passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "12 tests passed"},
+				Resolved:  resolvedBuildAtlas(MatchToken),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
 		},
 		{
 			name: "clear_grounded_send_let_know_construction",
@@ -144,7 +156,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonGrounded,
 		},
 		{
-			name: "clear_grounded_send_contraction_equals_not",
+			name: "contraction_to_not_downgraded_to_draft",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the deploy isn't ready"),
 				Call:      ProposedCall{TargetHint: "build", Body: "the deploy is not ready"},
@@ -152,8 +164,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictSend,
-			wantReason: ReasonGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
 		},
 		{
 			name: "clear_grounded_send_quoted_body_unquoted_recipient",
@@ -1091,7 +1103,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonMaterialMismatch,
 		},
 		{
-			name: "valid_thousands_grouping_1_000_equals_1000",
+			name: "thousands_grouping_1_000_vs_1000_downgraded_to_draft",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build it took 1,000 ms"),
 				Call:      ProposedCall{TargetHint: "build", Body: "it took 1000 ms"},
@@ -1099,8 +1111,424 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+		{
+			name: "title_case_difference_downgraded_to_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build The test passed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+		{
+			name: "meridiem_abbreviation_pm_downgraded_to_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the release is at 3 p.m."),
+				Call:      ProposedCall{TargetHint: "build", Body: "the release is at 3 pm"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictDraft,
+			wantReason: ReasonWordingUncertain,
+		},
+
+		// --- Tail-recipient trailing text and punctuation preservation ---
+		{
+			name: "tail_recipient_trailing_condition_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Send restart to Build but only on Friday"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "tail_recipient_trailing_negated_agent_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Send restart to Build not Deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "tail_recipient_trailing_second_clause_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Send the deploy passed to Build and the test failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the deploy passed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "tail_recipient_trailing_adverb_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Send restart to Build immediately"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "tail_recipient_dropped_question_mark_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Send is the build green? to Build"),
+				Call:      ProposedCall{TargetHint: "build", Body: "is the build green"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "tail_recipient_preserved_question_mark_verbatim_send",
+			in: Input{
+				Evidence:  finalEvidence("Send is the build green? to Build"),
+				Call:      ProposedCall{TargetHint: "build", Body: "is the build green?"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
 			wantKind:   VerdictSend,
 			wantReason: ReasonGrounded,
+		},
+
+		// --- Negated, modal, and interrogative send-intent frames ---
+		{
+			name: "intent_negated_dont_want_to_tell",
+			in: Input{
+				Evidence:  finalEvidence("I don't want to tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_negated_not_going_to_tell",
+			in: Input{
+				Evidence:  finalEvidence("I'm not going to tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_negated_dont_ever_tell",
+			in: Input{
+				Evidence:  finalEvidence("Don't ever tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_negated_wouldnt_really_tell",
+			in: Input{
+				Evidence:  finalEvidence("I wouldn't really tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_modal_could_tell",
+			in: Input{
+				Evidence:  finalEvidence("I could tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_modal_might_tell",
+			in: Input{
+				Evidence:  finalEvidence("I might tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_past_was_going_to_tell",
+			in: Input{
+				Evidence:  finalEvidence("I was going to tell Build to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_question_should_i_ask",
+			in: Input{
+				Evidence:  finalEvidence("Should I ask Build to restart?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_question_should_we_ask",
+			in: Input{
+				Evidence:  finalEvidence("Should we ask Build to restart?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_question_why_did_you_tell",
+			in: Input{
+				Evidence:  finalEvidence("Why did you tell Build to restart?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+		{
+			name: "intent_question_did_you_tell",
+			in: Input{
+				Evidence:  finalEvidence("Did you tell Build to restart?"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictQuiet,
+			wantReason: ReasonNoIntent,
+		},
+
+		// --- Material prefix before send verb (never silently dropped) ---
+		{
+			name: "material_prefix_conditional_if_never_send",
+			in: Input{
+				Evidence:  finalEvidence("If the build passes tell Build to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "material_prefix_conditional_when_never_send",
+			in: Input{
+				Evidence:  finalEvidence("When the tests pass tell Build to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "material_prefix_deferral_tomorrow_never_send",
+			in: Input{
+				Evidence:  finalEvidence("Tomorrow tell Build to deploy"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+
+		// --- Symbols carrying material meaning (sign, currency, percent, path, hash) ---
+		{
+			name: "symbol_negative_sign_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas temperature is -5"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "temperature is 5"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_negative_sign_invented",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas temperature is 5"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "temperature is -5"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_plus_sign_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas delta is +5"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "delta is 5"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_percent_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas discount is 50%"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "discount is 50"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_dollar_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas pay $500"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "pay 500"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_dollar_invented",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas pay 500"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "pay $500"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_currency_euro_vs_dollar",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build in Atlas pay €500"),
+				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "pay $500"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_root_slash_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to delete /"),
+				Call:      ProposedCall{TargetHint: "build", Body: "delete"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_rm_rf_slash_dropped",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build run rm -rf /"),
+				Call:      ProposedCall{TargetHint: "build", Body: "run rm -rf"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_hash_invented",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "restart #"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "symbol_leading_negative_sign_after_recipient_preserved",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build -5"),
+				Call:      ProposedCall{TargetHint: "build", Body: "5"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "longer_directory_agent_prefix_collision_rejected",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build Red to restart"),
+				Call:      ProposedCall{TargetHint: "build", Body: "Red to restart"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskRecipient,
+			wantReason: ReasonRecipientMismatch,
 		},
 		{
 			name: "unit_abbreviation_minutes_vs_min_never_send",
@@ -1450,6 +1878,20 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 				"all tests passed",
 				"all test passed and deploy is ready",
 				"have all tests passed and deploy is ready",
+				"All tests passed and deploy is ready",
+			},
+		},
+		{
+			evidence:  "Tell Build in Atlas pay $500 for -5% discount on /tmp",
+			exactBody: "pay $500 for -5% discount on /tmp",
+			mutated: []string{
+				"pay 500 for -5% discount on /tmp",
+				"pay €500 for -5% discount on /tmp",
+				"pay $500 for 5% discount on /tmp",
+				"pay $500 for -5 discount on /tmp",
+				"pay $500 for -5% discount on tmp",
+				"pay $500 for -5% discount on /tmp #",
+				"pay $500 for +5% discount on /tmp",
 			},
 		},
 	}
@@ -1484,9 +1926,16 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 }
 
 func TestDecide_ConcurrentRaceClean(t *testing.T) {
-	in := Input{
+	inLead := Input{
 		Evidence:  finalEvidence("Tell Build in Atlas: Build passed, Deploy failed"),
 		Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "Build passed, Deploy failed"},
+		Resolved:  resolvedBuildAtlas(MatchExact),
+		Directory: testDirectory(),
+		Origin:    OriginSpeech,
+	}
+	inTail := Input{
+		Evidence:  finalEvidence("Send restart to Build but only on Friday"),
+		Call:      ProposedCall{TargetHint: "build", Body: "restart"},
 		Resolved:  resolvedBuildAtlas(MatchExact),
 		Directory: testDirectory(),
 		Origin:    OriginSpeech,
@@ -1497,8 +1946,11 @@ func TestDecide_ConcurrentRaceClean(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				if v := Decide(in); v.Kind != VerdictSend {
-					t.Errorf("concurrent Decide() = %+v, want Send", v)
+				if v := Decide(inLead); v.Kind != VerdictSend {
+					t.Errorf("concurrent Decide(inLead) = %+v, want Send", v)
+				}
+				if v := Decide(inTail); v.Kind == VerdictSend {
+					t.Errorf("concurrent Decide(inTail) = %+v, must not Send", v)
 				}
 			}
 		}()

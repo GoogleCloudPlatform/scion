@@ -17,6 +17,7 @@ package ground
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // MaterialFact represents a single subject-paired material claim extracted from
@@ -108,6 +109,14 @@ func decideSpeech(in Input) Verdict {
 		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
 	}
 
+	// Whole-utterance prefix accounting: any negated, modal, or interrogative
+	// prefix before the send verb means there is no active send intent (takes
+	// precedence over ambiguous-directory suggestions).
+	prefixStatus := classifyPrefix(intent.prefixTokens, in.Resolved)
+	if prefixStatus == prefixNonIntent {
+		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
+	}
+
 	// Step 2: Recipient grounding against the unquoted addressing clause.
 	switch in.Resolved.Status {
 	case ResolutionAmbiguous:
@@ -134,7 +143,7 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictAskRecipient, Reason: ReasonRecipientDenied}
 	}
 
-	addrMatch, grounded := matchResolvedRecipient(intent, in.Resolved, in.Call.ProjectHint)
+	addrMatch, grounded := matchResolvedRecipient(intent, in.Resolved, in.Call.ProjectHint, in.Directory)
 	if !grounded {
 		// Check whether the addressing slot named a different directory agent.
 		if otherDirectoryAgentNamed(intent.addressTokens, in.Directory, in.Resolved.AgentID) {
@@ -160,14 +169,21 @@ func decideSpeech(in Input) Verdict {
 		}
 	}
 
-	// Step 3: Bidirectional, relationship-preserving material content match.
+	// Unaccounted material prefix (e.g. conditional or deferral before the send
+	// verb) must never be silently dropped.
+	if prefixStatus == prefixMaterial {
+		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
+	}
+
+	// Step 3: Bidirectional, relationship-preserving material content match and
+	// strict verbatim check for auto-send.
 	body := strings.TrimSpace(in.Call.Body)
 	if body == "" {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonEmptyBody}
 	}
 
-	msgSpan := extractMessageSpan(raw, intent, addrMatch)
-	if strings.TrimSpace(msgSpan) == "" {
+	msgSpan, spanOK := extractMessageSpan(raw, intent, addrMatch)
+	if !spanOK || strings.TrimSpace(msgSpan) == "" {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
 	}
 
@@ -183,8 +199,18 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
 	}
 
-	if !contentTokensSupported(effectiveSpan, body) {
-		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
+	// Strict verbatim equality is required for VerdictSend. Non-strict surface
+	// equivalences (number words, thousands grouping, contractions, am/pm,
+	// Title-Case) may at most produce Draft, never Send.
+	exactVerbatim := strictVerbatimEqual(effectiveSpan, body)
+	if !exactVerbatim {
+		if !nearVerbatimEquivalent(stripHedgePhrases(effectiveSpan), body) {
+			return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
+		}
+		if hasCorrection || hasCorrectionMarker(tokenize(unquotedActive)) {
+			return Verdict{Kind: VerdictDraft, Reason: ReasonSelfCorrection}
+		}
+		return Verdict{Kind: VerdictDraft, Reason: ReasonWordingUncertain}
 	}
 
 	// Step 4: Wording certainty and match kind.
@@ -413,9 +439,63 @@ func parseSendIntent(unquotedActive string) (parsedIntent, bool) {
 	return parsedIntent{}, false
 }
 
+type prefixKind int
+
+const (
+	prefixOK prefixKind = iota
+	prefixNonIntent
+	prefixMaterial
+)
+
+var allowedPolitePrefixes = [][]string{
+	{"please"},
+	{"hey"},
+	{"hi"},
+	{"ok"},
+	{"okay"},
+	{"can", "you"},
+	{"could", "you"},
+	{"would", "you"},
+	{"please", "can", "you"},
+	{"please", "could", "you"},
+}
+
+var nonIntentPrefixWords = map[string]bool{
+	"not": true, "never": true, "no": true,
+	"could": true, "might": true, "should": true, "would": true, "may": true,
+	"was": true, "were": true, "going": true,
+	"why": true, "did": true, "do": true, "does": true,
+	"have": true, "has": true, "how": true, "who": true, "what": true, "where": true,
+}
+
+func classifyPrefix(prefix []string, resolved ResolvedTarget) prefixKind {
+	if len(prefix) == 0 {
+		return prefixOK
+	}
+	for _, allowed := range allowedPolitePrefixes {
+		if slices.Equal(prefix, allowed) {
+			return prefixOK
+		}
+	}
+	// Allow a pure project-scoping prefix matching the resolved project
+	// (e.g. "In Atlas, tell Build...").
+	projVariants := projectNameVariants(resolved.ProjectName, resolved.ProjectID, "")
+	if end, ok := consumeProjectPhrase(prefix, 0, projVariants); ok && end == len(prefix) {
+		return prefixOK
+	}
+	for _, t := range prefix {
+		if nonIntentPrefixWords[t] || negContractions[t] {
+			return prefixNonIntent
+		}
+	}
+	return prefixMaterial
+}
+
 type addressMatch struct {
 	consumedAddressTokens int
 	projectMatched        bool
+	tailToTokenIdx        int // index of "to" inside intent.addressTokens for tail form
+	tailEndTokenIdx       int // index right after <recipient> [in <project>] inside intent.addressTokens
 }
 
 func targetNameVariants(displayName, slug, agentID string) [][]string {
@@ -461,8 +541,9 @@ func projectNameVariants(projectName, projectID, projectHint string) [][]string 
 
 // matchResolvedRecipient checks that the resolved recipient (and project, if
 // hinted) appears as a whole contiguous token sequence in the unquoted
-// addressing position.
-func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projectHint string) (addressMatch, bool) {
+// addressing position, and does not collide with a longer Allowed directory
+// entry.
+func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projectHint string, directory []DirectoryEntry) (addressMatch, bool) {
 	variants := targetNameVariants(resolved.DisplayName, resolved.Slug, resolved.AgentID)
 	if len(variants) == 0 {
 		return addressMatch{}, false
@@ -476,17 +557,30 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 
 	matched := false
 	consumed := 0
+	matchedLen := 0
+	tailToIdx := -1
+	tailEndIdx := -1
 
 	// Primary: recipient immediately at the addressing slot after the verb.
 	for _, v := range variants {
 		if hasPrefixTokens(addr[skip:], v) {
 			matched = true
 			consumed = skip + len(v)
+			matchedLen = len(v)
 			break
 		}
 	}
 
-	// Secondary: "send <msg> to <recipient>" tail pattern.
+	// Guard against prefix-matching a shorter agent name when a longer Allowed
+	// directory agent matches at the same slot (e.g. "Build" vs "Build Red").
+	if matched && longerDirectoryAgentMatches(addr[skip:], directory, resolved.AgentID, matchedLen) {
+		return addressMatch{}, false
+	}
+
+	projVariants := projectNameVariants(resolved.ProjectName, resolved.ProjectID, "")
+	projectMatched := false
+
+	// Secondary: "send <msg> to <recipient> [in <project>]" tail pattern.
 	if !matched && intent.tailRecipient {
 		for i := 0; i < len(addr); i++ {
 			if addr[i] != "to" {
@@ -498,8 +592,20 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 			}
 			for _, v := range variants {
 				if hasPrefixTokens(addr[afterTo:], v) {
+					if longerDirectoryAgentMatches(addr[afterTo:], directory, resolved.AgentID, len(v)) {
+						return addressMatch{}, false
+					}
 					matched = true
 					consumed = 0 // message precedes "to <recipient>"
+					tailToIdx = i
+					tailEndIdx = afterTo + len(v)
+					if tailEndIdx < len(addr) && addr[tailEndIdx] == "agent" {
+						tailEndIdx++
+					}
+					if next, ok := consumeProjectPhrase(addr, tailEndIdx, projVariants); ok {
+						tailEndIdx = next
+						projectMatched = true
+					}
 					break
 				}
 			}
@@ -520,9 +626,6 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 
 	// Check project grounding when a project was hinted, and consume optional
 	// "in <project>" phrase in the addressing slot.
-	projVariants := projectNameVariants(resolved.ProjectName, resolved.ProjectID, "")
-	projectMatched := false
-
 	if consumed > 0 {
 		if next, ok := consumeProjectPhrase(addr, consumed, projVariants); ok {
 			consumed = next
@@ -531,10 +634,10 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 	}
 
 	if strings.TrimSpace(projectHint) != "" && !projectMatched {
-		// Also check prefixTokens ("in Atlas, tell Build...") or tail ("to Build in Atlas").
-		allAddr := append(slices.Clone(intent.prefixTokens), addr...)
+		// Check prefixTokens ("in Atlas, tell Build...") only; never ground a
+		// project hint solely from message body text.
 		for _, pv := range projVariants {
-			if _, ok := containsContiguous(allAddr, pv); ok {
+			if _, ok := containsContiguous(intent.prefixTokens, pv); ok {
 				projectMatched = true
 				break
 			}
@@ -547,7 +650,23 @@ func matchResolvedRecipient(intent parsedIntent, resolved ResolvedTarget, projec
 	return addressMatch{
 		consumedAddressTokens: consumed,
 		projectMatched:        projectMatched,
+		tailToTokenIdx:        tailToIdx,
+		tailEndTokenIdx:       tailEndIdx,
 	}, true
+}
+
+func longerDirectoryAgentMatches(slot []string, directory []DirectoryEntry, resolvedAgentID string, matchedLen int) bool {
+	for _, d := range directory {
+		if !d.Allowed || d.AgentID == resolvedAgentID {
+			continue
+		}
+		for _, v := range targetNameVariants(d.DisplayName, d.Slug, d.AgentID) {
+			if len(v) > matchedLen && hasPrefixTokens(slot, v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collidingDirectoryCandidates(directory []DirectoryEntry, resolved ResolvedTarget) []Candidate {
@@ -672,26 +791,28 @@ func otherDirectoryAgentNamed(addrTokens []string, directory []DirectoryEntry, r
 	return false
 }
 
-// extractMessageSpan returns the substring of raw corresponding to the intended
-// message body after the send-intent verb and addressing tokens.
-func extractMessageSpan(raw string, intent parsedIntent, m addressMatch) string {
+// extractMessageSpan returns the raw verbatim substring of raw corresponding to
+// the intended message body after the send-intent verb and addressing tokens.
+// Returns (_, false) when unaccounted trailing text remains outside the frame.
+func extractMessageSpan(raw string, intent parsedIntent, m addressMatch) (string, bool) {
 	if intent.tailRecipient && m.consumedAddressTokens == 0 {
-		// "send <msg> to <recipient>"
-		toks := intent.addressTokens
-		for i := len(toks) - 1; i >= 0; i-- {
-			if toks[i] == "to" {
-				return strings.Join(toks[:i], " ")
-			}
+		// "send <msg> to <recipient> [in <project>]"
+		// Reject if any tokens follow the tail recipient/project phrase.
+		if m.tailToTokenIdx <= 0 || m.tailEndTokenIdx != len(intent.addressTokens) {
+			return "", false
 		}
-		return ""
+		leadCount := len(intent.prefixTokens) + len(intent.verbTokens)
+		afterVerb := strings.TrimLeft(sliceAfterNTokens(raw, leadCount), " \t,:;")
+		msgRaw := sliceFirstNTokensRaw(afterVerb, m.tailToTokenIdx)
+		return strings.TrimSpace(msgRaw), true
 	}
 
 	// Build the leading addressing token sequence to strip from the raw text
-	// while preserving punctuation (commas, semicolons) inside the message body
-	// so clause segmentation remains accurate.
+	// while preserving punctuation, symbols (including leading negative signs
+	// like "-5"), and casing inside the message body.
 	leadCount := len(intent.prefixTokens) + len(intent.verbTokens) + m.consumedAddressTokens
 	remainder := sliceAfterNTokens(raw, leadCount)
-	remainder = strings.TrimLeft(remainder, " \t,:;-\"'“”‘’")
+	remainder = strings.TrimLeft(remainder, " \t,:;\"'“”‘’")
 
 	// Strip optional connector words right after the recipient ("know", "that",
 	// "saying", "to").
@@ -700,7 +821,7 @@ func extractMessageSpan(raw string, intent parsedIntent, m addressMatch) string 
 		stripped := false
 		for _, conn := range []string{"know ", "that ", "saying ", "to "} {
 			if strings.HasPrefix(lower, conn) {
-				remainder = strings.TrimLeft(remainder[len(conn):], " \t,:;-\"'“”‘’")
+				remainder = strings.TrimLeft(remainder[len(conn):], " \t,:;\"'“”‘’")
 				stripped = true
 				break
 			}
@@ -709,7 +830,45 @@ func extractMessageSpan(raw string, intent parsedIntent, m addressMatch) string 
 			break
 		}
 	}
-	return strings.TrimRight(remainder, " \t\"'“”‘’")
+	return strings.TrimRight(remainder, " \t\"'“”‘’"), true
+}
+
+// sliceFirstNTokensRaw returns the raw prefix of s up through the end of the
+// first n word tokens, preserving trailing punctuation (such as "?") attached to
+// the nth token.
+func sliceFirstNTokensRaw(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	norm := normalizeQuotes(s)
+	rs := []rune(norm)
+	count := 0
+	inWord := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		isWordChar := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		isInternal := (r == '\'' || r == '.' || r == ':' || r == ',') && inWord && i+1 < len(rs) &&
+			((rs[i+1] >= 'a' && rs[i+1] <= 'z') || (rs[i+1] >= 'A' && rs[i+1] <= 'Z') || (rs[i+1] >= '0' && rs[i+1] <= '9'))
+		if isWordChar || isInternal {
+			if !inWord {
+				inWord = true
+			}
+			continue
+		}
+		if inWord {
+			count++
+			inWord = false
+			if count == n {
+				// Include any non-space punctuation attached to the nth token (e.g. "?").
+				end := i
+				for end < len(rs) && !unicode.IsSpace(rs[end]) {
+					end++
+				}
+				return string(rs[:end])
+			}
+		}
+	}
+	return norm
 }
 
 // sliceAfterNTokens returns the substring of raw immediately following the
@@ -1309,13 +1468,51 @@ var contractionExpansions = map[string][]string{
 	"neednt":   {"need", "not"},
 }
 
-// contentTokensSupported enforces closed-set near-verbatim equality between
-// the complete intended message span and the proposed body. Clause order,
-// token order, articles, identifiers/acronyms/labels, comma-decimals,
-// quantifiers, modals, tense, conditionals, qualifiers, units, and question
-// marks are all strictly preserved.
-func contentTokensSupported(span, body string) bool {
-	spanClauses := splitVerbatimClauses(stripHedgePhrases(span))
+// strictVerbatimEqual reports whether span and body are strictly identical
+// after normalizing only whitespace, matched outer quotes, and a single
+// trailing "." or "!" (never "?"). Exact case, symbols (-, +, $, €, £, %, #, /,
+// &, _), numbers, articles, punctuation, words, and order are preserved.
+func strictVerbatimEqual(span, body string) bool {
+	ns := normalizeStrictVerbatim(span)
+	nb := normalizeStrictVerbatim(body)
+	return ns != "" && ns == nb
+}
+
+func normalizeStrictVerbatim(s string) string {
+	s = strings.TrimSpace(normalizeQuotes(s))
+	if len(s) >= 2 && s[0] == s[len(s)-1] && (s[0] == '"' || s[0] == '\'') {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") {
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// nearVerbatimEquivalent checks whether span and body match under the narrow
+// surface equivalences allowed only for Draft (never Send): spoken number
+// words, valid thousands grouping, negative contractions, am/pm, and ordinary
+// Title-Case folding, while still requiring identical non-separator symbols and
+// exact clause/token order.
+func nearVerbatimEquivalent(span, body string) bool {
+	if !slices.Equal(materialSymbols(span), materialSymbols(body)) {
+		return false
+	}
+	spanClauses := splitVerbatimClauses(span)
 	bodyClauses := splitVerbatimClauses(body)
 	if len(bodyClauses) == 0 || len(spanClauses) != len(bodyClauses) {
 		return false
@@ -1326,6 +1523,23 @@ func contentTokensSupported(span, body string) bool {
 		}
 	}
 	return true
+}
+
+func materialSymbols(s string) []rune {
+	ns := normalizeStrictVerbatim(s)
+	var out []rune
+	for _, r := range ns {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
+			continue
+		}
+		switch r {
+		case '\'', '"', '.', ',', ';', '!', ':':
+			continue
+		default:
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func stripHedgePhrases(s string) string {
