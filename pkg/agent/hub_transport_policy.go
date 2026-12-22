@@ -64,6 +64,8 @@ type hostLocalAlias struct {
 //     (colocatedExtraHosts in pkg/runtimebroker). Without the entry the
 //     name would go to the container's DNS resolver.
 //   - podman: host.containers.internal, which Podman maps to the host.
+//   - docker-sandbox: host.docker.internal, which sbx resolves itself and
+//     routes to the host's loopback interface through its proxy.
 //   - container (Apple): host.containers.internal, through the DNS rule the
 //     server installs (runtime.AppleDNSHostname). Apple strips --add-host,
 //     so an alias there must never require a mapping
@@ -75,6 +77,10 @@ var hostLocalAliasesByRuntime = map[string][]hostLocalAlias{
 	},
 	"podman":    {{name: "host.containers.internal"}},
 	"container": {{name: "host.containers.internal"}},
+	// docker-sandbox: sbx routes host.docker.internal to the host's
+	// loopback interface through its host proxy, so plaintext to it never
+	// leaves the host; it needs no --add-host entry (sbx takes none).
+	"docker-sandbox": {{name: "host.docker.internal"}},
 }
 
 // checkAgentHubTransport applies the transport policy for the hub endpoint

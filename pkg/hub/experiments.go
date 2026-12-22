@@ -218,6 +218,7 @@ var dispatchExperimentNames = []string{
 	experiments.CloudRunNativeIdentity,
 	experiments.CloudRunEphemeralAgents,
 	experiments.BrokerLayoutRepair,
+	experiments.DockerSandboxRuntime,
 	experiments.Decisions,
 	experiments.MessagePolicies,
 	experiments.CodeSpanMentions,

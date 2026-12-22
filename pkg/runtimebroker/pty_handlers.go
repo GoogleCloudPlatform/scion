@@ -233,7 +233,11 @@ if [ -z "$stime" ]; then
 fi
 echo "$found $stime"`
 
-	cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID, "sh", "-c", script)
+	args, err := runtime.AgentExecArgs(ctx, runtimeCmd, []string{"--user", execUser}, containerID, "sh", "-c", script)
+	if err != nil {
+		return "", "", err
+	}
+	cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), args...)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", "", err
@@ -280,7 +284,11 @@ if [ "$current" = "` + expectedStartTime + `" ]; then
   kill -TERM ` + pid + ` 2>/dev/null
 fi`
 
-	cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID, "sh", "-c", script)
+	args, err := runtime.AgentExecArgs(ctx, runtimeCmd, []string{"--user", execUser}, containerID, "sh", "-c", script)
+	if err != nil {
+		return
+	}
+	cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), args...)
 	_ = cmd.Run() // Best-effort, ignore errors
 }
 
@@ -430,8 +438,13 @@ func activateTmuxSetTitles(ctx context.Context, runtimeCmd, containerID, execUse
 		{"set-titles", "on"},
 		{"set-titles-string", "#W"},
 	} {
-		cmd := exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID,
+		args, err := runtime.AgentExecArgs(ctx, runtimeCmd, []string{"--user", execUser}, containerID,
 			"tmux", "set-option", "-t", "scion", opt.key, opt.val)
+		if err != nil {
+			slog.Debug("Failed to activate tmux set-titles", "containerID", containerID, "error", err)
+			return
+		}
+		cmd := exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			slog.Debug("Failed to activate tmux set-titles",
 				"option", opt.key, "containerID", containerID, "error", err,
@@ -453,8 +466,13 @@ func queryTmuxActiveWindow(ctx context.Context, runtimeCmd, containerID, execUse
 		cmd = exec.CommandContext(ctx, cloudRunSandboxBin, "exec", containerID, "--",
 			"/usr/bin/tmux", "display-message", "-t", "scion", "-p", "#{window_name}")
 	} else {
-		cmd = exec.CommandContext(ctx, runtimeCmd, "exec", "--user", execUser, containerID,
+		args, err := runtime.AgentExecArgs(ctx, runtimeCmd, []string{"--user", execUser}, containerID,
 			"tmux", "display-message", "-t", "scion", "-p", "#{window_name}")
+		if err != nil {
+			slog.Debug("Failed to query tmux active window", "containerID", containerID, "error", err)
+			return ""
+		}
+		cmd = exec.CommandContext(ctx, runtime.ExecCLI(runtimeCmd), args...)
 	}
 	out, err := cmd.Output()
 	if err != nil {
@@ -1352,19 +1370,20 @@ func (s *LocalPTYSession) startDockerExec() error {
 		}
 	}
 
-	args := append([]string{"exec", "-it"}, runtime.ExecDetachKeysArgs(s.runtimeCmd)...)
+	flags := append([]string{"-it"}, runtime.ExecDetachKeysArgs(s.runtimeCmd)...)
 	if s.attachNonce != "" {
-		args = append(args, "-e", "SCION_ATTACH_NONCE="+s.attachNonce)
+		flags = append(flags, "-e", "SCION_ATTACH_NONCE="+s.attachNonce)
 	}
-	args = append(args, "-e", "TERM=xterm-256color",
-		"--user", s.execUser,
-		s.containerID,
-		"tmux", "attach-session", "-t", "scion",
-	)
+	flags = append(flags, "-e", "TERM=xterm-256color", "--user", s.execUser)
+	args, err := runtime.AgentExecArgs(s.ctx, s.runtimeCmd, flags, s.containerID,
+		"tmux", "attach-session", "-t", "scion")
+	if err != nil {
+		return fmt.Errorf("failed to prepare %s exec: %w", s.runtimeCmd, err)
+	}
 
 	// Use exec.Command (NOT exec.CommandContext) so that context cancellation
 	// does not immediately SIGKILL the process. See gracefulShutdownExec.
-	s.cmd = exec.Command(s.runtimeCmd, args...)
+	s.cmd = exec.Command(runtime.ExecCLI(s.runtimeCmd), args...)
 
 	ptmx, err := pty.StartWithSize(s.cmd, &pty.Winsize{
 		Cols: uint16(s.cols),
@@ -2055,19 +2074,20 @@ func (h *StreamPTYHandler) startDockerExec() error {
 		}
 	}
 
-	args := append([]string{"exec", "-it"}, runtime.ExecDetachKeysArgs(runtimeCmd)...)
+	flags := append([]string{"-it"}, runtime.ExecDetachKeysArgs(runtimeCmd)...)
 	if h.attachNonce != "" {
-		args = append(args, "-e", "SCION_ATTACH_NONCE="+h.attachNonce)
+		flags = append(flags, "-e", "SCION_ATTACH_NONCE="+h.attachNonce)
 	}
-	args = append(args,
-		"--user", h.execUser,
-		h.containerID,
-		"tmux", "attach-session", "-t", "scion",
-	)
+	flags = append(flags, "--user", h.execUser)
+	args, err := runtime.AgentExecArgs(h.ctx, runtimeCmd, flags, h.containerID,
+		"tmux", "attach-session", "-t", "scion")
+	if err != nil {
+		return fmt.Errorf("failed to prepare %s exec: %w", runtimeCmd, err)
+	}
 
 	// Use exec.Command (NOT exec.CommandContext) so that context cancellation
 	// does not immediately SIGKILL the process. See gracefulShutdownExec.
-	h.cmd = exec.Command(runtimeCmd, args...)
+	h.cmd = exec.Command(runtime.ExecCLI(runtimeCmd), args...)
 
 	// Start with a real PTY - this provides proper terminal handling
 	ptmx, err := pty.StartWithSize(h.cmd, &pty.Winsize{

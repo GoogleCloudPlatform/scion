@@ -3193,9 +3193,10 @@ authDone:
 	}
 
 	// For git-backed worktree / shared-plain / fallback
-	// layouts on the bind-mount runtimes (docker/podman/apple), seed a per-agent
-	// private copy of the repository's .git/config in the agent's state dir. On
-	// docker/podman the runtime binds it read-only over the container's .git/config
+	// layouts on the bind-mount runtimes (docker/podman/docker-sandbox/apple), seed
+	// a per-agent private copy of the repository's .git/config in the agent's state
+	// dir. On docker/podman/docker-sandbox the runtime binds it read-only over the
+	// container's .git/config
 	// so in-container git reads a credential-stripped config without writes reaching
 	// the host or siblings; on Apple the copy is seeded but not bound (Apple reads
 	// the repository config directly). Fail closed: a seeding error refuses the start
@@ -3206,7 +3207,7 @@ authDone:
 	privateGitConfigSource := ""
 	startNotice := ""
 	switch m.Runtime.Name() {
-	case "docker", "podman", "container", "apple-container":
+	case "docker", "podman", "docker-sandbox", "container", "apple-container":
 		if repoRoot != "" {
 			if fi, statErr := os.Stat(filepath.Join(repoRoot, ".git")); statErr == nil && fi.IsDir() {
 				// The agent's own branch (worktree-per-agent uses the slugified
@@ -3220,7 +3221,7 @@ authDone:
 				}
 				// Keys that name a command or a hook location are left out of
 				// the private copy only where the runtime binds that copy over
-				// .git/config (docker, podman); the Apple runtime reads the
+				// .git/config (docker, podman, docker-sandbox); the Apple runtime reads the
 				// repository config directly, so there they are refused.
 				stripNeverCarry := bindsPrivateGitConfig(m.Runtime.Name())
 				src, neverCarried, seedErr := seedCheckedPrivateGitConfigStrip(ctx, repoRoot, effectiveWorkspace, agentDir, seedBranch, stripNeverCarry)
@@ -4054,7 +4055,7 @@ func isAgentHomePersistent(in homePersistenceInput) bool {
 		return in.HomeStorageBackend == runtime.HomeStorageNFS
 	}
 	switch in.Runtime {
-	case "docker", "podman", "container", "cloudrun":
+	case "docker", "podman", "container", "docker-sandbox", "cloudrun":
 		return true
 	default:
 		return false
