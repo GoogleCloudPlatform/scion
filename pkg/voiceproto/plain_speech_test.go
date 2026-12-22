@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -109,7 +110,7 @@ func TestPlainSpeech0306UTCRegression(t *testing.T) {
 		t.Fatalf("spoken texts = %v", texts)
 	}
 	assertPlain(t, "spoken", texts[0])
-	if want := "Reply from build-red in project a project: Job the ID on the card finished at the time on the card with no errors."; texts[0] != want {
+	if want := "Here's what build red said. Job the ID on the card finished at the time on the card with no errors."; texts[0] != want {
 		t.Errorf("spoken = %q want %q", texts[0], want)
 	}
 	caps := replyCaptions(sess)
@@ -196,7 +197,7 @@ func TestPlainSpeechReplayIdentical(t *testing.T) {
 	if len(texts) != 3 {
 		t.Fatalf("expected 3 playbacks (arrival + 2 replays), got %d: %v", len(texts), texts)
 	}
-	want := "Reply from an agent in project voice: See a file path on the card and commit a hash on the card, id the ID on the card at the time on the card"
+	want := "Here's what an agent said. See a file path on the card and commit a hash on the card, id the ID on the card at the time on the card"
 	for i, s := range texts {
 		if s != want {
 			t.Errorf("playback %d = %q want %q", i, s, want)
@@ -217,5 +218,50 @@ func TestPlainSpeechReplayIdentical(t *testing.T) {
 		if c, ok := m.(ReplyCardMessage); ok && c.Summary != summary {
 			t.Errorf("card message altered: %q", c.Summary)
 		}
+	}
+}
+
+// TestReplyIntroAndPlainSpeechConverge: a verified linked request plus a UUID
+// in the reply body yields one introduction, a sanitized body, and an intact
+// written card.
+func TestReplyIntroAndPlainSpeechConverge(t *testing.T) {
+	ctx := context.Background()
+	sess, prov, _, _ := newRecordingSession(t)
+	noteSent(sess, plainUUID, "voice-mode-designer", "voice", "Tell me a joke")
+	summary := "Job " + plainUUID + " finished at " + plainTS + ". Why did the chicken cross the road?"
+	in := IncomingReply{
+		MessageID: "msg_conv_1", ReplyToMessageID: plainUUID, Sender: "voice-mode-designer", Project: "voice",
+		Summary: summary, Link: "/projects/voice/dm/x#msg_conv_1", FrameCount: 4,
+	}
+	if err := sess.DeliverDelayedReply(ctx, in); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	texts := prov.spokenFor("msg_conv_1")
+	if len(texts) != 1 {
+		t.Fatalf("spoken texts = %v", texts)
+	}
+	const intro = `Here's what voice mode designer said about your request, "Tell me a joke". `
+	if !strings.HasPrefix(texts[0], intro) {
+		t.Fatalf("spoken = %q, want prefix %q", texts[0], intro)
+	}
+	if n := strings.Count(texts[0], "Here's what") + strings.Count(texts[0], "Reply from") + strings.Count(texts[0], "earlier request"); n != 1 {
+		t.Fatalf("stacked introductions (%d) in %q", n, texts[0])
+	}
+	assertPlain(t, "spoken", texts[0])
+	if long := regexp.MustCompile(`\d{8,}|[0-9a-f]{8}-[0-9a-f]{4}`); long.MatchString(strings.ReplaceAll(texts[0], " ", "")) {
+		t.Errorf("spoken has dense digits: %q", texts[0])
+	}
+	caps := replyCaptions(sess)
+	if len(caps) == 0 {
+		t.Fatal("no captions emitted")
+	}
+	for _, c := range caps {
+		if c != texts[0] {
+			t.Errorf("caption %q != spoken %q", c, texts[0])
+		}
+	}
+	rec, ok := sess.Reply("msg_conv_1")
+	if !ok || rec.Summary != summary || rec.Link != in.Link || rec.IncomingReply != in {
+		t.Errorf("written content altered: %+v", rec)
 	}
 }

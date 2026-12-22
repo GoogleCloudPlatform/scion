@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // maxRequestLabelWords bounds how much of the user's original request is
@@ -111,7 +113,7 @@ func isEdgePunct(r rune) bool {
 
 // spokenName turns a slug such as "voice-mode-designer" into speakable words.
 func spokenName(s string) string {
-	s = strings.TrimSpace(s)
+	s = speech.Label(s, "")
 	if idLikeToken.MatchString(s) || idSubstring.MatchString(s) {
 		return ""
 	}
