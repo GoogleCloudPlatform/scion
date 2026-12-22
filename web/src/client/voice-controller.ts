@@ -177,6 +177,8 @@ const SILENT_LISTENING_LIMIT_MS = 5 * 60_000;
 /** Recording of one uninterrupted message: warn, then stop unsent below the Hub cap. */
 const LONG_MESSAGE_WARN_MS = 90_000;
 const LONG_MESSAGE_STOP_MS = 110_000;
+/** Longest the keepalive runs for pending turns once the mic is off. */
+const PENDING_ONLY_HEARTBEAT_MAX_MS = 2 * LONG_MESSAGE_STOP_MS;
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 const MAX_UNSENT_IDS = 30;
 
@@ -271,6 +273,7 @@ export class VoiceController {
   private idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
   private micOffReason: string | null = null;
   private micOffNoticePending = false;
+  private pendingOnlySince: number | null = null;
   private longMessageWarning = false;
   private segmentWallStartMs = 0;
   private lastTurnPhase: VoiceTurnPhase = 'idle';
@@ -937,7 +940,11 @@ export class VoiceController {
         this.newestCommittedUtteranceId = utteranceId;
         this.lastTurnAccepted = false;
       }
-      this.wsClient.sendActivityUpdate('active', 'mic_off', this.currentRoutePath());
+      this.wsClient.sendActivityUpdate(
+        this.awayWhileHidden ? 'away' : 'active',
+        'mic_off',
+        this.currentRoutePath()
+      );
     }
 
     if (hadActivity) {
@@ -1050,6 +1057,11 @@ export class VoiceController {
     const needed =
       this.autoSession &&
       (this.autoListening || this.uncertainUtteranceIds.length > 0 || !(outbox?.isEmpty ?? true));
+    if (needed && !this.autoListening) {
+      this.pendingOnlySince ??= Date.now();
+    } else {
+      this.pendingOnlySince = null;
+    }
     if (!needed) {
       this.autoSession = false;
       if (this.heartbeatTimer !== null) {
@@ -1067,6 +1079,16 @@ export class VoiceController {
   }
 
   private sendHeartbeat(): void {
+    // Pending work alone (mic off) is only worth a bounded keepalive.
+    if (
+      !this.autoListening &&
+      this.pendingOnlySince !== null &&
+      Date.now() - this.pendingOnlySince >= PENDING_ONLY_HEARTBEAT_MAX_MS
+    ) {
+      if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+      return;
+    }
     const ok = this.wsClient.sendActivityUpdate(
       this.awayWhileHidden ? 'away' : this.micState === 'sending' ? 'talking' : 'active',
       this.micState,
@@ -1372,7 +1394,11 @@ export class VoiceController {
     if (!afterFinish) {
       this.recordDiscard(this.gate?.discard(source) ?? null);
     }
-    if (source === 'transport_lost') this.dropUnwrittenWork();
+    // Before the Hub connection is ready nothing queued has been written, and a
+    // later session must never inherit it: settle those commits as not sent.
+    if (source === 'transport_lost' || (this.outbox && !this.outbox.isReady)) {
+      this.dropUnwrittenWork();
+    }
 
     this.autoListening = false;
     this.activeTrigger = null;
@@ -1658,9 +1684,20 @@ export class VoiceController {
           break;
         }
 
-        if (msg.utterance_id && msg.stage === 'turn_busy') {
-          // The Hub refused the turn before running it: it is known not to be sent.
-          this.markUnsent(msg.utterance_id);
+        if (msg.utterance_id) {
+          if (
+            msg.stage === 'turn_busy' ||
+            msg.stage === 'turn_not_executed' ||
+            msg.stage === 'planning'
+          ) {
+            // The Hub refused or failed the turn before dispatching it: known not to be sent.
+            this.markUnsent(msg.utterance_id);
+          } else {
+            // A later stage failed: the turn is over, so it no longer counts as pending.
+            this.uncertainUtteranceIds = this.uncertainUtteranceIds.filter(
+              (id) => id !== msg.utterance_id
+            );
+          }
           this.syncAutoSession();
         }
 

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math/rand"
 	"runtime"
 	"strings"
@@ -28,12 +29,13 @@ import (
 
 // queueHarness is a session with a recording provider that can hold planning.
 type queueHarness struct {
-	sess  *Session
-	epoch uint64
-	mu    sync.Mutex
-	plans []string // utterance ids in planning order
-	pcm   map[string][]byte
-	hold  chan struct{} // when non-nil, planning blocks until closed
+	sess    *Session
+	epoch   uint64
+	mu      sync.Mutex
+	plans   []string // utterance ids in planning order
+	pcm     map[string][]byte
+	hold    chan struct{} // when non-nil, planning blocks until closed
+	planErr error         // when non-nil, planning fails with it
 }
 
 func newQueueHarness(t *testing.T, cfg SessionConfig, caps []string) *queueHarness {
@@ -45,7 +47,11 @@ func newQueueHarness(t *testing.T, cfg SessionConfig, caps []string) *queueHarne
 			h.plans = append(h.plans, req.UtteranceID)
 			h.pcm[req.UtteranceID] = append([]byte(nil), req.AudioPCM16...)
 			hold := h.hold
+			planErr := h.planErr
 			h.mu.Unlock()
+			if planErr != nil {
+				return ProviderPlan{}, planErr
+			}
 			if hold != nil {
 				select {
 				case <-hold:
@@ -555,5 +561,36 @@ func TestSessionHello_CapabilityGrantedOnlyWhenAllowedAndRequested(t *testing.T)
 		if err != nil || ready.AutoTurns != tc.want || s.AutoTurnsNegotiated() != tc.want {
 			t.Fatalf("allowed=%v caps=%v: ready=%v err=%v, want %v", tc.allowed, tc.caps, ready.AutoTurns, err, tc.want)
 		}
+	}
+}
+
+func TestTurnQueue_StageErrorOfRunningTurnCarriesUtteranceOnlyWhenNegotiated(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps []string
+		want string
+	}{
+		{"negotiated", []string{CapabilityAutoTurns}, "u1"},
+		{"legacy", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newQueueHarness(t, SessionConfig{}, tc.caps)
+			h.planErr = errors.New("provider down")
+			h.capture(t, "u1", 1, 0x11, 8)
+			h.commit(t, "u1", 1)
+			h.sess.RunQueuedTurns(context.Background(), nil, func(*CommittedTurn, error) {})
+			var seen bool
+			for _, m := range h.sess.OutboundMessages() {
+				if e, ok := m.(SessionErrorMessage); ok && e.Stage == ErrorStagePlanning {
+					seen = true
+					if e.UtteranceID != tc.want {
+						t.Fatalf("utterance_id = %q, want %q", e.UtteranceID, tc.want)
+					}
+				}
+			}
+			if !seen {
+				t.Fatal("no planning stage error emitted")
+			}
+		})
 	}
 }

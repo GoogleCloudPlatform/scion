@@ -301,7 +301,8 @@ export type SessionErrorStage =
   | 'dispatch'
   | 'receipt_response'
   | 'speech_synthesis'
-  | 'turn_busy';
+  | 'turn_busy'
+  | 'turn_not_executed';
 
 export interface PlaybackCursor {
   playback_id?: string;

@@ -252,11 +252,16 @@ type Session struct {
 	runnerToken      uint64
 	runnerSeq        uint64
 
-	epoch               uint64
-	generation          uint64
-	outputFence         uint64
-	turnSeq             uint64
-	inFlightTurnID      uint64
+	epoch          uint64
+	generation     uint64
+	outputFence    uint64
+	turnSeq        uint64
+	inFlightTurnID uint64
+	// runningRequestID/runningUtteranceID identify the turn the serial runner
+	// is executing so its stage errors can carry the utterance on negotiated
+	// sessions.
+	runningRequestID    string
+	runningUtteranceID  string
 	inFlightCancel      context.CancelFunc
 	nextSynthID         uint64
 	activeSynthID       uint64
@@ -963,6 +968,12 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	inputEndAt := t.AdmittedAt
 
 	s.mu.Lock()
+	s.runningRequestID, s.runningUtteranceID = t.RequestID, t.UtteranceID
+	defer func() {
+		s.mu.Lock()
+		s.runningRequestID, s.runningUtteranceID = "", ""
+		s.mu.Unlock()
+	}()
 	if !s.connected || !s.reconciled || s.epoch != t.Epoch {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_turn_epoch")
 		s.trimAdmittedKeysLocked()
@@ -2324,7 +2335,7 @@ func (s *Session) emitErrorWithStageLocked(code ErrorCode, stage ErrorStage, mes
 	if s.epoch == 0 {
 		return
 	}
-	_ = s.emitMessageLocked(SessionErrorMessage{
+	msg := SessionErrorMessage{
 		V:           ProtocolVersion,
 		Type:        TypeSessionError,
 		Epoch:       s.epoch,
@@ -2333,7 +2344,13 @@ func (s *Session) emitErrorWithStageLocked(code ErrorCode, stage ErrorStage, mes
 		Message:     message,
 		Recoverable: recoverable,
 		RequestID:   requestID,
-	})
+	}
+	// Stage errors of the running turn carry its utterance, only on sessions
+	// that negotiated auto_turns, so the client can settle that turn.
+	if s.autoTurns && stage != "" && s.runningRequestID != "" && (requestID == "" || requestID == s.runningRequestID) {
+		msg.UtteranceID = s.runningUtteranceID
+	}
+	_ = s.emitMessageLocked(msg)
 }
 
 func (s *Session) emitMessageLocked(msg Message) error {

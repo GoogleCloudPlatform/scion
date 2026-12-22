@@ -455,6 +455,85 @@ describe('hands-free listening', () => {
     });
   });
 
+  describe('stop before the connection is ready', () => {
+    const stopVariants: Array<[string, () => void]> = [
+      ['finish', () => void h.controller.toggleTalk()],
+      ['hidden tab', () => setVisibility('hidden')],
+    ];
+    for (const [label, stop] of stopVariants) {
+      it(`settles a committed turn as not sent and never carries it into a later session (${label})`, async () => {
+        harness({ holdHandshake: true });
+        const started = h.controller.toggleTalk();
+        await vi.advanceTimersByTimeAsync(0);
+        await h.feed([speech(1000), silence(1500)]);
+        stop();
+        await vi.advanceTimersByTimeAsync(0);
+        h.sockets[0].completeHandshake();
+        await started;
+        await vi.advanceTimersByTimeAsync(5000);
+
+        const c = h.controller;
+        expect(c.getState().micState).toBe('mic_off');
+        expect(c.getState().pendingTurns).toBe(0);
+        expect(c.notSentUtteranceIds).toHaveLength(1);
+        expect(h.sockets[0].inputStarts).toHaveLength(0);
+
+        setVisibility('visible');
+        await h.start();
+        await vi.advanceTimersByTimeAsync(5000);
+        for (const sock of h.sockets) {
+          expect(sock.inputStarts).toHaveLength(0);
+          expect(sock.inputEnds).toHaveLength(0);
+        }
+      });
+    }
+  });
+
+  describe('turns that end in an error', () => {
+    const errorFor = (stage: string, utterance: string) =>
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage,
+        message: 'failed',
+        recoverable: true,
+        utterance_id: utterance,
+      });
+
+    for (const stage of ['planning', 'dispatch', 'turn_not_executed']) {
+      it(`settles the pending turn on a ${stage} error so the keepalive stops`, async () => {
+        harness();
+        await h.start();
+        await h.feed([speech(1000), silence(1500)]);
+        const u1 = String(h.socket().inputStarts[0].utterance_id);
+        expect(h.controller.getState().pendingTurns).toBe(1);
+        h.socket().receive(errorFor(stage, u1));
+        expect(h.controller.getState().pendingTurns).toBe(0);
+        h.controller.micOff();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    }
+
+    it('bounds the keepalive for a turn that never settles once the mic is off', async () => {
+      harness();
+      await h.start();
+      await h.feed([speech(1000), silence(1500)]);
+      h.controller.micOff();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.controller.getState().pendingTurns).toBe(1);
+      const heartbeats = () =>
+        h.socket().sent.filter((r) => r.control?.type === 'activity.update').length;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      const atCap = heartbeats();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(heartbeats()).toBe(atCap);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   describe('disconnect reporting', () => {
     it('reports committed turns as unknown and the open capture as not sent', async () => {
       harness();
