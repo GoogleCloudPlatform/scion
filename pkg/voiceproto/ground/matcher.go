@@ -163,7 +163,7 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonEmptyBody}
 	}
 
-	parsed, fail := parseClosedGrammar(raw, in.Resolved, in.Call.ProjectHint, in.Directory)
+	parsed, fail := parseClosedGrammar(in.Evidence.Text, in.Resolved, in.Call.ProjectHint, in.Directory)
 	switch fail {
 	case grammarOK:
 		// Continue to defense-in-depth collision check and body comparison.
@@ -195,8 +195,17 @@ func decideSpeech(in Input) Verdict {
 		}
 	}
 
-	hasCorrection, effectiveSpan := resolveCorrectionSpan(parsed.body)
-	spanFacts, spanConfident := ExtractFacts(effectiveSpan)
+	// Determine the exact evidence span for DraftBody. If a self-correction
+	// marker is present, only a self-contained post-correction slice of
+	// Evidence.Text may produce a Draft; if the post-correction fragment would
+	// require synthesizing text not present verbatim in Evidence.Text, ask.
+	hasCorrection, draftStart, draftEnd, spanExact := resolveExactDraftSpan(in.Evidence.Text, parsed.bodyStart, parsed.bodyEnd)
+	if !spanExact {
+		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
+	}
+	draftBody := in.Evidence.Text[draftStart:draftEnd]
+
+	spanFacts, spanConfident := ExtractFacts(draftBody)
 	bodyFacts, bodyConfident := ExtractFacts(body)
 
 	if !spanConfident || !bodyConfident {
@@ -207,36 +216,47 @@ func decideSpeech(in Input) Verdict {
 		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
 	}
 
-	// Strict verbatim equality is required for VerdictSend. Non-strict surface
-	// equivalences (number words, thousands grouping, contractions, am/pm,
-	// Title-Case) or an unquoted second send-verb may at most produce Draft,
-	// never Send.
-	exactVerbatim := strictVerbatimEqual(effectiveSpan, body)
+	mkDraft := func(reason Reason) Verdict {
+		return Verdict{
+			Kind:           VerdictDraft,
+			Reason:         reason,
+			DraftBody:      draftBody,
+			DraftBodyStart: draftStart,
+			DraftBodyEnd:   draftEnd,
+		}
+	}
+
+	// Strict verbatim equality is required for ReasonVerbatimMatch. Non-strict
+	// surface equivalences (number words, thousands grouping, contractions,
+	// closed-set am/pm, sentence-initial Title-Case) may only produce
+	// Draft/wording_uncertain — and DraftBody always remains the exact
+	// byte-for-byte slice of Evidence.Text.
+	exactVerbatim := strictVerbatimEqual(draftBody, body)
 	if !exactVerbatim {
-		if !nearVerbatimEquivalent(stripHedgePhrases(effectiveSpan), body) {
+		if !nearVerbatimEquivalent(stripHedgePhrases(draftBody), body) {
 			return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
 		}
 		if hasCorrection || hasCorrectionMarker(tokenize(unquotedActive)) {
-			return Verdict{Kind: VerdictDraft, Reason: ReasonSelfCorrection}
+			return mkDraft(ReasonSelfCorrection)
 		}
-		return Verdict{Kind: VerdictDraft, Reason: ReasonWordingUncertain}
+		return mkDraft(ReasonWordingUncertain)
 	}
 
 	// Step 4: Wording certainty, embedded send-verb, and match kind.
 	if hasCorrection || hasCorrectionMarker(tokenize(unquotedActive)) {
-		return Verdict{Kind: VerdictDraft, Reason: ReasonSelfCorrection}
+		return mkDraft(ReasonSelfCorrection)
 	}
 	if parsed.hasEmbeddedSendVerb || hasHedgeMarker(tokenize(unquotedActive)) {
-		return Verdict{Kind: VerdictDraft, Reason: ReasonWordingUncertain}
+		return mkDraft(ReasonWordingUncertain)
 	}
 	if in.Resolved.MatchKind == MatchSubstring {
-		return Verdict{Kind: VerdictDraft, Reason: ReasonSubstringMatchOnly}
+		return mkDraft(ReasonSubstringMatchOnly)
 	}
 
 	// Speech auto-send is disabled: clear verbatim matches produce Draft with
 	// ReasonVerbatimMatch so measurement harnesses and future policy decisions
 	// can distinguish them without auto-dispatching.
-	return Verdict{Kind: VerdictDraft, Reason: ReasonVerbatimMatch}
+	return mkDraft(ReasonVerbatimMatch)
 }
 
 func quietOrNotice(deliberate bool, reason Reason) Verdict {
@@ -706,13 +726,15 @@ func hasHedgeMarker(toks []string) bool {
 	return false
 }
 
-// resolveCorrectionSpan checks if msgSpan contains an inline self-correction
-// marker (e.g. "the test passed, no wait, failed"). If so, it returns
-// (true, effectiveSpan) where effectiveSpan carries the subject from before
-// the correction paired with the post-correction predicate if the post-
-// correction fragment has no subject of its own.
-func resolveCorrectionSpan(msgSpan string) (bool, string) {
-	lower := strings.ToLower(normalizeQuotes(msgSpan))
+// resolveExactDraftSpan returns exact byte offsets [start, end) into raw for
+// DraftBody. When an inline self-correction marker appears (e.g. "the test
+// passed, no wait, the test failed"), it advances start to the self-contained
+// post-correction slice in raw. If the post-correction fragment has no subject
+// of its own (e.g. "the test passed, no wait, failed"), it returns ok=false so
+// no synthesized/altered text ever enters a Draft.
+func resolveExactDraftSpan(raw string, start, end int) (hasCorrection bool, outStart, outEnd int, ok bool) {
+	span := raw[start:end]
+	lower := strings.ToLower(span)
 	bestIdx := -1
 	bestLen := 0
 	for _, p := range correctionPhrases {
@@ -725,32 +747,23 @@ func resolveCorrectionSpan(msgSpan string) (bool, string) {
 		}
 	}
 	if bestIdx < 0 {
-		return false, msgSpan
+		return false, start, end, true
 	}
 
-	before := strings.TrimSpace(msgSpan[:bestIdx])
-	after := strings.TrimSpace(strings.TrimLeft(msgSpan[bestIdx+bestLen:], " ,;:"))
-	if after == "" {
-		return true, before
+	afterStart := start + bestIdx + bestLen
+	for afterStart < end && (raw[afterStart] == ' ' || raw[afterStart] == '\t' || raw[afterStart] == ',' || raw[afterStart] == ';' || raw[afterStart] == ':') {
+		afterStart++
+	}
+	afterStart, afterEnd := trimOuterSpaceOffsets(raw, afterStart, end)
+	if afterStart >= afterEnd {
+		return true, 0, 0, false
 	}
 
-	afterToks := tokenize(after)
-	// If the post-correction fragment has no subject of its own (e.g. "failed"
-	// after "the test passed, no wait,"), inherit the subject phrase (with its
-	// leading article if present) from before.
+	afterToks := tokenize(raw[afterStart:afterEnd])
 	if len(afterToks) <= 2 && findSubject(afterToks, len(afterToks)) == "" {
-		beforeToks := tokenize(before)
-		for i := len(beforeToks) - 1; i >= 0; i-- {
-			if isSubjectCandidate(beforeToks[i]) {
-				prefix := beforeToks[i]
-				if i > 0 && (beforeToks[i-1] == "the" || beforeToks[i-1] == "a" || beforeToks[i-1] == "an") {
-					prefix = beforeToks[i-1] + " " + prefix
-				}
-				return true, prefix + " " + after
-			}
-		}
+		return true, 0, 0, false
 	}
-	return true, after
+	return true, afterStart, afterEnd, true
 }
 
 // --- Material Fact Extraction (bidirectional, relationship-preserving) ---

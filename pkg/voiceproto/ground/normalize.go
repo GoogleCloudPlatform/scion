@@ -62,9 +62,14 @@ func tokenize(s string) []string {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			cur = append(cur, r)
-		case (r == '\'' || r == '.') && i > 0 && i+1 < len(rs) &&
-			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
-			// Fold "don't" -> "dont", "p.m." -> "pm", "a.m." -> "am".
+		case r == '\'' && betweenLetters(rs, i):
+			// Keep apostrophes inside tokens so "Joe's" does not alias to "Joes";
+			// known negative contractions are folded after flushing.
+			cur = append(cur, r)
+		case r == '.' && betweenLetters(rs, i):
+			// Keep dots inside identifiers (build.sh, file.txt, example.com,
+			// bob.smith@x.com); only closed-set a.m./p.m. are folded after flushing.
+			cur = append(cur, r)
 		case r == ',' && betweenDigits(rs, i):
 			if !isValidThousandsGrouping(rs, i) {
 				// Preserve non-thousands comma numbers verbatim (e.g. "3,5")
@@ -80,7 +85,31 @@ func tokenize(s string) []string {
 		}
 	}
 	flush()
+	for i, w := range raw {
+		raw[i] = foldClosedSetToken(w)
+	}
 	return normalizeNumbers(foldNumbers(raw))
+}
+
+// foldClosedSetToken normalizes only closed-set meridiem abbreviations
+// (a.m./p.m.) and known English negative contractions (don't -> dont) so dots
+// in filenames/domains/emails (build.sh, example.com, bob.smith) and possessive
+// apostrophes (Joe's) are never silently stripped.
+func foldClosedSetToken(w string) string {
+	lower := strings.ToLower(w)
+	switch lower {
+	case "a.m.", "a.m":
+		return "am"
+	case "p.m.", "p.m":
+		return "pm"
+	}
+	if strings.ContainsRune(lower, '\'') {
+		stripped := strings.ReplaceAll(lower, "'", "")
+		if negContractions[stripped] {
+			return stripped
+		}
+	}
+	return w
 }
 
 // foldNumbers turns runs of spoken number words into digit tokens:
@@ -199,24 +228,29 @@ func isValidThousandsGrouping(rs []rune, commaIdx int) bool {
 	return true
 }
 
-// tokenizeVerbatim produces case-aware tokens for closed-set near-verbatim
-// comparison. Only provably non-material normalizations are applied:
+// tokenizeVerbatim produces case-aware tokens for non-strict Draft comparison.
+// Only closed-set non-material normalizations are applied for comparison:
 //   - valid thousands grouping ("1,000" -> "1000")
 //   - spoken number words ("twelve" -> "12")
-//   - meridiem abbreviations ("p.m." -> "pm")
-//   - negative contractions ("isn't" -> "is", "not")
-//   - ordinary Title-Case prose words folded to lowercase, while ALL-CAPS
-//     acronyms ("US"), single uppercase labels ("A"), camelCase, and
-//     alphanumeric identifiers ("v2A") preserve exact case.
+//   - closed-set meridiem abbreviations ("p.m." -> "pm", "a.m." -> "am")
+//   - known negative contractions ("isn't" -> "is", "not")
+//   - sentence-initial Title-Case folding ONLY on the first token of the body;
+//     every subsequent word preserves exact case (names, identifiers, acronyms,
+//     camelCase, Unicode case).
 //
-// Question marks ("?") are preserved as explicit tokens.
+// Dots inside identifiers/filenames/domains/emails (build.sh, file.txt,
+// example.com, bob.smith@x.com) and possessive apostrophes (Joe's) are
+// preserved verbatim. Question marks ("?") are preserved as explicit tokens.
 func tokenizeVerbatim(s string) []string {
 	s = normalizeQuotes(s)
 	var raw []string
 	var cur []rune
+	tokenIdx := 0
 	flush := func() {
 		if len(cur) > 0 {
-			raw = append(raw, normalizeVerbatimWord(string(cur)))
+			w := foldClosedSetToken(string(cur))
+			raw = append(raw, normalizeVerbatimWord(w, tokenIdx == 0))
+			tokenIdx++
 			cur = cur[:0]
 		}
 	}
@@ -228,8 +262,10 @@ func tokenizeVerbatim(s string) []string {
 		case r == '?':
 			flush()
 			raw = append(raw, "?")
-		case (r == '\'' || r == '.') && betweenLetters(rs, i):
-			// Fold "don't" -> "dont", "p.m." -> "pm", "a.m." -> "am".
+		case r == '\'' && betweenLetters(rs, i):
+			cur = append(cur, r)
+		case r == '.' && betweenLetters(rs, i):
+			cur = append(cur, r)
 		case r == ',' && betweenDigits(rs, i):
 			if !isValidThousandsGrouping(rs, i) {
 				cur = append(cur, r)
@@ -253,42 +289,32 @@ func tokenizeVerbatim(s string) []string {
 	return out
 }
 
-func normalizeVerbatimWord(w string) string {
-	rs := []rune(w)
-	if len(rs) == 0 {
+func normalizeVerbatimWord(w string, isFirstWord bool) string {
+	if !isFirstWord {
 		return w
 	}
-	hasDigit := false
+	rs := []rune(w)
+	if len(rs) < 2 {
+		if len(rs) == 1 && rs[0] == 'I' {
+			return "i"
+		}
+		return w
+	}
 	upperCount := 0
 	for _, r := range rs {
-		if unicode.IsDigit(r) {
-			hasDigit = true
+		if unicode.IsDigit(r) || r == '.' || r == '\'' {
+			return w
 		}
 		if unicode.IsUpper(r) {
 			upperCount++
 		}
 	}
-	if upperCount == 0 {
-		return w
+	// Only fold ordinary sentence-initial Title-Case words (single leading
+	// capital, rest lowercase, no digits/dots).
+	if upperCount == 1 && unicode.IsUpper(rs[0]) {
+		return strings.ToLower(w)
 	}
-	// Preserve exact case on alphanumeric identifiers (e.g. "v2A", "P0").
-	if hasDigit {
-		return w
-	}
-	// Preserve single-letter uppercase labels ("option A", "plan B"), except "I".
-	if len(rs) == 1 {
-		if rs[0] == 'I' {
-			return "i"
-		}
-		return w
-	}
-	// Preserve ALL-CAPS acronyms ("US", "IT", "PR") and internal-uppercase
-	// identifiers (camelCase / PascalCase with multiple capitals).
-	if upperCount > 1 || !unicode.IsUpper(rs[0]) {
-		return w
-	}
-	// Ordinary Title-Case word (single leading capital, rest lowercase).
-	return strings.ToLower(w)
+	return w
 }
 
 // splitVerbatimClauses splits raw text into ordered clauses preserving

@@ -138,8 +138,21 @@ type Input struct {
 }
 
 // Verdict is the pure decision returned by Decide.
+//
+// When Kind == VerdictDraft (for OriginSpeech), DraftBody holds the exact
+// byte-for-byte slice of Evidence.Text[DraftBodyStart:DraftBodyEnd] (trimmed
+// only of outer whitespace, a single matched pair of outer quotes, and at most
+// one trailing '.' or '!'). Normalized text never flows into DraftBody.
 type Verdict struct {
-	Kind       VerdictKind
-	Reason     Reason
-	Candidates []Candidate
+	Kind           VerdictKind
+	Reason         Reason
+	Candidates     []Candidate
+	DraftBody      string
+	DraftBodyStart int
+	DraftBodyEnd   int
+}
+
+// String returns a redacted summary safe for logs; it never includes DraftBody.
+func (v Verdict) String() string {
+	return "Verdict{kind=" + string(v.Kind) + " reason=" + string(v.Reason) + "}"
 }

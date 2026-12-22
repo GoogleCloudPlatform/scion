@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type wsToken struct {
@@ -108,18 +109,21 @@ const (
 
 type parsedGrammar struct {
 	body                string
+	bodyStart           int // byte start offset in the original raw Evidence.Text
+	bodyEnd             int // byte end offset in the original raw Evidence.Text
 	projectMatched      bool
 	isQuotedBody        bool
 	hasEmbeddedSendVerb bool
 }
 
-// parseClosedGrammar parses raw against the strict closed EBNF grammar:
+// parseClosedGrammar parses raw (the original, unmodified Evidence.Text)
+// against the strict closed EBNF grammar:
 //
 //	LeadForm = [ Prefix ] LeadVerb Addressee [ ProjectPhrase ] [ Connector ] Body [ TerminalPunct ]
 //	TailForm = [ Prefix ] "send" Body "to" Addressee [ ProjectPhrase ] [ TerminalPunct ]
 //
-// Any glued punctuation on frame tokens, newline, second sentence, or
-// unaccounted prefix/trailing text fails closed.
+// Byte offsets [bodyStart, bodyEnd) refer directly to raw so DraftBody is
+// always an exact byte-for-byte slice of Evidence.Text.
 func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string, directory []DirectoryEntry) (parsedGrammar, grammarFail) {
 	if strings.ContainsAny(raw, "\r\n") {
 		if hasSecondRecipientSentence(raw, directory, resolved.AgentID) {
@@ -128,8 +132,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 		return parsedGrammar{}, grammarFailMultiSentence
 	}
 
-	norm := normalizeQuotes(strings.TrimSpace(raw))
-	ws := splitWSTokens(norm)
+	ws := splitWSTokens(raw)
 	if len(ws) == 0 {
 		return parsedGrammar{}, grammarFailNonIntent
 	}
@@ -153,7 +156,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 		// unaccounted prefix before a verb further in the utterance.
 		for i := pos + 1; i < len(ws); i++ {
 			if _, _, vok := matchVerbWS(ws, i); vok {
-				prefixWords := tokenize(norm[:ws[i].start])
+				prefixWords := tokenize(raw[:ws[i].start])
 				if classifyPrefix(prefixWords, resolved) == prefixNonIntent {
 					return parsedGrammar{}, grammarFailNonIntent
 				}
@@ -200,8 +203,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 		if bodyPos >= len(ws) {
 			return parsedGrammar{}, grammarFailEmptyBody
 		}
-		bodyRaw := strings.TrimSpace(norm[ws[bodyPos].start:])
-		return validateGrammarBody(bodyRaw, projectMatched, resolved, directory)
+		return validateGrammarBody(raw, ws[bodyPos].start, ws[len(ws)-1].end, projectMatched, resolved, directory)
 	}
 
 	// 4. Try TailForm ("send" Body "to" Addressee [ProjectPhrase] [TerminalPunct]).
@@ -226,8 +228,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 			if strings.TrimSpace(projectHint) != "" && !projectMatched {
 				return parsedGrammar{}, grammarFailRecipientNotGrounded
 			}
-			bodyRaw := strings.TrimSpace(norm[ws[verbEnd].start:ws[i-1].end])
-			return validateGrammarBody(bodyRaw, projectMatched, resolved, directory)
+			return validateGrammarBody(raw, ws[verbEnd].start, ws[i-1].end, projectMatched, resolved, directory)
 		}
 	}
 
@@ -491,23 +492,44 @@ func otherAgentAtSlotWS(ws []wsToken, pos int, directory []DirectoryEntry, resol
 }
 
 // validateGrammarBody checks the single-sentence and unquoted-second-send-verb
-// invariants on the extracted body span.
-func validateGrammarBody(bodyRaw string, projectMatched bool, resolved ResolvedTarget, directory []DirectoryEntry) (parsedGrammar, grammarFail) {
-	bodyRaw = strings.TrimSpace(bodyRaw)
-	if bodyRaw == "" {
+// invariants on raw[start:end] and returns exact byte offsets into raw.
+func validateGrammarBody(raw string, start, end int, projectMatched bool, resolved ResolvedTarget, directory []DirectoryEntry) (parsedGrammar, grammarFail) {
+	start, end = trimOuterSpaceOffsets(raw, start, end)
+	if start >= end {
 		return parsedGrammar{}, grammarFailEmptyBody
 	}
 
-	// Check for a single matched outer QuotedBody: "..." or '...' with no
-	// unescaped interior closing quote. Interior quotes (e.g. `the sign says
+	// Check for a single matched outer QuotedBody ("...", '...', “...”, ‘...’)
+	// with no interior closing quote. Interior quotes (e.g. `the sign says
 	// "stop"`) are left completely intact.
-	if unwrapped, ok := unwrapMatchedOuterQuotes(bodyRaw); ok {
+	if qs, qe, ok := unwrapMatchedOuterQuotesOffsets(raw, start, end); ok {
+		qs, qe = trimOuterSpaceOffsets(raw, qs, qe)
+		if qs >= qe {
+			return parsedGrammar{}, grammarFailEmptyBody
+		}
 		return parsedGrammar{
-			body:           unwrapped,
+			body:           raw[qs:qe],
+			bodyStart:      qs,
+			bodyEnd:        qe,
 			projectMatched: projectMatched,
 			isQuotedBody:   true,
 		}, grammarOK
 	}
+
+	// Trim a single trailing '.' or '!' from the exact slice (never '?').
+	if end > start && (raw[end-1] == '.' || raw[end-1] == '!') {
+		// Keep trailing '.' when it closes "a.m." or "p.m.".
+		low := strings.ToLower(raw[start:end])
+		if !strings.HasSuffix(low, "a.m.") && !strings.HasSuffix(low, "p.m.") {
+			end--
+			start, end = trimOuterSpaceOffsets(raw, start, end)
+		}
+	}
+	if start >= end {
+		return parsedGrammar{}, grammarFailEmptyBody
+	}
+
+	bodyRaw := raw[start:end]
 
 	// Unquoted body: reject any '?' outside quotes or second sentence (';' or internal '.', '!').
 	if strings.Contains(bodyRaw, "?") || hasInternalSentenceBreak(bodyRaw) {
@@ -523,35 +545,65 @@ func validateGrammarBody(bodyRaw string, projectMatched bool, resolved ResolvedT
 
 	return parsedGrammar{
 		body:                bodyRaw,
+		bodyStart:           start,
+		bodyEnd:             end,
 		projectMatched:      projectMatched,
 		isQuotedBody:        false,
 		hasEmbeddedSendVerb: hasEmbedded,
 	}, grammarOK
 }
 
-func unwrapMatchedOuterQuotes(s string) (string, bool) {
-	if len(s) < 2 {
-		return s, false
+func trimOuterSpaceOffsets(s string, start, end int) (int, int) {
+	for start < end {
+		r, sz := utf8.DecodeRuneInString(s[start:end])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		start += sz
 	}
-	q := s[0]
-	if (q != '"' && q != '\'') || s[len(s)-1] != q {
-		return s, false
+	for end > start {
+		r, sz := utf8.DecodeLastRuneInString(s[start:end])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		end -= sz
 	}
-	inner := s[1 : len(s)-1]
+	return start, end
+}
+
+func unwrapMatchedOuterQuotesOffsets(s string, start, end int) (int, int, bool) {
+	if end-start < 2 {
+		return start, end, false
+	}
+	first, firstSz := utf8.DecodeRuneInString(s[start:end])
+	last, lastSz := utf8.DecodeLastRuneInString(s[start:end])
+	var wantClose rune
+	switch first {
+	case '"':
+		wantClose = '"'
+	case '\'':
+		wantClose = '\''
+	case '“':
+		wantClose = '”'
+	case '‘':
+		wantClose = '’'
+	default:
+		return start, end, false
+	}
+	if last != wantClose || start+firstSz >= end-lastSz {
+		return start, end, false
+	}
+	inner := s[start+firstSz : end-lastSz]
 	rs := []rune(inner)
 	for i, r := range rs {
-		if r == rune(q) {
-			if q == '\'' && betweenLetters(rs, i) {
+		if r == wantClose || r == first {
+			if (first == '\'' || first == '‘') && betweenLetters(rs, i) {
 				continue // contraction apostrophe inside single-quoted body
 			}
-			return s, false
+			return start, end, false
 		}
 	}
-	trimmed := strings.TrimSpace(inner)
-	if trimmed == "" {
-		return s, false
-	}
-	return trimmed, true
+	return start + firstSz, end - lastSz, true
 }
 
 func hasInternalSentenceBreak(s string) bool {

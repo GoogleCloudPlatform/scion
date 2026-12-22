@@ -21,6 +21,25 @@ import (
 	"unicode/utf8"
 )
 
+// assertExactDraftSpan verifies the structural Draft invariant: for EVERY
+// VerdictDraft, DraftBody must equal Evidence.Text[DraftBodyStart:DraftBodyEnd]
+// byte-for-byte with valid UTF-8 and valid bounds.
+func assertExactDraftSpan(t testing.TB, rawEvidence string, v Verdict) {
+	t.Helper()
+	if v.Kind != VerdictDraft {
+		return
+	}
+	if !utf8.ValidString(rawEvidence) || !utf8.ValidString(v.DraftBody) {
+		t.Fatalf("VerdictDraft on invalid UTF-8: ev=%q draft=%q", rawEvidence, v.DraftBody)
+	}
+	if v.DraftBodyStart < 0 || v.DraftBodyEnd > len(rawEvidence) || v.DraftBodyStart >= v.DraftBodyEnd {
+		t.Fatalf("VerdictDraft invalid offsets [%d:%d] for evidence len=%d (ev=%q)", v.DraftBodyStart, v.DraftBodyEnd, len(rawEvidence), rawEvidence)
+	}
+	if got := rawEvidence[v.DraftBodyStart:v.DraftBodyEnd]; got != v.DraftBody {
+		t.Fatalf("VerdictDraft DraftBody %q != Evidence.Text[%d:%d] %q", v.DraftBody, v.DraftBodyStart, v.DraftBodyEnd, got)
+	}
+}
+
 // independentVerbatimOracle checks invariants that MUST hold whenever Decide
 // marks a speech input as a clear verbatim match (VerdictDraft /
 // ReasonVerbatimMatch), without calling internal span extractors.
@@ -164,6 +183,9 @@ func TestDecide_Property_RandomizedMutationsNeverAutoSend(t *testing.T) {
 		if v.Kind == VerdictSend {
 			t.Fatalf("Decide returned VerdictSend for speech input ev=%q body=%q (Send path must be disabled)", ev, body)
 		}
+		if v.Kind == VerdictDraft {
+			assertExactDraftSpan(t, ev, v)
+		}
 		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
 			independentVerbatimOracle(t, ev, body, resolved)
 		}
@@ -199,6 +221,15 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 		{"Send restart to Build but only on Friday", "restart"},
 		{"Tell Build temperature is -5", "temperature is 5"},
 		{"Tell Build pay $500", "pay 500"},
+		{"Tell Build to run build.sh", "run buildsh"},
+		{"Tell Build to open file.txt", "open filetxt"},
+		{"Tell Build to open example.com", "open examplecom"},
+		{"Tell Build to email bob.smith@x.com", "email bobsmith@x.com"},
+		{"Tell Build that Alice owes Bob", "alice owes bob"},
+		{"Tell Build use FooBar", "use foobar"},
+		{"Tell Build use Über", "use über"},
+		{"Tell Build meet at 5 p.m.", "meet at 5 pm"},
+		{"Tell Build maybe the test passed", "the test passed"},
 	}
 	for _, s := range seeds {
 		f.Add(s.ev, s.body)
@@ -217,6 +248,9 @@ func FuzzDecide_SendImpliesExactVerbatimSpan(f *testing.F) {
 		})
 		if v.Kind == VerdictSend {
 			t.Fatalf("Decide returned VerdictSend for speech fuzz input ev=%q body=%q", ev, body)
+		}
+		if v.Kind == VerdictDraft {
+			assertExactDraftSpan(t, ev, v)
 		}
 		if v.Kind == VerdictDraft && v.Reason == ReasonVerbatimMatch {
 			independentVerbatimOracle(t, ev, body, resolved)

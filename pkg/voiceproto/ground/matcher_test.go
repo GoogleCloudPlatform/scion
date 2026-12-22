@@ -15,6 +15,7 @@
 package ground
 
 import (
+	"strings"
 	"sync"
 	"testing"
 )
@@ -888,11 +889,157 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonCanceledEvidence,
 		},
 
+		// --- R1/R2: Dotted identifiers/URLs/emails/possessives and non-initial case ---
+		{
+			name: "dotted_filename_build_sh_never_drafts_buildsh",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to run build.sh"),
+				Call:      ProposedCall{TargetHint: "build", Body: "run buildsh"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "dotted_filename_file_txt_never_drafts_filetxt",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to open file.txt"),
+				Call:      ProposedCall{TargetHint: "build", Body: "open filetxt"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "dotted_domain_example_com_never_drafts_examplecom",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to open example.com"),
+				Call:      ProposedCall{TargetHint: "build", Body: "open examplecom"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "dotted_email_bob_smith_never_drafts_bobsmith",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build to email bob.smith@x.com"),
+				Call:      ProposedCall{TargetHint: "build", Body: "email bobsmith@x.com"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "possessive_apostrophe_joes_never_drafts_without_apostrophe",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build Joe's here"),
+				Call:      ProposedCall{TargetHint: "build", Body: "Joes here"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "dotted_version_v2_1a_never_drafts_v21a",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build deploy v2.1a"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy v21a"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "proper_names_case_alice_owes_bob_never_drafts_lowercase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build that Alice owes Bob"),
+				Call:      ProposedCall{TargetHint: "build", Body: "alice owes bob"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "non_initial_name_case_alice_never_drafts_lowercase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build check Alice"),
+				Call:      ProposedCall{TargetHint: "build", Body: "check alice"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "camel_case_foobar_never_drafts_lowercase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build use FooBar"),
+				Call:      ProposedCall{TargetHint: "build", Body: "use foobar"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "unicode_case_non_initial_never_drafts_lowercase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build use Über"),
+				Call:      ProposedCall{TargetHint: "build", Body: "use über"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "acronym_api_never_drafts_lowercase",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build check API status"),
+				Call:      ProposedCall{TargetHint: "build", Body: "check api status"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+
 		// --- Wording uncertainty, self-correction, and substring-only match -> Draft (never Send) ---
 		{
-			name: "self_correction_matching_corrected_body_draft",
+			name: "self_correction_incomplete_fragment_cannot_synthesize_draft",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the test passed, no wait, failed"),
+				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "self_correction_complete_post_correction_span_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the test passed, no wait, the test failed"),
 				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
 				Resolved:  resolvedBuildAtlas(MatchExact),
 				Directory: dir,
@@ -2081,6 +2228,21 @@ func TestDecide_Corpus(t *testing.T) {
 			got := Decide(tc.in)
 			if tc.in.Origin == OriginSpeech && got.Kind == VerdictSend {
 				t.Fatalf("Decide() returned VerdictSend for OriginSpeech (Send path must be disabled): %+v", got)
+			}
+			if got.Kind == VerdictDraft && tc.in.Origin == OriginSpeech {
+				if tc.in.Evidence == nil {
+					t.Fatalf("VerdictDraft returned with nil Evidence")
+				}
+				evText := tc.in.Evidence.Text
+				if got.DraftBodyStart < 0 || got.DraftBodyEnd > len(evText) || got.DraftBodyStart >= got.DraftBodyEnd {
+					t.Fatalf("VerdictDraft invalid offsets [%d:%d] for len=%d", got.DraftBodyStart, got.DraftBodyEnd, len(evText))
+				}
+				if slice := evText[got.DraftBodyStart:got.DraftBodyEnd]; slice != got.DraftBody {
+					t.Fatalf("VerdictDraft DraftBody %q != Evidence.Text[%d:%d] %q", got.DraftBody, got.DraftBodyStart, got.DraftBodyEnd, slice)
+				}
+				if len(got.DraftBody) >= 4 && strings.Contains(got.String(), got.DraftBody) {
+					t.Fatalf("Verdict.String() leaked DraftBody: %q", got.String())
+				}
 			}
 			if got.Kind != tc.wantKind {
 				t.Errorf("Decide().Kind = %q (reason=%q), want %q (reason=%q)", got.Kind, got.Reason, tc.wantKind, tc.wantReason)
