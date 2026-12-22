@@ -22,12 +22,14 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -74,11 +76,15 @@ func (h *Handler) CloseAndEvictAll(wsCode int, errCode, errMsg string) int {
 	return h.registry.CloseAndEvictAll(wsCode, errCode, errMsg)
 }
 
-func (h *Handler) effectiveProvider() (ProviderMode, GeminiProviderConfig) {
+func (h *Handler) effectiveProvider() ProviderSelectionConfig {
 	if h.cfg.ProviderConfig != nil {
 		return h.cfg.ProviderConfig()
 	}
-	return h.cfg.ProviderMode, h.cfg.Gemini
+	return ProviderSelectionConfig{
+		Mode:   h.cfg.ProviderMode,
+		Gemini: h.cfg.Gemini,
+		OpenAI: h.cfg.OpenAI,
+	}
 }
 
 func (h *Handler) logger() *slog.Logger {
@@ -174,17 +180,18 @@ func (h *Handler) buildSession(
 		}, nil
 	}
 
-	providerMode, geminiCfg := h.effectiveProvider()
-	switch providerMode {
+	sel := h.effectiveProvider()
+	switch sel.Mode {
 	case ProviderModeSimulator:
 		sess := NewDefaultSimSession(sessionID, sessCfg)
 		return sess, sess.Close, nil
 
 	case ProviderModeGemini:
+		geminiCfg := sel.Gemini
 		if geminiCfg.CredentialLookup == nil {
 			return nil, nil, ErrProviderNotConfigured
 		}
-		if secret, err := geminiCfg.CredentialLookup(ctx); err != nil || secret == "" {
+		if secret, err := geminiCfg.CredentialLookup(ctx); err != nil || strings.TrimSpace(secret) == "" {
 			return nil, nil, ErrProviderNotConfigured
 		}
 		dir, err := h.deps.ListAuthorizedDirectory(ctx, snap)
@@ -193,7 +200,7 @@ func (h *Handler) buildSession(
 		}
 		voiceName := geminiCfg.VoiceName
 		if h.cfg.ResolveEffectiveVoice != nil {
-			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, providerMode, geminiCfg.Model)
+			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, sel.Mode, geminiCfg.Model)
 			voiceName = res.EffectiveVoice
 		}
 		adapter, err := gemini.NewAdapter(gemini.Config{
@@ -231,14 +238,68 @@ func (h *Handler) buildSession(
 		}
 		return sess, onClose, nil
 
+	case ProviderModeOpenAI:
+		openaiCfg := sel.OpenAI
+		if openaiCfg.CredentialLookup == nil {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		if !openaiCfg.AllowInsecureLoopbackWS && !openai.IsCanonicalEndpointURL(openaiCfg.EndpointURL) {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		if secret, err := openaiCfg.CredentialLookup(ctx); err != nil || strings.TrimSpace(secret) == "" {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		dir, err := h.deps.ListAuthorizedDirectory(ctx, snap)
+		if err != nil {
+			return nil, nil, err
+		}
+		voiceName := openaiCfg.VoiceName
+		if h.cfg.ResolveEffectiveVoice != nil {
+			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, sel.Mode, openaiCfg.Model)
+			voiceName = res.EffectiveVoice
+		}
+		adapter, err := openai.NewAdapter(openai.Config{
+			EndpointURL:      openaiCfg.EndpointURL,
+			Model:            openaiCfg.Model,
+			VoiceName:        voiceName,
+			CredentialLookup: openaiCfg.CredentialLookup,
+			Directory:        dir,
+			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
+			TurnTimeout:      openaiCfg.TurnTimeout,
+		})
+		if err != nil {
+			return nil, nil, ErrProviderNotConfigured
+		}
+		prov := &rateLimitedProvider{
+			inner:    adapter,
+			registry: h.registry,
+			userID:   snap.UserID,
+		}
+		getSnap := func() AuthSnapshot {
+			if snapBox != nil {
+				return snapBox.Get()
+			}
+			return snap
+		}
+		disp := &delegateDispatcher{
+			deps:     h.deps,
+			snapshot: getSnap,
+		}
+		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		onClose := func() {
+			sess.Close()
+			_ = adapter.Close()
+		}
+		return sess, onClose, nil
+
 	default:
 		return nil, nil, ErrProviderNotConfigured
 	}
 }
 
 func (h *Handler) isSimulatorMode() bool {
-	providerMode, _ := h.effectiveProvider()
-	return providerMode == ProviderModeSimulator || (providerMode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
+	sel := h.effectiveProvider()
+	return sel.Mode == ProviderModeSimulator || (sel.Mode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
 }
 
 func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot) {

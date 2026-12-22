@@ -24,6 +24,19 @@ import (
 
 var errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
 
+// localSpeechTaker is an optional internal interface implemented by provider
+// adapters that can atomically consume local-only speech outcomes (cues,
+// cached receipt audio, local missing-audio failures, and stale/evicted
+// receipt guards) without making an upstream network call.
+type localSpeechTaker interface {
+	TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error)
+}
+
+var (
+	_ voiceproto.Provider             = (*rateLimitedProvider)(nil)
+	_ voiceproto.LocalSpeechDiscarder = (*rateLimitedProvider)(nil)
+)
+
 // rateLimitedProvider wraps a per-session voiceproto.Provider with per-user
 // turn rate limiting and a Hub-wide concurrent provider-turn semaphore.
 type rateLimitedProvider struct {
@@ -63,8 +76,14 @@ func (p *rateLimitedProvider) RespondToReceipt(ctx context.Context, providerTool
 }
 
 func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
-	// Local non-verbal cues do not incur upstream provider calls.
-	if isLocalCueRef(refID, text) {
+	if taker, ok := p.inner.(localSpeechTaker); ok {
+		frames, handled, err := taker.TryTakeLocalSpeech(ctx, refID, text, format)
+		if handled {
+			return frames, err
+		}
+	} else if isLocalCueRef(refID, text) {
+		// Local non-verbal cues do not incur upstream provider calls for
+		// providers that do not implement localSpeechTaker.
 		return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 	}
 	release, err := p.acquireTurn(ctx)
@@ -73,6 +92,15 @@ func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string
 	}
 	defer release()
 	return p.inner.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+}
+
+// DiscardLocalSpeech forwards Session's skipped-receipt invalidation to the
+// underlying provider adapter so unused cached receipt audio is zeroed and
+// marked consumed through the rate-limiter wrapper.
+func (p *rateLimitedProvider) DiscardLocalSpeech(refID string) {
+	if d, ok := p.inner.(voiceproto.LocalSpeechDiscarder); ok {
+		d.DiscardLocalSpeech(refID)
+	}
 }
 
 func isLocalCueRef(refID, text string) bool {

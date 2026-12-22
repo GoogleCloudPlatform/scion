@@ -43,6 +43,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 // --- Offline loopback mock Gemini Live server (zero external network/credentials) ---
@@ -1126,4 +1127,259 @@ func TestIntegration_ReconnectRefreshesDispatcherAuthSnapshot(t *testing.T) {
 	require.Len(t, hub.dispatchSnaps, 2)
 	assert.Equal(t, int64(1), hub.dispatchSnaps[0].SessionGeneration)
 	assert.Equal(t, int64(2), hub.dispatchSnaps[1].SessionGeneration)
+}
+
+func seedIntEntityWithDisplayName(t *testing.T, st store.Store, userID, projSlug, agentSlug, displayName string) (*store.User, *store.Project, *store.Agent) {
+	t.Helper()
+	ctx := context.Background()
+	u := &store.User{ID: userID, Email: userID + "@example.com", DisplayName: userID, Status: store.UserStatusActive, Role: "member"}
+	_ = st.CreateUser(ctx, u)
+	p := &store.Project{ID: uuid.NewString(), Name: projSlug, Slug: projSlug}
+	require.NoError(t, st.CreateProject(ctx, p))
+	ag := &store.Agent{ID: uuid.NewString(), Slug: agentSlug, Name: displayName, ProjectID: p.ID, MessageMode: store.MessageModeDirect}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+	return u, p, ag
+}
+
+// TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply exercises
+// BOTH ProviderModeGemini and ProviderModeOpenAI through Handler.buildSession
+// against local fake WebSocket upstreams and real ResolveAuthorizedTarget:
+//   - OpenAI proposing display name "Reporter" + project "Beta" resolves to
+//     reporter-beta and speaks "Okay, I sent that to Reporter in Beta." without
+//     false invariant suppression.
+//   - Gemini proposing synthetic slug "reporter-beta" + project "beta" resolves
+//     identically to reporter-beta.
+//   - Omitted project hint ("Reporter") resolves to ToolOutcomeAmbiguous with
+//     both candidates and zero dispatches.
+//   - Denied target and discarded turns produce zero dispatches.
+//   - OpenAI delayed reply uses isolated tool-free synthesis (0 tools declared).
+func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing.T) {
+	ctx := context.Background()
+	mockGemini := newMockGeminiServer(t)
+	mockOpenAI := newMockOpenAIServer(t)
+	hub := newIntegratedHubDeps(t)
+
+	aliceID := uuid.NewString()
+	_, projAlpha, agRepAlpha := seedIntEntityWithDisplayName(t, hub.st, aliceID, "alpha", "reporter-alpha", "Reporter")
+	_, projBeta, agRepBeta := seedIntEntityWithDisplayName(t, hub.st, aliceID, "beta", "reporter-beta", "Reporter")
+	_, _, agSecret := seedIntEntity(t, hub.st, uuid.NewString(), "secret", "secret-agent")
+
+	hub.setAllowed(aliceID, agRepAlpha.ID, true)
+	hub.setAllowed(aliceID, agRepBeta.ID, true)
+	// agSecret is deliberately NOT allowed for alice.
+
+	delAlice, err := hub.st.GetOrCreatePersonalDelegate(ctx, aliceID)
+	require.NoError(t, err)
+
+	pcmBeta := []byte{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x01, 0x02}
+	pcmAmbig := []byte{0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x03, 0x04}
+	pcmDenied := []byte{0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x05, 0x06}
+	pcmDiscard := []byte{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x07, 0x08}
+
+	// OpenAI proposes DisplayName "Reporter" + project "Beta" and speaks display-name confirmation.
+	mockOpenAI.registerPCMRoute(pcmBeta, mockOpenAIRoute{targetHint: "Reporter", projectHint: "Beta", body: "is the report ready"})
+	mockOpenAI.registerPCMRoute(pcmAmbig, mockOpenAIRoute{targetHint: "Reporter", projectHint: "", body: "is the report ready"})
+	mockOpenAI.registerPCMRoute(pcmDenied, mockOpenAIRoute{targetHint: agSecret.Slug, projectHint: "secret", body: "probe secret"})
+	mockOpenAI.receiptTextOverride = func(resp map[string]any) string {
+		if outcome, _ := resp["outcome"].(string); outcome == string(voiceproto.ToolOutcomeAccepted) {
+			return "Okay, I sent that to Reporter in Beta."
+		}
+		return ""
+	}
+
+	// Gemini proposes synthetic slug "reporter-beta" + project "beta".
+	mockGemini.registerPCMRoute(pcmBeta, mockRoute{targetHint: "reporter-beta", projectHint: "beta", body: "is the report ready"})
+
+	// 1. OpenAI session via Handler.buildSession + ProviderConfig.
+	oaCfg := DefaultConfig()
+	oaCfg.MaxProviderTurnsPerMinute = 120
+	oaCfg.MaxProviderTurnsBurst = 30
+	oaCfg.ProviderConfig = func() ProviderSelectionConfig {
+		return ProviderSelectionConfig{
+			Mode: ProviderModeOpenAI,
+			OpenAI: OpenAIProviderConfig{
+				EndpointURL:             mockOpenAI.wsURL(),
+				Model:                   openai.DefaultModel,
+				CredentialLookup:        openai.StaticCredentialLookup("offline-openai-key"),
+				AllowInsecureLoopbackWS: true,
+			},
+		}
+	}
+	oaHandler := NewHandler(hub, oaCfg)
+	oaSrv := httptest.NewServer(oaHandler)
+	defer oaSrv.Close()
+
+	oaConn, oaReady := dialVoiceWS(t, oaSrv.URL, aliceID)
+	defer func() { _ = oaConn.Close() }()
+
+	// Discarded turn -> 0 planning calls, 0 dispatches.
+	sendPCMUtterance(t, oaConn, oaReady.Epoch, "u_oa_disc", 1, pcmDiscard, voiceproto.InputDispositionDiscard)
+	time.Sleep(50 * time.Millisecond)
+	oaPlans, _, _ := mockOpenAI.counts()
+	assert.Equal(t, 0, oaPlans, "discarded turn must produce 0 OpenAI planning calls")
+	hub.mu.Lock()
+	assert.Empty(t, hub.dispatched)
+	hub.mu.Unlock()
+
+	// Display-name + project-hint turn -> resolves to reporter-beta in beta.
+	sendPCMUtterance(t, oaConn, oaReady.Epoch, "u_oa_beta", 2, pcmBeta, voiceproto.InputDispositionCommit)
+	pbEndOA, msgsOA, framesOA := readUntilGeneratedPlaybackEnd(t, oaConn, 3*time.Second)
+	assert.Equal(t, voiceproto.PlaybackEndGenerated, pbEndOA.Reason)
+	assert.Greater(t, framesOA, 0)
+	var trOA voiceproto.ToolResultMessage
+	var capOA string
+	for _, m := range msgsOA {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trOA = tr
+		}
+		if cu, ok := m.(voiceproto.CaptionUpdateMessage); ok && cu.Text != "" {
+			capOA = cu.Text
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, trOA.Outcome)
+	assert.Equal(t, "reporter-beta", trOA.Recipient)
+	assert.Equal(t, "beta", trOA.Project)
+	assert.NotEmpty(t, trOA.MessageID)
+	assert.Equal(t, "Okay, I sent that to Reporter in Beta.", capOA)
+
+	// Ambiguous same-name "Reporter" without project -> ToolOutcomeAmbiguous, 0 dispatches.
+	hub.mu.Lock()
+	dispatchedAfterOA := len(hub.dispatched)
+	hub.mu.Unlock()
+	require.Equal(t, 1, dispatchedAfterOA)
+
+	sendPCMUtterance(t, oaConn, oaReady.Epoch, "u_oa_ambig", 3, pcmAmbig, voiceproto.InputDispositionCommit)
+	_, msgsOAAmbig, _ := readUntilGeneratedPlaybackEnd(t, oaConn, 3*time.Second)
+	var trOAAmbig voiceproto.ToolResultMessage
+	for _, m := range msgsOAAmbig {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trOAAmbig = tr
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeAmbiguous, trOAAmbig.Outcome)
+	assert.Len(t, trOAAmbig.Candidates, 2)
+
+	// Denied target -> ToolOutcomeDenied, 0 dispatches.
+	sendPCMUtterance(t, oaConn, oaReady.Epoch, "u_oa_denied", 4, pcmDenied, voiceproto.InputDispositionCommit)
+	pbEndDenied, msgsOADenied, _ := readUntilGeneratedPlaybackEnd(t, oaConn, 3*time.Second)
+	var trOADenied voiceproto.ToolResultMessage
+	var pbStartDenied voiceproto.PlaybackStartMessage
+	for _, m := range msgsOADenied {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trOADenied = tr
+		}
+		if ps, ok := m.(voiceproto.PlaybackStartMessage); ok {
+			pbStartDenied = ps
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeDenied, trOADenied.Outcome)
+	assert.Empty(t, trOADenied.MessageID)
+
+	// Acknowledge prior receipt playback so Session clears activePlayback before the delayed reply arrives.
+	if pbStartDenied.PlaybackID != "" {
+		ackRaw, ackErr := voiceproto.MarshalMessage(voiceproto.PlaybackAckMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+			Epoch: oaReady.Epoch, PlaybackID: pbStartDenied.PlaybackID, Generation: pbStartDenied.Generation,
+			Seq: pbEndDenied.LastSentSeq, Status: voiceproto.PlaybackAckCompleted,
+		})
+		require.NoError(t, ackErr)
+		require.NoError(t, oaConn.WriteMessage(websocket.TextMessage, ackRaw))
+	}
+
+	hub.mu.Lock()
+	assert.Equal(t, dispatchedAfterOA, len(hub.dispatched), "ambiguous and denied turns must produce zero dispatches")
+	hub.mu.Unlock()
+
+	// Delayed reply on OpenAI session uses isolated tool-free WS (0 tools declared).
+	convID := uuid.NewString()
+	replyMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projBeta.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + agRepBeta.Slug,
+		SenderID:       agRepBeta.ID,
+		Recipient:      "delegate:" + delAlice.ID,
+		RecipientID:    delAlice.ID,
+		Msg:            "The beta report is ready.",
+		Type:           messages.TypeInstruction,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	_, err = hub.delegateH.DeliverReply(ctx, hubdelegate.DeliverReplyInput{
+		DelegateID:     delAlice.ID,
+		ConversationID: convID,
+		Message:        replyMsg,
+		SenderAgent:    agRepBeta,
+	})
+	require.NoError(t, err)
+
+	var sawOACard bool
+	var oaReplyFrames int
+	var oaReplyStart voiceproto.PlaybackStartMessage
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_ = oaConn.SetReadDeadline(deadline)
+		mt, data, rErr := oaConn.ReadMessage()
+		require.NoError(t, rErr)
+		if mt == websocket.BinaryMessage {
+			oaReplyFrames++
+			continue
+		}
+		m, uErr := voiceproto.UnmarshalMessage(data)
+		require.NoError(t, uErr)
+		if c, ok := m.(voiceproto.ReplyCardMessage); ok && c.MessageID == replyMsg.ID {
+			sawOACard = true
+		}
+		if ps, ok := m.(voiceproto.PlaybackStartMessage); ok && ps.Kind == voiceproto.PlaybackKindReply {
+			oaReplyStart = ps
+		}
+		if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && oaReplyStart.PlaybackID != "" && pe.PlaybackID == oaReplyStart.PlaybackID {
+			assert.Equal(t, voiceproto.PlaybackEndGenerated, pe.Reason)
+			break
+		}
+	}
+	assert.True(t, sawOACard, "expected reply.card for OpenAI delayed reply")
+	assert.Greater(t, oaReplyFrames, 0)
+	mockOpenAI.mu.Lock()
+	require.NotEmpty(t, mockOpenAI.synthesisToolsSeen)
+	for _, n := range mockOpenAI.synthesisToolsSeen {
+		assert.Equal(t, 0, n, "isolated OpenAI delayed-reply synthesis must declare zero tools")
+	}
+	mockOpenAI.mu.Unlock()
+	_ = oaConn.Close()
+
+	// 2. Gemini session via Handler.buildSession + ProviderConfig resolves the exact same target.
+	gemCfg := DefaultConfig()
+	gemCfg.MaxProviderTurnsPerMinute = 120
+	gemCfg.MaxProviderTurnsBurst = 30
+	gemCfg.ProviderConfig = func() ProviderSelectionConfig {
+		return ProviderSelectionConfig{
+			Mode: ProviderModeGemini,
+			Gemini: GeminiProviderConfig{
+				EndpointURL:             mockGemini.wsURL(),
+				CredentialLookup:        gemini.StaticCredentialLookup("offline-gemini-key"),
+				AllowInsecureLoopbackWS: true,
+			},
+		}
+	}
+	gemHandler := NewHandler(hub, gemCfg)
+	gemSrv := httptest.NewServer(gemHandler)
+	defer gemSrv.Close()
+
+	gemConn, gemReady := dialVoiceWS(t, gemSrv.URL, aliceID)
+	defer func() { _ = gemConn.Close() }()
+
+	sendPCMUtterance(t, gemConn, gemReady.Epoch, "u_gem_beta", 1, pcmBeta, voiceproto.InputDispositionCommit)
+	pbEndGem, msgsGem, framesGem := readUntilGeneratedPlaybackEnd(t, gemConn, 3*time.Second)
+	assert.Equal(t, voiceproto.PlaybackEndGenerated, pbEndGem.Reason)
+	assert.Greater(t, framesGem, 0)
+	var trGem voiceproto.ToolResultMessage
+	for _, m := range msgsGem {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trGem = tr
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, trGem.Outcome)
+	assert.Equal(t, trOA.Recipient, trGem.Recipient, "Gemini and OpenAI must resolve to the exact same recipient")
+	assert.Equal(t, trOA.Project, trGem.Project, "Gemini and OpenAI must resolve to the exact same project")
+	_ = projAlpha
 }

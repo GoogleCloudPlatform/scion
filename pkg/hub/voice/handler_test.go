@@ -31,6 +31,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/gorilla/websocket"
 )
 
@@ -1793,5 +1795,129 @@ func TestVoiceWS_UnmatchedInputEnd_CommitAndDiscard(t *testing.T) {
 		if strings.Contains(logs, secretAudio) || strings.Contains(logs, "u_mismatched_discard") || strings.Contains(logs, "u_active_2") {
 			t.Fatalf("log leaked sensitive payload or utterance ID: %s", logs)
 		}
+	})
+}
+
+func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testing.T) {
+	ctx := context.Background()
+	snap := AuthSnapshot{UserID: "user-alice"}
+	sessCfg := voiceproto.SessionConfig{SessionID: "vs_sel"}
+
+	t.Run("missing_credential_lookup_fails_closed_even_when_gemini_configured", func(t *testing.T) {
+		t.Setenv("GEMINI_API_KEY", "should-never-fallback-to-gemini")
+		deps := newFakeDeps()
+		cfg := DefaultConfig()
+		cfg.ProviderMode = ProviderModeOpenAI
+		// Populate Gemini config to prove OpenAI never silently falls back to Gemini.
+		cfg.Gemini = GeminiProviderConfig{
+			CredentialLookup: gemini.StaticCredentialLookup("gemini-key"),
+		}
+		cfg.OpenAI = OpenAIProviderConfig{
+			CredentialLookup: nil,
+		}
+		h := NewHandler(deps, cfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_1", sessCfg)
+		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
+			t.Fatalf("buildSession(nil OpenAI CredentialLookup) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
+		}
+	})
+
+	t.Run("empty_or_erroring_credential_fails_closed_zero_fallback", func(t *testing.T) {
+		deps := newFakeDeps()
+		cfg := DefaultConfig()
+		cfg.ProviderMode = ProviderModeOpenAI
+		cfg.Gemini = GeminiProviderConfig{
+			CredentialLookup: gemini.StaticCredentialLookup("gemini-key"),
+		}
+		cfg.OpenAI = OpenAIProviderConfig{
+			CredentialLookup: openai.StaticCredentialLookup("   "),
+		}
+		h := NewHandler(deps, cfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_2", sessCfg)
+		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
+			t.Fatalf("buildSession(empty OpenAI secret) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
+		}
+	})
+
+	t.Run("non_canonical_endpoint_rejected_when_loopback_disabled", func(t *testing.T) {
+		deps := newFakeDeps()
+		for _, badURL := range []string{
+			"wss://evil.example.com/v1/realtime",
+			"ws://127.0.0.1:8080/v1/realtime",
+			"wss://api.openai.com/v1/realtime?api_key=sk-leak",
+			"wss://user:pass@api.openai.com/v1/realtime",
+		} {
+			cfg := DefaultConfig()
+			cfg.ProviderMode = ProviderModeOpenAI
+			cfg.OpenAI = OpenAIProviderConfig{
+				EndpointURL:             badURL,
+				CredentialLookup:        openai.StaticCredentialLookup("offline-key"),
+				AllowInsecureLoopbackWS: false,
+			}
+			h := NewHandler(deps, cfg)
+			sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_bad", sessCfg)
+			if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
+				t.Fatalf("buildSession(badURL=%q) = (%v, %v), want (nil, ErrProviderNotConfigured)", badURL, sess, err)
+			}
+		}
+	})
+
+	t.Run("unknown_provider_mode_fails_closed", func(t *testing.T) {
+		deps := newFakeDeps()
+		cfg := DefaultConfig()
+		cfg.ProviderConfig = func() ProviderSelectionConfig {
+			return ProviderSelectionConfig{
+				Mode: ProviderMode("unknown-vendor"),
+				Gemini: GeminiProviderConfig{
+					CredentialLookup: gemini.StaticCredentialLookup("gemini-key"),
+				},
+				OpenAI: OpenAIProviderConfig{
+					CredentialLookup: openai.StaticCredentialLookup("openai-key"),
+				},
+			}
+		}
+		h := NewHandler(deps, cfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_unk", sessCfg)
+		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
+			t.Fatalf("buildSession(unknown mode) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
+		}
+	})
+
+	t.Run("dynamic_provider_selection_openai_resolves_voice_and_closes_adapter", func(t *testing.T) {
+		mock := newMockOpenAIServer(t)
+		mock.defaultRoute = &mockOpenAIRoute{
+			clarifyText: "Which project did you mean: alpha or beta?",
+		}
+		deps := newFakeDeps()
+
+		var resolvedProvider ProviderMode
+		var resolvedModel string
+		cfg := DefaultConfig()
+		cfg.ProviderConfig = func() ProviderSelectionConfig {
+			return ProviderSelectionConfig{
+				Mode: ProviderModeOpenAI,
+				OpenAI: OpenAIProviderConfig{
+					EndpointURL:             mock.wsURL(),
+					Model:                   "gpt-realtime-2.1",
+					CredentialLookup:        openai.StaticCredentialLookup("offline-key"),
+					AllowInsecureLoopbackWS: true,
+				},
+			}
+		}
+		cfg.ResolveEffectiveVoice = func(_ context.Context, _ string, provider ProviderMode, model string) EffectiveVoiceResolution {
+			resolvedProvider = provider
+			resolvedModel = model
+			return EffectiveVoiceResolution{EffectiveVoice: "coral"}
+		}
+
+		h := NewHandler(deps, cfg)
+		sess, onClose, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_oa_ok", sessCfg)
+		if err != nil || sess == nil || onClose == nil {
+			t.Fatalf("buildSession(OpenAI) = (%v, %v, %v), want valid session", sess, onClose != nil, err)
+		}
+		if resolvedProvider != ProviderModeOpenAI || resolvedModel != "gpt-realtime-2.1" {
+			t.Fatalf("ResolveEffectiveVoice got (%q, %q), want (%q, %q)", resolvedProvider, resolvedModel, ProviderModeOpenAI, "gpt-realtime-2.1")
+		}
+		onClose()
 	})
 }

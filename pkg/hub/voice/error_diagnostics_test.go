@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/gorilla/websocket"
 )
 
@@ -771,5 +772,90 @@ func TestLogProviderStageError_EnvelopeDiagnosticsAreClosedAndContentFree(t *tes
 		if strings.Contains(logs2.String(), k) {
 			t.Errorf("%s should be omitted:\n%s", k, logs2.String())
 		}
+	}
+}
+
+func TestClassifyProviderErrorCause_OpenAIErrorClassesAndSanitizedLogs(t *testing.T) {
+	const rawOpenAISecret = "sk-proj-openai-raw-secret-42"
+	const rawOpenAIBody = "OPENAI_RAW_PROVIDER_BODY_XYZ"
+
+	_, missingCredErr := openai.StaticCredentialLookup("")(context.Background())
+	_, invalidCfgErr := openai.NewAdapter(openai.Config{
+		EndpointURL:      "http://evil.example.com/v1/realtime",
+		CredentialLookup: openai.StaticCredentialLookup("test-key"),
+	})
+
+	cases := []struct {
+		name string
+		err  error
+		want ProviderErrorCause
+	}{
+		{name: "openai_missing_credentials", err: fmt.Errorf("%s: %w", rawOpenAISecret, missingCredErr), want: ProviderCauseAuthFailed},
+		{name: "openai_invalid_config", err: fmt.Errorf("%s: %w", rawOpenAIBody, invalidCfgErr), want: ProviderCauseProviderUnavailable},
+		{name: "openai_connect_failed", err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrConnectFailed), want: ProviderCauseProviderUnavailable},
+		{name: "openai_invariant_suppressed", err: fmt.Errorf("%s: %w", rawOpenAIBody, &voiceproto.ReceiptInvariantError{Reason: voiceproto.InvariantReasonRecipientMismatch}), want: ProviderCauseInvariantSuppressed},
+		{name: "openai_audio_missing", err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrReceiptAudioMissing), want: ProviderCauseAudioMissing},
+		{name: "openai_unexpected_tool_call", err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrUnexpectedToolCall), want: ProviderCauseUnexpectedToolCall},
+		{name: "openai_invalid_response", err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrInvalidProviderResponse), want: ProviderCauseInvalidResponse},
+		{name: "openai_provider_unavailable", err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrProviderUnavailable), want: ProviderCauseProviderUnavailable},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyProviderErrorCause(tc.err); got != tc.want {
+				t.Fatalf("classifyProviderErrorCause(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+
+	// Verify logProviderStageError records invariant_reason and OpenAI GA envelope
+	// kinds (input_committed, response_done, error) without leaking raw provider text.
+	logs := &syncLogBuffer{}
+	deps := newFakeDeps()
+	deps.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	h := &Handler{deps: deps}
+
+	h.logProviderStageError("vs_oa", "user_oa", 1, &voiceproto.ProviderStageError{
+		Stage:   voiceproto.ErrorStageSpeechSynthesis,
+		Handled: true,
+		Err:     fmt.Errorf("%s %s: %w", rawOpenAISecret, rawOpenAIBody, &voiceproto.ReceiptInvariantError{Reason: voiceproto.InvariantReasonProjectMismatch}),
+	})
+	h.logProviderStageError("vs_oa", "user_oa", 1, &voiceproto.ProviderStageError{
+		Stage: voiceproto.ErrorStagePlanning,
+		Err: &voiceproto.PlanPhaseError{
+			Phase:  voiceproto.PlanPhaseLaterRead,
+			Source: voiceproto.TimeoutSourceOpDeadline,
+			Envelope: &voiceproto.EnvelopeDiagnostics{
+				Count:                 2,
+				First:                 voiceproto.EnvelopeKindInputCommitted,
+				Last:                  voiceproto.EnvelopeKindError,
+				SawGenerationComplete: false,
+			},
+			Err: fmt.Errorf("%s: %w", rawOpenAIBody, voiceproto.ErrProviderUnavailable),
+		},
+	})
+
+	text := logs.String()
+	if strings.Contains(text, rawOpenAISecret) || strings.Contains(text, rawOpenAIBody) {
+		t.Fatalf("OpenAI diagnostics leaked raw provider text:\n%s", text)
+	}
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want 2:\n%s", len(lines), text)
+	}
+	var invRec, envRec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &invRec); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &envRec); err != nil {
+		t.Fatal(err)
+	}
+	if invRec["cause"] != string(ProviderCauseInvariantSuppressed) || invRec["invariant_reason"] != "project_mismatch" {
+		t.Fatalf("invariant log = %#v, want cause=invariant_suppressed invariant_reason=project_mismatch", invRec)
+	}
+	if envRec["cause"] != string(ProviderCauseProviderUnavailable) ||
+		envRec["first_envelope_kind"] != string(voiceproto.EnvelopeKindInputCommitted) ||
+		envRec["last_envelope_kind"] != string(voiceproto.EnvelopeKindError) {
+		t.Fatalf("envelope log = %#v, want cause=provider_unavailable first=input_committed last=error", envRec)
 	}
 }
