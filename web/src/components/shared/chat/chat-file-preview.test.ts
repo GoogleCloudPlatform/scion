@@ -34,7 +34,9 @@ vi.mock('../../../client/api.js', () => ({
   },
 }));
 
-await import('./chat-file-preview.js');
+const previewMod = await import('./chat-file-preview.js');
+const { ATTACHMENT_UNAVAILABLE_MESSAGE, FILE_UNAVAILABLE_MESSAGE, extractAttachmentFilename } =
+  previewMod;
 type ScionChatFilePreview = import('./chat-file-preview.js').ScionChatFilePreview;
 type PreviewTarget = import('./chat-file-preview.js').PreviewTarget;
 
@@ -427,20 +429,18 @@ describe('scion-chat-file-preview', () => {
     revokeSpy.mockRestore();
   });
 
-  it('shows a 403-specific message', async () => {
-    apiFetchMock.mockResolvedValue({ ok: false, status: 403, json: () => Promise.resolve({}) });
-    const el = await mount();
-    el.target = TEXT_ATTACHMENT;
-    await settle(el);
-    expect(dialog(el)?.textContent).toContain("don't have permission");
-  });
-
-  it('shows a 404-specific message', async () => {
-    apiFetchMock.mockResolvedValue({ ok: false, status: 404, json: () => Promise.resolve({}) });
-    const el = await mount();
-    el.target = TEXT_ATTACHMENT;
-    await settle(el);
-    expect(dialog(el)?.textContent).toContain('could not be found');
+  it('shows uniform unavailable message on 401, 403, and 404 without Retry or Download', async () => {
+    for (const status of [401, 403, 404]) {
+      apiFetchMock.mockResolvedValueOnce({ ok: false, status, json: () => Promise.resolve({}) });
+      const el = await mount();
+      el.target = TEXT_ATTACHMENT;
+      await settle(el);
+      expect(dialog(el)?.textContent).toContain(ATTACHMENT_UNAVAILABLE_MESSAGE);
+      const buttons = Array.from(dialog(el)?.querySelectorAll('sl-button') ?? []);
+      expect(buttons.some((b) => b.textContent?.includes('Retry'))).toBe(false);
+      expect(buttons.some((b) => b.textContent?.includes('Download'))).toBe(false);
+      el.remove();
+    }
   });
 
   it('shows a Retry action on error, which re-issues the request', async () => {
@@ -1882,5 +1882,181 @@ describe('scion-chat-file-preview gcs image/octet-stream/too-large classificatio
     );
     expect(sourceButton).toBeUndefined();
     expect(textSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('extractAttachmentFilename', () => {
+  const id = '11111111-2222-3333-4444-555555555555';
+
+  it('extracts quoted, unquoted, and RFC 5987 filename*= headers', () => {
+    expect(extractAttachmentFilename('inline; filename="report.md"', id)).toBe('report.md');
+    expect(extractAttachmentFilename('attachment; filename=notes.txt', id)).toBe('notes.txt');
+    expect(
+      extractAttachmentFilename("attachment; filename*=UTF-8''my%20file%20%E2%9C%93.png", id)
+    ).toBe('my file ✓.png');
+  });
+
+  it('hardens malformed percent-encoding, traversal paths, bidi/control chars, dot names, and long names', () => {
+    expect(extractAttachmentFilename("attachment; filename*=UTF-8''bad%ZZname.txt", id)).toBe(
+      'attachment-11111111'
+    );
+    expect(extractAttachmentFilename('attachment; filename="../../evil.txt"', id)).toBe('evil.txt');
+    expect(extractAttachmentFilename('attachment; filename="C:\\dir\\file.png"', id)).toBe(
+      'file.png'
+    );
+    expect(extractAttachmentFilename('attachment; filename="\u202egnp.exe"', id)).toBe('gnp.exe');
+    expect(extractAttachmentFilename('attachment; filename="a\x00b\x1fc.txt"', id)).toBe('abc.txt');
+    expect(extractAttachmentFilename('attachment; filename="."', id)).toBe('attachment-11111111');
+    expect(extractAttachmentFilename('attachment; filename=".."', id)).toBe('attachment-11111111');
+    expect(extractAttachmentFilename('attachment; filename=""', id)).toBe('attachment-11111111');
+    expect(extractAttachmentFilename(null, id)).toBe('attachment-11111111');
+    const longName = `${'a'.repeat(300)}.txt`;
+    expect(extractAttachmentFilename(`attachment; filename="${longName}"`, id).length).toBe(255);
+  });
+});
+
+describe('ID-only attachment preview and uniform unavailable handling', () => {
+  const ATT_ID = '11111111-2222-3333-4444-555555555555';
+  const ID_ONLY_TARGET: PreviewTarget = { kind: 'attachment', id: ATT_ID };
+  const PATH_TARGET: PreviewTarget = {
+    kind: 'path',
+    projectId: 'proj-1',
+    containerPath: '/workspace/notes.txt',
+    location: { kind: 'workspace', filePath: 'notes.txt' },
+    name: 'notes.txt',
+  };
+
+  function headerResponse(opts: {
+    contentType?: string;
+    contentDisposition?: string;
+    contentLength?: number;
+    body?: string;
+  }) {
+    const headers = new Headers();
+    if (opts.contentType) headers.set('content-type', opts.contentType);
+    if (opts.contentDisposition) headers.set('content-disposition', opts.contentDisposition);
+    if (opts.contentLength !== undefined) headers.set('content-length', String(opts.contentLength));
+    const textSpy = vi.fn(() => Promise.resolve(opts.body ?? ''));
+    const blobSpy = vi.fn(() => Promise.resolve(new Blob([opts.body ?? 'x'])));
+    return {
+      res: { ok: true, status: 200, headers, text: textSpy, blob: blobSpy },
+      textSpy,
+      blobSpy,
+    };
+  }
+
+  it('loads an ID-only markdown attachment via single GET ?stream=1 and resolves filename from headers', async () => {
+    const { res } = headerResponse({
+      contentType: 'text/markdown; charset=utf-8',
+      contentDisposition: 'inline; filename="design.md"',
+      contentLength: 12,
+      body: '# Hello doc',
+    });
+    apiFetchMock.mockResolvedValueOnce(res);
+
+    const el = await mount();
+    el.target = ID_ONLY_TARGET;
+    await settle(el);
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      `/api/v1/chat/attachments/${ATT_ID}?stream=1`,
+      expect.objectContaining({ authErrors: 'caller' })
+    );
+    expect(dialog(el)?.getAttribute('label')).toBe('design.md');
+    expect(dialog(el)?.querySelector('scion-markdown-preview')).not.toBeNull();
+  });
+
+  it('loads an ID-only image attachment and renders <img>', async () => {
+    const { res, blobSpy } = headerResponse({
+      contentType: 'image/png',
+      contentDisposition: 'inline; filename="shot.png"',
+      contentLength: 4,
+    });
+    apiFetchMock.mockResolvedValueOnce(res);
+
+    const el = await mount();
+    el.target = ID_ONLY_TARGET;
+    await settle(el);
+
+    expect(blobSpy).toHaveBeenCalledTimes(1);
+    const img = dialog(el)?.querySelector('img.file-preview-image');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('alt')).toBe('shot.png');
+  });
+
+  it('aborts without reading body for binary or oversized ID-only attachments', async () => {
+    for (const opts of [
+      {
+        contentType: 'application/pdf',
+        contentDisposition: 'attachment; filename="spec.pdf"',
+        contentLength: 100,
+      },
+      {
+        contentType: 'text/plain',
+        contentDisposition: 'inline; filename="huge.log"',
+        contentLength: TEXT_PREVIEW_MAX_BYTES + 1,
+      },
+    ]) {
+      const { res, textSpy } = headerResponse(opts);
+      let capturedSignal: AbortSignal | undefined;
+      apiFetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal as AbortSignal | undefined;
+        return Promise.resolve(res);
+      });
+
+      const el = await mount();
+      el.target = ID_ONLY_TARGET;
+      await settle(el);
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(textSpy).not.toHaveBeenCalled();
+      expect(dialog(el)?.textContent).toContain("can't be shown here");
+      el.remove();
+    }
+  });
+
+  it('maps 401/403/404 uniformly with authErrors: caller and suppresses Retry and Download for ID-only attachments and container paths', async () => {
+    for (const [target, expectedMsg] of [
+      [ID_ONLY_TARGET, ATTACHMENT_UNAVAILABLE_MESSAGE],
+      [PATH_TARGET, FILE_UNAVAILABLE_MESSAGE],
+    ] as const) {
+      for (const status of [401, 403, 404]) {
+        apiFetchMock.mockResolvedValueOnce({
+          ok: false,
+          status,
+          headers: new Headers(),
+          json: () => Promise.resolve({}),
+        });
+        const el = await mount();
+        el.target = target;
+        await settle(el);
+
+        expect(apiFetchMock).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ authErrors: 'caller' })
+        );
+        expect(dialog(el)?.textContent).toContain(expectedMsg);
+        const buttons = Array.from(dialog(el)?.querySelectorAll('sl-button') ?? []);
+        expect(buttons.some((b) => b.textContent?.includes('Retry'))).toBe(false);
+        expect(buttons.some((b) => b.textContent?.includes('Download'))).toBe(false);
+        el.remove();
+      }
+    }
+  });
+
+  it('shows Retry and suppresses Download on 500 error for ID-only attachments', async () => {
+    apiFetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      headers: new Headers(),
+      json: () => Promise.resolve({}),
+    });
+    const el = await mount();
+    el.target = ID_ONLY_TARGET;
+    await settle(el);
+
+    const buttons = Array.from(dialog(el)?.querySelectorAll('sl-button') ?? []);
+    expect(buttons.some((b) => b.textContent?.includes('Retry'))).toBe(true);
+    expect(buttons.some((b) => b.textContent?.includes('Download'))).toBe(false);
   });
 });

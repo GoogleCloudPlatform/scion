@@ -84,6 +84,7 @@ import type {
   StandaloneArtifactAppContext,
   StandaloneArtifactViewTarget,
 } from '../artifact-standalone-view.js';
+import type { ArtifactPreviewOpenDetail } from '../../../client/artifact-preview.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from '../untrusted-view-frame.js';
 import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.js';
 
@@ -91,9 +92,10 @@ import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.j
 export interface AttachmentPreviewTarget {
   kind: 'attachment';
   id: string;
-  name: string;
-  mime: string;
-  size: number;
+  /** Optional when opened from a bare scion://attachment/<id> reference; resolved from response headers. */
+  name?: string;
+  mime?: string;
+  size?: number;
 }
 
 /** A resolved container-path target, addressed by project + parsed location. */
@@ -147,6 +149,65 @@ export type PreviewTarget =
 export const ARTIFACT_UNAVAILABLE_MESSAGE =
   "This artifact doesn't exist or you don't have access to it.";
 
+/** Shown for an attachment the viewer cannot read, the same as for one that does not exist. */
+export const ATTACHMENT_UNAVAILABLE_MESSAGE =
+  "This attachment doesn't exist or you don't have access to it.";
+
+/** Shown for a container file the viewer cannot read, the same as for one that does not exist. */
+export const FILE_UNAVAILABLE_MESSAGE = "This file doesn't exist or you don't have access to it.";
+
+const MAX_ATTACHMENT_FILENAME_LEN = 255;
+
+/**
+ * Extracts and sanitizes a display/download filename from a `Content-Disposition`
+ * header (`filename*=` RFC 5987 UTF-8 or `filename=`), falling back to
+ * `attachment-<prefix>` on missing, malformed, traversal, or control-only input.
+ */
+export function extractAttachmentFilename(header: string | null, fallbackId: string): string {
+  const fallback = `attachment-${fallbackId.slice(0, 8)}`;
+  if (!header) return fallback;
+
+  let raw: string | null = null;
+
+  // Prefer RFC 5987 filename*=UTF-8''...
+  const starMatch = /filename\*\s*=\s*(?:[^';\s]*)'[^']*'([^;\s]+)/i.exec(header);
+  if (starMatch) {
+    const encoded = starMatch[1].replace(/^"|"$/g, '');
+    try {
+      raw = decodeURIComponent(encoded);
+    } catch {
+      raw = null;
+    }
+  }
+
+  // Fallback to filename="..." or filename=...
+  if (raw === null) {
+    const quotedMatch = /filename\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(header);
+    if (quotedMatch) {
+      raw = quotedMatch[1].replace(/\\(["\\])/g, '$1');
+    } else {
+      const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(header);
+      if (bareMatch) {
+        raw = bareMatch[1];
+      }
+    }
+  }
+
+  if (raw === null) return fallback;
+
+  // Take basename across both POSIX and Windows path separators, strip control
+  // and bidi/format characters, cap length, and reject empty / dot segments.
+  const base = raw.split(/[/\\]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .trim()
+    .slice(0, MAX_ATTACHMENT_FILENAME_LEN);
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  return cleaned;
+}
+
 /** Shown for an artifact whose entry file the dialog does not render. */
 const ARTIFACT_NOT_PREVIEWABLE_MESSAGE =
   "This artifact can't be shown here. Open it in the artifact viewer.";
@@ -163,6 +224,8 @@ interface ArtifactInfo {
   ownerKind: string;
   ownerRef: string;
   homeProject: string;
+  /** Home project ID when scopeKind === 'project' and not deleted; used for container-path links. */
+  homeProjectId: string;
   /**
    * Set for a Markdown entry. Artifact Markdown is rendered only through
    * the artifact viewer's sandboxed frame (`<scion-artifact-markdown-frame>`),
@@ -224,8 +287,12 @@ interface LoadState {
   binaryMessage?: string;
   /** Artifact target only: resolved metadata, once loaded. */
   artifact?: ArtifactInfo;
-  /** Artifact target only: the viewer cannot read it (or it is gone); no Retry. */
+  /** The viewer cannot read the resource (or it is gone); suppresses Retry and Download. */
   unavailable?: boolean;
+  /** Resolved attachment metadata from response headers (for ID-only attachment targets). */
+  resolvedName?: string;
+  resolvedMime?: string;
+  resolvedSize?: number;
 }
 
 /** A gcs target whose response is application/octet-stream, or an image/* type that does not take the image path. */
@@ -291,9 +358,11 @@ const ATTACHMENT_STREAM_QUERY = 'stream=1';
 
 /** Classify a non-OK response into a short, actionable message. */
 async function describeHttpError(res: Response): Promise<string> {
-  if (res.status === 403) return "You don't have permission to view this file.";
-  if (res.status === 404) return 'This file could not be found.';
   return extractApiError(res, `Failed to load file (HTTP ${res.status})`);
+}
+
+function isUnavailableStatus(status: number): boolean {
+  return status === 401 || status === 403 || status === 404;
 }
 
 /**
@@ -577,34 +646,22 @@ export class ScionChatFilePreview extends LitElement {
       return;
     }
 
-    // A gcs target is never classified as an image before the fetch: doing
-    // so correctly requires both the extension AND the response
-    // Content-Type to agree, which needs the response in hand — see the
-    // dedicated gcs branch inside the try block below, which fetches once
-    // and decides image vs. octet-stream vs. text from the real response.
-    // This `isImage` is only the pre-fetch candidate used for the initial
-    // loading-state placeholder and for an unsafe-target/network error,
-    // neither of which renders an image either way.
+    const isIdOnlyAttachment = target.kind === 'attachment' && !target.mime;
+    const targetName =
+      target.kind === 'attachment'
+        ? target.name || `attachment-${target.id.slice(0, 8)}`
+        : target.name;
+
+    // A gcs target (or ID-only attachment) is never classified as an image
+    // before the fetch: doing so requires inspecting the response headers.
     const isImage =
       target.kind === 'attachment'
-        ? IMAGE_MIMES.has(baseMimeType(target.mime))
+        ? !isIdOnlyAttachment && IMAGE_MIMES.has(baseMimeType(target.mime ?? ''))
         : target.kind === 'gcs'
           ? false
-          : isImageFileName(target.name);
-    const isMarkdown = !isImage && isMarkdownFileName(target.name);
+          : isImageFileName(targetName);
+    const isMarkdown = !isImage && !isIdOnlyAttachment && isMarkdownFileName(targetName);
 
-    // Resolved before the binary classification below, and in its own
-    // try/catch separate from the network try/catch further down: a thrown
-    // target-URL builder error (see `downloadUrlFor`) is an internal detail
-    // (e.g. "buildFileApiUrl: unsafe project id") that must never reach the
-    // user directly — it's mapped to the same generic, fixed message a
-    // broken/malicious link always gets, never the raw builder message. This
-    // must run first: an unsafe target should show that generic error state
-    // regardless of what its name/MIME would otherwise classify as, not the
-    // binary-placeholder state below (which has no download link to offer).
-    // This is also the client-side equivalent of a 400: the request never
-    // left the browser, so the Cloud Console fallback does not apply here
-    // either.
     let baseUrl: string;
     try {
       baseUrl = apiUrlFor(target);
@@ -619,22 +676,140 @@ export class ScionChatFilePreview extends LitElement {
       return;
     }
 
+    // ID-only attachment path (bare scion://attachment/<id>): single GET with
+    // header inspection + controller.abort() on binary or oversized responses.
+    if (isIdOnlyAttachment) {
+      this.loadState = { status: 'loading', isImage: false, isMarkdown: false, isBinary: false };
+      const controller = new AbortController();
+      this.controller = controller;
+      try {
+        const res = await apiFetch(`${baseUrl}?${ATTACHMENT_STREAM_QUERY}`, {
+          signal: controller.signal,
+          authErrors: 'caller',
+        });
+        if (gen !== this.generation) return;
+        if (!res.ok) {
+          if (isUnavailableStatus(res.status)) {
+            this.loadState = {
+              status: 'error',
+              isImage: false,
+              isMarkdown: false,
+              isBinary: false,
+              unavailable: true,
+              error: ATTACHMENT_UNAVAILABLE_MESSAGE,
+            };
+            return;
+          }
+          this.loadState = {
+            status: 'error',
+            isImage: false,
+            isMarkdown: false,
+            isBinary: false,
+            error: await describeHttpError(res),
+          };
+          return;
+        }
+
+        const mime =
+          baseMimeType(res.headers.get('content-type') ?? 'application/octet-stream') ||
+          'application/octet-stream';
+        const resolvedName =
+          target.name?.trim() ||
+          extractAttachmentFilename(res.headers.get('content-disposition'), target.id);
+        const contentLengthHeader = res.headers.get('content-length');
+        const parsedLen = contentLengthHeader !== null ? parseInt(contentLengthHeader, 10) : NaN;
+        const contentLength = Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : null;
+        const resolvedMeta = {
+          resolvedName,
+          resolvedMime: mime,
+          ...(contentLength !== null ? { resolvedSize: contentLength } : {}),
+        };
+
+        if (IMAGE_MIMES.has(mime)) {
+          const blob = await res.blob();
+          if (gen !== this.generation) return;
+          this.loadState = {
+            status: 'ready',
+            isImage: true,
+            isMarkdown: false,
+            isBinary: false,
+            objectUrl: URL.createObjectURL(blob),
+            ...resolvedMeta,
+          };
+          return;
+        }
+
+        const recognizedText =
+          isLikelyTextMime(mime) ||
+          (mime === 'application/octet-stream' && isLikelyTextFileName(resolvedName));
+        if (!recognizedText) {
+          controller.abort();
+          this.loadState = {
+            status: 'ready',
+            isImage: false,
+            isMarkdown: false,
+            isBinary: true,
+            ...resolvedMeta,
+          };
+          return;
+        }
+
+        if (contentLength !== null && contentLength > TEXT_PREVIEW_MAX_BYTES) {
+          controller.abort();
+          this.loadState = {
+            status: 'ready',
+            isImage: false,
+            isMarkdown: false,
+            isBinary: true,
+            ...resolvedMeta,
+          };
+          return;
+        }
+
+        const content = await res.text();
+        if (gen !== this.generation) return;
+        if (content.length > TEXT_PREVIEW_MAX_BYTES) {
+          this.loadState = {
+            status: 'ready',
+            isImage: false,
+            isMarkdown: false,
+            isBinary: true,
+            ...resolvedMeta,
+          };
+          return;
+        }
+        this.loadState = {
+          status: 'ready',
+          isImage: false,
+          isMarkdown: isMarkdownFileName(resolvedName),
+          isBinary: false,
+          content,
+          ...resolvedMeta,
+        };
+        return;
+      } catch (err) {
+        if (gen !== this.generation) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        this.loadState = {
+          status: 'error',
+          isImage: false,
+          isMarkdown: false,
+          isBinary: false,
+          error: err instanceof Error ? err.message : 'Could not reach the server.',
+        };
+        return;
+      }
+    }
+
     // Classify before fetching so binary bytes never reach the code editor.
-    // A path uses a deny-list of known binary extensions: the server already
-    // rejects non-UTF-8 workspace content (shown as the error state below),
-    // so any other name is fetched and previewed. An attachment is classified
-    // by its MIME type; a generic `application/octet-stream` (what agent
-    // attachments with an unmapped extension report, see
-    // `pkg/hub/attachments_agent.go`) still counts as text when the file name
-    // is a recognized text file.
     const isRecognizedText =
       target.kind === 'attachment'
-        ? isLikelyTextMime(target.mime) ||
-          (baseMimeType(target.mime) === 'application/octet-stream' &&
-            isLikelyTextFileName(target.name))
+        ? isLikelyTextMime(target.mime ?? '') ||
+          (baseMimeType(target.mime ?? '') === 'application/octet-stream' &&
+            isLikelyTextFileName(targetName))
         : target.kind === 'gcs'
           ? true
-          : !isLikelyBinaryFileName(target.name);
+          : !isLikelyBinaryFileName(targetName);
     if (!isImage && !isRecognizedText) {
       this.loadState = { status: 'ready', isImage, isMarkdown, isBinary: true };
       return;
@@ -652,9 +827,24 @@ export class ScionChatFilePreview extends LitElement {
             : `${baseUrl}?view=true`;
         const res = await apiFetch(imageUrl, {
           signal: controller.signal,
+          authErrors: 'caller',
         });
         if (gen !== this.generation) return; // superseded — discard silently
         if (!res.ok) {
+          if (isUnavailableStatus(res.status)) {
+            this.loadState = {
+              status: 'error',
+              isImage,
+              isMarkdown,
+              isBinary: false,
+              unavailable: true,
+              error:
+                target.kind === 'attachment'
+                  ? ATTACHMENT_UNAVAILABLE_MESSAGE
+                  : FILE_UNAVAILABLE_MESSAGE,
+            };
+            return;
+          }
           this.loadState = {
             status: 'error',
             isImage,
@@ -687,7 +877,12 @@ export class ScionChatFilePreview extends LitElement {
           : target.kind === 'gcs'
             ? baseUrl
             : `${baseUrl}?format=json`;
-      const res = await apiFetch(url, { signal: controller.signal });
+      const res = await apiFetch(url, {
+        signal: controller.signal,
+        ...(target.kind === 'attachment' || target.kind === 'path'
+          ? { authErrors: 'caller' as const }
+          : {}),
+      });
       if (gen !== this.generation) return;
       if (!res.ok) {
         if (target.kind === 'gcs') {
@@ -700,6 +895,20 @@ export class ScionChatFilePreview extends LitElement {
             error: message,
             errorStatus: res.status,
             showConsoleLink,
+          };
+          return;
+        }
+        if (isUnavailableStatus(res.status)) {
+          this.loadState = {
+            status: 'error',
+            isImage,
+            isMarkdown,
+            isBinary: false,
+            unavailable: true,
+            error:
+              target.kind === 'attachment'
+                ? ATTACHMENT_UNAVAILABLE_MESSAGE
+                : FILE_UNAVAILABLE_MESSAGE,
           };
           return;
         }
@@ -794,7 +1003,7 @@ export class ScionChatFilePreview extends LitElement {
       let size: number;
       if (target.kind === 'attachment') {
         content = await res.text();
-        size = target.size;
+        size = target.size ?? content.length;
       } else {
         const data = (await res.json()) as { content: string; size: number };
         content = data.content;
@@ -885,6 +1094,10 @@ export class ScionChatFilePreview extends LitElement {
         ownerKind: data.artifact.ownerKind,
         ownerRef: data.artifact.ownerRef,
         homeProject: data.artifact.scopeRef,
+        homeProjectId:
+          data.artifact.scopeKind === 'project' && !data.scopeDeleted
+            ? data.artifact.scopeRef
+            : '',
         ...(requestedPath
           ? {
               fileMode: {
@@ -1333,9 +1546,9 @@ export class ScionChatFilePreview extends LitElement {
         detail: {
           attachment: {
             id: target.id,
-            name: target.name,
-            mime: target.mime,
-            size: target.size,
+            name: this.displayNameFor(target),
+            mime: this.loadState.resolvedMime ?? target.mime ?? 'application/octet-stream',
+            size: this.loadState.resolvedSize ?? target.size ?? 0,
           },
         },
         bubbles: true,
@@ -1343,6 +1556,39 @@ export class ScionChatFilePreview extends LitElement {
       })
     );
     this.close();
+  }
+
+  private displayNameFor(target: PreviewTarget): string {
+    if (target.kind === 'attachment') {
+      return this.loadState.resolvedName || target.name || `attachment-${target.id.slice(0, 8)}`;
+    }
+    return target.name;
+  }
+
+  private handleNestedPreviewOpen(detail: ArtifactPreviewOpenDetail): void {
+    let nextTarget: PreviewTarget | null = null;
+    if (detail.kind === 'attachment') {
+      nextTarget = { kind: 'attachment', id: detail.id };
+    } else {
+      const projectId = this.loadState.artifact?.homeProjectId ?? '';
+      if (!projectId) return;
+      nextTarget = {
+        kind: 'path',
+        projectId,
+        containerPath: detail.containerPath,
+        location: detail.location,
+        name: detail.name,
+      };
+    }
+    const ev = new CustomEvent<{ target: PreviewTarget }>('artifact-link-preview', {
+      detail: { target: nextTarget },
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    if (this.dispatchEvent(ev)) {
+      this.target = nextTarget;
+    }
   }
 
   private retry(): void {
@@ -1450,7 +1696,7 @@ export class ScionChatFilePreview extends LitElement {
       return html`<img
         class="file-preview-image"
         src=${state.objectUrl ?? ''}
-        alt=${target.name}
+        alt=${this.displayNameFor(target)}
         @error=${(): void => this.onImageError(state.objectUrl)}
       />`;
     }
@@ -1478,12 +1724,16 @@ export class ScionChatFilePreview extends LitElement {
         .seq=${md.seq}
         .entryPath=${state.artifact?.entry ?? ''}
         .files=${md.files}
+        .projectId=${state.artifact?.homeProjectId ?? ''}
+        @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
+          this.handleNestedPreviewOpen(e.detail);
+        }}
       ></scion-artifact-markdown-frame>`;
     }
     return html`
       <scion-code-editor
         .content=${state.content ?? ''}
-        language=${getLanguageFromPath(state.artifact?.entry ?? target.name)}
+        language=${getLanguageFromPath(state.artifact?.entry ?? this.displayNameFor(target))}
         readonly
       ></scion-code-editor>
     `;
@@ -1508,21 +1758,18 @@ export class ScionChatFilePreview extends LitElement {
     } catch {
       downloadUrl = null;
     }
-    const secondary = target.kind === 'path' ? target.containerPath : target.name;
-    // A 413 (too large) gcs error has no Download either: the same endpoint
-    // would reject the download for the same reason. The `target.kind ===
-    // 'gcs'` and `state.status === 'error'` halves are redundant with
-    // `state.errorStatus === 413` alone: that field is only ever set inside
-    // load()'s gcs branch, alongside status: 'error', so it can only be 413
-    // when both other halves already hold.
+    const name = this.displayNameFor(target);
+    const secondary = target.kind === 'path' ? target.containerPath : name;
     const suppressDownload =
-      target.kind === 'gcs' && state.status === 'error' && state.errorStatus === 413;
+      (state.status === 'error' && state.unavailable) ||
+      (target.kind === 'attachment' && state.status === 'error') ||
+      (target.kind === 'gcs' && state.status === 'error' && state.errorStatus === 413);
 
     return html`
       <sl-dialog
         class="file-preview-dialog"
         open
-        label=${target.name}
+        label=${name}
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) this.close();
         }}
@@ -1576,7 +1823,7 @@ export class ScionChatFilePreview extends LitElement {
             : nothing}
           ${downloadUrl !== null && !suppressDownload
             ? html`
-                <sl-button href=${downloadUrl} download=${target.name} size="small">
+                <sl-button href=${downloadUrl} download=${name} size="small">
                   <sl-icon slot="prefix" name="download"></sl-icon>
                   Download
                 </sl-button>

@@ -206,7 +206,8 @@ import type { AccessCapabilities } from '../shared/artifact-access-sections.js';
 import '../shared/artifact-delete-dialog.js';
 import { ownerDeletedBadge, ownerDeletedStyles } from '../shared/artifact-owner-deleted.js';
 import '../shared/code-editor.js';
-import type { ArtifactPreviewTarget } from '../shared/chat/chat-file-preview.js';
+import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
+import type { PreviewTarget } from '../shared/chat/chat-file-preview.js';
 import './not-found.js';
 import { loadReviewEditor, preloadReviewEditor } from '../artifact-review/review-editor-loader.js';
 import { showConfirm } from '../shared/confirm-dialog.js';
@@ -774,7 +775,7 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private dismissRequestBusy = false;
   @state() private dismissRequestError: string | null = null;
   /** The file currently open in the shared file viewer from the Files tab. */
-  @state() private previewFile: ArtifactPreviewTarget | null = null;
+  @state() private previewFile: PreviewTarget | null = null;
   private previewOpenGen = 0;
   /** Whether the app is running as an installed standalone PWA (ptone/scion#11723). */
   @state() private standaloneMode = false;
@@ -4983,6 +4984,7 @@ export class ScionPageArtifactDetail extends LitElement {
               .seq=${v.seq}
               .entryPath=${f.path}
               .files=${v.files}
+              .projectId=${this.previewProjectId}
               .critic=${showMarks ? this.criticView : 'off'}
               .marginNotes=${this.wideViewport}
               .noteAuthor=${showMarks ? this.createdBy(v) : ''}
@@ -4990,6 +4992,9 @@ export class ScionPageArtifactDetail extends LitElement {
               .targetFragment=${typeof window !== 'undefined'
                 ? window.location.hash.replace(/^#/, '')
                 : ''}
+              @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
+                this.onArtifactOpenPreview(e.detail);
+              }}
             ></scion-artifact-markdown-frame>`
         : html`${bar}<scion-code-editor
               .content=${showMarks && this.criticView !== 'marks'
@@ -6414,14 +6419,36 @@ export class ScionPageArtifactDetail extends LitElement {
     return true;
   }
 
+  private get previewProjectId(): string {
+    return this.data && this.data.artifact.scopeKind === 'project' && !this.data.scopeDeleted
+      ? this.data.artifact.scopeRef
+      : '';
+  }
+
+  private onArtifactOpenPreview(detail: ArtifactPreviewOpenDetail): void {
+    if (detail.kind === 'attachment') {
+      void this.openPreviewTarget({ kind: 'attachment', id: detail.id });
+      return;
+    }
+    const projectId = this.previewProjectId;
+    if (!projectId) return;
+    void this.openPreviewTarget({
+      kind: 'path',
+      projectId,
+      containerPath: detail.containerPath,
+      location: detail.location,
+      name: detail.name,
+    });
+  }
+
   /**
-   * Lazily load `<scion-chat-file-preview>` on first Files-tab eye click so
+   * Lazily load `<scion-chat-file-preview>` on first preview click so
    * `chat-file-preview` stays out of the artifact page's static closure and
    * Rollup keeps `artifact-preview.ts` / `untrusted-view-frame.ts` separate
    * from `chat-file-preview` (preserving `review-editor`'s `chunkImports`
    * boundary in `bundle-budget.json`).
    */
-  private async openFilePreview(seq: number, path: string): Promise<void> {
+  private async openPreviewTarget(target: PreviewTarget): Promise<void> {
     const gen = this.loadGen;
     const openGen = ++this.previewOpenGen;
     const artifactId = this.artifactId;
@@ -6433,13 +6460,17 @@ export class ScionPageArtifactDetail extends LitElement {
     if (gen !== this.loadGen || openGen !== this.previewOpenGen || artifactId !== this.artifactId) {
       return;
     }
-    this.previewFile = {
+    this.previewFile = target;
+  }
+
+  private async openFilePreview(seq: number, path: string): Promise<void> {
+    await this.openPreviewTarget({
       kind: 'artifact',
-      id: artifactId,
+      id: this.artifactId,
       seq,
       name: baseName(path),
       filePath: path,
-    };
+    });
   }
 
   private renderFiles(): TemplateResult {

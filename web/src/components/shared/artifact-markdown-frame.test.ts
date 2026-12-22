@@ -262,4 +262,66 @@ describe('artifact markdown frame: CriticMarkup', () => {
     }
     expect(listeners.size).toBe(0);
   });
+
+  it('emits artifact-open-preview when clicking attachment or container-path links inside the frame', async () => {
+    const ATT_ID = '11111111-2222-3333-4444-555555555555';
+    const el = document.createElement(
+      'scion-artifact-markdown-frame'
+    ) as ScionArtifactMarkdownFrame;
+    el.content = `[Attach](scion://attachment/${ATT_ID}) and /scion-volumes/shared/notes.md`;
+    el.artifactId = 'a';
+    el.seq = 1;
+    el.entryPath = 'doc.md';
+    el.projectId = 'proj-1';
+
+    const events: unknown[] = [];
+    el.addEventListener('artifact-open-preview', (e) => {
+      events.push((e as CustomEvent).detail);
+    });
+
+    document.body.appendChild(el);
+    try {
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+      }
+
+      const iframe = el.shadowRoot!.querySelector('iframe')!;
+      expect(iframe.srcdoc).toContain(`data-scion-attachment-id="${ATT_ID}"`);
+      expect(iframe.srcdoc).toContain('data-scion-file-path="/scion-volumes/shared/notes.md"');
+
+      // Simulate iframe contentDocument and load event (HappyDOM disables iframe loading).
+      const mockDoc = document.implementation.createHTMLDocument('preview');
+      mockDoc.body.innerHTML =
+        `<a href="#" data-scion-attachment-id="${ATT_ID}">Attach</a>` +
+        `<a href="#" data-scion-file-path="/scion-volumes/shared/notes.md">/scion-volumes/shared/notes.md</a>`;
+      Object.defineProperty(iframe, 'contentDocument', {
+        configurable: true,
+        get: () => mockDoc,
+      });
+      iframe.dispatchEvent(new Event('load'));
+
+      const attAnchor = mockDoc.querySelector('a[data-scion-attachment-id]')!;
+      const attClick = new MouseEvent('click', { bubbles: true, cancelable: true });
+      attAnchor.dispatchEvent(attClick);
+      expect(attClick.defaultPrevented).toBe(true);
+
+      const pathAnchor = mockDoc.querySelector('a[data-scion-file-path]')!;
+      const pathClick = new MouseEvent('click', { bubbles: true, cancelable: true });
+      pathAnchor.dispatchEvent(pathClick);
+      expect(pathClick.defaultPrevented).toBe(true);
+
+      expect(events).toEqual([
+        { kind: 'attachment', id: ATT_ID },
+        {
+          kind: 'path',
+          containerPath: '/scion-volumes/shared/notes.md',
+          location: { kind: 'shared-dir', dirName: 'shared', filePath: 'notes.md' },
+          name: 'notes.md',
+        },
+      ]);
+    } finally {
+      el.remove();
+    }
+  });
 });
