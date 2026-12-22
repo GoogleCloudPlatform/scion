@@ -565,14 +565,22 @@ func TestDraftLifecycle_CreateEditSendSupersedeCancelExpiry(t *testing.T) {
 func TestNegativeControlMatrix_6_3(t *testing.T) {
 	t.Run("pinned_empty_fingerprint_fails_closed", func(t *testing.T) {
 		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_empty_fp_src", "build", "atlas", "hello", "Tell Build in Atlas hello")
+		derivedReq := DeriveDraftRequestID("user_alice", d.DraftID, d.Revision)
 		out, err := sess.GuardedSend(context.Background(), SendInput{
 			Origin:            ground.OriginDraftConfirmed,
 			TurnEpoch:         sess.Epoch(),
-			RequestID:         "req_empty_fp",
+			RequestID:         derivedReq,
 			ActionID:          "act_empty_fp",
-			Call:              ground.ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "hello"},
+			Call:              ground.ProposedCall{Body: "hello"},
 			PinnedAgentID:     "build",
 			PinnedFingerprint: "",
+			DraftRef: &DraftRef{
+				DraftID:   d.DraftID,
+				SessionID: "vs_draft_test",
+				RequestID: derivedReq,
+				Revision:  d.Revision,
+			},
 		})
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
@@ -582,6 +590,56 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 		}
 		if disp.dispatchCount.Load() != 0 {
 			t.Fatalf("empty fingerprint with pinned agent must produce 0 dispatches")
+		}
+	})
+
+	t.Run("expired_then_send_without_sweep_zero_dispatch", func(t *testing.T) {
+		clk := newDraftTestClock()
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, clk)
+		d := createTestDraft(t, sess, "req_exp_nosweep", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		// Advance clock past TTL without calling SweepExpiredDrafts().
+		clk.Advance(121 * time.Second)
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_exp_nosweep", Action: DraftActionSend,
+		})
+		msgs, _ := sess.DrainOutbound()
+		updates := collectDraftUpdates(msgs)
+		var sawExpiredReject bool
+		for _, u := range updates {
+			if u.LastAction != nil && u.LastAction.ActionID == "act_exp_nosweep" && u.LastAction.Code == DraftRejectExpired {
+				sawExpiredReject = true
+			}
+		}
+		if !sawExpiredReject {
+			t.Fatalf("expected DraftRejectExpired without manual sweep, got %+v", updates)
+		}
+		if disp.dispatchCount.Load() != 0 {
+			t.Fatalf("expired draft Send without sweep must produce 0 dispatches")
+		}
+	})
+
+	t.Run("body_mismatch_and_reconsume_denied", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, "req_body_mm", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+		res, _ := disp.ResolveTarget(context.Background(), ResolveTargetRequest{PinnedAgentID: "build"})
+		derivedReq := DeriveDraftRequestID("user_alice", d.DraftID, d.Revision)
+		in, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         sess.Epoch(),
+			RequestID:         derivedReq,
+			ActionID:          "act_body_mm",
+			DraftRef:          DraftRef{DraftID: d.DraftID, SessionID: "vs_draft_test", RequestID: derivedReq, Revision: d.Revision},
+			PinnedAgentID:     res.Target.AgentID,
+			PinnedFingerprint: res.Target.Fingerprint,
+			Body:              "tampered different body",
+		})
+		if err != nil {
+			t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+		}
+		out, err := sess.GuardedSend(context.Background(), in)
+		if err != nil || out.Kind != SendOutcomeBlocked || disp.dispatchCount.Load() != 0 {
+			t.Fatalf("body mismatch must fail closed with 0 dispatches: out=%+v err=%v dispatches=%d", out, err, disp.dispatchCount.Load())
 		}
 	})
 
@@ -682,9 +740,11 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 
 	t.Run("concurrent_duplicate_send_N_goroutines_yields_exactly_1", func(t *testing.T) {
 		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
-		gate := make(chan struct{})
+		winnerEntered := make(chan struct{})
+		releaseWinner := make(chan struct{})
 		disp.dispatchHook = func(req DispatchRequest) (DispatchReceipt, error, bool) {
-			<-gate
+			close(winnerEntered)
+			<-releaseWinner
 			return DispatchReceipt{
 				RequestID: req.RequestID,
 				Outcome:   ToolOutcomeAccepted,
@@ -696,11 +756,16 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 		d := createTestDraft(t, sess, "req_conc", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
 
 		const N = 32
-		var wg sync.WaitGroup
-		wg.Add(N)
+		var readyWG sync.WaitGroup
+		var doneWG sync.WaitGroup
+		start := make(chan struct{})
+		readyWG.Add(N)
+		doneWG.Add(N)
 		for i := 0; i < N; i++ {
 			go func(idx int) {
-				defer wg.Done()
+				defer doneWG.Done()
+				readyWG.Done()
+				<-start
 				_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
 					V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
 					DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
@@ -708,16 +773,137 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 				})
 			}(i)
 		}
-		// Give goroutines a moment to contend on the CAS, then release the single winner.
-		time.Sleep(15 * time.Millisecond)
-		close(gate)
-		wg.Wait()
+		readyWG.Wait()
+		close(start)
+		<-winnerEntered
+		close(releaseWinner)
+		doneWG.Wait()
 
 		if got := disp.dispatchCount.Load(); got != 1 {
 			t.Fatalf("concurrent N=%d Sends produced %d dispatches, want exactly 1", N, got)
 		}
 		if c := sess.DraftCounters(); c.DraftsSent != 1 || c.Dispatches != 1 {
 			t.Fatalf("unexpected concurrent counters: %+v", c)
+		}
+	})
+
+	t.Run("double_tap_racing_speech_draft_once_speech_independent", func(t *testing.T) {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		draftEntered := make(chan struct{})
+		releaseDraft := make(chan struct{})
+		disp.dispatchHook = func(req DispatchRequest) (DispatchReceipt, error, bool) {
+			if req.Authorization.Kind() == AuthorityDraftConfirmed {
+				close(draftEntered)
+				<-releaseDraft
+			}
+			return DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   ToolOutcomeAccepted,
+				MessageID: "msg_" + req.RequestID,
+				Recipient: "build",
+				Project:   "atlas",
+			}, nil, true
+		}
+		d := createTestDraft(t, sess, "req_dt_1", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		// Two competing draft Sends (double tap).
+		for i := 0; i < 2; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+					V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+					DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+					ActionID: fmt.Sprintf("act_dt_%d", idx), Action: DraftActionSend,
+				})
+			}(i)
+		}
+		<-draftEntered
+		// Concurrent independent speech turn creating a new draft while first draft is sending.
+		var speechOut SendOutcome
+		go func() {
+			defer wg.Done()
+			speechOut, _ = sess.GuardedSend(context.Background(), SendInput{
+				Origin:    ground.OriginSpeech,
+				TurnEpoch: sess.Epoch(),
+				TurnKey:   EvidenceTurnKey{Epoch: sess.Epoch(), UtteranceID: "utt_race_speech", StreamID: 9},
+				RequestID: "req_race_speech",
+				Call:      ground.ProposedCall{TargetHint: "deploy", ProjectHint: "atlas", Body: "deploy is ready"},
+				Evidence:  &SealedEvidence{Source: "openai_input_audio_transcription", Text: "Tell Deploy in Atlas deploy is ready", Final: true},
+			})
+		}()
+		close(releaseDraft)
+		wg.Wait()
+
+		if disp.dispatchCount.Load() != 1 {
+			t.Fatalf("expected exactly 1 dispatch for double-tap draft, got %d", disp.dispatchCount.Load())
+		}
+		if speechOut.Kind != SendOutcomeDrafted || speechOut.DraftID == "" || speechOut.DraftID == d.DraftID {
+			t.Fatalf("speech turn must remain independent from sending draft: %+v", speechOut)
+		}
+	})
+
+	t.Run("cancel_expiry_reconnect_racing_send_at_most_1_dispatch", func(t *testing.T) {
+		for iter := 0; iter < 50; iter++ {
+			clk := newDraftTestClock()
+			sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, clk)
+			d := createTestDraft(t, sess, fmt.Sprintf("req_race_mix_%d", iter), "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				var readyWG sync.WaitGroup
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				readyWG.Add(4)
+				wg.Add(4)
+				go func() {
+					defer wg.Done()
+					readyWG.Done()
+					<-start
+					_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+						V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+						DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+						ActionID: "act_mix_send", Action: DraftActionSend,
+					})
+				}()
+				go func() {
+					defer wg.Done()
+					readyWG.Done()
+					<-start
+					_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+						V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+						DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+						ActionID: "act_mix_cancel", Action: DraftActionCancel,
+					})
+				}()
+				go func() {
+					defer wg.Done()
+					readyWG.Done()
+					<-start
+					clk.Advance(121 * time.Second)
+					sess.SweepExpiredDrafts()
+				}()
+				go func() {
+					defer wg.Done()
+					readyWG.Done()
+					<-start
+					sess.Disconnect()
+				}()
+				readyWG.Wait()
+				close(start)
+				wg.Wait()
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("iter %d: deadlock in Send/Cancel/Expiry/Disconnect race", iter)
+			}
+			if got := disp.dispatchCount.Load(); got > 1 {
+				t.Fatalf("iter %d: dispatchCount = %d, want <= 1", iter, got)
+			}
 		}
 	})
 
@@ -838,6 +1024,7 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 		if last.State != DraftStateDeliveryUnconfirmed {
 			t.Fatalf("expected delivery_unconfirmed, got %+v", last)
 		}
+		preDisconnectSeq := last.Seq
 		// Assert UNKNOWN tool.result copy does not promise automatic reconciliation (D4).
 		for _, tr := range collectToolResults(msgs) {
 			if strings.Contains(strings.ToLower(tr.Reason), "pending hub reconciliation") || strings.Contains(strings.ToLower(tr.Reason), "checking with the hub") {
@@ -848,7 +1035,8 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 			t.Fatalf("dispatchCount = %d, want 1", disp.dispatchCount.Load())
 		}
 
-		// Reconnect and run Check Status -> read-only Reconcile, dispatch stays 1!
+		// Reconnect and run Check Status -> read-only Reconcile, dispatch stays 1,
+		// and seq remains strictly greater than the pre-disconnect final seq.
 		sess.Disconnect()
 		ready2, err := sess.HandleHello(context.Background(), SessionHelloMessage{
 			V:            ProtocolVersion,
@@ -872,6 +1060,20 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 		checkUpdates := collectDraftUpdates(msgs)
 		if len(checkUpdates) != 1 || checkUpdates[0].State != DraftStateAccepted || checkUpdates[0].MessageID == "" {
 			t.Fatalf("expected post-reconnect check_status -> accepted, got %+v", checkUpdates)
+		}
+		if checkUpdates[0].Seq <= preDisconnectSeq {
+			t.Fatalf("post-reconnect check_status seq = %d, want > pre-disconnect seq %d", checkUpdates[0].Seq, preDisconnectSeq)
+		}
+		// Post-reconnect unknown_draft rejection must also carry strictly higher seq.
+		_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+			V: ProtocolVersion, Type: TypeDraftAction, Epoch: ready2.Epoch,
+			DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+			ActionID: "act_after_check_unknown", Action: DraftActionSend,
+		})
+		msgs, _ = sess.DrainOutbound()
+		unkUpdates := collectDraftUpdates(msgs)
+		if len(unkUpdates) != 1 || unkUpdates[0].Seq <= checkUpdates[0].Seq {
+			t.Fatalf("post-reconnect unknown_draft seq must be monotonic: got %+v (prev=%d)", unkUpdates, checkUpdates[0].Seq)
 		}
 		if disp.dispatchCount.Load() != 1 {
 			t.Fatalf("dispatch count must stay 1 across reconnect + check_status, got %d", disp.dispatchCount.Load())
@@ -1182,6 +1384,45 @@ func TestSendingRequestsAndDraftMapBounded(t *testing.T) {
 	}
 	if disp.dispatchCount.Load() != 0 {
 		t.Fatalf("overflow at sendingRequests cap must produce 0 dispatches")
+	}
+
+	// 3. Draft Send hitting sendingRequests cap must settle as failed(rate_limited) with 0 dispatches.
+	dCap := createTestDraft(t, sess, "req_draft_cap", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+	if err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+		DraftID: dCap.DraftID, Revision: dCap.Revision, Token: dCap.Token,
+		ActionID: "act_draft_cap", Action: DraftActionSend,
+	}); err != nil {
+		t.Fatalf("HandleDraftAction(send at cap): %v", err)
+	}
+	msgs, _ := sess.DrainOutbound()
+	capUpdates := collectDraftUpdates(msgs)
+	if len(capUpdates) == 0 || capUpdates[len(capUpdates)-1].State != DraftStateFailed || capUpdates[len(capUpdates)-1].FailureCode != DraftFailureRateLimited {
+		t.Fatalf("expected draft Send at sendingRequests cap -> failed(rate_limited), got %+v", capUpdates)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("draft Send at sendingRequests cap must produce 0 dispatches")
+	}
+
+	// 4. Dismissing a delivery_unconfirmed draft prunes draftOrder cleanly.
+	sess2, disp2, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+	disp2.forceUnknownNext = true
+	dUnk := createTestDraft(t, sess2, "req_dismiss_order", "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+	_ = sess2.HandleDraftAction(context.Background(), DraftActionMessage{
+		V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess2.Epoch(),
+		DraftID: dUnk.DraftID, Revision: dUnk.Revision, Token: dUnk.Token,
+		ActionID: "act_unk_send", Action: DraftActionSend,
+	})
+	_ = sess2.HandleDraftAction(context.Background(), DraftActionMessage{
+		V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess2.Epoch(),
+		DraftID: dUnk.DraftID, Revision: dUnk.Revision,
+		ActionID: "act_unk_dismiss", Action: DraftActionDismiss,
+	})
+	sess2.mu.Lock()
+	orderLen := len(sess2.drafts.draftOrder)
+	sess2.mu.Unlock()
+	if orderLen != 0 {
+		t.Fatalf("draftOrder retained %d dismissed IDs, want 0", orderLen)
 	}
 }
 

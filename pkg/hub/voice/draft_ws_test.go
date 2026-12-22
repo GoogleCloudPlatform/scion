@@ -227,6 +227,11 @@ func TestHubWS_OpenAI_DraftEditSendTwoTabsAndLegacy(t *testing.T) {
 			sawEcho = true
 		}
 	}
+	if !sawEcho {
+		tr, _ := readUntilToolResultAction(t, connA, "act_send_ws", 5*time.Second)
+		assert.Equal(t, voiceproto.ToolOutcomeAccepted, tr.Outcome)
+		sawEcho = true
+	}
 	assert.True(t, sawEcho, "expected tool.result echoing action_id=act_send_ws")
 
 	// Legacy peer (no draft capability) -> session.ready omits draft; draft.action fails closed.

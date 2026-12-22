@@ -1,0 +1,664 @@
+{
+  "version": 1,
+  "description": "Shared cross-language Voice Mode draft & composer conformance vectors (ptone/scion#12555). Canonical path: pkg/voiceproto/testdata/draft_conformance_vectors.json.",
+  "vectors": [
+    {
+      "name": "send_hub_sending_ok_then_tool_result_accepted",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "The test passed",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_1",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_1", "draft_state": "draft", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_1", "actionId": "act_send_1" },
+          "expect": { "draft_id": "dr_1", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_1",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "The test passed",
+              "actions": [],
+              "token": "",
+              "request_id": "req_derived_1",
+              "last_action": { "action_id": "act_send_1", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_1", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_derived_1",
+              "action_id": "act_send_1",
+              "outcome": "accepted",
+              "message_id": "msg_1"
+            }
+          },
+          "expect": { "draft_id": "dr_1", "draft_state": "accepted", "pending_count": 0, "active_timers": 0, "dispatches": 1 }
+        }
+      ]
+    },
+    {
+      "name": "send_hub_sending_ok_then_timeout",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_2",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_2",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_2", "draft_state": "draft", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_2", "actionId": "act_send_2" },
+          "expect": { "draft_id": "dr_2", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_2",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Deploy ready",
+              "actions": [],
+              "token": "",
+              "request_id": "req_derived_2",
+              "last_action": { "action_id": "act_send_2", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_2", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": { "kind": "timer.timeout", "actionId": "act_send_2" },
+          "expect": { "draft_id": "dr_2", "draft_state": "delivery_unconfirmed", "pending_count": 0, "active_timers": 0, "dispatches": 0 }
+        }
+      ]
+    },
+    {
+      "name": "send_empty_request_id_never_settles_on_arbitrary_receipt",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_3",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Status check",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_3",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_3", "draft_state": "draft", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_3", "actionId": "act_send_3" },
+          "expect": { "draft_id": "dr_3", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "OTHER",
+              "action_id": "act_send_3",
+              "outcome": "accepted",
+              "message_id": "msg_other"
+            }
+          },
+          "expect": { "draft_id": "dr_3", "draft_state": "sending", "pending_count": 1, "active_timers": 1, "dispatches": 0 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_3",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Status check",
+              "actions": [],
+              "token": "",
+              "request_id": "req_derived_3",
+              "last_action": { "action_id": "act_send_3", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_3", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_derived_3",
+              "action_id": "act_send_3",
+              "outcome": "accepted",
+              "message_id": "msg_3"
+            }
+          },
+          "expect": { "draft_id": "dr_3", "draft_state": "accepted", "pending_count": 0, "active_timers": 0, "dispatches": 1 }
+        }
+      ]
+    },
+    {
+      "name": "edit_pending_allows_cancel",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_4",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Original",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_4",
+              "request_id": "req_4"
+            }
+          },
+          "expect": { "draft_id": "dr_4", "draft_state": "draft", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.edit", "draftId": "dr_4", "body": "Edited", "actionId": "act_edit_4" },
+          "expect": { "draft_id": "dr_4", "draft_state": "draft", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": { "kind": "user.cancel", "draftId": "dr_4", "actionId": "act_cancel_4" },
+          "expect": { "draft_id": "dr_4", "draft_state": "draft", "pending_count": 2, "active_timers": 2 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_4",
+              "revision": 1,
+              "seq": 2,
+              "state": "canceled",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Original",
+              "actions": [],
+              "token": "",
+              "request_id": "req_4",
+              "cancel_reason": "user",
+              "last_action": { "action_id": "act_cancel_4", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_4", "draft_state": "canceled", "pending_count": 0, "active_timers": 0, "cancellations": 1 }
+        }
+      ]
+    },
+    {
+      "name": "composer_offer_submit_accepted_and_replay_ignored",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_offer_5",
+              "revision": 1,
+              "seq": 1,
+              "state": "composer",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "reason_category": "evidence_unavailable",
+              "actions": ["compose", "dismiss"],
+              "token": "",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_offer_5", "draft_state": "composer", "composer_phase": "closed", "drafts": 0 }
+        },
+        {
+          "event": { "kind": "user.composer_open", "offerDraftId": "dr_offer_5" },
+          "expect": { "composer_phase": "open", "active_timers": 0 }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_5",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Check status",
+            "recipientLabel": "Build",
+            "offerDraftId": "dr_offer_5"
+          },
+          "expect": { "composer_phase": "submitting", "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_5",
+              "action_id": "act_comp_5",
+              "outcome": "accepted",
+              "message_id": "msg_comp_5"
+            }
+          },
+          "expect": { "composer_phase": "closed", "active_timers": 0, "user_composed_sends": 1, "dispatches": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_5",
+              "action_id": "act_comp_5",
+              "outcome": "accepted",
+              "message_id": "msg_comp_5"
+            }
+          },
+          "expect": { "composer_phase": "closed", "active_timers": 0, "user_composed_sends": 1, "dispatches": 1 }
+        }
+      ]
+    },
+    {
+      "name": "composer_stop_waiting_then_late_accepted_accounts_truthfully",
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": { "composer_phase": "open", "active_timers": 0 }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_6",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Late message",
+            "recipientLabel": "Build"
+          },
+          "expect": { "composer_phase": "submitting", "active_timers": 1 }
+        },
+        {
+          "event": { "kind": "user.composer_cancel" },
+          "expect": { "composer_phase": "closed", "active_timers": 0, "user_composed_sends": 0 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_6",
+              "action_id": "act_comp_6",
+              "outcome": "accepted",
+              "message_id": "msg_comp_6"
+            }
+          },
+          "expect": { "composer_phase": "closed", "active_timers": 0, "user_composed_sends": 1, "dispatches": 1 }
+        }
+      ]
+    },
+    {
+      "name": "edit_stale_revision_rejection_then_valid_send",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_7",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Initial text",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_7_r1",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_7", "draft_state": "draft", "pending_count": 0, "active_timers": 0 },
+          "expect_hub": { "draft_state": "draft", "dispatches": 0, "seq_monotonic": true }
+        },
+        {
+          "event": { "kind": "user.edit", "draftId": "dr_7", "body": "Revised text", "actionId": "act_edit_7" },
+          "expect": { "draft_id": "dr_7", "draft_state": "draft", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_7",
+              "revision": 2,
+              "seq": 2,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Revised text",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_7_r2",
+              "request_id": "",
+              "last_action": { "action_id": "act_edit_7", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_7", "draft_state": "draft", "pending_count": 0, "active_timers": 0 },
+          "expect_hub": { "draft_state": "draft", "dispatches": 0, "seq_monotonic": true }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_7",
+              "revision": 2,
+              "seq": 3,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Revised text",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_7_r2",
+              "request_id": "",
+              "last_action": { "action_id": "act_stale_send", "outcome": "rejected", "code": "stale_revision" }
+            }
+          },
+          "expect": { "draft_id": "dr_7", "draft_state": "draft", "pending_count": 0, "active_timers": 0 },
+          "expect_hub": { "draft_state": "draft", "dispatches": 0, "reject_code": "stale_revision", "seq_monotonic": true }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_7", "actionId": "act_send_7" },
+          "expect": { "draft_id": "dr_7", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_7",
+              "revision": 2,
+              "seq": 4,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Revised text",
+              "actions": [],
+              "token": "",
+              "request_id": "req_derived_7",
+              "last_action": { "action_id": "act_send_7", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_7", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_derived_7",
+              "action_id": "act_send_7",
+              "outcome": "accepted",
+              "message_id": "msg_7"
+            }
+          },
+          "expect": { "draft_id": "dr_7", "draft_state": "accepted", "pending_count": 0, "active_timers": 0, "dispatches": 1 },
+          "expect_hub": { "draft_state": "accepted", "dispatches": 1, "seq_monotonic": true }
+        }
+      ]
+    },
+    {
+      "name": "delivery_unconfirmed_reconnect_check_status",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_8",
+              "revision": 1,
+              "seq": 1,
+              "state": "draft",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Reconnect check",
+              "actions": ["send", "edit", "cancel"],
+              "token": "tok_8",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_8", "draft_state": "draft", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.send", "draftId": "dr_8", "actionId": "act_send_8" },
+          "expect": { "draft_id": "dr_8", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_8",
+              "revision": 1,
+              "seq": 2,
+              "state": "sending",
+              "recipient_label": "Build",
+              "project_label": "Atlas",
+              "body": "Reconnect check",
+              "actions": [],
+              "token": "",
+              "request_id": "req_derived_8",
+              "last_action": { "action_id": "act_send_8", "outcome": "ok" }
+            }
+          },
+          "expect": { "draft_id": "dr_8", "draft_state": "sending", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": { "kind": "transport.close" },
+          "expect": { "draft_id": "dr_8", "draft_state": "delivery_unconfirmed", "pending_count": 0, "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.check_status", "draftId": "dr_8", "actionId": "act_chk_8" },
+          "expect": { "draft_id": "dr_8", "draft_state": "delivery_unconfirmed", "pending_count": 1, "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 2,
+              "request_id": "req_derived_8",
+              "action_id": "act_chk_8",
+              "outcome": "accepted",
+              "message_id": "msg_8"
+            }
+          },
+          "expect": { "draft_id": "dr_8", "draft_state": "accepted", "pending_count": 0, "active_timers": 0, "dispatches": 1 },
+          "expect_hub": { "draft_state": "accepted", "dispatches": 1, "seq_monotonic": true }
+        }
+      ]
+    },
+    {
+      "name": "composer_offer_denied_unavailable_rate_limited_and_dismiss",
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_offer_9",
+              "revision": 1,
+              "seq": 1,
+              "state": "composer",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "reason_category": "evidence_unavailable",
+              "actions": ["compose", "dismiss"],
+              "token": "",
+              "request_id": ""
+            }
+          },
+          "expect": { "draft_id": "dr_offer_9", "draft_state": "composer", "composer_phase": "closed", "drafts": 0 }
+        },
+        {
+          "event": { "kind": "user.composer_open", "offerDraftId": "dr_offer_9" },
+          "expect": { "composer_phase": "open", "active_timers": 0 }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_9a",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Denied recipient",
+            "recipientLabel": "Build",
+            "offerDraftId": "dr_offer_9"
+          },
+          "expect": { "composer_phase": "submitting", "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_9a",
+              "action_id": "act_comp_9a",
+              "outcome": "denied",
+              "reason": "unavailable"
+            }
+          },
+          "expect": { "composer_phase": "open", "active_timers": 0, "user_composed_sends": 0, "dispatches": 0 }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_comp_9b",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Rate limited",
+            "recipientLabel": "Build",
+            "offerDraftId": "dr_offer_9"
+          },
+          "expect": { "composer_phase": "submitting", "active_timers": 1 }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_comp_9b",
+              "action_id": "act_comp_9b",
+              "outcome": "denied",
+              "reason": "delegate send rate limited"
+            }
+          },
+          "expect": { "composer_phase": "open", "active_timers": 0, "user_composed_sends": 0, "dispatches": 0 }
+        },
+        {
+          "event": { "kind": "user.composer_cancel" },
+          "expect": { "composer_phase": "closed", "active_timers": 0 }
+        },
+        {
+          "event": { "kind": "user.dismiss", "draftId": "dr_offer_9", "actionId": "act_dismiss_9" },
+          "expect": { "draft_id": "dr_offer_9", "draft_state": "composer", "pending_count": 0, "active_timers": 0 }
+        }
+      ]
+    }
+  ]
+}

@@ -58,25 +58,26 @@ type DraftCounters struct {
 // session-scoped draft bound to (user, session, conversation, turn, dest,
 // draft_id, revision, token).
 type DraftRecord struct {
-	ID             string
-	UserID         string
-	SessionID      string
-	ConversationID string
-	TurnKey        EvidenceTurnKey
-	RequestID      string
-	DerivedReqID   string
-	UtteranceID    string
-	Dest           ResolvedTarget
-	Body           string
-	ReasonCategory string
-	Revision       int
-	Seq            uint64
-	Token          string
-	State          DraftState
-	ExpiresAt      time.Time
-	MessageID      string
-	FailureCode    DraftFailureCode
-	CancelReason   DraftCancelReason
+	ID              string
+	UserID          string
+	SessionID       string
+	ConversationID  string
+	TurnKey         EvidenceTurnKey
+	RequestID       string
+	DerivedReqID    string
+	UtteranceID     string
+	PendingActionID string
+	Dest            ResolvedTarget
+	Body            string
+	ReasonCategory  string
+	Revision        int
+	Seq             uint64
+	Token           string
+	State           DraftState
+	ExpiresAt       time.Time
+	MessageID       string
+	FailureCode     DraftFailureCode
+	CancelReason    DraftCancelReason
 }
 
 // draftStore is the in-memory, session-scoped draft state machine owned by a
@@ -88,7 +89,11 @@ type draftStore struct {
 	draftOrder     []string
 	composerOffers map[string]*DraftRecord
 	nextID         uint64
-	counters       DraftCounters
+	// nextSeq is a strictly monotonic per-session snapshot sequence number
+	// preserved across transport reconnects so post-reconnect check_status and
+	// unknown_draft snapshots always carry a seq greater than any prior frame.
+	nextSeq  uint64
+	counters DraftCounters
 
 	composeRate   float64
 	composeBurst  float64
@@ -184,11 +189,11 @@ func draftProjectLabel(t ResolvedTarget) string {
 }
 
 func mapReceiptFailureCode(reason string) DraftFailureCode {
-	lower := strings.ToLower(strings.TrimSpace(reason))
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(reason)), "_", " ")
 	switch {
-	case strings.Contains(lower, "rate limit"):
+	case strings.Contains(norm, "rate limit"):
 		return DraftFailureRateLimited
-	case strings.Contains(lower, "stale") || strings.Contains(lower, "pinned destination changed"):
+	case strings.Contains(norm, "stale") || strings.Contains(norm, "pinned destination changed"):
 		return DraftFailureStaleDestination
 	default:
 		// Revoked, deleted, or forbidden all map to unavailable (no existence leak, §4.3).
@@ -196,8 +201,16 @@ func mapReceiptFailureCode(reason string) DraftFailureCode {
 	}
 }
 
+func (s *Session) nextDraftSeqLocked() uint64 {
+	if s.drafts == nil {
+		s.drafts = newDraftStore(s.clock())
+	}
+	s.drafts.nextSeq++
+	return s.drafts.nextSeq
+}
+
 func (s *Session) draftSnapshotLocked(d *DraftRecord, lastAction *DraftActionResult) DraftUpdateMessage {
-	d.Seq++
+	d.Seq = s.nextDraftSeqLocked()
 	msg := DraftUpdateMessage{
 		V:              ProtocolVersion,
 		Type:           TypeDraftUpdate,
@@ -257,7 +270,7 @@ func (s *Session) emitUnknownDraftRejectionLocked(msg DraftActionMessage) {
 		Epoch:          s.epoch,
 		DraftID:        draftID,
 		Revision:       rev,
-		Seq:            1,
+		Seq:            s.nextDraftSeqLocked(),
 		State:          DraftStateCanceled,
 		RecipientLabel: "",
 		ProjectLabel:   "",
@@ -283,7 +296,8 @@ func (s *Session) pruneDraftsLocked() {
 			if id == s.drafts.activeID {
 				continue
 			}
-			if rec, ok := s.drafts.drafts[id]; ok && rec.State.Terminal() {
+			rec, ok := s.drafts.drafts[id]
+			if !ok || rec.State.Terminal() {
 				victimIdx = i
 				break
 			}
@@ -508,34 +522,164 @@ func (s *Session) RecallNegotiated() bool {
 	return s.recallNegotiated
 }
 
-// validateSessionDraftRef verifies a DraftRef binding against the session's
-// built-in in-memory draft store during OriginDraftConfirmed guardedSend.
-func (s *Session) validateSessionDraftRef(sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.drafts == nil {
-		return errors.New("draft store unavailable")
+// sessionDraftSink adapts Session's built-in in-memory draftStore to the
+// DraftSink seam (CreateDraft / ConsumeDraft / SettleDraft). Every method
+// acquires s.mu internally and must be invoked with s.mu released.
+type sessionDraftSink struct {
+	s *Session
+}
+
+var _ DraftSink = (*sessionDraftSink)(nil)
+
+func (k *sessionDraftSink) CreateDraft(_ context.Context, proposal DraftProposal) (string, error) {
+	k.s.mu.Lock()
+	draftID, err := k.s.createSessionDraftLocked(proposal)
+	notify := k.s.onOutboundReady
+	k.s.mu.Unlock()
+	if err == nil && notify != nil {
+		notify()
 	}
+	return draftID, err
+}
+
+func (k *sessionDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
+	s := k.s
+	s.mu.Lock()
+	if s.drafts == nil {
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft store unavailable")
+	}
+	s.sweepExpiredDraftsLocked()
 	d, ok := s.drafts.drafts[ref.DraftID]
 	if !ok || d == nil {
-		return errors.New("unknown draft")
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("unknown draft")
 	}
-	if d.State != DraftStateSending {
-		return errors.New("draft is not in sending state")
+	if d.State != DraftStateDraft {
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft is not consumable")
 	}
 	if d.SessionID != sessionID || ref.SessionID != sessionID {
-		return errors.New("draft session mismatch")
-	}
-	if d.DerivedReqID != requestID || ref.RequestID != requestID {
-		return errors.New("draft request mismatch")
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft session mismatch")
 	}
 	if d.Revision != ref.Revision {
-		return errors.New("draft revision mismatch")
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft revision mismatch")
 	}
 	if d.Dest.AgentID != pinnedAgentID || d.Dest.Fingerprint != pinnedFingerprint {
-		return errors.New("draft destination pin mismatch")
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft destination pin mismatch")
 	}
-	return nil
+	if d.Body != body {
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft body mismatch")
+	}
+	if s.isTurnWithdrawnLocked(d.TurnKey) {
+		d.State = DraftStateCanceled
+		d.CancelReason = DraftCancelWithdrawn
+		d.Token = ""
+		if s.drafts.activeID == d.ID {
+			s.drafts.activeID = ""
+		}
+		s.drafts.counters.DraftsCanceled++
+		s.drafts.counters.DraftsWithdrawn++
+		s.emitDraftSnapshotLocked(d, nil)
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return ConsumedDraft{}, errors.New("draft turn withdrawn")
+	}
+	derivedReqID := DeriveDraftRequestID(d.UserID, d.ID, d.Revision)
+	if requestID != derivedReqID || ref.RequestID != derivedReqID {
+		s.mu.Unlock()
+		return ConsumedDraft{}, errors.New("draft request key mismatch")
+	}
+
+	// Single atomic consume-once CAS: draft -> sending. Token is wiped before
+	// releasing s.mu so no concurrent or subsequent Send can reuse it.
+	d.State = DraftStateSending
+	d.Token = ""
+	if s.drafts.activeID == d.ID {
+		s.drafts.activeID = ""
+	}
+	d.DerivedReqID = derivedReqID
+	d.RequestID = derivedReqID
+	s.drafts.counters.DraftsSent++
+
+	var lastAct *DraftActionResult
+	if d.PendingActionID != "" {
+		lastAct = &DraftActionResult{
+			ActionID: d.PendingActionID,
+			Outcome:  DraftActionOutcomeOK,
+		}
+	}
+	s.emitDraftSnapshotLocked(d, lastAct)
+	out := ConsumedDraft{
+		DraftID:           d.ID,
+		Revision:          d.Revision,
+		Body:              d.Body,
+		PinnedAgentID:     d.Dest.AgentID,
+		PinnedFingerprint: d.Dest.Fingerprint,
+		RequestKey:        derivedReqID,
+	}
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return out, nil
+}
+
+func (k *sessionDraftSink) SettleDraft(_ context.Context, sessionID string, ref DraftRef, outcome DraftOutcome, rec *DispatchReceipt, reason string) {
+	s := k.s
+	s.mu.Lock()
+	if s.drafts == nil {
+		s.mu.Unlock()
+		return
+	}
+	d, ok := s.drafts.drafts[ref.DraftID]
+	if !ok || d == nil || d.SessionID != sessionID || d.State != DraftStateSending {
+		s.mu.Unlock()
+		return
+	}
+	switch outcome {
+	case DraftOutcomeAccepted:
+		d.State = DraftStateAccepted
+		if rec != nil {
+			d.MessageID = rec.MessageID
+		}
+	case DraftOutcomeDeliveryUnconfirmed:
+		d.State = DraftStateDeliveryUnconfirmed
+	case DraftOutcomeAborted:
+		if reason == "withdrawn" {
+			d.State = DraftStateCanceled
+			d.CancelReason = DraftCancelWithdrawn
+			s.drafts.counters.DraftsCanceled++
+			s.drafts.counters.DraftsWithdrawn++
+		} else {
+			d.State = DraftStateFailed
+			d.FailureCode = mapReceiptFailureCode(reason)
+		}
+	default:
+		d.State = DraftStateFailed
+		d.FailureCode = mapReceiptFailureCode(reason)
+	}
+	var lastAct *DraftActionResult
+	if d.PendingActionID != "" {
+		lastAct = &DraftActionResult{
+			ActionID: d.PendingActionID,
+			Outcome:  DraftActionOutcomeOK,
+		}
+	}
+	s.emitDraftSnapshotLocked(d, lastAct)
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
 // ErrDraftNotNegotiated is returned when a client sends draft.action on a
@@ -733,28 +877,7 @@ func (s *Session) handleSendDraftActionLocked(ctx context.Context, msg DraftActi
 		return nil
 	}
 
-	// Clock expiry check immediately before CAS.
-	if !s.clock().Before(d.ExpiresAt) {
-		d.State = DraftStateExpired
-		d.Token = ""
-		if s.drafts.activeID == d.ID {
-			s.drafts.activeID = ""
-		}
-		s.drafts.counters.DraftsExpired++
-		s.emitDraftSnapshotLocked(d, &DraftActionResult{
-			ActionID: msg.ActionID,
-			Outcome:  DraftActionOutcomeRejected,
-			Code:     DraftRejectExpired,
-		})
-		notify := s.onOutboundReady
-		s.mu.Unlock()
-		if notify != nil {
-			notify()
-		}
-		return nil
-	}
-
-	// Withdrawal check immediately before CAS (designer D3).
+	// Withdrawal check before delegating to guardedSend / ConsumeDraft (D3).
 	if s.isTurnWithdrawnLocked(d.TurnKey) {
 		d.State = DraftStateCanceled
 		d.CancelReason = DraftCancelWithdrawn
@@ -792,23 +915,8 @@ func (s *Session) handleSendDraftActionLocked(ctx context.Context, msg DraftActi
 		return nil
 	}
 
-	// Atomic consume-once CAS: draft -> sending. Token is immediately wiped so
-	// no concurrent or subsequent Send can ever reuse it.
-	d.State = DraftStateSending
-	d.Token = ""
-	if s.drafts.activeID == d.ID {
-		s.drafts.activeID = ""
-	}
 	derivedReqID := DeriveDraftRequestID(d.UserID, d.ID, d.Revision)
-	d.DerivedReqID = derivedReqID
-	d.RequestID = derivedReqID
-	s.drafts.counters.DraftsSent++
-
-	s.emitDraftSnapshotLocked(d, &DraftActionResult{
-		ActionID: msg.ActionID,
-		Outcome:  DraftActionOutcomeOK,
-	})
-
+	d.PendingActionID = msg.ActionID
 	sendIn, inputErr := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
 		TurnEpoch: s.epoch,
 		TurnKey:   d.TurnKey,
@@ -827,6 +935,10 @@ func (s *Session) handleSendDraftActionLocked(ctx context.Context, msg DraftActi
 	if inputErr != nil {
 		d.State = DraftStateFailed
 		d.FailureCode = DraftFailureUnavailable
+		d.Token = ""
+		if s.drafts.activeID == d.ID {
+			s.drafts.activeID = ""
+		}
 		s.emitDraftSnapshotLocked(d, &DraftActionResult{
 			ActionID: msg.ActionID,
 			Outcome:  DraftActionOutcomeOK,
@@ -839,63 +951,37 @@ func (s *Session) handleSendDraftActionLocked(ctx context.Context, msg DraftActi
 		return nil
 	}
 	sendIn.UtteranceID = d.UtteranceID
-	turnEpoch := s.epoch
-	notify := s.onOutboundReady
 	s.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
 
 	// Dispatch outside s.mu through the single choke point Session.guardedSend.
+	// sessionDraftSink.ConsumeDraft performs the single atomic CAS draft->sending
+	// and sessionDraftSink.SettleDraft transitions to the terminal state.
 	outcome, sendErr := s.guardedSend(ctx, sendIn)
-
-	s.mu.Lock()
-	switch {
-	case sendErr != nil:
-		d.State = DraftStateDeliveryUnconfirmed
-	case outcome.Withdrawn:
-		d.State = DraftStateCanceled
-		d.CancelReason = DraftCancelWithdrawn
-		s.drafts.counters.DraftsCanceled++
-		s.drafts.counters.DraftsWithdrawn++
-	case outcome.Receipt != nil:
-		switch outcome.Receipt.Outcome {
-		case ToolOutcomeAccepted:
-			d.State = DraftStateAccepted
-			d.MessageID = outcome.Receipt.MessageID
-		case ToolOutcomeDenied:
-			d.State = DraftStateFailed
-			d.FailureCode = mapReceiptFailureCode(outcome.Receipt.Reason)
-		case ToolOutcomeAmbiguous:
-			d.State = DraftStateFailed
-			d.FailureCode = DraftFailureStaleDestination
-		default:
-			d.State = DraftStateDeliveryUnconfirmed
+	if outcome.Kind == SendOutcomeBlocked && sendErr == nil {
+		// If another concurrent action won the ConsumeDraft CAS first, emit a
+		// truthful rejection snapshot correlated to msg.ActionID.
+		s.mu.Lock()
+		if cur, ok := s.drafts.drafts[msg.DraftID]; ok && cur.PendingActionID != msg.ActionID {
+			code := DraftRejectAlreadyTerminal
+			switch cur.State {
+			case DraftStateSending:
+				code = DraftRejectAlreadySending
+			case DraftStateExpired:
+				code = DraftRejectExpired
+			}
+			s.emitDraftSnapshotLocked(cur, &DraftActionResult{
+				ActionID: msg.ActionID,
+				Outcome:  DraftActionOutcomeRejected,
+				Code:     code,
+			})
+			notify := s.onOutboundReady
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			return nil
 		}
-	case outcome.ToolResult != nil:
-		switch outcome.ToolResult.Outcome {
-		case ToolOutcomeDenied:
-			d.State = DraftStateFailed
-			d.FailureCode = mapReceiptFailureCode(outcome.ToolResult.Reason)
-		case ToolOutcomeAmbiguous:
-			d.State = DraftStateFailed
-			d.FailureCode = DraftFailureStaleDestination
-		default:
-			d.State = DraftStateDeliveryUnconfirmed
-		}
-	default:
-		d.State = DraftStateDeliveryUnconfirmed
-	}
-	if s.epoch == turnEpoch {
-		s.emitDraftSnapshotLocked(d, &DraftActionResult{
-			ActionID: msg.ActionID,
-			Outcome:  DraftActionOutcomeOK,
-		})
-	}
-	notifyAfter := s.onOutboundReady
-	s.mu.Unlock()
-	if notifyAfter != nil {
-		notifyAfter()
+		s.mu.Unlock()
 	}
 	return sendErr
 }
@@ -1166,6 +1252,9 @@ func (s *Session) handleDismissDraftActionLocked(msg DraftActionMessage) error {
 		return nil
 	}
 	delete(s.drafts.drafts, d.ID)
+	s.drafts.draftOrder = slices.DeleteFunc(s.drafts.draftOrder, func(id string) bool {
+		return id == d.ID
+	})
 	d.State = DraftStateCanceled
 	d.CancelReason = DraftCancelUser
 	s.emitDraftSnapshotLocked(d, &DraftActionResult{ActionID: msg.ActionID, Outcome: DraftActionOutcomeOK})
