@@ -68,6 +68,20 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if !numbersEqual(want, got) || !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
+	endsDiffer := got[0] != want[0] || got[len(got)-1] != want[len(want)-1]
+	for _, f := range []func([]string) []string{outcomeOf, meridiemOf} {
+		w, g := f(want), f(got)
+		if slices.Equal(w, g) {
+			continue
+		}
+		// A marker lost to truncation at an end is left to the partial
+		// checks below, which never accept a transcript whose ends differ.
+		if endsDiffer && len(g) < len(w) &&
+			(slices.Equal(g, w[:len(g)]) || slices.Equal(g, w[len(w)-len(g):])) {
+			continue
+		}
+		return VerifyMismatch
+	}
 	lcs := lcsLen(want, got)
 	if lcs*100 < minMatchPercent*len(want) {
 		if len(got) < len(want) && lcs*100 >= minMatchPercent*len(got) {
@@ -79,7 +93,7 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 		return VerifyMismatch
 	}
 	// Truncation at either end can hide inside the tolerance on long text.
-	if got[0] != want[0] || got[len(got)-1] != want[len(want)-1] {
+	if endsDiffer {
 		return VerifyPartial
 	}
 	return VerifyOK
@@ -240,4 +254,55 @@ var negContractions = map[string]bool{
 	"isnt": true, "arent": true, "wasnt": true, "werent": true, "couldnt": true,
 	"wouldnt": true, "shouldnt": true, "hasnt": true, "havent": true,
 	"hadnt": true, "mustnt": true, "neednt": true, "aint": true,
+}
+
+// outcomeWords maps words that state how something turned out to a canonical
+// class. A flip between classes ("passed" to "failed") changes the meaning of
+// a sentence while moving one token, which the LCS tolerance cannot see on
+// long text. Inflections of one word share a class so they stay harmless.
+var outcomeWords = map[string]string{
+	"pass": "pass", "passed": "pass", "passes": "pass", "passing": "pass",
+	"fail": "fail", "failed": "fail", "fails": "fail", "failing": "fail",
+	"failure": "fail", "failures": "fail",
+	"succeed": "success", "succeeded": "success", "succeeds": "success",
+	"success": "success", "successful": "success", "successfully": "success",
+	"error": "error", "errors": "error", "errored": "error",
+	"accept": "accept", "accepted": "accept", "accepts": "accept",
+	"deny": "deny", "denied": "deny", "denies": "deny",
+	"reject": "reject", "rejected": "reject", "rejects": "reject",
+	"decline": "decline", "declined": "decline", "declines": "decline",
+	"sent": "sent", "unsent": "unsent",
+	"complete": "complete", "completed": "complete", "incomplete": "incomplete",
+	"online": "online", "offline": "offline",
+	"up": "up", "down": "down",
+}
+
+// outcomeOf returns the outcome classes of ts in order.
+func outcomeOf(ts []string) []string {
+	var out []string
+	for _, t := range ts {
+		if c, ok := outcomeWords[t]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// dayPartWords are spoken parts of the day, compared like outcome words.
+var dayPartWords = map[string]bool{"morning": true, "afternoon": true, "evening": true}
+
+// meridiemOf returns, in order, the AM/PM markers that follow a number and the
+// spoken parts of the day. A bare "am" is the verb and is ignored. Dropping a
+// marker is a change too, so the lists must match exactly.
+func meridiemOf(ts []string) []string {
+	var out []string
+	for i, t := range ts {
+		switch {
+		case (t == "am" || t == "pm") && i > 0 && isNumberToken(ts[i-1]):
+			out = append(out, t)
+		case dayPartWords[t]:
+			out = append(out, t)
+		}
+	}
+	return out
 }

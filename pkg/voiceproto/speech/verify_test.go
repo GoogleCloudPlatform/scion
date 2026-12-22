@@ -16,6 +16,14 @@ package speech
 
 import "testing"
 
+func outLong(w string) string {
+	return "The designer said the build " + w + " after running all the checks on the main branch today"
+}
+
+func meridLong(w string) string {
+	return "The designer said the report would be ready at " + w + " in the main office today"
+}
+
 func TestVerifyTranscript(t *testing.T) {
 	const negLong = "The deployment finished and the build did not pass for the main branch after running all of the checks today"
 	const long = "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out twice before it gave up."
@@ -58,6 +66,27 @@ func TestVerifyTranscript(t *testing.T) {
 		{"long not kept", negLong, negLong, VerifyOK},
 		{"long not kept normalized", negLong, "THE deployment finished, and the build did NOT pass for the main branch after running all of the checks today!", VerifyOK},
 		{"long contraction kept", "The build didn't pass for the main branch after running all of the checks and retries today", "The build didn’t pass for the main branch after running all of the checks and retries today.", VerifyOK},
+
+		// Outcome and meridiem flips on long text.
+		{"outcome passed to failed", outLong("passed"), outLong("failed"), VerifyMismatch},
+		{"outcome succeeded to error", outLong("succeeded"), outLong("error"), VerifyMismatch},
+		{"outcome accepted to denied", outLong("accepted"), outLong("denied"), VerifyMismatch},
+		{"outcome sent to unsent", outLong("sent"), outLong("unsent"), VerifyMismatch},
+		{"outcome complete to incomplete", outLong("complete"), outLong("incomplete"), VerifyMismatch},
+		{"outcome online to offline", outLong("online"), outLong("offline"), VerifyMismatch},
+		{"outcome up to down", outLong("up"), outLong("down"), VerifyMismatch},
+		{"outcome dropped", outLong("passed"), outLong("ready"), VerifyMismatch},
+		{"3 PM to 3 AM", meridLong("3 PM"), meridLong("3 AM"), VerifyMismatch},
+		{"a.m. to p.m.", meridLong("3 a.m."), meridLong("3 p.m."), VerifyMismatch},
+		{"PM dropped", meridLong("3 PM"), meridLong("3"), VerifyMismatch},
+		{"PM added", meridLong("3"), meridLong("3 PM"), VerifyMismatch},
+		{"morning to evening", meridLong("tomorrow morning"), meridLong("tomorrow evening"), VerifyMismatch},
+		{"outcome inflection kept", outLong("passed"), outLong("passes"), VerifyOK},
+		{"outcome punctuation kept", outLong("passed"), outLong("PASSED."), VerifyOK},
+		{"3 p.m. vs 3 PM", meridLong("3 p.m."), meridLong("3 PM"), VerifyOK},
+		{"spoken time with pm", meridLong("3:15 PM"), meridLong("three fifteen p.m."), VerifyOK},
+		{"verb am is not a meridiem", "I am sure the build is ready for the main branch after running all of the checks today", "I sure the build is ready for the main branch after running all of the checks today", VerifyOK},
+		{"benign prose", outLong("ready"), outLong("ready") + " ", VerifyOK},
 
 		// Harmless normalization.
 		{"identical", "The build passed.", "The build passed.", VerifyOK},
