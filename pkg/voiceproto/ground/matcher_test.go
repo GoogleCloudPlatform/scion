@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func testDirectory() []DirectoryEntry {
@@ -1037,10 +1038,82 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonMaterialMismatch,
 		},
 		{
-			name: "self_correction_complete_post_correction_span_draft",
+			name: "self_correction_complete_post_correction_never_truncates_leading_speech",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the test passed, no wait, the test failed"),
 				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_intensifier_never_drops_subject_alice",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build Alice actually approved the PR"),
+				Call:      ProposedCall{TargetHint: "build", Body: "approved the PR"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_intensifier_never_drops_subject_check",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the check actually failed twice"),
+				Call:      ProposedCall{TargetHint: "build", Body: "failed twice"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_intensifier_never_drops_subject_migration",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the migration actually must not run tonight"),
+				Call:      ProposedCall{TargetHint: "build", Body: "must not run tonight"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_intensifier_never_drops_subject_release",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build the release is actually going out tomorrow"),
+				Call:      ProposedCall{TargetHint: "build", Body: "going out tomorrow"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_intensifier_never_drops_subject_i_need",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build I actually need the report by 5 pm and not 6"),
+				Call:      ProposedCall{TargetHint: "build", Body: "need the report by 5 pm and not 6"},
+				Resolved:  resolvedBuildAtlas(MatchExact),
+				Directory: dir,
+				Origin:    OriginSpeech,
+			},
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
+		},
+		{
+			name: "actually_full_verbatim_body_preserves_complete_draft",
+			in: Input{
+				Evidence:  finalEvidence("Tell Build Alice actually approved the PR"),
+				Call:      ProposedCall{TargetHint: "build", Body: "Alice actually approved the PR"},
 				Resolved:  resolvedBuildAtlas(MatchExact),
 				Directory: dir,
 				Origin:    OriginSpeech,
@@ -1061,7 +1134,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonQuotedOrExample,
 		},
 		{
-			name: "unicode_tolower_length_change_self_correction_exact_slice",
+			name: "unicode_tolower_length_change_self_correction_no_truncation",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build İİ no wait the test failed"),
 				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
@@ -1069,8 +1142,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictDraft,
-			wantReason: ReasonSelfCorrection,
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
 		},
 		{
 			name: "unicode_tolower_length_change_hedge_no_panic",
@@ -1085,7 +1158,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonWordingUncertain,
 		},
 		{
-			name: "unicode_kelvin_U212A_self_correction_exact_slice",
+			name: "unicode_kelvin_U212A_self_correction_no_truncation",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build KKKK no wait the test failed"),
 				Call:      ProposedCall{TargetHint: "build", Body: "the test failed"},
@@ -1093,8 +1166,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictDraft,
-			wantReason: ReasonSelfCorrection,
+			wantKind:   VerdictAskBody,
+			wantReason: ReasonMaterialMismatch,
 		},
 		{
 			name: "unicode_long_s_U017F_and_ligatures_exact_slice",
@@ -2527,6 +2600,103 @@ func TestDecide_Property_NonVerbatimNeverSends(t *testing.T) {
 				t.Errorf("non-verbatim mutation returned Send or verbatim_match: evidence=%q mutatedBody=%q verdict=%+v", tc.evidence, mut, v)
 			}
 		}
+	}
+}
+
+func TestDecide_CorrectionMarkersNeverTruncateLeadingSpeech(t *testing.T) {
+	dir := testDirectory()
+	resolved := resolvedBuildAtlas(MatchExact)
+
+	markers := []string{"no wait", "wait no", "actually", "I mean", "or rather", "correction", "sorry", "well"}
+	for _, m := range markers {
+		t.Run("before_"+m, func(t *testing.T) {
+			v := Decide(Input{
+				Evidence:  finalEvidence(m + " tell Build deploy tonight"),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy tonight"},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if v.Kind == VerdictSend || v.Kind == VerdictDraft {
+				t.Fatalf("marker before body (%q) returned %+v, must never Send or Draft", m, v)
+			}
+		})
+		t.Run("inside_truncated_"+m, func(t *testing.T) {
+			v := Decide(Input{
+				Evidence:  finalEvidence("Tell Build Alice " + m + " approved the PR"),
+				Call:      ProposedCall{TargetHint: "build", Body: "approved the PR"},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if v.Kind != VerdictAskBody {
+				t.Fatalf("marker inside body with truncated Call.Body (%q) returned %+v, want AskBody", m, v)
+			}
+		})
+		t.Run("after_truncated_"+m, func(t *testing.T) {
+			v := Decide(Input{
+				Evidence:  finalEvidence("Tell Build deploy tonight " + m),
+				Call:      ProposedCall{TargetHint: "build", Body: "deploy tonight"},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			if v.Kind != VerdictAskBody {
+				t.Fatalf("marker after body dropped in Call.Body (%q) returned %+v, want AskBody", m, v)
+			}
+		})
+	}
+}
+
+func TestDecide_InputLengthCap_200kTimingGuard(t *testing.T) {
+	dir := testDirectory()
+	resolved := resolvedBuildAtlas(MatchExact)
+
+	cases := []struct {
+		name string
+		ev   string
+		body string
+	}{
+		{
+			name: "evidence_just_over_cap",
+			ev:   "Tell Build " + strings.Repeat("a", MaxEvidenceBytes),
+			body: "hello",
+		},
+		{
+			name: "body_just_over_cap",
+			ev:   "Tell Build hello",
+			body: strings.Repeat("a", MaxEvidenceBytes+1),
+		},
+		{
+			name: "adversarial_200k_maybe_repetitions",
+			ev:   "Tell Build " + strings.Repeat("maybe ", 34000),
+			body: "hello",
+		},
+		{
+			name: "adversarial_200k_kind_of_repetitions",
+			ev:   "Tell Build " + strings.Repeat("kind of ", 26000),
+			body: "hello",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			v := Decide(Input{
+				Evidence:  finalEvidence(tc.ev),
+				Call:      ProposedCall{TargetHint: "build", Body: tc.body},
+				Resolved:  resolved,
+				Directory: dir,
+				Origin:    OriginSpeech,
+			})
+			elapsed := time.Since(start)
+			if v.Kind != VerdictAskBody || v.Reason != ReasonInputTooLong {
+				t.Fatalf("over-cap Decide = %+v, want AskBody/input_too_long", v)
+			}
+			if elapsed > 50*time.Millisecond {
+				t.Fatalf("over-cap Decide took %v (> 50ms); cap must short-circuit before scanning", elapsed)
+			}
+		})
 	}
 }
 

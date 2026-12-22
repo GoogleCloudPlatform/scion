@@ -14,6 +14,11 @@
 
 package ground
 
+// MaxEvidenceBytes caps the byte length of Evidence.Text and Call.Body
+// accepted by Decide before any scanning or tokenization, bounding CPU/memory
+// on adversarial inputs.
+const MaxEvidenceBytes = 8 * 1024
+
 // Origin identifies what initiated a proposed send.
 type Origin string
 
@@ -63,6 +68,7 @@ const (
 	ReasonSelfCorrection       Reason = "self_correction"
 	ReasonSubstringMatchOnly   Reason = "substring_match_only"
 	ReasonEmptyBody            Reason = "empty_body"
+	ReasonInputTooLong         Reason = "input_too_long"
 )
 
 // MatchKind describes how a target hint matched the authorized directory.

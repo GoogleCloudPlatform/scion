@@ -87,6 +87,10 @@ func decideSpeech(in Input) Verdict {
 		return quietOrNotice(in.DeliberateCommit, ReasonMissingEvidence)
 	}
 
+	if len(in.Evidence.Text) > MaxEvidenceBytes || len(in.Call.Body) > MaxEvidenceBytes {
+		return Verdict{Kind: VerdictAskBody, Reason: ReasonInputTooLong}
+	}
+
 	if !utf8.ValidString(in.Evidence.Text) || strings.ContainsRune(in.Evidence.Text, utf8.RuneError) {
 		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
 	}
@@ -195,14 +199,11 @@ func decideSpeech(in Input) Verdict {
 		}
 	}
 
-	// Determine the exact evidence span for DraftBody. If a self-correction
-	// marker is present, only a self-contained post-correction slice of
-	// Evidence.Text may produce a Draft; if the post-correction fragment would
-	// require synthesizing text not present verbatim in Evidence.Text, ask.
-	hasCorrection, draftStart, draftEnd, spanExact := resolveExactDraftSpan(in.Evidence.Text, parsed.bodyStart, parsed.bodyEnd)
-	if !spanExact {
-		return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
-	}
+	// DraftBody is always the complete extracted body span from Evidence.Text.
+	// Correction/self-repair markers never silently slice or discard leading
+	// speech; if Call.Body drops leading material, the comparison below rejects
+	// it with AskBody.
+	draftStart, draftEnd := parsed.bodyStart, parsed.bodyEnd
 	draftBody := in.Evidence.Text[draftStart:draftEnd]
 
 	spanFacts, spanConfident := ExtractFacts(draftBody)
@@ -226,6 +227,8 @@ func decideSpeech(in Input) Verdict {
 		}
 	}
 
+	hasCorrection := hasCorrectionMarker(tokenize(unquotedActive))
+
 	// Strict verbatim equality is required for ReasonVerbatimMatch. Non-strict
 	// surface equivalences (number words, thousands grouping, contractions,
 	// closed-set am/pm, sentence-initial Title-Case) may only produce
@@ -236,14 +239,14 @@ func decideSpeech(in Input) Verdict {
 		if !nearVerbatimEquivalent(stripHedgePhrases(draftBody), body) {
 			return Verdict{Kind: VerdictAskBody, Reason: ReasonMaterialMismatch}
 		}
-		if hasCorrection || hasCorrectionMarker(tokenize(unquotedActive)) {
+		if hasCorrection {
 			return mkDraft(ReasonSelfCorrection)
 		}
 		return mkDraft(ReasonWordingUncertain)
 	}
 
 	// Step 4: Wording certainty, embedded send-verb, and match kind.
-	if hasCorrection || hasCorrectionMarker(tokenize(unquotedActive)) {
+	if hasCorrection {
 		return mkDraft(ReasonSelfCorrection)
 	}
 	if parsed.hasEmbeddedSendVerb || hasHedgeMarker(tokenize(unquotedActive)) {
@@ -710,6 +713,8 @@ var correctionPhrases = [][]string{
 	{"i", "mean"},
 	{"or", "rather"},
 	{"correction"},
+	{"sorry"},
+	{"well"},
 }
 
 var hedgePhrases = [][]string{
@@ -741,46 +746,6 @@ func hasHedgeMarker(toks []string) bool {
 		}
 	}
 	return false
-}
-
-// resolveExactDraftSpan returns exact byte offsets [start, end) into raw for
-// DraftBody. When an inline self-correction marker appears (e.g. "the test
-// passed, no wait, the test failed"), it advances start to the self-contained
-// post-correction slice in raw. If the post-correction fragment has no subject
-// of its own (e.g. "the test passed, no wait, failed"), it returns ok=false so
-// no synthesized/altered text ever enters a Draft.
-func resolveExactDraftSpan(raw string, start, end int) (hasCorrection bool, outStart, outEnd int, ok bool) {
-	span := raw[start:end]
-	lower := asciiLowerPreserveBytes(span)
-	bestIdx := -1
-	bestLen := 0
-	for _, p := range correctionPhrases {
-		pat := strings.Join(p, " ")
-		if idx := findWholePhraseIndex(lower, pat); idx >= 0 {
-			if bestIdx < 0 || idx > bestIdx {
-				bestIdx = idx
-				bestLen = len(pat)
-			}
-		}
-	}
-	if bestIdx < 0 {
-		return false, start, end, true
-	}
-
-	afterStart := start + bestIdx + bestLen
-	for afterStart < end && (raw[afterStart] == ' ' || raw[afterStart] == '\t' || raw[afterStart] == ',' || raw[afterStart] == ';' || raw[afterStart] == ':') {
-		afterStart++
-	}
-	afterStart, afterEnd := trimOuterSpaceOffsets(raw, afterStart, end)
-	if afterStart >= afterEnd {
-		return true, 0, 0, false
-	}
-
-	afterToks := tokenize(raw[afterStart:afterEnd])
-	if len(afterToks) <= 2 && findSubject(afterToks, len(afterToks)) == "" {
-		return true, 0, 0, false
-	}
-	return true, afterStart, afterEnd, true
 }
 
 // --- Material Fact Extraction (bidirectional, relationship-preserving) ---
