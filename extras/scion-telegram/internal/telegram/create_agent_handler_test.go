@@ -1,0 +1,333 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package telegram
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// creatingHub is a fakeHubClient that records agent creations.
+type creatingHub struct {
+	*fakeHubClient
+	created chan creation
+	// err, when set, is what CreateAgent returns instead of an agent.
+	err error
+}
+
+type creation struct {
+	projectID, onBehalfOf string
+	req                   CreateAgentRequest
+}
+
+func (c *creatingHub) CreateAgent(_ context.Context, projectID string, req CreateAgentRequest, onBehalfOf string) (*CreatedAgent, error) {
+	c.created <- creation{projectID, onBehalfOf, req}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &CreatedAgent{ID: "a-1", Slug: req.Name, Name: req.Name}, nil
+}
+
+func newCreatingHandler(t *testing.T) (*CommandHandler, *fakeTGServerV2, *creatingHub, string) {
+	t.Helper()
+	h, tgSrv, hub, store := newTestCommandHandler(t)
+	principal := linkTestUser(t, store, 456, "alice@example.com")
+	hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1", Slug: "alpha"}}}
+	ch := &creatingHub{fakeHubClient: hub, created: make(chan creation, 1)}
+	h.hubClient = ch
+	// The create runs in the background: finish it before the store and the
+	// fake Telegram server are closed.
+	t.Cleanup(h.waitBackground)
+	return h, tgSrv, ch, principal
+}
+
+func waitCreation(t *testing.T, ch *creatingHub) creation {
+	t.Helper()
+	select {
+	case c := <-ch.created:
+		return c
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent was not created")
+		return creation{}
+	}
+}
+
+func TestNew_DM_CreatesAgentAsLinkedUser(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=dev-template:gpu")
+	h, _, hub, principal := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha Fix-Bug fix the login page", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	c := waitCreation(t, hub)
+	assert.Equal(t, "proj-1", c.projectID)
+	assert.Equal(t, principal, c.onBehalfOf)
+	assert.Equal(t, CreateAgentRequest{Name: "fix-bug", Template: "dev-template", RuntimeBrokerID: "gpu", Task: "fix the login page", Notify: true}, c.req)
+}
+
+func TestNew_ExplicitTemplateWinsOverDefault(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=dev-template:gpu")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=other do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	c := waitCreation(t, hub)
+	assert.Equal(t, "other", c.req.Template)
+	assert.Equal(t, "gpu", c.req.RuntimeBrokerID)
+}
+
+func TestNew_UnknownProjectIsReported(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new nope bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, `No project "nope"`)
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_ExistingAgentNameIsRefused(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	hub.agents["proj-1"] = []AgentInfo{{ID: "a-0", Slug: "bug"}}
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, "already exists")
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_UnlinkedSenderGetsRegisterHint(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 999, Type: "private"}, From: &TGUser{ID: 999}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Equal(t, registerHint, sent[0].Text)
+	assert.Empty(t, hub.created)
+}
+
+func TestProjects_ListsLinkedUsersProjects(t *testing.T) {
+	h, tgSrv, _, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/projects", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, "alpha")
+}
+
+// remembered records rememberDM calls.
+type remembered struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *remembered) fn(_ context.Context, _ Store, userID, projectID, slug string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, userID+"/"+projectID+"/"+slug)
+	return nil
+}
+
+func (r *remembered) get() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
+// replies waits for the background create to finish and returns every
+// message sent to the fake Telegram server.
+func replies(h *CommandHandler, tgSrv *fakeTGServerV2) []string {
+	h.waitBackground()
+	var out []string
+	for _, m := range tgSrv.getSentMessages() {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+func TestNew_CreatedAgentIsRememberedAfterSuccess(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	rec := &remembered{}
+	h.rememberDM = rec.fn
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha Bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	waitCreation(t, hub)
+
+	got := replies(h, tgSrv)
+	require.Len(t, got, 2)
+	assert.Contains(t, got[1], "created in alpha")
+	assert.Equal(t, []string{"456/proj-1/bug"}, rec.get())
+}
+
+func TestNew_StartOutcomeUnknownIsRemembered(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	hub.err = &HubError{Op: "create agent", StatusCode: http.StatusGatewayTimeout, Code: "start_outcome_unknown"}
+	rec := &remembered{}
+	h.rememberDM = rec.fn
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	waitCreation(t, hub)
+
+	got := replies(h, tgSrv)
+	require.Len(t, got, 2)
+	assert.Contains(t, got[1], "still starting")
+	assert.Equal(t, []string{"456/proj-1/bug"}, rec.get())
+}
+
+func TestNew_FailedCreateIsNotRemembered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+		not  string
+	}{
+		{"forbidden without denied_action", &HubError{Op: "create agent", StatusCode: 403, Code: "forbidden", Message: "You don't have permission to create agents in this project"},
+			"alice@example.com) doesn't have permission to create agents in alpha", "forbidden:"},
+		{"forbidden with denied_action", &HubError{Op: "create agent", StatusCode: 403, Code: "forbidden", Details: map[string]interface{}{"denied_action": "create", "resource_type": "agent"}},
+			"permission to create agents in alpha", ""},
+		{"stale link", &HubError{Op: "create agent", StatusCode: 403, Code: "forbidden", Message: "on-behalf-of principal not active"},
+			staleLinkText, ""},
+		{"other 4xx", &HubError{Op: "create agent", StatusCode: 400, Code: "validation_error", Message: "template \"x\" not found"},
+			`template "x" not found`, "status 400"},
+		{"5xx", &HubError{Op: "create agent", StatusCode: 500, Code: "internal", Message: "dial tcp 10.0.0.5:9000: refused"},
+			"Failed to create agent bug. Please try again later.", "10.0.0.5"},
+		{"transport", errors.New(`Post "http://hub.internal:8080/api/v1/projects/proj-1/agents": EOF`),
+			"Failed to create agent bug. Please try again later.", "hub.internal"},
+		{"name taken", errAgentExists, "already exists in alpha", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, tgSrv, hub, _ := newCreatingHandler(t)
+			hub.err = tc.err
+			rec := &remembered{}
+			h.rememberDM = rec.fn
+
+			h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+			waitCreation(t, hub)
+
+			got := replies(h, tgSrv)
+			require.Len(t, got, 2)
+			assert.Contains(t, got[1], tc.want)
+			if tc.not != "" {
+				assert.NotContains(t, got[1], tc.not)
+			}
+			assert.Empty(t, rec.get())
+		})
+	}
+}
+
+func TestNew_ErrorReplyIsTruncated(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	hub.err = &HubError{Op: "create agent", StatusCode: 400, Code: "validation_error", Message: strings.Repeat("x", 5000)}
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	waitCreation(t, hub)
+
+	got := replies(h, tgSrv)
+	require.Len(t, got, 2)
+	assert.LessOrEqual(t, len(got[1]), maxTelegramMessageLength)
+}
+
+func TestNew_ProjectMatchIsCaseInsensitive(t *testing.T) {
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new Alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	assert.Equal(t, "proj-1", waitCreation(t, hub).projectID)
+}
+
+func TestNew_NoProjectsHasNoTrailingColon(t *testing.T) {
+	h, tgSrv, _, principal := newCreatingHandler(t)
+	h.hubClient.(*creatingHub).userProjects[principal] = nil
+
+	h.HandleCommand(&TGMessage{Text: "/new nope bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.NotContains(t, sent[0].Text, "among yours")
+	assert.Contains(t, sent[0].Text, "no projects")
+}
+
+func TestNew_UnknownProjectReplyIsTruncated(t *testing.T) {
+	h, tgSrv, _, principal := newCreatingHandler(t)
+	var many []ProjectOption
+	for i := 0; i < 600; i++ {
+		many = append(many, ProjectOption{ID: "p" + strings.Repeat("x", i%7), Slug: "project-" + strings.Repeat("y", 20) + string(rune('a'+i%26)) + strings.Repeat("z", i%5)})
+	}
+	h.hubClient.(*creatingHub).userProjects[principal] = many
+
+	h.HandleCommand(&TGMessage{Text: "/new nope bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	h.HandleCommand(&TGMessage{Text: "/projects", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 2)
+	for _, m := range sent {
+		assert.LessOrEqual(t, len(m.Text), maxTelegramMessageLength)
+	}
+}
+
+func TestNew_Group_CreatesInLinkedProjectAndFollowsUpInDM(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	require.NoError(t, h.store.SaveGroupLink(context.Background(), &GroupLink{
+		ChatID: -100, ProjectID: "proj-1", ProjectSlug: "alpha", LinkedAt: time.Now().UTC(), Active: true,
+	}))
+	rec := &remembered{}
+	h.rememberDM = rec.fn
+
+	h.HandleCommand(&TGMessage{Text: "/new bug do it", Chat: TGChat{ID: -100, Type: "group"}, From: &TGUser{ID: 456}})
+
+	c := waitCreation(t, hub)
+	assert.Equal(t, "proj-1", c.projectID)
+	assert.Equal(t, "bug", c.req.Name)
+	assert.Equal(t, "do it", c.req.Task)
+	got := replies(h, tgSrv)
+	require.Len(t, got, 3)
+	assert.Contains(t, got[1], "created in alpha")
+	assert.Contains(t, got[2], "It will write to you here")
+	assert.Equal(t, []string{"456/proj-1/bug"}, rec.get())
+}
+
+func TestNew_Group_NotLinked(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new bug do it", Chat: TGChat{ID: -100, Type: "group"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, "not linked")
+	assert.Empty(t, hub.created)
+}
+
+func TestProjects_RefusedInGroup(t *testing.T) {
+	h, tgSrv, _, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/projects", Chat: TGChat{ID: -100, Type: "group"}, From: &TGUser{ID: 456}})
+
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.NotContains(t, sent[0].Text, "alpha")
+	assert.Contains(t, sent[0].Text, "direct message")
+}
