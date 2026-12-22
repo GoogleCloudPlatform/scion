@@ -299,6 +299,7 @@ type Session struct {
 	pendingCues []cueStreamState
 
 	replies                map[string]*ReplyRecord
+	sentRequests           []sentRequest
 	pendingOrder           []string
 	interruptedReplyID     string
 	returnedWithPending    bool
@@ -1137,6 +1138,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
 		}
 		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
+		s.noteSentRequestLocked(rec, tc.Body)
 
 		notify := s.onOutboundReady
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
@@ -1963,7 +1965,8 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		}
 	}
 	// Spoken rendition and caption only; rec (the written card) is untouched.
-	summaryText := speech.Reply(rec.Sender, rec.Project, rec.Summary).Spoken
+	spokenBody, _ := speech.Body(rec.Summary)
+	summaryText := s.replyIntroLocked(rec) + spokenBody
 	frameCount := rec.FrameCount
 	if frameCount <= 0 {
 		frameCount = 16

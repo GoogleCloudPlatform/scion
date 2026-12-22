@@ -70,8 +70,8 @@ func TestDelayedReplyMatrix1D(t *testing.T) {
 		if cueCount != 1 || replyPBCount != 1 {
 			t.Fatalf("cueCount=%d replyPBCount=%d, want 1 and 1", cueCount, replyPBCount)
 		}
-		if !strings.Contains(replyCaption, "build-red") || !strings.Contains(replyCaption, "red") {
-			t.Fatalf("expected attributed summary mentioning sender and project, got %q", replyCaption)
+		if !strings.Contains(replyCaption, "build red") || strings.Contains(replyCaption, "Reply from") {
+			t.Fatalf("expected one inline sender introduction, got %q", replyCaption)
 		}
 
 		clk.Advance(200 * time.Millisecond)

@@ -1102,7 +1102,7 @@ func TestSession_DelayedReply(t *testing.T) {
 					sawReplyStart = true
 				}
 			case voiceproto.CaptionUpdateMessage:
-				if strings.Contains(msg.Text, "build-agent") && strings.Contains(msg.Text, "red") {
+				if strings.Contains(msg.Text, "build agent") && !strings.Contains(msg.Text, "Reply from") {
 					sawCaption = true
 				}
 			}
