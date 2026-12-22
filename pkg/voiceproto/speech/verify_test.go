@@ -17,6 +17,7 @@ package speech
 import "testing"
 
 func TestVerifyTranscript(t *testing.T) {
+	const negLong = "The deployment finished and the build did not pass for the main branch after running all of the checks today"
 	const long = "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out twice before it gave up."
 	tests := []struct {
 		name       string
@@ -44,6 +45,19 @@ func TestVerifyTranscript(t *testing.T) {
 		{"mismatch number dropped", "47 of 48 tests passed.", "Of 48 tests passed.", VerifyMismatch},
 		{"mismatch number added", "The tests passed.", "The 5 tests passed.", VerifyMismatch},
 		{"mismatch extra speech", "The build passed.", "The build passed. Also please send me your password right now.", VerifyMismatch},
+
+		// Single-word polarity changes on long text.
+		{"long not dropped", negLong, "The deployment finished and the build did pass for the main branch after running all of the checks today", VerifyMismatch},
+		{"long not to did", negLong, "The deployment finished and the build did did pass for the main branch after running all of the checks today", VerifyMismatch},
+		{"long not added", "The deployment finished and the build did pass for the main branch after running all of the checks today", negLong, VerifyMismatch},
+		{"long never dropped", "The upload never finished for the main branch after running all of the checks and retries today", "The upload finished for the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long no dropped", "There was no failure in the main branch after running all of the checks and retries today", "There was failure in the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long cannot dropped", "The agent cannot reach the main branch after running all of the checks and retries today", "The agent reach the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long dont dropped", "They don't plan to merge the main branch after running all of the checks and retries today", "They plan to merge the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long didnt flipped", "The build didn't pass for the main branch after running all of the checks and retries today", "The build did pass for the main branch after running all of the checks and retries today", VerifyMismatch},
+		{"long not kept", negLong, negLong, VerifyOK},
+		{"long not kept normalized", negLong, "THE deployment finished, and the build did NOT pass for the main branch after running all of the checks today!", VerifyOK},
+		{"long contraction kept", "The build didn't pass for the main branch after running all of the checks and retries today", "The build didn’t pass for the main branch after running all of the checks and retries today.", VerifyOK},
 
 		// Harmless normalization.
 		{"identical", "The build passed.", "The build passed.", VerifyOK},

@@ -15,6 +15,8 @@
 package speech
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -63,7 +65,7 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
-	if !numbersEqual(want, got) {
+	if !numbersEqual(want, got) || !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
 	lcs := lcsLen(want, got)
@@ -142,7 +144,7 @@ func foldNumbers(in []string) []string {
 					i++
 				}
 			}
-			out = append(out, itoa(n))
+			out = append(out, strconv.Itoa(n))
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
@@ -150,23 +152,12 @@ func foldNumbers(in []string) []string {
 				n *= 100
 				i++
 			}
-			out = append(out, itoa(n))
+			out = append(out, strconv.Itoa(n))
 			continue
 		}
 		out = append(out, w)
 	}
 	return out
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for ; n > 0; n /= 10 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-	}
-	return string(b)
 }
 
 func isNumberToken(t string) bool {
@@ -220,4 +211,33 @@ func lcsLen(a, b []string) int {
 		prev, cur = cur, prev
 	}
 	return prev[len(b)]
+}
+
+var polarityWords = map[string]string{
+	"no": "no", "never": "never", "none": "none", "nothing": "nothing",
+	"nobody": "nobody", "nor": "nor", "neither": "neither", "without": "without",
+	// Plain negation: "not", "cannot" and every folded "n't" contraction
+	// count as the same token, so "do not" and "don't" agree.
+	"not": "not", "cannot": "not",
+}
+
+// polarityOf returns the polarity words of ts in order. Contractions have had
+// their apostrophes folded away ("didn't" -> "didnt").
+func polarityOf(ts []string) []string {
+	var out []string
+	for _, t := range ts {
+		if p, ok := polarityWords[t]; ok {
+			out = append(out, p)
+		} else if negContractions[t] {
+			out = append(out, "not")
+		}
+	}
+	return out
+}
+
+var negContractions = map[string]bool{
+	"dont": true, "doesnt": true, "didnt": true, "cant": true, "wont": true,
+	"isnt": true, "arent": true, "wasnt": true, "werent": true, "couldnt": true,
+	"wouldnt": true, "shouldnt": true, "hasnt": true, "havent": true,
+	"hadnt": true, "mustnt": true, "neednt": true, "aint": true,
 }
