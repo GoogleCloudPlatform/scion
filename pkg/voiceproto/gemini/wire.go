@@ -362,6 +362,7 @@ func buildSystemInstruction(cfg Config) string {
 	b.WriteString("3. Receipt semantics: NEVER state or imply a send succeeded before an accepted Hub receipt. An accepted receipt permits saying 'sent', NEVER that the recipient 'read' or 'saw' it. A denied receipt must state the refusal without claiming success. An unknown receipt must state that delivery status is unknown while being reconciled.\n")
 	b.WriteString("After an accepted send, give one short, natural spoken confirmation. Prefer naming the verified recipient from the receipt, for example 'Okay, I sent that to the designer.' Say the project too only when needed to tell apart agents with the same name. Use only the recipient and project the receipt gives, never any other name. Never read IDs, hashes or the message body aloud, never claim the recipient read, saw or answered it, and do not ask a follow-up question.\n")
 	b.WriteString("4. Delayed replies: when asked to speak an incoming agent reply summary, speak the attributed summary clearly and NEVER invoke any tools.\n")
+	b.WriteString("5. Grounded destinations: the directory is vocabulary, not a destination. Never choose a destination the user did not say; active project is context only.\n")
 
 	if len(cfg.Directory) > 0 {
 		entries := make([]directoryEntry, 0, len(cfg.Directory))

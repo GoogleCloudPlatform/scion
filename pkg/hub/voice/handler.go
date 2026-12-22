@@ -230,6 +230,7 @@ func (h *Handler) buildSession(
 			return snap
 		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID)
+		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
 			sess.Close()
@@ -282,6 +283,7 @@ func (h *Handler) buildSession(
 			return snap
 		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID)
+		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
 			sess.Close()
@@ -476,8 +478,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxRetainedReplies: h.cfg.MaxRetainedReplies,
 				MaxUtteranceBytes:  h.cfg.MaxUtteranceBytes,
 				FeedCorrelation:    feedCorrelation,
-				MaxQueuedTurns:     h.cfg.MaxQueuedTurns,
-				MaxQueuedTurnBytes: h.cfg.MaxQueuedTurnBytes,
+				MaxQueuedTurns:       h.cfg.MaxQueuedTurns,
+				MaxQueuedTurnBytes:   h.cfg.MaxQueuedTurnBytes,
+				EnforcePreSendGround: h.cfg.EnforcePreSendGround,
+				DraftSink:            h.cfg.DraftSink,
 			})
 		},
 	)

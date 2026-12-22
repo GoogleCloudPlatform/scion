@@ -1024,6 +1024,7 @@ type ToolResultMessage struct {
 	Epoch       uint64               `json:"epoch"`
 	RequestID   string               `json:"request_id"`
 	UtteranceID string               `json:"utterance_id,omitempty"`
+	ActionID    string               `json:"action_id,omitempty"`
 	Outcome     ToolOutcome          `json:"outcome"`
 	MessageID   string               `json:"message_id,omitempty"`
 	Recipient   string               `json:"recipient,omitempty"`
@@ -1050,6 +1051,9 @@ func (m ToolResultMessage) Validate() error {
 	}
 	if len(m.UtteranceID) > MaxIdentifierLen {
 		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.ActionID) > MaxIdentifierLen {
+		return fmt.Errorf("action_id exceeds max length %d", MaxIdentifierLen)
 	}
 	if len(m.MessageID) > MaxIdentifierLen {
 		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)

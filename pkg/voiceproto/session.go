@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -151,10 +152,20 @@ type SessionConfig struct {
 	MaxQueuedTurns     int
 	MaxQueuedTurnBytes int64
 	// EvidenceObserver, when set, receives the sealed per-turn input evidence
-	// snapshot before it is zeroed at the end of RunCommittedTurn. Evidence is
-	// collected and made available without enforcing until Session.guardedSend
-	// lands (ptone/scion#12555 G3a).
+	// snapshot before it is zeroed at the end of RunCommittedTurn.
 	EvidenceObserver EvidenceObserver
+	// EnforcePreSendGround enables pre-send grounding enforcement inside
+	// Session.guardedSend for speech-origin sends (ptone/scion#12555, O2 staging).
+	// Production Hub wiring keeps this OFF in G3a until G3b (draft store + wire
+	// protocol) and G6 (web draft card + blank composer) land so no intermediate
+	// main build silently disables every Voice send.
+	EnforcePreSendGround bool
+	// DraftSink receives grounded Draft verdicts from Session.guardedSend when
+	// EnforcePreSendGround is enabled (implemented by G3b; test double in G3a).
+	DraftSink DraftSink
+	// Directory optionally supplies the session's authorized agent directory
+	// for ground.Decide cross-project and prefix-collision checks.
+	Directory []DirectoryAgent
 }
 
 type captionCorrelation struct {
@@ -329,9 +340,15 @@ type Session struct {
 	outboundOrder    []bool
 	pendingReplyAcks []ReplyAckEvent
 	timeline         []TimelineEvent
-	outboundHookID   uint64
-	onOutboundReady  func()
-	evidenceObserver EvidenceObserver
+	outboundHookID       uint64
+	onOutboundReady      func()
+	evidenceObserver     EvidenceObserver
+	enforcePreSendGround bool
+	draftSink            DraftSink
+	directory            []DirectoryAgent
+	withdrawnTurns       map[EvidenceTurnKey]struct{}
+	withdrawnOrder       []EvidenceTurnKey
+	sendingRequests      map[string]struct{}
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -377,11 +394,16 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxUtteranceBytes:  maxUtteranceBytes,
 		feedCorrelation:    cfg.FeedCorrelation,
 		turnNotify:         make(chan struct{}, 1),
-		maxQueuedTurns:     cfg.MaxQueuedTurns,
-		maxQueuedBytes:     cfg.MaxQueuedTurnBytes,
-		evidenceObserver:   cfg.EvidenceObserver,
-		userPresent:        true,
-		replies:            make(map[string]*ReplyRecord),
+		maxQueuedTurns:       cfg.MaxQueuedTurns,
+		maxQueuedBytes:       cfg.MaxQueuedTurnBytes,
+		evidenceObserver:     cfg.EvidenceObserver,
+		enforcePreSendGround: cfg.EnforcePreSendGround,
+		draftSink:            cfg.DraftSink,
+		directory:            slices.Clone(cfg.Directory),
+		withdrawnTurns:       make(map[EvidenceTurnKey]struct{}),
+		sendingRequests:      make(map[string]struct{}),
+		userPresent:          true,
+		replies:              make(map[string]*ReplyRecord),
 	}
 }
 
@@ -1038,7 +1060,6 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	s.inFlightTurnID = turnID
 	s.inFlightCancel = cancelTurn
 	provider := s.provider
-	dispatcher := s.dispatcher
 	sessionID := s.sessionID
 	activeView := s.activeView
 	audioFormat := in.AudioFormat
@@ -1143,107 +1164,67 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if reqID == "" {
 			reqID = in.RequestID
 		}
-		if reqID == "" {
-			err := fmt.Errorf("%w: provider tool call missing request_id", ErrInvalidProviderResponse)
-			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider returned an invalid tool request", true, "")
-			s.mu.Unlock()
-			return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
-		}
-		if dispatcher == nil {
-			err := fmt.Errorf("%w: voice dispatcher is not configured", ErrProviderUnavailable)
-			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher is not configured", true, reqID)
-			s.mu.Unlock()
-			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
-		}
 		s.mu.Unlock()
 
+		var gateErr error
+		var execGate func(context.Context) error
 		if gate != nil {
-			if gerr := gate(turnCtx, t); gerr != nil {
-				return s.rejectTurnNotExecuted(turnCtx, t, gerr)
+			execGate = func(gctx context.Context) error {
+				if err := gate(gctx, t); err != nil {
+					gateErr = err
+					return err
+				}
+				return nil
 			}
 		}
 
-		auth, authErr := s.mintDispatchAuthorization(AuthoritySpeech, reqID, "")
-		if authErr != nil {
-			s.mu.Lock()
-			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to authorize voice dispatch", true, reqID)
-			s.mu.Unlock()
-			return &ProviderStageError{Stage: ErrorStageDispatch, Err: authErr}
-		}
-
-		rec, dispatchErr := dispatcher.Dispatch(turnCtx, DispatchRequest{
-			RequestID:     reqID,
-			TargetHint:    tc.TargetHint,
-			ProjectHint:   tc.ProjectHint,
-			Body:          tc.Body,
-			Authorization: auth,
+		deliberateCommit := in.Trigger == TriggerPTT || in.Reason == InputEndStop || in.Reason == InputEndRelease
+		outcome, sendErr := s.guardedSend(turnCtx, SendInput{
+			Origin:           ground.OriginSpeech,
+			TurnEpoch:        turnEpoch,
+			TurnID:           turnID,
+			TurnKey:          evKey,
+			RequestID:        reqID,
+			UtteranceID:      in.UtteranceID,
+			Call:             ground.ProposedCall{TargetHint: tc.TargetHint, ProjectHint: tc.ProjectHint, Body: tc.Body},
+			Evidence:         sealedEv,
+			DeliberateCommit: deliberateCommit,
+			ExecGate:         execGate,
 		})
-		if dispatchErr != nil {
-			// When delivery status cannot be confirmed, emit a structured unknown
-			// outcome keyed by the stable request_id without blind retry.
+		if gateErr != nil {
+			return s.rejectTurnNotExecuted(turnCtx, t, gateErr)
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		if outcome.ToolResult == nil {
+			// Blocked, drafted, quiet, notice-nothing-sent, or open
+			// clarification: zero dispatch and no tool.result to narrate.
+			return nil
+		}
+
+		toolMsg := *outcome.ToolResult
+		var rec DispatchReceipt
+		if outcome.Receipt != nil {
+			rec = *outcome.Receipt
+		} else {
 			rec = DispatchReceipt{
-				RequestID: reqID,
-				Outcome:   ToolOutcomeUnknown,
-				Recipient: tc.TargetHint,
-				Project:   tc.ProjectHint,
-				Reason:    "delivery status unknown; pending hub reconciliation",
+				RequestID:  toolMsg.RequestID,
+				Outcome:    toolMsg.Outcome,
+				MessageID:  toolMsg.MessageID,
+				Recipient:  toolMsg.Recipient,
+				Project:    toolMsg.Project,
+				Candidates: toolMsg.Candidates,
+				Reason:     toolMsg.Reason,
 			}
-		} else if rec.RequestID == "" {
-			rec.RequestID = reqID
 		}
 
 		s.mu.Lock()
-		// A late committed send stays reconcilable even if its audio turn was
-		// cancelled; emit authoritative tool.result if still connected on the
-		// same epoch, but suppress audio if the turn was superseded/cancelled.
-		if !s.connected || !s.reconciled || s.epoch != turnEpoch {
-			s.recordTimelineLocked(TimelineStaleRejected, s.generation, rec.MessageID, "", "stale_dispatch_result")
-			s.mu.Unlock()
-			return nil
-		}
-
-		toolMsg := ToolResultMessage{
-			V:           ProtocolVersion,
-			Type:        TypeToolResult,
-			Epoch:       s.epoch,
-			RequestID:   rec.RequestID,
-			UtteranceID: in.UtteranceID,
-			Outcome:     rec.Outcome,
-			MessageID:   rec.MessageID,
-			Recipient:   rec.Recipient,
-			Project:     rec.Project,
-			Candidates:  rec.Candidates,
-			Reason:      rec.Reason,
-		}
-		if err := toolMsg.Validate(); err != nil {
-			wrapped := fmt.Errorf("%w: invalid dispatcher receipt: %w", ErrInvalidProviderResponse, err)
-			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice dispatcher returned an invalid receipt", true, reqID)
-			s.mu.Unlock()
-			return &ProviderStageError{Stage: ErrorStageDispatch, Err: wrapped}
-		}
-
-		// Emit authoritative Hub tool.result BEFORE any spoken confirmation or caption.
-		// ProviderToolCallID is intentionally kept internal to the Hub boundary.
-		if err := s.emitMessageLocked(toolMsg); err != nil {
-			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to emit tool receipt", true, reqID)
-			s.mu.Unlock()
-			return &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
-		}
-		s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
-		s.noteSentRequestLocked(rec, tc.Body)
-
-		notify := s.onOutboundReady
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
 			return nil
 		}
 		s.mu.Unlock()
-		if notify != nil {
-			notify()
-		}
 
 		spoken, err := provider.RespondToReceipt(turnCtx, tc.ProviderToolCallID, toolMsg)
 
