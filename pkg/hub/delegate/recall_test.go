@@ -535,3 +535,23 @@ func (m *mutatingMessageStore) GetMessage(ctx context.Context, id string) (*stor
 	}
 	return msg, err
 }
+
+// The search window is seven days: a reply older than that is not returned and
+// the empty result carries the window note.
+func TestReadRecall_ReplyOlderThanWindowIsNotReturned(t *testing.T) {
+	e := newRecallEnv(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	conv := uuid.NewString()
+	e.reply(replySeed{conv: conv, agent: e.designer, body: "recent by three", at: now.Add(-6 * 24 * time.Hour)})
+	got, err := e.read(replies("designer"))
+	require.NoError(t, err)
+	require.Len(t, got.Facts, 1, "control: a reply inside the window is returned")
+
+	_, oldAgent := e.agentIn("archive", "oldtimer")
+	e.reply(replySeed{conv: uuid.NewString(), agent: oldAgent, body: "old by three", at: now.Add(-8 * 24 * time.Hour)})
+	got, err = e.read(replies("oldtimer"))
+	require.NoError(t, err)
+	assert.Empty(t, got.Facts)
+	assert.Equal(t, recall.StatusEmpty, got.Status)
+	assert.Contains(t, got.Notes, recall.WindowLimitedNote)
+}

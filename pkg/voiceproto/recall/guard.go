@@ -207,16 +207,29 @@ func containsWord(haystack, needle string) bool {
 }
 
 // validateTimes implements V1 (and the empty-evidence rule V7, which falls out
-// of an empty allowed set): every clock time, day word and duration in the
-// answer must come from the cited records.
+// of an empty allowed set). It fails closed: every time-like span the shared
+// recognizer finds in the answer must either parse and match a time, duration
+// or day from the cited records, or appear word for word in them. A span that
+// is recognized but cannot be parsed is a violation, never ignored.
 func validateTimes(answer string, facts Facts, quotedAll string, gc GroundingContext) []Violation {
 	var out []Violation
 
 	var allowedClocks []clock
-	allowedClocks = append(allowedClocks, clocksIn(quotedAll)...)
+	verbatim := map[string]bool{}
+	allowedDur := map[int]bool{}
+	learn := func(src string) {
+		for _, sp := range timeSpans(src) {
+			verbatim[sp.norm] = true
+			allowedClocks = append(allowedClocks, sp.clocks...)
+			if sp.kind == spanDuration && sp.durOK {
+				allowedDur[sp.minutes] = true
+			}
+		}
+	}
+	learn(quotedAll)
 	for _, f := range facts.Facts {
 		for _, m := range f.Mentions {
-			allowedClocks = append(allowedClocks, clocksIn(m)...)
+			learn(m)
 		}
 		if gc.Zone != nil && !f.RecordedAt.IsZero() {
 			t := f.RecordedAt.In(gc.Zone)
@@ -231,17 +244,49 @@ func validateTimes(answer string, facts Facts, quotedAll string, gc GroundingCon
 			allowedClocks = append(allowedClocks, clock{h, t.Minute(), mer})
 		}
 	}
-	for _, c := range clocksIn(answer) {
-		ok := false
-		for _, a := range allowedClocks {
-			if c.matches(a) {
-				ok = true
-				break
+	// Durations the guard may state: the difference of two supported clocks, and
+	// the documented search window.
+	for i := range allowedClocks {
+		for j := i + 1; j < len(allowedClocks); j++ {
+			diff := allowedClocks[j].minutesOfDay() - allowedClocks[i].minutesOfDay()
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 0 {
+				allowedDur[diff] = true
 			}
 		}
-		if !ok {
-			out = append(out, Violation{"V1", fmt.Sprintf("unsupported time %d:%02d %s", c.Hour12, c.Min, c.Meridiem)})
+	}
+	for _, n := range facts.Notes {
+		if n == WindowLimitedNote || strings.HasPrefix(n, WindowLimitedNote+":") {
+			allowedDur[7*24*60] = true
 		}
+	}
+
+	var reason string
+	for _, sp := range timeSpans(answer) {
+		if sp.kind == spanDay || verbatim[sp.norm] {
+			continue
+		}
+		ok := false
+		switch sp.kind {
+		case spanClock:
+			for _, c := range sp.clocks {
+				for _, a := range allowedClocks {
+					if c.matches(a) {
+						ok = true
+					}
+				}
+			}
+		case spanDuration:
+			ok = sp.durOK && allowedDur[sp.minutes]
+		}
+		if !ok && reason == "" {
+			reason = "unsupported or unparsed time phrase " + fmt.Sprintf("%q", sp.raw)
+		}
+	}
+	if reason != "" {
+		out = append(out, Violation{"V1", reason})
 	}
 
 	// Day words.
@@ -267,38 +312,6 @@ func validateTimes(answer string, facts Facts, quotedAll string, gc GroundingCon
 	for _, d := range guardDayRE.FindAllString(answer, -1) {
 		if !allowedDays[normalizeSpace(d)] {
 			out = append(out, Violation{"V1", "unsupported day word " + fmt.Sprintf("%q", d)})
-			break
-		}
-	}
-
-	// Durations: verbatim in a record, or the guard-computed difference of two
-	// supported clock times, or the documented search window.
-	allowedDur := map[int]bool{}
-	for _, d := range durationRE.FindAllString(quotedAll, -1) {
-		if n, ok := durationMinutes(d); ok {
-			allowedDur[n] = true
-		}
-	}
-	for i := range allowedClocks {
-		for j := i + 1; j < len(allowedClocks); j++ {
-			diff := allowedClocks[j].minutesOfDay() - allowedClocks[i].minutesOfDay()
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff > 0 {
-				allowedDur[diff] = true
-			}
-		}
-	}
-	for _, n := range facts.Notes {
-		if n == WindowLimitedNote || strings.HasPrefix(n, WindowLimitedNote+":") {
-			allowedDur[7*24*60] = true
-		}
-	}
-	for _, d := range durationRE.FindAllString(answer, -1) {
-		n, ok := durationMinutes(d)
-		if !ok || !allowedDur[n] {
-			out = append(out, Violation{"V1", "unsupported duration " + fmt.Sprintf("%q", d)})
 			break
 		}
 	}

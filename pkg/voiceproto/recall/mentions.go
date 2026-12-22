@@ -27,37 +27,16 @@ const MaxMentionBytes = 80
 // three", "tomorrow morning", "in an hour"); it is never resolved to an
 // instant, so no time zone or day is guessed.
 func ExtractMentions(body string) []string {
-	type span struct {
-		start, end int
-	}
-	var found []span
-	collect := func(locs [][]int) {
-		for _, l := range locs {
-			found = append(found, span{l[0], l[1]})
-		}
-	}
-	collect(prepClockRE.FindAllStringIndex(body, -1))
-	collect(bareClockRE.FindAllStringIndex(body, -1))
-	collect(dayRE.FindAllStringIndex(body, -1))
-	collect(durationRE.FindAllStringIndex(body, -1))
+	// timeSpans is the one recognizer the grounding guard also uses. Spans it
+	// cannot parse are kept: they are exactly the phrases a reader must see
+	// verbatim.
+	spans := timeSpans(body)
 
-	// Order by start, dropping spans contained in an earlier, longer one.
-	for i := 1; i < len(found); i++ {
-		for j := i; j > 0 && (found[j].start < found[j-1].start ||
-			(found[j].start == found[j-1].start && found[j].end > found[j-1].end)); j-- {
-			found[j], found[j-1] = found[j-1], found[j]
-		}
-	}
 	var out []string
 	seen := map[string]bool{}
-	lastEnd := -1
-	for _, s := range found {
-		if s.start < lastEnd {
-			continue
-		}
+	for _, s := range spans {
 		text := strings.TrimSpace(body[s.start:s.end])
 		key := strings.ToLower(text)
-		lastEnd = s.end
 		if text == "" || len(text) > MaxMentionBytes || seen[key] {
 			continue
 		}

@@ -16,31 +16,151 @@ package recall
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-const hourWords = `one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve`
+// This file is the single recognizer of time-like phrases. The grounding guard
+// (V1), the allowed-set builder and ExtractMentions all read spans from
+// timeSpans, so what the guard accepts and what a mention records cannot drift
+// apart. V1 fails closed: a phrase that looks like time but cannot be parsed is
+// an unparsed span, which the guard rejects unless the cited text has the same
+// words. The forms covered are listed in the time-forms audit for this change.
 
-const minuteWords = `oh\s+(?:one|two|three|four|five|six|seven|eight|nine)|ten|fifteen|twenty(?:[ -]five)?|thirty(?:[ -]five)?|forty(?:[ -]five)?|fifty(?:[ -]five)?|quarter`
+const (
+	unitWords = `one|two|three|four|five|six|seven|eight|nine`
+	teenWords = `ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen`
+	tensWords = `twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety`
+	hourWord  = `(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)`
+	numWord   = `(?:(?:` + tensWords + `)(?:\s+(?:` + unitWords + `))?|` + teenWords + `|` + unitWords + `|zero)`
+	minExpr   = `(?:oh\s+(?:` + unitWords + `)|(?:` + tensWords + `)(?:\s+(?:` + unitWords + `))?|` + teenWords + `)`
+	meridiem  = `(?:a\.m\.|p\.m\.|am\b|pm\b)`
+	timePrep  = `by|before|until|till|around|about|at|after`
+	dayPart   = `tonight|today|tomorrow(?:\s+(?:morning|afternoon|evening|night))?|this\s+(?:morning|afternoon|evening)`
+	unitExpr  = `(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)`
+	monthExpr = `(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
+	weekdays  = `(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`
 
-const timePrep = `by|before|until|till|around|about|at|after`
-
-const dayPart = `tonight|today|tomorrow(?:\s+(?:morning|afternoon|evening|night))?|this\s+(?:morning|afternoon|evening)`
-
-// clockExpr matches a clock time: digits (3, 3pm, 3:30 pm), noon/midnight, or
-// hour words optionally followed by minute words or "o'clock".
-const clockExpr = `(?:noon|midnight|\d{1,2}(?::\d{2})?\s?(?:a\.?m\.?|p\.?m\.?)?|(?:` + hourWords + `)(?:\s+(?:` + minuteWords + `))?(?:\s+o'?clock)?)`
-
-var (
-	// prepClockRE matches "by three", "at 2:30 pm", "until noon" with an
-	// optional trailing day part.
-	prepClockRE = regexp.MustCompile(`(?i)\b(?:` + timePrep + `)\s+` + clockExpr + `(?:\s+(?:` + dayPart + `))?\b`)
-	// bareClockRE matches unambiguous clock forms without a preposition.
-	bareClockRE = regexp.MustCompile(`(?i)\b(?:\d{1,2}:\d{2}\s?(?:a\.?m\.?|p\.?m\.?)?|\d{1,2}\s?(?:a\.?m\.?|p\.?m\.?)|(?:` + hourWords + `)(?:\s+(?:` + minuteWords + `))?\s+o'?clock)(?:\b|$)`)
-	dayRE       = regexp.MustCompile(`(?i)\b(?:tonight|yesterday|tomorrow(?:\s+(?:morning|afternoon|evening|night))?|this\s+(?:morning|afternoon|evening)|end\s+of\s+(?:the\s+)?day|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening))?)\b`)
-	durationRE  = regexp.MustCompile(`(?i)\b(?:in\s+)?(?:about\s+|around\s+|another\s+)?(?:half\s+an?\s+hour|an?\s+(?:hour|minute|day)(?:\s+and\s+a\s+half)?|an?\s+couple\s+of\s+(?:minutes|hours|days)|a\s+few\s+(?:minutes|hours|days)|\d+(?:\.\d+)?\s+(?:minutes?|mins?|hours?|hrs?|days?)|(?:` + hourWords + `|fifteen|twenty|thirty|forty|forty-five)\s+(?:minutes?|hours?|days?))(?:\s+(?:later|earlier|ago|from now))?\b`)
+	// clockExpr is a clock phrase without a preposition.
+	clockExpr = `(?:noon|midnight|midday|\d{1,2}(?::\d{2})?(?::\d{2})?\s?` + meridiem + `?|` +
+		hourWord + `(?:\s+` + minExpr + `)?(?:\s+o['’]?clock)?(?:\s?` + meridiem + `)?)`
 )
+
+type spanKind int
+
+const (
+	spanClock spanKind = iota + 1
+	spanDuration
+	spanDay
+	spanDate
+	spanUnparsed
+)
+
+// timeSpan is one time-like phrase. start and end are byte offsets into the
+// text given to timeSpans.
+type timeSpan struct {
+	kind       spanKind
+	start, end int
+	raw        string // the text as written
+	norm       string // lower-cased, single-spaced; used for verbatim matching
+	clocks     []clock
+	minutes    int  // spanDuration
+	durOK      bool // spanDuration: minutes is a computable value
+}
+
+type recognizer struct {
+	re     *regexp.Regexp
+	handle func(g []string) (timeSpan, bool)
+}
+
+var recognizers = buildRecognizers()
+
+func rx(p string) *regexp.Regexp { return regexp.MustCompile(`(?i)` + p) }
+
+func buildRecognizers() []recognizer {
+	kindOnly := func(k spanKind) func([]string) (timeSpan, bool) {
+		return func([]string) (timeSpan, bool) { return timeSpan{kind: k}, true }
+	}
+	return []recognizer{
+		// Calendar dates and relative dates: only ever allowed verbatim.
+		{rx(`\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b`), kindOnly(spanDate)},
+		{rx(`\b` + monthExpr + `\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?` + monthExpr + `\b|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b`), kindOnly(spanDate)},
+		{rx(`\b(?:next|last|this|every|each|early|late)\s+(?:week|weekend|month|year|night|quarter|` + weekdays + `)\b|\b(?:end\s+of\s+(?:the\s+)?(?:day|week|month)|eod|eow|cob|weekends?|weekdays?|overnight)\b`), kindOnly(spanDate)},
+		// "half past four", "quarter to five", "ten past four", "ten minutes to five".
+		{rx(`\b(half|a\s+quarter|quarter|` + numWord + `|\d{1,2})(?:\s+minutes?)?\s+(past|after|to|till|until|before|of)\s+(` + hourWord + `|\d{1,2}|noon|midnight)\b`), relationalClock},
+		// Military HHMM ("by 1530", "1530 hours") before durations so "1530 hours" is a time.
+		{rx(`\b(?:(?:` + timePrep + `)\s+)?\d{4}\s?(?:hours|hrs)\b|\b(?:` + timePrep + `)\s+\d{4}\b`), hhmmClock},
+		// Durations, before prepositioned clocks so "around 2 hours" is a duration.
+		{rx(`\b(?:in\s+|for\s+|within\s+|over\s+)?(?:about\s+|around\s+|another\s+|roughly\s+|nearly\s+|almost\s+)?(?:half\s+an?\s+hour|an?\s+hour\s+and\s+a\s+half|(?:\d+(?:\.\d+)?|` + numWord + `|an?|couple\s+of|a\s+couple\s+of|a\s+few|few|several|some|many)\s+(?:and\s+a\s+half\s+)?` + unitExpr + `)(?:\s+(?:later|earlier|ago|from\s+now))?\b`), durationSpan},
+		// Prepositioned clock: "by three", "at 15", "until noon", with an optional day part.
+		{rx(`\b(?:` + timePrep + `)\s+` + clockExpr + `(?:\s+(?:` + dayPart + `))?\b`), prepClock},
+		// 24-hour and 12-hour digit forms.
+		{rx(`\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?` + meridiem + `)?`), digitClock},
+		{rx(`\b\d{1,2}\s?` + meridiem), digitClock},
+		{rx(`\b(?:\d{1,2}|` + hourWord + `)\s+o['’]?clock\b`), wordClockSpan},
+		// Bare hour + minutes, hour + meridiem, and noon/midnight anywhere.
+		{rx(`\b` + hourWord + `\s+` + minExpr + `(?:\s+o['’]?clock)?(?:\s?` + meridiem + `)?`), wordClockSpan},
+		{rx(`\b` + hourWord + `\s?` + meridiem), wordClockSpan},
+		{rx(`\b(?:noon|midnight|midday)\b`), wordClockSpan},
+		// Day words (judged by the day rule in the guard).
+		{rx(`\b(?:tonight|yesterday|today|tomorrow(?:\s+(?:morning|afternoon|evening|night))?|this\s+(?:morning|afternoon|evening)|` + weekdays + `(?:\s+(?:morning|afternoon|evening))?)\b`), kindOnly(spanDay)},
+		// Catch-all: time-like leftovers that no form above parsed.
+		{rx(`\b(?:by|at|around|about|until|till|before|after|since|within)\s+(?:[a-z']+\s+)?(?:\d+|` + numWord + `|noon|midnight)\b`), unparsedSpan},
+		{rx(`\bo['’]?clock\b|\bp\.m\.|\ba\.m\.|\bpm\b|\b\d{1,2}:\d{2}\b`), unparsedSpan},
+	}
+}
+
+func unparsedSpan([]string) (timeSpan, bool) { return timeSpan{kind: spanUnparsed}, true }
+
+// timeSpans returns every time-like span in text, in order of appearance.
+func timeSpans(text string) []timeSpan {
+	work := []byte(asciiLower(text))
+	var spans []timeSpan
+	for _, r := range recognizers {
+		for _, loc := range r.re.FindAllSubmatchIndex(work, -1) {
+			start, end := loc[0], loc[1]
+			groups := make([]string, len(loc)/2)
+			for i := range groups {
+				if loc[2*i] >= 0 {
+					groups[i] = string(work[loc[2*i]:loc[2*i+1]])
+				}
+			}
+			sp, ok := r.handle(groups)
+			if !ok {
+				sp = timeSpan{kind: spanUnparsed}
+			}
+			sp.start, sp.end = start, end
+			sp.raw = strings.TrimSpace(text[start:end])
+			sp.norm = strings.Join(strings.Fields(string(work[start:end])), " ")
+			spans = append(spans, sp)
+			for i := start; i < end; i++ {
+				work[i] = ' '
+			}
+		}
+	}
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	return spans
+}
+
+// asciiLower lower-cases ASCII letters byte for byte (offsets stay valid) and
+// turns a hyphen between letters into a space ("four-thirty", "three-ish").
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	for i := 1; i+1 < len(b); i++ {
+		if b[i] == '-' && isLetter(b[i-1]) && isLetter(b[i+1]) {
+			b[i] = ' '
+		}
+	}
+	return string(b)
+}
+
+func isLetter(c byte) bool { return c >= 'a' && c <= 'z' }
 
 // clock is a parsed clock time. Meridiem is "" when the text gave none.
 type clock struct {
@@ -49,26 +169,58 @@ type clock struct {
 	Meridiem string
 }
 
-var wordNum = map[string]int{
-	"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
-	"eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+var wordVals = map[string]int{
+	"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+	"eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+	"fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+	"nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+	"sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
 }
 
-var minuteNum = map[string]int{
-	"ten": 10, "fifteen": 15, "quarter": 15, "twenty": 20, "twenty five": 25, "thirty": 30,
-	"thirty five": 35, "forty": 40, "forty five": 45, "fifty": 50, "fifty five": 55,
+// wordNumber parses "seven", "twenty", "twenty five".
+func wordNumber(s string) (int, bool) {
+	f := strings.Fields(strings.ToLower(s))
+	if len(f) == 0 || len(f) > 2 {
+		return 0, false
+	}
+	v, ok := wordVals[f[0]]
+	if !ok {
+		return 0, false
+	}
+	if len(f) == 2 {
+		u, ok := wordVals[f[1]]
+		if !ok || v < 20 || v%10 != 0 || u < 1 || u > 9 {
+			return 0, false
+		}
+		v += u
+	}
+	return v, true
+}
+
+// minuteValue parses a minute expression: "fifteen", "twenty three", "oh five".
+func minuteValue(s string) (int, bool) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if rest, ok := strings.CutPrefix(s, "oh "); ok {
+		s = rest
+	}
+	n, ok := wordNumber(s)
+	if !ok || n > 59 {
+		return 0, false
+	}
+	return n, true
 }
 
 var (
-	digitClockRE = regexp.MustCompile(`(?i)^(\d{1,2})(?::(\d{2}))?\s?(a|p)?\.?m?\.?$`)
-	wordClockRE  = regexp.MustCompile(`(?i)^(` + hourWords + `)(?:\s+(` + minuteWords + `))?(?:\s+o'?clock)?$`)
+	digitClockRE = regexp.MustCompile(`^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s?(a|p)?\.?m?\.?$`)
+	wordClockRE  = regexp.MustCompile(`^(` + hourWord + `|\d{1,2})(?:\s+(` + minExpr + `))?(?:\s+o['’]?clock)?(?:\s?(am|pm|a\.m\.|p\.m\.))?$`)
 )
 
-// parseClock parses one clock expression (no preposition).
+// parseClock parses one clock expression without a preposition. 24-hour times
+// are converted ("16:00" is 4:00 pm); anything out of range is not parsed.
 func parseClock(expr string) (clock, bool) {
 	e := strings.ToLower(strings.TrimSpace(expr))
 	switch e {
-	case "noon":
+	case "noon", "midday":
 		return clock{12, 0, "pm"}, true
 	case "midnight":
 		return clock{12, 0, "am"}, true
@@ -79,74 +231,211 @@ func parseClock(expr string) (clock, bool) {
 		if m[2] != "" {
 			min, _ = strconv.Atoi(m[2])
 		}
-		if h < 1 || h > 12 || min > 59 {
-			if h == 0 || h > 12 {
-				return clock{}, false
-			}
-			return clock{}, false
-		}
-		mer := ""
-		switch m[3] {
-		case "a":
-			mer = "am"
-		case "p":
-			mer = "pm"
-		}
-		return clock{h, min, mer}, true
+		return buildClock(h, min, m[3])
 	}
 	if m := wordClockRE.FindStringSubmatch(e); m != nil {
-		h := wordNum[m[1]]
+		h, ok := wordVals[m[1]]
+		if !ok {
+			h, _ = strconv.Atoi(m[1])
+		}
 		min := 0
 		if m[2] != "" {
-			mw := strings.Join(strings.FieldsFunc(m[2], func(r rune) bool { return r == ' ' || r == '-' }), " ")
-			if strings.HasPrefix(mw, "oh ") {
-				min = wordNum[strings.TrimPrefix(mw, "oh ")]
-			} else {
-				min = minuteNum[mw]
+			var ok bool
+			if min, ok = minuteValue(m[2]); !ok {
+				return clock{}, false
 			}
 		}
-		return clock{h, min, ""}, true
+		mer := ""
+		if m[3] != "" {
+			mer = m[3][:1]
+		}
+		return buildClock(h, min, mer)
 	}
 	return clock{}, false
 }
 
-// clocksIn returns every clock time spoken or written in text, requiring a
-// time preposition or an unambiguous form so plain numbers are not times.
-func clocksIn(text string) []clock {
-	var out []clock
-	seen := map[[2]int]map[string]bool{}
-	add := func(c clock) {
-		k := [2]int{c.Hour12, c.Min}
-		if seen[k] == nil {
-			seen[k] = map[string]bool{}
-		}
-		if seen[k][c.Meridiem] {
-			return
-		}
-		seen[k][c.Meridiem] = true
-		out = append(out, c)
+// buildClock builds a clock from an hour (possibly 24-hour), minute and "a",
+// "p" or "" for the meridiem.
+func buildClock(h, min int, mer string) (clock, bool) {
+	if min < 0 || min > 59 || h < 0 || h > 23 {
+		return clock{}, false
 	}
-	for _, m := range prepClockRE.FindAllString(text, -1) {
-		if c, ok := parseClock(stripPrepAndDay(m)); ok {
-			add(c)
+	switch mer {
+	case "a", "p":
+		if h < 1 || h > 12 {
+			return clock{}, false
 		}
-	}
-	for _, m := range bareClockRE.FindAllString(text, -1) {
-		if c, ok := parseClock(m); ok {
-			add(c)
+		if mer == "a" {
+			return clock{h, min, "am"}, true
 		}
+		return clock{h, min, "pm"}, true
 	}
-	return out
+	switch {
+	case h == 0:
+		return clock{12, min, "am"}, true
+	case h > 12:
+		return clock{h - 12, min, "pm"}, true
+	}
+	return clock{h, min, ""}, true
+}
+
+func clockSpanOf(expr string) (timeSpan, bool) {
+	c, ok := parseClock(expr)
+	if !ok {
+		return timeSpan{}, false
+	}
+	return timeSpan{kind: spanClock, clocks: []clock{c}}, true
+}
+
+func digitClock(g []string) (timeSpan, bool) { return clockSpanOf(g[0]) }
+
+func wordClockSpan(g []string) (timeSpan, bool) { return clockSpanOf(g[0]) }
+
+func hhmmClock(g []string) (timeSpan, bool) {
+	digits := regexp.MustCompile(`\d{4}`).FindString(g[0])
+	h, _ := strconv.Atoi(digits[:2])
+	m, _ := strconv.Atoi(digits[2:])
+	c, ok := buildClock(h, m, "")
+	if !ok {
+		return timeSpan{}, false
+	}
+	return timeSpan{kind: spanClock, clocks: []clock{c}}, true
 }
 
 var (
-	prepPrefixRE = regexp.MustCompile(`(?i)^(?:` + timePrep + `)\s+`)
-	daySuffixRE  = regexp.MustCompile(`(?i)\s+(?:` + dayPart + `)$`)
+	prepPrefixRE = regexp.MustCompile(`^(?:` + timePrep + `)\s+`)
+	daySuffixRE  = regexp.MustCompile(`\s+(?:` + dayPart + `)$`)
 )
 
-func stripPrepAndDay(m string) string {
-	m = prepPrefixRE.ReplaceAllString(strings.TrimSpace(m), "")
-	return daySuffixRE.ReplaceAllString(m, "")
+func prepClock(g []string) (timeSpan, bool) {
+	m := strings.TrimSpace(g[0])
+	m = prepPrefixRE.ReplaceAllString(m, "")
+	m = daySuffixRE.ReplaceAllString(m, "")
+	return clockSpanOf(m)
+}
+
+func relationalClock(g []string) (timeSpan, bool) {
+	amount := strings.ReplaceAll(g[1], "  ", " ")
+	var n int
+	switch {
+	case amount == "half":
+		n = 30
+	case strings.HasSuffix(amount, "quarter"):
+		n = 15
+	default:
+		if v, err := strconv.Atoi(amount); err == nil {
+			n = v
+		} else if v, ok := wordNumber(amount); ok {
+			n = v
+		} else {
+			return timeSpan{}, false
+		}
+	}
+	if n < 1 || n > 59 {
+		return timeSpan{}, false
+	}
+	var h int
+	mer := ""
+	switch g[3] {
+	case "noon":
+		h, mer = 12, "p"
+	case "midnight":
+		h, mer = 12, "a"
+	default:
+		if v, ok := wordVals[g[3]]; ok {
+			h = v
+		} else {
+			h, _ = strconv.Atoi(g[3])
+		}
+		if h < 1 || h > 12 {
+			return timeSpan{}, false
+		}
+	}
+	min := n
+	switch g[2] {
+	case "past", "after":
+	default: // to, till, until, before, of
+		min = 60 - n
+		h--
+		if h == 0 {
+			h = 12
+		}
+		if mer == "p" || mer == "a" { // noon/midnight: the hour before
+			if mer == "p" {
+				mer = "a"
+			} else {
+				mer = "p"
+			}
+		}
+	}
+	c, ok := buildClock(h%24, min, mer)
+	if !ok {
+		return timeSpan{}, false
+	}
+	return timeSpan{kind: spanClock, clocks: []clock{c}}, true
+}
+
+var durationPartsRE = regexp.MustCompile(`^(?:in |for |within |over )?(?:about |around |another |roughly |nearly |almost )?(.*?)(?: later| earlier| ago| from now)?$`)
+
+// durationSpan parses a duration phrase. Vague or non-minute units are spans
+// that are never computable, so they match only verbatim.
+func durationSpan(g []string) (timeSpan, bool) {
+	body := strings.Join(strings.Fields(g[0]), " ")
+	if m := durationPartsRE.FindStringSubmatch(body); m != nil {
+		body = strings.TrimSpace(m[1])
+	}
+	sp := timeSpan{kind: spanDuration}
+	switch body {
+	case "half an hour", "half a hour":
+		sp.minutes, sp.durOK = 30, true
+		return sp, true
+	case "an hour and a half", "a hour and a half":
+		sp.minutes, sp.durOK = 90, true
+		return sp, true
+	}
+	half := strings.Contains(body, " and a half ")
+	if half {
+		body = strings.Replace(body, " and a half ", " ", 1)
+	}
+	f := strings.Fields(body)
+	if len(f) < 2 {
+		return sp, true
+	}
+	unit := f[len(f)-1]
+	qty := strings.Join(f[:len(f)-1], " ")
+	var n float64
+	switch {
+	case qty == "a" || qty == "an":
+		n = 1
+	default:
+		if v, err := strconv.ParseFloat(qty, 64); err == nil {
+			n = v
+		} else if v, ok := wordNumber(qty); ok {
+			n = float64(v)
+		} else {
+			return sp, true // few, several, couple of, ...
+		}
+	}
+	if half {
+		n += 0.5
+	}
+	per := 0
+	switch {
+	case strings.HasPrefix(unit, "min"):
+		per = 1
+	case strings.HasPrefix(unit, "h"):
+		per = 60
+	case strings.HasPrefix(unit, "day"):
+		per = 24 * 60
+	case strings.HasPrefix(unit, "week"):
+		per = 7 * 24 * 60
+	default: // seconds, months, years: not computable
+		return sp, true
+	}
+	if m := n * float64(per); m == float64(int(m)) {
+		sp.minutes, sp.durOK = int(m), true
+	}
+	return sp, true
 }
 
 // matches reports whether an answer clock is supported by an allowed clock.
@@ -170,53 +459,4 @@ func (c clock) minutesOfDay() int {
 		}
 	}
 	return h*60 + c.Min
-}
-
-// durationMinutes parses a duration phrase to minutes; ok is false for vague
-// quantities ("a few hours") that are never accepted as derived values.
-func durationMinutes(phrase string) (int, bool) {
-	p := strings.ToLower(phrase)
-	p = strings.TrimPrefix(p, "in ")
-	for _, w := range []string{"about ", "around ", "another "} {
-		p = strings.TrimPrefix(p, w)
-	}
-	for _, w := range []string{" later", " earlier", " ago", " from now"} {
-		p = strings.TrimSuffix(p, w)
-	}
-	p = strings.TrimSpace(p)
-	switch p {
-	case "half an hour", "half a hour":
-		return 30, true
-	case "an hour", "a hour":
-		return 60, true
-	case "an hour and a half":
-		return 90, true
-	case "a minute", "an minute":
-		return 1, true
-	case "a day":
-		return 24 * 60, true
-	}
-	fields := strings.Fields(p)
-	if len(fields) != 2 {
-		return 0, false
-	}
-	var n float64
-	if v, err := strconv.ParseFloat(fields[0], 64); err == nil {
-		n = v
-	} else if v, ok := wordNum[fields[0]]; ok {
-		n = float64(v)
-	} else if v, ok := minuteNum[fields[0]]; ok {
-		n = float64(v)
-	} else {
-		return 0, false
-	}
-	switch {
-	case strings.HasPrefix(fields[1], "min"):
-		return int(n), true
-	case strings.HasPrefix(fields[1], "h"):
-		return int(n * 60), true
-	case strings.HasPrefix(fields[1], "day"):
-		return int(n * 24 * 60), true
-	}
-	return 0, false
 }
