@@ -32,6 +32,7 @@ import {
   type Agent,
   type AgentLifecycleAction,
 } from '../../shared/types.js';
+import type { ColumnDef } from '../../shared/agent-columns.js';
 import { isNeverSuspendActive, showSuspendAction } from '../../shared/never-suspend.js';
 import { getDenialMessage } from '../../shared/message-mode.js';
 import { terminalHref } from '../../client/open-terminal.js';
@@ -39,6 +40,25 @@ import './quick-message-dialog.js';
 import { showToast } from '../../utils/toast.js';
 
 export type AgentActionsLayout = 'list' | 'card';
+
+export interface AgentDisplayColumnOptions<T extends string = string> {
+  readonly columns: readonly ColumnDef<T>[];
+  readonly visible: ReadonlySet<T>;
+  readonly onToggle: (id: T) => void;
+  readonly onReset: () => void;
+}
+
+export interface AgentDisplayExpandOptions {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly onReset: () => void;
+}
+
+export interface AgentDisplayMenuOptions<T extends string = string> {
+  readonly list: boolean;
+  readonly columns?: AgentDisplayColumnOptions<T> | undefined;
+  readonly expand?: AgentDisplayExpandOptions | undefined;
+}
 
 interface Action {
   id: AgentLifecycleAction;
@@ -380,34 +400,118 @@ export class AgentListControls implements ReactiveController {
       : nothing;
   }
 
-  renderOptions(list: boolean): TemplateResult {
+  renderOptions<T extends string = string>(
+    options: boolean | AgentDisplayMenuOptions<T>
+  ): TemplateResult {
+    const opts: AgentDisplayMenuOptions<T> =
+      typeof options === 'boolean' ? { list: options } : options;
+    const { list, columns, expand } = opts;
+    const toggleableColumns = columns ? columns.columns.filter((col) => !col.pinned) : [];
+    const columnsDefault =
+      !list ||
+      !columns ||
+      toggleableColumns.every((col) => columns.visible.has(col.id) === col.defaultVisible);
+    const isDefault =
+      (!list || this.compact) && this.colored && (!expand || !expand.expanded) && columnsDefault;
+
     return html`<sl-dropdown class="agent-options" placement="bottom-end" stay-open-on-select hoist>
-      <sl-button slot="trigger" size="small" title="Display options">
+      <sl-button
+        slot="trigger"
+        size="small"
+        title="Display options"
+        data-testid="display-options-trigger"
+      >
         <sl-icon name="sliders"></sl-icon><span class="display-label">Display</span>
       </sl-button>
       <sl-menu
+        aria-label="Display options"
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>): void => {
           const option = event.detail?.item?.value;
-          if (option !== 'compact' && option !== 'colors') return;
-          const key = option === 'compact' ? 'compact' : 'colored';
-          this[key] = !this[key];
-          if (option === 'compact') this.dismiss();
-          try {
-            localStorage.setItem(`scion-agent-${option}`, String(this[key]));
-          } catch {
-            // Keep the in-memory choice when storage is blocked or full.
+          if (!option) return;
+          if (option === 'compact' || option === 'colors') {
+            const key = option === 'compact' ? 'compact' : 'colored';
+            this[key] = !this[key];
+            if (option === 'compact') this.dismiss();
+            try {
+              localStorage.setItem(`scion-agent-${option}`, String(this[key]));
+            } catch {
+              // Keep the in-memory choice when storage is blocked or full.
+            }
+            this.host.requestUpdate();
+            return;
           }
-          this.host.requestUpdate();
+          if (option === 'expanded') {
+            expand?.onToggle();
+            return;
+          }
+          if (option.startsWith('column:')) {
+            columns?.onToggle(option.slice('column:'.length) as T);
+            return;
+          }
+          if (option === '__reset__') {
+            this.compact = true;
+            this.colored = true;
+            this.dismiss();
+            try {
+              localStorage.removeItem('scion-agent-compact');
+              localStorage.removeItem('scion-agent-colors');
+            } catch {
+              // Keep the in-memory reset when storage is blocked or full.
+            }
+            expand?.onReset();
+            columns?.onReset();
+            this.host.requestUpdate();
+          }
         }}
       >
         ${list
-          ? html`<sl-menu-item type="checkbox" value="compact" ?checked=${this.compact}
+          ? html`<sl-menu-item
+              type="checkbox"
+              value="compact"
+              ?checked=${this.compact}
+              data-testid="display-toggle-compact"
               >Compact rows</sl-menu-item
             >`
           : nothing}
-        <sl-menu-item type="checkbox" value="colors" ?checked=${this.colored}
+        <sl-menu-item
+          type="checkbox"
+          value="colors"
+          ?checked=${this.colored}
+          data-testid="display-toggle-colors"
           >Colored icons</sl-menu-item
         >
+        ${expand
+          ? html`<sl-menu-item
+              type="checkbox"
+              value="expanded"
+              ?checked=${expand.expanded}
+              data-testid="display-toggle-expanded"
+              >Expand agents</sl-menu-item
+            >`
+          : nothing}
+        ${list && columns
+          ? html`
+              <sl-divider></sl-divider>
+              <sl-menu-label>Columns</sl-menu-label>
+              ${columns.columns.map(
+                (col) => html`
+                  <sl-menu-item
+                    type="checkbox"
+                    value=${`column:${col.id}`}
+                    ?checked=${Boolean(col.pinned) || columns.visible.has(col.id)}
+                    ?disabled=${Boolean(col.pinned)}
+                    data-testid="column-toggle-${col.id}"
+                  >
+                    ${col.label}
+                  </sl-menu-item>
+                `
+              )}
+            `
+          : nothing}
+        <sl-divider></sl-divider>
+        <sl-menu-item value="__reset__" ?disabled=${isDefault} data-testid="display-reset-defaults">
+          Reset defaults
+        </sl-menu-item>
       </sl-menu>
     </sl-dropdown>`;
   }
@@ -590,18 +694,12 @@ export const agentListStyles = css`
 
     .filter-bar .scope-toggle:first-of-type {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       width: 100%;
     }
     .filter-bar .scope-toggle:first-of-type button {
       justify-content: center;
       padding-inline: 0.25rem;
-    }
-    .filter-bar .scope-toggle:first-of-type button:nth-child(-n + 3) {
-      border-bottom: 1px solid var(--scion-border);
-    }
-    .filter-bar .scope-toggle:first-of-type button:nth-child(3) {
-      border-right: 0;
     }
     .filter-bar > .label {
       display: none;
@@ -609,6 +707,17 @@ export const agentListStyles = css`
     .filter-bar scion-filter-box {
       min-width: 0;
       flex: 1 1 12rem;
+    }
+  }
+  @media (max-width: 420px) {
+    .filter-bar .scope-toggle:first-of-type {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .filter-bar .scope-toggle:first-of-type button:nth-child(-n + 2) {
+      border-bottom: 1px solid var(--scion-border);
+    }
+    .filter-bar .scope-toggle:first-of-type button:nth-child(2n) {
+      border-right: 0;
     }
   }
   @container agent-list (max-width: 480px) {

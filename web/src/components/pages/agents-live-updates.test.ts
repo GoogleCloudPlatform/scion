@@ -921,7 +921,7 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       expect(showToast).toHaveBeenCalledWith(START_BLOCKED_BY_DELETE_MESSAGE);
     });
 
-    it('the stopping filter shows stopping agents, and live deltas move agents in and out', async () => {
+    it('the stopping text filter shows stopping agents, and live deltas move agents in and out', async () => {
       stub([
         actionable('a1', { phase: 'stopping' }),
         actionable('a2'),
@@ -931,11 +931,21 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       const internals = el as unknown as Internals & { agentWindow: { items: Agent[] } };
       const shown = (): string[] => internals.agentWindow.items.map((a) => a.id).sort();
 
-      const button = [...(el.shadowRoot?.querySelectorAll('.filter-bar button') ?? [])].find(
-        (b) => b.textContent?.trim() === 'Stopping'
-      ) as HTMLElement | undefined;
-      expect(button).toBeDefined();
-      button!.click();
+      const box = el.shadowRoot!.querySelector('scion-filter-box')!;
+      box.dispatchEvent(
+        new CustomEvent('filter-commit', {
+          detail: {
+            value: 'phase:stopping',
+            query: {
+              mode: 'structured',
+              terms: [{ key: 'phase', values: ['stopping'], negate: false }],
+            },
+            serverQ: 'phase:stopping',
+          },
+          bubbles: true,
+          composed: true,
+        })
+      );
       await el.updateComplete;
       expect(new URLSearchParams(window.location.search).get('q')).toBe('phase:stopping');
       expect(shown()).toEqual(['a1']);
@@ -951,11 +961,8 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       expect(shown()).toEqual(['a2']);
     });
 
-    it('a persisted stopping filter is restored', async () => {
-      // Since the bounded agent list (GoogleCloudPlatform/scion#2451) the
-      // filter is applied by the hub: the restored filter must reach the
-      // agents request as phase=stopping, and the Stopping button is active.
-      localStorage.setItem('scion-filter-agents-phase', 'stopping');
+    it('a persisted suspended filter is restored and a removed stopping filter falls back to All', async () => {
+      localStorage.setItem('scion-filter-agents-phase', 'suspended');
       const urls: string[] = [];
       vi.stubGlobal(
         'fetch',
@@ -963,14 +970,14 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
           urls.push(requestUrl(input));
           return Promise.resolve(
             jsonResponse({
-              agents: [actionable('a1', { phase: 'stopping' }), actionable('a2')],
+              agents: [actionable('a1', { phase: 'suspended' }), actionable('a2')],
               totalCount: 2,
               complete: true,
               stats: {
                 total: 2,
                 running: 1,
                 agents: [
-                  ['a1', 'stopping'],
+                  ['a1', 'suspended'],
                   ['a2', 'running'],
                 ],
               },
@@ -983,14 +990,14 @@ describe('scion-page-agents live updates (agents-changed -> mergeChanged)', () =
       const agentsRequests = urls.filter((u) => u.startsWith('/api/v1/agents'));
       expect(agentsRequests.length).toBeGreaterThan(0);
       for (const u of agentsRequests) {
-        expect(new URL(u, 'http://x').searchParams.get('q')).toBe('phase:stopping');
+        expect(new URL(u, 'http://x').searchParams.get('q')).toBe('phase:suspended');
       }
       await vi.waitFor(() =>
         expect(el.shadowRoot?.querySelector('.filter-bar button.active')?.textContent?.trim()).toBe(
-          'Stopping'
+          'Suspended'
         )
       );
-      // A non-stopping row in the answer is still hidden by the restored filter.
+      // A non-suspended row in the answer is still hidden by the restored filter.
       expect(
         (el as unknown as { agentWindow: { items: Agent[] } }).agentWindow.items.map((a) => a.id)
       ).toEqual(['a1']);

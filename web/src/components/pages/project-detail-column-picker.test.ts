@@ -156,12 +156,12 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     return el;
   }
 
-  it('renders the picker in list view by default with Broker and Task hidden and Name/Actions pinned and disabled', async () => {
+  it('renders the picker in Display menu in list view by default with Broker and Task hidden and Name/Actions pinned and disabled', async () => {
     const el = await mountProjectDetail();
 
-    const trigger = el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]');
+    const trigger = el.shadowRoot?.querySelector('[data-testid="display-options-trigger"]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.textContent?.trim()).toBe('Columns');
+    expect(trigger?.textContent?.trim()).toBe('Display');
     expect(headerLabels(el)).toEqual(['Name', 'Type', 'Status', 'Updated', 'Actions']);
     expect(el.shadowRoot!.querySelectorAll('.agent-table-container table tbody tr td').length).toBe(
       5
@@ -177,25 +177,25 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     expect(brokerToggle?.hasAttribute('checked')).toBe(false);
     const taskToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-task"]');
     expect(taskToggle?.hasAttribute('checked')).toBe(false);
-    const resetItem = el.shadowRoot?.querySelector('[data-testid="column-toggle-reset"]');
+    const resetItem = el.shadowRoot?.querySelector('[data-testid="display-reset-defaults"]');
     expect(resetItem?.hasAttribute('disabled')).toBe(true);
   });
 
   it('toggles columns, persists under scion-columns-project-agents, keeps Name and Actions pinned, and resets', async () => {
     const el = await mountProjectDetail();
 
-    const menu = el.shadowRoot!.querySelector('.columns-picker sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
     // Turn ON Broker and Task -> all 7 columns visible, persisted as {"hidden":[]}
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'broker' } },
+        detail: { item: { value: 'column:broker' } },
         bubbles: true,
         composed: true,
       })
     );
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'task' } },
+        detail: { item: { value: 'column:task' } },
         bubbles: true,
         composed: true,
       })
@@ -218,14 +218,11 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
       JSON.stringify({ hidden: [] })
     );
     expect(localStorage.getItem(AGENT_COLUMNS_STORAGE_KEY)).toBeNull();
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')?.textContent?.trim()
-    ).toBe('Columns (5/5)');
 
     // Hide Template
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'template' } },
+        detail: { item: { value: 'column:template' } },
         bubbles: true,
         composed: true,
       })
@@ -239,14 +236,14 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     // Attempting to toggle Name or Actions leaves them visible
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'name' } },
+        detail: { item: { value: 'column:name' } },
         bubbles: true,
         composed: true,
       })
     );
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'actions' } },
+        detail: { item: { value: 'column:actions' } },
         bubbles: true,
         composed: true,
       })
@@ -324,10 +321,10 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
 
     expect(el.shadowRoot!.querySelectorAll('scion-deletion-banner').length).toBe(1);
 
-    const menu = el.shadowRoot!.querySelector('.columns-picker sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'status' } },
+        detail: { item: { value: 'column:status' } },
         bubbles: true,
         composed: true,
       })
@@ -352,6 +349,6 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('.agent-card')).not.toBeNull();
     });
-    expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="column-toggle-broker"]')).toBeNull();
   });
 });

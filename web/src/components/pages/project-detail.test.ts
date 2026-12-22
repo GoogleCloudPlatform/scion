@@ -224,8 +224,8 @@ describe('scion-page-project-detail — Clone / Create Template gating', () => {
     expect(hasClone(element)).toBe(false);
   });
 
-  it('renders the agents expand toggle as a native button with aria-expanded', async () => {
-    localStorage.removeItem('scion-agents-expanded');
+  it('folds the agents expand toggle into the Display menu', async () => {
+    localStorage.removeItem('scion-project-agents-expanded');
     element = await createComponent({
       projectCaps: { actions: ['read'] },
       agents: [
@@ -241,18 +241,22 @@ describe('scion-page-project-detail — Clone / Create Template gating', () => {
         },
       ],
     });
-    const toggle = element.shadowRoot?.querySelector<HTMLButtonElement>('.agents-expand-toggle');
-    expect(toggle).not.toBeNull();
-    expect(toggle!.tagName).toBe('BUTTON');
-    expect(toggle!.type).toBe('button');
-    expect(toggle!.getAttribute('aria-label')).toBe('Expand agents');
-    expect(toggle!.getAttribute('aria-expanded')).toBe('false');
-    expect(element.shadowRoot?.querySelector('sl-icon-button[aria-expanded]')).toBeNull();
+    expect(element.shadowRoot?.querySelector('.agents-expand-toggle')).toBeNull();
+    const expandItem = element.shadowRoot?.querySelector('[data-testid="display-toggle-expanded"]');
+    expect(expandItem).not.toBeNull();
+    expect(expandItem!.hasAttribute('checked')).toBe(false);
 
-    toggle!.click();
+    const menu = element.shadowRoot!.querySelector('.agent-options sl-menu')!;
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', {
+        detail: { item: { value: 'expanded' } },
+        bubbles: true,
+        composed: true,
+      })
+    );
     await (element as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete;
 
-    expect(toggle!.getAttribute('aria-label')).toBe('Collapse agents');
-    expect(toggle!.getAttribute('aria-expanded')).toBe('true');
+    expect(expandItem!.hasAttribute('checked')).toBe(true);
+    expect(localStorage.getItem('scion-project-agents-expanded')).toBe('true');
   });
 });

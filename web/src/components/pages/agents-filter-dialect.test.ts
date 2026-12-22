@@ -152,12 +152,16 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     const buttons = Array.from(
       el.shadowRoot?.querySelectorAll('.filter-bar .scope-toggle button') ?? []
     );
-    const errorBtn = buttons.find((b) => b.textContent?.trim() === 'Error') as HTMLButtonElement;
-    expect(errorBtn).toBeDefined();
-    errorBtn.click();
+    const suspendedBtn = buttons.find(
+      (b) => b.textContent?.trim() === 'Suspended'
+    ) as HTMLButtonElement;
+    expect(suspendedBtn).toBeDefined();
+    suspendedBtn.click();
     await el.updateComplete;
 
-    expect(new URLSearchParams(window.location.search).get('q')).toBe('phase:error label:team=ui');
+    expect(new URLSearchParams(window.location.search).get('q')).toBe(
+      'phase:suspended label:team=ui'
+    );
 
     const allBtn = buttons.find((b) => b.textContent?.trim() === 'All') as HTMLButtonElement;
     allBtn.click();
@@ -1402,13 +1406,13 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     expect(win.stats).toEqual({ total: 2, running: 1, incomplete: false });
     expect(win.items.map((a) => a.id)).toEqual(['p-stop']);
 
-    // Click Running then Stopped phase chips: no additional fit request after the first 422.
+    // Click Running then Suspended phase chips: no additional fit request after the first 422.
     const buttons = Array.from(el.shadowRoot?.querySelectorAll('.scope-toggle button') ?? []);
     const runningBtn = buttons.find(
       (b) => b.textContent?.trim() === 'Running'
     ) as HTMLButtonElement;
-    const stoppedBtn = buttons.find(
-      (b) => b.textContent?.trim() === 'Stopped'
+    const suspendedBtn = buttons.find(
+      (b) => b.textContent?.trim() === 'Suspended'
     ) as HTMLButtonElement;
     runningBtn.click();
     await new Promise((r) => setTimeout(r, 20));
@@ -1417,11 +1421,11 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     expect(win.items.map((a) => a.id)).toEqual(['p-run']);
     expect(win.stats).toEqual({ total: 2, running: 1, incomplete: false });
 
-    stoppedBtn.click();
+    suspendedBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     await el.updateComplete;
     expect(fitRequests).toHaveLength(1);
-    expect(win.items.map((a) => a.id)).toEqual(['p-stop']);
+    expect(win.items.map((a) => a.id)).toEqual([]);
     expect(win.stats).toEqual({ total: 2, running: 1, incomplete: false });
     el.remove();
   });
@@ -2218,7 +2222,7 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     el2.remove();
   });
 
-  it('refetches when clicking Error selector after committing phase:running in the filter box (ptone/scion#9939)', async () => {
+  it('refetches when clicking Suspended selector after committing phase:running in the filter box (ptone/scion#9939)', async () => {
     stateManager.setScope({ type: 'agent-detail', projectId: 'reset-9939-2', agentId: '__r2__' });
     stateManager.setScope({ type: 'dashboard' });
 
@@ -2240,12 +2244,12 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
         phase: 'stopped' as const,
       })),
       ...Array.from({ length: 8 }, (_, i) => ({
-        id: `err-${i}`,
-        name: `err-${i}`,
-        slug: `err-${i}`,
+        id: `susp-${i}`,
+        name: `susp-${i}`,
+        slug: `susp-${i}`,
         projectId: 'proj-1',
         template: 'developer',
-        phase: 'error' as const,
+        phase: 'suspended' as const,
       })),
     ];
 
@@ -2305,16 +2309,16 @@ describe('<scion-page-agents> unified filter dialect (P1)', () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelectorAll('.agent-card').length).toBe(16);
 
-    // Click the Error phase selector: must refetch phase:error and render all 8 error cards.
-    const errorBtn = Array.from(el.shadowRoot?.querySelectorAll('.scope-toggle button') ?? []).find(
-      (b) => b.textContent?.trim() === 'Error'
-    ) as HTMLButtonElement;
-    expect(errorBtn).toBeDefined();
-    errorBtn.click();
+    // Click the Suspended phase selector: must refetch phase:suspended and render all 8 suspended cards.
+    const suspendedBtn = Array.from(
+      el.shadowRoot?.querySelectorAll('.scope-toggle button') ?? []
+    ).find((b) => b.textContent?.trim() === 'Suspended') as HTMLButtonElement;
+    expect(suspendedBtn).toBeDefined();
+    suspendedBtn.click();
     await new Promise((r) => setTimeout(r, 25));
     await el.updateComplete;
 
-    expect(seenQueries).toEqual([null, 'phase:running', 'phase:error']);
+    expect(seenQueries).toEqual([null, 'phase:running', 'phase:suspended']);
     expect(el.shadowRoot?.querySelectorAll('.agent-card').length).toBe(8);
     el.remove();
   });

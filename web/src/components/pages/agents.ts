@@ -21,18 +21,11 @@
  */
 
 import { LitElement, html, css, nothing } from 'lit';
-import { syncSingleSelectMenuChecked, type SlCheckboxMenuItem } from '../../utils/menu-checkbox.js';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 
-import type {
-  PageData,
-  Agent,
-  AgentPhase,
-  Capabilities,
-  AgentLifecycleAction,
-} from '../../shared/types.js';
+import type { PageData, Agent, Capabilities, AgentLifecycleAction } from '../../shared/types.js';
 import {
   can,
   isAgentRunning,
@@ -50,7 +43,13 @@ import {
   type AgentColumnDef,
   type AgentColumnId,
 } from '../../shared/agent-columns.js';
-import { renderColumnPicker } from '../shared/column-picker.js';
+import {
+  agentListToolbarStyles,
+  migrateSavedAgentPhaseFilter,
+  renderAgentListToolbar,
+  statusSegmentQueryUpdates,
+  type AgentStatusSegment,
+} from '../shared/agent-list-toolbar.js';
 import { agentStatusBadge } from '../../shared/agent-state-display.js';
 import { getMessageModeDisplay } from '../../shared/message-mode.js';
 import {
@@ -358,6 +357,7 @@ export class ScionPageAgents extends LitElement {
 
   static override styles = [
     agentListStyles,
+    agentListToolbarStyles,
     listPageStyles,
     neverSuspendBadgeStyles,
     css`
@@ -598,20 +598,6 @@ export class ScionPageAgents extends LitElement {
         text-decoration: underline;
       }
 
-      .filter-bar {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        margin-bottom: 1rem;
-        flex-wrap: wrap;
-      }
-
-      .filter-bar .label {
-        font-size: 0.8125rem;
-        color: var(--scion-text-muted, #64748b);
-        font-weight: 500;
-      }
-
       th.sortable {
         cursor: pointer;
         user-select: none;
@@ -720,14 +706,9 @@ export class ScionPageAgents extends LitElement {
       if (storedScope === 'mine' || storedScope === 'shared') {
         migrated.push(`is:${storedScope}`);
       }
-      if (
-        storedPhase === 'running' ||
-        storedPhase === 'stopping' ||
-        storedPhase === 'stopped' ||
-        storedPhase === 'suspended' ||
-        storedPhase === 'error'
-      ) {
-        migrated.push(`phase:${storedPhase}`);
+      const migratedPhase = migrateSavedAgentPhaseFilter(storedPhase);
+      if (migratedPhase) {
+        migrated.push(`phase:${migratedPhase}`);
       }
       if (
         storedMode &&
@@ -918,14 +899,18 @@ export class ScionPageAgents extends LitElement {
   }
 
   private setChipInQuery(key: string, value: string): void {
-    const edit = setSingleKeyInQueryWithNotice(
-      this.filterQueryText,
-      key,
-      value,
-      AGENTS_FILTER_SCHEMA
-    );
-    const next = edit.value;
-    this.filterNotice = edit.notice ?? '';
+    this.setChipsInQuery([[key, value]]);
+  }
+
+  private setChipsInQuery(updates: ReadonlyArray<[string, string]>): void {
+    let next = this.filterQueryText;
+    let notice = '';
+    for (const [key, value] of updates) {
+      const edit = setSingleKeyInQueryWithNotice(next, key, value, AGENTS_FILTER_SCHEMA);
+      next = edit.value;
+      if (edit.notice) notice = edit.notice;
+    }
+    this.filterNotice = notice;
     if (next === this.filterQueryText) return;
     this.filterQueryText = next;
     this.filterCommitSeq++;
@@ -956,8 +941,9 @@ export class ScionPageAgents extends LitElement {
           hasClientOnlyFilter: nextHasClientOnly,
         });
         const nextLoadedQ = refusalKeyForQuery(fq, AGENTS_FILTER_SCHEMA);
+        const onlyPhaseOrActivity = updates.every(([k]) => k === 'phase' || k === 'activity');
         if (
-          key === 'phase' &&
+          onlyPhaseOrActivity &&
           (this.loadedServerQ === '' || this.loadedServerQ === nextLoadedQ) &&
           !hasServerOnlyAgentTerms(fq, ctx)
         ) {
@@ -1587,15 +1573,6 @@ export class ScionPageAgents extends LitElement {
     saveVisibleAgentColumns(this.visibleColumns);
   }
 
-  private renderColumnPicker(): TemplateResult {
-    return renderColumnPicker({
-      columns: AGENT_COLUMNS,
-      visible: this.visibleColumns,
-      onToggle: (id) => this.onToggleColumn(id),
-      onReset: () => this.resetVisibleColumns(),
-    });
-  }
-
   override render() {
     return html`
       <div class="header">
@@ -1639,29 +1616,6 @@ export class ScionPageAgents extends LitElement {
                   </div>
                 `;
               })()
-            : nothing}
-          <scion-view-toggle
-            .view=${this.viewMode}
-            storageKey="scion-view-agents"
-            @view-change=${this.onViewChange}
-          ></scion-view-toggle>
-          ${this.viewMode !== 'graph'
-            ? this.controls.renderOptions(this.viewMode === 'list')
-            : nothing}
-          ${can(this.scopeCapabilities, 'stop_all') && this.hasRunningAgents()
-            ? html`
-                <sl-button
-                  variant="danger"
-                  size="small"
-                  outline
-                  ?loading=${this.stopAllLoading}
-                  ?disabled=${this.stopAllLoading}
-                  @click=${() => this.handleStopAll()}
-                >
-                  <sl-icon slot="prefix" name="stop-circle"></sl-icon>
-                  Stop All
-                </sl-button>
-              `
             : nothing}
           ${can(this.scopeCapabilities, 'create')
             ? html`
@@ -1715,116 +1669,39 @@ export class ScionPageAgents extends LitElement {
       'phase',
       AGENTS_FILTER_SCHEMA
     );
-    const onPhaseClick = (phase: AgentPhase | ''): void => {
-      this.setChipInQuery('phase', phase);
-    };
 
-    return html`
-      <div class="filter-bar">
-        <span class="label">Status:</span>
-        <div class="scope-toggle">
-          <button class=${activePhase === '' ? 'active' : ''} @click=${() => onPhaseClick('')}>
-            All
-          </button>
-          <button
-            class=${activePhase === 'running' ? 'active' : ''}
-            @click=${() => onPhaseClick('running')}
-          >
-            Running
-          </button>
-          <button
-            class=${activePhase === 'stopping' ? 'active' : ''}
-            @click=${(): void => onPhaseClick('stopping')}
-          >
-            Stopping
-          </button>
-          <button
-            class=${activePhase === 'stopped' ? 'active' : ''}
-            @click=${() => onPhaseClick('stopped')}
-          >
-            Stopped
-          </button>
-          <button
-            class=${activePhase === 'suspended' ? 'active' : ''}
-            @click=${() => onPhaseClick('suspended')}
-          >
-            Suspended
-          </button>
-          <button
-            class=${activePhase === 'error' ? 'active' : ''}
-            @click=${() => onPhaseClick('error')}
-          >
-            Error
-          </button>
-        </div>
-        <div class="scope-toggle">
-          <button
-            type="button"
-            aria-pressed=${String(waiting)}
-            class=${waiting ? 'active' : ''}
-            title="Filter agents waiting for input from a user or parent agent"
-            @click=${() => this.setChipInQuery('activity', waiting ? '' : 'waiting_for_input')}
-          >
-            Waiting
-          </button>
-        </div>
-        <scion-filter-box
-          view="agents"
-          .value=${this.filterQueryText}
-          .notice=${this.filterNotice}
-          .valueSuggestions=${this.agentValueSuggestions}
-          .resultCount=${this.getFilterResultCount()}
-          .resultCountCommit=${this.filterCommitSeq}
-          .resultCountLoading=${this.loading || this.agentsLoading || this.agentWindow.loading}
-          placeholder="Filter agents… (try phase:running,error -label:tmp)"
-          @filter-input=${this.handleFilterInput}
-          @filter-commit=${this.handleFilterCommit}
-        ></scion-filter-box>
-        ${this.viewMode === 'grid'
-          ? html`
-              <sl-dropdown>
-                <sl-button slot="trigger" size="small" outline>
-                  <sl-icon
-                    slot="prefix"
-                    name=${this.sortDir === 'asc' ? 'sort-alpha-down' : 'sort-alpha-down-alt'}
-                  ></sl-icon>
-                  Sort: ${this.sortField}
-                </sl-button>
-                <sl-menu
-                  @sl-select=${(e: CustomEvent<{ item: SlCheckboxMenuItem }>) => {
-                    const value = e.detail.item.value as AgentSortField;
-                    this.toggleSort(value);
-                    syncSingleSelectMenuChecked(e.detail.item, this.sortField === value);
-                  }}
-                >
-                  <sl-menu-item type="checkbox" value="name" ?checked=${this.sortField === 'name'}
-                    >Name</sl-menu-item
-                  >
-                  <sl-menu-item
-                    type="checkbox"
-                    value="status"
-                    ?checked=${this.sortField === 'status'}
-                    >Status</sl-menu-item
-                  >
-                  <sl-menu-item
-                    type="checkbox"
-                    value="created"
-                    ?checked=${this.sortField === 'created'}
-                    >Created</sl-menu-item
-                  >
-                  <sl-menu-item
-                    type="checkbox"
-                    value="updated"
-                    ?checked=${this.sortField === 'updated'}
-                    >Updated</sl-menu-item
-                  >
-                </sl-menu>
-              </sl-dropdown>
-            `
-          : nothing}
-        ${this.viewMode === 'list' ? this.renderColumnPicker() : nothing}
-      </div>
-    `;
+    return renderAgentListToolbar({
+      viewName: 'agents',
+      viewMode: this.viewMode,
+      viewStorageKey: 'scion-view-agents',
+      activePhase,
+      waiting,
+      onSelectStatus: (segment: AgentStatusSegment): void => {
+        this.setChipsInQuery(statusSegmentQueryUpdates(segment, waiting));
+      },
+      filterQueryText: this.filterQueryText,
+      filterNotice: this.filterNotice,
+      valueSuggestions: this.agentValueSuggestions,
+      resultCount: this.getFilterResultCount(),
+      resultCountCommit: this.filterCommitSeq,
+      resultCountLoading: this.loading || this.agentsLoading || this.agentWindow.loading,
+      onFilterInput: (e) => this.handleFilterInput(e),
+      onFilterCommit: (e) => this.handleFilterCommit(e),
+      sortField: this.sortField,
+      sortDir: this.sortDir,
+      onToggleSort: (field) => this.toggleSort(field),
+      onViewChange: (e) => this.onViewChange(e),
+      controls: this.controls,
+      columns: {
+        columns: AGENT_COLUMNS,
+        visible: this.visibleColumns,
+        onToggle: (id) => this.onToggleColumn(id),
+        onReset: () => this.resetVisibleColumns(),
+      },
+      showStopAll: can(this.scopeCapabilities, 'stop_all') && this.hasRunningAgents(),
+      stopAllLoading: this.stopAllLoading,
+      onStopAll: () => void this.handleStopAll(),
+    });
   }
 
   /** Whether a filter query is currently active. */

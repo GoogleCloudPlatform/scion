@@ -131,12 +131,12 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     return el;
   }
 
-  it('renders the picker in list view by default with Task hidden and Name/Actions pinned and disabled', async () => {
+  it('renders the picker in Display menu in list view by default with Task hidden and Name/Actions pinned and disabled', async () => {
     const el = await mountAgentsPage();
 
-    const trigger = el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]');
+    const trigger = el.shadowRoot?.querySelector('[data-testid="display-options-trigger"]');
     expect(trigger).not.toBeNull();
-    expect(trigger?.textContent?.trim()).toBe('Columns');
+    expect(trigger?.textContent?.trim()).toBe('Display');
     expect(headerLabels(el)).toEqual([
       'Name',
       'Project',
@@ -156,18 +156,18 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     expect(actionsToggle?.hasAttribute('checked')).toBe(true);
     const taskToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-task"]');
     expect(taskToggle?.hasAttribute('checked')).toBe(false);
-    const resetItem = el.shadowRoot?.querySelector('[data-testid="column-toggle-reset"]');
+    const resetItem = el.shadowRoot?.querySelector('[data-testid="display-reset-defaults"]');
     expect(resetItem?.hasAttribute('disabled')).toBe(true);
   });
 
   it('toggles columns in header and body, persists to localStorage, keeps Name and Actions pinned, and resets', async () => {
     const el = await mountAgentsPage();
 
-    const menu = el.shadowRoot!.querySelector('.columns-picker sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
     // Hide Template (Task is already hidden by default)
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'template' } },
+        detail: { item: { value: 'column:template' } },
         bubbles: true,
         composed: true,
       })
@@ -179,21 +179,18 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     expect(localStorage.getItem(AGENT_COLUMNS_STORAGE_KEY)).toBe(
       JSON.stringify({ hidden: ['template', 'task'] })
     );
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')?.textContent?.trim()
-    ).toBe('Columns (4/6)');
 
     // Turn Task ON and Template back ON -> all 8 columns visible, persisted as {"hidden":[]}
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'task' } },
+        detail: { item: { value: 'column:task' } },
         bubbles: true,
         composed: true,
       })
     );
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'template' } },
+        detail: { item: { value: 'column:template' } },
         bubbles: true,
         composed: true,
       })
@@ -212,21 +209,18 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     ]);
     expect(el.shadowRoot!.querySelectorAll('table tbody tr td').length).toBe(8);
     expect(localStorage.getItem(AGENT_COLUMNS_STORAGE_KEY)).toBe(JSON.stringify({ hidden: [] }));
-    expect(
-      el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')?.textContent?.trim()
-    ).toBe('Columns (6/6)');
 
     // Attempting to toggle Name or Actions leaves them visible
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'name' } },
+        detail: { item: { value: 'column:name' } },
         bubbles: true,
         composed: true,
       })
     );
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'actions' } },
+        detail: { item: { value: 'column:actions' } },
         bubbles: true,
         composed: true,
       })
@@ -297,10 +291,10 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
 
     expect(el.shadowRoot!.querySelectorAll('scion-deletion-banner').length).toBe(1);
 
-    const menu = el.shadowRoot!.querySelector('.columns-picker sl-menu')!;
+    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
-        detail: { item: { value: 'status' } },
+        detail: { item: { value: 'column:status' } },
         bubbles: true,
         composed: true,
       })
@@ -325,6 +319,6 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('.agent-card')).not.toBeNull();
     });
-    expect(el.shadowRoot?.querySelector('[data-testid="columns-picker-trigger"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="column-toggle-task"]')).toBeNull();
   });
 });
