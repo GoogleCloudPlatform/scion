@@ -2688,27 +2688,17 @@ func canonicalRuntimeTypeName(runtimeType string) string {
 	return runtimeType
 }
 
-// defaultRuntimeMatchesProfile reports whether a profile's settings-declared
-// runtime type (and, for Kubernetes, target cluster/namespace; for Substrate,
-// normalized api_endpoint) is the same as the broker's own default runtime —
-// WITHOUT fully resolving the profile
-// (runtime.GetRuntime, which for Kubernetes also calls Client.Verify(), a
-// live API round trip). This lets resolveManagerForOpts return the shared
-// manager for the common case (a start on the broker's own default) at the
-// cost of a settings-string comparison, instead of paying a network call —
-// and risking a start failing on a transient Verify error — for every single
-// agent start.
+// runtimeMatchesProfile reports whether a profile's settings-declared runtime
+// type (and, for Docker, operator-resolved hardened mode; for Kubernetes,
+// target cluster/namespace/allowed_namespaces; for Substrate, normalized
+// api_endpoint) matches the given default runtime snapshot — WITHOUT fully
+// resolving the profile (runtime.GetRuntime, which for Kubernetes also calls
+// Client.Verify(), a live API round trip). This lets resolveManagerForOpts
+// return the shared manager for the common case at the cost of a cheap check.
 //
 // A false result does not mean "this is definitely a different runtime"; it
 // means the cheap check could not prove a match, so the caller should fall
 // back to fully resolving the profile for a conclusive answer.
-func (s *Server) defaultRuntimeMatchesProfile(runtimeType, entryName string, rtConfig config.V1RuntimeConfig) bool {
-	return runtimeMatchesProfile(s.currentRuntime(), runtimeType, entryName, rtConfig)
-}
-
-// runtimeMatchesProfile is defaultRuntimeMatchesProfile for a given
-// runtime, so a caller that read the default runtime under s.mu can check
-// its own snapshot.
 func runtimeMatchesProfile(def scionrt.Runtime, runtimeType, entryName string, rtConfig config.V1RuntimeConfig) bool {
 	if canonicalRuntimeTypeName(runtimeType) != def.Name() {
 		return false

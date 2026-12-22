@@ -448,4 +448,204 @@ profiles:
 			t.Error("malformed project settings fell back to stale unhardened defMgr while operator hardened Docker policy is active")
 		}
 	}
+
+	// Attack 3 (ADV-02c): non-strict resolveManagerForOpts (which discards
+	// errors!) with missing/unresolvable profile or malformed project settings
+	// must NOT return unhardened defMgr.
+	nonStrictBad := srv.resolveManagerForOpts(api.StartOptions{
+		Name:        "agent-nonstrict-bad",
+		Profile:     "nonexistent",
+		ProjectPath: projBad,
+	})
+	if nonStrictBad.Manager == defMgr || nonStrictBad.RuntimeType == "docker" {
+		t.Errorf("non-strict resolveManagerForOpts on malformed project settings returned unhardened defMgr (rt=%q)", nonStrictBad.RuntimeType)
+	}
+	nonStrictUnresolved := srv.resolveManagerForOpts(api.StartOptions{
+		Name:        "agent-nonstrict-unresolved",
+		Profile:     "nonexistent-profile",
+		ProjectPath: projAlias,
+	})
+	if nonStrictUnresolved.Manager == defMgr || nonStrictUnresolved.RuntimeType == "docker" {
+		t.Errorf("non-strict resolveManagerForOpts on nonexistent profile returned unhardened defMgr (rt=%q)", nonStrictUnresolved.RuntimeType)
+	}
+	// Under profileCreate with a named profile, malformed/unresolved paths must
+	// also return an ErrorRuntime in the resolution struct (not defMgr) in
+	// addition to the error.
+	resCreateBad, errCreateBad := srv.resolveManagerForOptsStrict(api.StartOptions{
+		Name:        "agent-create-bad",
+		Profile:     "nonexistent",
+		ProjectPath: projBad,
+	}, profileCreate)
+	if errCreateBad == nil || resCreateBad.RuntimeType != "error" || resCreateBad.Manager == defMgr {
+		t.Errorf("profileCreate malformed settings: rt=%q err=%v sameMgr=%v, want error runtime and non-nil error", resCreateBad.RuntimeType, errCreateBad, resCreateBad.Manager == defMgr)
+	}
+	resCreateUnresolved, errCreateUnresolved := srv.resolveManagerForOptsStrict(api.StartOptions{
+		Name:        "agent-create-unresolved",
+		Profile:     "nonexistent-profile",
+		ProjectPath: projAlias,
+	}, profileCreate)
+	if errCreateUnresolved == nil || resCreateUnresolved.RuntimeType != "error" || resCreateUnresolved.Manager == defMgr {
+		t.Errorf("profileCreate nonexistent profile: rt=%q err=%v sameMgr=%v, want error runtime and non-nil error", resCreateUnresolved.RuntimeType, errCreateUnresolved, resCreateUnresolved.Manager == defMgr)
+	}
+
+	// Attack 4 (ADV-02b): ForceRuntime="docker" fallback paths (empty profile,
+	// single-profile unknown name, non-Docker profile, and cached unhardened
+	// auxiliary Docker fallback when defRT is Kubernetes) must all refuse a
+	// stale unhardened Docker fallback when operator hardening is active.
+	t.Run("forced fallback paths refuse stale unhardened docker", func(t *testing.T) {
+		// 4a: ForceRuntime=docker with empty profile
+		if resEmpty, errEmpty := srvForced.resolveManagerForOptsStrict(api.StartOptions{
+			Name:        "agent-forced-empty",
+			ProjectPath: projAlias,
+		}, profileCreate); errEmpty == nil {
+			if dr, ok := resEmpty.Runtime.(*runtime.DockerRuntime); ok && !dr.Hardened {
+				t.Error("ForceRuntime=docker with empty profile fell back to unhardened DockerRuntime")
+			}
+		}
+
+		// 4b: ForceRuntime=docker with non-Docker profile (kubernetes)
+		projK8s := filepath.Join(home, "repo-k8s", ".scion")
+		if err := os.MkdirAll(projK8s, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projK8s, "settings.yaml"), []byte(`schema_version: "1"
+runtimes:
+  k8s-rt:
+    type: kubernetes
+profiles:
+  k8s-prof:
+    runtime: k8s-rt
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if resNonDocker, errNonDocker := srvForced.resolveManagerForOptsStrict(api.StartOptions{
+			Name:        "agent-forced-k8s",
+			Profile:     "k8s-prof",
+			ProjectPath: projK8s,
+		}, profileCreate); errNonDocker == nil {
+			if dr, ok := resNonDocker.Runtime.(*runtime.DockerRuntime); ok && !dr.Hardened {
+				t.Error("ForceRuntime=docker with non-Docker profile fell back to unhardened DockerRuntime")
+			}
+		}
+
+		// 4c: ForceRuntime=docker with single docker profile and unknown profile name
+		// (countProfilesForRuntimeType <= 1 path).
+		homeSingle := t.TempDir()
+		t.Setenv("HOME", homeSingle)
+		singleGlobal := filepath.Join(homeSingle, ".scion")
+		if err := os.MkdirAll(singleGlobal, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(singleGlobal, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: secure
+runtimes:
+  docker-sec:
+    type: docker
+    hardened: true
+profiles:
+  secure:
+    runtime: docker-sec
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projSingle := filepath.Join(homeSingle, "repo-single", ".scion")
+		if err := os.MkdirAll(projSingle, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projSingle, "settings.yaml"), []byte(`schema_version: "1"
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// 4c: ForceRuntime=docker with a SINGLE docker profile in DB overlay
+		// (countProfilesForRuntimeType == 1) and unknown profile name.
+		ovSingle := config.NewSettingsOverlay()
+		ovSingle.Update(
+			map[string]config.V1RuntimeConfig{"docker-sec": {Type: "docker", Hardened: true}},
+			map[string]config.V1ProfileConfig{"secure": {Runtime: "docker-sec"}},
+			nil,
+		)
+		config.SetGlobalSettingsOverlay(ovSingle)
+		defer config.SetGlobalSettingsOverlay(nil)
+		if resSingle, errSingle := srvForced.resolveManagerForOptsStrict(api.StartOptions{
+			Name:        "agent-forced-single-unknown",
+			Profile:     "does-not-exist",
+			ProjectPath: projSingle,
+		}, profileCreate); errSingle == nil || resSingle.RuntimeType != "error" {
+			t.Errorf("ForceRuntime=docker with <=1 docker profile and unknown profile: rt=%q err=%v, want error runtime", resSingle.RuntimeType, errSingle)
+		}
+		config.SetGlobalSettingsOverlay(nil)
+
+		// 4d: defRT is Kubernetes, ForceRuntime="docker" selects a cached
+		// unhardened auxiliary DockerRuntime as forcedFallback; must refuse it.
+		k8sDef := fakeKubernetesRuntime("cluster-a", "ns-a")
+		cfgAuxForced := DefaultServerConfig()
+		cfgAuxForced.ForceRuntime = "docker"
+		srvAuxForced := New(cfgAuxForced, agent.NewManager(k8sDef), k8sDef, config.RuntimeBuildRecord{Present: true, EntryName: "k8s"})
+		srvAuxForced.auxiliaryRuntimes["docker"] = auxiliaryRuntime{
+			Runtime: unhardenedDef,
+			Manager: defMgr,
+			Record:  config.RuntimeBuildRecord{Present: true, EntryName: "docker"},
+		}
+		if resAux, errAux := srvAuxForced.resolveManagerForOptsStrict(api.StartOptions{
+			Name:        "agent-forced-aux",
+			ProjectPath: projSingle,
+		}, profileCreate); errAux == nil {
+			if dr, ok := resAux.Runtime.(*runtime.DockerRuntime); ok && !dr.Hardened {
+				t.Error("ForceRuntime=docker with cached unhardened auxiliary DockerRuntime fell back to unhardened DockerRuntime")
+			}
+		}
+	})
+
+	// Attack 5 (ADV-02d): resolveExistingAgentManager restart with an unhardened
+	// pin (from before operator enabled hardening) and empty opts.Profile must
+	// NOT reuse the stale unhardened pin; it must resolve fresh hardened runtime.
+	t.Run("resolveExistingAgentManager drops stale unhardened pin after hardening enabled", func(t *testing.T) {
+		homePin := t.TempDir()
+		t.Setenv("HOME", homePin)
+		pinGlobal := filepath.Join(homePin, ".scion")
+		if err := os.MkdirAll(pinGlobal, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pinGlobal, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: true
+profiles:
+  local:
+    runtime: docker
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projPin := filepath.Join(homePin, "repo-pin", ".scion")
+		if err := os.MkdirAll(projPin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projPin, "settings.yaml"), []byte(`schema_version: "1"
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		hardenedDef := &runtime.DockerRuntime{Command: "docker", Hardened: true}
+		cfgPin := DefaultServerConfig()
+		cfgPin.ForceRuntime = ""
+		srvPin := New(cfgPin, agent.NewManager(hardenedDef), hardenedDef, config.RuntimeBuildRecord{Present: true, EntryName: "docker"})
+
+		stalePin := pinnedRuntimeOf(defMgr, unhardenedDef, config.RuntimeBuildRecord{Present: true, EntryName: "docker"})
+		resPin, errPin := srvPin.resolveExistingAgentManager(api.StartOptions{
+			Name:        "existing-agent",
+			ProjectPath: projPin,
+		}, profileLenient, stalePin)
+		if errPin != nil {
+			t.Fatalf("resolveExistingAgentManager error: %v", errPin)
+		}
+		drPin, ok := resPin.Runtime.(*runtime.DockerRuntime)
+		if !ok {
+			t.Fatalf("resolveExistingAgentManager runtime = %T, want *runtime.DockerRuntime", resPin.Runtime)
+		}
+		if !drPin.Hardened {
+			t.Error("resolveExistingAgentManager reused stale unhardened pin after operator enabled hardened Docker")
+		}
+	})
 }
