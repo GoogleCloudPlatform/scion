@@ -94,7 +94,19 @@ const INITIAL_FLOOR_DB = -60;
 /** Quantile of calibration frame levels taken as ambient (tolerates speech inside the window). */
 const CALIBRATION_QUANTILE = 0.2;
 const MIN_CALIBRATION_FRAMES = 5;
-/** The ambient estimate never exceeds this, so loud immediate speech cannot become the floor. */
+/** P80-P20 level spread above which the calibration window is taken to contain speech. */
+const SPEECH_SPREAD_DB = 4;
+
+/** Ambient estimate of a sorted level window, or null when its spread says speech is present. */
+function ambientFromLevels(sorted: readonly number[]): number | null {
+  const at = (p: number) => sorted[Math.floor((sorted.length - 1) * p)];
+  if (at(0.8) - at(0.2) > SPEECH_SPREAD_DB) return null;
+  const level = at(CALIBRATION_QUANTILE);
+  // Steady sound louder than any plausible quiet-room ambient is treated as speech, not baseline.
+  if (level > MAX_FLOOR_DB) return null;
+  return Math.max(level, INITIAL_FLOOR_DB);
+}
+/** Steady levels above this are never taken as ambient, so loud immediate speech cannot become the floor. */
 const MAX_FLOOR_DB = -36;
 /** Upward floor drift is slew-limited so quiet speech cannot pull the floor up. */
 const FLOOR_RISE_DB_PER_SEC = 1;
@@ -125,6 +137,8 @@ export class VoiceEndpointer {
   private window: boolean[] = [];
 
   private calibrated = false;
+  private floorKnown = false;
+  private ambientWindow: number[] = [];
   private calibrationFrames: Uint8Array[] = [];
   private calibrationLevels: number[] = [];
   private calibrationStartSample = 0;
@@ -185,6 +199,17 @@ export class VoiceEndpointer {
       this.playbackHangoverUntilSample =
         this.samples + Math.round((this.opts.playbackHangoverMs * this.opts.sampleRateHz) / 1000);
     }
+  }
+
+  /**
+   * Finishes a calibration that is still buffering audio and returns the resulting events
+   * (a `speech_start` carrying every buffered frame), so an explicit Finish can classify it.
+   */
+  flush(): EndpointerEvent[] {
+    const events: EndpointerEvent[] = [];
+    if (this.stopped || this.calibrationFrames.length === 0) return events;
+    this.finishCalibration(events);
+    return events;
   }
 
   /** Abandons any open segment without emitting an event and re-arms detection. */
@@ -251,8 +276,15 @@ export class VoiceEndpointer {
     this.calibrationFrames = [];
     this.calibrationLevels = [];
     if (levels.length >= MIN_CALIBRATION_FRAMES) {
-      const q = levels[Math.floor((levels.length - 1) * CALIBRATION_QUANTILE)];
-      this.floorDb = Math.min(Math.max(q, INITIAL_FLOOR_DB), MAX_FLOOR_DB);
+      const steady = ambientFromLevels(levels);
+      // A wide spread means speech is already in the window: the ambient level is unknown, so
+      // keep the conservative default floor until a later quiet window reveals it.
+      if (steady !== null) {
+        this.floorDb = steady;
+        this.floorKnown = true;
+      } else {
+        this.floorDb ??= INITIAL_FLOOR_DB;
+      }
       this.calibrated = true;
     } else {
       this.floorDb ??= INITIAL_FLOOR_DB;
@@ -294,6 +326,9 @@ export class VoiceEndpointer {
     const voiced = db > threshold && !calibrating;
 
     // Track the quiet floor and the playback leakage level while no segment is open.
+    if (!this.floorKnown) {
+      this.observeAmbient(db, frameSamples, playbackMode);
+    }
     if (!this.open) {
       if (playbackMode) {
         if (this.leakDb === null) {
@@ -373,6 +408,29 @@ export class VoiceEndpointer {
         tooShort: voicedMs < this.opts.minVoicedMs,
       });
       this.reset();
+    }
+  }
+
+  /**
+   * While the ambient level is unknown, learns it from the first steady window, even inside an
+   * open segment, so steady noise that was mistaken for speech can still end.
+   */
+  private observeAmbient(db: number, frameSamples: number, playbackMode: boolean): void {
+    if (playbackMode) {
+      this.ambientWindow = [];
+      return;
+    }
+    this.ambientWindow.push(db);
+    const need = Math.round(
+      (this.opts.ambientCalibrationMs * this.opts.sampleRateHz) / 1000 / frameSamples
+    );
+    if (this.ambientWindow.length < need) return;
+    const steady = ambientFromLevels([...this.ambientWindow].sort((a, b) => a - b));
+    this.ambientWindow.shift();
+    if (steady !== null) {
+      this.floorDb = steady;
+      this.floorKnown = true;
+      this.ambientWindow = [];
     }
   }
 

@@ -91,7 +91,7 @@ function expectFirstWordKept(
 }
 
 describe('adaptive ambient baseline', () => {
-  it.each([-38, -50, -42, -34])(
+  it.each([-38, -50, -42, -37])(
     'ambient noise alone at %i dBFS then silence never commits',
     (db) => {
       const { events } = feed(renderSegment(noise(5, db, 12000)));
@@ -114,7 +114,10 @@ describe('adaptive ambient baseline', () => {
       // Ends 1.2 s after the last word, not earlier.
       const lastWordEnd = onsetMs + WORDS_MS;
       expect(samplesToMs(end.endSample)).toBeGreaterThanOrEqual(lastWordEnd + 1200 - 40);
-      expect(samplesToMs(end.endSample)).toBeLessThanOrEqual(lastWordEnd + 1200 + 80);
+      expect(samplesToMs(end.endSample)).toBeLessThanOrEqual(
+        // Speech from sample 0 leaves the ambient unknown until a quiet steady window follows.
+        lastWordEnd + 1200 + (onsetMs === 0 ? 600 : 80)
+      );
     }
   );
 
@@ -243,5 +246,71 @@ describe('adaptive ambient baseline', () => {
     const a = feed(mixed(-38, 0, 5000)).events;
     const b = feed(mixed(-38, 0, 5000)).events;
     expect(JSON.stringify(a)).toEqual(JSON.stringify(b));
+  });
+
+  it('opens at 0 ms for immediate speech with soft, noise-level onsets', () => {
+    // Frame levels (dBFS) of a real utterance at low gain: deep troughs inside speech.
+    const levels = [
+      -41, -26, -21, -21, -21, -23, -27, -29, -33, -36, -35, -21, -22, -32, -36, -32, -24, -22, -24,
+      -25, -26, -29, -31, -32, -34, -41, -38, -34, -34, -37, -40, -53, -45, -27, -26, -26, -24, -24,
+      -22, -21, -24, -26, -26, -29, -32, -37, -43, -33, -26, -26, -30, -33, -31, -33, -32, -21, -21,
+      -23, -25, -27,
+    ];
+    for (const ambient of [-65, -38]) {
+      const speech = renderScript(levels.map((db) => tone(db, TEST_FRAME_MS, 300)));
+      const bed = renderSegment(noise(3, ambient, levels.length * TEST_FRAME_MS + 4000));
+      const tail = new Int16Array(speech.length + msToSamples(4000));
+      tail.set(speech);
+      const { events } = feed(mixPcm(bed.subarray(0, tail.length), tail));
+      const start = firstStart(events);
+      expect(start.startSample).toBe(0);
+      const end = events.find((e) => e.type === 'speech_end') as Extract<
+        EndpointerEvent,
+        { type: 'speech_end' }
+      >;
+      expect(end.tooShort).toBe(false);
+    }
+  });
+
+  it.each([-26, -30, -34])(
+    'detects a sustained %i dBFS sound present from sample 0, with and without -50 dBFS noise',
+    (db) => {
+      for (const withNoise of [false, true]) {
+        const speech = renderScript([tone(db, 3000, 300), silence(2500)]);
+        const bed = renderSegment(noise(9, -50, 6000)).subarray(0, speech.length);
+        const { events } = feed(withNoise ? mixPcm(bed, speech) : speech);
+        expect(firstStart(events).startSample).toBe(0);
+        expect(count(events, 'speech_end')).toBe(1);
+      }
+    }
+  );
+
+  it('keeps hearing quiet speech after a modest, steady rise in ambient noise', () => {
+    // Noise steps from -50 to -40 dBFS; the floor must follow it slowly, not jump.
+    const parts = [noise(1, -50, 1500), noise(2, -40, 3000), tone(-30, 1000, 300), silence(2500)];
+    const track = renderScript(
+      parts.map((p) => (p.kind === 'tone' || p.kind === 'silence' ? silence(p.ms) : p))
+    );
+    const speech = renderScript([silence(4500), tone(-30, 1000, 300), silence(2500)]);
+    const { events } = feed(mixPcm(track, speech));
+    expect(count(events, 'speech_start')).toBe(1);
+  });
+
+  it('ignores brief clicks inside the calibration window', () => {
+    const click = (at: number) => {
+      const c = renderScript([silence(at), tone(-44, 40, 800), silence(6000)]);
+      return c;
+    };
+    const bed = renderSegment(noise(4, -50, 7000));
+    const speech = renderScript([silence(700), tone(-35, 1000, 300), silence(2500)]);
+    const pcm = mixPcm(
+      mixPcm(bed.subarray(0, speech.length), click(100).subarray(0, speech.length)),
+      speech
+    );
+    const { events } = feed(pcm);
+    // The click itself may not open a segment, but the later quiet speech must.
+    expect(events.some((e) => e.type === 'speech_start' && samplesToMs(e.startSample) >= 300)).toBe(
+      true
+    );
   });
 });

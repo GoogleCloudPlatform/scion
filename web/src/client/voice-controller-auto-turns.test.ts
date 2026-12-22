@@ -690,6 +690,46 @@ describe('hands-free listening', () => {
       }
     );
 
+    describe('before calibration completes (400 ms in)', () => {
+      const tone400 = () => [tone(-17, 400, 300)];
+      it('Finish classifies and commits buffered speech once', async () => {
+        harness();
+        await h.start();
+        await h.feed(tone400());
+        h.controller.finishListening();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputStarts).toHaveLength(1);
+        expect(h.socket().inputEnds.map((e) => [e.disposition, e.reason])).toEqual([
+          ['commit', 'stop'],
+        ]);
+        expect(h.audio.allTracksStopped).toBe(true);
+      });
+
+      it('Finish on noise alone commits nothing', async () => {
+        harness();
+        await h.start();
+        await h.feedFrames(toFrames(renderSegment(noise(5, -38, 400))));
+        h.controller.finishListening();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputEnds.filter((e) => e.disposition === 'commit')).toHaveLength(0);
+        expect(h.audio.allTracksStopped).toBe(true);
+      });
+
+      it.each([
+        ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))],
+        ['mic off', () => h.controller.micOff()],
+      ])('%s discards buffered speech without committing', async (_name, act) => {
+        harness();
+        await h.start();
+        await h.feed(tone400());
+        act();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputStarts).toHaveLength(0);
+        expect(h.socket().inputEnds).toHaveLength(0);
+        expect(h.controller.getState().micState).toBe('mic_off');
+      });
+    });
+
     it('commits nothing for -38 dBFS noise alone followed by silence', async () => {
       harness();
       await h.start();

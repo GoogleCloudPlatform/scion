@@ -1361,6 +1361,10 @@ export class VoiceController {
   finishListening(): void {
     const gate = this.gate;
     if (!this.autoListening) return;
+    // Audio still held for ambient calibration is classified like any other speech.
+    for (const ev of this.endpointer?.flush() ?? []) {
+      if (ev.type === 'speech_start') this.handleSpeechStart(ev);
+    }
     if (gate?.isOpen) {
       const voicedMs = this.endpointer?.currentVoicedMs ?? 0;
       if (voicedMs >= (this.endpointer?.minVoicedMs ?? 0)) {
