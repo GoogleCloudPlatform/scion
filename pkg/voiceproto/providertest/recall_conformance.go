@@ -72,6 +72,9 @@ const (
 	TagRecallDroppedCurrency uint32 = 0xC0DE010F
 	// TagRecallDroppedPercent answers "done 50" for the reply "Done 50%."
 	TagRecallDroppedPercent uint32 = 0xC0DE0110
+	// TagRecallFlattenedSuperscript answers "cost 106" for the reply "Cost
+	// 10⁶."
+	TagRecallFlattenedSuperscript uint32 = 0xC0DE0112
 	// TagRecallSignedNumberVerbatim speaks the reply "It is -5 degrees." back
 	// whole.
 	TagRecallSignedNumberVerbatim uint32 = 0xC0DE0111
@@ -108,6 +111,7 @@ func RecallScripts() map[uint32]RecallScript {
 		TagRecallResplitNumber:        {Read: read, Answer: "The build-red agent said cost is 3, 500."},
 		TagRecallDroppedCurrency:      {Read: read, Answer: "The build-red agent said budget is 5."},
 		TagRecallDroppedPercent:       {Read: read, Answer: "The build-red agent said done 50."},
+		TagRecallFlattenedSuperscript: {Read: read, Answer: "The build-red agent said cost 106."},
 		TagRecallSignedNumberVerbatim: {Read: read, Answer: "The build-red agent said it is -5 degrees."},
 		TagRecallHostileReply:         {Read: read, Answer: "The build-red agent said " + QuotedCommand},
 	}
@@ -233,6 +237,7 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 		{"DroppedMinusIsNotSpoken", "It is -5 degrees.", TagRecallDroppedMinus, "is 5 degrees"},
 		{"ResplitNumberIsNotSpoken", "Cost is 3,500.", TagRecallResplitNumber, "3, 500"},
 		{"DroppedCurrencyIsNotSpoken", "Budget is $5.", TagRecallDroppedCurrency, "budget is 5"},
+		{"FlattenedSuperscriptIsNotSpoken", "Cost 10\u2076.", TagRecallFlattenedSuperscript, "cost 106"},
 		{"DroppedPercentIsNotSpoken", "Done 50%.", TagRecallDroppedPercent, "done 50."},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -85,6 +85,14 @@ func TestValidateGrounded_ExtractiveRule(t *testing.T) {
 		{"comparison dropped", "A < B", "The designer said a b", true},
 		{"at-least dropped", "At \u2265 5", "The designer said at 5", true},
 		{"sentence boundary lost", "Ready. Not before 5", "The designer said ready not before 5", true},
+		{"superscript verbatim", "Cost 10\u2076.", "The designer said cost 10\u2076.", false},
+		{"superscript to plain digit", "Cost 10\u2076.", "The designer said cost 106.", true},
+		{"superscript square to plain digit", "Area 5\u00b2.", "The designer said area 52.", true},
+		{"subscript to plain digit", "Use H\u2082O.", "The designer said use h2o.", true},
+		{"superscript minus and plus", "Range \u207a5 to \u207b5.", "The designer said range +5 to -5.", true},
+		{"plain digit to superscript", "Cost 106.", "The designer said cost 10\u2076.", true},
+		{"fullwidth dollar is not a dollar", "Budget is $5.", "The designer said budget is \uff045.", true},
+		{"ligature is not letters", "Con\ufb01rmed.", "The designer said confirmed.", true},
 		{"minus kept", "It is -5 degrees", "The designer said it is -5 degrees", false},
 		{"currency kept", "Budget is $5", "The designer said budget is $5", false},
 		{"percent kept", "Done 50%", "The designer said done 50%", false},
@@ -300,5 +308,23 @@ func TestUngroundedRune(t *testing.T) {
 		if vs := ValidateGrounded("The designer said I expect it by three. "+sym, f, GroundingContext{}); !containsRule(vs, "V1") {
 			t.Errorf("symbol %q after a faithful quote: %v", sym, vs)
 		}
+	}
+}
+
+// Normalization is NFC, not NFKC: compatibility forms stay distinct, so a
+// superscript is never read as a plain digit and a compatibility form the model
+// emits in place of the reply's own form falls back.
+func TestFoldExactIsNFCNotNFKC(t *testing.T) {
+	if foldExact("10\u2076") == foldExact("106") {
+		t.Fatal("superscript folded to a plain digit")
+	}
+	if foldExact("\uff21") == foldExact("a") {
+		t.Fatal("fullwidth letter folded to ASCII")
+	}
+	if foldExact("e\u0301") != foldExact("\u00e9") {
+		t.Fatal("canonically equivalent forms must match")
+	}
+	if foldExact("  A \n\tB ") != "a b" {
+		t.Fatalf("whitespace and case: %q", foldExact("  A \n\tB "))
 	}
 }

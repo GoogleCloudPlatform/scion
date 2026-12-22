@@ -518,6 +518,8 @@ func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 		{"not dropped", "not ready by three.", "The designer said ready by three."},
 		{"question as statement", "Is it done by three?", "The designer said it done by three."},
 		{"question mark dropped", "Is it done by three?", "The designer said is it done by three."},
+		{"superscript digits flattened", "Cost 10\u2076.", "The designer said cost 106."},
+		{"squared flattened", "Area 5\u00b2.", "The designer said area 52."},
 		{"minus sign dropped", "It is -5 degrees.", "The designer said it is 5 degrees."},
 		{"number re-split", "Cost is 3,500.", "The designer said cost is 3, 500."},
 		{"currency dropped", "Budget is $5.", "The designer said budget is 5."},
@@ -551,6 +553,7 @@ func TestRecall_FaithfulQuotesAreSpokenAndCaptioned(t *testing.T) {
 	cases := []struct{ name, reply, answer string }{
 		{"whole statement", "I have finished the report.", "The designer said I have finished the report."},
 		{"negation intact", "I won't be done by three.", "The designer said I won't be done by three."},
+		{"superscript verbatim", "Cost 10\u2076.", "The designer said cost 10\u2076."},
 		{"signed number", "It is -5 degrees.", "The designer said it is -5 degrees."},
 		{"currency", "Budget is $5.", "The designer said budget is $5."},
 		{"percent", "Done 50%.", "The designer said done 50%."},

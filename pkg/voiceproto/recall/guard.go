@@ -67,15 +67,15 @@ var attributionVerbs = []string{"said", "says", "replied", "replies", "wrote", "
 const offerFrame = "want me to check with them?"
 
 // foldExact is the whole normalization used to compare an answer with a reply:
-// NFKC, runs of whitespace collapsed to one space, and case folded. No rune is
+// NFC, runs of whitespace collapsed to one space, and case folded. No rune is
 // dropped or re-split, so signs, currency, percent, separators and every
 // punctuation mark are part of what an answer must repeat.
 func foldExact(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(norm.NFKC.String(s)), " "))
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(s)), " "))
 }
 
 // ungroundedRune finds a rune that is not a letter, number, mark, space or one
-// of a few plain punctuation marks (after NFKC) and that the cited reply does
+// of a few plain punctuation marks (after NFC) and that the cited reply does
 // not itself contain. It stops symbols and emoji (a check mark, a thumbs up)
 // from carrying a claim the words do not make.
 func ungroundedRune(answer string, facts Facts) (rune, bool) {
@@ -85,12 +85,12 @@ func ungroundedRune(answer string, facts Facts) (rune, bool) {
 			continue
 		}
 		for _, src := range append([]string{f.QuotedText}, f.Mentions...) {
-			for _, r := range norm.NFKC.String(src) {
+			for _, r := range norm.NFC.String(src) {
 				citedRunes[r] = true
 			}
 		}
 	}
-	for _, r := range norm.NFKC.String(answer) {
+	for _, r := range norm.NFC.String(answer) {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.IsSpace(r):
 		case strings.ContainsRune(plainPunctuation, r):
@@ -104,7 +104,7 @@ func ungroundedRune(answer string, facts Facts) (rune, bool) {
 
 // plainPunctuation is the only non-word characters an answer may use without
 // the reply having them. Typographic quotes and dashes are included because
-// NFKC does not fold them.
+// NFC does not fold them.
 const plainPunctuation = ".,?!'\"-:;\u2019\u2018\u201c\u201d\u2013\u2014"
 
 // ValidateGrounded checks a spoken answer against the facts the Hub built for
