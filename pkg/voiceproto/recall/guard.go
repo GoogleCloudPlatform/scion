@@ -17,6 +17,7 @@ package recall
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -65,26 +66,13 @@ var (
 	meridiemDotsRE = regexp.MustCompile(`\b([ap])\.m\b\.?`)
 )
 
-// functionWords is the whole closed list of words an answer may use without
-// the cited reply saying them. It holds only grammar and the frames for
-// attributing a reply ("The designer said ...") and for the one offer the
-// instruction allows ("Want me to check with them?"). It deliberately has no
-// copula or auxiliary of state (is, are, was, be, has, have, had, will): a claim
-// about the state of work needs those words in the reply itself. Every other
-// word, including every time, day, number and status word, must come from the
-// cited reply.
-var functionWords = setOf(
-	// Articles, demonstratives and pronouns.
-	"a", "an", "the", "this", "that", "these", "those", "it", "its", "they", "them", "their",
-	"he", "she", "him", "his", "her", "you", "your",
-	// Attribution frames.
-	"said", "says", "say", "replied", "replies", "reply", "wrote", "writes", "write",
-	"asked", "told", "agent", "project",
-	// Prepositions and conjunctions.
-	"of", "to", "in", "on", "at", "by", "for", "from", "with", "about", "than", "and", "or", "but", "so",
-	// The offer frame.
-	"want", "me", "check",
-)
+// attributionVerbs are the verbs that may follow a speaker label in the
+// attribution frame ("The designer said ...").
+var attributionVerbs = setOf("said", "says", "replied", "replies", "wrote", "writes")
+
+// offerFrame is the one sentence an answer may add after the quote. It makes
+// no claim: it offers a check the user must ask for.
+var offerFrame = []string{"want", "me", "to", "check", "with", "them", "?"}
 
 func setOf(words ...string) map[string]bool {
 	m := make(map[string]bool, len(words))
@@ -98,10 +86,32 @@ func setOf(words ...string) map[string]bool {
 // compatibility forms fold to plain characters), lower case, typographic
 // apostrophes straightened, and dotted meridiems joined.
 func foldWords(s string) []string {
+	return strings.Fields(foldTokens(s, false))
+}
+
+// foldTokens returns the folded words of s separated by single spaces. With
+// questions set, a "?" token follows every word that ends a question, so a
+// reply's question form is part of what an answer must repeat.
+func foldTokens(s string, questions bool) string {
 	s = norm.NFKC.String(s)
 	s = strings.ToLower(strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02bc", "'").Replace(s))
 	s = meridiemDotsRE.ReplaceAllString(s, "${1}m")
-	return wordRE.FindAllString(s, -1)
+	idx := wordRE.FindAllStringIndex(s, -1)
+	var b strings.Builder
+	for i, loc := range idx {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(s[loc[0]:loc[1]])
+		end := len(s)
+		if i+1 < len(idx) {
+			end = idx[i+1][0]
+		}
+		if questions && strings.Contains(s[loc[1]:end], "?") {
+			b.WriteString(" ?")
+		}
+	}
+	return b.String()
 }
 
 // ungroundedRune finds a rune that is not a letter, number, mark, space or one
@@ -137,25 +147,16 @@ func ungroundedRune(answer string, facts Facts) (rune, bool) {
 // NFKC does not fold them.
 const plainPunctuation = ".,?!'\"-:;\u2019\u2018\u201c\u201d\u2013\u2014"
 
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
 // ValidateGrounded checks a spoken answer against the facts the Hub built for
-// this turn. It is extractive and closed: every word of the answer must come
-// from the cited replies and their mentions, from the agent and project labels
-// of the facts, or from functionWords. A word outside those sets, or a word
-// with a non-ASCII character that the reply does not itself contain, breaks V1.
-// There are no deny-lists, so an invented time, date, number, status or name
-// fails because it is not in the reply, however it is spelled. It is lexical
-// grounding, not entailment: an answer built from the reply's own words can
-// still misstate it, which the source chips and the deterministic fallback
-// cover. An empty result means the answer may be played.
+// this turn. The rule is structural: the answer must be an attribution frame
+// ("<speaker> said", from the Hub's speaker label) followed by the whole cited
+// reply, word for word with its question marks in place, and optionally the
+// offer frame. Nothing else is accepted, so a model cannot drop a negation or a
+// qualification, turn a question into a statement, or add a time, day, number
+// or status. Speaker labels are speakable only inside the frame; they do not
+// make any other word acceptable. A quote that cannot be repeated whole (a
+// truncated or over-long reply) fails, and the Session offers the source card
+// without asserting an answer. An empty result means the answer may be played.
 func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violation {
 	var out []Violation
 	text := strings.TrimSpace(answer)
@@ -179,50 +180,12 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 		out = append(out, Violation{"V5", "send claim " + fmt.Sprintf("%q", m)})
 	}
 
-	// V1 extractive words.
-	cited := map[string]bool{}
-	allowed := map[string]bool{}
-	for w := range functionWords {
-		allowed[w] = true
-	}
-	for _, f := range facts.Facts {
-		if f.Kind != FactReply {
-			continue
-		}
-		for _, w := range foldWords(f.QuotedText) {
-			cited[w] = true
-		}
-		for _, m := range f.Mentions {
-			for _, w := range foldWords(m) {
-				cited[w] = true
-			}
-		}
-	}
-	for w := range cited {
-		allowed[w] = true
-	}
-	for label := range facts.Participants() {
-		for _, w := range foldWords(label) {
-			if isASCII(w) {
-				allowed[w] = true
-			}
-		}
-	}
+	// V1 attributed whole-reply quote.
 	if r, bad := ungroundedRune(text, facts); bad {
 		out = append(out, Violation{"V1", "symbol not in the cited reply " + fmt.Sprintf("%q", r)})
 	}
-	for _, w := range foldWords(text) {
-		if !isASCII(w) {
-			if !cited[w] {
-				out = append(out, Violation{"V1", "non-ASCII word not in the cited reply " + fmt.Sprintf("%q", w)})
-				break
-			}
-			continue
-		}
-		if !allowed[w] {
-			out = append(out, Violation{"V1", "word not in the cited reply " + fmt.Sprintf("%q", w)})
-			break
-		}
+	if !isAttributedQuote(foldTokens(text, true), facts) {
+		out = append(out, Violation{"V1", "answer is not an attributed quote of the whole cited reply"})
 	}
 
 	// V2 names: only participants of the cited facts or candidates.
@@ -243,4 +206,57 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 func containsWord(haystack, needle string) bool {
 	re, err := regexp.Compile(`(?:^|[^\p{L}\p{N}])` + regexp.QuoteMeta(needle) + `(?:$|[^\p{L}\p{N}])`)
 	return err == nil && re.MatchString(haystack)
+}
+
+// isAttributedQuote reports whether the folded answer is one or more
+// "<speaker> said <whole reply>" segments, optionally followed by the offer.
+func isAttributedQuote(answer string, facts Facts) bool {
+	toks := strings.Fields(answer)
+	segments := 0
+	for len(toks) > 0 {
+		rest, ok := consumeSegment(toks, facts)
+		if !ok {
+			break
+		}
+		toks, segments = rest, segments+1
+	}
+	if segments == 0 {
+		return false
+	}
+	return len(toks) == 0 || slices.Equal(toks, offerFrame)
+}
+
+// consumeSegment removes one attribution frame and the whole reply of one cited
+// fact from the front of toks.
+func consumeSegment(toks []string, facts Facts) ([]string, bool) {
+	for _, f := range facts.Facts {
+		quote := strings.Fields(foldTokens(f.QuotedText, true))
+		speaker := foldWords(f.Speaker)
+		if f.Kind != FactReply || f.Truncated || len(quote) == 0 || len(speaker) == 0 {
+			continue
+		}
+		rest := toks
+		if len(rest) > 0 && rest[0] == "the" {
+			rest = rest[1:]
+		}
+		if !hasPrefix(rest, speaker) {
+			continue
+		}
+		rest = rest[len(speaker):]
+		if len(rest) > 0 && rest[0] == "agent" {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 || !attributionVerbs[rest[0]] {
+			continue
+		}
+		rest = rest[1:]
+		if hasPrefix(rest, quote) {
+			return rest[len(quote):], true
+		}
+	}
+	return nil, false
+}
+
+func hasPrefix(s, prefix []string) bool {
+	return len(s) >= len(prefix) && slices.Equal(s[:len(prefix)], prefix)
 }

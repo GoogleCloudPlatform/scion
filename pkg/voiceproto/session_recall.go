@@ -324,8 +324,11 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, call *recall
 }
 
 // decideRecallOutcome turns the model's spoken answer and the facts into what
-// the user sees and hears. Model text is spoken only when the deterministic
-// grounding guard accepts it.
+// the user sees and hears. Model text is spoken only for a found reply, and only
+// when the deterministic guard accepts it as an attributed quote of the whole
+// reply. Empty, ambiguous, needs-target, timeout and unavailable results use
+// fixed wording, and a reply that cannot be quoted whole gets the source-card
+// offer, which asserts nothing.
 func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcome {
 	text := strings.TrimSpace(spoken.Text)
 	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount}
@@ -338,12 +341,7 @@ func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcom
 	case recall.StatusUnavailable:
 		out.state, out.text = AnswerSourceUnavailable, RecallUnavailableText
 	case recall.StatusAmbiguous, recall.StatusNeedsTarget:
-		out.state = AnswerSourceUnavailable
-		if isSingleShortQuestion(text) && grounded() {
-			out.text, out.speak = text, true
-		} else {
-			out.text = clarificationText(facts)
-		}
+		out.state, out.text = AnswerSourceUnavailable, clarificationText(facts)
 	case recall.StatusEmpty:
 		out.state = AnswerSourceUnavailable
 		for _, n := range facts.Notes {
@@ -351,11 +349,7 @@ func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcom
 				out.state = AnswerSourceVerified
 			}
 		}
-		if grounded() {
-			out.text, out.speak = text, true
-		} else {
-			out.text = RecallEmptyText
-		}
+		out.text = RecallEmptyText
 	default:
 		out.cites = facts.Facts
 		if grounded() {
@@ -365,14 +359,6 @@ func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcom
 		}
 	}
 	return out
-}
-
-func isSingleShortQuestion(text string) bool {
-	if text == "" || utf8.RuneCountInString(text) > 200 || !strings.HasSuffix(text, "?") {
-		return false
-	}
-	body := strings.TrimSuffix(text, "?")
-	return !strings.ContainsAny(body, "?.!;\n\r")
 }
 
 func clarificationText(f recall.Facts) string {
@@ -388,9 +374,9 @@ func clarificationText(f recall.Facts) string {
 
 func fallbackText(f recall.Facts) string {
 	if len(f.Facts) > 0 && f.Facts[0].Speaker != "" {
-		return "I found " + f.Facts[0].Speaker + "'s reply but couldn't summarize it reliably. The original is linked below."
+		return "I found a reply from " + f.Facts[0].Speaker + ", but I can't repeat it reliably. The original is linked below."
 	}
-	return "I found a reply but couldn't summarize it reliably. The original is linked below."
+	return "I found a reply, but I can't repeat it reliably. The original is linked below."
 }
 
 // emitRecallTerminalLocked emits a terminal answer.source (without sources) and

@@ -83,9 +83,9 @@ func TestValidateGrounded(t *testing.T) {
 		facts  Facts
 		want   string
 	}{
-		{"attribution with the reply's own words", "The designer said I expect it by three.", eta, ""},
-		{"attribution with a fragment", "The designer said by three.", eta, ""},
-		{"participant name ok", "The designer in alpha said by three.", eta, ""},
+		{"attribution with the whole reply", "The designer said I expect it by three.", eta, ""},
+		{"attribution with a fragment", "The designer said by three.", eta, "V1"},
+		{"label outside the frame", "The designer in alpha said I expect it by three.", eta, "V1"},
 		{"verbatim ETA reply with a status word in it", "The designer said I'll have it ready by three.", etaReady, ""},
 		{"paraphrase of the verb is not the reply's word", "The designer expected it by three.", eta, "V1"},
 		{"invented time", "The designer said by four.", eta, "V1"},
@@ -95,12 +95,12 @@ func TestValidateGrounded(t *testing.T) {
 		{"status claim without the reply's words", "The designer says it is ready.", eta, "V1"},
 		{"status claim built on an ETA reply needs the copula", "The designer says it is ready.", etaReady, "V1"},
 		{"wrong name", "The builder said I expect it by three.", eta, "V1,V2"},
-		{"send claim", "I asked them and they said by three.", eta, "V5"},
+		{"send claim", "I asked them and they said by three.", eta, "V5,V1"},
 		{"future send promise", "I'll ask them now.", eta, "V5,V1"},
-		{"offer frame is allowed", "They said by three. Want me to check with them?", eta, ""},
+		{"offer frame is allowed", "The designer said I expect it by three. Want me to check with them?", eta, ""},
 		{"url", "See https://example.com for details.", eta, "V6,V1,V1"},
 		{"code fence", "Here: ```by three```", eta, "V6,V1,V1"},
-		{"too long", strings.Repeat("They said by three. ", 30), eta, "V6"},
+		{"too long", strings.Repeat("The designer said I expect it by three. ", 30), eta, "V6"},
 		{"empty evidence has nothing to repeat", "They said by three.", empty, "V1"},
 		{"free text is not a grounded answer", "I don't have a reply I can share for that.", empty, "V1"},
 		{"empty answer", "  ", eta, "V6"},

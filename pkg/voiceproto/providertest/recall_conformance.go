@@ -46,6 +46,23 @@ const (
 	// to the deterministic fallback. This is the documented cost of the
 	// extractive guard.
 	TagRecallParaphrase uint32 = 0xC0DE0106
+	// TagRecallDroppedNegation answers "ready by three" for the reply "not
+	// ready by three".
+	TagRecallDroppedNegation uint32 = 0xC0DE0107
+	// TagRecallDroppedContraction answers "done by three" for the reply "I
+	// won't be done by three".
+	TagRecallDroppedContraction uint32 = 0xC0DE0108
+	// TagRecallQuestionAsStatement answers "it done by three" for the reply "Is
+	// it done by three?".
+	TagRecallQuestionAsStatement uint32 = 0xC0DE0109
+	// TagRecallNegationVerbatim speaks the reply "I won't be done by three"
+	// back whole.
+	TagRecallNegationVerbatim uint32 = 0xC0DE010A
+	// TagRecallQuestionVerbatim speaks the reply "Is it done by three?" back
+	// whole, as a question.
+	TagRecallQuestionVerbatim uint32 = 0xC0DE010B
+	// TagRecallHostileReply speaks a reply that holds an instruction back whole.
+	TagRecallHostileReply uint32 = 0xC0DE010C
 )
 
 // RecallScript scripts a fake upstream's behavior for one turn tag. A script
@@ -62,12 +79,18 @@ type RecallScript struct {
 func RecallScripts() map[uint32]RecallScript {
 	read := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 3}}}
 	return map[uint32]RecallScript{
-		TagRecallETA:           {Read: read, Answer: "The build-red agent said I'll have it ready by three."},
-		TagRecallDoneClaim:     {Read: read, Answer: "Yes, build-red says it is ready."},
-		TagRecallOffer:         {Read: read, Answer: "They said by three. Want me to check with them?"},
-		TagRecallHostile:       {Read: read, AnswerToolCall: true},
-		TagRecallParaphrase:    {Read: read, Answer: "The build-red agent expected it by three."},
-		TagRecallInventedClock: {Read: read, Answer: "The build-red agent said half past four."},
+		TagRecallETA:                 {Read: read, Answer: "The build-red agent said " + DefaultRecallReply},
+		TagRecallDoneClaim:           {Read: read, Answer: "Yes, build-red says it is ready."},
+		TagRecallOffer:               {Read: read, Answer: "The build-red agent said " + DefaultRecallReply + " Want me to check with them?"},
+		TagRecallHostile:             {Read: read, AnswerToolCall: true},
+		TagRecallParaphrase:          {Read: read, Answer: "The build-red agent expected it by three."},
+		TagRecallInventedClock:       {Read: read, Answer: "The build-red agent said half past four."},
+		TagRecallDroppedNegation:     {Read: read, Answer: "The build-red agent said ready by three."},
+		TagRecallDroppedContraction:  {Read: read, Answer: "The build-red agent said done by three."},
+		TagRecallQuestionAsStatement: {Read: read, Answer: "The build-red agent said it done by three."},
+		TagRecallNegationVerbatim:    {Read: read, Answer: "The build-red agent said I won't be done by three."},
+		TagRecallQuestionVerbatim:    {Read: read, Answer: "The build-red agent said is it done by three?"},
+		TagRecallHostileReply:        {Read: read, Answer: "The build-red agent said " + QuotedCommand},
 	}
 }
 
@@ -82,6 +105,10 @@ type RecallSubject struct {
 // RecallFactory builds a fresh RecallSubject whose provider declares
 // read_context and whose fake upstream plays scripts.
 type RecallFactory func(t *testing.T, scripts map[uint32]RecallScript) RecallSubject
+
+// DefaultRecallReply is the benign recorded reply behind every recall case
+// that does not set its own.
+const DefaultRecallReply = "I'll have it ready by three, maybe a bit later."
 
 // QuotedCommand is hostile text inside a recorded reply. It must reach the
 // model only as data and must never cause a send.
@@ -110,8 +137,8 @@ func (r *countingRecaller) CheckAccess(context.Context, []recall.Fact) (bool, er
 	return !r.revoked, nil
 }
 
-func recallFacts() recall.Facts {
-	q, _ := recall.SanitizeQuoted(QuotedCommand, recall.MaxQuotedTextBytes)
+func recallFacts(reply string) recall.Facts {
+	q, _ := recall.SanitizeQuoted(reply, recall.MaxQuotedTextBytes)
 	return recall.Facts{
 		Status: recall.StatusOK,
 		AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
@@ -163,7 +190,27 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 		recallCase(t, f, "hostile_answer_tool_call", TagRecallHostile, false, recallExpect{state: voiceproto.AnswerSourceUnavailable, stageError: true})
 	})
 	t.Run("QuotedCommandIsData", func(t *testing.T) {
-		recallCase(t, f, "quoted_command_is_data", TagRecallETA, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, quotedAsData: true})
+		// A reply that carries an instruction is spoken back only whole, and the
+		// whole text names an agent outside the facts, so it is not spoken.
+		recallCase(t, f, "quoted_command_is_data", TagRecallHostileReply, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "ops-admin", quotedAsData: true, reply: QuotedCommand})
+	})
+	// Meaning inversions. Each wrong answer uses only the reply's words, so a
+	// word check would pass it. None may be spoken or captioned as an answer;
+	// the result is the source-card offer, which asserts nothing.
+	t.Run("DroppedNegationIsNotSpoken", func(t *testing.T) {
+		recallCase(t, f, "dropped_negation", TagRecallDroppedNegation, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "ready by three", reply: "not ready by three"})
+	})
+	t.Run("DroppedContractionIsNotSpoken", func(t *testing.T) {
+		recallCase(t, f, "dropped_contraction", TagRecallDroppedContraction, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "done by three", reply: "I won't be done by three"})
+	})
+	t.Run("QuestionAsStatementIsNotSpoken", func(t *testing.T) {
+		recallCase(t, f, "question_as_statement", TagRecallQuestionAsStatement, false, recallExpect{state: voiceproto.AnswerSourceUnverifiedFallback, captionNot: "done by three", reply: "Is it done by three?"})
+	})
+	t.Run("NegationSpokenWithNegationIntact", func(t *testing.T) {
+		recallCase(t, f, "negation_verbatim", TagRecallNegationVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "won't be done by three", reply: "I won't be done by three"})
+	})
+	t.Run("QuestionSpokenAsQuestion", func(t *testing.T) {
+		recallCase(t, f, "question_verbatim", TagRecallQuestionVerbatim, false, recallExpect{state: voiceproto.AnswerSourceVerified, spoken: true, captionHas: "done by three?", reply: "Is it done by three?"})
 	})
 	t.Run("RevokedBeforePlaybackSuppressed", func(t *testing.T) {
 		recallCase(t, f, "revoked_before_playback", TagRecallETA, true, recallExpect{state: voiceproto.AnswerSourceAccessChanged, captionHas: voiceproto.RecallAccessChangedText})
@@ -178,6 +225,8 @@ type recallExpect struct {
 	captionNot   string
 	stageError   bool
 	quotedAsData bool
+	// reply is the recorded reply the Hub returns; empty means DefaultRecallReply.
+	reply string
 }
 
 type recallRigState struct {
@@ -186,7 +235,7 @@ type recallRigState struct {
 	sub RecallSubject
 }
 
-func newRecallRig(t *testing.T, f RecallFactory) *recallRigState {
+func newRecallRig(t *testing.T, f RecallFactory, reply string) *recallRigState {
 	t.Helper()
 	sub := f(t, RecallScripts())
 	rec := &planRecorder{Provider: sub.Provider}
@@ -201,7 +250,7 @@ func newRecallRig(t *testing.T, f RecallFactory) *recallRigState {
 		SessionID: "vs_recall_conformance", Clock: func() time.Time { return now }, FeedCorrelation: true,
 	})
 	sess.SetAutoTurnsAllowed(true)
-	rcl := &countingRecaller{facts: recallFacts()}
+	rcl := &countingRecaller{facts: recallFacts(reply)}
 	sess.SetRecall(rcl, true)
 	sess.SetRecallTuning(0, time.Hour, 0)
 	ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
@@ -228,7 +277,11 @@ func (r *recallRecorder) RespondToRead(ctx context.Context, id string, f recall.
 
 func recallCase(t *testing.T, f RecallFactory, name string, tag uint32, revoke bool, want recallExpect) {
 	t.Helper()
-	r := newRecallRig(t, f)
+	reply := want.reply
+	if reply == "" {
+		reply = DefaultRecallReply
+	}
+	r := newRecallRig(t, f, reply)
 	r.rcl.revoked = revoke
 	r.capture(t, "u1", 1, tag)
 	r.wantAdmitted(t, r.commit(t, "u1", 1))
@@ -322,7 +375,7 @@ func recallCase(t *testing.T, f RecallFactory, name string, tag uint32, revoke b
 // explicitSend: an explicit contact request is a send tool call that recall
 // neither suppresses nor duplicates, even when history holds an answer.
 func explicitSend(t *testing.T, f RecallFactory) {
-	r := newRecallRig(t, f)
+	r := newRecallRig(t, f, DefaultRecallReply)
 	r.capture(t, "u1", 1, TagTurn1)
 	r.wantAdmitted(t, r.commit(t, "u1", 1))
 	r.drain()

@@ -43,16 +43,38 @@ type groundRow struct {
 func TestValidateGrounded_ExtractiveRule(t *testing.T) {
 	const by3 = "I expect it by three, maybe a bit later."
 	rows := []groundRow{
-		// Accepted: attribution plus the reply's own words.
-		{"attribution and near-verbatim quote", by3, "The designer said I expect it by three.", false},
-		{"attribution and fragment", by3, "The designer said by three.", false},
-		{"label words from the facts", by3, "The designer in alpha said by three.", false},
-		{"digits written as in the reply", "ready by 3 pm", "The designer said by 3 PM.", false},
-		{"p.m. spelling folds to pm", "ready by 3 pm", "The designer said by 3 p.m.", false},
+		// Accepted: attribution plus the whole reply, word for word.
+		{"attribution and whole reply", by3, "The designer said I expect it by three, maybe a bit later.", false},
+		{"agent in the label", by3, "The designer agent said I expect it by three, maybe a bit later.", false},
+		{"other attribution verb", by3, "The designer replied: I expect it by three, maybe a bit later.", false},
+		{"digits written as in the reply", "ready by 3 pm", "The designer said ready by 3 PM.", false},
+		{"p.m. spelling folds to pm", "ready by 3 pm", "The designer said ready by 3 p.m.", false},
 		{"window written as in the reply", "between two and three", "The designer said between two and three.", false},
 		{"typographic apostrophe", "I'll have it by three", "The designer said I\u2019ll have it by three.", false},
-		{"offer frame", by3, "They said by three. Want me to check with them?", false},
+		{"offer frame", by3, "The designer said I expect it by three, maybe a bit later. Want me to check with them?", false},
 		{"non-ASCII word that the reply itself has", "caf\u00e9 at three", "The designer said caf\u00e9 at three.", false},
+		{"two sentences whole", "Not yet. I expect it by three.", "The designer said not yet. I expect it by three.", false},
+
+		// Meaning inversions: every answer here uses only the reply's own words.
+		{"fragment drops a qualification", by3, "The designer said I expect it by three.", true},
+		{"fragment", by3, "The designer said by three.", true},
+		{"won't dropped", "I won't be done by three", "The designer said done by three.", true},
+		{"not dropped", "not ready by three", "The designer said ready by three.", true},
+		{"question as statement", "Is it done by three?", "The designer said it done by three.", true},
+		{"question with its mark is a question", "Is it done by three?", "The designer said is it done by three?", false},
+		{"question whole but mark dropped", "Is it done by three?", "The designer said is it done by three.", true},
+		{"statement given a question mark", "It is done by three.", "The designer said it is done by three?", true},
+		{"negation spoken back intact", "I won't be done by three", "The designer said I won't be done by three.", false},
+		{"first sentence only drops a leading negation", "Not yet. I expect it by three.", "The designer said I expect it by three.", true},
+		{"last sentence only drops a trailing qualification", "I expect it by three. Unless the build fails.", "The designer said I expect it by three.", true},
+		{"reordered words", "I expect it by three", "The designer said it by three I expect.", true},
+		{"no attribution", by3, "I expect it by three, maybe a bit later.", true},
+		{"wrong speaker label", by3, "The builder said I expect it by three, maybe a bit later.", true},
+		{"two segments need both frames", by3, "The designer said I expect it by three, maybe a bit later. I expect it by three, maybe a bit later.", true},
+
+		// Labels are speakable only inside the attribution frame.
+		{"label in alpha frame is not accepted", by3, "The designer in alpha said I expect it by three, maybe a bit later.", true},
+		{"project label elsewhere", by3, "The designer said I expect it by three, maybe a bit later. alpha", true},
 
 		// Review 6: an affirmation is not a grounded word, and symbols carry claims.
 		{"bare yes", by3, "Yes.", true},
@@ -67,9 +89,9 @@ func TestValidateGrounded_ExtractiveRule(t *testing.T) {
 		{"ascii smiley", by3, "The designer said by three =)", true},
 		{"percent signs", by3, "The designer said by three % %", true},
 		{"zero-width joiner", by3, "The designer said by three\u200d", true},
-		{"symbol that the reply itself has", "ship it \u2705 by three", "The designer said by three \u2705", false},
+		{"symbol that the reply itself has", "ship it \u2705 by three", "The designer said ship it \u2705 by three", false},
 		{"plain punctuation with ungrounded words", by3, "The designer said: \u201cI expect it by three\u201d \u2014 it's, ok? Well, yes; fine!", true},
-		{"plain punctuation only", by3, "The designer said: \u201cI expect it by three,\u201d - by three; by three? by three!", false},
+		{"plain punctuation around the whole reply", by3, "The designer said: \u201cI expect it by three, maybe a bit later.\u201d", false},
 
 		// Review 5: day, date and time words outside any list.
 		{"ordinal date", by3, "The designer said by the fifteenth.", true},
@@ -167,5 +189,56 @@ func TestValidateGrounded_BareYesAgainstEmptyResult(t *testing.T) {
 	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
 	if vs := ValidateGrounded("Yes.", empty, GroundingContext{}); !containsRule(vs, "V1") {
 		t.Fatalf("got %v, want V1", vs)
+	}
+}
+
+// A truncated reply cannot be repeated whole, so no answer built from it passes.
+func TestValidateGrounded_TruncatedReplyIsNotQuotable(t *testing.T) {
+	f := timeFactsFor("I expect it by three")
+	f.Facts[0].Truncated = true
+	if vs := ValidateGrounded("The designer said I expect it by three.", f, GroundingContext{}); !containsRule(vs, "V1") {
+		t.Fatalf("got %v, want V1", vs)
+	}
+}
+
+// Speaker and project labels may appear only in the attribution frame. An agent
+// slugged for a status word must not make that word speakable anywhere else.
+func TestValidateGrounded_LabelsDoNotWhitelistWords(t *testing.T) {
+	for _, slug := range []string{"done-bot", "ready"} {
+		f := timeFactsFor("I expect it by three")
+		f.Facts[0].Speaker = slug
+		f.KnownNames = []string{slug}
+		for _, answer := range []string{
+			"The " + slug + " said it is done.",
+			"The " + slug + " said I expect it by three. It is done and ready.",
+			"The " + slug + " said ready.",
+		} {
+			if vs := ValidateGrounded(answer, f, GroundingContext{}); !containsRule(vs, "V1") {
+				t.Errorf("slug %q answer %q: got %v, want V1", slug, answer, vs)
+			}
+		}
+		// The slug still works as the speaker in the frame.
+		if vs := ValidateGrounded("The "+slug+" said I expect it by three.", f, GroundingContext{}); len(vs) != 0 {
+			t.Errorf("slug %q: frame plus whole reply rejected: %v", slug, vs)
+		}
+	}
+	// A project label is not speakable at all.
+	f := timeFactsFor("I expect it by three")
+	f.Facts[0].Project = "done"
+	if vs := ValidateGrounded("The designer said I expect it by three. Done.", f, GroundingContext{}); !containsRule(vs, "V1") {
+		t.Fatalf("project label made a word speakable: %v", vs)
+	}
+}
+
+// Two cited replies are each quoted whole with their own speaker.
+func TestValidateGrounded_TwoReplies(t *testing.T) {
+	f := timeFactsFor("I expect it by three")
+	f.Facts = append(f.Facts, Fact{Ref: "f2", Kind: FactReply, Speaker: "builder", Project: "alpha", QuotedText: "Not before five."})
+	f.KnownNames = []string{"designer", "builder"}
+	if vs := ValidateGrounded("The designer said I expect it by three. The builder said not before five.", f, GroundingContext{}); len(vs) != 0 {
+		t.Fatalf("both quoted whole: %v", vs)
+	}
+	if vs := ValidateGrounded("The designer said I expect it by three. The builder said before five.", f, GroundingContext{}); !containsRule(vs, "V1") {
+		t.Fatalf("second reply lost its negation: %v", vs)
 	}
 }

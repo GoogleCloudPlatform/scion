@@ -260,7 +260,7 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 
 	// A grounded answer that distinguishes estimate from completion and only
 	// offers a check is accepted.
-	r2 := newRecallRig(t, etaFacts(), "They said by three. Want me to check with them?", true)
+	r2 := newRecallRig(t, etaFacts(), "The designer said I expect it by three. Want me to check with them?", true)
 	msgs2, _ := r2.ask(t, "what did the designer say, is it done")
 	assertNoSendArtifacts(t, r2, msgs2)
 	if s := answerSources(msgs2); len(s) != 1 || s[0].State != AnswerSourceVerified {
@@ -506,5 +506,65 @@ func TestRecall_ReadErrorIsUnavailableNeverVerified(t *testing.T) {
 	}
 	if len(frames) != 0 {
 		t.Fatal("a failed read must not be spoken")
+	}
+}
+
+// A reply's meaning must survive being spoken back. Each wrong answer below
+// uses only words of the reply, so a word check would pass it; speech and
+// caption must both withhold it and offer the source card without an answer.
+func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
+	cases := []struct{ name, reply, answer string }{
+		{"won't dropped", "I won't be done by three", "The designer said done by three."},
+		{"not dropped", "not ready by three", "The designer said ready by three."},
+		{"question as statement", "Is it done by three?", "The designer said it done by three."},
+		{"question mark dropped", "Is it done by three?", "The designer said is it done by three."},
+		{"leading negation sentence dropped", "Not yet. I expect it by three.", "The designer said I expect it by three."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := etaFacts()
+			f.Facts[0].QuotedText, f.Facts[0].Mentions = c.reply, recall.ExtractMentions(c.reply)
+			r := newRecallRig(t, f, c.answer, true)
+			msgs, frames := r.ask(t, "what did the designer say about the report")
+			assertNoSendArtifacts(t, r, msgs)
+			if len(frames) != 0 {
+				t.Fatalf("withheld answer was spoken: %d frames", len(frames))
+			}
+			caps := assistantCaptions(msgs)
+			if len(caps) != 1 || caps[0] != fallbackText(f) || strings.Contains(caps[0], c.answer) {
+				t.Fatalf("captions = %q, want only the source-card offer", caps)
+			}
+			if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceUnverifiedFallback || len(s[0].Sources) != 1 {
+				t.Fatalf("answer.source = %+v, want one fallback with the source card", s)
+			}
+		})
+	}
+}
+
+// Positive controls: a negation or a question spoken back whole, with its form
+// intact, is spoken and captioned as given.
+func TestRecall_FaithfulQuotesAreSpokenAndCaptioned(t *testing.T) {
+	cases := []struct{ name, reply, answer string }{
+		{"whole statement", "I have finished the report.", "The designer said I have finished the report."},
+		{"negation intact", "I won't be done by three", "The designer said I won't be done by three."},
+		{"question as a question", "Is it done by three?", "The designer said is it done by three?"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := etaFacts()
+			f.Facts[0].QuotedText, f.Facts[0].Mentions = c.reply, recall.ExtractMentions(c.reply)
+			r := newRecallRig(t, f, c.answer, true)
+			msgs, frames := r.ask(t, "what did the designer say about the report")
+			assertNoSendArtifacts(t, r, msgs)
+			if len(frames) == 0 {
+				t.Fatal("faithful quote was not spoken")
+			}
+			if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != c.answer {
+				t.Fatalf("captions = %q, want %q", caps, c.answer)
+			}
+			if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceVerified {
+				t.Fatalf("answer.source = %+v, want verified", s)
+			}
+		})
 	}
 }
