@@ -1632,6 +1632,7 @@ describe('W3 Send transitions, settlement, races, timeout, reconnect, and two-ta
     expect(Object.keys(hubCanceled.state.activeTimerIds)).toHaveLength(0);
     expect(selectActionCounters(hubCanceled.state)).toEqual({
       drafts: 1,
+      userComposedSends: 0,
       cancellations: 1,
       dispatches: 0,
     });
@@ -1826,5 +1827,405 @@ describe('model-based seeded random event sequences (invariant verification)', (
         assertInvariants(state, terminals);
       }
     }
+  });
+});
+
+describe('W4 Blank Composer transitions, fixtures, races, timeout, reconnect, and counters', () => {
+  const fixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_vectors.json'
+  );
+  const restorationFile = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+    vectors: Array<{
+      id: string;
+      slice: string;
+      initial_state: { connected: boolean; draft_granted: boolean; user_id: string };
+      steps: Array<{
+        event: {
+          kind: string;
+          msg?: Record<string, unknown>;
+          draftId?: string;
+          actionId?: string;
+          agentId?: string;
+          body?: string;
+          recipientLabel?: string;
+          projectLabel?: string;
+          offerDraftId?: string;
+        };
+        expect: {
+          draft_id?: string;
+          draft_state?: string;
+          recipient_label?: string;
+          project_label?: string;
+          body?: string;
+          selected_agent_id?: string;
+          token_present?: boolean;
+          active_timers?: number;
+          composer_phase?: string;
+          dispatches?: number;
+          user_composed_sends?: number;
+          notice?: string;
+          notice_forbidden_substrings?: string[];
+          effects: {
+            wire_sent: string[];
+            timers_armed: number;
+            timers_cleared: number;
+            auto_retry?: boolean;
+          };
+        };
+      }>;
+    }>;
+  };
+  const w4Fixtures = restorationFile.vectors.filter((v) => v.slice === 'W4');
+
+  it('replays every W4 fixture from draft_restoration_vectors.json verbatim', () => {
+    expect(w4Fixtures.length).toBeGreaterThanOrEqual(4);
+    for (const fx of w4Fixtures) {
+      let state = createInitialVoiceDraftMachineState(1, fx.initial_state.user_id);
+      for (let i = 0; i < fx.steps.length; i++) {
+        const step = fx.steps[i];
+        const ev = step.event;
+        let result;
+        switch (ev.kind) {
+          case 'wire.draft_update':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.draft_update',
+              msg: ev.msg as unknown as DraftUpdateMessage,
+              nowMs: 1000 + i * 100,
+            });
+            break;
+          case 'wire.tool_result':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.tool_result',
+              msg: ev.msg as unknown as ToolResultMessage,
+            });
+            break;
+          case 'user.composer_open':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.composer_open',
+              ...(ev.offerDraftId ? { offerDraftId: ev.offerDraftId } : {}),
+            });
+            break;
+          case 'user.composer_submit':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.composer_submit',
+              actionId: ev.actionId!,
+              agentId: ev.agentId!,
+              body: ev.body!,
+              recipientLabel: ev.recipientLabel ?? '',
+              ...(ev.projectLabel ? { projectLabel: ev.projectLabel } : {}),
+              ...(ev.offerDraftId ? { offerDraftId: ev.offerDraftId } : {}),
+              nowMs: 1000 + i * 100,
+              connected: fx.initial_state.connected,
+              draftGranted: fx.initial_state.draft_granted,
+            });
+            break;
+          case 'user.composer_cancel':
+            result = reduceVoiceDraftState(state, { kind: 'user.composer_cancel' });
+            break;
+          default:
+            throw new Error(`Unexpected W4 fixture event kind: ${ev.kind}`);
+        }
+        state = result.state;
+        const exp = step.expect;
+        if (exp.composer_phase !== undefined) {
+          expect(state.composer.phase, `${fx.id} step ${i}`).toBe(exp.composer_phase);
+        }
+        if (exp.draft_id !== undefined) {
+          const d = state.drafts.find((x) => x.draftId === exp.draft_id);
+          expect(d, `${fx.id} step ${i} draft`).toBeDefined();
+          if (exp.draft_state !== undefined) expect(d!.state).toBe(exp.draft_state);
+          if (exp.recipient_label !== undefined)
+            expect(d!.recipientLabel).toBe(exp.recipient_label);
+          if (exp.project_label !== undefined) expect(d!.projectLabel).toBe(exp.project_label);
+          if (exp.body !== undefined) expect(d!.body).toBe(exp.body);
+          if (exp.token_present !== undefined) expect(Boolean(d!.token)).toBe(exp.token_present);
+        } else {
+          if (exp.selected_agent_id !== undefined) {
+            expect(state.composer.agentId).toBe(exp.selected_agent_id);
+          }
+          if (exp.recipient_label !== undefined) {
+            expect(state.composer.recipientLabel).toBe(exp.recipient_label);
+          }
+          if (exp.project_label !== undefined) {
+            expect(state.composer.projectLabel).toBe(exp.project_label);
+          }
+          if (exp.body !== undefined) {
+            expect(state.composer.body).toBe(exp.body);
+          }
+        }
+        if (exp.active_timers !== undefined) {
+          expect(Object.keys(state.activeTimerIds)).toHaveLength(exp.active_timers);
+        }
+        const counters = selectActionCounters(state);
+        if (exp.dispatches !== undefined) expect(counters.dispatches).toBe(exp.dispatches);
+        if (exp.user_composed_sends !== undefined) {
+          expect(counters.userComposedSends).toBe(exp.user_composed_sends);
+        }
+        // User-composed sends and composer offers are never counted as drafts.
+        expect(counters.drafts).toBe(0);
+        if (exp.notice !== undefined) {
+          const actualNotice = state.composer.notice ?? state.composerNotice ?? '';
+          expect(actualNotice).toContain(exp.notice);
+          for (const bad of exp.notice_forbidden_substrings ?? []) {
+            expect(actualNotice.toLowerCase()).not.toContain(bad.toLowerCase());
+          }
+        }
+        const wireSent = result.effects
+          .filter((e) => e.kind === 'send_draft_action')
+          .map((e) => (e.kind === 'send_draft_action' ? e.payload.action : ''));
+        expect(wireSent).toEqual(exp.effects.wire_sent);
+        expect(result.effects.filter((e) => e.kind === 'arm_timer')).toHaveLength(
+          exp.effects.timers_armed
+        );
+        expect(result.effects.filter((e) => e.kind === 'clear_timer')).toHaveLength(
+          exp.effects.timers_cleared
+        );
+      }
+    }
+  });
+
+  const composerPhases = ['closed', 'open', 'submitting', 'unconfirmed'] as const;
+
+  function stateInComposerPhase(phase: (typeof composerPhases)[number]): VoiceDraftMachineState {
+    let st = createInitialVoiceDraftMachineState(1, 'usr_1');
+    if (phase === 'closed') return st;
+    st = reduceVoiceDraftState(st, { kind: 'user.composer_open' }).state;
+    if (phase === 'open') return st;
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.composer_submit',
+      actionId: 'act_c_1',
+      agentId: 'agent_1',
+      body: 'Hello build',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 1000,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    if (phase === 'submitting') return st;
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_c_1',
+        action_id: 'act_c_1',
+        outcome: 'unknown',
+        reason: 'delivery unconfirmed',
+      },
+    }).state;
+    return st;
+  }
+
+  for (const phase of composerPhases) {
+    it(`exhaustive composer state x event for phase="${phase}"`, () => {
+      const base = stateInComposerPhase(phase);
+      expect(base.composer.phase).toBe(phase);
+
+      // user.composer_open
+      const opened = reduceVoiceDraftState(base, { kind: 'user.composer_open' });
+      expect(opened.state.composer.phase).toBe(phase === 'submitting' ? 'submitting' : 'open');
+
+      // user.composer_submit
+      const submitted = reduceVoiceDraftState(base, {
+        kind: 'user.composer_submit',
+        actionId: 'act_c_new',
+        agentId: 'agent_2',
+        body: 'Fresh message',
+        recipientLabel: 'Ops',
+        projectLabel: 'Atlas',
+        nowMs: 2000,
+        connected: true,
+        draftGranted: true,
+      });
+      if (phase === 'open' || phase === 'unconfirmed') {
+        expect(submitted.state.composer.phase).toBe('submitting');
+        expect(submitted.effects.filter((e) => e.kind === 'send_draft_action')).toHaveLength(1);
+        expect(submitted.effects.filter((e) => e.kind === 'arm_timer')).toHaveLength(1);
+      } else {
+        expect(submitted.state).toBe(base);
+        expect(submitted.effects).toHaveLength(0);
+      }
+
+      // user.composer_cancel
+      const canceled = reduceVoiceDraftState(base, { kind: 'user.composer_cancel' });
+      expect(canceled.state.composer.phase).toBe('closed');
+      if (phase === 'submitting') {
+        expect(canceled.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_c_1' }]);
+        expect(canceled.state.composerNotice).toBe(
+          'Stopped waiting. The message may still be sent.'
+        );
+        expect(canceled.state.stoppedComposeActionIds).toContain('act_c_1');
+      } else {
+        expect(canceled.effects).toHaveLength(0);
+      }
+
+      // timer.timeout
+      const timedOut = reduceVoiceDraftState(base, { kind: 'timer.timeout', actionId: 'act_c_1' });
+      if (phase === 'submitting') {
+        expect(timedOut.state.composer.phase).toBe('unconfirmed');
+        expect(Object.keys(timedOut.state.activeTimerIds)).toHaveLength(0);
+        expect(timedOut.effects).toHaveLength(0);
+      } else {
+        expect(timedOut.state).toBe(base);
+      }
+
+      // transport.close
+      const closed = reduceVoiceDraftState(base, { kind: 'transport.close' });
+      if (phase === 'submitting') {
+        expect(closed.state.composer.phase).toBe('unconfirmed');
+        expect(closed.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_c_1' }]);
+      } else {
+        expect(closed.state.composer.phase).toBe(phase);
+      }
+    });
+  }
+
+  it('rejects >4096 UTF-8 bytes with zero silent truncation and accepts exact 4096 UTF-8 bytes', () => {
+    const open = reduceVoiceDraftState(createInitialVoiceDraftMachineState(1, 'usr_1'), {
+      kind: 'user.composer_open',
+    }).state;
+
+    // 1025 4-byte emoji = 4100 UTF-8 bytes -> rejected, zero wire send, body preserved verbatim.
+    const overBody = '😀'.repeat(1025);
+    const rejected = reduceVoiceDraftState(open, {
+      kind: 'user.composer_submit',
+      actionId: 'act_over',
+      agentId: 'agent_1',
+      body: overBody,
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 1000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(rejected.state.composer.phase).toBe('open');
+    expect(rejected.state.composer.errorCode).toBe('too_long');
+    expect(rejected.state.composer.body).toBe(overBody);
+    expect(rejected.effects).toHaveLength(0);
+
+    // Exact 4096 UTF-8 bytes (1024 4-byte emoji) -> accepted for wire send verbatim.
+    const exactBody = '😀'.repeat(1024);
+    const accepted = reduceVoiceDraftState(open, {
+      kind: 'user.composer_submit',
+      actionId: 'act_exact',
+      agentId: 'agent_1',
+      body: exactBody,
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(accepted.state.composer.phase).toBe('submitting');
+    const wire = accepted.effects.find((e) => e.kind === 'send_draft_action');
+    expect(wire?.kind === 'send_draft_action' && wire.payload.body).toBe(exactBody);
+    expect(wire?.kind === 'send_draft_action' && wire.payload.draftId).toBeUndefined();
+  });
+
+  it('ignores foreign/reordered/replayed/empty-request-id tool.result and handles delegate send rate limited', () => {
+    const submitting = stateInComposerPhase('submitting');
+
+    // Foreign action_id -> ignored
+    const foreign = reduceVoiceDraftState(submitting, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_other',
+        action_id: 'act_other_tab',
+        outcome: 'accepted',
+        message_id: 'msg_other',
+      },
+    });
+    expect(foreign.state.composer.phase).toBe('submitting');
+    expect(Object.keys(foreign.state.activeTimerIds)).toEqual(['act_c_1']);
+    expect(selectActionCounters(foreign.state).userComposedSends).toBe(0);
+
+    // Empty request_id -> ignored
+    const emptyReq = reduceVoiceDraftState(submitting, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: '',
+        action_id: 'act_c_1',
+        outcome: 'accepted',
+        message_id: 'msg_empty_req',
+      },
+    });
+    expect(emptyReq.state.composer.phase).toBe('submitting');
+    expect(selectActionCounters(emptyReq.state).userComposedSends).toBe(0);
+
+    // Denied with "delegate send rate limited" -> returns to open with rate_limited
+    const delegateRl = reduceVoiceDraftState(submitting, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_c_1',
+        action_id: 'act_c_1',
+        outcome: 'denied',
+        reason: 'delegate send rate limited',
+      },
+    });
+    expect(delegateRl.state.composer.phase).toBe('open');
+    expect(delegateRl.state.composer.errorCode).toBe('rate_limited');
+    expect(Object.keys(delegateRl.state.activeTimerIds)).toHaveLength(0);
+
+    // Re-submit and settle accepted; replaying the exact same accepted receipt never double-counts.
+    const resubmit = reduceVoiceDraftState(delegateRl.state, {
+      kind: 'user.composer_submit',
+      actionId: 'act_c_2',
+      agentId: 'agent_1',
+      body: 'Retry after limit',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 3000,
+      connected: true,
+      draftGranted: true,
+    });
+    const accepted1 = reduceVoiceDraftState(resubmit.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_c_2',
+        action_id: 'act_c_2',
+        outcome: 'accepted',
+        message_id: 'msg_c_2',
+      },
+    });
+    expect(accepted1.state.composer.phase).toBe('closed');
+    expect(selectActionCounters(accepted1.state)).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
+    });
+    const replay = reduceVoiceDraftState(accepted1.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_c_2',
+        action_id: 'act_c_2',
+        outcome: 'accepted',
+        message_id: 'msg_c_2',
+      },
+    });
+    expect(selectActionCounters(replay.state)).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
+    });
   });
 });

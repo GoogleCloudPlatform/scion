@@ -52,6 +52,8 @@ interface SetupOptions {
   autoTurnsGranted?: boolean;
   voiceTurnDetection?: 'manual' | 'auto';
   sessionId?: string;
+  agents?: Array<{ id: string; name: string; projectSlug: string }>;
+  onRestDelegateSend?: () => void;
 }
 
 async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<void> {
@@ -61,6 +63,11 @@ async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<v
     autoTurnsGranted = false,
     voiceTurnDetection = 'manual',
     sessionId = 'vs_e2e_1',
+    agents = [
+      { id: '11111111-1111-1111-1111-111111111111', name: 'Build', projectSlug: 'Atlas' },
+      { id: '22222222-2222-2222-2222-222222222222', name: 'Ops', projectSlug: 'Core' },
+    ],
+    onRestDelegateSend,
   } = opts;
 
   await installEventSourceStub(page);
@@ -274,6 +281,21 @@ async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<v
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ dispatches: [], completedReplies: [] }),
+      });
+    }
+    if (p === '/api/v1/agents') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ agents }),
+      });
+    }
+    if (p === '/api/v1/delegate/messages') {
+      onRestDelegateSend?.();
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'REST delegate send forbidden from voice blank composer' }),
       });
     }
     if (p === '/api/v1/notifications') {
@@ -1248,6 +1270,305 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(cardRl).toHaveAttribute('data-draft-state', 'failed');
     await expect(cardRl.locator('[data-draft-heading]')).toContainText(
       'Not sent · Too many messages, try again shortly'
+    );
+  });
+
+  test('W4 blank composer: never auto-opens on offer or partial text, zero preselection, single-flight WS compose, foreign/replayed receipt safety, separate counters', async ({
+    page,
+  }) => {
+    let restSendCount = 0;
+    await setupVoiceMockHub(page, {
+      draftGranted: true,
+      agents: [{ id: '11111111-1111-1111-1111-111111111111', name: 'Build', projectSlug: 'Atlas' }],
+      onRestDelegateSend: () => {
+        restSendCount++;
+      },
+    });
+    await openVoiceAndConnect(page);
+
+    // Partial transcript / evidence-less events and content-free composer offer MUST NOT auto-open composer.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'user',
+      span_id: 'sp_partial_1',
+      seq: 1,
+      text: 'tell...',
+      final: false,
+    });
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_offer',
+        revision: 1,
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+
+    const offerCard = page.locator('scion-voice-draft-card [data-draft-card="dr_w4_offer"]');
+    await expect(offerCard).toBeVisible();
+    await expect(offerCard.locator('[data-draft-compose]')).toBeVisible();
+    await expect(offerCard.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(offerCard.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
+
+    // Explicit click opens blank composer with zero preselection (even with 1 agent) and focuses recipient picker (never mic).
+    await offerCard.locator('[data-draft-compose]').click();
+    const composer = page.locator('scion-voice-blank-composer');
+    await expect(composer).toBeVisible();
+    const recipient = composer.locator('[data-composer-recipient]');
+    const body = composer.locator('[data-composer-body]');
+    const sendBtn = composer.locator('[data-composer-send]');
+
+    await expect(recipient).toHaveValue('');
+    await expect(body).toHaveValue('');
+    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(recipient.locator('option').nth(1)).toContainText('Build · Atlas');
+
+    // Focus landed on recipient picker and NOT on mic button.
+    const focusInfo = await page.evaluate(() => {
+      let active: Element | null = document.activeElement;
+      while (active && active.shadowRoot?.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      return {
+        tag: active?.tagName ?? '',
+        isRecipient: active?.hasAttribute('data-composer-recipient') ?? false,
+        isMic: active?.classList.contains('voice-mic-btn') ?? false,
+      };
+    });
+    expect(focusInfo.isRecipient).toBe(true);
+    expect(focusInfo.isMic).toBe(false);
+
+    // Select recipient, write body, and double-click Send -> single-flight: exactly 1 WS compose frame, 0 REST sends.
+    await recipient.selectOption('11111111-1111-1111-1111-111111111111');
+    await body.fill('Check deploy logs');
+    await expect(sendBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await sendBtn.click();
+    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+    await sendBtn.click({ force: true });
+
+    const sentComposeFrames = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(sentComposeFrames).toHaveLength(1);
+    expect(sentComposeFrames[0]).toMatchObject({
+      type: 'draft.action',
+      action: 'compose',
+      draft_id: 'dr_w4_offer',
+      agent_id: '11111111-1111-1111-1111-111111111111',
+      body: 'Check deploy logs',
+    });
+    expect(sentComposeFrames[0].token).toBeUndefined();
+    expect(sentComposeFrames[0].revision).toBeUndefined();
+    expect(restSendCount).toBe(0);
+
+    const actionId = (sentComposeFrames[0] as { action_id: string }).action_id;
+
+    // Receipt for another request and empty request_id MUST NOT settle active compose.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_other',
+      action_id: 'act_foreign',
+      outcome: 'accepted',
+      message_id: 'msg_other',
+    });
+    await expect(composer.locator('[data-composer-card]')).toHaveAttribute(
+      'data-composer-phase',
+      'submitting'
+    );
+
+    // Exact accepted receipt closes composer, dismisses offer card, and increments userComposedSends separately from drafts.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_ok',
+      action_id: actionId,
+      outcome: 'accepted',
+      message_id: 'msg_w4_ok',
+    });
+    await expect(composer).toHaveCount(0);
+    await expect(offerCard).toHaveCount(0);
+
+    // Replay of the same accepted receipt must never double-count.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_ok',
+      action_id: actionId,
+      outcome: 'accepted',
+      message_id: 'msg_w4_ok',
+    });
+
+    const stats = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
+    });
+  });
+
+  test('W4 blank composer: UTF-8 4096-byte cap (no silent truncation), denied outcomes, unknown without synthetic check_status, Stop waiting truthful late accepted', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // Open via toolbar Compose message button (no offerDraftId).
+    await page.locator('scion-page-voice [data-voice-compose]').click();
+    const composer = page.locator('scion-voice-blank-composer');
+    await expect(composer).toBeVisible();
+
+    const recipient = composer.locator('[data-composer-recipient]');
+    const body = composer.locator('[data-composer-body]');
+    const sendBtn = composer.locator('[data-composer-send]');
+
+    await recipient.selectOption('11111111-1111-1111-1111-111111111111');
+
+    // 1025 4-byte emoji = 4100 UTF-8 bytes -> blocked with ZERO silent truncation.
+    const overText = '😀'.repeat(1025);
+    await body.fill(overText);
+    await expect(body).toHaveValue(overText);
+    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(composer.locator('[data-composer-error]')).toContainText('4,096');
+
+    // Valid body -> submit without synthetic draft_id.
+    await body.fill('Status check');
+    await sendBtn.click();
+    const frames1 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(frames1).toHaveLength(1);
+    expect(frames1[0].draft_id).toBeUndefined();
+
+    // Denied: unavailable -> returns to open.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_unavail',
+      action_id: (frames1[0] as { action_id: string }).action_id,
+      outcome: 'denied',
+      reason: 'unavailable',
+    });
+    await expect(composer.locator('[data-composer-card]')).toHaveAttribute(
+      'data-composer-phase',
+      'open'
+    );
+    await expect(composer.locator('[data-composer-notice]')).toContainText('unavailable');
+
+    // Denied: "delegate send rate limited" -> returns to open with rate-limit copy.
+    await sendBtn.click();
+    const frames2 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(frames2).toHaveLength(2);
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_rl',
+      action_id: (frames2[1] as { action_id: string }).action_id,
+      outcome: 'denied',
+      reason: 'delegate send rate limited',
+    });
+    await expect(composer.locator('[data-composer-card]')).toHaveAttribute(
+      'data-composer-phase',
+      'open'
+    );
+    await expect(composer.locator('[data-composer-notice]')).toContainText('Too many messages');
+
+    // Unknown: delivery unconfirmed -> NO check_status, NO synthetic draft ID, NO auto-retry; offers Open conversation + Dismiss.
+    await sendBtn.click();
+    const frames3 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(frames3).toHaveLength(3);
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_unk',
+      action_id: (frames3[2] as { action_id: string }).action_id,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await expect(composer.locator('[data-composer-card]')).toHaveAttribute(
+      'data-composer-phase',
+      'unconfirmed'
+    );
+    await expect(composer.locator('[data-draft-check-status]')).toHaveCount(0);
+    await expect(composer.locator('[data-composer-open-conversation]')).toHaveAttribute(
+      'href',
+      '/agents/11111111-1111-1111-1111-111111111111'
+    );
+    await expect(composer.locator('[data-composer-notice]')).not.toContainText('automatically');
+    await composer.locator('[data-composer-dismiss]').click();
+    await expect(composer).toHaveCount(0);
+
+    // Mid-submit "Stop waiting" never claims canceled; late accepted still accounts truthfully.
+    await page.locator('scion-page-voice [data-voice-compose]').click();
+    await expect(composer).toBeVisible();
+    await recipient.selectOption('11111111-1111-1111-1111-111111111111');
+    await body.fill('Late receipt test');
+    await sendBtn.click();
+    const frames4 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(frames4).toHaveLength(4);
+    const stopBtn = composer.locator('[data-composer-cancel]');
+    await expect(stopBtn).toContainText('Stop waiting');
+    await stopBtn.click();
+    await expect(composer).toHaveCount(0);
+
+    const stoppedNotice = page.locator('scion-page-voice [data-composer-stopped-notice]');
+    await expect(stoppedNotice).toContainText('Stopped waiting. The message may still be sent.');
+    await expect(stoppedNotice).not.toContainText(/canceled|cancelled/i);
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_late',
+      action_id: (frames4[3] as { action_id: string }).action_id,
+      outcome: 'accepted',
+      message_id: 'msg_w4_late',
+    });
+    const stats = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
+    });
+  });
+
+  test('W4 blank composer: narrow viewport, reduced motion, and ungranted old Hub keeps Compose disabled', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    // Ungranted old Hub: Compose button stays disabled and approved copy unchanged.
+    await setupVoiceMockHub(page, { draftGranted: false });
+    await openVoiceAndConnect(page);
+    await expect(page.locator('scion-page-voice [data-voice-compose]')).toBeDisabled();
+    await expect(page.locator('scion-page-voice [data-draft-unsupported-notice]')).toContainText(
+      "Draft review isn't available here. Spoken requests may send immediately."
     );
   });
 });

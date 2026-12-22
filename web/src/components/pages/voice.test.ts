@@ -284,7 +284,7 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 0,
       inputMeter: null,
-      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
         currentAttempt: null,
@@ -316,7 +316,7 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 1,
       inputMeter: null,
-      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
       },
@@ -2356,5 +2356,170 @@ describe('<scion-page-voice>', () => {
     expect(singlePlay.getAttribute('aria-label')).toBe('Play reply from garden-planner');
 
     controller.destroyForTests();
+  });
+
+  it('wires Compose message toolbar button and composer offer card strictly over WebSocket (zero REST sends)', async () => {
+    const { el, controller, sockets } = await mountPage({ autoReady: false });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
+      if (url.includes('/api/v1/agents')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: [
+                {
+                  id: '11111111-1111-1111-1111-111111111111',
+                  name: 'Build',
+                  projectSlug: 'Atlas',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    try {
+      const composeBtn = () =>
+        el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-compose]')!;
+
+      // Disconnected: Compose message button is disabled.
+      expect(composeBtn().disabled).toBe(true);
+
+      // Connect with draft grant.
+      const connectPromise = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_compose_wire',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connectPromise;
+      await el.updateComplete;
+      expect(composeBtn().disabled).toBe(false);
+
+      // Hub sends content-free composer offer: composer must NOT auto-open.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_offer_page',
+          revision: 1,
+          seq: 1,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await el.updateComplete;
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).toBeNull();
+
+      // Explicit click on offer card's Compose message opens blank composer with zero preselection.
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('scion-voice-draft-card')).not.toBeNull()
+      );
+      const card = el.shadowRoot!.querySelector('scion-voice-draft-card')!;
+      await (card as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      card.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).not.toBeNull()
+      );
+      const composerEl = el.shadowRoot!.querySelector(
+        'scion-voice-blank-composer'
+      )! as HTMLElement & {
+        updateComplete: Promise<boolean>;
+      };
+      await composerEl.updateComplete;
+      await vi.waitFor(() =>
+        expect(
+          composerEl.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
+        ).toBe(2)
+      );
+
+      const select = composerEl.shadowRoot!.querySelector<HTMLSelectElement>(
+        '[data-composer-recipient]'
+      )!;
+      expect(select.value).toBe(''); // Zero preselection even with 1 agent!
+
+      // Select recipient and enter body, then submit.
+      select.value = '11111111-1111-1111-1111-111111111111';
+      select.dispatchEvent(new Event('change'));
+      const textarea =
+        composerEl.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
+      textarea.value = 'Check build output';
+      textarea.dispatchEvent(new Event('input'));
+      await composerEl.updateComplete;
+
+      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-send]')!.click();
+      await el.updateComplete;
+
+      const sentCompose = sockets[0].sent
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
+      expect(sentCompose).toHaveLength(1);
+      expect(sentCompose[0]).toMatchObject({
+        type: 'draft.action',
+        action: 'compose',
+        draft_id: 'dr_offer_page',
+        agent_id: '11111111-1111-1111-1111-111111111111',
+        body: 'Check build output',
+      });
+      expect(sentCompose[0].token).toBeUndefined();
+
+      // Zero REST /api/v1/delegate/messages calls.
+      const restSends = fetchSpy.mock.calls.filter(([input]) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof Request
+              ? input.url
+              : input.toString();
+        return url.includes('/api/v1/delegate/messages');
+      });
+      expect(restSends).toHaveLength(0);
+
+      // Accepted receipt closes composer, dismisses offer card, and increments userComposedSends separately from drafts.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_page_comp_1',
+          action_id: sentCompose[0].action_id,
+          outcome: 'accepted',
+          message_id: 'msg_page_comp_1',
+        })
+      );
+      await el.updateComplete;
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getActionCounters()).toEqual({
+        drafts: 0,
+        userComposedSends: 1,
+        cancellations: 0,
+        dispatches: 1,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

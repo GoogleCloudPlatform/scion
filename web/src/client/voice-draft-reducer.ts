@@ -15,39 +15,47 @@
  */
 
 /**
- * Pure deterministic reducer for the Voice Mode Draft card:
+ * Pure deterministic reducer for the Voice Mode Draft card & Blank Composer:
  *   reduceVoiceDraftState(state, event) -> { state, effects }
  *
- * Client-emitted actions are restricted to send, cancel, check_status, and dismiss
- * (edit and compose remain unemittable).
+ * Client-emitted actions are restricted to send, cancel, check_status, dismiss,
+ * and compose (edit remains unemittable).
  *
  * Invariants:
  * - Zero side effects inside the reducer; all wire sends and timer arm/clear
  *   operations are emitted as explicit effects.
- * - activeTimerIds is always in 1:1 bijection with all pending draft actions.
+ * - activeTimerIds is always in 1:1 bijection with all pending draft actions
+ *   and any active submitting compose action.
  * - Non-terminal snapshots with last_action.outcome === "ok" mean
  *   accepted-not-settled for send/cancel, while a delivery_unconfirmed snapshot
  *   with last_action.outcome === "ok" matching a pending check_status settles
  *   that check_status immediately without waiting for timeout.
  * - tool.result settles a pending draft action only when both msg.action_id
  *   matches a pending entry and msg.request_id is non-empty and equals that
- *   entry's non-empty expectedRequestId.
+ *   entry's non-empty expectedRequestId; it settles an active or stopped compose
+ *   action only when msg.action_id matches and msg.request_id is non-empty.
  * - Terminal draft states (accepted, canceled, expired, failed, unavailable)
  *   are immutable and hold zero pending actions.
  * - Same-revision status-only snapshots with empty recipient_label/project_label/
  *   body preserve existing non-empty labels and body without restoring tokens,
  *   send authority, or editable actions; identity change or access loss clears
- *   preserved snapshots.
- * - Cancel and Dismiss are never locked out in any non-terminal state; Dismiss
- *   immediately clears any pending actions and timers on the draft.
+ *   preserved snapshots and closes any open composer.
+ * - Cancel, Dismiss, and Stop waiting are never locked out in any non-terminal
+ *   state; Dismiss immediately clears any pending actions and timers on the draft.
+ * - Blank composer never auto-opens on Hub events, never preselects a recipient
+ *   or invents text, enforces MAX_DRAFT_BODY_BYTES UTF-8 bytes with zero silent
+ *   truncation, never synthesizes a draft ID for status lookup, and counts
+ *   user-composed sends separately from drafts.
  */
 
-import type {
-  ClientDraftActionKind,
-  DraftActionKind,
-  DraftUpdateMessage,
-  SessionErrorCode,
-  ToolResultMessage,
+import {
+  MAX_DRAFT_BODY_BYTES,
+  utf8ByteLength,
+  type ClientDraftActionKind,
+  type DraftActionKind,
+  type DraftUpdateMessage,
+  type SessionErrorCode,
+  type ToolResultMessage,
 } from './voice-protocol.js';
 import type {
   VoiceDraftDisplayState,
@@ -65,19 +73,54 @@ export const CHECK_STATUS_RATE_LIMITED_NOTICE =
 export const CHECK_STATUS_DENIED_NOTICE =
   "Delivery still unconfirmed. Couldn't check right now; you can try again.";
 export const NO_RESPONSE_NOTICE = 'No response received. You can try again.';
+export const COMPOSE_STOPPED_WAITING_NOTICE = 'Stopped waiting. The message may still be sent.';
+export const COMPOSE_UNCONFIRMED_NOTICE = 'Delivery unconfirmed. It may or may not have been sent.';
+export const COMPOSE_RATE_LIMITED_NOTICE = 'Too many messages sent. Wait a moment and try again.';
+export const COMPOSE_UNAVAILABLE_NOTICE =
+  'Recipient is unavailable. Choose another authorized agent.';
+export const COMPOSE_TOO_LONG_NOTICE =
+  'Message exceeds the 4,096-byte limit. Shorten the message before sending.';
+
+export type VoiceComposerPhase = 'closed' | 'open' | 'submitting' | 'unconfirmed';
+
+export type VoiceComposerErrorCode =
+  | 'too_long'
+  | 'unavailable'
+  | 'rate_limited'
+  | 'delivery_unconfirmed'
+  | 'unsupported'
+  | 'stopped_waiting';
+
+export interface VoiceComposerMachineState {
+  readonly phase: VoiceComposerPhase;
+  readonly offerDraftId?: string | undefined;
+  readonly activeActionId?: string | undefined;
+  readonly agentId: string;
+  readonly recipientLabel: string;
+  readonly projectLabel: string;
+  readonly body: string;
+  readonly sentAtMs?: number | undefined;
+  readonly notice?: string | undefined;
+  readonly errorCode?: VoiceComposerErrorCode | undefined;
+}
 
 export interface VoiceActionCounters {
   readonly drafts: number;
+  readonly userComposedSends: number;
   readonly cancellations: number;
   readonly dispatches: number;
 }
 
 export interface VoiceDraftMachineState {
   readonly drafts: readonly VoiceDraftRecord[];
-  readonly activeTimerIds: Readonly<Record<string, 'draft'>>;
+  readonly composer: VoiceComposerMachineState;
+  readonly activeTimerIds: Readonly<Record<string, 'draft' | 'compose'>>;
   readonly seenDraftIds: readonly string[];
   readonly countedCanceledDraftIds: readonly string[];
   readonly countedDispatchedDraftIds: readonly string[];
+  readonly countedUserComposedActionIds: readonly string[];
+  readonly stoppedComposeActionIds: readonly string[];
+  readonly composerNotice?: string | undefined;
   readonly settledActionIds: Readonly<
     Record<string, { readonly outcome: string; readonly code?: string }>
   >;
@@ -91,18 +134,20 @@ export type VoiceDraftEffect =
   | {
       readonly kind: 'send_draft_action';
       readonly payload: {
-        readonly draftId: string;
-        readonly revision: number;
+        readonly draftId?: string;
+        readonly revision?: number;
         readonly token?: string;
         readonly actionId: string;
         readonly action: ClientDraftActionKind;
+        readonly agentId?: string;
+        readonly body?: string;
       };
     }
   | {
       readonly kind: 'arm_timer';
       readonly actionId: string;
-      readonly scope: 'draft';
-      readonly draftId: string;
+      readonly scope: 'draft' | 'compose';
+      readonly draftId?: string;
     }
   | { readonly kind: 'clear_timer'; readonly actionId: string };
 
@@ -138,6 +183,23 @@ export type VoiceDraftEvent =
       readonly connected: boolean;
       readonly draftGranted: boolean;
     }
+  | {
+      readonly kind: 'user.composer_open';
+      readonly offerDraftId?: string | undefined;
+    }
+  | {
+      readonly kind: 'user.composer_submit';
+      readonly actionId: string;
+      readonly agentId: string;
+      readonly body: string;
+      readonly recipientLabel: string;
+      readonly projectLabel?: string | undefined;
+      readonly offerDraftId?: string | undefined;
+      readonly nowMs: number;
+      readonly connected: boolean;
+      readonly draftGranted: boolean;
+    }
+  | { readonly kind: 'user.composer_cancel' }
   | { readonly kind: 'wire.draft_update'; readonly msg: DraftUpdateMessage; readonly nowMs: number }
   | { readonly kind: 'wire.tool_result'; readonly msg: ToolResultMessage }
   | { readonly kind: 'wire.session_error'; readonly code: SessionErrorCode }
@@ -190,16 +252,29 @@ export function formatDraftRejectionReason(code: string | undefined): string {
   }
 }
 
+export function createInitialComposerState(): VoiceComposerMachineState {
+  return {
+    phase: 'closed',
+    agentId: '',
+    recipientLabel: '',
+    projectLabel: '',
+    body: '',
+  };
+}
+
 export function createInitialVoiceDraftMachineState(
   nextOrderSeq = 1,
   userId?: string
 ): VoiceDraftMachineState {
   return {
     drafts: [],
+    composer: createInitialComposerState(),
     activeTimerIds: {},
     seenDraftIds: [],
     countedCanceledDraftIds: [],
     countedDispatchedDraftIds: [],
+    countedUserComposedActionIds: [],
+    stoppedComposeActionIds: [],
     settledActionIds: {},
     nextOrderSeq,
     ...(userId !== undefined ? { userId } : {}),
@@ -209,8 +284,9 @@ export function createInitialVoiceDraftMachineState(
 export function selectActionCounters(state: VoiceDraftMachineState): VoiceActionCounters {
   return {
     drafts: state.seenDraftIds.length,
+    userComposedSends: state.countedUserComposedActionIds.length,
     cancellations: state.countedCanceledDraftIds.length,
-    dispatches: state.countedDispatchedDraftIds.length,
+    dispatches: state.countedDispatchedDraftIds.length + state.countedUserComposedActionIds.length,
   };
 }
 
@@ -225,19 +301,20 @@ function hasPendingAction(draft: VoiceDraftRecord, kind?: DraftActionKind): bool
 }
 
 function withTimerArmed(
-  timers: Readonly<Record<string, 'draft'>>,
-  actionId: string
-): Readonly<Record<string, 'draft'>> {
-  return { ...timers, [actionId]: 'draft' };
+  timers: Readonly<Record<string, 'draft' | 'compose'>>,
+  actionId: string,
+  scope: 'draft' | 'compose' = 'draft'
+): Readonly<Record<string, 'draft' | 'compose'>> {
+  return { ...timers, [actionId]: scope };
 }
 
 function withTimersCleared(
-  timers: Readonly<Record<string, 'draft'>>,
+  timers: Readonly<Record<string, 'draft' | 'compose'>>,
   actionIds: readonly string[],
   effects: VoiceDraftEffect[]
-): Readonly<Record<string, 'draft'>> {
+): Readonly<Record<string, 'draft' | 'compose'>> {
   let changed = false;
-  const next: Record<string, 'draft'> = { ...timers };
+  const next: Record<string, 'draft' | 'compose'> = { ...timers };
   for (const id of actionIds) {
     if (Object.prototype.hasOwnProperty.call(next, id)) {
       delete next[id];
@@ -276,13 +353,28 @@ function clearDraftsForAccessOrIdentityLoss(
       statusNotice: undefined,
     };
   });
+  if (state.composer.activeActionId) {
+    timerIdsToClear.push(state.composer.activeActionId);
+  }
+  const composerChanged = state.composer.phase !== 'closed';
+  const stoppedChanged = state.stoppedComposeActionIds.length > 0;
+  const noticeChanged = state.composerNotice !== undefined;
   const nextTimers = withTimersCleared(state.activeTimerIds, timerIdsToClear, effects);
-  if (!changed && nextTimers === state.activeTimerIds) {
+  if (
+    !changed &&
+    !composerChanged &&
+    !stoppedChanged &&
+    !noticeChanged &&
+    nextTimers === state.activeTimerIds
+  ) {
     return state;
   }
   return {
     ...state,
     drafts: nextDrafts,
+    composer: composerChanged ? createInitialComposerState() : state.composer,
+    stoppedComposeActionIds: stoppedChanged ? [] : state.stoppedComposeActionIds,
+    composerNotice: undefined,
     activeTimerIds: nextTimers,
     ...(nextUserId !== undefined ? { userId: nextUserId } : {}),
   };
@@ -361,15 +453,199 @@ export function reduceVoiceDraftState(
         return d;
       });
 
+      if (state.composer.phase === 'submitting' && state.composer.activeActionId) {
+        timerIdsToClear.push(state.composer.activeActionId);
+      }
+
       const nextTimers = withTimersCleared(state.activeTimerIds, timerIdsToClear, effects);
-      if (!draftsChanged && nextTimers === state.activeTimerIds) {
+      const nextComposer: VoiceComposerMachineState =
+        state.composer.phase === 'submitting'
+          ? {
+              ...state.composer,
+              phase: 'unconfirmed',
+              activeActionId: undefined,
+              errorCode: 'delivery_unconfirmed',
+              notice: COMPOSE_UNCONFIRMED_NOTICE,
+            }
+          : state.composer;
+      const stoppedChanged = state.stoppedComposeActionIds.length > 0;
+      if (
+        !draftsChanged &&
+        nextComposer === state.composer &&
+        !stoppedChanged &&
+        nextTimers === state.activeTimerIds
+      ) {
         return { state, effects };
       }
       return {
         state: {
           ...state,
           drafts: draftsChanged ? nextDrafts : state.drafts,
+          composer: nextComposer,
+          stoppedComposeActionIds: stoppedChanged ? [] : state.stoppedComposeActionIds,
           activeTimerIds: nextTimers,
+        },
+        effects,
+      };
+    }
+
+    case 'user.composer_open': {
+      if (state.composer.phase === 'submitting') {
+        return { state, effects };
+      }
+      if (state.composer.phase === 'open') {
+        if (event.offerDraftId && !state.composer.offerDraftId) {
+          return {
+            state: {
+              ...state,
+              composer: { ...state.composer, offerDraftId: event.offerDraftId },
+            },
+            effects,
+          };
+        }
+        return { state, effects };
+      }
+      return {
+        state: {
+          ...state,
+          composer: {
+            phase: 'open',
+            ...(event.offerDraftId ? { offerDraftId: event.offerDraftId } : {}),
+            agentId: '',
+            recipientLabel: '',
+            projectLabel: '',
+            body: '',
+          },
+          composerNotice: undefined,
+        },
+        effects,
+      };
+    }
+
+    case 'user.composer_submit': {
+      if (state.composer.phase !== 'open' && state.composer.phase !== 'unconfirmed') {
+        return { state, effects };
+      }
+      const agentId = event.agentId.trim();
+      const body = event.body;
+      if (!agentId || !body.trim()) {
+        return { state, effects };
+      }
+      if (!event.connected) {
+        return {
+          state: {
+            ...state,
+            composer: {
+              ...state.composer,
+              phase: 'open',
+              agentId,
+              recipientLabel: event.recipientLabel,
+              projectLabel: event.projectLabel ?? '',
+              body,
+              errorCode: 'delivery_unconfirmed',
+              notice: 'Not connected. Activate the microphone to connect before sending.',
+            },
+          },
+          effects,
+        };
+      }
+      if (!event.draftGranted) {
+        return {
+          state: {
+            ...state,
+            composer: {
+              ...state.composer,
+              phase: 'open',
+              agentId,
+              recipientLabel: event.recipientLabel,
+              projectLabel: event.projectLabel ?? '',
+              body,
+              errorCode: 'unsupported',
+              notice:
+                "Draft review isn't available here. Sending from the composer requires an updated Hub.",
+            },
+          },
+          effects,
+        };
+      }
+      if (utf8ByteLength(body) > MAX_DRAFT_BODY_BYTES) {
+        return {
+          state: {
+            ...state,
+            composer: {
+              ...state.composer,
+              phase: 'open',
+              agentId,
+              recipientLabel: event.recipientLabel,
+              projectLabel: event.projectLabel ?? '',
+              body,
+              errorCode: 'too_long',
+              notice: COMPOSE_TOO_LONG_NOTICE,
+            },
+          },
+          effects,
+        };
+      }
+      const effectiveOfferDraftId = event.offerDraftId ?? state.composer.offerDraftId;
+      effects.push({
+        kind: 'send_draft_action',
+        payload: {
+          ...(effectiveOfferDraftId ? { draftId: effectiveOfferDraftId } : {}),
+          actionId: event.actionId,
+          action: 'compose',
+          agentId,
+          body,
+        },
+      });
+      effects.push({
+        kind: 'arm_timer',
+        actionId: event.actionId,
+        scope: 'compose',
+      });
+      return {
+        state: {
+          ...state,
+          composer: {
+            phase: 'submitting',
+            ...(effectiveOfferDraftId ? { offerDraftId: effectiveOfferDraftId } : {}),
+            activeActionId: event.actionId,
+            agentId,
+            recipientLabel: event.recipientLabel,
+            projectLabel: event.projectLabel ?? '',
+            body,
+            sentAtMs: event.nowMs,
+            notice: undefined,
+            errorCode: undefined,
+          },
+          composerNotice: undefined,
+          activeTimerIds: withTimerArmed(state.activeTimerIds, event.actionId, 'compose'),
+        },
+        effects,
+      };
+    }
+
+    case 'user.composer_cancel': {
+      if (state.composer.phase === 'closed') {
+        return { state, effects };
+      }
+      if (state.composer.phase === 'submitting' && state.composer.activeActionId) {
+        const actionId = state.composer.activeActionId;
+        const nextTimers = withTimersCleared(state.activeTimerIds, [actionId], effects);
+        return {
+          state: {
+            ...state,
+            composer: createInitialComposerState(),
+            stoppedComposeActionIds: addUnique(state.stoppedComposeActionIds, actionId),
+            composerNotice: COMPOSE_STOPPED_WAITING_NOTICE,
+            activeTimerIds: nextTimers,
+          },
+          effects,
+        };
+      }
+      return {
+        state: {
+          ...state,
+          composer: createInitialComposerState(),
         },
         effects,
       };
@@ -583,6 +859,7 @@ export function reduceVoiceDraftState(
 
       let nextTimers = state.activeTimerIds;
       let nextSettled = state.settledActionIds;
+      let nextComposer = state.composer;
 
       if (msg.last_action) {
         nextSettled = {
@@ -592,6 +869,22 @@ export function reduceVoiceDraftState(
             ...(msg.last_action.code ? { code: msg.last_action.code } : {}),
           },
         };
+
+        if (
+          state.composer.phase === 'submitting' &&
+          state.composer.activeActionId === msg.last_action.action_id &&
+          msg.last_action.outcome === 'rejected'
+        ) {
+          nextTimers = withTimersCleared(nextTimers, [msg.last_action.action_id], effects);
+          const rateLimited = isRateLimitReason(msg.last_action.code);
+          nextComposer = {
+            ...state.composer,
+            phase: 'open',
+            activeActionId: undefined,
+            errorCode: rateLimited ? 'rate_limited' : 'unavailable',
+            notice: rateLimited ? COMPOSE_RATE_LIMITED_NOTICE : COMPOSE_UNAVAILABLE_NOTICE,
+          };
+        }
       }
 
       // Ignore unknown-draft rejection echoes with no labels/body so phantom cards never appear.
@@ -602,12 +895,18 @@ export function reduceVoiceDraftState(
         !msg.body &&
         msg.last_action?.code === 'unknown_draft'
       ) {
-        if (nextSettled === state.settledActionIds) {
+        if (
+          nextSettled === state.settledActionIds &&
+          nextComposer === state.composer &&
+          nextTimers === state.activeTimerIds
+        ) {
           return { state, effects };
         }
         return {
           state: {
             ...state,
+            composer: nextComposer,
+            activeTimerIds: nextTimers,
             settledActionIds: nextSettled,
           },
           effects,
@@ -628,12 +927,18 @@ export function reduceVoiceDraftState(
           isTerminalDraftState(existing.state) ||
           regressesSendAuthority)
       ) {
-        if (nextSettled === state.settledActionIds) {
+        if (
+          nextSettled === state.settledActionIds &&
+          nextComposer === state.composer &&
+          nextTimers === state.activeTimerIds
+        ) {
           return { state, effects };
         }
         return {
           state: {
             ...state,
+            composer: nextComposer,
+            activeTimerIds: nextTimers,
             settledActionIds: nextSettled,
           },
           effects,
@@ -785,6 +1090,7 @@ export function reduceVoiceDraftState(
         state: {
           ...state,
           drafts: nextDrafts,
+          composer: nextComposer,
           activeTimerIds: nextTimers,
           seenDraftIds: nextSeen,
           countedCanceledDraftIds: nextCanceled,
@@ -812,7 +1118,64 @@ export function reduceVoiceDraftState(
 
       let nextTimers = state.activeTimerIds;
       let nextDrafts = state.drafts;
+      let nextComposer = state.composer;
       let nextDispatched = state.countedDispatchedDraftIds;
+      let nextUserComposed = state.countedUserComposedActionIds;
+      let nextStoppedCompose = state.stoppedComposeActionIds;
+
+      // Active submitting compose settles strictly on matching action_id + non-empty request_id.
+      if (state.composer.phase === 'submitting' && state.composer.activeActionId === actionId) {
+        nextTimers = withTimersCleared(nextTimers, [actionId], effects);
+        if (msg.outcome === 'accepted') {
+          nextUserComposed = addUnique(nextUserComposed, actionId);
+          const offerDraftId = state.composer.offerDraftId;
+          nextComposer = createInitialComposerState();
+          if (offerDraftId) {
+            const offerIdx = nextDrafts.findIndex((d) => d.draftId === offerDraftId);
+            if (offerIdx >= 0 && !nextDrafts[offerIdx].dismissed) {
+              const offerPendingIds = Object.keys(nextDrafts[offerIdx].pendingActions);
+              nextTimers = withTimersCleared(nextTimers, offerPendingIds, effects);
+              const updatedDrafts = [...nextDrafts];
+              updatedDrafts[offerIdx] = {
+                ...nextDrafts[offerIdx],
+                dismissed: true,
+                pendingActions: {},
+              };
+              nextDrafts = updatedDrafts;
+            }
+          }
+        } else if (msg.outcome === 'denied') {
+          const rateLimited = isRateLimitReason(msg.reason);
+          nextComposer = {
+            ...state.composer,
+            phase: 'open',
+            activeActionId: undefined,
+            errorCode: rateLimited ? 'rate_limited' : 'unavailable',
+            notice: rateLimited ? COMPOSE_RATE_LIMITED_NOTICE : COMPOSE_UNAVAILABLE_NOTICE,
+          };
+        } else if (msg.outcome === 'unknown') {
+          nextComposer = {
+            ...state.composer,
+            phase: 'unconfirmed',
+            activeActionId: undefined,
+            errorCode: 'delivery_unconfirmed',
+            notice: COMPOSE_UNCONFIRMED_NOTICE,
+          };
+        } else {
+          nextComposer = {
+            ...state.composer,
+            phase: 'open',
+            activeActionId: undefined,
+            errorCode: 'unavailable',
+            notice: COMPOSE_UNAVAILABLE_NOTICE,
+          };
+        }
+      } else if (state.stoppedComposeActionIds.includes(actionId)) {
+        nextStoppedCompose = state.stoppedComposeActionIds.filter((id) => id !== actionId);
+        if (msg.outcome === 'accepted') {
+          nextUserComposed = addUnique(nextUserComposed, actionId);
+        }
+      }
 
       // Draft pending action settlement requires exact action_id, matching revision,
       // and non-empty matching request_id.
@@ -923,8 +1286,11 @@ export function reduceVoiceDraftState(
         state: {
           ...state,
           drafts: nextDrafts,
+          composer: nextComposer,
           activeTimerIds: nextTimers,
           countedDispatchedDraftIds: nextDispatched,
+          countedUserComposedActionIds: nextUserComposed,
+          stoppedComposeActionIds: nextStoppedCompose,
           settledActionIds: nextSettled,
         },
         effects,
@@ -935,6 +1301,34 @@ export function reduceVoiceDraftState(
       if (event.code === 'unauthorized' || event.code === 'forbidden') {
         return {
           state: clearDraftsForAccessOrIdentityLoss(state, effects),
+          effects,
+        };
+      }
+      if (
+        state.composer.phase === 'submitting' &&
+        state.composer.activeActionId &&
+        (event.code === 'invalid_message' ||
+          event.code === 'policy_violation' ||
+          event.code === 'experiment_disabled' ||
+          event.code === 'session_not_found')
+      ) {
+        const nextTimers = withTimersCleared(
+          state.activeTimerIds,
+          [state.composer.activeActionId],
+          effects
+        );
+        return {
+          state: {
+            ...state,
+            composer: {
+              ...state.composer,
+              phase: 'open',
+              activeActionId: undefined,
+              errorCode: 'unavailable',
+              notice: 'Unable to send message. Try again or check your connection.',
+            },
+            activeTimerIds: nextTimers,
+          },
           effects,
         };
       }
@@ -964,8 +1358,29 @@ export function reduceVoiceDraftState(
       if (!Object.prototype.hasOwnProperty.call(state.activeTimerIds, actionId)) {
         return { state, effects };
       }
-      const nextTimers: Record<string, 'draft'> = { ...state.activeTimerIds };
+      const scope = state.activeTimerIds[actionId];
+      const nextTimers: Record<string, 'draft' | 'compose'> = { ...state.activeTimerIds };
       delete nextTimers[actionId];
+
+      if (scope === 'compose') {
+        if (state.composer.phase === 'submitting' && state.composer.activeActionId === actionId) {
+          return {
+            state: {
+              ...state,
+              composer: {
+                ...state.composer,
+                phase: 'unconfirmed',
+                activeActionId: undefined,
+                errorCode: 'delivery_unconfirmed',
+                notice: COMPOSE_UNCONFIRMED_NOTICE,
+              },
+              activeTimerIds: nextTimers,
+            },
+            effects,
+          };
+        }
+        return { state: { ...state, activeTimerIds: nextTimers }, effects };
+      }
 
       const idx = state.drafts.findIndex((d) =>
         Object.prototype.hasOwnProperty.call(d.pendingActions, actionId)
